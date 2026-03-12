@@ -98,7 +98,8 @@ class TestOrderSubmitTimeout:
     async def test_timeout_retry_then_reject(self):
         """With retries, timeout on every attempt → final rejection."""
         executor, client = _make_executor(
-            order_timeout=0.05, max_retries=1,
+            order_timeout=0.05,
+            max_retries=1,
         )
         call_count = 0
 
@@ -186,13 +187,17 @@ class TestSweepStaleOrdersCancelTimeout:
             oid = f"stale-{i}"
             sig = _signal(contract_id=f"TEST-{i}")
             order = Order(
-                order_id=oid, contract_id=f"TEST-{i}",
-                side=Side.YES, price_cents=55, quantity=10,
+                order_id=oid,
+                contract_id=f"TEST-{i}",
+                side=Side.YES,
+                price_cents=55,
+                quantity=10,
                 status=OrderStatus.OPEN,
             )
             # status=OPEN means is_active=True
             executor._tracked[oid] = TrackedOrder(
-                signal=sig, order=order,
+                signal=sig,
+                order=order,
                 max_age_seconds=1,  # Will be considered stale
                 submitted_at=datetime.now(UTC) - timedelta(seconds=10),
             )
@@ -205,8 +210,11 @@ class TestSweepStaleOrdersCancelTimeout:
             if call_count == 1:
                 await asyncio.sleep(10)  # First one hangs
             return Order(
-                order_id=order_id, contract_id="TEST-1",
-                side=Side.YES, price_cents=55, quantity=10,
+                order_id=order_id,
+                contract_id="TEST-1",
+                side=Side.YES,
+                price_cents=55,
+                quantity=10,
                 status=OrderStatus.CANCELLED,
             )
 
@@ -222,13 +230,17 @@ class TestSweepStaleOrdersCancelTimeout:
 
         sig = _signal()
         order = Order(
-            order_id="stale-only", contract_id="TEST-01",
-            side=Side.YES, price_cents=55, quantity=10,
+            order_id="stale-only",
+            contract_id="TEST-01",
+            side=Side.YES,
+            price_cents=55,
+            quantity=10,
             status=OrderStatus.OPEN,
         )
         # status=OPEN means is_active=True
         executor._tracked["stale-only"] = TrackedOrder(
-            signal=sig, order=order,
+            signal=sig,
+            order=order,
             max_age_seconds=1,
             submitted_at=datetime.now(UTC) - timedelta(seconds=10),
         )

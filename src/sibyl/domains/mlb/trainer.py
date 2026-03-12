@@ -103,7 +103,8 @@ class MLBModelTrainer:
         return df
 
     def _query_supporting_data(
-        self, seasons: list[int],
+        self,
+        seasons: list[int],
     ) -> dict[str, pd.DataFrame]:
         """Query all supporting DataFrames needed for feature extraction.
 
@@ -140,7 +141,8 @@ class MLBModelTrainer:
         return result
 
     def _query_game_level_data(
-        self, seasons: list[int],
+        self,
+        seasons: list[int],
     ) -> dict[str, pd.DataFrame]:
         """Query per-game boxscore tables for rolling feature computation.
 
@@ -216,14 +218,14 @@ class MLBModelTrainer:
             except Exception:
                 logger.warning(
                     "Feature extraction failed for %s, skipping",
-                    row["game_id"], exc_info=True,
+                    row["game_id"],
+                    exc_info=True,
                 )
                 return None
 
         with ThreadPoolExecutor(max_workers=self.MAX_WORKERS) as executor:
             futures = {
-                executor.submit(_extract_one, row): row["game_id"]
-                for _, row in games_df.iterrows()
+                executor.submit(_extract_one, row): row["game_id"] for _, row in games_df.iterrows()
             }
 
             for future in as_completed(futures):
@@ -239,7 +241,9 @@ class MLBModelTrainer:
             skip_pct = (skipped / total) * 100 if total > 0 else 0
             logger.warning(
                 "Skipped %d/%d games (%.1f%%) during feature extraction",
-                skipped, total, skip_pct,
+                skipped,
+                total,
+                skip_pct,
             )
             if skip_pct > 25:
                 logger.warning(
@@ -253,7 +257,9 @@ class MLBModelTrainer:
         result_df = pd.DataFrame(all_features).set_index("game_id")
         logger.info(
             "Extracted features for %d/%d games (%d features per game)",
-            len(result_df), total, len(result_df.columns),
+            len(result_df),
+            total,
+            len(result_df.columns),
         )
         return result_df
 
@@ -277,8 +283,11 @@ class MLBModelTrainer:
         return targets
 
     def _temporal_split(
-        self, features_df: pd.DataFrame, targets_df: pd.DataFrame,
-        games_df: pd.DataFrame, val_season: int,
+        self,
+        features_df: pd.DataFrame,
+        targets_df: pd.DataFrame,
+        games_df: pd.DataFrame,
+        val_season: int,
     ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         """Split data temporally: train on seasons < val_season.
 
@@ -308,7 +317,10 @@ class MLBModelTrainer:
 
         logger.info(
             "Temporal split: train=%d (<%d), val=%d (>=%d)",
-            len(X_train), val_season, len(X_val), val_season,
+            len(X_train),
+            val_season,
+            len(X_val),
+            val_season,
         )
 
         if len(X_val) == 0:
@@ -319,15 +331,17 @@ class MLBModelTrainer:
             )
 
         if len(X_train) == 0:
-            raise ValueError(
-                f"Training set is empty -- no games found for seasons < {val_season}."
-            )
+            raise ValueError(f"Training set is empty -- no games found for seasons < {val_season}.")
 
         return X_train, X_val, y_train, y_val
 
     def _compute_sample_weights(
-        self, games_df: pd.DataFrame, X_train: pd.DataFrame, val_season: int,
-        *, halflife: float = 1.5,
+        self,
+        games_df: pd.DataFrame,
+        X_train: pd.DataFrame,
+        val_season: int,
+        *,
+        halflife: float = 1.5,
     ) -> np.ndarray:
         """Compute exponential-decay sample weights so recent seasons matter more.
 
@@ -345,8 +359,10 @@ class MLBModelTrainer:
         weights = 2.0 ** (-(val_season - seasons) / halflife)
         logger.info(
             "Sample weights: min=%.3f (season %d), max=%.3f (season %d)",
-            weights.min(), seasons[weights.idxmin()],
-            weights.max(), seasons[weights.idxmax()],
+            weights.min(),
+            seasons[weights.idxmin()],
+            weights.max(),
+            seasons[weights.idxmax()],
         )
         return np.asarray(weights.values)
 
@@ -401,7 +417,9 @@ class MLBModelTrainer:
         # Step 3: Extract features
         logger.info("Step 3/6: Extracting features (this may take a while)...")
         features_df = self._extract_features_batch(
-            games_df, supporting, progress_cb=progress_cb,
+            games_df,
+            supporting,
+            progress_cb=progress_cb,
         )
         if features_df.empty:
             raise ValueError("Feature extraction returned no data")
@@ -413,7 +431,10 @@ class MLBModelTrainer:
         # Step 5: Temporal split
         logger.info("Step 5/6: Splitting train/val...")
         X_train, X_val, y_train, y_val = self._temporal_split(
-            features_df, targets_df, games_df, val_season,
+            features_df,
+            targets_df,
+            games_df,
+            val_season,
         )
 
         # Replace inf with NaN — XGBoost handles NaN natively via
@@ -447,7 +468,9 @@ class MLBModelTrainer:
             n_val_cal = len(X_val_cal)
             logger.info(
                 "3-way split: %d train, %d val_es, %d val_cal",
-                len(X_train), n_val_es, n_val_cal,
+                len(X_train),
+                n_val_es,
+                n_val_cal,
             )
 
         feature_names = list(X_train.columns)
@@ -457,7 +480,11 @@ class MLBModelTrainer:
         if tune:
             logger.info("Running hyperparameter grid search...")
             best_params = self._tune_hyperparams(
-                X_train, y_train, games_df, val_season, sample_weights,
+                X_train,
+                y_train,
+                games_df,
+                val_season,
+                sample_weights,
             )
             params = {**params, **best_params}
             logger.info("Best params from tuning: %s", best_params)
@@ -467,19 +494,28 @@ class MLBModelTrainer:
         metrics: dict[str, Any] = {}
 
         spread_model, total_model, win_prob_model = self._train_three_models(
-            xgb, params, X_train, X_val_es, y_train, y_val_es, sample_weights,
+            xgb,
+            params,
+            X_train,
+            X_val_es,
+            y_train,
+            y_val_es,
+            sample_weights,
         )
 
         # Evaluate on val_cal (held out from early stopping)
         self._evaluate_models(
-            spread_model, total_model, win_prob_model,
-            X_val_cal, y_val_cal, metrics,
+            spread_model,
+            total_model,
+            win_prob_model,
+            X_val_cal,
+            y_val_cal,
+            metrics,
         )
 
         # Collect feature importance from win_prob model (primary)
         feature_importance = {
-            f: float(v)
-            for f, v in zip(feature_names, win_prob_model.feature_importances_)
+            f: float(v) for f, v in zip(feature_names, win_prob_model.feature_importances_)
         }
 
         # Feature selection: Boruta-SHAP (preferred) or simple importance pruning
@@ -490,6 +526,7 @@ class MLBModelTrainer:
         if use_boruta:
             try:
                 from sibyl.learning.boruta_shap import BorutaSHAPSelector
+
                 logger.info("Running Boruta-SHAP feature selection...")
                 selector = BorutaSHAPSelector(
                     n_iterations=20,
@@ -497,7 +534,9 @@ class MLBModelTrainer:
                     mode="classification",
                 )
                 boruta_result = selector.run(
-                    X_train, y_train["home_win"], feature_names,
+                    X_train,
+                    y_train["home_win"],
+                    feature_names,
                 )
                 selected = boruta_result.selected_with_tentative
                 if len(selected) >= 10:
@@ -514,7 +553,8 @@ class MLBModelTrainer:
                 else:
                     logger.warning(
                         "Boruta-SHAP selected only %d features, keeping all %d",
-                        len(selected), len(feature_names),
+                        len(selected),
+                        len(feature_names),
                     )
             except ImportError:
                 logger.warning(
@@ -526,15 +566,16 @@ class MLBModelTrainer:
 
         if not use_boruta and min_feature_importance > 0:
             pruned_features = [
-                f for f in feature_names
-                if feature_importance.get(f, 0) >= min_feature_importance
+                f for f in feature_names if feature_importance.get(f, 0) >= min_feature_importance
             ]
             n_pruned = len(feature_names) - len(pruned_features)
 
             if n_pruned > 0 and len(pruned_features) >= 5:
                 logger.info(
                     "Pruning %d/%d features below %.4f importance, retraining...",
-                    n_pruned, len(feature_names), min_feature_importance,
+                    n_pruned,
+                    len(feature_names),
+                    min_feature_importance,
                 )
 
                 X_train_p = X_train[pruned_features]
@@ -542,14 +583,24 @@ class MLBModelTrainer:
                 X_val_cal_p = X_val_cal[pruned_features]
 
                 spread_model, total_model, win_prob_model = self._train_three_models(
-                    xgb, params, X_train_p, X_val_es_p, y_train, y_val_es, sample_weights,
+                    xgb,
+                    params,
+                    X_train_p,
+                    X_val_es_p,
+                    y_train,
+                    y_val_es,
+                    sample_weights,
                 )
 
                 # Re-evaluate on val_cal with pruned features
                 metrics = {}
                 self._evaluate_models(
-                    spread_model, total_model, win_prob_model,
-                    X_val_cal_p, y_val_cal, metrics,
+                    spread_model,
+                    total_model,
+                    win_prob_model,
+                    X_val_cal_p,
+                    y_val_cal,
+                    metrics,
                 )
 
                 # Update importance for pruned model
@@ -560,7 +611,8 @@ class MLBModelTrainer:
 
                 logger.info(
                     "Retrained with %d features (pruned %d)",
-                    len(pruned_features), n_pruned,
+                    len(pruned_features),
+                    n_pruned,
                 )
 
         # Retrain with selected features (Boruta or simple pruning)
@@ -571,18 +623,27 @@ class MLBModelTrainer:
             X_val_cal_p = X_val_cal[pruned_features]
 
             spread_model, total_model, win_prob_model = self._train_three_models(
-                xgb, params, X_train_p, X_val_es_p, y_train, y_val_es, sample_weights,
+                xgb,
+                params,
+                X_train_p,
+                X_val_es_p,
+                y_train,
+                y_val_es,
+                sample_weights,
             )
 
             metrics = {}
             self._evaluate_models(
-                spread_model, total_model, win_prob_model,
-                X_val_cal_p, y_val_cal, metrics,
+                spread_model,
+                total_model,
+                win_prob_model,
+                X_val_cal_p,
+                y_val_cal,
+                metrics,
             )
 
             feature_importance = {
-                f: float(v)
-                for f, v in zip(pruned_features, win_prob_model.feature_importances_)
+                f: float(v) for f, v in zip(pruned_features, win_prob_model.feature_importances_)
             }
 
         # Fit Venn-ABERS on val_cal predictions (never seen during ES)
@@ -667,10 +728,11 @@ class MLBModelTrainer:
             json.dump(metadata, f, indent=2, default=str)
 
         logger.info(
-            "Training complete: spread_mae=%.2f, total_mae=%.2f, "
-            "win_acc=%.1f%%, saved to %s",
-            metrics["spread_mae"], metrics["total_mae"],
-            metrics["win_accuracy"] * 100, self.output_dir,
+            "Training complete: spread_mae=%.2f, total_mae=%.2f, win_acc=%.1f%%, saved to %s",
+            metrics["spread_mae"],
+            metrics["total_mae"],
+            metrics["win_accuracy"] * 100,
+            self.output_dir,
         )
 
         # Log artifacts to MLflow
@@ -734,18 +796,32 @@ class MLBModelTrainer:
     ) -> tuple[Any, Any, Any]:
         """Train spread, total, and win_prob models."""
         spread_model = xgb.XGBRegressor(
-            **params, early_stopping_rounds=50, random_state=42,
+            **params,
+            early_stopping_rounds=50,
+            random_state=42,
         )
         self._fit_with_early_stopping(
-            spread_model, X_train, y_train["spread"], X_val, y_val["spread"], "spread",
+            spread_model,
+            X_train,
+            y_train["spread"],
+            X_val,
+            y_val["spread"],
+            "spread",
             sample_weight=sample_weights,
         )
 
         total_model = xgb.XGBRegressor(
-            **params, early_stopping_rounds=50, random_state=42,
+            **params,
+            early_stopping_rounds=50,
+            random_state=42,
         )
         self._fit_with_early_stopping(
-            total_model, X_train, y_train["total"], X_val, y_val["total"], "total",
+            total_model,
+            X_train,
+            y_train["total"],
+            X_val,
+            y_val["total"],
+            "total",
             sample_weight=sample_weights,
         )
 
@@ -756,7 +832,12 @@ class MLBModelTrainer:
             eval_metric="logloss",
         )
         self._fit_with_early_stopping(
-            win_prob_model, X_train, y_train["home_win"], X_val, y_val["home_win"], "win_prob",
+            win_prob_model,
+            X_train,
+            y_train["home_win"],
+            X_val,
+            y_val["home_win"],
+            "win_prob",
             sample_weight=sample_weights,
         )
 
@@ -776,7 +857,8 @@ class MLBModelTrainer:
         """Try fitting with early stopping; fall back to plain fit on failure."""
         try:
             model.fit(
-                X_tr, y_tr,
+                X_tr,
+                y_tr,
                 eval_set=[(X_v, y_v)],
                 sample_weight=sample_weight,
                 verbose=False,
@@ -784,7 +866,8 @@ class MLBModelTrainer:
         except Exception as e:
             logger.warning(
                 "%s: early stopping failed (%s), retraining without eval_set",
-                label, e,
+                label,
+                e,
             )
             model.set_params(early_stopping_rounds=None)
             model.fit(X_tr, y_tr, sample_weight=sample_weight, verbose=False)
@@ -876,7 +959,12 @@ class MLBModelTrainer:
                     random_state=42,
                 )
                 self._fit_with_early_stopping(
-                    model, X_tr, y_tr["home_win"], X_v, y_v["home_win"], "tune",
+                    model,
+                    X_tr,
+                    y_tr["home_win"],
+                    X_v,
+                    y_v["home_win"],
+                    "tune",
                     sample_weight=w,
                 )
 
@@ -894,6 +982,8 @@ class MLBModelTrainer:
                     best_params = override
 
         logger.info(
-            "Grid search best Brier=%.4f with params=%s", best_brier, best_params,
+            "Grid search best Brier=%.4f with params=%s",
+            best_brier,
+            best_params,
         )
         return best_params

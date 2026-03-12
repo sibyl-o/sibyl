@@ -12,7 +12,9 @@ class TestMakerTakerOptimizer:
         """Large edge with fast decay -> take immediately."""
         opt = MakerTakerOptimizer()
         decision = opt.recommend(
-            edge_cents=15, fill_prob=0.3, spread_cents=2,
+            edge_cents=15,
+            fill_prob=0.3,
+            spread_cents=2,
             edge_half_life_hours=0.5,
         )
         assert decision.style == "taker"
@@ -21,7 +23,9 @@ class TestMakerTakerOptimizer:
         """Small edge with slow decay and good fill prob -> post limit."""
         opt = MakerTakerOptimizer()
         decision = opt.recommend(
-            edge_cents=4, fill_prob=0.8, spread_cents=2,
+            edge_cents=4,
+            fill_prob=0.8,
+            spread_cents=2,
             edge_half_life_hours=24.0,
         )
         assert decision.style == "maker"
@@ -30,7 +34,9 @@ class TestMakerTakerOptimizer:
         """Zero fill probability -> must take (no point posting)."""
         opt = MakerTakerOptimizer()
         decision = opt.recommend(
-            edge_cents=5, fill_prob=0.0, spread_cents=2,
+            edge_cents=5,
+            fill_prob=0.0,
+            spread_cents=2,
             edge_half_life_hours=24.0,
         )
         assert decision.style == "taker"
@@ -38,7 +44,9 @@ class TestMakerTakerOptimizer:
     def test_expected_improvement_positive(self):
         opt = MakerTakerOptimizer()
         decision = opt.recommend(
-            edge_cents=5, fill_prob=0.7, spread_cents=2,
+            edge_cents=5,
+            fill_prob=0.7,
+            spread_cents=2,
             edge_half_life_hours=12.0,
         )
         assert decision.expected_improvement_cents >= 0.0
@@ -47,7 +55,9 @@ class TestMakerTakerOptimizer:
         """Wide spread -> crossing is expensive -> prefer making."""
         opt = MakerTakerOptimizer()
         decision = opt.recommend(
-            edge_cents=5, fill_prob=0.6, spread_cents=6,
+            edge_cents=5,
+            fill_prob=0.6,
+            spread_cents=6,
             edge_half_life_hours=12.0,
         )
         assert decision.style == "maker"
@@ -55,7 +65,9 @@ class TestMakerTakerOptimizer:
     def test_decision_has_explanations(self):
         opt = MakerTakerOptimizer()
         decision = opt.recommend(
-            edge_cents=10, fill_prob=0.5, spread_cents=3,
+            edge_cents=10,
+            fill_prob=0.5,
+            spread_cents=3,
             edge_half_life_hours=6.0,
         )
         assert decision.taker_ev is not None
@@ -64,7 +76,9 @@ class TestMakerTakerOptimizer:
     def test_negative_edge_still_works(self):
         opt = MakerTakerOptimizer()
         decision = opt.recommend(
-            edge_cents=-5, fill_prob=0.5, spread_cents=2,
+            edge_cents=-5,
+            fill_prob=0.5,
+            spread_cents=2,
             edge_half_life_hours=12.0,
         )
         assert decision.style in ("maker", "taker")
@@ -72,7 +86,9 @@ class TestMakerTakerOptimizer:
     def test_custom_fee(self):
         opt = MakerTakerOptimizer(fee_cents=2)
         decision = opt.recommend(
-            edge_cents=10, fill_prob=0.5, spread_cents=3,
+            edge_cents=10,
+            fill_prob=0.5,
+            spread_cents=3,
             edge_half_life_hours=6.0,
         )
         assert decision.style in ("maker", "taker")

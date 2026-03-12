@@ -93,7 +93,7 @@ class CryptoVolatilityBridge:
             # 1. BTC vol z-score: current 7d vol vs 30d rolling history
             rolling_vols = []
             for i in range(30, len(log_returns)):
-                rv = float(np.std(log_returns[i - 7:i], ddof=1)) * np.sqrt(365)
+                rv = float(np.std(log_returns[i - 7 : i], ddof=1)) * np.sqrt(365)
                 rolling_vols.append(rv)
 
             if rolling_vols:
@@ -111,9 +111,7 @@ class CryptoVolatilityBridge:
             if len(abs_ret) >= 3:
                 rv = float(np.sum(log_returns[-30:] ** 2))
                 # Bipower variation: sum of |r_t| * |r_{t-1}|
-                bv = (np.pi / 2) * float(
-                    np.sum(abs_ret[1:] * abs_ret[:-1])
-                )
+                bv = (np.pi / 2) * float(np.sum(abs_ret[1:] * abs_ret[:-1]))
                 if bv > 1e-10:
                     # Jump ratio: (RV - BV) / RV, clipped to [0, 1]
                     jump = max(0.0, min(1.0, (rv - bv) / rv))

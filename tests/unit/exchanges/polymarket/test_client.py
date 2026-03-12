@@ -80,8 +80,12 @@ class TestPlaceOrder:
     @pytest.mark.asyncio
     async def test_place_order_success(self, client: PolymarketClient) -> None:
         order = Order(
-            order_id="test-1", contract_id="token-abc",
-            side=Side.YES, price_cents=55, quantity=10, strategy="directional",
+            order_id="test-1",
+            contract_id="token-abc",
+            side=Side.YES,
+            price_cents=55,
+            quantity=10,
+            strategy="directional",
         )
         response_data = {
             "id": "exchange-order-1",
@@ -104,8 +108,11 @@ class TestPlaceOrder:
     @pytest.mark.asyncio
     async def test_place_order_rejected(self, client: PolymarketClient) -> None:
         order = Order(
-            order_id="test-2", contract_id="token-abc",
-            side=Side.YES, price_cents=55, quantity=10,
+            order_id="test-2",
+            contract_id="token-abc",
+            side=Side.YES,
+            price_cents=55,
+            quantity=10,
         )
         response_data = {"success": False, "errorMsg": "Price out of range"}
 
@@ -246,7 +253,7 @@ class TestCancelAllOrders:
         client._clob_http.request = AsyncMock(
             side_effect=[
                 _mock_response(200, open_orders),  # GET /data/orders
-                _mock_response(200, {}),            # DELETE /cancel-all
+                _mock_response(200, {}),  # DELETE /cancel-all
             ]
         )
 
@@ -261,7 +268,7 @@ class TestCancelAllOrders:
         client._clob_http.request = AsyncMock(
             side_effect=[
                 _mock_response(500, text="error"),  # GET /data/orders fails
-                _mock_response(200, {}),             # DELETE /cancel-all
+                _mock_response(200, {}),  # DELETE /cancel-all
             ]
         )
 
@@ -278,15 +285,25 @@ class TestBatchPlaceOrdersHardened:
         """If API returns fewer items than submitted, remainder marked REJECTED."""
         orders = [
             Order(
-                order_id=f"o{i}", contract_id="token-abc",
-                side=Side.YES, price_cents=55, quantity=10,
+                order_id=f"o{i}",
+                contract_id="token-abc",
+                side=Side.YES,
+                price_cents=55,
+                quantity=10,
             )
             for i in range(5)
         ]
         # API only returns 3 results
         response_data = [
-            {"id": f"eo{i}", "asset_id": "token-abc", "side": "BUY",
-             "price": "0.55", "original_size": "10", "size_matched": "0", "status": "live"}
+            {
+                "id": f"eo{i}",
+                "asset_id": "token-abc",
+                "side": "BUY",
+                "price": "0.55",
+                "original_size": "10",
+                "size_matched": "0",
+                "status": "live",
+            }
             for i in range(3)
         ]
 
@@ -368,14 +385,24 @@ class TestBatchPlaceOrders:
     async def test_batch_within_limit(self, client: PolymarketClient) -> None:
         orders = [
             Order(
-                order_id=f"o{i}", contract_id="token-abc",
-                side=Side.YES, price_cents=55, quantity=10,
+                order_id=f"o{i}",
+                contract_id="token-abc",
+                side=Side.YES,
+                price_cents=55,
+                quantity=10,
             )
             for i in range(5)
         ]
         response_data = [
-            {"id": f"eo{i}", "asset_id": "token-abc", "side": "BUY",
-             "price": "0.55", "original_size": "10", "size_matched": "0", "status": "live"}
+            {
+                "id": f"eo{i}",
+                "asset_id": "token-abc",
+                "side": "BUY",
+                "price": "0.55",
+                "original_size": "10",
+                "size_matched": "0",
+                "status": "live",
+            }
             for i in range(5)
         ]
 
@@ -390,8 +417,11 @@ class TestBatchPlaceOrders:
         """Orders exceeding MAX_BATCH_SIZE are split into chunks."""
         orders = [
             Order(
-                order_id=f"o{i}", contract_id="token-abc",
-                side=Side.YES, price_cents=55, quantity=10,
+                order_id=f"o{i}",
+                contract_id="token-abc",
+                side=Side.YES,
+                price_cents=55,
+                quantity=10,
             )
             for i in range(20)  # Exceeds 15
         ]
@@ -401,8 +431,15 @@ class TestBatchPlaceOrders:
             body = kwargs.get("json", args[2] if len(args) > 2 else [])
             batch_size = len(body) if isinstance(body, list) else 15
             resp_data = [
-                {"id": f"eo{i}", "asset_id": "token-abc", "side": "BUY",
-                 "price": "0.55", "original_size": "10", "size_matched": "0", "status": "live"}
+                {
+                    "id": f"eo{i}",
+                    "asset_id": "token-abc",
+                    "side": "BUY",
+                    "price": "0.55",
+                    "original_size": "10",
+                    "size_matched": "0",
+                    "status": "live",
+                }
                 for i in range(batch_size)
             ]
             return _mock_response(200, resp_data)
@@ -421,9 +458,7 @@ class TestErrorHandling:
     @pytest.mark.asyncio
     async def test_404_raises_not_found(self, client: PolymarketClient) -> None:
         client._clob_http = AsyncMock()
-        client._clob_http.request = AsyncMock(
-            return_value=_mock_response(404, text="Not Found")
-        )
+        client._clob_http.request = AsyncMock(return_value=_mock_response(404, text="Not Found"))
 
         with pytest.raises(ContractNotFoundError):
             await client.get_orderbook("nonexistent")
@@ -456,8 +491,11 @@ class TestErrorHandling:
         )
 
         order = Order(
-            order_id="test", contract_id="token", side=Side.YES,
-            price_cents=55, quantity=10,
+            order_id="test",
+            contract_id="token",
+            side=Side.YES,
+            price_cents=55,
+            quantity=10,
         )
         with pytest.raises(InsufficientBalanceError):
             await client.place_order(order)

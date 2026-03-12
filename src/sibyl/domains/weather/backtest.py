@@ -54,14 +54,17 @@ class WeatherBacktester:
         contract_types: list[str] | None = None,
     ) -> None:
         """Args:
-            model: WeatherPredictionModel instance.
-            min_edge_cents: Minimum edge to simulate a trade.
-            contract_types: Which types to backtest. Default: all 4.
+        model: WeatherPredictionModel instance.
+        min_edge_cents: Minimum edge to simulate a trade.
+        contract_types: Which types to backtest. Default: all 4.
         """
         self._model = model
         self._min_edge = min_edge_cents
         self._contract_types = contract_types or [
-            "daily_high", "daily_low", "precipitation", "snowfall",
+            "daily_high",
+            "daily_low",
+            "precipitation",
+            "snowfall",
         ]
 
     def run(
@@ -98,7 +101,11 @@ class WeatherBacktester:
                 actual_outcome = contract["actual_outcome"]
 
                 prediction = self._predict(
-                    city, target_date, ctype, threshold, obs,
+                    city,
+                    target_date,
+                    ctype,
+                    threshold,
+                    obs,
                 )
                 if prediction is None:
                     continue
@@ -119,19 +126,21 @@ class WeatherBacktester:
                 if edge * 100 >= self._min_edge:
                     # Buy YES if model_prob > market, NO if model_prob < market
                     if prob > market_prob:
-                        pnl = (actual_outcome * 100 - int(market_prob * 100))
+                        pnl = actual_outcome * 100 - int(market_prob * 100)
                     else:
-                        pnl = ((1 - actual_outcome) * 100 - int((1 - market_prob) * 100))
+                        pnl = (1 - actual_outcome) * 100 - int((1 - market_prob) * 100)
                     result.pnl_cents += int(pnl)
-                    result.trades.append({
-                        "city": city,
-                        "date": target_date,
-                        "type": ctype,
-                        "threshold": threshold,
-                        "prob": round(prob, 4),
-                        "outcome": actual_outcome,
-                        "pnl_cents": int(pnl),
-                    })
+                    result.trades.append(
+                        {
+                            "city": city,
+                            "date": target_date,
+                            "type": ctype,
+                            "threshold": threshold,
+                            "prob": round(prob, 4),
+                            "outcome": actual_outcome,
+                            "pnl_cents": int(pnl),
+                        }
+                    )
 
                 # Per-type accumulation
                 if ctype not in type_stats:
@@ -156,8 +165,11 @@ class WeatherBacktester:
 
         logger.info(
             "Backtest: %d contracts, %.1f%% accuracy, Brier=%.4f, PnL=%dc (%d trades)",
-            result.n_contracts, result.accuracy * 100, result.brier_score,
-            result.pnl_cents, len(result.trades),
+            result.n_contracts,
+            result.accuracy * 100,
+            result.brier_score,
+            result.pnl_cents,
+            len(result.trades),
         )
         return result
 
@@ -173,46 +185,52 @@ class WeatherBacktester:
         if "daily_high" in self._contract_types and observed_high is not None:
             # Only test thresholds near the forecast
             if forecast_high is not None:
-                thresholds = [t for t in self._HIGH_THRESHOLDS_F
-                              if abs(t - forecast_high) <= 15]
+                thresholds = [t for t in self._HIGH_THRESHOLDS_F if abs(t - forecast_high) <= 15]
             else:
                 thresholds = self._HIGH_THRESHOLDS_F
             for t in thresholds:
-                contracts.append({
-                    "contract_type": "daily_high",
-                    "threshold": t,
-                    "actual_outcome": 1 if observed_high > t else 0,
-                })
+                contracts.append(
+                    {
+                        "contract_type": "daily_high",
+                        "threshold": t,
+                        "actual_outcome": 1 if observed_high > t else 0,
+                    }
+                )
 
         if "daily_low" in self._contract_types and observed_low is not None:
             forecast_low = obs.get("forecast_low_f")
             if forecast_low is not None:
-                thresholds = [t for t in self._LOW_THRESHOLDS_F
-                              if abs(t - forecast_low) <= 15]
+                thresholds = [t for t in self._LOW_THRESHOLDS_F if abs(t - forecast_low) <= 15]
             else:
                 thresholds = self._LOW_THRESHOLDS_F
             for t in thresholds:
-                contracts.append({
-                    "contract_type": "daily_low",
-                    "threshold": t,
-                    "actual_outcome": 1 if observed_low < t else 0,
-                })
+                contracts.append(
+                    {
+                        "contract_type": "daily_low",
+                        "threshold": t,
+                        "actual_outcome": 1 if observed_low < t else 0,
+                    }
+                )
 
         if "precipitation" in self._contract_types and observed_precip is not None:
             for pt in self._PRECIP_THRESHOLDS_IN:
-                contracts.append({
-                    "contract_type": "precipitation",
-                    "threshold": pt,
-                    "actual_outcome": 1 if observed_precip > pt else 0,
-                })
+                contracts.append(
+                    {
+                        "contract_type": "precipitation",
+                        "threshold": pt,
+                        "actual_outcome": 1 if observed_precip > pt else 0,
+                    }
+                )
 
         if "snowfall" in self._contract_types and observed_snow is not None:
             for st in self._SNOW_THRESHOLDS_IN:
-                contracts.append({
-                    "contract_type": "snowfall",
-                    "threshold": st,
-                    "actual_outcome": 1 if observed_snow > st else 0,
-                })
+                contracts.append(
+                    {
+                        "contract_type": "snowfall",
+                        "threshold": st,
+                        "actual_outcome": 1 if observed_snow > st else 0,
+                    }
+                )
 
         return contracts
 
@@ -240,12 +258,19 @@ class WeatherBacktester:
         )
 
         context_keys = [
-            "forecast_high_f", "forecast_low_f", "forecast_date",
-            "wind_speed_max_mph", "wind_gusts_max_mph",
+            "forecast_high_f",
+            "forecast_low_f",
+            "forecast_date",
+            "wind_speed_max_mph",
+            "wind_gusts_max_mph",
             "wind_direction_dominant_deg",
-            "precip_probability_max", "precip_probability_mean",
-            "precip_sum_in", "snowfall_sum_in", "precip_hours",
-            "apparent_temp_max_f", "apparent_temp_min_f",
+            "precip_probability_max",
+            "precip_probability_mean",
+            "precip_sum_in",
+            "snowfall_sum_in",
+            "precip_hours",
+            "apparent_temp_max_f",
+            "apparent_temp_min_f",
         ]
         context = {k: obs.get(k) for k in context_keys if obs.get(k) is not None}
 

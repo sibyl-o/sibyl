@@ -12,6 +12,7 @@ from sibyl.monitoring.cusum_detector import CUSUMConfig, CUSUMDetector
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _feed(detector: CUSUMDetector, values: list[float]) -> list[bool]:
     """Feed a sequence of values, returning per-observation break flags."""
     return [detector.update(v) for v in values]

@@ -87,7 +87,7 @@ class TestPnLCashArithmetic:
         """Cash + unrealized = initial + realized when mark-to-market."""
         tracker = PnLTracker(initial_equity_cents=50_000)
         tracker.record_fill("A", Side.YES, 60, 50)  # Buy 50 @60
-        tracker.record_fill("A", Side.NO, 35, 30)   # Close 30 via NO@35 → exit=65
+        tracker.record_fill("A", Side.NO, 35, 30)  # Close 30 via NO@35 → exit=65
 
         # cash = 50000 - 60*50 + 65*30 = 50000 - 3000 + 1950 = 48950
         assert tracker._cash_cents == 48_950
@@ -118,6 +118,7 @@ class TestDualExecutorConcurrent:
                 strategy="test",
                 metadata={"target_exchange": exchange},
             )
+
         return _make
 
     @pytest.mark.asyncio
@@ -134,10 +135,12 @@ class TestDualExecutorConcurrent:
         poly_exec.submit_signals = AsyncMock(return_value=[p_order])
 
         dual = DualExchangeExecutor(kalshi_exec, poly_exec)
-        results = await dual.submit_signals([
-            make_signal("kalshi"),
-            make_signal("polymarket"),
-        ])
+        results = await dual.submit_signals(
+            [
+                make_signal("kalshi"),
+                make_signal("polymarket"),
+            ]
+        )
 
         assert len(results) == 2
         kalshi_exec.submit_signals.assert_awaited_once()
@@ -503,13 +506,20 @@ class TestEnsembleConcurrent:
 
         strat1 = MagicMock()
         strat1.name = "s1"
-        strat1.on_market_data = AsyncMock(return_value=[
-            Signal(
-                contract_id="X", side=Side.YES, quantity=5,
-                price_cents=50, edge_cents=5, model_prob=0.55,
-                confidence=0.8, strategy="s1",
-            ),
-        ])
+        strat1.on_market_data = AsyncMock(
+            return_value=[
+                Signal(
+                    contract_id="X",
+                    side=Side.YES,
+                    quantity=5,
+                    price_cents=50,
+                    edge_cents=5,
+                    model_prob=0.55,
+                    confidence=0.8,
+                    strategy="s1",
+                ),
+            ]
+        )
 
         strat2 = MagicMock()
         strat2.name = "s2"
@@ -517,21 +527,33 @@ class TestEnsembleConcurrent:
 
         strat3 = MagicMock()
         strat3.name = "s3"
-        strat3.on_market_data = AsyncMock(return_value=[
-            Signal(
-                contract_id="X", side=Side.YES, quantity=3,
-                price_cents=48, edge_cents=3, model_prob=0.53,
-                confidence=0.7, strategy="s3",
-            ),
-        ])
+        strat3.on_market_data = AsyncMock(
+            return_value=[
+                Signal(
+                    contract_id="X",
+                    side=Side.YES,
+                    quantity=3,
+                    price_cents=48,
+                    edge_cents=3,
+                    model_prob=0.53,
+                    confidence=0.7,
+                    strategy="s3",
+                ),
+            ]
+        )
 
         ensemble = SignalEnsembleStrategy(
             [strat1, strat2, strat3],
             EnsembleConfig(min_agreement=0.5),
         )
-        md = MarketData(contract_id="X", last_price_cents=50,
-                        yes_bid_cents=49, yes_ask_cents=51,
-                        volume_24h=100, open_interest=0)
+        md = MarketData(
+            contract_id="X",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
+        )
 
         signals = await ensemble.on_market_data("X", md)
         # 2/3 strategies agree on YES (strat2 failed) → above 0.5 threshold
@@ -649,9 +671,11 @@ class TestReconciliationAlert:
         from sibyl.execution.reconciliation import Reconciler
 
         client = MagicMock()
-        client.get_positions = AsyncMock(return_value=[
-            Position(contract_id="X", side=Side.YES, quantity=10, avg_entry_cents=50),
-        ])
+        client.get_positions = AsyncMock(
+            return_value=[
+                Position(contract_id="X", side=Side.YES, quantity=10, avg_entry_cents=50),
+            ]
+        )
 
         alert_mgr = MagicMock()
         alert_mgr.alert = MagicMock()
@@ -700,17 +724,24 @@ class TestLiquidityLinearScaling:
         """Spread at exactly scale_threshold_pct → scale near 1.0."""
         from sibyl.risk.liquidity_gate import LiquidityConfig, LiquidityGate
 
-        gate = LiquidityGate(LiquidityConfig(
-            scale_threshold_pct=0.08,
-            max_spread_pct=0.15,
-            scale_factor=0.5,
-            min_depth_contracts=1,
-        ))
+        gate = LiquidityGate(
+            LiquidityConfig(
+                scale_threshold_pct=0.08,
+                max_spread_pct=0.15,
+                scale_factor=0.5,
+                min_depth_contracts=1,
+            )
+        )
 
         signal = Signal(
-            contract_id="X", side=Side.YES, quantity=10,
-            price_cents=50, edge_cents=5, model_prob=0.55,
-            confidence=0.8, strategy="test",
+            contract_id="X",
+            side=Side.YES,
+            quantity=10,
+            price_cents=50,
+            edge_cents=5,
+            model_prob=0.55,
+            confidence=0.8,
+            strategy="test",
         )
 
         # Spread at 8.1% of mid (just above threshold)
@@ -730,17 +761,24 @@ class TestLiquidityLinearScaling:
         """Spread just below max → scale near scale_factor."""
         from sibyl.risk.liquidity_gate import LiquidityConfig, LiquidityGate
 
-        gate = LiquidityGate(LiquidityConfig(
-            scale_threshold_pct=0.08,
-            max_spread_pct=0.15,
-            scale_factor=0.5,
-            min_depth_contracts=1,
-        ))
+        gate = LiquidityGate(
+            LiquidityConfig(
+                scale_threshold_pct=0.08,
+                max_spread_pct=0.15,
+                scale_factor=0.5,
+                min_depth_contracts=1,
+            )
+        )
 
         signal = Signal(
-            contract_id="X", side=Side.YES, quantity=10,
-            price_cents=50, edge_cents=5, model_prob=0.55,
-            confidence=0.8, strategy="test",
+            contract_id="X",
+            side=Side.YES,
+            quantity=10,
+            price_cents=50,
+            edge_cents=5,
+            model_prob=0.55,
+            confidence=0.8,
+            strategy="test",
         )
 
         # Spread at ~14% of mid (just below 15% max)
@@ -782,9 +820,14 @@ class TestCVaRInfiniteMean:
         gate._estimator._n_total = 100
 
         signal = Signal(
-            contract_id="X", side=Side.YES, quantity=10,
-            price_cents=50, edge_cents=5, model_prob=0.55,
-            confidence=0.8, strategy="test",
+            contract_id="X",
+            side=Side.YES,
+            quantity=10,
+            price_cents=50,
+            edge_cents=5,
+            model_prob=0.55,
+            confidence=0.8,
+            strategy="test",
         )
 
         result = gate.check(signal)

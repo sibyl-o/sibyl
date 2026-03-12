@@ -239,7 +239,9 @@ class TestNFLDatabase:
 
         assert result == mock_df
         mock_pd.read_sql_query.assert_called_once_with(
-            "SELECT * FROM test", mock_conn, params=("param",),
+            "SELECT * FROM test",
+            mock_conn,
+            params=("param",),
         )
         mock_pool.putconn.assert_called_once_with(mock_conn)
 

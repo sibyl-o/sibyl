@@ -103,12 +103,14 @@ class EconomicsPredictionModel(PredictionModel):
                     self._per_indicator_experts[indicator] = expert
                     logger.info(
                         "Loaded per-indicator Bayesian expert for %s from %s",
-                        indicator, ind_dir,
+                        indicator,
+                        ind_dir,
                     )
                 except Exception:
                     logger.warning(
                         "Failed to load per-indicator expert for %s",
-                        indicator, exc_info=True,
+                        indicator,
+                        exc_info=True,
                     )
 
     def _load_distribution_model(self) -> None:
@@ -166,14 +168,20 @@ class EconomicsPredictionModel(PredictionModel):
         return features
 
     def predict(
-        self, contract_id: str, metadata: ContractMetadata, **context: Any,
+        self,
+        contract_id: str,
+        metadata: ContractMetadata,
+        **context: Any,
     ) -> float:
         """Produce probability estimate for an economics contract."""
         result = self.predict_full(contract_id, metadata, **context)
         return float(result["probability"])
 
     def predict_full(
-        self, contract_id: str, metadata: ContractMetadata, **context: Any,
+        self,
+        contract_id: str,
+        metadata: ContractMetadata,
+        **context: Any,
     ) -> dict[str, Any]:
         """Produce full prediction with confidence."""
         macro = context.get("macro")
@@ -182,7 +190,8 @@ class EconomicsPredictionModel(PredictionModel):
         prior_surprise = context.get("prior_surprise")
 
         features = self._extractor.extract(
-            macro, as_of,
+            macro,
+            as_of,
             prior_value=prior_value,
             prior_surprise=prior_surprise,
             nowcast_data=context.get("nowcast_data"),
@@ -207,7 +216,8 @@ class EconomicsPredictionModel(PredictionModel):
             assert per_ind_expert is not None
             try:
                 p = per_ind_expert.predict_bracket(
-                    features, per_ind_expert.feature_names,
+                    features,
+                    per_ind_expert.feature_names,
                     lower=threshold if direction != "below" else None,
                     upper=threshold if direction == "below" else None,
                 )
@@ -222,7 +232,8 @@ class EconomicsPredictionModel(PredictionModel):
             except Exception:
                 logger.warning(
                     "Per-indicator expert failed for %s, falling back",
-                    indicator, exc_info=True,
+                    indicator,
+                    exc_info=True,
                 )
 
         # Non-bracket indicators: route directly (not CDF-priceable)
@@ -235,7 +246,10 @@ class EconomicsPredictionModel(PredictionModel):
         else:
             # Try distribution-based pricing first (for bracket contracts)
             dist_prob = self._predict_distribution(
-                indicator, features, threshold, direction,
+                indicator,
+                features,
+                threshold,
+                direction,
             )
 
             if dist_prob is not None:
@@ -278,7 +292,8 @@ class EconomicsPredictionModel(PredictionModel):
         if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
             try:
                 bayesian_prob = self._bayesian_expert.predict_single(
-                    features, self._bayesian_expert.feature_names,
+                    features,
+                    self._bayesian_expert.feature_names,
                 )
                 prob = 0.5 * prob + 0.5 * bayesian_prob
                 model_type = "rule_based+bayesian"
@@ -311,7 +326,9 @@ class EconomicsPredictionModel(PredictionModel):
         return result
 
     def _predict_rate_cuts(
-        self, features: dict[str, float], threshold: float | None,
+        self,
+        features: dict[str, float],
+        threshold: float | None,
     ) -> float:
         """Predict probability of N or more rate cuts.
 
@@ -390,9 +407,9 @@ class EconomicsPredictionModel(PredictionModel):
         # Rising breakevens = market expects higher inflation.
         if not math.isnan(breakeven_10y):
             if breakeven_10y > 2.8:
-                adjustments.append(0.08)   # Elevated inflation expectations
+                adjustments.append(0.08)  # Elevated inflation expectations
             elif breakeven_10y > 2.4:
-                adjustments.append(0.04)   # Above-target expectations
+                adjustments.append(0.04)  # Above-target expectations
             elif breakeven_10y < 1.8:
                 adjustments.append(-0.06)  # Well-anchored expectations
 
@@ -400,7 +417,7 @@ class EconomicsPredictionModel(PredictionModel):
             be_change = features.get("breakeven_change_30d", float("nan"))
             if not math.isnan(be_change):
                 if be_change > 0.15:
-                    adjustments.append(0.04)   # Rising inflation expectations
+                    adjustments.append(0.04)  # Rising inflation expectations
                 elif be_change < -0.15:
                     adjustments.append(-0.04)  # Falling inflation expectations
 
@@ -489,7 +506,7 @@ class EconomicsPredictionModel(PredictionModel):
             ism_change = features.get("ism_change", float("nan"))
             if not math.isnan(ism_change):
                 if ism_change > 1.0:
-                    adjustments.append(0.06)   # Rising manufacturing
+                    adjustments.append(0.06)  # Rising manufacturing
                 elif ism_change < -1.0:
                     adjustments.append(-0.06)  # Declining manufacturing
 
@@ -552,14 +569,14 @@ class EconomicsPredictionModel(PredictionModel):
             elif icsa_4wk > 300:
                 adjustments.append(-0.06)  # Elevated claims
             elif icsa_4wk < 200:
-                adjustments.append(0.06)   # Very tight labor market
+                adjustments.append(0.06)  # Very tight labor market
 
         # ICSA change: accelerating claims = additional negative signal
         if not math.isnan(icsa_change):
             if icsa_change > 30:
                 adjustments.append(-0.05)  # Claims accelerating
             elif icsa_change < -30:
-                adjustments.append(0.04)   # Claims improving
+                adjustments.append(0.04)  # Claims improving
 
         # Prior payrolls momentum (strong hiring tends to persist)
         if not math.isnan(prior_payrolls):
@@ -604,7 +621,9 @@ class EconomicsPredictionModel(PredictionModel):
         return prob
 
     def _predict_fed_decision(
-        self, features: dict[str, float], extra: dict,
+        self,
+        features: dict[str, float],
+        extra: dict,
     ) -> float:
         """Predict probability of a specific Fed decision (hold/cut/hike).
 
@@ -663,7 +682,9 @@ class EconomicsPredictionModel(PredictionModel):
             return prob
 
     def _predict_fed_combo(
-        self, features: dict[str, float], extra: dict,
+        self,
+        features: dict[str, float],
+        extra: dict,
     ) -> float:
         """Predict probability of a combined Fed decision + dissent outcome.
 
@@ -705,7 +726,9 @@ class EconomicsPredictionModel(PredictionModel):
         return p_decision * p_dissent
 
     def _predict_cpi_max_yoy(
-        self, features: dict[str, float], extra: dict,
+        self,
+        features: dict[str, float],
+        extra: dict,
     ) -> float:
         """Predict P(max CPI YoY > threshold over remaining year).
 
@@ -752,6 +775,7 @@ class EconomicsPredictionModel(PredictionModel):
 
         # Remaining months in the year (approximate)
         from datetime import datetime as dt
+
         now = dt.now()
         if year > now.year:
             remaining_months = 12

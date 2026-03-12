@@ -102,9 +102,7 @@ class NFLPredictionModel(PredictionModel):
         try:
             import xgboost as xgb
         except ImportError:
-            logger.warning(
-                "xgboost not installed. Install with: pip install 'sibyl[nfl]'"
-            )
+            logger.warning("xgboost not installed. Install with: pip install 'sibyl[nfl]'")
             return
 
         try:
@@ -134,6 +132,7 @@ class NFLPredictionModel(PredictionModel):
             venn_path = model_path / "venn_abers.json"
             if venn_path.exists():
                 from sibyl.learning.venn_abers import VennAbersCalibrator
+
                 self._venn_abers = VennAbersCalibrator.load(venn_path)
                 logger.info("Venn-ABERS calibrator loaded")
 
@@ -141,6 +140,7 @@ class NFLPredictionModel(PredictionModel):
             beta_path = model_path / "beta_cal.json"
             if beta_path.exists():
                 from sibyl.learning.beta_calibration import BetaCalibrator
+
                 self._beta_cal = BetaCalibrator.load(beta_path)
                 logger.info("Beta calibrator loaded")
 
@@ -160,6 +160,7 @@ class NFLPredictionModel(PredictionModel):
             if (bayesian_dir / "posterior.json").exists():
                 try:
                     from sibyl.domains.nfl.bayesian_expert import NFLBayesianExpert
+
                     self._bayesian_expert = NFLBayesianExpert.load(bayesian_dir)
                     logger.info("NFL Bayesian expert loaded from %s", bayesian_dir)
                 except Exception:
@@ -168,7 +169,10 @@ class NFLPredictionModel(PredictionModel):
             self._loaded = True
             logger.info(
                 "Loaded NFL models from %s (%d features, spread_std=%.1f, total_std=%.1f)",
-                model_path, len(self._feature_names), self._spread_std, self._total_std,
+                model_path,
+                len(self._feature_names),
+                self._spread_std,
+                self._total_std,
             )
 
         except Exception:
@@ -248,7 +252,8 @@ class NFLPredictionModel(PredictionModel):
                     bay_features["_home_team"] = home_team
                     bay_features["_away_team"] = away_team
                     bayesian_prob = self._bayesian_expert.predict_single(
-                        bay_features, self._bayesian_expert.feature_names,
+                        bay_features,
+                        self._bayesian_expert.feature_names,
                     )
                     home_win_prob = 0.6 * home_win_prob + 0.4 * bayesian_prob
                 except Exception:
@@ -256,8 +261,11 @@ class NFLPredictionModel(PredictionModel):
 
             # Convert to contract probability
             prob = self._contract_probability(
-                metadata.contract_type, metadata,
-                home_win_prob, home_spread, total_points,
+                metadata.contract_type,
+                metadata,
+                home_win_prob,
+                home_spread,
+                total_points,
             )
 
             if self.calibration_tracker is not None:
@@ -302,6 +310,7 @@ class NFLPredictionModel(PredictionModel):
         """Get features from the orchestrator, creating it lazily."""
         if self._feature_extractor is None:
             from sibyl.domains.nfl.features.extractor import NFLFeatureExtractor
+
             self._feature_extractor = NFLFeatureExtractor(self._db)
         result = self._feature_extractor.extract(home_team, away_team, season, week or 1)
         return dict(result)

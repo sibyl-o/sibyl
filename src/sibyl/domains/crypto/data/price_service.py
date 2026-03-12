@@ -94,9 +94,7 @@ class CryptoPriceService:
 
         df = self._cache.get(asset)
         if df is None or df.empty:
-            return pd.DataFrame(
-                columns=["timestamp", "open", "high", "low", "close", "volume"]
-            )
+            return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
 
         return df.tail(lookback_bars).reset_index(drop=True)
 
@@ -126,7 +124,9 @@ class CryptoPriceService:
             start = last_ts.to_pydatetime()
 
         bars = await self._fetcher.fetch_klines(
-            asset, self._interval, start=start,
+            asset,
+            self._interval,
+            start=start,
         )
 
         if bars:
@@ -155,7 +155,9 @@ class CryptoPriceService:
     # ── Supplementary data access ─────────────────────────
 
     def get_funding_rates(
-        self, asset: str, lookback_bars: int = 100,
+        self,
+        asset: str,
+        lookback_bars: int = 100,
     ) -> pd.DataFrame:
         """Get cached funding rates for an asset."""
         asset = asset.upper()
@@ -168,7 +170,9 @@ class CryptoPriceService:
         return df.tail(lookback_bars).reset_index(drop=True)
 
     def get_open_interest(
-        self, asset: str, lookback_bars: int = 100,
+        self,
+        asset: str,
+        lookback_bars: int = 100,
     ) -> pd.DataFrame:
         """Get cached open interest for an asset."""
         asset = asset.upper()
@@ -325,24 +329,15 @@ class CryptoPriceService:
         result: dict[str, float | None] = {}
 
         # OHLCV: use most recent refresh across all assets
-        ohlcv_ages = [
-            (now - ts).total_seconds()
-            for ts in self._last_refresh.values()
-        ]
+        ohlcv_ages = [(now - ts).total_seconds() for ts in self._last_refresh.values()]
         result["ohlcv"] = min(ohlcv_ages) if ohlcv_ages else None
 
         # Derivatives
-        deriv_ages = [
-            (now - ts).total_seconds()
-            for ts in self._last_refresh_derivatives.values()
-        ]
+        deriv_ages = [(now - ts).total_seconds() for ts in self._last_refresh_derivatives.values()]
         result["derivatives"] = min(deriv_ages) if deriv_ages else None
 
         # IV
-        iv_ages = [
-            (now - ts).total_seconds()
-            for ts in self._last_refresh_iv.values()
-        ]
+        iv_ages = [(now - ts).total_seconds() for ts in self._last_refresh_iv.values()]
         result["iv"] = min(iv_ages) if iv_ages else None
 
         # Macro

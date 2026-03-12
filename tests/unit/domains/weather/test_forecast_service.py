@@ -44,7 +44,6 @@ def service(tmp_path):
 
 
 class TestWeatherForecastService:
-
     def test_init_defaults(self, service):
         assert service.forecast_count == 0
         assert service.last_refresh is None
@@ -69,8 +68,10 @@ class TestWeatherForecastService:
     async def test_refresh_skips_none_forecasts(self, service):
         """Forecasts with None high should not be cached."""
         none_forecast = ForecastData(
-            city="CHI", target_date="2026-01-15",
-            forecast_high_f=None, forecast_low_f=None,
+            city="CHI",
+            target_date="2026-01-15",
+            forecast_high_f=None,
+            forecast_low_f=None,
             forecast_date="",
         )
         mock_fetcher = MagicMock()

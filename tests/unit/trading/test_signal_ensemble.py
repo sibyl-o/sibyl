@@ -38,7 +38,11 @@ class FakeStrategy:
         return [s for s in self._signals if s.contract_id == contract_id]
 
     async def on_fill(
-        self, contract_id: str, side: str, price_cents: int, quantity: int,
+        self,
+        contract_id: str,
+        side: str,
+        price_cents: int,
+        quantity: int,
     ) -> None:
         self.fill_calls.append((contract_id, side, price_cents, quantity))
 
@@ -199,12 +203,20 @@ class TestSignalCombination:
     async def test_confidence_weighted_combination(self) -> None:
         """Verify quantity/price/confidence weighting with unequal confidences."""
         sig1 = make_signal(
-            strategy="s1", confidence=0.9, quantity=20, price_cents=60,
-            model_prob=0.70, edge_cents=10,
+            strategy="s1",
+            confidence=0.9,
+            quantity=20,
+            price_cents=60,
+            model_prob=0.70,
+            edge_cents=10,
         )
         sig2 = make_signal(
-            strategy="s2", confidence=0.1, quantity=10, price_cents=40,
-            model_prob=0.50, edge_cents=2,
+            strategy="s2",
+            confidence=0.1,
+            quantity=10,
+            price_cents=40,
+            model_prob=0.50,
+            edge_cents=2,
         )
 
         s1 = FakeStrategy("s1", [sig1])
@@ -403,12 +415,19 @@ class TestMultipleContracts:
     async def test_different_sides_not_combined(self) -> None:
         """YES and NO signals for same contract stay separate."""
         sig_yes = make_signal(
-            contract_id="TEST-1", side=Side.YES, strategy="s1",
-            edge_cents=5, confidence=0.7,
+            contract_id="TEST-1",
+            side=Side.YES,
+            strategy="s1",
+            edge_cents=5,
+            confidence=0.7,
         )
         sig_no = make_signal(
-            contract_id="TEST-1", side=Side.NO, strategy="s2",
-            edge_cents=3, confidence=0.6, price_cents=50,
+            contract_id="TEST-1",
+            side=Side.NO,
+            strategy="s2",
+            edge_cents=3,
+            confidence=0.6,
+            price_cents=50,
         )
 
         s1 = FakeStrategy("s1", [sig_yes])
@@ -491,12 +510,20 @@ class TestEqualWeighted:
     async def test_equal_weighted_combination(self) -> None:
         """combination_method='equal_weighted' ignores confidence for weighting."""
         sig1 = make_signal(
-            strategy="s1", confidence=0.9, quantity=20, price_cents=60,
-            model_prob=0.80, edge_cents=10,
+            strategy="s1",
+            confidence=0.9,
+            quantity=20,
+            price_cents=60,
+            model_prob=0.80,
+            edge_cents=10,
         )
         sig2 = make_signal(
-            strategy="s2", confidence=0.1, quantity=10, price_cents=40,
-            model_prob=0.40, edge_cents=2,
+            strategy="s2",
+            confidence=0.1,
+            quantity=10,
+            price_cents=40,
+            model_prob=0.40,
+            edge_cents=2,
         )
 
         s1 = FakeStrategy("s1", [sig1])
@@ -530,12 +557,20 @@ class TestZeroConfidence:
     async def test_zero_confidence_fallback(self) -> None:
         """Zero confidence across all strategies -> equal weighting fallback."""
         sig1 = make_signal(
-            strategy="s1", confidence=0.0, quantity=20, price_cents=60,
-            model_prob=0.80, edge_cents=5,
+            strategy="s1",
+            confidence=0.0,
+            quantity=20,
+            price_cents=60,
+            model_prob=0.80,
+            edge_cents=5,
         )
         sig2 = make_signal(
-            strategy="s2", confidence=0.0, quantity=10, price_cents=40,
-            model_prob=0.40, edge_cents=3,
+            strategy="s2",
+            confidence=0.0,
+            quantity=10,
+            price_cents=40,
+            model_prob=0.40,
+            edge_cents=3,
         )
 
         s1 = FakeStrategy("s1", [sig1])
@@ -580,9 +615,12 @@ class TestErrorHandling:
         sig = make_signal(strategy="good", edge_cents=5, confidence=0.7)
         good = FakeStrategy("good", [sig])
         bad = ErrorStrategy("bad")
-        also_good = FakeStrategy("also_good", [
-            make_signal(strategy="also_good", edge_cents=3, confidence=0.6),
-        ])
+        also_good = FakeStrategy(
+            "also_good",
+            [
+                make_signal(strategy="also_good", edge_cents=3, confidence=0.6),
+            ],
+        )
         ens = SignalEnsembleStrategy(strategies=[good, bad, also_good])
 
         result = await ens.on_market_data("TEST-1", _md())

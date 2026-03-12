@@ -78,14 +78,16 @@ def _make_prices_df(
 
     timestamps = [start + timedelta(days=i) for i in range(n)]
 
-    return pd.DataFrame({
-        "timestamp": pd.to_datetime(timestamps),
-        "open": open_,
-        "high": high,
-        "low": low,
-        "close": close,
-        "volume": volume,
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(timestamps),
+            "open": open_,
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": volume,
+        }
+    )
 
 
 # ===========================================================================
@@ -133,7 +135,9 @@ class TestContractLifecycleClassify:
     def test_discovery_in_early_midlife(self) -> None:
         """After opening phase, within discovery_fraction of mid-life."""
         config = ContractLifecycleConfig(
-            opening_hours=10, terminal_hours=10, discovery_fraction=0.4,
+            opening_hours=10,
+            terminal_hours=10,
+            discovery_fraction=0.4,
         )
         model = ContractLifecycleModel(config)
         # Total lifetime = 100, mid-life = 100 - 10 - 10 = 80
@@ -145,7 +149,9 @@ class TestContractLifecycleClassify:
     def test_mature_in_late_midlife(self) -> None:
         """Past the discovery boundary but before terminal."""
         config = ContractLifecycleConfig(
-            opening_hours=10, terminal_hours=10, discovery_fraction=0.4,
+            opening_hours=10,
+            terminal_hours=10,
+            discovery_fraction=0.4,
         )
         model = ContractLifecycleModel(config)
         # Total lifetime = 100, mid-life = 80, discovery_boundary = 32
@@ -156,7 +162,8 @@ class TestContractLifecycleClassify:
     def test_terminal_takes_priority_over_opening(self) -> None:
         """Very short-lived contract: terminal wins over opening."""
         config = ContractLifecycleConfig(
-            opening_hours=24, terminal_hours=4,
+            opening_hours=24,
+            terminal_hours=4,
         )
         model = ContractLifecycleModel(config)
         # Contract is both newly listed AND near settlement
@@ -200,10 +207,14 @@ class TestContractLifecycleFeatures:
         """Price at 50 (maximum uncertainty) should converge slower than 90."""
         model = ContractLifecycleModel()
         feat_50 = model.extract_features(
-            hours_listed=50, hours_to_settlement=50, current_price=50,
+            hours_listed=50,
+            hours_to_settlement=50,
+            current_price=50,
         )
         feat_90 = model.extract_features(
-            hours_listed=50, hours_to_settlement=50, current_price=90,
+            hours_listed=50,
+            hours_to_settlement=50,
+            current_price=90,
         )
         # Price at 90 is closer to boundary -> higher convergence rate
         assert feat_90.convergence_rate > feat_50.convergence_rate
@@ -225,21 +236,28 @@ class TestContractLifecycleFeatures:
     def test_volume_lifecycle_ratio_nan_without_history(self) -> None:
         model = ContractLifecycleModel()
         features = model.extract_features(
-            hours_listed=50, hours_to_settlement=50, current_price=60,
+            hours_listed=50,
+            hours_to_settlement=50,
+            current_price=60,
         )
         assert math.isnan(features.volume_lifecycle_ratio)
 
     def test_features_as_dict_keys(self) -> None:
         model = ContractLifecycleModel()
         features = model.extract_features(
-            hours_listed=50, hours_to_settlement=50, current_price=65,
+            hours_listed=50,
+            hours_to_settlement=50,
+            current_price=65,
             volume_history=[100, 200, 500],
         )
         d = model.features_as_dict(features)
         expected_keys = {
-            "lifecycle_stage", "lifecycle_time_frac",
-            "lifecycle_convergence_rate", "lifecycle_terminal_proximity",
-            "lifecycle_volume_ratio", "lifecycle_opening_premium",
+            "lifecycle_stage",
+            "lifecycle_time_frac",
+            "lifecycle_convergence_rate",
+            "lifecycle_terminal_proximity",
+            "lifecycle_volume_ratio",
+            "lifecycle_opening_premium",
         }
         assert set(d.keys()) == expected_keys
 
@@ -511,7 +529,9 @@ class TestCryptoSeasonalityFeatures:
             assert -1.0 <= val <= 1.0, f"{name}={val} not in [-1, 1]"
 
     def test_return_zscores_nan_with_insufficient_data(
-        self, extractor: CryptoFeatureExtractor, meta: ContractMetadata,
+        self,
+        extractor: CryptoFeatureExtractor,
+        meta: ContractMetadata,
     ) -> None:
         """With only 5 rows, z-scores should be NaN (need >= _bars(30))."""
         short_df = _make_prices_df(n=5, seed=42)
@@ -536,7 +556,8 @@ class TestCryptoSeasonalityFeatures:
             assert math.isfinite(val), f"{name}={val} is not finite"
 
     def test_total_feature_count_is_113(
-        self, extractor: CryptoFeatureExtractor,
+        self,
+        extractor: CryptoFeatureExtractor,
     ) -> None:
         names = extractor.feature_names()
         assert len(names) == 197, f"Expected 197 features, got {len(names)}"
@@ -578,9 +599,12 @@ class TestVarianceRatioInsufficientData:
 
     def test_constant_prices_return_none(self) -> None:
         """Constant prices => zero variance => returns None."""
-        vr = VarianceRatioTest(VarianceRatioConfig(
-            periods=[2, 5], min_observations=10,
-        ))
+        vr = VarianceRatioTest(
+            VarianceRatioConfig(
+                periods=[2, 5],
+                min_observations=10,
+            )
+        )
         prices = np.full(100, 50.0)
         result = vr.test(prices)
         assert result is None
@@ -596,9 +620,12 @@ class TestVarianceRatioRandomWalk:
         log_prices = np.cumsum(np.concatenate([[np.log(100)], log_returns]))
         prices = np.exp(log_prices)
 
-        vr = VarianceRatioTest(VarianceRatioConfig(
-            periods=[2, 5, 10], min_observations=50,
-        ))
+        vr = VarianceRatioTest(
+            VarianceRatioConfig(
+                periods=[2, 5, 10],
+                min_observations=50,
+            )
+        )
         result = vr.test(prices)
         assert result is not None
 
@@ -622,9 +649,12 @@ class TestVarianceRatioTrending:
         log_prices = np.cumsum(np.concatenate([[np.log(100)], returns]))
         prices = np.exp(log_prices)
 
-        vr = VarianceRatioTest(VarianceRatioConfig(
-            periods=[2, 5, 10], min_observations=50,
-        ))
+        vr = VarianceRatioTest(
+            VarianceRatioConfig(
+                periods=[2, 5, 10],
+                min_observations=50,
+            )
+        )
         result = vr.test(prices)
         assert result is not None
 
@@ -642,9 +672,12 @@ class TestVarianceRatioTrending:
         log_prices = np.cumsum(np.concatenate([[np.log(100)], returns]))
         prices = np.exp(log_prices)
 
-        vr = VarianceRatioTest(VarianceRatioConfig(
-            periods=[2, 5, 10], min_observations=50,
-        ))
+        vr = VarianceRatioTest(
+            VarianceRatioConfig(
+                periods=[2, 5, 10],
+                min_observations=50,
+            )
+        )
         result = vr.test(prices)
         assert result is not None
         # is_trending requires |z*| > 1.96 for majority — the flag is
@@ -670,9 +703,12 @@ class TestVarianceRatioMeanReverting:
         # Ensure all positive
         prices = np.maximum(prices, 1.0)
 
-        vr = VarianceRatioTest(VarianceRatioConfig(
-            periods=[2, 5, 10], min_observations=50,
-        ))
+        vr = VarianceRatioTest(
+            VarianceRatioConfig(
+                periods=[2, 5, 10],
+                min_observations=50,
+            )
+        )
         result = vr.test(prices)
         assert result is not None
 
@@ -688,9 +724,12 @@ class TestVarianceRatioMeanReverting:
             prices[i] = 50.0 + 0.5 * (50.0 - prices[i - 1]) + rng.normal(0, 0.5)
         prices = np.maximum(prices, 1.0)
 
-        vr = VarianceRatioTest(VarianceRatioConfig(
-            periods=[2, 5, 10], min_observations=50,
-        ))
+        vr = VarianceRatioTest(
+            VarianceRatioConfig(
+                periods=[2, 5, 10],
+                min_observations=50,
+            )
+        )
         result = vr.test(prices)
         assert result is not None
         # Same as trending: VR < 1 is the key signal, the significance
@@ -710,9 +749,12 @@ class TestVarianceRatioStatistics:
         log_prices = np.cumsum(np.concatenate([[np.log(100)], log_returns]))
         prices = np.exp(log_prices)
 
-        vr = VarianceRatioTest(VarianceRatioConfig(
-            periods=[2, 5, 10], min_observations=50,
-        ))
+        vr = VarianceRatioTest(
+            VarianceRatioConfig(
+                periods=[2, 5, 10],
+                min_observations=50,
+            )
+        )
         result = vr.test(prices)
         assert result is not None
         return result
@@ -723,9 +765,7 @@ class TestVarianceRatioStatistics:
 
     def test_p_value_robust_in_range(self, random_walk_result: VarianceRatioResult) -> None:
         for stat in random_walk_result.ratios.values():
-            assert 0.0 <= stat.p_value_robust <= 1.0, (
-                f"p_value={stat.p_value_robust} not in [0, 1]"
-            )
+            assert 0.0 <= stat.p_value_robust <= 1.0, f"p_value={stat.p_value_robust} not in [0, 1]"
 
     def test_vrstatistic_fields_accessible(self, random_walk_result: VarianceRatioResult) -> None:
         """Verify VRStatistic named fields."""
@@ -740,10 +780,14 @@ class TestVarianceRatioStatistics:
         vr = VarianceRatioTest(VarianceRatioConfig(periods=[2, 5, 10]))
         names = vr.feature_names()
         expected = [
-            "vr_2", "vr_2_zrobust",
-            "vr_5", "vr_5_zrobust",
-            "vr_10", "vr_10_zrobust",
-            "vr_is_trending", "vr_is_mean_reverting",
+            "vr_2",
+            "vr_2_zrobust",
+            "vr_5",
+            "vr_5_zrobust",
+            "vr_10",
+            "vr_10_zrobust",
+            "vr_is_trending",
+            "vr_is_mean_reverting",
         ]
         assert names == expected
 
@@ -754,7 +798,8 @@ class TestVarianceRatioStatistics:
             assert math.isnan(val), f"{key}={val} should be NaN for None result"
 
     def test_features_as_dict_valid_result(
-        self, random_walk_result: VarianceRatioResult,
+        self,
+        random_walk_result: VarianceRatioResult,
     ) -> None:
         vr = VarianceRatioTest(VarianceRatioConfig(periods=[2, 5, 10]))
         d = vr.features_as_dict(random_walk_result)
@@ -768,9 +813,12 @@ class TestVarianceRatioStatistics:
         log_prices = np.cumsum(np.concatenate([[np.log(100)], log_returns]))
         prices = np.exp(log_prices)
 
-        vr = VarianceRatioTest(VarianceRatioConfig(
-            periods=[2, 5, 10, 20], min_observations=50,
-        ))
+        vr = VarianceRatioTest(
+            VarianceRatioConfig(
+                periods=[2, 5, 10, 20],
+                min_observations=50,
+            )
+        )
         result = vr.test(prices)
         assert result is not None
         assert len(result.ratios) == 4
@@ -781,9 +829,12 @@ class TestVarianceRatioStatistics:
         n = 200
         prices = np.exp(np.cumsum(rng.normal(0, 0.01, n)))
 
-        vr = VarianceRatioTest(VarianceRatioConfig(
-            periods=[2, 5], min_observations=50,
-        ))
+        vr = VarianceRatioTest(
+            VarianceRatioConfig(
+                periods=[2, 5],
+                min_observations=50,
+            )
+        )
         result = vr.test(prices)
         assert result is not None
         assert result.n_observations == n

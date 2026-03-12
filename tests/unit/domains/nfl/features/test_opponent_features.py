@@ -38,9 +38,7 @@ class TestOpponentFeatureExtractor:
         mock_db.fetch_one.return_value = None
         mock_db.fetch_dataframe.return_value = None
 
-        features = extractor.extract(
-            home_team="KC", away_team="DEN", season=2024, week=10
-        )
+        features = extractor.extract(home_team="KC", away_team="DEN", season=2024, week=10)
 
         # DVOA features (7)
         assert "off_epa_opponent_adjusted" in features
@@ -79,9 +77,7 @@ class TestOpponentFeatureExtractor:
         mock_db.fetch_one.return_value = None
         mock_db.fetch_dataframe.return_value = None
 
-        features = extractor.extract(
-            home_team="KC", away_team="DEN", season=2024, week=10
-        )
+        features = extractor.extract(home_team="KC", away_team="DEN", season=2024, week=10)
 
         # Core features: 7 DVOA + 15 SoV/SoS + 38 splits = 60 features
         assert len(features) >= 60
@@ -92,14 +88,10 @@ class TestOpponentFeatureExtractor:
         mock_db.fetch_one.return_value = None
         mock_db.fetch_dataframe.return_value = None
 
-        features = extractor.extract(
-            home_team="KC", away_team="DEN", season=2024, week=10
-        )
+        features = extractor.extract(home_team="KC", away_team="DEN", season=2024, week=10)
 
         for key, value in features.items():
-            assert isinstance(
-                value, (int, float)
-            ), f"{key} is not numeric: {type(value)}"
+            assert isinstance(value, (int, float)), f"{key} is not numeric: {type(value)}"
 
     def test_missing_data_defaults(self, extractor, mock_db):
         """Test that missing data returns league average defaults."""
@@ -108,9 +100,7 @@ class TestOpponentFeatureExtractor:
         mock_db.fetch_one.return_value = None
         mock_db.fetch_dataframe.return_value = None
 
-        features = extractor.extract(
-            home_team="KC", away_team="DEN", season=2024, week=10
-        )
+        features = extractor.extract(home_team="KC", away_team="DEN", season=2024, week=10)
 
         # With no data, DVOA features will show the bias from defaults
         # (pass EPA defaults to +0.05, rush to -0.05)
@@ -136,9 +126,7 @@ class TestDVOAComputation:
         league_avg = 0.00
         league_std = 0.10
 
-        dvoa = extractor._compute_dvoa_approximation(
-            team_epa_adj, league_avg, league_std
-        )
+        dvoa = extractor._compute_dvoa_approximation(team_epa_adj, league_avg, league_std)
 
         # Expected: (0.10 - 0.00) / 0.10 * 100 = 100.0
         assert abs(dvoa - 100.0) < 0.1
@@ -149,9 +137,7 @@ class TestDVOAComputation:
         league_avg = 0.00
         league_std = 0.10
 
-        dvoa = extractor._compute_dvoa_approximation(
-            team_epa_adj, league_avg, league_std
-        )
+        dvoa = extractor._compute_dvoa_approximation(team_epa_adj, league_avg, league_std)
 
         # Expected: (-0.05 - 0.00) / 0.10 * 100 = -50.0
         assert abs(dvoa - (-50.0)) < 0.1
@@ -162,9 +148,7 @@ class TestDVOAComputation:
         league_avg = 0.00
         league_std = 0.0
 
-        dvoa = extractor._compute_dvoa_approximation(
-            team_epa_adj, league_avg, league_std
-        )
+        dvoa = extractor._compute_dvoa_approximation(team_epa_adj, league_avg, league_std)
 
         # Should return 0.0 to avoid division by zero
         assert dvoa == 0.0
@@ -198,13 +182,9 @@ class TestDVOAComputation:
         # Mock the internal methods
         extractor._get_league_epa_stats = MagicMock(return_value=mock_league_stats)
         extractor._compute_team_raw_epa = MagicMock(return_value=mock_team_raw)
-        extractor._compute_opponent_defensive_epa = MagicMock(
-            return_value=mock_opp_def
-        )
+        extractor._compute_opponent_defensive_epa = MagicMock(return_value=mock_opp_def)
 
-        features = extractor.extract(
-            home_team="KC", away_team="CAR", season=2024, week=10
-        )
+        features = extractor.extract(home_team="KC", away_team="CAR", season=2024, week=10)
 
         # Expected adjusted off_epa: 0.20 - (0.00 + 0.08) = 0.12
         expected_off_epa_adj = 0.12
@@ -220,9 +200,7 @@ class TestStrengthOfSchedule:
         mock_db.fetch_one.return_value = None
         mock_db.fetch_dataframe.return_value = None
 
-        features = extractor.extract(
-            home_team="KC", away_team="DEN", season=2024, week=10
-        )
+        features = extractor.extract(home_team="KC", away_team="DEN", season=2024, week=10)
 
         # Check all SoV/SoS features exist
         sov_features = [
@@ -252,9 +230,7 @@ class TestStrengthOfSchedule:
         mock_db.fetch_one.return_value = None
         mock_db.fetch_dataframe.return_value = None
 
-        features = extractor.extract(
-            home_team="KC", away_team="DEN", season=2024, week=10
-        )
+        features = extractor.extract(home_team="KC", away_team="DEN", season=2024, week=10)
 
         # Neutral SoV features
         assert features["sov_home"] == 0.0
@@ -288,9 +264,7 @@ class TestStrengthOfSchedule:
             ]
         )
 
-        features = extractor.extract(
-            home_team="KC", away_team="CAR", season=2024, week=10
-        )
+        features = extractor.extract(home_team="KC", away_team="CAR", season=2024, week=10)
 
         # Check differentials
         assert abs(features["sov_diff"] - 0.10) < 0.01  # 0.08 - (-0.02)
@@ -344,9 +318,7 @@ class TestTemporalSafety:
 
         # Verify DB was called (implementation will query for past games only)
         assert (
-            mock_db.fetch_all.called
-            or mock_db.fetch_one.called
-            or mock_db.fetch_dataframe.called
+            mock_db.fetch_all.called or mock_db.fetch_one.called or mock_db.fetch_dataframe.called
         )
 
     def test_league_epa_stats_temporal_filter(self, extractor, mock_db):
@@ -411,9 +383,7 @@ class TestFeatureNaming:
         mock_db.fetch_one.return_value = None
         mock_db.fetch_dataframe.return_value = None
 
-        features = extractor.extract(
-            home_team="KC", away_team="DEN", season=2024, week=10
-        )
+        features = extractor.extract(home_team="KC", away_team="DEN", season=2024, week=10)
 
         dvoa_features = [
             "off_epa_opponent_adjusted",
@@ -434,9 +404,7 @@ class TestFeatureNaming:
         mock_db.fetch_one.return_value = None
         mock_db.fetch_dataframe.return_value = None
 
-        features = extractor.extract(
-            home_team="KC", away_team="DEN", season=2024, week=10
-        )
+        features = extractor.extract(home_team="KC", away_team="DEN", season=2024, week=10)
 
         # Home features should end with _home
         home_features = [k for k in features.keys() if k.endswith("_home")]
@@ -460,9 +428,7 @@ class TestOpponentAdjustedSplits:
         mock_db.fetch_one.return_value = None
         mock_db.fetch_dataframe.return_value = None
 
-        features = extractor.extract(
-            home_team="KC", away_team="DEN", season=2024, week=10
-        )
+        features = extractor.extract(home_team="KC", away_team="DEN", season=2024, week=10)
 
         # EPA by down (8)
         for play_type in ["pass", "rush"]:
@@ -471,13 +437,21 @@ class TestOpponentAdjustedSplits:
                 assert key in features, f"Missing: {key}"
 
         # Red zone (4)
-        for key in ["opp_adj_rz_td_rate", "opp_adj_rz_epa",
-                     "opp_adj_rz_pass_rate", "opp_adj_rz_rush_rate"]:
+        for key in [
+            "opp_adj_rz_td_rate",
+            "opp_adj_rz_epa",
+            "opp_adj_rz_pass_rate",
+            "opp_adj_rz_rush_rate",
+        ]:
             assert key in features, f"Missing: {key}"
 
         # Third down (4)
-        for key in ["opp_adj_3d_conv_rate", "opp_adj_3d_epa",
-                     "opp_adj_3d_pass_rate", "opp_adj_3d_rush_rate"]:
+        for key in [
+            "opp_adj_3d_conv_rate",
+            "opp_adj_3d_epa",
+            "opp_adj_3d_pass_rate",
+            "opp_adj_3d_rush_rate",
+        ]:
             assert key in features, f"Missing: {key}"
 
         # Early/late down (6)
@@ -487,22 +461,34 @@ class TestOpponentAdjustedSplits:
                 assert key in features, f"Missing: {key}"
 
         # Scoring efficiency (4)
-        for key in ["opp_adj_pts_per_drive", "opp_adj_td_rate",
-                     "opp_adj_fg_rate", "opp_adj_turnover_rate"]:
+        for key in [
+            "opp_adj_pts_per_drive",
+            "opp_adj_td_rate",
+            "opp_adj_fg_rate",
+            "opp_adj_turnover_rate",
+        ]:
             assert key in features, f"Missing: {key}"
 
         # Pass/rush ratios (4)
-        for key in ["opp_adj_pass_rate", "opp_adj_neutral_pass_rate",
-                     "opp_adj_pass_over_expected", "opp_adj_rush_efficiency"]:
+        for key in [
+            "opp_adj_pass_rate",
+            "opp_adj_neutral_pass_rate",
+            "opp_adj_pass_over_expected",
+            "opp_adj_rush_efficiency",
+        ]:
             assert key in features, f"Missing: {key}"
 
         # Home/away differentials (8)
-        for key in ["opp_adj_home_away_off_epa_diff",
-                     "opp_adj_home_away_pass_epa_diff",
-                     "opp_adj_home_away_rush_epa_diff",
-                     "opp_adj_home_away_success_rate_diff",
-                     "opp_adj_home_rz_td_rate", "opp_adj_away_rz_td_rate",
-                     "opp_adj_home_3d_conv_rate", "opp_adj_away_3d_conv_rate"]:
+        for key in [
+            "opp_adj_home_away_off_epa_diff",
+            "opp_adj_home_away_pass_epa_diff",
+            "opp_adj_home_away_rush_epa_diff",
+            "opp_adj_home_away_success_rate_diff",
+            "opp_adj_home_rz_td_rate",
+            "opp_adj_away_rz_td_rate",
+            "opp_adj_home_3d_conv_rate",
+            "opp_adj_away_3d_conv_rate",
+        ]:
             assert key in features, f"Missing: {key}"
 
     def test_split_count_is_38(self, extractor, mock_db):
@@ -511,9 +497,7 @@ class TestOpponentAdjustedSplits:
         mock_db.fetch_one.return_value = None
         mock_db.fetch_dataframe.return_value = None
 
-        features = extractor.extract(
-            home_team="KC", away_team="DEN", season=2024, week=10
-        )
+        features = extractor.extract(home_team="KC", away_team="DEN", season=2024, week=10)
 
         opp_adj_features = {k: v for k, v in features.items() if k.startswith("opp_adj_")}
         assert len(opp_adj_features) == 38
@@ -524,9 +508,7 @@ class TestOpponentAdjustedSplits:
         mock_db.fetch_one.return_value = None
         mock_db.fetch_dataframe.return_value = None
 
-        features = extractor.extract(
-            home_team="KC", away_team="DEN", season=2024, week=10
-        )
+        features = extractor.extract(home_team="KC", away_team="DEN", season=2024, week=10)
 
         for key, value in features.items():
             if key.startswith("opp_adj_"):
@@ -542,13 +524,27 @@ class TestOpponentAdjustedSplits:
             # opponent recent games
             [("2024_08_DEN_KC", 2024, 8), ("2024_07_DEN_LAC", 2024, 7)],
             # EPA by down (team offense)
-            [(1, "pass", 0.15), (1, "rush", -0.02), (2, "pass", 0.08),
-             (2, "rush", -0.05), (3, "pass", 0.12), (3, "rush", -0.08),
-             (4, "pass", 0.05), (4, "rush", -0.10)],
+            [
+                (1, "pass", 0.15),
+                (1, "rush", -0.02),
+                (2, "pass", 0.08),
+                (2, "rush", -0.05),
+                (3, "pass", 0.12),
+                (3, "rush", -0.08),
+                (4, "pass", 0.05),
+                (4, "rush", -0.10),
+            ],
             # EPA by down (opponent defense)
-            [(1, "pass", 0.05), (1, "rush", 0.0), (2, "pass", 0.03),
-             (2, "rush", -0.02), (3, "pass", 0.08), (3, "rush", -0.03),
-             (4, "pass", 0.02), (4, "rush", -0.05)],
+            [
+                (1, "pass", 0.05),
+                (1, "rush", 0.0),
+                (2, "pass", 0.03),
+                (2, "rush", -0.02),
+                (3, "pass", 0.08),
+                (3, "rush", -0.03),
+                (4, "pass", 0.02),
+                (4, "rush", -0.05),
+            ],
         ]
         # Mock remaining queries to return defaults
         mock_db.fetch_one.return_value = None
@@ -576,7 +572,11 @@ class TestOpponentAdjustedSplits:
             (0.50, 0.05, 0.50, 0.50),  # opp RZ: td_rate=0.50, epa=0.05
             None,  # 3d team
             None,  # 3d opp
-            None, None, None, None, None,  # remaining queries
+            None,
+            None,
+            None,
+            None,
+            None,  # remaining queries
         ]
         mock_db.fetch_dataframe.return_value = None
 

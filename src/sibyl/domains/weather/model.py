@@ -208,7 +208,7 @@ class WeatherPredictionModel(PredictionModel):
             "winter": (0.70, 0.30),
             "spring": (0.60, 0.40),
             "summer": (0.55, 0.45),
-            "fall":   (0.60, 0.40),
+            "fall": (0.60, 0.40),
         }
 
         # Try to load saved bias corrections
@@ -371,15 +371,24 @@ class WeatherPredictionModel(PredictionModel):
         # Route to precipitation/snowfall sub-models
         if contract_type == "snowfall":
             return self._predict_snowfall(
-                city, target_date, float(threshold), context,
+                city,
+                target_date,
+                float(threshold),
+                context,
             )
         if contract_type == "precipitation":
             return self._predict_precipitation(
-                city, target_date, float(threshold), context,
+                city,
+                target_date,
+                float(threshold),
+                context,
             )
         if contract_type == "wind_speed":
             return self._predict_wind(
-                city, target_date, float(threshold), context,
+                city,
+                target_date,
+                float(threshold),
+                context,
             )
 
         # Get forecast temperature
@@ -395,7 +404,9 @@ class WeatherPredictionModel(PredictionModel):
 
         # Apply bias correction
         corrected_temp, sigma = self._bias.correct(
-            city, forecast_temp, target_date=target_date,
+            city,
+            forecast_temp,
+            target_date=target_date,
         )
 
         if sigma <= 0:
@@ -459,7 +470,8 @@ class WeatherPredictionModel(PredictionModel):
                 self._bayesian_expert.city = city
                 self._bayesian_expert.season = bay_features["season"]
                 bayesian_prob = self._bayesian_expert.predict_single(
-                    bay_features, self._bayesian_expert.feature_names,
+                    bay_features,
+                    self._bayesian_expert.feature_names,
                 )
                 probability = 0.5 * probability + 0.5 * bayesian_prob
                 if "xgboost" in model_type:
@@ -697,14 +709,20 @@ class WeatherPredictionModel(PredictionModel):
         snow_sigma = self._precip_params.get("snow_sigma_ln", 0.9)
 
         probability = _precip_probability(
-            threshold, snowfall_in, p_zero, sigma_ln=snow_sigma,
+            threshold,
+            snowfall_in,
+            p_zero,
+            sigma_ln=snow_sigma,
         )
         model_type = "weather_snow_lognormal"
 
         # XGBoost blend if model is loaded
         xgb_prob = self._predict_xgb_precip(
-            city=city, target_date=target_date, threshold=threshold,
-            forecast_amount=snowfall_in, contract_type="snowfall",
+            city=city,
+            target_date=target_date,
+            threshold=threshold,
+            forecast_amount=snowfall_in,
+            contract_type="snowfall",
             context=context,
         )
         if xgb_prob is not None:
@@ -749,14 +767,20 @@ class WeatherPredictionModel(PredictionModel):
         rain_sigma = self._precip_params.get("rain_sigma_ln", 0.8)
 
         probability = _precip_probability(
-            threshold, precip_in, p_zero, sigma_ln=rain_sigma,
+            threshold,
+            precip_in,
+            p_zero,
+            sigma_ln=rain_sigma,
         )
         model_type = "weather_precip_lognormal"
 
         # XGBoost blend if model is loaded
         xgb_prob = self._predict_xgb_precip(
-            city=city, target_date=target_date, threshold=threshold,
-            forecast_amount=precip_in, contract_type="precipitation",
+            city=city,
+            target_date=target_date,
+            threshold=threshold,
+            forecast_amount=precip_in,
+            contract_type="precipitation",
             context=context,
         )
         if xgb_prob is not None:
@@ -803,7 +827,7 @@ class WeatherPredictionModel(PredictionModel):
         if threshold <= 0:
             probability = 0.99
         else:
-            probability = math.exp(-(threshold / lam) ** k)
+            probability = math.exp(-((threshold / lam) ** k))
 
         probability = max(0.01, min(0.99, probability))
 
@@ -821,7 +845,9 @@ class WeatherPredictionModel(PredictionModel):
 
     @staticmethod
     def _compute_confidence(
-        probability: float, sigma: float, n_obs: int,
+        probability: float,
+        sigma: float,
+        n_obs: int,
     ) -> float:
         """Compute model confidence from prediction characteristics.
 

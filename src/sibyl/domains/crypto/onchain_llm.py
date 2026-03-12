@@ -94,7 +94,8 @@ class OnChainLLMAnalyzer:
                 max_tokens=300,
                 messages=[{"role": "user", "content": prompt}],
             )
-            text = msg.content[0].text.strip()
+            text_block = next((b for b in msg.content if hasattr(b, "text")), None)
+            text = text_block.text.strip() if text_block else ""
             # Handle potential markdown code fences
             if text.startswith("```"):
                 text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
@@ -118,7 +119,8 @@ class OnChainLLMAnalyzer:
     # -- Analysis methods ----------------------------------------------------
 
     def analyze_whale_movements(
-        self, metrics: dict[str, Any],
+        self,
+        metrics: dict[str, Any],
     ) -> OnChainSignal:
         """Analyze whale transaction patterns.
 
@@ -147,9 +149,7 @@ class OnChainLLMAnalyzer:
             '"reasoning": "1 sentence"}\n'
             "Return ONLY valid JSON."
         )
-        key = hashlib.md5(
-            json.dumps(metrics, sort_keys=True, default=str).encode()
-        ).hexdigest()
+        key = hashlib.md5(json.dumps(metrics, sort_keys=True, default=str).encode()).hexdigest()
         return self._llm_analyze(prompt, f"whale_{key}")
 
     def analyze_exchange_flows(
@@ -192,9 +192,7 @@ class OnChainLLMAnalyzer:
             '"reasoning": "1 sentence"}\n'
             "Return ONLY valid JSON."
         )
-        key = hashlib.md5(
-            f"{inflow}:{outflow}:{net_flow}".encode()
-        ).hexdigest()
+        key = hashlib.md5(f"{inflow}:{outflow}:{net_flow}".encode()).hexdigest()
         return self._llm_analyze(prompt, f"flow_{key}")
 
     def analyze_network_health(
@@ -234,15 +232,14 @@ class OnChainLLMAnalyzer:
             '"reasoning": "1 sentence"}\n'
             "Return ONLY valid JSON."
         )
-        key = hashlib.md5(
-            f"{hashrate}:{active_addresses}".encode()
-        ).hexdigest()
+        key = hashlib.md5(f"{hashrate}:{active_addresses}".encode()).hexdigest()
         return self._llm_analyze(prompt, f"health_{key}")
 
     # -- Feature extraction --------------------------------------------------
 
     def extract_features(
-        self, on_chain_data: dict[str, Any],
+        self,
+        on_chain_data: dict[str, Any],
     ) -> dict[str, float]:
         """Extract all on-chain LLM features from raw metrics.
 
@@ -264,9 +261,7 @@ class OnChainLLMAnalyzer:
             ``network_health_score``.
         """
         # Whale analysis
-        whale = self.analyze_whale_movements(
-            on_chain_data.get("whale_metrics", {})
-        )
+        whale = self.analyze_whale_movements(on_chain_data.get("whale_metrics", {}))
 
         # Exchange flow
         flow = self.analyze_exchange_flows(

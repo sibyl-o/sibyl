@@ -62,9 +62,7 @@ class DenoiseConfig:
 
     window_length: int = 7  # Must be odd; higher = more smoothing
     polyorder: int = 2  # Polynomial order; 2 = quadratic (preserves curvature)
-    features: list[str] = field(
-        default_factory=lambda: list(DEFAULT_DENOISE_FEATURES)
-    )
+    features: list[str] = field(default_factory=lambda: list(DEFAULT_DENOISE_FEATURES))
     min_samples: int = 15  # Need at least this many samples to apply S-G
 
     def __post_init__(self) -> None:

@@ -113,10 +113,8 @@ class EquitiesDomainPlugin(DomainPlugin):
                     InstitutionalFetcher,
                 )
 
-                ctx["institutional_signals"] = (
-                    InstitutionalFetcher.compute_institutional_signals(
-                        institutional_df.to_dict("records")
-                    )
+                ctx["institutional_signals"] = InstitutionalFetcher.compute_institutional_signals(
+                    institutional_df.to_dict("records")
                 )
 
             short_df = store.load_short_interest(ticker)
@@ -125,10 +123,8 @@ class EquitiesDomainPlugin(DomainPlugin):
                     ShortInterestFetcher,
                 )
 
-                ctx["short_interest_signals"] = (
-                    ShortInterestFetcher.compute_short_signals(
-                        short_df.to_dict("records")
-                    )
+                ctx["short_interest_signals"] = ShortInterestFetcher.compute_short_signals(
+                    short_df.to_dict("records")
                 )
 
             estimates_df = store.load_estimates(ticker)
@@ -189,17 +185,13 @@ class EquitiesDomainPlugin(DomainPlugin):
                     CongressionalFetcher,
                 )
 
-                ctx["congressional_signals"] = (
-                    CongressionalFetcher.compute_congressional_signals(
-                        congressional_df.to_dict("records")
-                    )
+                ctx["congressional_signals"] = CongressionalFetcher.compute_congressional_signals(
+                    congressional_df.to_dict("records")
                 )
 
             price_targets_df = store.load_price_targets(ticker)
             if not price_targets_df.empty:
-                ctx["price_target_data"] = (
-                    price_targets_df.sort_values("date").iloc[-1].to_dict()
-                )
+                ctx["price_target_data"] = price_targets_df.sort_values("date").iloc[-1].to_dict()
 
             financial_scores_df = store.load_financial_scores(ticker)
             if not financial_scores_df.empty:
@@ -236,9 +228,7 @@ class EquitiesDomainPlugin(DomainPlugin):
                     CrossDomainSignalProvider,
                 )
 
-                xd_provider = CrossDomainSignalProvider(
-                    getattr(self, "_registry", None)
-                )
+                xd_provider = CrossDomainSignalProvider(getattr(self, "_registry", None))
                 xd: dict[str, Any] = {}
                 regime = xd_provider.get_economics_regime()
                 if regime:
@@ -381,7 +371,11 @@ class EquitiesDomainPlugin(DomainPlugin):
     # ------------------------------------------------------------------ #
 
     def get_insider_clusters(
-        self, ticker: str, *, window_days: int = 30, min_insiders: int = 3,
+        self,
+        ticker: str,
+        *,
+        window_days: int = 30,
+        min_insiders: int = 3,
     ) -> list:
         """Detect insider purchase clusters for a ticker.
 
@@ -402,10 +396,12 @@ class EquitiesDomainPlugin(DomainPlugin):
                 return []
 
             detector = InsiderClusterDetector(
-                window_days=window_days, min_insiders=min_insiders,
+                window_days=window_days,
+                min_insiders=min_insiders,
             )
             return detector.detect_clusters(
-                insider_df.to_dict("records"), ticker=ticker,
+                insider_df.to_dict("records"),
+                ticker=ticker,
             )
 
         except Exception:
@@ -417,7 +413,10 @@ class EquitiesDomainPlugin(DomainPlugin):
     # ------------------------------------------------------------------ #
 
     def screen_quality(
-        self, ticker: str, *, sector_median_pe: float | None = None,
+        self,
+        ticker: str,
+        *,
+        sector_median_pe: float | None = None,
     ) -> dict[str, Any]:
         """Screen a ticker against quality criteria (ROIC, Piotroski, etc.).
 
@@ -459,9 +458,19 @@ class EquitiesDomainPlugin(DomainPlugin):
             },
             "cross_sectional_alpha": {
                 "prefixes": [
-                    "ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_12m",
-                    "idio_vol", "illiquidity", "turnover", "max_ret",
-                    "dollar_volume", "high_52w_ratio", "buyback", "total_shareholder",
+                    "ret_1w",
+                    "ret_1m",
+                    "ret_3m",
+                    "ret_6m",
+                    "ret_12m",
+                    "idio_vol",
+                    "illiquidity",
+                    "turnover",
+                    "max_ret",
+                    "dollar_volume",
+                    "high_52w_ratio",
+                    "buyback",
+                    "total_shareholder",
                 ],
                 "min_count": 5,
                 "critical": False,
@@ -469,8 +478,18 @@ class EquitiesDomainPlugin(DomainPlugin):
             },
             "fundamental": {
                 "prefixes": [
-                    "pe_", "pb_", "ps_", "ev_", "roe", "roa", "roic",
-                    "margin", "revenue_", "earnings_", "debt_", "fcf_",
+                    "pe_",
+                    "pb_",
+                    "ps_",
+                    "ev_",
+                    "roe",
+                    "roa",
+                    "roic",
+                    "margin",
+                    "revenue_",
+                    "earnings_",
+                    "debt_",
+                    "fcf_",
                 ],
                 "min_count": 10,
                 "critical": True,
@@ -496,8 +515,11 @@ class EquitiesDomainPlugin(DomainPlugin):
             },
             "alternative": {
                 "prefixes": [
-                    "news_", "institutional_", "short_",
-                    "days_to_cover", "eps_revision",
+                    "news_",
+                    "institutional_",
+                    "short_",
+                    "days_to_cover",
+                    "eps_revision",
                 ],
                 "min_count": 3,
                 "critical": False,

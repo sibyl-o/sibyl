@@ -77,6 +77,7 @@ class CUSUMDetector:
     def _logit(value: float) -> float:
         """Transform price in cents (1-99) to log-odds space."""
         import math
+
         p = max(0.01, min(0.99, value / 100.0))
         return math.log(p / (1.0 - p))
 
@@ -116,7 +117,10 @@ class CUSUMDetector:
             statistic = max(self._pos, self._neg)
             logger.warning(
                 "cusum_break detected: direction=%s statistic=%.2f threshold=%.2f n=%d",
-                direction, statistic, self._config.threshold, self._n,
+                direction,
+                statistic,
+                self._config.threshold,
+                self._n,
             )
             # Reset accumulators so detection starts fresh
             self._pos = 0.0
@@ -139,7 +143,8 @@ class CUSUMDetector:
         if not still_in:
             logger.info(
                 "cusum_cooldown_expired after %.1fs (threshold=%ds)",
-                elapsed, self._config.cooldown_seconds,
+                elapsed,
+                self._config.cooldown_seconds,
             )
             # Clear so we only log once per cooldown cycle
             self._last_break_time = None

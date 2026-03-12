@@ -31,11 +31,26 @@ FRED_DATA_DIR = "data/crypto"
 # DBAA and DAAA are equities-only (corporate bond yields for credit spread).
 ALL_FRED_SERIES: list[str] = [
     # Economics domain (17)
-    "DFF", "DGS10", "DGS2", "VIXCLS", "DTWEXBGS",
-    "ICSA", "CCSA", "MANEMP", "IPMAN", "T10YIE", "T5YIFR",
-    "BAMLH0A0HYM2", "UNRATE", "CPIAUCSL", "GDPC1", "PAYEMS", "PCE",
+    "DFF",
+    "DGS10",
+    "DGS2",
+    "VIXCLS",
+    "DTWEXBGS",
+    "ICSA",
+    "CCSA",
+    "MANEMP",
+    "IPMAN",
+    "T10YIE",
+    "T5YIFR",
+    "BAMLH0A0HYM2",
+    "UNRATE",
+    "CPIAUCSL",
+    "GDPC1",
+    "PAYEMS",
+    "PCE",
     # Equities-only (2)
-    "DBAA", "DAAA",
+    "DBAA",
+    "DAAA",
 ]
 
 # Default TTL: 4 hours (14400 seconds).

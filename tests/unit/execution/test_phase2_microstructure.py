@@ -603,19 +603,23 @@ def test_tick_imbalance_streaming_multi_call():
     """Buffer carries over across multiple process_trades calls."""
     agg = TickImbalanceBarAggregator(threshold=3.0)
     # First call: 2 uptick trades (first is 0), cum = 1
-    bars1 = agg.process_trades([
-        _make_trade(1.0, 100.0),
-        _make_trade(2.0, 101.0),
-    ])
+    bars1 = agg.process_trades(
+        [
+            _make_trade(1.0, 100.0),
+            _make_trade(2.0, 101.0),
+        ]
+    )
     assert len(bars1) == 0
     assert agg.buffer_size == 2
     assert agg.cumulative_imbalance == pytest.approx(1.0)
 
     # Second call: 2 more upticks -> cum = 2, then 3 -> bar
-    bars2 = agg.process_trades([
-        _make_trade(3.0, 102.0),
-        _make_trade(4.0, 103.0),
-    ])
+    bars2 = agg.process_trades(
+        [
+            _make_trade(3.0, 102.0),
+            _make_trade(4.0, 103.0),
+        ]
+    )
     assert len(bars2) == 1
     # After bar emission, buffer resets. Trade 4 was in the bar.
     # All 4 trades formed the bar since cumulative hit 3 on the 4th trade.
@@ -626,12 +630,12 @@ def test_tick_imbalance_bar_ohlcv_values():
     """Verify OHLCV, dollar_volume, n_trades, buy_volume_pct on emitted bar."""
     agg = TickImbalanceBarAggregator(threshold=3.0)
     trades = [
-        _make_trade(10.0, 100.0, amount=2.0, direction="buy"),    # first: tick=0
-        _make_trade(20.0, 105.0, amount=3.0, direction="sell"),   # +1, cum=1
-        _make_trade(30.0, 110.0, amount=1.0, direction="buy"),    # +1, cum=2
-        _make_trade(40.0, 108.0, amount=4.0, direction="buy"),    # -1, cum=1
-        _make_trade(50.0, 112.0, amount=2.0, direction="sell"),   # +1, cum=2
-        _make_trade(60.0, 115.0, amount=1.0, direction="buy"),    # +1, cum=3 -> BAR
+        _make_trade(10.0, 100.0, amount=2.0, direction="buy"),  # first: tick=0
+        _make_trade(20.0, 105.0, amount=3.0, direction="sell"),  # +1, cum=1
+        _make_trade(30.0, 110.0, amount=1.0, direction="buy"),  # +1, cum=2
+        _make_trade(40.0, 108.0, amount=4.0, direction="buy"),  # -1, cum=1
+        _make_trade(50.0, 112.0, amount=2.0, direction="sell"),  # +1, cum=2
+        _make_trade(60.0, 115.0, amount=1.0, direction="buy"),  # +1, cum=3 -> BAR
     ]
     bars = agg.process_trades(trades)
     assert len(bars) == 1
@@ -644,7 +648,7 @@ def test_tick_imbalance_bar_ohlcv_values():
     assert bar.low == 100.0
     assert bar.close == 115.0
     assert bar.volume == pytest.approx(2.0 + 3.0 + 1.0 + 4.0 + 2.0 + 1.0)
-    expected_dollar = (100 * 2 + 105 * 3 + 110 * 1 + 108 * 4 + 112 * 2 + 115 * 1)
+    expected_dollar = 100 * 2 + 105 * 3 + 110 * 1 + 108 * 4 + 112 * 2 + 115 * 1
     assert bar.dollar_volume == pytest.approx(expected_dollar)
     assert bar.n_trades == 6
     # Buy volume: 2 + 1 + 4 + 1 = 8, total = 13
@@ -674,12 +678,14 @@ def test_tick_imbalance_buffer_resets_after_emission():
 def test_tick_imbalance_cumulative_imbalance_property():
     """cumulative_imbalance reflects the current running total."""
     agg = TickImbalanceBarAggregator(threshold=100.0)  # high threshold, no bars
-    agg.process_trades([
-        _make_trade(1.0, 100.0),  # first: 0
-        _make_trade(2.0, 101.0),  # +1
-        _make_trade(3.0, 102.0),  # +1
-        _make_trade(4.0, 101.0),  # -1
-    ])
+    agg.process_trades(
+        [
+            _make_trade(1.0, 100.0),  # first: 0
+            _make_trade(2.0, 101.0),  # +1
+            _make_trade(3.0, 102.0),  # +1
+            _make_trade(4.0, 101.0),  # -1
+        ]
+    )
     # Imbalance: 0 + 1 + 1 + (-1) = 1
     assert agg.cumulative_imbalance == pytest.approx(1.0)
 

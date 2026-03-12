@@ -36,35 +36,21 @@ MLB_PREFIX = "KXMLB"
 # ---------------------------------------------------------------------------
 # Game-level patterns
 # ---------------------------------------------------------------------------
-_WIN_PATTERN = re.compile(
-    r"KXMLB-(\d{2})-WIN-([A-Z]{2,3})$", re.IGNORECASE
-)
+_WIN_PATTERN = re.compile(r"KXMLB-(\d{2})-WIN-([A-Z]{2,3})$", re.IGNORECASE)
 # Spread line can be negative (e.g. -1.5) or positive (e.g. 1.5)
-_SPREAD_PATTERN = re.compile(
-    r"KXMLB-(\d{2})-SPREAD-([A-Z]{2,3})-([-+]?[\d.]+)$", re.IGNORECASE
-)
+_SPREAD_PATTERN = re.compile(r"KXMLB-(\d{2})-SPREAD-([A-Z]{2,3})-([-+]?[\d.]+)$", re.IGNORECASE)
 # Total: direction prefix O/U followed by line (e.g. O8.5, U7.0)
-_TOTAL_PATTERN = re.compile(
-    r"KXMLB-(\d{2})-TOTAL-([OU])([\d.]+)$", re.IGNORECASE
-)
+_TOTAL_PATTERN = re.compile(r"KXMLB-(\d{2})-TOTAL-([OU])([\d.]+)$", re.IGNORECASE)
 
 # ---------------------------------------------------------------------------
 # Futures patterns
 # ---------------------------------------------------------------------------
-_WS_PATTERN = re.compile(
-    r"KXMLB-(\d{2})-WS-([A-Z]{2,3})$", re.IGNORECASE
-)
+_WS_PATTERN = re.compile(r"KXMLB-(\d{2})-WS-([A-Z]{2,3})$", re.IGNORECASE)
 # Kalshi uses short form KXMLB-{YY}-{TEAM} (no WS segment) for World Series.
 # Must be checked AFTER all more-specific patterns to avoid false matches.
-_WS_SHORT_PATTERN = re.compile(
-    r"KXMLB-(\d{2})-([A-Z]{2,3})$", re.IGNORECASE
-)
-_PENNANT_PATTERN = re.compile(
-    r"KXMLB-(\d{2})-PENNANT-(AL|NL)-([A-Z]{2,3})$", re.IGNORECASE
-)
-_DIV_PATTERN = re.compile(
-    r"KXMLB-(\d{2})-DIV-([A-Z0-9]+)-([A-Z]{2,3})$", re.IGNORECASE
-)
+_WS_SHORT_PATTERN = re.compile(r"KXMLB-(\d{2})-([A-Z]{2,3})$", re.IGNORECASE)
+_PENNANT_PATTERN = re.compile(r"KXMLB-(\d{2})-PENNANT-(AL|NL)-([A-Z]{2,3})$", re.IGNORECASE)
+_DIV_PATTERN = re.compile(r"KXMLB-(\d{2})-DIV-([A-Z0-9]+)-([A-Z]{2,3})$", re.IGNORECASE)
 
 
 class MLBContractParser(ContractParser):

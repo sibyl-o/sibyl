@@ -181,15 +181,17 @@ class ContractMatcher:
                 poly_match = poly_lookup.get(canonical.match_key)
                 if poly_match is not None:
                     poly_yes = poly_match.yes_price_cents
-                    matched.append(MatchedContract(
-                        canonical=canonical,
-                        kalshi_ticker=ticker,
-                        kalshi_yes_cents=kalshi_yes_cents,
-                        polymarket_token_id=poly_match.token_id_yes,
-                        polymarket_yes_cents=poly_yes,
-                        price_diff_cents=kalshi_yes_cents - poly_yes,
-                        inverted=False,
-                    ))
+                    matched.append(
+                        MatchedContract(
+                            canonical=canonical,
+                            kalshi_ticker=ticker,
+                            kalshi_yes_cents=kalshi_yes_cents,
+                            polymarket_token_id=poly_match.token_id_yes,
+                            polymarket_yes_cents=poly_yes,
+                            price_diff_cents=kalshi_yes_cents - poly_yes,
+                            inverted=False,
+                        )
+                    )
             else:
                 # Inverted match: Kalshi below ↔ Polymarket above-NO
                 # Kalshi below = "price will be below strike"
@@ -204,14 +206,16 @@ class ContractMatcher:
                 if poly_match is not None:
                     # NO price on Polymarket = 100 - YES price
                     poly_no = 100 - poly_match.yes_price_cents
-                    matched.append(MatchedContract(
-                        canonical=canonical,
-                        kalshi_ticker=ticker,
-                        kalshi_yes_cents=kalshi_yes_cents,
-                        polymarket_token_id=poly_match.token_id_no,
-                        polymarket_yes_cents=poly_no,
-                        price_diff_cents=kalshi_yes_cents - poly_no,
-                        inverted=True,
-                    ))
+                    matched.append(
+                        MatchedContract(
+                            canonical=canonical,
+                            kalshi_ticker=ticker,
+                            kalshi_yes_cents=kalshi_yes_cents,
+                            polymarket_token_id=poly_match.token_id_no,
+                            polymarket_yes_cents=poly_no,
+                            price_diff_cents=kalshi_yes_cents - poly_no,
+                            inverted=True,
+                        )
+                    )
 
         return matched

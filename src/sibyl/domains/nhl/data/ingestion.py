@@ -106,9 +106,7 @@ class NHLIngestion:
 
         while current <= end:
             try:
-                day_games = self._fetcher.fetch_schedule_by_date(
-                    current.strftime("%Y-%m-%d")
-                )
+                day_games = self._fetcher.fetch_schedule_by_date(current.strftime("%Y-%m-%d"))
                 for g in day_games:
                     gid = g.get("game_id")
                     if gid:
@@ -190,9 +188,7 @@ class NHLIngestion:
                 players = self._fetcher.fetch_roster(team, season)
                 all_players.extend(players)
             except Exception as exc:
-                logger.warning(
-                    "Failed to fetch roster for %s: %s", team, exc
-                )
+                logger.warning("Failed to fetch roster for %s: %s", team, exc)
 
         if not all_players:
             logger.info("No roster data returned for season %d", season)
@@ -227,9 +223,7 @@ class NHLIngestion:
                 rows = self._fetcher.fetch_goalie_stats(team, season)
                 all_rows.extend(rows)
             except Exception as exc:
-                logger.warning(
-                    "Goalie stats fetch failed for %s: %s", team, exc
-                )
+                logger.warning("Goalie stats fetch failed for %s: %s", team, exc)
 
         if not all_rows:
             logger.info("No goalie stats returned for season %d", season)
@@ -266,9 +260,7 @@ class NHLIngestion:
                 rows = self._fetcher.fetch_skater_stats(team, season)
                 all_rows.extend(rows)
             except Exception as exc:
-                logger.warning(
-                    "Skater stats fetch failed for %s: %s", team, exc
-                )
+                logger.warning("Skater stats fetch failed for %s: %s", team, exc)
 
         if not all_rows:
             logger.info("No skater stats returned for season %d", season)

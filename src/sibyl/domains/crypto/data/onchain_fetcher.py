@@ -63,7 +63,8 @@ class OnChainFetcher:
 
         try:
             resp = await self._client.get(
-                f"/charts/{metric}", params=params,
+                f"/charts/{metric}",
+                params=params,
             )
             resp.raise_for_status()
             data = resp.json()

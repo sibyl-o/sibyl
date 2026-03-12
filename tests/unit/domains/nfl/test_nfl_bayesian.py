@@ -16,16 +16,48 @@ from sibyl.learning.bayesian_expert import BayesianExpert
 
 # NFL teams for random effects
 _NFL_TEAMS = [
-    "KC", "BUF", "BAL", "DET", "PHI", "SF", "DAL", "MIA",
-    "CIN", "JAX", "CLE", "HOU", "GB", "LAR", "PIT", "SEA",
-    "MIN", "TB", "NYJ", "LAC", "DEN", "ATL", "CHI", "IND",
-    "LV", "NO", "WAS", "TEN", "CAR", "NYG", "NE", "ARI",
+    "KC",
+    "BUF",
+    "BAL",
+    "DET",
+    "PHI",
+    "SF",
+    "DAL",
+    "MIA",
+    "CIN",
+    "JAX",
+    "CLE",
+    "HOU",
+    "GB",
+    "LAR",
+    "PIT",
+    "SEA",
+    "MIN",
+    "TB",
+    "NYJ",
+    "LAC",
+    "DEN",
+    "ATL",
+    "CHI",
+    "IND",
+    "LV",
+    "NO",
+    "WAS",
+    "TEN",
+    "CAR",
+    "NYG",
+    "NE",
+    "ARI",
 ]
 
 # Use simple features that a hierarchical model would use
 _NFL_FEATURES = [
-    "spread_diff", "rest_days_home", "rest_days_away",
-    "injury_load_home", "injury_load_away", "home_advantage",
+    "spread_diff",
+    "rest_days_home",
+    "rest_days_away",
+    "injury_load_home",
+    "injury_load_away",
+    "home_advantage",
 ]
 
 
@@ -38,12 +70,8 @@ def _make_nfl_expert(
     n_features = len(_NFL_FEATURES)
 
     # Random effects: all 32 teams
-    home_effects = {
-        team: rng.normal(0, 0.3, size=n_draws) for team in _NFL_TEAMS
-    }
-    away_effects = {
-        team: rng.normal(0, 0.3, size=n_draws) for team in _NFL_TEAMS
-    }
+    home_effects = {team: rng.normal(0, 0.3, size=n_draws) for team in _NFL_TEAMS}
+    away_effects = {team: rng.normal(0, 0.3, size=n_draws) for team in _NFL_TEAMS}
 
     return BayesianExpert(
         model_type="brms_hierarchical_logistic",
@@ -78,11 +106,13 @@ def _make_features(home: str = "KC", away: str = "BUF") -> dict[str, float]:
 # Tests: NFL-specific patterns
 # ---------------------------------------------------------------------------
 
+
 class TestNFLBayesianPredict:
     def test_predict_returns_probability(self):
         expert = _make_nfl_expert()
         prob = expert.predict_single(
-            _make_features(), _NFL_FEATURES,
+            _make_features(),
+            _NFL_FEATURES,
         )
         assert 0.0 <= prob <= 1.0
 
@@ -96,10 +126,12 @@ class TestNFLBayesianPredict:
     def test_different_matchups_different_probs(self):
         expert = _make_nfl_expert()
         p1 = expert.predict_single(
-            _make_features("KC", "BUF"), _NFL_FEATURES,
+            _make_features("KC", "BUF"),
+            _NFL_FEATURES,
         )
         p2 = expert.predict_single(
-            _make_features("NE", "NYJ"), _NFL_FEATURES,
+            _make_features("NE", "NYJ"),
+            _NFL_FEATURES,
         )
         # Different features → likely different predictions
         # (not guaranteed but very likely with random draws)
@@ -125,7 +157,8 @@ class TestNFLCredibleInterval:
     def test_interval_bounds(self):
         expert = _make_nfl_expert()
         lo, hi = expert.credible_interval(
-            _make_features(), _NFL_FEATURES,
+            _make_features(),
+            _NFL_FEATURES,
         )
         assert 0.0 <= lo <= hi <= 1.0
 

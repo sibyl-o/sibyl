@@ -88,7 +88,13 @@ def _parse_settlement_time(contract_id: str) -> datetime | None:
         month = int(date_str[2:4])
         day = int(date_str[4:6])
         return datetime(
-            year, month, day, _DEFAULT_SETTLEMENT_HOUR, 0, 0, tzinfo=ET,
+            year,
+            month,
+            day,
+            _DEFAULT_SETTLEMENT_HOUR,
+            0,
+            0,
+            tzinfo=ET,
         )
 
     # Try alpha format: KXBTC-26FEB2017-B69000
@@ -120,9 +126,7 @@ class SettlementRuleEngine:
 
     def __init__(self, settlement_zone_hours: float = 4.0) -> None:
         if settlement_zone_hours <= 0:
-            raise ValueError(
-                f"settlement_zone_hours must be positive, got {settlement_zone_hours}"
-            )
+            raise ValueError(f"settlement_zone_hours must be positive, got {settlement_zone_hours}")
         self.settlement_zone_hours = settlement_zone_hours
 
     # ------------------------------------------------------------------

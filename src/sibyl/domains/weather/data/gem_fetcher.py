@@ -32,13 +32,19 @@ GEM_BASE = "https://api.open-meteo.com/v1/forecast"
 GEM_HISTORICAL_BASE = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 
 # GEM daily variables — same structure as GFS/ECMWF/HRRR
-_GEM_DAILY_VARS = ",".join([
-    "temperature_2m_max", "temperature_2m_min",
-    "wind_speed_10m_max", "wind_gusts_10m_max",
-    "wind_direction_10m_dominant",
-    "precipitation_sum", "snowfall_sum",
-    "apparent_temperature_max", "apparent_temperature_min",
-])
+_GEM_DAILY_VARS = ",".join(
+    [
+        "temperature_2m_max",
+        "temperature_2m_min",
+        "wind_speed_10m_max",
+        "wind_gusts_10m_max",
+        "wind_direction_10m_dominant",
+        "precipitation_sum",
+        "snowfall_sum",
+        "apparent_temperature_max",
+        "apparent_temperature_min",
+    ]
+)
 
 
 class GEMFetcher:
@@ -98,18 +104,21 @@ class GEMFetcher:
         lat, lon = coords
 
         try:
-            resp = await self._client.get(GEM_BASE, params={
-                "latitude": lat,
-                "longitude": lon,
-                "daily": _GEM_DAILY_VARS,
-                "models": "gem_seamless",
-                "temperature_unit": "fahrenheit",
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "start_date": target_date,
-                "end_date": target_date,
-                "timezone": "America/New_York",
-            })
+            resp = await self._client.get(
+                GEM_BASE,
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "daily": _GEM_DAILY_VARS,
+                    "models": "gem_seamless",
+                    "temperature_unit": "fahrenheit",
+                    "wind_speed_unit": "mph",
+                    "precipitation_unit": "inch",
+                    "start_date": target_date,
+                    "end_date": target_date,
+                    "timezone": "America/New_York",
+                },
+            )
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
@@ -140,18 +149,21 @@ class GEMFetcher:
         lat, lon = coords
 
         try:
-            resp = await self._client.get(GEM_HISTORICAL_BASE, params={
-                "latitude": lat,
-                "longitude": lon,
-                "daily": _GEM_DAILY_VARS,
-                "models": "gem_seamless",
-                "temperature_unit": "fahrenheit",
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "start_date": target_date,
-                "end_date": target_date,
-                "timezone": "America/New_York",
-            })
+            resp = await self._client.get(
+                GEM_HISTORICAL_BASE,
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "daily": _GEM_DAILY_VARS,
+                    "models": "gem_seamless",
+                    "temperature_unit": "fahrenheit",
+                    "wind_speed_unit": "mph",
+                    "precipitation_unit": "inch",
+                    "start_date": target_date,
+                    "end_date": target_date,
+                    "timezone": "America/New_York",
+                },
+            )
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:

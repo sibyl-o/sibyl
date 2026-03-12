@@ -109,12 +109,14 @@ class CrossCityPairTrader(TradingStrategy):
             cents_per_degree=self._config.cents_per_degree,
         )
         self._spatial_edges = scanner.scan(
-            forecast_shifts, target_date=target_date,
+            forecast_shifts,
+            target_date=target_date,
         )
         if self._spatial_edges:
             logger.info(
                 "Pair trader: %d spatial edges detected for %s",
-                len(self._spatial_edges), target_date,
+                len(self._spatial_edges),
+                target_date,
             )
 
     async def on_market_data(
@@ -146,9 +148,7 @@ class CrossCityPairTrader(TradingStrategy):
             return []
 
         # Find spatial edges targeting this city
-        matching_edges = [
-            e for e in self._spatial_edges if e.target_city == city
-        ]
+        matching_edges = [e for e in self._spatial_edges if e.target_city == city]
         if not matching_edges:
             return []
 
@@ -259,8 +259,12 @@ class CrossCityPairTrader(TradingStrategy):
 
         logger.info(
             "%s: pair %s qty=%d edge=%d¢ (lag=%.1f°F, %s)",
-            contract_id, pair_key, quantity, total_edge_cents,
-            best_edge.lag_f, shift_direction,
+            contract_id,
+            pair_key,
+            quantity,
+            total_edge_cents,
+            best_edge.lag_f,
+            shift_direction,
         )
         return [signal]
 

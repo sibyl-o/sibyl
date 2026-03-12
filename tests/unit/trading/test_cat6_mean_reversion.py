@@ -40,9 +40,13 @@ class TestCUSUMLogitMode:
 
     def test_logit_mode_detects_break(self):
         """Large jump in logit space should trigger detection."""
-        det = CUSUMDetector(CUSUMConfig(
-            use_logit=True, threshold=2.0, drift=0.1,
-        ))
+        det = CUSUMDetector(
+            CUSUMConfig(
+                use_logit=True,
+                threshold=2.0,
+                drift=0.1,
+            )
+        )
         # Feed stable prices at 50¢
         for _ in range(20):
             det.update(50.0)

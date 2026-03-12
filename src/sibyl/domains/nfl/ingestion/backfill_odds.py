@@ -82,14 +82,23 @@ logger = logging.getLogger(__name__)
 PROGRESS_FILE = Path(__file__).parent / ".odds_backfill_progress.json"
 
 DEFAULT_BOOKMAKERS = [
-    "draftkings", "fanduel", "betmgm", "caesars", "pinnacle",
-    "betrivers", "williamhill_us", "betus", "bovada", "betonlineag",
+    "draftkings",
+    "fanduel",
+    "betmgm",
+    "caesars",
+    "pinnacle",
+    "betrivers",
+    "williamhill_us",
+    "betus",
+    "bovada",
+    "betonlineag",
 ]
 DEFAULT_MARKETS = ["spreads", "totals", "h2h"]
 
 
 def get_missing_snapshot_dates(
-    db: NFLDatabase, seasons: list[int],
+    db: NFLDatabase,
+    seasons: list[int],
 ) -> list[tuple[str, str]]:
     """Find (snapshot_date, label) pairs we need to fetch.
 
@@ -138,7 +147,10 @@ def save_progress(completed: set[str]) -> None:
 
 
 def resolve_game_id(
-    db: NFLDatabase, home_full: str, away_full: str, commence: str,
+    db: NFLDatabase,
+    home_full: str,
+    away_full: str,
+    commence: str,
 ) -> str | None:
     """Resolve Odds API team names to a game_id in our DB."""
     home_abbr = ODDS_API_TEAM_MAP.get(home_full)
@@ -290,15 +302,16 @@ async def fetch_snapshot(
 
         if response.status_code == 422:
             logger.warning(
-                "  No data for %s (422 — date out of range). "
-                "Remaining: %s", snapshot_date, remaining,
+                "  No data for %s (422 — date out of range). Remaining: %s",
+                snapshot_date,
+                remaining,
             )
             return []
 
         if response.status_code == 401:
             logger.error(
-                "  Auth error (401) — check API plan supports historical. "
-                "Remaining: %s", remaining,
+                "  Auth error (401) — check API plan supports historical. Remaining: %s",
+                remaining,
             )
             return []
 
@@ -313,16 +326,20 @@ async def fetch_snapshot(
 
         logger.info(
             "  Fetched %s: %d events, %d bookmakers | credits: %s used, %s remaining",
-            snapshot_date, len(events),
+            snapshot_date,
+            len(events),
             sum(len(e.get("bookmakers", [])) for e in events),
-            used, remaining,
+            used,
+            remaining,
         )
         return events
 
     except httpx.HTTPStatusError as exc:
         logger.warning(
             "  HTTP %d for %s: %s",
-            exc.response.status_code, snapshot_date, exc.response.text[:200],
+            exc.response.status_code,
+            snapshot_date,
+            exc.response.text[:200],
         )
         return []
     except httpx.RequestError as exc:
@@ -347,7 +364,8 @@ async def run_backfill(
     needed = get_missing_snapshot_dates(db, seasons)
     logger.info(
         "Found %d snapshot dates to fetch for seasons %s",
-        len(needed), seasons,
+        len(needed),
+        seasons,
     )
 
     if not needed:
@@ -360,9 +378,7 @@ async def run_backfill(
     if resume:
         completed = load_progress()
         before = len(needed)
-        needed = [
-            (d, lab) for d, lab in needed if f"{d}_{lab}" not in completed
-        ]
+        needed = [(d, lab) for d, lab in needed if f"{d}_{lab}" not in completed]
         logger.info("Resuming: %d already done, %d remaining", before - len(needed), len(needed))
 
     # Cost estimate
@@ -370,7 +386,9 @@ async def run_backfill(
     credits_cost = api_calls * 10
     logger.info(
         "API calls needed: %d (≈%d credits). Estimated time: %d min",
-        api_calls, credits_cost, max(1, api_calls * 2 // 60),
+        api_calls,
+        credits_cost,
+        max(1, api_calls * 2 // 60),
     )
 
     if dry_run:
@@ -388,7 +406,9 @@ async def run_backfill(
         for yr in sorted(by_season):
             logger.info(
                 "  Season ~%s: %d calls (%d credits)",
-                yr, by_season[yr], by_season[yr] * 10,
+                yr,
+                by_season[yr],
+                by_season[yr] * 10,
             )
 
         db.close()
@@ -406,14 +426,15 @@ async def run_backfill(
             progress_key = f"{snapshot_date}_{label}"
             logger.info(
                 "[%d/%d] Fetching %s snapshot for %s...",
-                i, len(needed), label, snapshot_date,
+                i,
+                len(needed),
+                label,
+                snapshot_date,
             )
 
             events = await fetch_snapshot(client, api_key, snapshot_date)
 
-            captured_at = datetime.fromisoformat(
-                f"{snapshot_date}T12:00:00+00:00"
-            )
+            captured_at = datetime.fromisoformat(f"{snapshot_date}T12:00:00+00:00")
 
             batch_rows = 0
             batch_games = set()
@@ -440,7 +461,9 @@ async def run_backfill(
 
     logger.info(
         "Backfill complete: %d rows stored, ~%d games covered across %d API calls",
-        total_rows, total_games_covered, len(needed),
+        total_rows,
+        total_games_covered,
+        len(needed),
     )
 
     # Final coverage report
@@ -463,7 +486,10 @@ async def run_backfill(
         pct = 100 * row["games_with_odds"] / row["total"] if row["total"] > 0 else 0
         logger.info(
             "  %d: %d/%d games (%.0f%%)",
-            int(row["season"]), int(row["games_with_odds"]), int(row["total"]), pct,
+            int(row["season"]),
+            int(row["games_with_odds"]),
+            int(row["total"]),
+            pct,
         )
 
     db.close()
@@ -478,24 +504,31 @@ def main() -> None:
         description="Backfill missing odds_history data from The Odds API"
     )
     parser.add_argument(
-        "--seasons", type=int, nargs="+", default=[2020, 2021, 2022, 2023, 2024, 2025],
+        "--seasons",
+        type=int,
+        nargs="+",
+        default=[2020, 2021, 2022, 2023, 2024, 2025],
         help="Seasons to backfill (default: 2020-2025)",
     )
     parser.add_argument(
-        "--dry-run", action="store_true",
+        "--dry-run",
+        action="store_true",
         help="Show what would be fetched without making API calls",
     )
     parser.add_argument(
-        "--resume", action="store_true",
+        "--resume",
+        action="store_true",
         help="Resume from previous interrupted run",
     )
     args = parser.parse_args()
 
-    asyncio.run(run_backfill(
-        seasons=args.seasons,
-        dry_run=args.dry_run,
-        resume=args.resume,
-    ))
+    asyncio.run(
+        run_backfill(
+            seasons=args.seasons,
+            dry_run=args.dry_run,
+            resume=args.resume,
+        )
+    )
 
 
 if __name__ == "__main__":

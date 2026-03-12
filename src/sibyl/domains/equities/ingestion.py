@@ -39,28 +39,46 @@ _FRED_DELAY = 0.5  # 120 req/min
 # FMP endpoints that return HTTP errors on the current tier (Starter/Premium).
 # These are gated to avoid ~2200 wasted HTTP calls per ingestion cycle.
 # Remove entries here once a higher-tier FMP plan is purchased.
-_FMP_GATED_ENDPOINTS: frozenset[str] = frozenset({
-    "estimates",       # /analyst-estimates → 400
-    "financial_growth",  # /financial-growth → 402
-    "financial_scores",  # /score → 404
-    "institutional",   # /institutional-holder → 402
-    "short_interest",  # /shares-float → 402
-})
+_FMP_GATED_ENDPOINTS: frozenset[str] = frozenset(
+    {
+        "estimates",  # /analyst-estimates → 400
+        "financial_growth",  # /financial-growth → 402
+        "financial_scores",  # /score → 404
+        "institutional",  # /institutional-holder → 402
+        "short_interest",  # /shares-float → 402
+    }
+)
 
 # Maximum age (in seconds) for cached data before re-fetching.
 _CACHE_MAX_AGE = 24 * 3600  # 24 hours
 
 # Valid source names for the ``ingest`` method.
-VALID_SOURCES = frozenset({
-    # Tier 1
-    "prices", "fundamentals", "filings", "insider", "earnings",
-    # Tier 2
-    "news", "institutional", "short", "estimates", "events", "price_targets", "peers",
-    # Tier 3
-    "options", "transcripts", "congressional", "financial_scores", "macro",
-    # Orchestrator
-    "all",
-})
+VALID_SOURCES = frozenset(
+    {
+        # Tier 1
+        "prices",
+        "fundamentals",
+        "filings",
+        "insider",
+        "earnings",
+        # Tier 2
+        "news",
+        "institutional",
+        "short",
+        "estimates",
+        "events",
+        "price_targets",
+        "peers",
+        # Tier 3
+        "options",
+        "transcripts",
+        "congressional",
+        "financial_scores",
+        "macro",
+        # Orchestrator
+        "all",
+    }
+)
 
 # FRED series used by equities extractor macro features.
 _FRED_SERIES = ["VIXCLS", "DGS10", "DGS2", "DTWEXBGS", "DBAA", "DAAA"]
@@ -119,78 +137,91 @@ class EquityIngestion:
     def _get_price_fetcher(self):
         if self._price_fetcher is None:
             from sibyl.domains.equities.data.price_fetcher import EquityPriceFetcher
+
             self._price_fetcher = EquityPriceFetcher()
         return self._price_fetcher
 
     def _get_fundamental_fetcher(self):
         if self._fundamental_fetcher is None:
             from sibyl.domains.equities.data.fundamental_fetcher import FundamentalFetcher
+
             self._fundamental_fetcher = FundamentalFetcher()
         return self._fundamental_fetcher
 
     def _get_earnings_fetcher(self):
         if self._earnings_fetcher is None:
             from sibyl.domains.equities.data.earnings_fetcher import EarningsFetcher
+
             self._earnings_fetcher = EarningsFetcher()
         return self._earnings_fetcher
 
     def _get_filing_fetcher(self):
         if self._filing_fetcher is None:
             from sibyl.domains.equities.data.filing_fetcher import FilingFetcher
+
             self._filing_fetcher = FilingFetcher()
         return self._filing_fetcher
 
     def _get_insider_fetcher(self):
         if self._insider_fetcher is None:
             from sibyl.domains.equities.data.insider_fetcher import InsiderFetcher
+
             self._insider_fetcher = InsiderFetcher()
         return self._insider_fetcher
 
     def _get_news_fetcher(self):
         if self._news_fetcher is None:
             from sibyl.domains.equities.data.news_fetcher import EquityNewsFetcher
+
             self._news_fetcher = EquityNewsFetcher()
         return self._news_fetcher
 
     def _get_institutional_fetcher(self):
         if self._institutional_fetcher is None:
             from sibyl.domains.equities.data.institutional_fetcher import InstitutionalFetcher
+
             self._institutional_fetcher = InstitutionalFetcher()
         return self._institutional_fetcher
 
     def _get_short_interest_fetcher(self):
         if self._short_interest_fetcher is None:
             from sibyl.domains.equities.data.short_interest_fetcher import ShortInterestFetcher
+
             self._short_interest_fetcher = ShortInterestFetcher()
         return self._short_interest_fetcher
 
     def _get_options_flow_fetcher(self):
         if self._options_flow_fetcher is None:
             from sibyl.domains.equities.data.options_flow_fetcher import OptionsFlowFetcher
+
             self._options_flow_fetcher = OptionsFlowFetcher()
         return self._options_flow_fetcher
 
     def _get_transcript_fetcher(self):
         if self._transcript_fetcher is None:
             from sibyl.domains.equities.data.transcript_fetcher import TranscriptFetcher
+
             self._transcript_fetcher = TranscriptFetcher()
         return self._transcript_fetcher
 
     def _get_congressional_fetcher(self):
         if self._congressional_fetcher is None:
             from sibyl.domains.equities.data.congressional_fetcher import CongressionalFetcher
+
             self._congressional_fetcher = CongressionalFetcher()
         return self._congressional_fetcher
 
     def _get_price_target_fetcher(self):
         if self._price_target_fetcher is None:
             from sibyl.domains.equities.data.price_target_fetcher import PriceTargetFetcher
+
             self._price_target_fetcher = PriceTargetFetcher()
         return self._price_target_fetcher
 
     def _get_peer_fetcher(self):
         if self._peer_fetcher is None:
             from sibyl.domains.equities.data.peer_fetcher import FmpPeerFetcher
+
             self._peer_fetcher = FmpPeerFetcher()
         return self._peer_fetcher
 
@@ -225,7 +256,7 @@ class EquityIngestion:
             return False
 
         age = time.time() - path.stat().st_mtime
-        return age < self._cache_max_age
+        return bool(age < self._cache_max_age)
 
     # ── Public API ────────────────────────────────────────────
 
@@ -247,9 +278,7 @@ class EquityIngestion:
             Dict mapping source name to total rows saved.
         """
         if source not in VALID_SOURCES:
-            raise ValueError(
-                f"Unknown source: {source!r}. Valid: {sorted(VALID_SOURCES)}"
-            )
+            raise ValueError(f"Unknown source: {source!r}. Valid: {sorted(VALID_SOURCES)}")
 
         ticker_list = tickers or self._universe.get_tickers()
         counts: dict[str, int] = {}
@@ -301,12 +330,18 @@ class EquityIngestion:
     async def close(self) -> None:
         """Close all open HTTP clients."""
         closeable = [
-            self._price_fetcher, self._fundamental_fetcher,
-            self._earnings_fetcher, self._filing_fetcher,
-            self._insider_fetcher, self._news_fetcher,
-            self._institutional_fetcher, self._short_interest_fetcher,
-            self._options_flow_fetcher, self._transcript_fetcher,
-            self._congressional_fetcher, self._price_target_fetcher,
+            self._price_fetcher,
+            self._fundamental_fetcher,
+            self._earnings_fetcher,
+            self._filing_fetcher,
+            self._insider_fetcher,
+            self._news_fetcher,
+            self._institutional_fetcher,
+            self._short_interest_fetcher,
+            self._options_flow_fetcher,
+            self._transcript_fetcher,
+            self._congressional_fetcher,
+            self._price_target_fetcher,
             self._peer_fetcher,
         ]
         for fetcher in closeable:
@@ -319,7 +354,9 @@ class EquityIngestion:
     # ── Tier 1: Core Sources ─────────────────────────────────
 
     async def _ingest_prices(
-        self, tickers: list[str], lookback_days: int,
+        self,
+        tickers: list[str],
+        lookback_days: int,
     ) -> dict[str, int]:
         """Fetch daily OHLCV from Alpaca IEX feed and save to parquet.
 
@@ -348,7 +385,8 @@ class EquityIngestion:
         return {"prices": total}
 
     async def _ingest_fundamentals(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch ratios + key metrics + profile from FMP, merge into fundamentals.
 
@@ -377,7 +415,9 @@ class EquityIngestion:
                 growth = None
                 if "financial_growth" not in _FMP_GATED_ENDPOINTS:
                     growth = await fetcher.fetch_financial_growth(
-                        ticker, period="quarter", limit=20,
+                        ticker,
+                        period="quarter",
+                        limit=20,
                     )
                     await asyncio.sleep(self._fmp_delay)
 
@@ -388,7 +428,10 @@ class EquityIngestion:
 
                 logger.info(
                     "fundamentals [%d/%d] %s: %d rows",
-                    i + 1, len(tickers), ticker, len(rows),
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(rows),
                 )
             except Exception:
                 logger.warning("fundamentals failed for %s", ticker, exc_info=True)
@@ -398,7 +441,8 @@ class EquityIngestion:
         return {"fundamentals": total}
 
     async def _ingest_filings(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch 10-K + 10-Q filing metadata from EDGAR."""
         fetcher = self._get_filing_fetcher()
@@ -407,12 +451,16 @@ class EquityIngestion:
         for i, ticker in enumerate(tickers):
             try:
                 filings_10k = await fetcher.fetch_recent_filings(
-                    ticker, form_type="10-K", limit=3,
+                    ticker,
+                    form_type="10-K",
+                    limit=3,
                 )
                 await asyncio.sleep(self._edgar_delay)
 
                 filings_10q = await fetcher.fetch_recent_filings(
-                    ticker, form_type="10-Q", limit=6,
+                    ticker,
+                    form_type="10-Q",
+                    limit=6,
                 )
                 await asyncio.sleep(self._edgar_delay)
 
@@ -432,7 +480,10 @@ class EquityIngestion:
 
                 logger.info(
                     "filings [%d/%d] %s: %d filings",
-                    i + 1, len(tickers), ticker, len(all_filings),
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(all_filings),
                 )
             except Exception:
                 logger.warning("filings failed for %s", ticker, exc_info=True)
@@ -440,7 +491,8 @@ class EquityIngestion:
         return {"filings": total}
 
     async def _ingest_insider(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch Form 4 insider transactions from EDGAR."""
         fetcher = self._get_insider_fetcher()
@@ -454,7 +506,10 @@ class EquityIngestion:
                     total += self._store.save_insider_txns(ticker, df)
                 logger.info(
                     "insider [%d/%d] %s: %d txns",
-                    i + 1, len(tickers), ticker, len(txns),
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(txns),
                 )
             except Exception:
                 logger.warning("insider failed for %s", ticker, exc_info=True)
@@ -463,7 +518,8 @@ class EquityIngestion:
         return {"insider": total}
 
     async def _ingest_earnings(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch earnings history from FMP."""
         fetcher = self._get_earnings_fetcher()
@@ -477,7 +533,10 @@ class EquityIngestion:
                     total += self._store.save_earnings(ticker, df)
                 logger.info(
                     "earnings [%d/%d] %s: %d records",
-                    i + 1, len(tickers), ticker, len(history),
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(history),
                 )
             except Exception:
                 logger.warning("earnings failed for %s", ticker, exc_info=True)
@@ -488,7 +547,8 @@ class EquityIngestion:
     # ── Tier 2: High-Value Additions ─────────────────────────
 
     async def _ingest_news(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch news headlines + sentiment from Polygon."""
         fetcher = self._get_news_fetcher()
@@ -502,7 +562,10 @@ class EquityIngestion:
                     total += self._store.save_news(ticker, df)
                 logger.info(
                     "news [%d/%d] %s: %d articles",
-                    i + 1, len(tickers), ticker, len(articles),
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(articles),
                 )
             except Exception:
                 logger.warning("news failed for %s", ticker, exc_info=True)
@@ -511,7 +574,8 @@ class EquityIngestion:
         return {"news": total}
 
     async def _ingest_institutional(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch 13-F institutional holdings from FMP.
 
@@ -532,7 +596,10 @@ class EquityIngestion:
                     total += self._store.save_institutional(ticker, df)
                 logger.info(
                     "institutional [%d/%d] %s: %d records",
-                    i + 1, len(tickers), ticker, len(holdings),
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(holdings),
                 )
             except Exception:
                 logger.warning("institutional failed for %s", ticker, exc_info=True)
@@ -541,7 +608,8 @@ class EquityIngestion:
         return {"institutional": total}
 
     async def _ingest_short_interest(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch historical short interest from FMP.
 
@@ -562,7 +630,10 @@ class EquityIngestion:
                     total += self._store.save_short_interest(ticker, df)
                 logger.info(
                     "short_interest [%d/%d] %s: %d records",
-                    i + 1, len(tickers), ticker, len(history),
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(history),
                 )
             except Exception:
                 logger.warning("short_interest failed for %s", ticker, exc_info=True)
@@ -571,7 +642,8 @@ class EquityIngestion:
         return {"short_interest": total}
 
     async def _ingest_estimates(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch analyst earnings estimates from FMP.
 
@@ -602,7 +674,10 @@ class EquityIngestion:
                     total += self._store.save_estimates(ticker, df)
                 logger.info(
                     "estimates [%d/%d] %s: %d records",
-                    i + 1, len(tickers), ticker, len(estimates[:8]) if estimates else 0,
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(estimates[:8]) if estimates else 0,
                 )
             except Exception:
                 logger.warning("estimates failed for %s", ticker, exc_info=True)
@@ -611,7 +686,8 @@ class EquityIngestion:
         return {"estimates": total}
 
     async def _ingest_events(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch 8-K material event filings from EDGAR."""
         fetcher = self._get_filing_fetcher()
@@ -620,7 +696,9 @@ class EquityIngestion:
         for i, ticker in enumerate(tickers):
             try:
                 filings_8k = await fetcher.fetch_recent_filings(
-                    ticker, form_type="8-K", limit=10,
+                    ticker,
+                    form_type="8-K",
+                    limit=10,
                 )
                 if filings_8k:
                     rows = [
@@ -636,7 +714,10 @@ class EquityIngestion:
                     total += self._store.save_filing_meta(ticker, df)
                 logger.info(
                     "events [%d/%d] %s: %d 8-K filings",
-                    i + 1, len(tickers), ticker, len(filings_8k),
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(filings_8k),
                 )
             except Exception:
                 logger.warning("events failed for %s", ticker, exc_info=True)
@@ -647,7 +728,8 @@ class EquityIngestion:
     # ── Tier 3: Supplementary Sources ────────────────────────
 
     async def _ingest_options_flow(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch options chain flow from Alpaca."""
         fetcher = self._get_options_flow_fetcher()
@@ -662,7 +744,9 @@ class EquityIngestion:
                     total += self._store.save_options_flow(ticker, df)
                 logger.info(
                     "options_flow [%d/%d] %s",
-                    i + 1, len(tickers), ticker,
+                    i + 1,
+                    len(tickers),
+                    ticker,
                 )
             except Exception:
                 logger.warning("options_flow failed for %s", ticker, exc_info=True)
@@ -671,7 +755,8 @@ class EquityIngestion:
         return {"options_flow": total}
 
     async def _ingest_transcripts(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch earnings call transcripts from FMP."""
         fetcher = self._get_transcript_fetcher()
@@ -685,7 +770,10 @@ class EquityIngestion:
                     total += self._store.save_transcripts(ticker, df)
                 logger.info(
                     "transcripts [%d/%d] %s: %d transcripts",
-                    i + 1, len(tickers), ticker, len(transcripts),
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(transcripts),
                 )
             except Exception:
                 logger.warning("transcripts failed for %s", ticker, exc_info=True)
@@ -694,7 +782,8 @@ class EquityIngestion:
         return {"transcripts": total}
 
     async def _ingest_congressional(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch congressional trading disclosures."""
         fetcher = self._get_congressional_fetcher()
@@ -708,7 +797,10 @@ class EquityIngestion:
                     total += self._store.save_congressional(ticker, df)
                 logger.info(
                     "congressional [%d/%d] %s: %d trades",
-                    i + 1, len(tickers), ticker, len(trades),
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(trades),
                 )
             except Exception:
                 logger.warning("congressional failed for %s", ticker, exc_info=True)
@@ -717,7 +809,8 @@ class EquityIngestion:
         return {"congressional": total}
 
     async def _ingest_price_targets(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch analyst price target consensus from FMP."""
         fetcher = self._get_price_target_fetcher()
@@ -738,7 +831,9 @@ class EquityIngestion:
                     total += self._store.save_price_targets(ticker, df)
                 logger.info(
                     "price_targets [%d/%d] %s",
-                    i + 1, len(tickers), ticker,
+                    i + 1,
+                    len(tickers),
+                    ticker,
                 )
             except Exception:
                 logger.warning("price_targets failed for %s", ticker, exc_info=True)
@@ -747,7 +842,8 @@ class EquityIngestion:
         return {"price_targets": total}
 
     async def _ingest_financial_scores(
-        self, tickers: list[str],
+        self,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Fetch financial scores (Altman Z, Piotroski F) from FMP.
 
@@ -774,7 +870,9 @@ class EquityIngestion:
                     total += self._store.save_financial_scores(ticker, df)
                 logger.info(
                     "financial_scores [%d/%d] %s",
-                    i + 1, len(tickers), ticker,
+                    i + 1,
+                    len(tickers),
+                    ticker,
                 )
             except Exception:
                 logger.warning("financial_scores failed for %s", ticker, exc_info=True)
@@ -801,9 +899,7 @@ class EquityIngestion:
                             "series_id": series_id,
                             "api_key": fred_key,
                             "file_type": "json",
-                            "observation_start": (
-                                date.today() - timedelta(days=730)
-                            ).isoformat(),
+                            "observation_start": (date.today() - timedelta(days=730)).isoformat(),
                         },
                     )
                     resp.raise_for_status()
@@ -815,10 +911,12 @@ class EquityIngestion:
                         val = obs.get("value", ".")
                         if val == ".":
                             continue
-                        rows.append({
-                            "date": obs["date"],
-                            "value": float(val),
-                        })
+                        rows.append(
+                            {
+                                "date": obs["date"],
+                                "value": float(val),
+                            }
+                        )
 
                     if rows:
                         df = pd.DataFrame(rows)

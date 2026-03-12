@@ -79,10 +79,13 @@ class TestKrakenAuthFromEnv:
 
     def test_from_env_success(self):
         secret = base64.b64encode(b"mysecret").decode()
-        with patch.dict(os.environ, {
-            "KRAKEN_API_KEY": "key-abc",
-            "KRAKEN_API_SECRET": secret,
-        }):
+        with patch.dict(
+            os.environ,
+            {
+                "KRAKEN_API_KEY": "key-abc",
+                "KRAKEN_API_SECRET": secret,
+            },
+        ):
             auth = KrakenAuth.from_env()
             assert auth.api_key == "key-abc"
             assert auth.api_secret == secret

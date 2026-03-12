@@ -467,8 +467,11 @@ class TestGetFills:
         mock_exec1 = SimpleNamespace(
             contract=SimpleNamespace(symbol="AAPL"),
             execution=SimpleNamespace(
-                execId="0001", orderId=42, side="BOT",
-                price=150.50, shares=100,
+                execId="0001",
+                orderId=42,
+                side="BOT",
+                price=150.50,
+                shares=100,
                 time=SimpleNamespace(timestamp=lambda: 1700000000.0),
             ),
             commissionReport=SimpleNamespace(commission=1.50),
@@ -476,8 +479,11 @@ class TestGetFills:
         mock_exec2 = SimpleNamespace(
             contract=SimpleNamespace(symbol="MSFT"),
             execution=SimpleNamespace(
-                execId="0002", orderId=43, side="SLD",
-                price=380.00, shares=50,
+                execId="0002",
+                orderId=43,
+                side="SLD",
+                price=380.00,
+                shares=50,
                 time=SimpleNamespace(timestamp=lambda: 1700000100.0),
             ),
             commissionReport=SimpleNamespace(commission=0.75),

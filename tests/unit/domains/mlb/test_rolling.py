@@ -168,18 +168,34 @@ def game_batting_df() -> pd.DataFrame:
         for pid in [10, 11, 12]:
             rows.append(
                 _make_batting_row(
-                    game_id=gid, season=2025, game_date=d,
-                    player_id=pid, team="NYY",
-                    ab=4, hits=1, hr=0, bb=1, so=1, pa=5,
+                    game_id=gid,
+                    season=2025,
+                    game_date=d,
+                    player_id=pid,
+                    team="NYY",
+                    ab=4,
+                    hits=1,
+                    hr=0,
+                    bb=1,
+                    so=1,
+                    pa=5,
                 )
             )
         # 3 BOS batters per game
         for pid in [20, 21, 22]:
             rows.append(
                 _make_batting_row(
-                    game_id=gid, season=2025, game_date=d,
-                    player_id=pid, team="BOS",
-                    ab=4, hits=2, hr=1, bb=0, so=1, pa=4,
+                    game_id=gid,
+                    season=2025,
+                    game_date=d,
+                    player_id=pid,
+                    team="BOS",
+                    ab=4,
+                    hits=2,
+                    hr=1,
+                    bb=0,
+                    so=1,
+                    pa=4,
                 )
             )
     return pd.DataFrame(rows)
@@ -191,18 +207,14 @@ def game_batting_df() -> pd.DataFrame:
 
 
 class TestBasicExtraction:
-    def test_returns_all_30_features(
-        self, sample_game, game_pitching_df, game_batting_df
-    ):
+    def test_returns_all_30_features(self, sample_game, game_pitching_df, game_batting_df):
         ext = RollingFeatureExtractor()
         features = ext.extract(sample_game, game_pitching_df, game_batting_df)
         assert len(features) == 32  # 30 rolling + 2 diffs = 32
         expected_names = set(ext._feature_names())
         assert set(features.keys()) == expected_names
 
-    def test_all_feature_values_are_numeric(
-        self, sample_game, game_pitching_df, game_batting_df
-    ):
+    def test_all_feature_values_are_numeric(self, sample_game, game_pitching_df, game_batting_df):
         ext = RollingFeatureExtractor()
         features = ext.extract(sample_game, game_pitching_df, game_batting_df)
         for name, val in features.items():
@@ -219,22 +231,34 @@ class TestPointInTime:
         """A pitching row on the same date or after should not be included."""
         rows = [
             _make_pitching_row(
-                game_id=1, season=2025,
+                game_id=1,
+                season=2025,
                 game_date=date(2025, 6, 28),  # before
-                player_id=123, team="NYY", is_starter=True,
-                ip=6.0, earned_runs=0,
+                player_id=123,
+                team="NYY",
+                is_starter=True,
+                ip=6.0,
+                earned_runs=0,
             ),
             _make_pitching_row(
-                game_id=2, season=2025,
+                game_id=2,
+                season=2025,
                 game_date=date(2025, 7, 1),  # same date — must be excluded
-                player_id=123, team="NYY", is_starter=True,
-                ip=6.0, earned_runs=18,  # terrible — if included, ERA spikes
+                player_id=123,
+                team="NYY",
+                is_starter=True,
+                ip=6.0,
+                earned_runs=18,  # terrible — if included, ERA spikes
             ),
             _make_pitching_row(
-                game_id=3, season=2025,
+                game_id=3,
+                season=2025,
                 game_date=date(2025, 7, 5),  # after — must be excluded
-                player_id=123, team="NYY", is_starter=True,
-                ip=6.0, earned_runs=18,
+                player_id=123,
+                team="NYY",
+                is_starter=True,
+                ip=6.0,
+                earned_runs=18,
             ),
         ]
         pdf = pd.DataFrame(rows)
@@ -247,13 +271,31 @@ class TestPointInTime:
         """Batting rows on or after game_date must not affect rolling stats."""
         rows = [
             _make_batting_row(
-                game_id=1, season=2025, game_date=date(2025, 6, 28),
-                player_id=10, team="NYY", ab=4, hits=4, hr=0, bb=0, so=0, pa=4,
+                game_id=1,
+                season=2025,
+                game_date=date(2025, 6, 28),
+                player_id=10,
+                team="NYY",
+                ab=4,
+                hits=4,
+                hr=0,
+                bb=0,
+                so=0,
+                pa=4,
             ),
             # Same date — should be excluded
             _make_batting_row(
-                game_id=2, season=2025, game_date=date(2025, 7, 1),
-                player_id=10, team="NYY", ab=4, hits=0, hr=0, bb=0, so=4, pa=4,
+                game_id=2,
+                season=2025,
+                game_date=date(2025, 7, 1),
+                player_id=10,
+                team="NYY",
+                ab=4,
+                hits=0,
+                hr=0,
+                bb=0,
+                so=4,
+                pa=4,
             ),
         ]
         bdf = pd.DataFrame(rows)
@@ -272,14 +314,21 @@ class TestInsufficientHistory:
     def test_no_prior_games_returns_nan(self):
         """If game_date is before all boxscore dates, features should be NaN."""
         game = {
-            "home_team": "NYY", "away_team": "BOS", "season": 2025,
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "season": 2025,
             "game_date": date(2025, 3, 25),  # opening day
-            "home_starter_id": 123, "away_starter_id": 789,
+            "home_starter_id": 123,
+            "away_starter_id": 789,
         }
         rows = [
             _make_pitching_row(
-                game_id=1, season=2025, game_date=date(2025, 3, 25),
-                player_id=123, team="NYY", is_starter=True,
+                game_id=1,
+                season=2025,
+                game_date=date(2025, 3, 25),
+                player_id=123,
+                team="NYY",
+                is_starter=True,
             ),
         ]
         pdf = pd.DataFrame(rows)
@@ -292,8 +341,11 @@ class TestInsufficientHistory:
     def test_no_game_date_returns_all_nan(self):
         """Missing game_date → all NaN."""
         game = {
-            "home_team": "NYY", "away_team": "BOS", "season": 2025,
-            "home_starter_id": 123, "away_starter_id": 789,
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "season": 2025,
+            "home_starter_id": 123,
+            "away_starter_id": 789,
         }
         ext = RollingFeatureExtractor()
         features = ext.extract(game, pd.DataFrame(), None)
@@ -334,9 +386,12 @@ class TestWindows:
     def test_14g_vs_30g_different_when_data_varies(self):
         """With different stats in early vs recent games, windows should differ."""
         game = {
-            "home_team": "NYY", "away_team": "BOS", "season": 2025,
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "season": 2025,
             "game_date": date(2025, 7, 1),
-            "home_starter_id": 123, "away_starter_id": 789,
+            "home_starter_id": 123,
+            "away_starter_id": 789,
         }
         rows: list[dict] = []
         # 30 starts: first 16 have ERA = 9.0 (bad), last 14 have ERA = 0.0 (good)
@@ -344,10 +399,14 @@ class TestWindows:
             er = 6 if i < 16 else 0
             rows.append(
                 _make_pitching_row(
-                    game_id=i, season=2025,
+                    game_id=i,
+                    season=2025,
                     game_date=date(2025, 6, 1) + timedelta(days=i),
-                    player_id=123, team="NYY", is_starter=True,
-                    ip=6.0, earned_runs=er,
+                    player_id=123,
+                    team="NYY",
+                    is_starter=True,
+                    ip=6.0,
+                    earned_runs=er,
                 )
             )
         pdf = pd.DataFrame(rows)
@@ -364,10 +423,14 @@ class TestWindows:
         """With only 5 starts, 14g and 30g should produce the same result."""
         rows = [
             _make_pitching_row(
-                game_id=i, season=2025,
+                game_id=i,
+                season=2025,
                 game_date=date(2025, 6, 25) + timedelta(days=i),
-                player_id=123, team="NYY", is_starter=True,
-                ip=6.0, earned_runs=2,
+                player_id=123,
+                team="NYY",
+                is_starter=True,
+                ip=6.0,
+                earned_runs=2,
             )
             for i in range(5)
         ]
@@ -387,12 +450,20 @@ class TestRestDays:
         """Rest days = game_date - last start date."""
         rows = [
             _make_pitching_row(
-                game_id=1, season=2025, game_date=date(2025, 6, 25),
-                player_id=123, team="NYY", is_starter=True,
+                game_id=1,
+                season=2025,
+                game_date=date(2025, 6, 25),
+                player_id=123,
+                team="NYY",
+                is_starter=True,
             ),
             _make_pitching_row(
-                game_id=2, season=2025, game_date=date(2025, 6, 20),
-                player_id=123, team="NYY", is_starter=True,
+                game_id=2,
+                season=2025,
+                game_date=date(2025, 6, 20),
+                player_id=123,
+                team="NYY",
+                is_starter=True,
             ),
         ]
         pdf = pd.DataFrame(rows)
@@ -405,12 +476,20 @@ class TestRestDays:
         """Rest days should only count starts, not relief appearances."""
         rows = [
             _make_pitching_row(
-                game_id=1, season=2025, game_date=date(2025, 6, 20),
-                player_id=123, team="NYY", is_starter=True,
+                game_id=1,
+                season=2025,
+                game_date=date(2025, 6, 20),
+                player_id=123,
+                team="NYY",
+                is_starter=True,
             ),
             _make_pitching_row(
-                game_id=2, season=2025, game_date=date(2025, 6, 28),
-                player_id=123, team="NYY", is_starter=False,  # relief
+                game_id=2,
+                season=2025,
+                game_date=date(2025, 6, 28),
+                player_id=123,
+                team="NYY",
+                is_starter=False,  # relief
             ),
         ]
         pdf = pd.DataFrame(rows)
@@ -430,9 +509,12 @@ class TestPitchTrend:
         """Monotonically increasing pitches → positive slope."""
         rows = [
             _make_pitching_row(
-                game_id=i, season=2025,
+                game_id=i,
+                season=2025,
                 game_date=date(2025, 6, 20) + timedelta(days=i),
-                player_id=123, team="NYY", is_starter=True,
+                player_id=123,
+                team="NYY",
+                is_starter=True,
                 pitches_thrown=80 + i * 5,
             )
             for i in range(5)
@@ -446,9 +528,12 @@ class TestPitchTrend:
         """Constant pitch counts → slope of 0."""
         rows = [
             _make_pitching_row(
-                game_id=i, season=2025,
+                game_id=i,
+                season=2025,
                 game_date=date(2025, 6, 20) + timedelta(days=i),
-                player_id=123, team="NYY", is_starter=True,
+                player_id=123,
+                team="NYY",
+                is_starter=True,
                 pitches_thrown=95,
             )
             for i in range(5)
@@ -462,9 +547,12 @@ class TestPitchTrend:
         """Monotonically decreasing pitches → negative slope."""
         rows = [
             _make_pitching_row(
-                game_id=i, season=2025,
+                game_id=i,
+                season=2025,
                 game_date=date(2025, 6, 20) + timedelta(days=i),
-                player_id=123, team="NYY", is_starter=True,
+                player_id=123,
+                team="NYY",
+                is_starter=True,
                 pitches_thrown=100 - i * 5,
             )
             for i in range(5)
@@ -478,8 +566,12 @@ class TestPitchTrend:
         """Slope requires >= 2 points; 1 start → NaN."""
         rows = [
             _make_pitching_row(
-                game_id=1, season=2025, game_date=date(2025, 6, 28),
-                player_id=123, team="NYY", is_starter=True,
+                game_id=1,
+                season=2025,
+                game_date=date(2025, 6, 28),
+                player_id=123,
+                team="NYY",
+                is_starter=True,
                 pitches_thrown=95,
             ),
         ]
@@ -492,9 +584,12 @@ class TestPitchTrend:
         """Verify exact slope: [80, 85, 90, 95, 100] → slope = 5.0."""
         rows = [
             _make_pitching_row(
-                game_id=i, season=2025,
+                game_id=i,
+                season=2025,
                 game_date=date(2025, 6, 20) + timedelta(days=i),
-                player_id=123, team="NYY", is_starter=True,
+                player_id=123,
+                team="NYY",
+                is_starter=True,
                 pitches_thrown=80 + i * 5,
             )
             for i in range(5)
@@ -556,14 +651,26 @@ class TestDiffs:
     def test_diff_nan_when_one_side_missing(self):
         """If away team has no data, diffs should be NaN."""
         game = {
-            "home_team": "NYY", "away_team": "XXX", "season": 2025,
+            "home_team": "NYY",
+            "away_team": "XXX",
+            "season": 2025,
             "game_date": date(2025, 7, 1),
-            "home_starter_id": 123, "away_starter_id": 789,
+            "home_starter_id": 123,
+            "away_starter_id": 789,
         }
         rows = [
             _make_batting_row(
-                game_id=1, season=2025, game_date=date(2025, 6, 28),
-                player_id=10, team="NYY", ab=4, hits=1, hr=0, bb=1, so=1, pa=5,
+                game_id=1,
+                season=2025,
+                game_date=date(2025, 6, 28),
+                player_id=10,
+                team="NYY",
+                ab=4,
+                hits=1,
+                hr=0,
+                bb=1,
+                so=1,
+                pa=5,
             ),
         ]
         bdf = pd.DataFrame(rows)
@@ -603,8 +710,12 @@ class TestEmptyDataFrames:
         """Pitching DF has data but not for the starter IDs."""
         rows = [
             _make_pitching_row(
-                game_id=1, season=2025, game_date=date(2025, 6, 28),
-                player_id=999, team="NYY", is_starter=True,
+                game_id=1,
+                season=2025,
+                game_date=date(2025, 6, 28),
+                player_id=999,
+                team="NYY",
+                is_starter=True,
             ),
         ]
         pdf = pd.DataFrame(rows)
@@ -621,16 +732,23 @@ class TestEmptyDataFrames:
 class TestMissingStarterID:
     def test_none_home_starter_id(self):
         game = {
-            "home_team": "NYY", "away_team": "BOS", "season": 2025,
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "season": 2025,
             "game_date": date(2025, 7, 1),
             "home_starter_id": None,
             "away_starter_id": 789,
         }
         rows = [
             _make_pitching_row(
-                game_id=1, season=2025, game_date=date(2025, 6, 28),
-                player_id=789, team="BOS", is_starter=True,
-                ip=7.0, earned_runs=3,
+                game_id=1,
+                season=2025,
+                game_date=date(2025, 6, 28),
+                player_id=789,
+                team="BOS",
+                is_starter=True,
+                ip=7.0,
+                earned_runs=3,
             ),
         ]
         pdf = pd.DataFrame(rows)
@@ -646,14 +764,20 @@ class TestMissingStarterID:
     def test_missing_starter_key_entirely(self):
         """Game dict lacks home_starter_id key entirely."""
         game = {
-            "home_team": "NYY", "away_team": "BOS", "season": 2025,
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "season": 2025,
             "game_date": date(2025, 7, 1),
             "away_starter_id": 789,
         }
         rows = [
             _make_pitching_row(
-                game_id=1, season=2025, game_date=date(2025, 6, 28),
-                player_id=789, team="BOS", is_starter=True,
+                game_id=1,
+                season=2025,
+                game_date=date(2025, 6, 28),
+                player_id=789,
+                team="BOS",
+                is_starter=True,
             ),
         ]
         pdf = pd.DataFrame(rows)
@@ -671,9 +795,14 @@ class TestSingleGameHistory:
     def test_single_start_computes_era(self, sample_game):
         rows = [
             _make_pitching_row(
-                game_id=1, season=2025, game_date=date(2025, 6, 28),
-                player_id=123, team="NYY", is_starter=True,
-                ip=6.0, earned_runs=3,
+                game_id=1,
+                season=2025,
+                game_date=date(2025, 6, 28),
+                player_id=123,
+                team="NYY",
+                is_starter=True,
+                ip=6.0,
+                earned_runs=3,
             ),
         ]
         pdf = pd.DataFrame(rows)
@@ -685,9 +814,15 @@ class TestSingleGameHistory:
     def test_single_start_computes_whip(self, sample_game):
         rows = [
             _make_pitching_row(
-                game_id=1, season=2025, game_date=date(2025, 6, 28),
-                player_id=123, team="NYY", is_starter=True,
-                ip=6.0, walks=2, hits_allowed=4,
+                game_id=1,
+                season=2025,
+                game_date=date(2025, 6, 28),
+                player_id=123,
+                team="NYY",
+                is_starter=True,
+                ip=6.0,
+                walks=2,
+                hits_allowed=4,
             ),
         ]
         pdf = pd.DataFrame(rows)
@@ -699,9 +834,17 @@ class TestSingleGameHistory:
     def test_single_batting_game_computes_ops(self, sample_game):
         rows = [
             _make_batting_row(
-                game_id=1, season=2025, game_date=date(2025, 6, 28),
-                player_id=10, team="NYY",
-                ab=4, hits=2, hr=1, bb=1, so=0, pa=5,
+                game_id=1,
+                season=2025,
+                game_date=date(2025, 6, 28),
+                player_id=10,
+                team="NYY",
+                ab=4,
+                hits=2,
+                hr=1,
+                bb=1,
+                so=0,
+                pa=5,
             ),
         ]
         bdf = pd.DataFrame(rows)
@@ -786,9 +929,17 @@ class TestEdgeCases:
         """If total IP = 0, ERA/WHIP/K-BB should be NaN."""
         rows = [
             _make_pitching_row(
-                game_id=1, season=2025, game_date=date(2025, 6, 28),
-                player_id=123, team="NYY", is_starter=True,
-                ip=0.0, earned_runs=0, walks=0, hits_allowed=0, strikeouts=0,
+                game_id=1,
+                season=2025,
+                game_date=date(2025, 6, 28),
+                player_id=123,
+                team="NYY",
+                is_starter=True,
+                ip=0.0,
+                earned_runs=0,
+                walks=0,
+                hits_allowed=0,
+                strikeouts=0,
             ),
         ]
         pdf = pd.DataFrame(rows)

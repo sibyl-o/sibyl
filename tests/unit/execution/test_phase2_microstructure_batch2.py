@@ -76,9 +76,7 @@ def test_lob_depth_imbalance_bid_heavy():
     feats = ext.extract(ob)
     # bid_depth = 450, ask_depth = 100 → imbalance = 350/550 ≈ 0.636
     assert feats["lob_depth_imbalance"] > 0.5
-    assert feats["lob_depth_imbalance"] == pytest.approx(
-        (450 - 100) / (450 + 100), abs=1e-6
-    )
+    assert feats["lob_depth_imbalance"] == pytest.approx((450 - 100) / (450 + 100), abs=1e-6)
 
 
 def test_lob_depth_imbalance_ask_heavy():
@@ -192,9 +190,7 @@ def test_lob_zero_quantity_levels():
     ext = LOBFeatureExtractor()
     feats = ext.extract(ob)
     # Depth: bids = 100+0+50=150, asks = 80+0+40=120
-    assert feats["lob_depth_imbalance"] == pytest.approx(
-        (150 - 120) / (150 + 120), abs=1e-6
-    )
+    assert feats["lob_depth_imbalance"] == pytest.approx((150 - 120) / (150 + 120), abs=1e-6)
     # Slope should still be computable (2 valid levels per side after filtering 0s)
     assert not math.isnan(feats["lob_book_slope"])
 

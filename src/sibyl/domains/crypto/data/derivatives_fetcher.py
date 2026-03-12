@@ -74,7 +74,10 @@ class DerivativesFetcher:
     # ── OKX ────────────────────────────────────────────────
 
     async def _fetch_okx_funding(
-        self, asset: str, start: datetime | None, end: datetime | None,
+        self,
+        asset: str,
+        start: datetime | None,
+        end: datetime | None,
     ) -> list[FundingRate]:
         inst_id = _INST_MAP.get(asset.upper())
         if inst_id is None:
@@ -85,7 +88,8 @@ class DerivativesFetcher:
         params: dict[str, str] = {"instId": inst_id}
 
         resp = await self._okx.get(
-            "/api/v5/public/funding-rate-history", params=params,
+            "/api/v5/public/funding-rate-history",
+            params=params,
         )
         resp.raise_for_status()
         data = resp.json().get("data", [])
@@ -100,7 +104,10 @@ class DerivativesFetcher:
         return rates
 
     async def _fetch_okx_oi(
-        self, asset: str, start: datetime | None, end: datetime | None,
+        self,
+        asset: str,
+        start: datetime | None,
+        end: datetime | None,
     ) -> list[OpenInterestBar]:
         inst_id = _INST_MAP.get(asset.upper())
         if inst_id is None:
@@ -112,7 +119,8 @@ class DerivativesFetcher:
         params: dict[str, str] = {"instId": inst_id, "period": "4H"}
 
         resp = await self._okx.get(
-            "/api/v5/rubik/stat/contracts/open-interest-history", params=params,
+            "/api/v5/rubik/stat/contracts/open-interest-history",
+            params=params,
         )
         resp.raise_for_status()
         data = resp.json().get("data", [])
@@ -130,7 +138,10 @@ class DerivativesFetcher:
     # ── Bybit ──────────────────────────────────────────────
 
     async def _fetch_bybit_funding(
-        self, asset: str, start: datetime | None, end: datetime | None,
+        self,
+        asset: str,
+        start: datetime | None,
+        end: datetime | None,
     ) -> list[FundingRate]:
         symbol = _BYBIT_SYMBOL_MAP.get(asset.upper())
         if symbol is None:
@@ -147,7 +158,8 @@ class DerivativesFetcher:
             params["endTime"] = int(end.timestamp() * 1000)
 
         resp = await self._bybit.get(
-            "/v5/market/funding/history", params=params,
+            "/v5/market/funding/history",
+            params=params,
         )
         resp.raise_for_status()
         items = resp.json().get("result", {}).get("list", [])
@@ -162,7 +174,10 @@ class DerivativesFetcher:
         return rates
 
     async def _fetch_bybit_oi(
-        self, asset: str, start: datetime | None, end: datetime | None,
+        self,
+        asset: str,
+        start: datetime | None,
+        end: datetime | None,
     ) -> list[OpenInterestBar]:
         symbol = _BYBIT_SYMBOL_MAP.get(asset.upper())
         if symbol is None:
@@ -180,7 +195,8 @@ class DerivativesFetcher:
             params["endTime"] = int(end.timestamp() * 1000)
 
         resp = await self._bybit.get(
-            "/v5/market/open-interest", params=params,
+            "/v5/market/open-interest",
+            params=params,
         )
         resp.raise_for_status()
         items = resp.json().get("result", {}).get("list", [])

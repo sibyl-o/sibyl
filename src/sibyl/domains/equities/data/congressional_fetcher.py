@@ -20,7 +20,9 @@ import httpx
 logger = logging.getLogger(__name__)
 
 # House financial disclosure search endpoint (public).
-HOUSE_FD_URL = "https://house-stock-watcher-data.s3-us-west-2.amazonaws.com/data/all_transactions.json"
+HOUSE_FD_URL = (
+    "https://house-stock-watcher-data.s3-us-west-2.amazonaws.com/data/all_transactions.json"
+)
 
 
 class CongressionalFetcher:
@@ -50,7 +52,8 @@ class CongressionalFetcher:
             if isinstance(data, list):
                 self._cache = data
                 logger.info(
-                    "Loaded %d congressional transactions from S3", len(data),
+                    "Loaded %d congressional transactions from S3",
+                    len(data),
                 )
                 return data
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
@@ -107,18 +110,22 @@ class CongressionalFetcher:
 
             tx_type = (entry.get("type") or entry.get("transaction_type") or "").lower()
 
-            results.append({
-                "date": tx_date_str,
-                "representative": entry.get("representative", ""),
-                "chamber": "house",  # This dataset is House only.
-                "transaction_type": tx_type,
-                "amount_range": entry.get("amount", ""),
-                "party": entry.get("party", ""),
-            })
+            results.append(
+                {
+                    "date": tx_date_str,
+                    "representative": entry.get("representative", ""),
+                    "chamber": "house",  # This dataset is House only.
+                    "transaction_type": tx_type,
+                    "amount_range": entry.get("amount", ""),
+                    "party": entry.get("party", ""),
+                }
+            )
 
         logger.info(
             "Found %d congressional trades for %s (last %d days)",
-            len(results), ticker, days_back,
+            len(results),
+            ticker,
+            days_back,
         )
         return results
 

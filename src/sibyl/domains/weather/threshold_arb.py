@@ -32,13 +32,13 @@ class ThresholdArbOpportunity:
     contract_type: str
 
     # The mispriced pair
-    low_threshold: int | float       # Lower threshold (should be more expensive)
-    high_threshold: int | float      # Higher threshold (should be cheaper)
-    low_threshold_price: int         # Market price for lower threshold (cents)
-    high_threshold_price: int        # Market price for higher threshold (cents)
+    low_threshold: int | float  # Lower threshold (should be more expensive)
+    high_threshold: int | float  # Higher threshold (should be cheaper)
+    low_threshold_price: int  # Market price for lower threshold (cents)
+    high_threshold_price: int  # Market price for higher threshold (cents)
 
     # Arb details
-    edge_cents: int                  # Price violation in cents
+    edge_cents: int  # Price violation in cents
     low_ticker: str = ""
     high_ticker: str = ""
 
@@ -55,7 +55,7 @@ class ThresholdArbScanner:
 
     def __init__(self, *, min_edge_cents: int = 2) -> None:
         """Args:
-            min_edge_cents: Minimum violation size to report (filters noise).
+        min_edge_cents: Minimum violation size to report (filters noise).
         """
         self._min_edge = min_edge_cents
 
@@ -108,18 +108,20 @@ class ThresholdArbScanner:
                     if p_higher > p_lower:
                         edge = p_higher - p_lower
                         if edge >= self._min_edge:
-                            opportunities.append(ThresholdArbOpportunity(
-                                city=city,
-                                target_date=date,
-                                contract_type=ctype,
-                                low_threshold=lower.threshold,
-                                high_threshold=higher.threshold,
-                                low_threshold_price=p_lower,
-                                high_threshold_price=p_higher,
-                                edge_cents=edge,
-                                low_ticker=lower.ticker,
-                                high_ticker=higher.ticker,
-                            ))
+                            opportunities.append(
+                                ThresholdArbOpportunity(
+                                    city=city,
+                                    target_date=date,
+                                    contract_type=ctype,
+                                    low_threshold=lower.threshold,
+                                    high_threshold=higher.threshold,
+                                    low_threshold_price=p_lower,
+                                    high_threshold_price=p_higher,
+                                    edge_cents=edge,
+                                    low_ticker=lower.ticker,
+                                    high_ticker=higher.ticker,
+                                )
+                            )
 
             elif ctype in ("daily_low",):
                 # P(low < X) should increase as X increases
@@ -137,18 +139,20 @@ class ThresholdArbScanner:
                     if p_lower > p_higher:
                         edge = p_lower - p_higher
                         if edge >= self._min_edge:
-                            opportunities.append(ThresholdArbOpportunity(
-                                city=city,
-                                target_date=date,
-                                contract_type=ctype,
-                                low_threshold=lower.threshold,
-                                high_threshold=higher.threshold,
-                                low_threshold_price=p_lower,
-                                high_threshold_price=p_higher,
-                                edge_cents=edge,
-                                low_ticker=lower.ticker,
-                                high_ticker=higher.ticker,
-                            ))
+                            opportunities.append(
+                                ThresholdArbOpportunity(
+                                    city=city,
+                                    target_date=date,
+                                    contract_type=ctype,
+                                    low_threshold=lower.threshold,
+                                    high_threshold=higher.threshold,
+                                    low_threshold_price=p_lower,
+                                    high_threshold_price=p_higher,
+                                    edge_cents=edge,
+                                    low_ticker=lower.ticker,
+                                    high_ticker=higher.ticker,
+                                )
+                            )
 
             elif ctype in ("snowfall", "precipitation", "wind_speed"):
                 # P(precip > X) should decrease as X increases
@@ -165,23 +169,26 @@ class ThresholdArbScanner:
                     if p_higher > p_lower:
                         edge = p_higher - p_lower
                         if edge >= self._min_edge:
-                            opportunities.append(ThresholdArbOpportunity(
-                                city=city,
-                                target_date=date,
-                                contract_type=ctype,
-                                low_threshold=lower.threshold,
-                                high_threshold=higher.threshold,
-                                low_threshold_price=p_lower,
-                                high_threshold_price=p_higher,
-                                edge_cents=edge,
-                                low_ticker=lower.ticker,
-                                high_ticker=higher.ticker,
-                            ))
+                            opportunities.append(
+                                ThresholdArbOpportunity(
+                                    city=city,
+                                    target_date=date,
+                                    contract_type=ctype,
+                                    low_threshold=lower.threshold,
+                                    high_threshold=higher.threshold,
+                                    low_threshold_price=p_lower,
+                                    high_threshold_price=p_higher,
+                                    edge_cents=edge,
+                                    low_ticker=lower.ticker,
+                                    high_ticker=higher.ticker,
+                                )
+                            )
 
         if opportunities:
             logger.info(
                 "Found %d threshold monotonicity violations across %d groups",
-                len(opportunities), len(groups),
+                len(opportunities),
+                len(groups),
             )
         return opportunities
 

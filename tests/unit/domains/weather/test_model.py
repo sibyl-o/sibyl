@@ -25,13 +25,19 @@ def bias() -> BiasCorrector:
     corrector = BiasCorrector()
     # Set known bias for CHI winter: GFS overestimates by 2°F, σ=3°F
     corrector._biases["CHI"]["winter"] = CityBias(
-        city="CHI", season="winter",
-        bias_mean=2.0, bias_std=3.0, n_observations=50,
+        city="CHI",
+        season="winter",
+        bias_mean=2.0,
+        bias_std=3.0,
+        n_observations=50,
     )
     # Set known bias for PHX summer: GFS underestimates by 3°F, σ=4°F
     corrector._biases["PHX"]["summer"] = CityBias(
-        city="PHX", season="summer",
-        bias_mean=-3.0, bias_std=4.0, n_observations=80,
+        city="PHX",
+        season="summer",
+        bias_mean=-3.0,
+        bias_std=4.0,
+        n_observations=80,
     )
     return corrector
 
@@ -89,12 +95,14 @@ class TestNormalCDF:
 
 class TestDailyHighPrediction:
     def test_forecast_above_threshold(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """GFS says 40°F, threshold is 35°F → high probability of exceeding."""
         meta = _meta(city="CHI", threshold=35)
         result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=40.0,
         )
         assert result["probability"] > 0.5
@@ -102,23 +110,27 @@ class TestDailyHighPrediction:
         assert result["model_type"] == "weather_gfs_bias_corrected"
 
     def test_forecast_below_threshold(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """GFS says 25°F, threshold is 35°F → low probability."""
         meta = _meta(city="CHI", threshold=35)
         result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=25.0,
         )
         assert result["probability"] < 0.5
 
     def test_bias_correction_applied(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """CHI winter bias=+2°F → forecast of 37 corrected to 35."""
         meta = _meta(city="CHI", threshold=35)
         result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=37.0,
         )
         # After correction: 37 - 2 = 35, exactly at threshold → P ≈ 0.5
@@ -126,13 +138,15 @@ class TestDailyHighPrediction:
         assert result["corrected_temp"] == pytest.approx(35.0)
 
     def test_probability_clamped(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """Extreme forecasts should be clamped to [0.01, 0.99]."""
         meta = _meta(city="CHI", threshold=35)
         # Very high forecast → P close to 1 but clamped
         result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=100.0,
         )
         assert result["probability"] <= 0.99
@@ -145,32 +159,38 @@ class TestDailyHighPrediction:
 
 class TestDailyLowPrediction:
     def test_forecast_well_below(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """GFS low forecast = 15°F, threshold = 20°F → high prob of being below."""
         meta = _meta(
-            city="CHI", threshold=20,
+            city="CHI",
+            threshold=20,
             contract_type="daily_low",
             target_date="2026-01-15",
         )
         result = model.predict_full(
-            "KXLOW-26JAN15-CHI-T20", meta,
+            "KXLOW-26JAN15-CHI-T20",
+            meta,
             forecast_low_f=15.0,
         )
         # Low is 15, threshold 20, so P(low < 20) should be high
         assert result["probability"] > 0.5
 
     def test_forecast_well_above(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """GFS low forecast = 30°F, threshold = 20°F → low prob of being below."""
         meta = _meta(
-            city="CHI", threshold=20,
+            city="CHI",
+            threshold=20,
             contract_type="daily_low",
             target_date="2026-01-15",
         )
         result = model.predict_full(
-            "KXLOW-26JAN15-CHI-T20", meta,
+            "KXLOW-26JAN15-CHI-T20",
+            meta,
             forecast_low_f=30.0,
         )
         assert result["probability"] < 0.5
@@ -183,19 +203,22 @@ class TestDailyLowPrediction:
 
 class TestFilters:
     def test_unreliable_city(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """SFO (marine layer) → no prediction."""
         meta = _meta(city="SFO", threshold=65)
         result = model.predict_full(
-            "KXHIGH-26JAN15-SFO-T65", meta,
+            "KXHIGH-26JAN15-SFO-T65",
+            meta,
             forecast_high_f=60.0,
         )
         assert result["confidence"] == 0.0
         assert result["skip_reason"] == "unreliable_city"
 
     def test_no_forecast_data(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """No forecast → no prediction."""
         meta = _meta(city="CHI", threshold=35)
@@ -204,12 +227,14 @@ class TestFilters:
         assert result["skip_reason"] == "no_forecast_data"
 
     def test_snowfall_routes_to_lognormal(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """Snowfall contracts now route to the log-normal model."""
         meta = _meta(city="CHI", threshold=6, contract_type="snowfall")
         result = model.predict_full(
-            "KXSNOW-26JAN15-CHI-S6", meta,
+            "KXSNOW-26JAN15-CHI-S6",
+            meta,
             forecast_high_f=30.0,
             snowfall_sum_in=4.0,
         )
@@ -217,12 +242,15 @@ class TestFilters:
         assert 0.01 <= result["probability"] <= 0.99
 
     def test_missing_metadata(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """Missing city/date → no prediction."""
         meta = ContractMetadata(
-            domain="weather", contract_type="daily_high",
-            raw_id="KXHIGH-BAD", extra={},
+            domain="weather",
+            contract_type="daily_high",
+            raw_id="KXHIGH-BAD",
+            extra={},
         )
         result = model.predict_full("KXHIGH-BAD", meta)
         assert result["skip_reason"] == "missing_metadata"
@@ -235,18 +263,21 @@ class TestFilters:
 
 class TestConfidence:
     def test_extreme_prediction_higher_confidence(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """Very high/low probability should have higher confidence."""
         meta_extreme = _meta(city="CHI", threshold=0)
         result_extreme = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T0", meta_extreme,
+            "KXHIGH-26JAN15-CHI-T0",
+            meta_extreme,
             forecast_high_f=40.0,
         )
 
         meta_mid = _meta(city="CHI", threshold=35)
         result_mid = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta_mid,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta_mid,
             forecast_high_f=37.0,
         )
 
@@ -260,11 +291,13 @@ class TestConfidence:
 
 class TestPredict:
     def test_predict_returns_float(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         meta = _meta(city="CHI", threshold=35)
         prob = model.predict(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=40.0,
         )
         assert isinstance(prob, float)
@@ -284,8 +317,11 @@ def _make_xgb_model_dir() -> Path:
 
     # Feature names
     feature_names = [
-        "forecast_high_f", "forecast_low_f", "temp_spread_f",
-        "departure_from_norm_f", "wind_speed_max_mph",
+        "forecast_high_f",
+        "forecast_low_f",
+        "temp_spread_f",
+        "departure_from_norm_f",
+        "wind_speed_max_mph",
     ]
     (tmpdir / "feature_names.json").write_text(json.dumps(feature_names))
 
@@ -301,10 +337,16 @@ def _make_xgb_model_dir() -> Path:
     (tmpdir / "bias_corrections.json").write_text("{}")
 
     # Metadata
-    (tmpdir / "metadata.json").write_text(json.dumps({
-        "n_samples": 1000, "n_features": 5,
-        "accuracy": 0.65, "auc": 0.70,
-    }))
+    (tmpdir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "n_samples": 1000,
+                "n_features": 5,
+                "accuracy": 0.65,
+                "auc": 0.70,
+            }
+        )
+    )
 
     return tmpdir
 
@@ -317,12 +359,14 @@ class _FakeBooster:
 
     def predict_proba(self, X, **kwargs):
         import numpy as np
+
         n = X.shape[0] if hasattr(X, "shape") else 1
         # Return constant 0.6 probability for class 1
         return np.column_stack([np.full(n, 0.4), np.full(n, 0.6)])
 
     def predict(self, X, **kwargs):
         import numpy as np
+
         n = X.shape[0] if hasattr(X, "shape") else 1
         return np.full(n, 0.6, dtype=np.float32)
 
@@ -335,6 +379,7 @@ class _FakeDMatrix:
 
     def __init__(self, data, **kwargs):
         import numpy as np
+
         self._data = np.asarray(data) if not isinstance(data, np.ndarray) else data
 
     @property
@@ -362,8 +407,11 @@ class TestXGBoostBlend:
         """When XGBoost is loaded, model_type should include 'xgboost'."""
         bias = BiasCorrector()
         bias._biases["CHI"]["winter"] = CityBias(
-            city="CHI", season="winter",
-            bias_mean=2.0, bias_std=3.0, n_observations=50,
+            city="CHI",
+            season="winter",
+            bias_mean=2.0,
+            bias_std=3.0,
+            n_observations=50,
         )
         model = WeatherPredictionModel(bias_corrector=bias)
 
@@ -372,11 +420,13 @@ class TestXGBoostBlend:
         model._xgb_features = ["forecast_high_f", "forecast_low_f", "temp_spread_f"]
 
         from sibyl.domains.weather.feature_extractor import WeatherFeatureExtractor
+
         model._feature_extractor = WeatherFeatureExtractor(bias_corrector=bias)
 
         meta = _meta(city="CHI", threshold=35)
         result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=40.0,
         )
         assert "xgboost" in result["model_type"]
@@ -386,19 +436,24 @@ class TestXGBoostBlend:
         """Result dict should contain xgb_prob when XGBoost is loaded."""
         bias = BiasCorrector()
         bias._biases["CHI"]["winter"] = CityBias(
-            city="CHI", season="winter",
-            bias_mean=2.0, bias_std=3.0, n_observations=50,
+            city="CHI",
+            season="winter",
+            bias_mean=2.0,
+            bias_std=3.0,
+            n_observations=50,
         )
         model = WeatherPredictionModel(bias_corrector=bias)
         model._xgb_model = _FakeBooster()
         model._xgb_features = ["forecast_high_f"]
 
         from sibyl.domains.weather.feature_extractor import WeatherFeatureExtractor
+
         model._feature_extractor = WeatherFeatureExtractor(bias_corrector=bias)
 
         meta = _meta(city="CHI", threshold=35)
         result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=40.0,
         )
         assert "xgb_prob" in result
@@ -407,21 +462,28 @@ class TestXGBoostBlend:
         """Blended probability should be between CDF and XGB probabilities."""
         bias = BiasCorrector()
         bias._biases["CHI"]["winter"] = CityBias(
-            city="CHI", season="winter",
-            bias_mean=2.0, bias_std=3.0, n_observations=50,
+            city="CHI",
+            season="winter",
+            bias_mean=2.0,
+            bias_std=3.0,
+            n_observations=50,
         )
         model = WeatherPredictionModel(
-            bias_corrector=bias, xgb_weight=0.6, cdf_weight=0.4,
+            bias_corrector=bias,
+            xgb_weight=0.6,
+            cdf_weight=0.4,
         )
         model._xgb_model = _FakeBooster()
         model._xgb_features = ["forecast_high_f"]
 
         from sibyl.domains.weather.feature_extractor import WeatherFeatureExtractor
+
         model._feature_extractor = WeatherFeatureExtractor(bias_corrector=bias)
 
         meta = _meta(city="CHI", threshold=35)
         result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=40.0,
         )
         cdf_prob = result.get("cdf_prob", result["probability"])
@@ -435,21 +497,28 @@ class TestXGBoostBlend:
         """Daily low contracts should still work with XGBoost."""
         bias = BiasCorrector()
         bias._biases["CHI"]["winter"] = CityBias(
-            city="CHI", season="winter",
-            bias_mean=2.0, bias_std=3.0, n_observations=50,
+            city="CHI",
+            season="winter",
+            bias_mean=2.0,
+            bias_std=3.0,
+            n_observations=50,
         )
         model = WeatherPredictionModel(bias_corrector=bias)
         model._xgb_model = _FakeBooster()
         model._xgb_features = ["forecast_low_f"]
 
         from sibyl.domains.weather.feature_extractor import WeatherFeatureExtractor
+
         model._feature_extractor = WeatherFeatureExtractor(bias_corrector=bias)
 
         meta = _meta(
-            city="CHI", threshold=20, contract_type="daily_low",
+            city="CHI",
+            threshold=20,
+            contract_type="daily_low",
         )
         result = model.predict_full(
-            "KXLOW-26JAN15-CHI-T20", meta,
+            "KXLOW-26JAN15-CHI-T20",
+            meta,
             forecast_low_f=15.0,
         )
         assert 0.01 <= result["probability"] <= 0.99
@@ -467,7 +536,8 @@ class TestXGBoostFallback:
         """Without XGBoost, should use CDF-only model."""
         meta = _meta(city="CHI", threshold=35)
         result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=40.0,
         )
         assert result["model_type"] == "weather_gfs_bias_corrected"
@@ -477,8 +547,11 @@ class TestXGBoostFallback:
         """If XGBoost prediction errors, fall back to CDF."""
         bias = BiasCorrector()
         bias._biases["CHI"]["winter"] = CityBias(
-            city="CHI", season="winter",
-            bias_mean=2.0, bias_std=3.0, n_observations=50,
+            city="CHI",
+            season="winter",
+            bias_mean=2.0,
+            bias_std=3.0,
+            n_observations=50,
         )
         model = WeatherPredictionModel(bias_corrector=bias)
 
@@ -489,11 +562,13 @@ class TestXGBoostFallback:
         model._xgb_features = ["forecast_high_f"]
 
         from sibyl.domains.weather.feature_extractor import WeatherFeatureExtractor
+
         model._feature_extractor = WeatherFeatureExtractor(bias_corrector=bias)
 
         meta = _meta(city="CHI", threshold=35)
         result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=40.0,
         )
         # Should fall back to CDF-only
@@ -504,8 +579,11 @@ class TestXGBoostFallback:
         """If feature extractor missing, skip XGBoost blend."""
         bias = BiasCorrector()
         bias._biases["CHI"]["winter"] = CityBias(
-            city="CHI", season="winter",
-            bias_mean=2.0, bias_std=3.0, n_observations=50,
+            city="CHI",
+            season="winter",
+            bias_mean=2.0,
+            bias_std=3.0,
+            n_observations=50,
         )
         model = WeatherPredictionModel(bias_corrector=bias)
         model._xgb_model = _FakeBooster()
@@ -514,7 +592,8 @@ class TestXGBoostFallback:
 
         meta = _meta(city="CHI", threshold=35)
         result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=40.0,
         )
         # Should use CDF-only since no feature extractor
@@ -526,7 +605,8 @@ class TestXGBoostFallback:
             # Only bias corrections, no XGBoost artifacts
             (Path(td) / "bias_corrections.json").write_text("{}")
             model = WeatherPredictionModel(
-                model_dir=td, bias_corrector=bias,
+                model_dir=td,
+                bias_corrector=bias,
             )
             assert model._xgb_model is None
 
@@ -575,7 +655,8 @@ class TestMonotonicity:
             {"threshold": 40, "probability": 0.75},  # Violation!
         ]
         result = WeatherPredictionModel.enforce_monotonicity(
-            predictions, contract_type="daily_high",
+            predictions,
+            contract_type="daily_high",
         )
         # After PAVA, should be non-increasing for daily_high
         probs = [r["probability"] for r in sorted(result, key=lambda x: x["threshold"])]
@@ -590,7 +671,8 @@ class TestMonotonicity:
             {"threshold": 30, "probability": 0.7},
         ]
         result = WeatherPredictionModel.enforce_monotonicity(
-            predictions, contract_type="daily_low",
+            predictions,
+            contract_type="daily_low",
         )
         probs = [r["probability"] for r in sorted(result, key=lambda x: x["threshold"])]
         for i in range(len(probs) - 1):
@@ -614,7 +696,8 @@ class TestHorizonScaling:
         """Day-0 forecast → no horizon penalty."""
         meta = _meta(city="CHI", threshold=35)
         result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=40.0,
             forecast_date="2026-01-15",
         )
@@ -622,17 +705,20 @@ class TestHorizonScaling:
         assert base_conf > 0
 
     def test_distant_forecast_lower_confidence(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """7-day-out forecast should have lower confidence than day-0."""
         meta = _meta(city="CHI", threshold=35)
         result_near = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=40.0,
             forecast_date="2026-01-14",  # 1 day out
         )
         result_far = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=40.0,
             forecast_date="2026-01-08",  # 7 days out
         )
@@ -671,32 +757,44 @@ class TestLearnedPrecipSigma:
 
 class TestEnsembleSigma:
     def test_ensemble_overrides_bias_sigma(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """When ensemble data provides std, it should be used as sigma."""
         meta = _meta(city="CHI", threshold=35)
         result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=40.0,
-            ensemble=type("Ens", (), {
-                "temp_high_std": 2.0,
-                "temp_low_std": None,
-            })(),
+            ensemble=type(
+                "Ens",
+                (),
+                {
+                    "temp_high_std": 2.0,
+                    "temp_low_std": None,
+                },
+            )(),
         )
         assert result["sigma"] == 2.0
 
     def test_ensemble_sigma_floor(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """Ensemble std below 1.5 should be floored at 1.5."""
         meta = _meta(city="CHI", threshold=35)
         result = model.predict_full(
-            "KXHIGH-26JAN15-CHI-T35", meta,
+            "KXHIGH-26JAN15-CHI-T35",
+            meta,
             forecast_high_f=40.0,
-            ensemble=type("Ens", (), {
-                "temp_high_std": 0.5,
-                "temp_low_std": None,
-            })(),
+            ensemble=type(
+                "Ens",
+                (),
+                {
+                    "temp_high_std": 0.5,
+                    "temp_low_std": None,
+                },
+            )(),
         )
         assert result["sigma"] == 1.5
 
@@ -713,17 +811,24 @@ class TestSeasonalBlendWeights:
         """Create model with fake XGBoost for blend testing."""
         bias = BiasCorrector()
         bias._biases["CHI"]["winter"] = CityBias(
-            city="CHI", season="winter",
-            bias_mean=2.0, bias_std=3.0, n_observations=50,
+            city="CHI",
+            season="winter",
+            bias_mean=2.0,
+            bias_std=3.0,
+            n_observations=50,
         )
         bias._biases["CHI"]["summer"] = CityBias(
-            city="CHI", season="summer",
-            bias_mean=1.0, bias_std=3.0, n_observations=50,
+            city="CHI",
+            season="summer",
+            bias_mean=1.0,
+            bias_std=3.0,
+            n_observations=50,
         )
         model = WeatherPredictionModel(bias_corrector=bias)
         model._xgb_model = _FakeBooster()
         model._xgb_features = ["forecast_high_f"]
         from sibyl.domains.weather.feature_extractor import WeatherFeatureExtractor
+
         model._feature_extractor = WeatherFeatureExtractor(bias_corrector=bias)
         return model
 
@@ -767,17 +872,22 @@ class TestPrecipXGBoostBlend:
         """Without XGBoost, precipitation uses pure log-normal."""
         model = WeatherPredictionModel(bias_corrector=BiasCorrector())
         meta = ContractMetadata(
-            domain="weather", contract_type="precipitation",
+            domain="weather",
+            contract_type="precipitation",
             raw_id="KXRAIN-26JAN15-CHI-R050",
             extra={
-                "city": "CHI", "target_date": "2026-01-15",
-                "threshold": 0.50, "year": 2026,
+                "city": "CHI",
+                "target_date": "2026-01-15",
+                "threshold": 0.50,
+                "year": 2026,
                 "game_key": "2026-01-15-CHI-precipitation-R050",
             },
         )
         result = model.predict_full(
-            "KXRAIN-26JAN15-CHI-R050", meta,
-            precip_sum_in=0.3, precip_probability_max=60.0,
+            "KXRAIN-26JAN15-CHI-R050",
+            meta,
+            precip_sum_in=0.3,
+            precip_probability_max=60.0,
         )
         assert result["model_type"] == "weather_precip_lognormal"
         assert 0.01 <= result["probability"] <= 0.99
@@ -786,17 +896,22 @@ class TestPrecipXGBoostBlend:
         """Without XGBoost, snowfall uses pure log-normal."""
         model = WeatherPredictionModel(bias_corrector=BiasCorrector())
         meta = ContractMetadata(
-            domain="weather", contract_type="snowfall",
+            domain="weather",
+            contract_type="snowfall",
             raw_id="KXSNOW-26JAN15-CHI-S200",
             extra={
-                "city": "CHI", "target_date": "2026-01-15",
-                "threshold": 2.0, "year": 2026,
+                "city": "CHI",
+                "target_date": "2026-01-15",
+                "threshold": 2.0,
+                "year": 2026,
                 "game_key": "2026-01-15-CHI-snowfall-S200",
             },
         )
         result = model.predict_full(
-            "KXSNOW-26JAN15-CHI-S200", meta,
-            snowfall_sum_in=1.5, forecast_high_f=28.0,
+            "KXSNOW-26JAN15-CHI-S200",
+            meta,
+            snowfall_sum_in=1.5,
+            forecast_high_f=28.0,
         )
         assert result["model_type"] == "weather_snow_lognormal"
         assert 0.01 <= result["probability"] <= 0.99
@@ -805,11 +920,14 @@ class TestPrecipXGBoostBlend:
         """Missing precip forecast → no prediction."""
         model = WeatherPredictionModel(bias_corrector=BiasCorrector())
         meta = ContractMetadata(
-            domain="weather", contract_type="precipitation",
+            domain="weather",
+            contract_type="precipitation",
             raw_id="KXRAIN-26JAN15-CHI-R050",
             extra={
-                "city": "CHI", "target_date": "2026-01-15",
-                "threshold": 0.50, "year": 2026,
+                "city": "CHI",
+                "target_date": "2026-01-15",
+                "threshold": 0.50,
+                "year": 2026,
                 "game_key": "2026-01-15-CHI-precipitation-R050",
             },
         )

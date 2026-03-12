@@ -16,15 +16,17 @@ class SupervisorConfig:
     watch_interval_seconds: float = 300.0  # 5 min
     default_accuracy_threshold: float = 0.52
     default_min_observations: int = 30
-    domain_cooldown_hours: dict[str, float] = field(default_factory=lambda: {
-        "crypto": 48,
-        "nfl": 168,
-        "economics": 24,
-        "weather": 72,
-        "nhl": 168,
-        "mlb": 168,
-        "equities": 72,
-    })
+    domain_cooldown_hours: dict[str, float] = field(
+        default_factory=lambda: {
+            "crypto": 48,
+            "nfl": 168,
+            "economics": 24,
+            "weather": 72,
+            "nhl": 168,
+            "mlb": 168,
+            "equities": 72,
+        }
+    )
     emergency_drawdown_pct: float = 0.15
     dry_run: bool = True  # Default safe — no actions until explicitly enabled
     state_path: str = "data/supervisor_state.json"

@@ -163,18 +163,18 @@ class PnLAttributor:
             buckets: dict[str, list[TradeAttribution]] = {}
             for t in self._trades:
                 day = datetime.fromtimestamp(
-                    t.signal_time, tz=UTC,
+                    t.signal_time,
+                    tz=UTC,
                 ).strftime("%Y-%m-%d")
                 buckets.setdefault(day, []).append(t)
-            return [
-                self._build_summary(key, trades)
-                for key, trades in sorted(buckets.items())
-            ]
+            return [self._build_summary(key, trades) for key, trades in sorted(buckets.items())]
 
         return [self._build_summary("all", self._trades)]
 
     def _build_summary(
-        self, period: str, trades: list[TradeAttribution],
+        self,
+        period: str,
+        trades: list[TradeAttribution],
     ) -> AttributionSummary:
         """Build an :class:`AttributionSummary` for a bucket of trades."""
         gross_edge_total = sum(t.gross_edge_cents for t in trades)
@@ -197,9 +197,7 @@ class PnLAttributor:
             cost_as_pct: float | None = None
         else:
             edge_capture_rate = realized_pnl_total / gross_edge_total
-            cost_as_pct = (
-                (execution_cost_total + timing_cost_total) / gross_edge_total
-            )
+            cost_as_pct = (execution_cost_total + timing_cost_total) / gross_edge_total
 
         return AttributionSummary(
             period=period,

@@ -50,9 +50,23 @@ import pandas as pd
 # Note: NAPM (ISM PMI) was discontinued on FRED; IPMAN (Industrial
 # Production: Manufacturing) is the closest monthly proxy.
 ECONOMICS_FRED_SERIES: list[str] = [
-    "DFF", "DGS10", "DGS2", "VIXCLS", "DTWEXBGS",
-    "ICSA", "CCSA", "MANEMP", "IPMAN", "T10YIE", "T5YIFR",
-    "BAMLH0A0HYM2", "UNRATE", "CPIAUCSL", "GDPC1", "PAYEMS", "PCE",
+    "DFF",
+    "DGS10",
+    "DGS2",
+    "VIXCLS",
+    "DTWEXBGS",
+    "ICSA",
+    "CCSA",
+    "MANEMP",
+    "IPMAN",
+    "T10YIE",
+    "T5YIFR",
+    "BAMLH0A0HYM2",
+    "UNRATE",
+    "CPIAUCSL",
+    "GDPC1",
+    "PAYEMS",
+    "PCE",
 ]
 
 
@@ -126,58 +140,98 @@ class EconomicsFeatureExtractor:
         """Return dict of all features set to NaN."""
         names = [
             # Rates (5)
-            "fed_funds_rate", "yield_10y", "yield_2y", "yield_curve",
+            "fed_funds_rate",
+            "yield_10y",
+            "yield_2y",
+            "yield_curve",
             "rate_momentum",
             # Volatility (3)
-            "vix", "vix_change_7d", "vix_level",
+            "vix",
+            "vix_change_7d",
+            "vix_level",
             # Calendar (4)
-            "days_to_fomc", "is_fomc_week", "days_to_cpi", "post_fomc_hours",
+            "days_to_fomc",
+            "is_fomc_week",
+            "days_to_cpi",
+            "post_fomc_hours",
             # Trend (3)
-            "dxy", "dxy_change_30d", "rate_trend_90d",
+            "dxy",
+            "dxy_change_30d",
+            "rate_trend_90d",
             # Consensus (2)
-            "prior_value", "surprise_direction",
+            "prior_value",
+            "surprise_direction",
             # Leading (7)
-            "icsa_4wk_avg", "icsa_change_4w", "ccsa_level", "ism_pmi",
-            "ism_change", "mfg_employment", "hy_spread",
+            "icsa_4wk_avg",
+            "icsa_change_4w",
+            "ccsa_level",
+            "ism_pmi",
+            "ism_change",
+            "mfg_employment",
+            "hy_spread",
             # Inflation Expectations (4)
-            "breakeven_10y", "breakeven_5y5y", "breakeven_change_30d",
+            "breakeven_10y",
+            "breakeven_5y5y",
+            "breakeven_change_30d",
             "real_rate",
             # Nowcast (4)
-            "gdpnow_estimate", "gdpnow_change", "cpinow_estimate",
+            "gdpnow_estimate",
+            "gdpnow_change",
+            "cpinow_estimate",
             "cpinow_change",
             # Consensus V2 (4)
-            "consensus_estimate", "consensus_surprise_z",
-            "revision_direction", "actual_vs_prior",
+            "consensus_estimate",
+            "consensus_surprise_z",
+            "revision_direction",
+            "actual_vs_prior",
             # Prior Actuals (4)
-            "prior_cpi_yoy", "prior_gdp_qoq", "prior_payrolls_k",
+            "prior_cpi_yoy",
+            "prior_gdp_qoq",
+            "prior_payrolls_k",
             "prior_unemployment",
             # FedWatch (4)
-            "fedwatch_hold_prob", "fedwatch_cut_prob",
-            "fedwatch_year_end_cuts", "fedwatch_vs_model_divergence",
+            "fedwatch_hold_prob",
+            "fedwatch_cut_prob",
+            "fedwatch_year_end_cuts",
+            "fedwatch_vs_model_divergence",
             # Fed LLM (6)
-            "fed_hawkish_score", "fed_confidence", "fed_dissent_count",
-            "fed_data_dependent", "fed_stance_shift", "fed_risk_tilt",
+            "fed_hawkish_score",
+            "fed_confidence",
+            "fed_dissent_count",
+            "fed_data_dependent",
+            "fed_stance_shift",
+            "fed_risk_tilt",
             # FMP Macro (5)
-            "treasury_10y_realtime", "sector_rotation_score",
-            "market_risk_premium", "fmp_defensive_rotation",
+            "treasury_10y_realtime",
+            "sector_rotation_score",
+            "market_risk_premium",
+            "fmp_defensive_rotation",
             "fmp_sector_dispersion",
             # Equity-derived (6)
-            "equity_sector_rotation_score", "equity_credit_spread_proxy",
-            "equity_market_breadth", "equity_vix_term_structure",
-            "equity_earnings_beat_ratio", "equity_earnings_surprise_pct",
+            "equity_sector_rotation_score",
+            "equity_credit_spread_proxy",
+            "equity_market_breadth",
+            "equity_vix_term_structure",
+            "equity_earnings_beat_ratio",
+            "equity_earnings_surprise_pct",
             # Crypto vol spillover (4)
-            "crypto_btc_vol_zscore", "crypto_regime_conviction",
-            "crypto_vol_spillover", "crypto_fear_greed",
+            "crypto_btc_vol_zscore",
+            "crypto_regime_conviction",
+            "crypto_vol_spillover",
+            "crypto_fear_greed",
             # Analyst aggregate (2)
-            "equity_eps_revision_aggregate", "equity_analyst_dispersion",
+            "equity_eps_revision_aggregate",
+            "equity_analyst_dispersion",
             # Inflation regime (Item 2.6) (4)
-            "inflation_regime", "cpi_mom_2m_direction",
-            "stock_bond_corr_60d", "hy_oas_spread_zscore_1yr",
+            "inflation_regime",
+            "cpi_mom_2m_direction",
+            "stock_bond_corr_60d",
+            "hy_oas_spread_zscore_1yr",
             # Cat 6: Calendar & yield signals (4)
-            "fomc_pre_drift_24h",    # Binary: within 24h of FOMC (6.2)
-            "tnote_2y_roc_12m",      # 2Y Treasury 12M rate of change (6.4)
-            "market_price_of_risk",   # Nelson-Siegel implied MPR (6.13)
-            "lei_proxy",              # LEI proxy from FRED leading indicators (6.8)
+            "fomc_pre_drift_24h",  # Binary: within 24h of FOMC (6.2)
+            "tnote_2y_roc_12m",  # 2Y Treasury 12M rate of change (6.4)
+            "market_price_of_risk",  # Nelson-Siegel implied MPR (6.13)
+            "lei_proxy",  # LEI proxy from FRED leading indicators (6.8)
         ]
         return {n: float("nan") for n in names}
 
@@ -191,6 +245,7 @@ class EconomicsFeatureExtractor:
     ) -> float | None:
         """Get the latest value for a FRED series at or before as_of."""
         from sibyl.domains.shared.macro_provider import MacroDataProvider
+
         return MacroDataProvider.latest_value(macro, series_id, as_of)
 
     @staticmethod
@@ -202,6 +257,7 @@ class EconomicsFeatureExtractor:
     ) -> float | None:
         """Get the change in a FRED series over lookback observations."""
         from sibyl.domains.shared.macro_provider import MacroDataProvider
+
         return MacroDataProvider.change_value(macro, series_id, as_of, lookback)
 
     @staticmethod
@@ -213,6 +269,7 @@ class EconomicsFeatureExtractor:
     ) -> float | None:
         """Compute rolling mean over the last `window` observations."""
         from sibyl.domains.shared.macro_provider import MacroDataProvider
+
         return MacroDataProvider.rolling_mean(macro, series_id, as_of, window)
 
     # -- Original feature groups ------------------------------------------
@@ -469,7 +526,8 @@ class EconomicsFeatureExtractor:
         return features
 
     def _nowcast_features(
-        self, nowcast_data: dict | None,
+        self,
+        nowcast_data: dict | None,
     ) -> dict[str, float]:
         """GDPNow and CPI Nowcast features from Fed branch models."""
         features: dict[str, float] = {
@@ -496,7 +554,8 @@ class EconomicsFeatureExtractor:
         return features
 
     def _consensus_v2_features(
-        self, consensus_data: dict | None,
+        self,
+        consensus_data: dict | None,
     ) -> dict[str, float]:
         """Enhanced consensus features with surprise z-score and revision."""
         features: dict[str, float] = {
@@ -560,8 +619,8 @@ class EconomicsFeatureExtractor:
             gdp_change = self._change_value(macro, "GDPC1", as_of, 1)
             if gdp_change is not None and (gdp_now - gdp_change) > 0:
                 features["prior_gdp_qoq"] = (
-                    gdp_change / (gdp_now - gdp_change)
-                ) * 100.0 * 4.0  # Annualized
+                    (gdp_change / (gdp_now - gdp_change)) * 100.0 * 4.0
+                )  # Annualized
 
         # Payrolls — PAYEMS is in thousands, MoM change
         payrolls_change = self._change_value(macro, "PAYEMS", as_of, 1)
@@ -576,7 +635,8 @@ class EconomicsFeatureExtractor:
         return features
 
     def _fedwatch_features(
-        self, fedwatch_data: dict | None,
+        self,
+        fedwatch_data: dict | None,
     ) -> dict[str, float]:
         """CME FedWatch market-implied rate probabilities.
 
@@ -604,7 +664,8 @@ class EconomicsFeatureExtractor:
         return features
 
     def _fed_llm_features(
-        self, fed_llm_data: dict | None,
+        self,
+        fed_llm_data: dict | None,
     ) -> dict[str, float]:
         """LLM-analyzed Fed statement features.
 
@@ -633,7 +694,8 @@ class EconomicsFeatureExtractor:
         return features
 
     def _fmp_macro_features(
-        self, fmp_macro_data: dict | None,
+        self,
+        fmp_macro_data: dict | None,
     ) -> dict[str, float]:
         """FMP-sourced macro features (treasury, sector rotation, risk premium, dispersion).
 
@@ -698,7 +760,8 @@ class EconomicsFeatureExtractor:
         return features
 
     def _equity_signal_features(
-        self, equity_signals: dict | None,
+        self,
+        equity_signals: dict | None,
     ) -> dict[str, float]:
         """Equity-market-derived features for economics regime conditioning.
 
@@ -723,7 +786,7 @@ class EconomicsFeatureExtractor:
 
         for key in features:
             # Strip the "equity_" prefix to match signal dict keys
-            signal_key = key[len("equity_"):]
+            signal_key = key[len("equity_") :]
             val = equity_signals.get(signal_key)
             if val is not None:
                 try:
@@ -734,7 +797,8 @@ class EconomicsFeatureExtractor:
         return features
 
     def _crypto_vol_features(
-        self, crypto_signals: dict | None,
+        self,
+        crypto_signals: dict | None,
     ) -> dict[str, float]:
         """Crypto volatility spillover features for economics regime conditioning."""
         features: dict[str, float] = {
@@ -762,7 +826,8 @@ class EconomicsFeatureExtractor:
         return features
 
     def _analyst_aggregate_features(
-        self, analyst_aggregate: dict | None,
+        self,
+        analyst_aggregate: dict | None,
     ) -> dict[str, float]:
         """Aggregate analyst estimate signals from equities universe."""
         features: dict[str, float] = {
@@ -838,8 +903,10 @@ class EconomicsFeatureExtractor:
         y10_arr = MacroDataProvider.series_array(macro, "DGS10", as_of, 60)
         vix_arr = MacroDataProvider.series_array(macro, "VIXCLS", as_of, 60)
         if (
-            y10_arr is not None and vix_arr is not None
-            and len(y10_arr) >= 20 and len(vix_arr) >= 20
+            y10_arr is not None
+            and vix_arr is not None
+            and len(y10_arr) >= 20
+            and len(vix_arr) >= 20
         ):
             min_len = min(len(y10_arr), len(vix_arr))
             y10_recent = y10_arr[-min_len:]
@@ -877,6 +944,7 @@ class EconomicsFeatureExtractor:
         # premium earned in 24h before 8 FOMC meetings — Quantpedia #2)
         try:
             from sibyl.domains.shared.calendar import _FOMC_DATES
+
             hours_to_next = None
             for fomc in _FOMC_DATES:
                 # Make as_of tz-aware if needed for comparison

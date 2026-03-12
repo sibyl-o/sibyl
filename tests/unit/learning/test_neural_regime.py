@@ -21,6 +21,7 @@ pytestmark = pytest.mark.skipif(not HAS_TORCH, reason="torch not installed")
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_features(seq_len: int = 30, n_steps: int = 100) -> np.ndarray:
     """Generate synthetic (T, 3) feature array [returns, vol, log_vol]."""
     rng = np.random.default_rng(42)
@@ -37,9 +38,7 @@ def _make_training_data(
     """Generate synthetic training arrays: returns, rolling_vol, log_volume, labels."""
     rng = np.random.default_rng(rng_seed)
     returns = rng.normal(0, 0.02, size=n_steps)
-    rolling_vol = np.array([
-        np.std(returns[max(0, i - 6): i + 1]) for i in range(n_steps)
-    ])
+    rolling_vol = np.array([np.std(returns[max(0, i - 6) : i + 1]) for i in range(n_steps)])
     log_volume = np.log1p(np.abs(returns) * 1e6)
     # Structured labels: bull if return > 0.01, bear if < -0.01, else neutral
     labels = np.ones(n_steps, dtype=np.int64)  # neutral=1
@@ -51,6 +50,7 @@ def _make_training_data(
 # ---------------------------------------------------------------------------
 # TestNeuralRegimeDetector
 # ---------------------------------------------------------------------------
+
 
 class TestNeuralRegimeDetector:
     """Tests for NeuralRegimeDetector forward pass, save/load, prediction."""
@@ -154,9 +154,7 @@ class TestNeuralRegimeDetector:
 
         detector = NeuralRegimeDetector()
         total_params = sum(p.numel() for p in detector._net.parameters())
-        assert 5_000 < total_params < 50_000, (
-            f"Expected 5K-50K params, got {total_params}"
-        )
+        assert 5_000 < total_params < 50_000, f"Expected 5K-50K params, got {total_params}"
 
     def test_nan_input(self) -> None:
         """NaN features should produce valid output (no crash)."""
@@ -232,6 +230,7 @@ class TestNeuralRegimeDetector:
 # TestNeuralRegimeTrainer
 # ---------------------------------------------------------------------------
 
+
 class TestNeuralRegimeTrainer:
     """Tests for NeuralRegimeTrainer distillation training."""
 
@@ -258,9 +257,9 @@ class TestNeuralRegimeTrainer:
         assert detector.is_fitted
 
         # Should produce valid predictions
-        features = np.column_stack([
-            returns[-20:], rolling_vol[-20:], log_volume[-20:]
-        ]).astype(np.float32)
+        features = np.column_stack([returns[-20:], rolling_vol[-20:], log_volume[-20:]]).astype(
+            np.float32
+        )
         result = detector.predict(features)
         assert not np.isnan(result["regime"])
 
@@ -329,16 +328,14 @@ class TestNeuralRegimeTrainer:
         labels[:third] = 0
 
         # Neutral (middle third): near-zero returns
-        returns[third: 2 * third] = rng.normal(0.0, 0.005, size=third)
-        labels[third: 2 * third] = 1
+        returns[third : 2 * third] = rng.normal(0.0, 0.005, size=third)
+        labels[third : 2 * third] = 1
 
         # Bear (last third): negative returns
-        returns[2 * third:] = rng.normal(-0.03, 0.005, size=n - 2 * third)
-        labels[2 * third:] = 2
+        returns[2 * third :] = rng.normal(-0.03, 0.005, size=n - 2 * third)
+        labels[2 * third :] = 2
 
-        rolling_vol = np.array([
-            np.std(returns[max(0, i - 6): i + 1]) for i in range(n)
-        ])
+        rolling_vol = np.array([np.std(returns[max(0, i - 6) : i + 1]) for i in range(n)])
         log_volume = np.log1p(np.abs(returns) * 1e6)
 
         trainer = NeuralRegimeTrainer()
@@ -359,9 +356,13 @@ class TestNeuralRegimeTrainer:
         assert detector.is_fitted
 
         # Verify it produces valid output on bull-like data
-        bull_features = np.column_stack([
-            returns[:20], rolling_vol[:20], log_volume[:20],
-        ]).astype(np.float32)
+        bull_features = np.column_stack(
+            [
+                returns[:20],
+                rolling_vol[:20],
+                log_volume[:20],
+            ]
+        ).astype(np.float32)
         result = detector.predict(bull_features)
         assert not np.isnan(result["regime"])
         prob_sum = result["bull_prob"] + result["neutral_prob"] + result["bear_prob"]
@@ -396,6 +397,7 @@ class TestNeuralRegimeTrainer:
 # ---------------------------------------------------------------------------
 # TestRegimeLSTM (internal network)
 # ---------------------------------------------------------------------------
+
 
 class TestRegimeLSTM:
     """Tests for the internal _RegimeLSTM network module."""
@@ -432,6 +434,7 @@ class TestRegimeLSTM:
 # ---------------------------------------------------------------------------
 # TestNeuralRegimeConfig
 # ---------------------------------------------------------------------------
+
 
 class TestNeuralRegimeConfig:
     """Tests for NeuralRegimeConfig dataclass."""

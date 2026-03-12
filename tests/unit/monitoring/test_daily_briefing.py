@@ -152,9 +152,7 @@ class TestGenerateLLM:
         """Parses Claude JSON response into DailyBriefing."""
         config = BriefingConfig(api_key="sk-test", enabled=True)
         mock_client = MagicMock()
-        mock_client.messages.create.return_value = _mock_anthropic_response(
-            SAMPLE_LLM_RESPONSE
-        )
+        mock_client.messages.create.return_value = _mock_anthropic_response(SAMPLE_LLM_RESPONSE)
 
         with patch("sibyl.monitoring.daily_briefing.anthropic") as mock_mod:
             mock_mod.Anthropic.return_value = mock_client

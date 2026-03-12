@@ -186,7 +186,10 @@ class CryptoModelTrainer:
         logger.info("Generating training samples...")
         with log_timing(logger, "sample_generation"):
             samples = self._generate_samples(
-                assets, strike_pcts, expiry_days, progress_cb,
+                assets,
+                strike_pcts,
+                expiry_days,
+                progress_cb,
                 include_fear_greed=include_fear_greed,
             )
 
@@ -206,7 +209,8 @@ class CryptoModelTrainer:
 
         logger.info(
             "Split: %d train samples, %d val samples",
-            len(train_df), len(val_df),
+            len(train_df),
+            len(val_df),
         )
 
         if train_df.empty or val_df.empty:
@@ -238,7 +242,9 @@ class CryptoModelTrainer:
 
         logger.info(
             "4-way split: %d train, %d val_es, %d val_cal_prune, %d val_cal_calibrate",
-            len(train_df), len(val_es_df), len(val_cal_prune_df),
+            len(train_df),
+            len(val_es_df),
+            len(val_cal_prune_df),
             len(val_cal_calibrate_df),
         )
 
@@ -247,8 +253,11 @@ class CryptoModelTrainer:
         # Optionally exclude CUSUM features (always extracted, toggled here)
         if not use_cusum_features:
             _CUSUM_FEATURES = {
-                "cusum_pos", "cusum_neg", "cusum_break_count",
-                "cusum_time_since_break_pct", "cusum_max_stat",
+                "cusum_pos",
+                "cusum_neg",
+                "cusum_break_count",
+                "cusum_time_since_break_pct",
+                "cusum_max_stat",
             }
             feature_cols = [f for f in feature_cols if f not in _CUSUM_FEATURES]
 
@@ -287,14 +296,14 @@ class CryptoModelTrainer:
         if nan_filter and availability:
             pre_filter_count = len(feature_cols)
             feature_cols = [
-                f for f in feature_cols
-                if availability.get(f, {}).get("available_pct", 0) >= 5.0
+                f for f in feature_cols if availability.get(f, {}).get("available_pct", 0) >= 5.0
             ]
             removed = pre_filter_count - len(feature_cols)
             if removed > 0:
                 logger.info(
                     "NaN pre-filter: removed %d features with <5%% availability (%d remain)",
-                    removed, len(feature_cols),
+                    removed,
+                    len(feature_cols),
                 )
 
         X_train = train_df[feature_cols].values
@@ -321,7 +330,9 @@ class CryptoModelTrainer:
             logger.info(
                 "Target mode: edge_residual (y = label - bs_prob), "
                 "residual range [%.3f, %.3f], mean=%.4f",
-                float(y_train.min()), float(y_train.max()), float(y_train.mean()),
+                float(y_train.min()),
+                float(y_train.max()),
+                float(y_train.mean()),
             )
         elif target_mode == "edge_class" and "bs_prob" in train_df.columns:
             # Binary: is |mispricing| > 15¢?
@@ -335,9 +346,9 @@ class CryptoModelTrainer:
             residuals_cal = val_cal_calibrate_df["label"].values.astype(np.float64) - bs_cal
             y_val_cal = (np.abs(residuals_cal) > 0.15).astype(np.int32)
             logger.info(
-                "Target mode: edge_class (|residual| > 0.15), "
-                "positive rate train=%.3f, val=%.3f",
-                float(y_train.mean()), float(y_val_es.mean()),
+                "Target mode: edge_class (|residual| > 0.15), positive rate train=%.3f, val=%.3f",
+                float(y_train.mean()),
+                float(y_val_es.mean()),
             )
         elif target_mode != "outcome":
             logger.warning("Unknown target_mode=%r, using 'outcome'", target_mode)
@@ -369,9 +380,7 @@ class CryptoModelTrainer:
                             float(uniqueness.max()),
                         )
                     else:
-                        logger.warning(
-                            "No expiry_days column, skipping sample uniqueness"
-                        )
+                        logger.warning("No expiry_days column, skipping sample uniqueness")
                 except ImportError:
                     logger.debug("sample_weights not available, skipping uniqueness")
 
@@ -403,14 +412,13 @@ class CryptoModelTrainer:
                     weights = np.concatenate([weights, np.full(n_augment, syn_weight)])
                     logger.info(
                         "TailGAN augmentation: +%d synthetic samples (%.1f%% of training)",
-                        n_augment, tail_augmentation_ratio * 100,
+                        n_augment,
+                        tail_augmentation_ratio * 100,
                     )
                     # Save GAN for reproducibility
                     gan.save(str(Path(self._output_dir) / "tail_gan"))
                 except ImportError:
-                    logger.warning(
-                        "TailGAN requires torch. Install: pip install 'sibyl[deep]'"
-                    )
+                    logger.warning("TailGAN requires torch. Install: pip install 'sibyl[deep]'")
                 except Exception:
                     logger.warning("TailGAN augmentation failed, continuing without", exc_info=True)
 
@@ -431,15 +439,11 @@ class CryptoModelTrainer:
                     # Transform train and all validation splits
                     X_train = fd.transform(train_feature_df).values
 
-                    X_val_es = fd.transform(
-                        pd.DataFrame(X_val_es, columns=feature_cols)
-                    ).values
+                    X_val_es = fd.transform(pd.DataFrame(X_val_es, columns=feature_cols)).values
                     X_val_cal_prune = fd.transform(
                         pd.DataFrame(X_val_cal_prune, columns=feature_cols)
                     ).values
-                    X_val_cal = fd.transform(
-                        pd.DataFrame(X_val_cal, columns=feature_cols)
-                    ).values
+                    X_val_cal = fd.transform(pd.DataFrame(X_val_cal, columns=feature_cols)).values
 
                     # Propagate NaN from frac-diff window to labels in training set.
                     # Rows with all-NaN features (first window rows) are dropped.
@@ -480,7 +484,10 @@ class CryptoModelTrainer:
             logger.info("Running hyperparameter grid search...")
             with log_timing(logger, "hyperparameter_tuning"):
                 best_params = self._tune_hyperparams(
-                    samples, feature_cols, val_year, weights_series=train_df["as_of"],
+                    samples,
+                    feature_cols,
+                    val_year,
+                    weights_series=train_df["as_of"],
                 )
             params = {**base_params, **best_params}
             logger.info("Best params from tuning: %s", best_params)
@@ -492,7 +499,8 @@ class CryptoModelTrainer:
         # Train XGBoost with early stopping (using val_es, NOT val_cal)
         logger.info(
             "Training XGBoost (%d features, regressor=%s)...",
-            len(feature_cols), use_regressor,
+            len(feature_cols),
+            use_regressor,
         )
         if use_regressor:
             model = xgb.XGBRegressor(
@@ -510,7 +518,8 @@ class CryptoModelTrainer:
             )
         with log_timing(logger, "xgboost_fit", n_features=len(feature_cols)):
             model.fit(
-                X_train, y_train,
+                X_train,
+                y_train,
                 sample_weight=weights,
                 eval_set=[(X_val_es, y_val_es)],
                 verbose=False,
@@ -519,13 +528,12 @@ class CryptoModelTrainer:
         best_iteration = getattr(model, "best_iteration", params["n_estimators"])
         logger.info(
             "Early stopping: used %d/%d trees",
-            best_iteration + 1, params["n_estimators"],
+            best_iteration + 1,
+            params["n_estimators"],
         )
 
         # Feature importance pruning
-        importance = {
-            f: float(v) for f, v in zip(feature_cols, model.feature_importances_)
-        }
+        importance = {f: float(v) for f, v in zip(feature_cols, model.feature_importances_)}
         pruned_features = feature_cols  # Default: all features
 
         # Boruta-SHAP feature selection (replaces threshold pruning when enabled)
@@ -536,14 +544,19 @@ class CryptoModelTrainer:
 
                     boruta = BorutaSHAPSelector()
                     boruta_result = boruta.run(
-                        X_train, y_train, feature_cols, sample_weight=weights,
+                        X_train,
+                        y_train,
+                        feature_cols,
+                        sample_weight=weights,
                     )
                     if len(boruta_result.selected) >= 5:
                         pruned_features = boruta_result.selected
                         logger.info(
                             "Boruta selected %d/%d features (rejected %d, tentative %d)",
-                            len(boruta_result.confirmed), len(feature_cols),
-                            len(boruta_result.rejected), len(boruta_result.tentative),
+                            len(boruta_result.confirmed),
+                            len(feature_cols),
+                            len(boruta_result.rejected),
+                            len(boruta_result.tentative),
                         )
                         # Skip threshold pruning below — Boruta did the selection
                         min_feature_importance = 0
@@ -568,7 +581,9 @@ class CryptoModelTrainer:
 
                     perm_mode = "regression" if use_regressor else "classification"
                     perm_result = target_permutation_test(
-                        X_train, y_train, feature_cols,
+                        X_train,
+                        y_train,
+                        feature_cols,
                         n_permutations=20,
                         sample_weight=weights,
                         mode=perm_mode,
@@ -578,7 +593,8 @@ class CryptoModelTrainer:
                         pruned_features = [f for f in pruned_features if f in sig_features]
                         logger.info(
                             "Target permutation kept %d/%d features (p < %.2f)",
-                            len(pruned_features), len(feature_cols),
+                            len(pruned_features),
+                            len(feature_cols),
                             perm_result.significance_level,
                         )
                 except Exception:
@@ -597,7 +613,8 @@ class CryptoModelTrainer:
                         min_feature_importance = 0
                         logger.info(
                             "RFE stability kept %d/%d features (threshold=%.2f)",
-                            len(pruned_features), len(feature_cols),
+                            len(pruned_features),
+                            len(feature_cols),
                             rfe_result.threshold,
                         )
                 except Exception:
@@ -611,18 +628,24 @@ class CryptoModelTrainer:
 
                     consensus_mode = "regression" if use_regressor else "classification"
                     consensus = ConsensusFeatureSelector(
-                        n_models=10, threshold=0.7, rank_cutoff_pct=0.5,
+                        n_models=10,
+                        threshold=0.7,
+                        rank_cutoff_pct=0.5,
                         mode=consensus_mode,
                     )
                     consensus_result = consensus.run(
-                        X_train, y_train, feature_cols, sample_weight=weights,
+                        X_train,
+                        y_train,
+                        feature_cols,
+                        sample_weight=weights,
                     )
                     if len(consensus_result.selected) >= 5:
                         pruned_features = consensus_result.selected
                         min_feature_importance = 0
                         logger.info(
                             "Consensus selected %d/%d features (threshold=%.2f)",
-                            len(pruned_features), len(feature_cols),
+                            len(pruned_features),
+                            len(feature_cols),
                             consensus_result.threshold,
                         )
                     else:
@@ -635,8 +658,7 @@ class CryptoModelTrainer:
 
         if min_feature_importance > 0:
             pruned_features = [
-                f for f in feature_cols
-                if importance.get(f, 0) >= min_feature_importance
+                f for f in feature_cols if importance.get(f, 0) >= min_feature_importance
             ]
 
         # Retrain on pruned features if any selection method reduced the set
@@ -649,7 +671,9 @@ class CryptoModelTrainer:
             n_pruned = len(feature_cols) - len(pruned_features)
             logger.info(
                 "Retraining on %d/%d selected features (pruned %d)...",
-                len(pruned_features), len(feature_cols), n_pruned,
+                len(pruned_features),
+                len(feature_cols),
+                n_pruned,
             )
 
             pruned_idx = [feature_cols.index(f) for f in pruned_features]
@@ -675,22 +699,22 @@ class CryptoModelTrainer:
                 )
             with log_timing(logger, "xgboost_refit", n_features=len(pruned_features)):
                 model.fit(
-                    X_train_p, y_train,
+                    X_train_p,
+                    y_train,
                     sample_weight=weights,
                     eval_set=[(X_val_es_p, y_val_es)],
                     verbose=False,
                 )
 
             # Update importance for pruned model
-            importance = {
-                f: float(v)
-                for f, v in zip(pruned_features, model.feature_importances_)
-            }
+            importance = {f: float(v) for f, v in zip(pruned_features, model.feature_importances_)}
 
             best_iteration = getattr(model, "best_iteration", params["n_estimators"])
             logger.info(
                 "Retrained with %d features, %d/%d trees",
-                len(pruned_features), best_iteration + 1, params["n_estimators"],
+                len(pruned_features),
+                best_iteration + 1,
+                params["n_estimators"],
             )
 
         # Train diverse ensemble: 2 XGBoost + 1 LightGBM + 1 CatBoost
@@ -720,7 +744,8 @@ class CryptoModelTrainer:
         )
         with log_timing(logger, "ensemble_seed_43"):
             ens_43.fit(
-                _X_train_ens, y_train,
+                _X_train_ens,
+                y_train,
                 sample_weight=weights,
                 eval_set=[(_X_val_es_ens, y_val_es)],
                 verbose=False,
@@ -740,7 +765,8 @@ class CryptoModelTrainer:
         )
         with log_timing(logger, "ensemble_seed_44"):
             ens_44.fit(
-                _X_train_ens, y_train,
+                _X_train_ens,
+                y_train,
                 sample_weight=weights,
                 eval_set=[(_X_val_es_ens, y_val_es)],
                 verbose=False,
@@ -767,7 +793,8 @@ class CryptoModelTrainer:
             )
             with log_timing(logger, "ensemble_lightgbm"):
                 lgb_model.fit(
-                    _X_train_ens, y_train,
+                    _X_train_ens,
+                    y_train,
                     sample_weight=weights,
                     eval_set=[(_X_val_es_ens, y_val_es)],
                     callbacks=[lgb.early_stopping(15, verbose=False), lgb.log_evaluation(-1)],
@@ -784,7 +811,8 @@ class CryptoModelTrainer:
                 random_state=45,
             )
             ens_45.fit(
-                _X_train_ens, y_train,
+                _X_train_ens,
+                y_train,
                 sample_weight=weights,
                 eval_set=[(_X_val_es_ens, y_val_es)],
                 verbose=False,
@@ -795,9 +823,11 @@ class CryptoModelTrainer:
         try:
             if use_regressor:
                 from catboost import CatBoostRegressor as _CatBoostCls
+
                 _cb_metric = "RMSE"
             else:
                 from catboost import CatBoostClassifier as _CatBoostCls
+
                 _cb_metric = "Logloss"
 
             cb_model = _CatBoostCls(
@@ -814,7 +844,8 @@ class CryptoModelTrainer:
             )
             with log_timing(logger, "ensemble_catboost"):
                 cb_model.fit(
-                    _X_train_ens, y_train,
+                    _X_train_ens,
+                    y_train,
                     sample_weight=weights,
                     eval_set=(_X_val_es_ens, y_val_es),
                 )
@@ -829,7 +860,8 @@ class CryptoModelTrainer:
                 random_state=46,
             )
             ens_46.fit(
-                _X_train_ens, y_train,
+                _X_train_ens,
+                y_train,
                 sample_weight=weights,
                 eval_set=[(_X_val_es_ens, y_val_es)],
                 verbose=False,
@@ -861,7 +893,9 @@ class CryptoModelTrainer:
         bs_val_probs = self._compute_bs_validation_probs(val_cal_calibrate_df)
         with log_timing(logger, "dirichlet_stacker_fit"):
             dirichlet_stacker = self._fit_dirichlet_stacker(
-                y_pred_proba_cal, bs_val_probs, y_val_cal,
+                y_pred_proba_cal,
+                bs_val_probs,
+                y_val_cal,
             )
 
         # Split conformal predictor on val_cal_calibrate
@@ -871,8 +905,11 @@ class CryptoModelTrainer:
         # CatBoost meta-stacker on val_cal_calibrate
         with log_timing(logger, "catboost_stacker_fit"):
             catboost_stacker = self._fit_catboost_stacker(
-                y_pred_proba_cal, bs_val_probs, y_val_cal,
-                venn_abers, val_cal_calibrate_df,
+                y_pred_proba_cal,
+                bs_val_probs,
+                y_val_cal,
+                venn_abers,
+                val_cal_calibrate_df,
             )
 
         # Regime-aware components (opt-in): retroactively compute HMM labels
@@ -886,14 +923,20 @@ class CryptoModelTrainer:
             if use_regime_moe and has_valid_regimes:
                 with log_timing(logger, "regime_moe_fit"):
                     regime_moe_stacker = self._fit_regime_moe_stacker(
-                        y_pred_proba_cal, bs_val_probs, y_val_cal,
-                        venn_abers, val_cal_calibrate_df, regime_labels,
+                        y_pred_proba_cal,
+                        bs_val_probs,
+                        y_val_cal,
+                        venn_abers,
+                        val_cal_calibrate_df,
+                        regime_labels,
                     )
 
             if use_regime_conformal and has_valid_regimes:
                 with log_timing(logger, "regime_conformal_fit"):
                     regime_conformal = self._fit_regime_conformal(
-                        y_pred_proba_cal, y_val_cal, regime_labels,
+                        y_pred_proba_cal,
+                        y_val_cal,
+                        regime_labels,
                     )
 
         # TabPFN expert (optional — auto-detected from installation)
@@ -912,9 +955,11 @@ class CryptoModelTrainer:
                     btc_close = btc_prices.sort_values("timestamp")["close"].values
                     # Only use training data (before val_start) to avoid leakage
                     if "timestamp" in btc_prices.columns:
-                        btc_train = btc_prices[
-                            btc_prices["timestamp"] < val_start
-                        ].sort_values("timestamp")["close"].values
+                        btc_train = (
+                            btc_prices[btc_prices["timestamp"] < val_start]
+                            .sort_values("timestamp")["close"]
+                            .values
+                        )
                     else:
                         btc_train = btc_close
                     if len(btc_train) >= 60:
@@ -959,21 +1004,23 @@ class CryptoModelTrainer:
                 "brier": float(brier_score_loss(y_val_cal, y_pred_proba_cal)),
                 "log_loss": float(log_loss(y_val_cal, y_pred_proba_cal)),
             }
-        metrics.update({
-            "n_train": len(train_df),
-            "n_val": len(val_df),
-            "n_val_es": len(val_es_df),
-            "n_val_cal_prune": len(val_cal_prune_df),
-            "n_val_cal_calibrate": len(val_cal_calibrate_df),
-            "n_features": len(pruned_features),
-            "n_features_original": len(feature_cols),
-            "n_pruned": len(feature_cols) - len(pruned_features),
-            "best_iteration": best_iteration,
-            "val_year": val_year,
-            "assets": assets,
-            "decay_halflife_days": halflife,
-            **va_width_metrics,
-        })
+        metrics.update(
+            {
+                "n_train": len(train_df),
+                "n_val": len(val_df),
+                "n_val_es": len(val_es_df),
+                "n_val_cal_prune": len(val_cal_prune_df),
+                "n_val_cal_calibrate": len(val_cal_calibrate_df),
+                "n_features": len(pruned_features),
+                "n_features_original": len(feature_cols),
+                "n_pruned": len(feature_cols) - len(pruned_features),
+                "best_iteration": best_iteration,
+                "val_year": val_year,
+                "assets": assets,
+                "decay_halflife_days": halflife,
+                **va_width_metrics,
+            }
+        )
 
         if tune:
             metrics["tuned_params"] = best_params
@@ -997,12 +1044,17 @@ class CryptoModelTrainer:
 
                     def _model_factory():
                         return _pbo_cls(
-                            **params, eval_metric=_pbo_metric, random_state=42,
+                            **params,
+                            eval_metric=_pbo_metric,
+                            random_state=42,
                         )
 
                     splitter = CPCVSplitter(n_groups=6, n_test_groups=2)
                     cpcv_result = splitter.evaluate(
-                        _pbo_ts, _pbo_X, _pbo_y, _model_factory,
+                        _pbo_ts,
+                        _pbo_X,
+                        _pbo_y,
+                        _model_factory,
                     )
                     metrics["pbo"] = cpcv_result.pbo
                     if cpcv_result.deflated_sharpe is not None:
@@ -1011,14 +1063,17 @@ class CryptoModelTrainer:
                         "CPCV diagnostic: PBO=%.3f, deflated_sharpe=%s",
                         cpcv_result.pbo,
                         f"{cpcv_result.deflated_sharpe:.3f}"
-                        if cpcv_result.deflated_sharpe is not None else "N/A",
+                        if cpcv_result.deflated_sharpe is not None
+                        else "N/A",
                     )
                 except Exception:
                     logger.warning("CPCV/PBO diagnostic failed", exc_info=True)
 
         logger.info(
             "Training complete: accuracy=%.3f, AUC=%.3f, Brier=%.4f",
-            metrics["accuracy"], metrics["auc"], metrics["brier"],
+            metrics["accuracy"],
+            metrics["auc"],
+            metrics["brier"],
         )
 
         # Log to MLflow tracker if provided
@@ -1032,8 +1087,14 @@ class CryptoModelTrainer:
 
         # Save model
         self._save_model(
-            model, pruned_features, metrics, platt_params,
-            importance, venn_abers, dirichlet_stacker, beta_cal,
+            model,
+            pruned_features,
+            metrics,
+            platt_params,
+            importance,
+            venn_abers,
+            dirichlet_stacker,
+            beta_cal,
             ensemble_learners,
             conformal=conformal,
             catboost_stacker=catboost_stacker,
@@ -1163,10 +1224,12 @@ class CryptoModelTrainer:
                         if "rolling_vol_7d" in samples.columns:
                             rolling_vol = samples["rolling_vol_7d"].values
                         else:
-                            rolling_vol = np.array([
-                                np.std(returns[max(0, i - 6) : i + 1])
-                                for i in range(len(returns))
-                            ])
+                            rolling_vol = np.array(
+                                [
+                                    np.std(returns[max(0, i - 6) : i + 1])
+                                    for i in range(len(returns))
+                                ]
+                            )
                         if "volume" in samples.columns:
                             log_volume = np.log1p(samples["volume"].values)
                         else:
@@ -1249,9 +1312,7 @@ class CryptoModelTrainer:
                     patchtst_model.save(patchtst_dir)
                     logger.info("PatchTST expert saved to %s", patchtst_dir)
                 except ImportError:
-                    logger.warning(
-                        "PatchTST requires torch. Install: pip install 'sibyl[deep]'"
-                    )
+                    logger.warning("PatchTST requires torch. Install: pip install 'sibyl[deep]'")
                 except Exception:
                     logger.warning(
                         "PatchTST training failed, continuing without",
@@ -1277,9 +1338,7 @@ class CryptoModelTrainer:
                     mamba_model.save(mamba_dir)
                     logger.info("Mamba expert saved to %s", mamba_dir)
                 except ImportError:
-                    logger.warning(
-                        "Mamba requires torch. Install: pip install 'sibyl[deep]'"
-                    )
+                    logger.warning("Mamba requires torch. Install: pip install 'sibyl[deep]'")
                 except Exception:
                     logger.warning(
                         "Mamba training failed, continuing without",
@@ -1305,9 +1364,7 @@ class CryptoModelTrainer:
                     kan_model.save(kan_dir)
                     logger.info("KAN expert saved to %s", kan_dir)
                 except ImportError:
-                    logger.warning(
-                        "KAN requires torch. Install: pip install 'sibyl[deep]'"
-                    )
+                    logger.warning("KAN requires torch. Install: pip install 'sibyl[deep]'")
                 except Exception:
                     logger.warning(
                         "KAN training failed, continuing without",
@@ -1333,9 +1390,7 @@ class CryptoModelTrainer:
                     wavenet_model.save(wavenet_dir)
                     logger.info("WaveNet expert saved to %s", wavenet_dir)
                 except ImportError:
-                    logger.warning(
-                        "WaveNet requires torch. Install: pip install 'sibyl[deep]'"
-                    )
+                    logger.warning("WaveNet requires torch. Install: pip install 'sibyl[deep]'")
                 except Exception:
                     logger.warning(
                         "WaveNet training failed, continuing without",
@@ -1361,9 +1416,7 @@ class CryptoModelTrainer:
                     diffusion_model.save(diffusion_dir)
                     logger.info("Diffusion expert saved to %s", diffusion_dir)
                 except ImportError:
-                    logger.warning(
-                        "Diffusion requires torch. Install: pip install 'sibyl[deep]'"
-                    )
+                    logger.warning("Diffusion requires torch. Install: pip install 'sibyl[deep]'")
                 except Exception:
                     logger.warning(
                         "Diffusion training failed, continuing without",
@@ -1402,23 +1455,25 @@ class CryptoModelTrainer:
         if use_fincast:
             with log_timing(logger, "dl_expert_fincast"):
                 try:
-                    from sibyl.domains.crypto.fincast_expert import FinCastExpert
+                    from sibyl.domains.crypto.fincast_expert import (
+                        FinCastConfig,
+                        FinCastExpert,
+                    )
 
-                    fincast = FinCastExpert()
+                    fc_cfg = FinCastConfig(lookback=30, n_epochs=50)
+                    fincast = FinCastExpert(
+                        input_dim=len(pruned_features),
+                        config=fc_cfg,
+                    )
                     fincast.fit(
                         X=samples[pruned_features].values.astype(np.float32),
                         y=samples["label"].values.astype(np.float32),
-                        lookback=30,
-                        n_epochs=50,
-                        patience=5,
                     )
                     fincast_dir = str(self._output_dir / "fincast")
                     fincast.save(fincast_dir)
                     logger.info("FinCast expert saved to %s", fincast_dir)
                 except ImportError:
-                    logger.warning(
-                        "FinCast requires torch. Install: pip install 'sibyl[deep]'"
-                    )
+                    logger.warning("FinCast requires torch. Install: pip install 'sibyl[deep]'")
                 except Exception:
                     logger.warning(
                         "FinCast training failed, continuing without",
@@ -1433,7 +1488,7 @@ class CryptoModelTrainer:
 
                     gnn_trainer = GNNTrainer()
                     gnn_model = gnn_trainer.train(
-                        df=samples,
+                        dfs={"BTC": samples},
                         feature_cols=pruned_features,
                         label_col="label",
                         lookback=30,
@@ -1444,9 +1499,7 @@ class CryptoModelTrainer:
                     gnn_model.save(gnn_dir)
                     logger.info("GNN expert saved to %s", gnn_dir)
                 except ImportError:
-                    logger.warning(
-                        "GNN requires torch. Install: pip install 'sibyl[deep]'"
-                    )
+                    logger.warning("GNN requires torch. Install: pip install 'sibyl[deep]'")
                 except Exception:
                     logger.warning(
                         "GNN training failed, continuing without",
@@ -1455,10 +1508,17 @@ class CryptoModelTrainer:
 
         # Phase 6: Retrain DirichletStacker with all available DL experts
         any_dl_trained = (
-            use_tft or use_chronos or use_itransformer
-            or use_patch_tst or use_mamba or use_kan
-            or use_wavenet or use_diffusion or use_transformer_xl
-            or use_fincast or use_gnn
+            use_tft
+            or use_chronos
+            or use_itransformer
+            or use_patch_tst
+            or use_mamba
+            or use_kan
+            or use_wavenet
+            or use_diffusion
+            or use_transformer_xl
+            or use_fincast
+            or use_gnn
         )
         if any_dl_trained and dirichlet_stacker is not None:
             with log_timing(logger, "stacker_retrain_dl"):
@@ -1552,8 +1612,7 @@ class CryptoModelTrainer:
 
                 fold_train = samples[samples["as_of"] < fold_val_start]
                 fold_val = samples[
-                    (samples["as_of"] >= fold_val_start)
-                    & (samples["as_of"] < fold_val_end)
+                    (samples["as_of"] >= fold_val_start) & (samples["as_of"] < fold_val_end)
                 ]
 
                 if fold_train.empty or fold_val.empty:
@@ -1573,7 +1632,8 @@ class CryptoModelTrainer:
                     random_state=42,
                 )
                 model.fit(
-                    X_tr, y_tr,
+                    X_tr,
+                    y_tr,
                     sample_weight=w,
                     eval_set=[(X_v, y_v)],
                     verbose=False,
@@ -1675,22 +1735,49 @@ class CryptoModelTrainer:
 
             if query_engine is not None:
                 # DuckDB fast path: pre-compute all labels via SQL LEAD()
-                all_rows.extend(self._generate_samples_duckdb(
-                    query_engine, asset, prices, n, strike_pcts, expiry_days,
-                    start_idx, macro_data, fear_greed_df,
-                    cross_asset_df, funding_df, oi_df, iv_df,
-                    progress_cb, include_fear_greed,
-                    defi_data=defi_data, onchain_data=onchain_data,
-                ))
+                all_rows.extend(
+                    self._generate_samples_duckdb(
+                        query_engine,
+                        asset,
+                        prices,
+                        n,
+                        strike_pcts,
+                        expiry_days,
+                        start_idx,
+                        macro_data,
+                        fear_greed_df,
+                        cross_asset_df,
+                        funding_df,
+                        oi_df,
+                        iv_df,
+                        progress_cb,
+                        include_fear_greed,
+                        defi_data=defi_data,
+                        onchain_data=onchain_data,
+                    )
+                )
             else:
                 # Pandas fallback: nested Python loops
-                all_rows.extend(self._generate_samples_pandas(
-                    asset, prices, n, strike_pcts, expiry_days,
-                    start_idx, macro_data, fear_greed_df,
-                    cross_asset_df, funding_df, oi_df, iv_df,
-                    progress_cb, include_fear_greed,
-                    defi_data=defi_data, onchain_data=onchain_data,
-                ))
+                all_rows.extend(
+                    self._generate_samples_pandas(
+                        asset,
+                        prices,
+                        n,
+                        strike_pcts,
+                        expiry_days,
+                        start_idx,
+                        macro_data,
+                        fear_greed_df,
+                        cross_asset_df,
+                        funding_df,
+                        oi_df,
+                        iv_df,
+                        progress_cb,
+                        include_fear_greed,
+                        defi_data=defi_data,
+                        onchain_data=onchain_data,
+                    )
+                )
 
         if not all_rows:
             return pd.DataFrame()
@@ -1731,7 +1818,11 @@ class CryptoModelTrainer:
 
         logger.info("Using DuckDB fast path for %s label generation", asset)
         labels_df = engine.generate_labels_batch(
-            asset, self._interval, strike_pcts, expiry_days, start_idx,
+            asset,
+            self._interval,
+            strike_pcts,
+            expiry_days,
+            start_idx,
         )
 
         if labels_df.empty:
@@ -1756,13 +1847,9 @@ class CryptoModelTrainer:
 
             # Time-filter supplementary data (once per timestamp)
             funding_slice = (
-                funding_df[funding_df["timestamp"] <= as_of_ts]
-                if not funding_df.empty else None
+                funding_df[funding_df["timestamp"] <= as_of_ts] if not funding_df.empty else None
             )
-            oi_slice = (
-                oi_df[oi_df["timestamp"] <= as_of_ts]
-                if not oi_df.empty else None
-            )
+            oi_slice = oi_df[oi_df["timestamp"] <= as_of_ts] if not oi_df.empty else None
             implied_vol = None
             if not iv_df.empty:
                 iv_before = iv_df[iv_df["timestamp"] <= as_of_ts]
@@ -1770,17 +1857,17 @@ class CryptoModelTrainer:
                     implied_vol = float(iv_before.iloc[-1]["vol"])
             macro_slice = (
                 {k: v[v["timestamp"] <= as_of_ts] for k, v in macro_data.items()}
-                if macro_data else None
+                if macro_data
+                else None
             )
             fear_greed_slice = (
                 fear_greed_df[fear_greed_df["timestamp"] <= as_of_ts]
-                if not fear_greed_df.empty and include_fear_greed else None
+                if not fear_greed_df.empty and include_fear_greed
+                else None
             )
             cross_slice = None
             if cross_asset_df is not None and not cross_asset_df.empty:
-                cross_slice = cross_asset_df[
-                    cross_asset_df["timestamp"] <= as_of_ts
-                ]
+                cross_slice = cross_asset_df[cross_asset_df["timestamp"] <= as_of_ts]
 
             for _, label_row in group.iterrows():
                 strike_pct = float(label_row["strike_pct"])
@@ -1805,7 +1892,9 @@ class CryptoModelTrainer:
                 )
 
                 features = self._extractor.extract(
-                    prices.iloc[: idx_int + 1], meta, as_of,
+                    prices.iloc[: idx_int + 1],
+                    meta,
+                    as_of,
                     funding_rates=funding_slice,
                     open_interest=oi_slice,
                     implied_vol=implied_vol,
@@ -1821,7 +1910,10 @@ class CryptoModelTrainer:
                     realized_vol = 0.65  # Default BTC vol
                 tte_years = days / 365.0
                 bs_prob = self._bs_digital_prob(
-                    current_price, strike, realized_vol, tte_years,
+                    current_price,
+                    strike,
+                    realized_vol,
+                    tte_years,
                 )
 
                 row: dict[str, Any] = {**features}
@@ -1886,13 +1978,9 @@ class CryptoModelTrainer:
 
             # Time-filter supplementary data to avoid lookahead bias
             funding_slice = (
-                funding_df[funding_df["timestamp"] <= as_of_ts]
-                if not funding_df.empty else None
+                funding_df[funding_df["timestamp"] <= as_of_ts] if not funding_df.empty else None
             )
-            oi_slice = (
-                oi_df[oi_df["timestamp"] <= as_of_ts]
-                if not oi_df.empty else None
-            )
+            oi_slice = oi_df[oi_df["timestamp"] <= as_of_ts] if not oi_df.empty else None
             implied_vol = None
             if not iv_df.empty:
                 iv_before = iv_df[iv_df["timestamp"] <= as_of_ts]
@@ -1900,11 +1988,13 @@ class CryptoModelTrainer:
                     implied_vol = float(iv_before.iloc[-1]["vol"])
             macro_slice = (
                 {k: v[v["timestamp"] <= as_of_ts] for k, v in macro_data.items()}
-                if macro_data else None
+                if macro_data
+                else None
             )
             fear_greed_slice = (
                 fear_greed_df[fear_greed_df["timestamp"] <= as_of_ts]
-                if not fear_greed_df.empty and include_fear_greed else None
+                if not fear_greed_df.empty and include_fear_greed
+                else None
             )
 
             for pct in strike_pcts:
@@ -1938,12 +2028,12 @@ class CryptoModelTrainer:
                     # Time-filter cross-asset data
                     cross_slice = None
                     if cross_asset_df is not None and not cross_asset_df.empty:
-                        cross_slice = cross_asset_df[
-                            cross_asset_df["timestamp"] <= as_of_ts
-                        ]
+                        cross_slice = cross_asset_df[cross_asset_df["timestamp"] <= as_of_ts]
 
                     features = self._extractor.extract(
-                        prices.iloc[: i + 1], meta, as_of,
+                        prices.iloc[: i + 1],
+                        meta,
+                        as_of,
                         funding_rates=funding_slice,
                         open_interest=oi_slice,
                         implied_vol=implied_vol,
@@ -1959,7 +2049,10 @@ class CryptoModelTrainer:
                         realized_vol = 0.65  # Default BTC vol
                     tte_years = days / 365.0
                     bs_prob = self._bs_digital_prob(
-                        current_price, strike, realized_vol, tte_years,
+                        current_price,
+                        strike,
+                        realized_vol,
+                        tte_years,
                     )
 
                     row: dict[str, Any] = {**features}
@@ -1981,7 +2074,10 @@ class CryptoModelTrainer:
 
     @staticmethod
     def _bs_digital_prob(
-        spot: float, strike: float, vol: float, tte_years: float,
+        spot: float,
+        strike: float,
+        vol: float,
+        tte_years: float,
         r: float = 0.045,
     ) -> float:
         """Black-Scholes digital option probability P(S > K at T).
@@ -2105,18 +2201,21 @@ class CryptoModelTrainer:
                 feature_rows.append(asset_features[asset])
             else:
                 # NaN for assets without dollar bar data
-                feature_rows.append({
-                    "dollar_bar_duration_var": float("nan"),
-                    "dollar_bar_volume_clock": float("nan"),
-                    "dollar_bar_return_autocorr": float("nan"),
-                    "dollar_bar_buy_imbalance": float("nan"),
-                })
+                feature_rows.append(
+                    {
+                        "dollar_bar_duration_var": float("nan"),
+                        "dollar_bar_volume_clock": float("nan"),
+                        "dollar_bar_return_autocorr": float("nan"),
+                        "dollar_bar_buy_imbalance": float("nan"),
+                    }
+                )
 
         bar_df = pd.DataFrame(feature_rows, index=samples.index)
         result = pd.concat([samples, bar_df], axis=1)
         logger.info(
             "Merged dollar bar features for %d/%d assets",
-            len(asset_features), len(assets),
+            len(asset_features),
+            len(assets),
         )
         return result
 
@@ -2194,7 +2293,8 @@ class CryptoModelTrainer:
             }
             logger.info(
                 "Platt calibration: coef=%.4f, intercept=%.4f",
-                params["coef"], params["intercept"],
+                params["coef"],
+                params["intercept"],
             )
             return params
         except Exception:
@@ -2279,9 +2379,7 @@ class CryptoModelTrainer:
             # Use realized vol if available, else asset default
             vol = realized_vols.get(asset, default_vols.get(asset, DEFAULT_BTC_VOL))
 
-            d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte) / (
-                vol * math.sqrt(tte)
-            )
+            d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte) / (vol * math.sqrt(tte))
             probs.append(max(0.01, min(0.99, _normal_cdf(d2))))
 
         return np.array(probs)
@@ -2332,7 +2430,9 @@ class CryptoModelTrainer:
             w = stacker.weights()
             logger.info(
                 "Dirichlet stacker fitted on %d samples (ml=%.3f, bs=%.3f)",
-                len(y_val), w["ml"], w["bs"],
+                len(y_val),
+                w["ml"],
+                w["bs"],
             )
             return stacker
         except Exception:
@@ -2383,6 +2483,7 @@ class CryptoModelTrainer:
         if use_tft:
             try:
                 from sibyl.domains.crypto.tft_model import TFTCryptoModel
+
                 _feature_experts.append(
                     (True, "tft", "tft", TFTCryptoModel, 30),
                 )
@@ -2392,6 +2493,7 @@ class CryptoModelTrainer:
         if use_itransformer:
             try:
                 from sibyl.domains.crypto.itransformer_model import ITransformerModel
+
                 _feature_experts.append(
                     (True, "itransformer", "itransformer", ITransformerModel, 24),
                 )
@@ -2401,6 +2503,7 @@ class CryptoModelTrainer:
         if use_patch_tst:
             try:
                 from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
+
                 _feature_experts.append(
                     (True, "patch_tst", "patch_tst", PatchTSTModel, 30),
                 )
@@ -2410,6 +2513,7 @@ class CryptoModelTrainer:
         if use_mamba:
             try:
                 from sibyl.domains.crypto.mamba_model import MambaCryptoModel
+
                 _feature_experts.append(
                     (True, "mamba", "mamba", MambaCryptoModel, 30),
                 )
@@ -2419,6 +2523,7 @@ class CryptoModelTrainer:
         if use_kan:
             try:
                 from sibyl.domains.crypto.kan_model import KANModel
+
                 _feature_experts.append(
                     (True, "kan", "kan", KANModel, 30),
                 )
@@ -2428,6 +2533,7 @@ class CryptoModelTrainer:
         if use_wavenet:
             try:
                 from sibyl.domains.crypto.wavenet_model import WaveNetCryptoModel
+
                 _feature_experts.append(
                     (True, "wavenet", "wavenet", WaveNetCryptoModel, 30),
                 )
@@ -2437,6 +2543,7 @@ class CryptoModelTrainer:
         if use_diffusion:
             try:
                 from sibyl.domains.crypto.diffusion_model import DiffusionForecaster
+
                 _feature_experts.append(
                     (True, "diffusion", "diffusion", DiffusionForecaster, 30),
                 )
@@ -2446,6 +2553,7 @@ class CryptoModelTrainer:
         if use_transformer_xl:
             try:
                 from sibyl.learning.transformer_expert import TransformerXLExpert
+
                 _feature_experts.append(
                     (True, "transformer_xl", "transformer_xl", TransformerXLExpert, 30),
                 )
@@ -2455,6 +2563,7 @@ class CryptoModelTrainer:
         if use_fincast:
             try:
                 from sibyl.domains.crypto.fincast_expert import FinCastExpert
+
                 _feature_experts.append(
                     (True, "fincast", "fincast", FinCastExpert, 30),
                 )
@@ -2464,6 +2573,7 @@ class CryptoModelTrainer:
         if use_gnn:
             try:
                 from sibyl.domains.crypto.gnn_model import GNNCryptoModel
+
                 _feature_experts.append(
                     (True, "gnn", "gnn", GNNCryptoModel, 30),
                 )
@@ -2475,7 +2585,8 @@ class CryptoModelTrainer:
             model_dir = self._output_dir / subdir
             if not model_dir.exists():
                 logger.info(
-                    "Stacker retrain: %s dir not found, skipping", expert_name,
+                    "Stacker retrain: %s dir not found, skipping",
+                    expert_name,
                 )
                 continue
             try:
@@ -2488,7 +2599,9 @@ class CryptoModelTrainer:
                 if n <= lookback:
                     logger.info(
                         "Stacker retrain: val too short for %s (n=%d, lookback=%d)",
-                        expert_name, n, lookback,
+                        expert_name,
+                        n,
+                        lookback,
                     )
                     continue
                 # Sliding-window sequences: (n - lookback, lookback, n_features)
@@ -2503,7 +2616,8 @@ class CryptoModelTrainer:
                 expert_lookbacks[expert_name] = lookback
                 logger.info(
                     "Stacker retrain: %s generated %d predictions",
-                    expert_name, len(probs),
+                    expert_name,
+                    len(probs),
                 )
             except Exception:
                 logger.warning(
@@ -2583,7 +2697,8 @@ class CryptoModelTrainer:
         if effective_len <= 0:
             logger.warning(
                 "Stacker retrain: val set too short (n=%d, max_lookback=%d)",
-                len(val_cal_calibrate_df), max_lookback,
+                len(val_cal_calibrate_df),
+                max_lookback,
             )
             return None
 
@@ -2603,7 +2718,9 @@ class CryptoModelTrainer:
             if len(tail) != effective_len:
                 logger.info(
                     "Stacker retrain: %s has %d preds, need %d — skipping",
-                    name, len(tail), effective_len,
+                    name,
+                    len(tail),
+                    effective_len,
                 )
                 continue
             all_expert_preds[name] = tail
@@ -2777,24 +2894,30 @@ class CryptoModelTrainer:
                 if "expiry_days" in val_df.columns:
                     tte_years = float(val_df.iloc[i].get("expiry_days", 7)) / 365.25
 
-                rows.append({
-                    "ml_prob": float(ml_probs[i]),
-                    "bs_prob": float(bs_probs[i]),
-                    "options_prob": float("nan"),
-                    "ensemble_std": float("nan"),
-                    "interval_width": interval_width,
-                    "time_to_expiry": tte_years,
-                    "vol": vol,
-                    "hmm_regime": float("nan"),
-                })
+                rows.append(
+                    {
+                        "ml_prob": float(ml_probs[i]),
+                        "bs_prob": float(bs_probs[i]),
+                        "options_prob": float("nan"),
+                        "ensemble_std": float("nan"),
+                        "interval_width": interval_width,
+                        "time_to_expiry": tte_years,
+                        "vol": vol,
+                        "hmm_regime": float("nan"),
+                    }
+                )
 
             meta_df = pd.DataFrame(rows)
             stacker = CatBoostMetaStacker(
-                n_estimators=200, max_depth=4, lr=0.03, seed=42,
+                n_estimators=200,
+                max_depth=4,
+                lr=0.03,
+                seed=42,
             )
             stacker.fit(meta_df, [int(v) for v in y_val.tolist()])
             logger.info(
-                "CatBoost meta-stacker fitted on %d samples", len(y_val),
+                "CatBoost meta-stacker fitted on %d samples",
+                len(y_val),
             )
             return stacker
         except ImportError:
@@ -2864,7 +2987,9 @@ class CryptoModelTrainer:
                 count = int((regime_labels == r).sum())
                 logger.info(
                     "Regime %d: %d samples (%.1f%%)",
-                    r, count, 100 * count / len(samples),
+                    r,
+                    count,
+                    100 * count / len(samples),
                 )
             return regime_labels
 
@@ -2903,16 +3028,18 @@ class CryptoModelTrainer:
                 if "expiry_days" in val_df.columns:
                     tte_years = float(val_df.iloc[i].get("expiry_days", 7)) / 365.25
 
-                rows.append({
-                    "ml_prob": float(ml_probs[i]),
-                    "bs_prob": float(bs_probs[i]),
-                    "options_prob": float("nan"),
-                    "ensemble_std": float("nan"),
-                    "interval_width": interval_width,
-                    "time_to_expiry": tte_years,
-                    "vol": vol,
-                    "hmm_regime": float(regime_labels[i]),
-                })
+                rows.append(
+                    {
+                        "ml_prob": float(ml_probs[i]),
+                        "bs_prob": float(bs_probs[i]),
+                        "options_prob": float("nan"),
+                        "ensemble_std": float("nan"),
+                        "interval_width": interval_width,
+                        "time_to_expiry": tte_years,
+                        "vol": vol,
+                        "hmm_regime": float(regime_labels[i]),
+                    }
+                )
 
             meta_df = pd.DataFrame(rows)
             moe = RegimeMOEStacker()
@@ -2973,7 +3100,8 @@ class CryptoModelTrainer:
             expert = TabPFNExpert(n_ensemble=16)
             expert.fit(X_val, y_val)
             logger.info(
-                "TabPFN expert fitted on %d validation samples", len(y_val),
+                "TabPFN expert fitted on %d validation samples",
+                len(y_val),
             )
             return expert
         except ImportError:
@@ -2981,7 +3109,8 @@ class CryptoModelTrainer:
             return None
         except Exception:
             logger.warning(
-                "TabPFN expert fitting failed, skipping", exc_info=True,
+                "TabPFN expert fitting failed, skipping",
+                exc_info=True,
             )
             return None
 
@@ -3016,7 +3145,8 @@ class CryptoModelTrainer:
             psi_monitor.save_reference(psi_path)
             logger.info(
                 "PSI reference distribution saved to %s (%d features)",
-                psi_path, len(available),
+                psi_path,
+                len(available),
             )
         except Exception:
             logger.warning("PSI reference save failed (non-critical), skipping", exc_info=True)
@@ -3060,9 +3190,7 @@ class CryptoModelTrainer:
             logger.info(
                 "Ensemble saved: %d models (types: %s)",
                 len(ensemble_learners) + 1,
-                ", ".join(
-                    f"seed{bl.seed}={bl.learner_type}" for bl in ensemble_learners
-                ),
+                ", ".join(f"seed{bl.seed}={bl.learner_type}" for bl in ensemble_learners),
             )
 
         # Save feature names

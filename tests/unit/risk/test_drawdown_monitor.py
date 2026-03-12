@@ -252,7 +252,7 @@ class TestDrawdownCrashRecovery:
         """snapshot_state() returns peak, current, max_dd, last_day_equity."""
         mon = DrawdownMonitor(initial_equity_cents=100_000)
         mon.record_equity(110_000, timestamp=_ts(1))  # New peak
-        mon.record_equity(95_000, timestamp=_ts(2))    # Drawdown
+        mon.record_equity(95_000, timestamp=_ts(2))  # Drawdown
         snap = mon.snapshot_state()
         assert snap["peak_equity_cents"] == 110_000
         assert snap["current_equity_cents"] == 95_000
@@ -262,11 +262,13 @@ class TestDrawdownCrashRecovery:
     def test_restore_peak_equity(self):
         """Restored peak equity should be used for drawdown calculations."""
         mon = DrawdownMonitor(initial_equity_cents=100_000)
-        mon.restore_state({
-            "peak_equity_cents": 120_000,
-            "current_equity_cents": 100_000,
-            "max_drawdown_pct": 0.167,
-        })
+        mon.restore_state(
+            {
+                "peak_equity_cents": 120_000,
+                "current_equity_cents": 100_000,
+                "max_drawdown_pct": 0.167,
+            }
+        )
         assert mon.peak_equity_cents == 120_000
         assert mon.max_drawdown_pct == pytest.approx(0.167, rel=1e-3)
 
@@ -305,11 +307,13 @@ class TestDrawdownCrashRecovery:
     def test_subsequent_records_work_after_restore(self):
         """After restore, new equity records should work correctly."""
         mon = DrawdownMonitor(initial_equity_cents=100_000)
-        mon.restore_state({
-            "peak_equity_cents": 110_000,
-            "current_equity_cents": 95_000,
-            "max_drawdown_pct": 0.136,
-        })
+        mon.restore_state(
+            {
+                "peak_equity_cents": 110_000,
+                "current_equity_cents": 95_000,
+                "max_drawdown_pct": 0.136,
+            }
+        )
 
         # Record new equity above restored current but below peak
         mon.record_equity(100_000, timestamp=_ts(3))

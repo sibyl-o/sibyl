@@ -79,9 +79,7 @@ class TestSchemaFile:
 class TestFetchDataframe:
     """Tests for fetch_dataframe using a mocked connection pool."""
 
-    def _make_db_with_mock_conn(
-        self, return_df: pd.DataFrame
-    ) -> tuple[MLBDatabase, MagicMock]:
+    def _make_db_with_mock_conn(self, return_df: pd.DataFrame) -> tuple[MLBDatabase, MagicMock]:
         """Return an MLBDatabase whose _get_conn yields a mock connection."""
         db = MLBDatabase()
         mock_conn = MagicMock()

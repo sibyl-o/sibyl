@@ -174,6 +174,7 @@ class TestCostBasedMinEdge:
 
 # ── EdgeHarvester unit tests ────────────────────────────────
 
+
 def _harvester_config(**overrides: object) -> dict:
     """Build a minimal config dict for testing."""
     cfg: dict = {
@@ -212,8 +213,13 @@ class TestEdgeComputation:
     def test_actionable_edge(self):
         """Large edge above cost-based threshold."""
         market = {
-            "yes_bid": 49, "yes_ask": 51, "last_price": 50,
-            "mid": 50, "spread": 2, "volume": 100, "open_interest": 50,
+            "yes_bid": 49,
+            "yes_ask": 51,
+            "last_price": 50,
+            "mid": 50,
+            "spread": 2,
+            "volume": 100,
+            "open_interest": 50,
         }
         pred = {"probability": 0.70, "confidence": 0.9, "model_type": "test"}
         edge = self.h._compute_edge("KXBTC-TEST", "crypto", market, pred)
@@ -227,8 +233,13 @@ class TestEdgeComputation:
     def test_small_edge_not_actionable(self):
         """Edge that doesn't clear costs."""
         market = {
-            "yes_bid": 49, "yes_ask": 51, "last_price": 50,
-            "mid": 50, "spread": 2, "volume": 100, "open_interest": 50,
+            "yes_bid": 49,
+            "yes_ask": 51,
+            "last_price": 50,
+            "mid": 50,
+            "spread": 2,
+            "volume": 100,
+            "open_interest": 50,
         }
         pred = {"probability": 0.52, "confidence": 0.6, "model_type": "test"}
         edge = self.h._compute_edge("KXBTC-TEST", "crypto", market, pred)
@@ -239,8 +250,13 @@ class TestEdgeComputation:
     def test_no_price_not_actionable(self):
         """Zero mid + zero last_price → not actionable."""
         market = {
-            "yes_bid": 0, "yes_ask": 0, "last_price": 0,
-            "mid": 0, "spread": 0, "volume": 0, "open_interest": 0,
+            "yes_bid": 0,
+            "yes_ask": 0,
+            "last_price": 0,
+            "mid": 0,
+            "spread": 0,
+            "volume": 0,
+            "open_interest": 0,
         }
         pred = {"probability": 0.70, "confidence": 0.9, "model_type": "test"}
         edge = self.h._compute_edge("KXBTC-TEST", "crypto", market, pred)
@@ -249,8 +265,13 @@ class TestEdgeComputation:
     def test_buy_no_direction(self):
         """Model < market → BUY NO."""
         market = {
-            "yes_bid": 79, "yes_ask": 81, "last_price": 80,
-            "mid": 80, "spread": 2, "volume": 100, "open_interest": 50,
+            "yes_bid": 79,
+            "yes_ask": 81,
+            "last_price": 80,
+            "mid": 80,
+            "spread": 2,
+            "volume": 100,
+            "open_interest": 50,
         }
         pred = {"probability": 0.60, "confidence": 0.8, "model_type": "test"}
         edge = self.h._compute_edge("KXBTC-TEST", "crypto", market, pred)
@@ -261,12 +282,22 @@ class TestEdgeComputation:
     def test_extreme_price_lower_threshold(self):
         """At 95¢, min_edge should be much less than at 50¢."""
         market_95 = {
-            "yes_bid": 94, "yes_ask": 96, "last_price": 95,
-            "mid": 95, "spread": 2, "volume": 100, "open_interest": 50,
+            "yes_bid": 94,
+            "yes_ask": 96,
+            "last_price": 95,
+            "mid": 95,
+            "spread": 2,
+            "volume": 100,
+            "open_interest": 50,
         }
         market_50 = {
-            "yes_bid": 49, "yes_ask": 51, "last_price": 50,
-            "mid": 50, "spread": 2, "volume": 100, "open_interest": 50,
+            "yes_bid": 49,
+            "yes_ask": 51,
+            "last_price": 50,
+            "mid": 50,
+            "spread": 2,
+            "volume": 100,
+            "open_interest": 50,
         }
         pred = {"probability": 0.99, "confidence": 0.9, "model_type": "test"}
         edge_95 = self.h._compute_edge("A", "crypto", market_95, pred)
@@ -282,8 +313,13 @@ class TestEdgeComputation:
         h = EdgeHarvester(cfg)
 
         market = {
-            "yes_bid": 49, "yes_ask": 51, "last_price": 50,
-            "mid": 50, "spread": 2, "volume": 100, "open_interest": 50,
+            "yes_bid": 49,
+            "yes_ask": 51,
+            "last_price": 50,
+            "mid": 50,
+            "spread": 2,
+            "volume": 100,
+            "open_interest": 50,
         }
         # 7¢ net edge < 8¢ fixed threshold
         pred = {"probability": 0.625, "confidence": 0.9, "model_type": "test"}
@@ -443,10 +479,16 @@ class TestTradeRecording:
 
     def test_domain_stats_tracked(self):
         edge = {
-            "ticker": "T1", "domain": "crypto", "side": "yes",
-            "entry_price_cents": 50, "gross_edge_cents": 5.0,
-            "rt_cost_cents": 3.0, "net_edge_cents": 2.0,
-            "model_prob": 0.6, "confidence": 0.8, "model_type": "test",
+            "ticker": "T1",
+            "domain": "crypto",
+            "side": "yes",
+            "entry_price_cents": 50,
+            "gross_edge_cents": 5.0,
+            "rt_cost_cents": 3.0,
+            "net_edge_cents": 2.0,
+            "model_prob": 0.6,
+            "confidence": 0.8,
+            "model_type": "test",
         }
         self.h._record_trade(edge, 3)
         assert self.h._state["domain_stats"]["crypto"]["trades"] == 1
@@ -455,10 +497,16 @@ class TestTradeRecording:
     def test_trade_log_capped(self):
         """Trade log stays under 1000 entries."""
         edge = {
-            "ticker": "T", "domain": "crypto", "side": "yes",
-            "entry_price_cents": 50, "gross_edge_cents": 5.0,
-            "rt_cost_cents": 3.0, "net_edge_cents": 2.0,
-            "model_prob": 0.6, "confidence": 0.8, "model_type": "test",
+            "ticker": "T",
+            "domain": "crypto",
+            "side": "yes",
+            "entry_price_cents": 50,
+            "gross_edge_cents": 5.0,
+            "rt_cost_cents": 3.0,
+            "net_edge_cents": 2.0,
+            "model_prob": 0.6,
+            "confidence": 0.8,
+            "model_type": "test",
         }
         for i in range(1010):
             edge_i = {**edge, "ticker": f"T{i}"}
@@ -475,7 +523,9 @@ class TestUnrealizedPnL:
     def test_yes_position_profit(self):
         """YES position: bid went up → profit."""
         self.h._state["positions"]["T1"] = {
-            "side": "yes", "quantity": 10, "avg_price": 50,
+            "side": "yes",
+            "quantity": 10,
+            "avg_price": 50,
         }
         market_prices = {"T1": {"yes_bid": 60, "yes_ask": 62}}
         self.h._update_unrealized_pnl(market_prices)
@@ -485,7 +535,9 @@ class TestUnrealizedPnL:
     def test_no_position_profit(self):
         """NO position: yes_ask went up → NO bid went down → loss."""
         self.h._state["positions"]["T1"] = {
-            "side": "no", "quantity": 10, "avg_price": 40,
+            "side": "no",
+            "quantity": 10,
+            "avg_price": 40,
         }
         # NO bid = 100 - yes_ask. If yes_ask=65, NO bid = 35
         market_prices = {"T1": {"yes_bid": 63, "yes_ask": 65}}

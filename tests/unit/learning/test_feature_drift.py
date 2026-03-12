@@ -191,9 +191,7 @@ class TestPersistence:
         X_test = rng.standard_normal((10, 10))
         orig_result = detector.check(X_test)
         loaded_result = loaded.check(X_test)
-        assert abs(
-            orig_result.reconstruction_error - loaded_result.reconstruction_error
-        ) < 1e-8
+        assert abs(orig_result.reconstruction_error - loaded_result.reconstruction_error) < 1e-8
         assert orig_result.is_drifting == loaded_result.is_drifting
 
     def test_save_produces_valid_json(self, tmp_path: Path):

@@ -109,7 +109,9 @@ class EquityBacktester:
 
         # Generate rebalance dates
         rebalance_dates = self._generate_rebalance_dates(
-            start_date, end_date, cfg.rebalance_frequency_days,
+            start_date,
+            end_date,
+            cfg.rebalance_frequency_days,
         )
 
         if not rebalance_dates:
@@ -117,7 +119,10 @@ class EquityBacktester:
 
         logger.info(
             "Backtest: %s to %s, %d rebalance periods, top %d stocks",
-            start, end, len(rebalance_dates), cfg.top_n_stocks,
+            start,
+            end,
+            len(rebalance_dates),
+            cfg.top_n_stocks,
         )
 
         # Run walk-forward simulation
@@ -147,9 +152,11 @@ class EquityBacktester:
             else:
                 # Probability-weighted (simple softmax-like)
                 total_prob = sum(p for _, p in selected)
-                target_weights = {
-                    ticker: prob / total_prob for ticker, prob in selected
-                } if total_prob > 0 else {}
+                target_weights = (
+                    {ticker: prob / total_prob for ticker, prob in selected}
+                    if total_prob > 0
+                    else {}
+                )
 
             # Rebalance and compute turnover
             turnover = self._compute_turnover(holdings, target_weights)
@@ -157,24 +164,29 @@ class EquityBacktester:
 
             # Apply transaction costs
             cost_fraction = turnover * cfg.transaction_cost_bps / 10_000.0
-            capital *= (1.0 - cost_fraction)
+            capital *= 1.0 - cost_fraction
 
             holdings = dict(target_weights)
-            holdings_history.append({
-                "date": str(rebal_date.date()),
-                "holdings": dict(holdings),
-                "capital_cents": round(capital),
-                "turnover": round(turnover, 4),
-                "n_positions": len(holdings),
-                "top_score": round(selected[0][1], 4) if selected else 0.0,
-            })
+            holdings_history.append(
+                {
+                    "date": str(rebal_date.date()),
+                    "holdings": dict(holdings),
+                    "capital_cents": round(capital),
+                    "turnover": round(turnover, 4),
+                    "n_positions": len(holdings),
+                    "top_score": round(selected[0][1], 4) if selected else 0.0,
+                }
+            )
 
             # Track daily P&L until next rebalance (or end)
             next_date = rebalance_dates[i + 1] if i + 1 < len(rebalance_dates) else end_date
             period_return = self._compute_period_return(
-                holdings, rebal_date, next_date, price_data,
+                holdings,
+                rebal_date,
+                next_date,
+                price_data,
             )
-            capital *= (1.0 + period_return)
+            capital *= 1.0 + period_return
 
             # Record daily equity curve points
             equity_curve.append((str(rebal_date.date()), round(capital, 2)))
@@ -187,7 +199,9 @@ class EquityBacktester:
 
         # Compute benchmark return
         benchmark_return = self._compute_benchmark_return(
-            benchmark_prices, start_date, end_date,
+            benchmark_prices,
+            start_date,
+            end_date,
         )
 
         # Compute result metrics
@@ -231,7 +245,8 @@ class EquityBacktester:
                 price_data[ticker] = prices
         logger.info(
             "Loaded price data for %d/%d tickers",
-            len(price_data), len(self._universe.get_tickers()),
+            len(price_data),
+            len(self._universe.get_tickers()),
         )
         return price_data
 
@@ -292,7 +307,9 @@ class EquityBacktester:
                 scores[ticker] = prob
             except Exception:
                 logger.debug(
-                    "Scoring failed for %s at %s", ticker, as_of.date(),
+                    "Scoring failed for %s at %s",
+                    ticker,
+                    as_of.date(),
                     exc_info=True,
                 )
 
@@ -359,8 +376,7 @@ class EquityBacktester:
             return 0.0
 
         total_change = sum(
-            abs(new_holdings.get(t, 0.0) - old_holdings.get(t, 0.0))
-            for t in all_tickers
+            abs(new_holdings.get(t, 0.0) - old_holdings.get(t, 0.0)) for t in all_tickers
         )
         return total_change / 2.0
 
@@ -413,7 +429,8 @@ class EquityBacktester:
 
         # Annualize
         years = max(
-            (end_date - start_date).days / 365.25, 0.01,
+            (end_date - start_date).days / 365.25,
+            0.01,
         )
         annualized_return = (1.0 + total_return) ** (1.0 / years) - 1.0
 

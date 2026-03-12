@@ -107,9 +107,7 @@ class CalibrationTracker:
                 params.insert(0, model_version)
 
             if prop_type:
-                query = query.replace(
-                    "WHERE actual", "AND prop_type = %s\nWHERE actual"
-                )
+                query = query.replace("WHERE actual", "AND prop_type = %s\nWHERE actual")
                 params.append(prop_type)
 
             query += " ORDER BY prediction_date DESC"
@@ -121,7 +119,9 @@ class CalibrationTracker:
         return df
 
     def calculate_coverage(
-        self, df: pd.DataFrame, confidence_levels: list[float] | None = None,
+        self,
+        df: pd.DataFrame,
+        confidence_levels: list[float] | None = None,
     ) -> dict[float, CalibrationMetrics]:
         """Calculate coverage for different confidence levels"""
         if confidence_levels is None:

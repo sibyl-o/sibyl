@@ -54,7 +54,7 @@ def fx_to_kalshi(fx_ticker: str) -> str:
     FX-KXHIGH-26JAN15-CHI-T35 → KXHIGH-26JAN15-CHI-T35
     """
     if fx_ticker.upper().startswith(FX_PREFIX):
-        return fx_ticker[len(FX_PREFIX):]
+        return fx_ticker[len(FX_PREFIX) :]
     return fx_ticker
 
 
@@ -143,19 +143,23 @@ class ForecastExWeatherScanner:
                 continue
 
             fx_ticker = kalshi_to_fx(kid)
-            results.append(ForecastExWeatherResult(
-                ticker=fx_ticker,
-                kalshi_ticker=kid,
-                city=parsed.extra.get("city", "?"),
-                target_date=parsed.extra.get("target_date", ""),
-                threshold=parsed.extra.get("threshold", 0),
-                contract_type=parsed.contract_type,
-                parsed=parsed,
-            ))
+            results.append(
+                ForecastExWeatherResult(
+                    ticker=fx_ticker,
+                    kalshi_ticker=kid,
+                    city=parsed.extra.get("city", "?"),
+                    target_date=parsed.extra.get("target_date", ""),
+                    threshold=parsed.extra.get("threshold", 0),
+                    contract_type=parsed.contract_type,
+                    parsed=parsed,
+                )
+            )
 
         logger.info(
             "ForecastEx weather: generated %d candidates for %d cities, %d days",
-            len(results), len(self._cities), horizon_days,
+            len(results),
+            len(self._cities),
+            horizon_days,
         )
         return results
 
@@ -209,6 +213,7 @@ class ForecastExWeatherScanner:
 
         logger.info(
             "ForecastEx weather scan: %d candidates, %d live-validated",
-            summary.candidates_generated, summary.live_validated,
+            summary.candidates_generated,
+            summary.live_validated,
         )
         return summary

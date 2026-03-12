@@ -130,10 +130,15 @@ def _make_trader(
     executor.queue_full = False
     executor.pending_count = 0
     executor.snapshot_tracked_orders = MagicMock(return_value=[])
-    type(executor).stats = property(lambda self: {
-        "submitted": 0, "filled": 0, "rejected": 0,
-        "active_orders": 0, "tracked_total": 0,
-    })
+    type(executor).stats = property(
+        lambda self: {
+            "submitted": 0,
+            "filled": 0,
+            "rejected": 0,
+            "active_orders": 0,
+            "tracked_total": 0,
+        }
+    )
 
     pnl_tracker = MagicMock(spec=PnLTracker)
     pnl_tracker.total_equity_cents = 100_000
@@ -371,6 +376,7 @@ class TestReconciliation:
         trader._running = True
         trader._config.reconciliation_interval_seconds = 0.01
         import asyncio
+
         task = asyncio.create_task(trader._reconciliation_loop())
         await asyncio.sleep(0.05)
         trader._running = False
@@ -390,6 +396,7 @@ class TestReconciliation:
         trader._running = True
         trader._config.reconciliation_interval_seconds = 0.01
         import asyncio
+
         task = asyncio.create_task(trader._reconciliation_loop())
         await asyncio.sleep(0.05)
         trader._running = False
@@ -448,11 +455,23 @@ class TestStats:
     async def test_keys(self):
         trader, _ = _make_trader()
         s = trader.stats
-        expected = {"mode", "running", "cycles", "signals_generated",
-                    "signals_approved", "signals_blocked", "api_errors",
-                    "equity_cents", "cash_cents", "realized_pnl_cents",
-                    "unrealized_pnl_cents", "trade_count", "fill_count",
-                    "position_count", "cycle_signals"}
+        expected = {
+            "mode",
+            "running",
+            "cycles",
+            "signals_generated",
+            "signals_approved",
+            "signals_blocked",
+            "api_errors",
+            "equity_cents",
+            "cash_cents",
+            "realized_pnl_cents",
+            "unrealized_pnl_cents",
+            "trade_count",
+            "fill_count",
+            "position_count",
+            "cycle_signals",
+        }
         assert set(s.keys()) == expected
 
     async def test_counts(self):
@@ -724,7 +743,8 @@ class TestAutoSettlement:
         await trader._poll_cycle()
 
         mocks["pnl_tracker"].settle_contract.assert_called_once_with(
-            "KXBTC-EXPIRED", True,
+            "KXBTC-EXPIRED",
+            True,
         )
         # Expired contract should be removed from active list
         assert "KXBTC-EXPIRED" not in trader._config.contract_ids
@@ -873,8 +893,12 @@ class TestSettlementBusIntegration:
         trader, mocks = _make_trader(contract_ids=["TEST-01"])
         trader._contract_settler = lambda ids: [("TEST-01", True)]
         trader._signal_registry["TEST-01"] = {
-            "model_prob": 0.65, "confidence": 0.8, "side": "YES",
-            "price_cents": 50, "edge_cents": 5, "metadata": {},
+            "model_prob": 0.65,
+            "confidence": 0.8,
+            "side": "YES",
+            "price_cents": 50,
+            "edge_cents": 5,
+            "metadata": {},
         }
         mocks["pnl_tracker"].open_position_ids = {"TEST-01"}
         mocks["pnl_tracker"].settle_contract.return_value = 500

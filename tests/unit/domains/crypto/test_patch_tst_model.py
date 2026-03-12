@@ -14,8 +14,13 @@ class TestPatchTSTNetwork:
         from sibyl.domains.crypto.patch_tst_model import _PatchTSTNetwork
 
         net = _PatchTSTNetwork(
-            input_dim=10, lookback=12, patch_size=4,
-            d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            input_dim=10,
+            lookback=12,
+            patch_size=4,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         x = torch.randn(4, 12, 10)
         out = net(x)
@@ -26,8 +31,13 @@ class TestPatchTSTNetwork:
         from sibyl.domains.crypto.patch_tst_model import _PatchTSTNetwork
 
         net = _PatchTSTNetwork(
-            input_dim=10, lookback=12, patch_size=4,
-            d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            input_dim=10,
+            lookback=12,
+            patch_size=4,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         x = torch.randn(1, 12, 10)
         out = net(x)
@@ -38,8 +48,13 @@ class TestPatchTSTNetwork:
         from sibyl.domains.crypto.patch_tst_model import _PatchTSTNetwork
 
         net = _PatchTSTNetwork(
-            input_dim=10, lookback=12, patch_size=4,
-            d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            input_dim=10,
+            lookback=12,
+            patch_size=4,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         x = torch.randn(8, 12, 10)
         out = net(x)
@@ -51,8 +66,13 @@ class TestPatchTSTNetwork:
         from sibyl.domains.crypto.patch_tst_model import _PatchTSTNetwork
 
         net = _PatchTSTNetwork(
-            input_dim=5, lookback=14, patch_size=4,
-            d_model=8, n_heads=2, n_layers=1, d_ff=16,
+            input_dim=5,
+            lookback=14,
+            patch_size=4,
+            d_model=8,
+            n_heads=2,
+            n_layers=1,
+            d_ff=16,
         )
         x = torch.randn(2, 14, 5)
         out = net(x)
@@ -63,8 +83,13 @@ class TestPatchTSTNetwork:
         from sibyl.domains.crypto.patch_tst_model import _PatchTSTNetwork
 
         net = _PatchTSTNetwork(
-            input_dim=5, lookback=6, patch_size=3,
-            d_model=8, n_heads=2, n_layers=1, d_ff=16,
+            input_dim=5,
+            lookback=6,
+            patch_size=3,
+            d_model=8,
+            n_heads=2,
+            n_layers=1,
+            d_ff=16,
         )
         x = torch.randn(2, 6, 5)
         x[0, 0, 0] = float("nan")
@@ -78,8 +103,13 @@ class TestPatchTSTNetwork:
         from sibyl.domains.crypto.patch_tst_model import _PatchTSTNetwork
 
         net = _PatchTSTNetwork(
-            input_dim=5, lookback=6, patch_size=6,
-            d_model=8, n_heads=2, n_layers=1, d_ff=16,
+            input_dim=5,
+            lookback=6,
+            patch_size=6,
+            d_model=8,
+            n_heads=2,
+            n_layers=1,
+            d_ff=16,
         )
         x = torch.randn(3, 6, 5)
         out = net(x)
@@ -91,8 +121,13 @@ class TestPatchTSTNetwork:
         from sibyl.domains.crypto.patch_tst_model import _PatchTSTNetwork
 
         net = _PatchTSTNetwork(
-            input_dim=4, lookback=8, patch_size=1,
-            d_model=8, n_heads=2, n_layers=1, d_ff=16,
+            input_dim=4,
+            lookback=8,
+            patch_size=1,
+            d_model=8,
+            n_heads=2,
+            n_layers=1,
+            d_ff=16,
         )
         x = torch.randn(2, 8, 4)
         out = net(x)
@@ -104,8 +139,13 @@ class TestPatchTSTNetwork:
 
         # 14 / 4 = 3.5 -> ceil = 4 patches, padded_len = 16
         net = _PatchTSTNetwork(
-            input_dim=5, lookback=14, patch_size=4,
-            d_model=8, n_heads=2, n_layers=1, d_ff=16,
+            input_dim=5,
+            lookback=14,
+            patch_size=4,
+            d_model=8,
+            n_heads=2,
+            n_layers=1,
+            d_ff=16,
         )
         assert net.n_patches == 4
         assert net.padded_len == 16
@@ -116,8 +156,13 @@ class TestPatchTSTNetwork:
 
         # 12 / 4 = 3 exactly, no padding needed
         net = _PatchTSTNetwork(
-            input_dim=5, lookback=12, patch_size=4,
-            d_model=8, n_heads=2, n_layers=1, d_ff=16,
+            input_dim=5,
+            lookback=12,
+            patch_size=4,
+            d_model=8,
+            n_heads=2,
+            n_layers=1,
+            d_ff=16,
         )
         assert net.n_patches == 3
         assert net.padded_len == 12
@@ -128,8 +173,13 @@ class TestPatchTSTNetwork:
         from sibyl.domains.crypto.patch_tst_model import _PatchTSTNetwork
 
         net = _PatchTSTNetwork(
-            input_dim=5, lookback=6, patch_size=3,
-            d_model=8, n_heads=2, n_layers=1, d_ff=16,
+            input_dim=5,
+            lookback=6,
+            patch_size=3,
+            d_model=8,
+            n_heads=2,
+            n_layers=1,
+            d_ff=16,
         )
         x = torch.randn(2, 6, 5, requires_grad=False)
         out = net(x)
@@ -146,8 +196,13 @@ class TestPatchTSTModel:
         from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
 
         model = PatchTSTModel(
-            input_dim=10, lookback=12, patch_size=4,
-            d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            input_dim=10,
+            lookback=12,
+            patch_size=4,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         model._fitted = True
         X = np.random.randn(4, 12, 10).astype(np.float32)
@@ -161,8 +216,13 @@ class TestPatchTSTModel:
         from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
 
         model = PatchTSTModel(
-            input_dim=10, lookback=12, patch_size=4,
-            d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            input_dim=10,
+            lookback=12,
+            patch_size=4,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         model._fitted = True
         X = np.random.randn(12, 10).astype(np.float32)
@@ -175,8 +235,13 @@ class TestPatchTSTModel:
         from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
 
         model = PatchTSTModel(
-            input_dim=10, lookback=12, patch_size=4,
-            d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            input_dim=10,
+            lookback=12,
+            patch_size=4,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         model._fitted = True
         X = np.random.randn(12, 10).astype(np.float32)
@@ -197,8 +262,13 @@ class TestPatchTSTModel:
         from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
 
         model = PatchTSTModel(
-            input_dim=10, lookback=6, patch_size=3,
-            d_model=8, n_heads=2, n_layers=1, d_ff=16,
+            input_dim=10,
+            lookback=6,
+            patch_size=3,
+            d_model=8,
+            n_heads=2,
+            n_layers=1,
+            d_ff=16,
         )
         model._fitted = True
         X = np.random.randn(6, 10).astype(np.float32)
@@ -236,8 +306,13 @@ class TestPatchTSTModel:
         from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
 
         model = PatchTSTModel(
-            input_dim=5, lookback=6, patch_size=3,
-            d_model=8, n_heads=2, n_layers=1, d_ff=16,
+            input_dim=5,
+            lookback=6,
+            patch_size=3,
+            d_model=8,
+            n_heads=2,
+            n_layers=1,
+            d_ff=16,
         )
         model._fitted = True
         X = np.random.randn(6, 5).astype(np.float32)
@@ -254,8 +329,13 @@ class TestPatchTSTPersistence:
         from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
 
         model = PatchTSTModel(
-            input_dim=10, lookback=12, patch_size=4,
-            d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            input_dim=10,
+            lookback=12,
+            patch_size=4,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         model._fitted = True
         X = np.random.randn(2, 12, 10).astype(np.float32)
@@ -283,8 +363,13 @@ class TestPatchTSTPersistence:
         from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
 
         model = PatchTSTModel(
-            input_dim=10, lookback=12, patch_size=4,
-            d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            input_dim=10,
+            lookback=12,
+            patch_size=4,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         model.save(str(tmp_path / "model"))
         config = json.loads((tmp_path / "model" / "config.json").read_text())
@@ -313,8 +398,14 @@ class TestPatchTSTPersistence:
         from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
 
         model = PatchTSTModel(
-            input_dim=15, lookback=20, patch_size=5,
-            d_model=24, n_heads=3, n_layers=2, d_ff=48, dropout=0.2,
+            input_dim=15,
+            lookback=20,
+            patch_size=5,
+            d_model=24,
+            n_heads=3,
+            n_layers=2,
+            d_ff=48,
+            dropout=0.2,
         )
         model.save(str(tmp_path / "model"))
         loaded = PatchTSTModel.load(str(tmp_path / "model"))

@@ -170,18 +170,28 @@ class PolymarketClient(MarketClient):
         # Try http2 if h2 package available, fall back to http1
         try:
             import h2  # noqa: F401
+
             use_http2 = True
         except ImportError:
             use_http2 = False
 
         self._clob_http = httpx.AsyncClient(
-            base_url=CLOB_BASE_URL, timeout=timeout, http2=use_http2, limits=limits,
+            base_url=CLOB_BASE_URL,
+            timeout=timeout,
+            http2=use_http2,
+            limits=limits,
         )
         self._gamma_http = httpx.AsyncClient(
-            base_url=GAMMA_BASE_URL, timeout=timeout, http2=use_http2, limits=limits,
+            base_url=GAMMA_BASE_URL,
+            timeout=timeout,
+            http2=use_http2,
+            limits=limits,
         )
         self._data_http = httpx.AsyncClient(
-            base_url=DATA_BASE_URL, timeout=timeout, http2=use_http2, limits=limits,
+            base_url=DATA_BASE_URL,
+            timeout=timeout,
+            http2=use_http2,
+            limits=limits,
         )
 
         # Track order strategy names (not in Polymarket response)
@@ -237,7 +247,9 @@ class PolymarketClient(MarketClient):
                     backoff = self._backoff_ms(attempt)
                     logger.warning(
                         "Connection error (attempt %d), retrying in %dms: %s",
-                        attempt + 1, backoff, e,
+                        attempt + 1,
+                        backoff,
+                        e,
                     )
                     await asyncio.sleep(backoff / 1000)
                     continue
@@ -258,7 +270,8 @@ class PolymarketClient(MarketClient):
                     backoff = self._backoff_ms(attempt, base_ms=500)
                     logger.warning(
                         "Rate limited (attempt %d), backing off %dms",
-                        attempt + 1, backoff,
+                        attempt + 1,
+                        backoff,
                     )
                     await asyncio.sleep(backoff / 1000)
                     continue
@@ -269,7 +282,9 @@ class PolymarketClient(MarketClient):
                     backoff = self._backoff_ms(attempt)
                     logger.warning(
                         "Server error %d (attempt %d), retrying in %dms",
-                        response.status_code, attempt + 1, backoff,
+                        response.status_code,
+                        attempt + 1,
+                        backoff,
                     )
                     await asyncio.sleep(backoff / 1000)
                     continue
@@ -296,7 +311,7 @@ class PolymarketClient(MarketClient):
         import random
 
         base = base_ms or self._config.initial_backoff_ms
-        delay = base * (2 ** attempt)
+        delay = base * (2**attempt)
         jitter = random.randint(0, delay // 2)
         return int(delay + jitter)
 
@@ -341,7 +356,10 @@ class PolymarketClient(MarketClient):
     async def cancel_order(self, order_id: str) -> Order:
         """Cancel a resting order on Polymarket."""
         data = await self._request(
-            "DELETE", "/order", json_body={"orderID": order_id}, is_write=True,
+            "DELETE",
+            "/order",
+            json_body={"orderID": order_id},
+            is_write=True,
         )
 
         if isinstance(data, dict) and ("id" in data or "orderId" in data):
@@ -372,7 +390,8 @@ class PolymarketClient(MarketClient):
     async def get_positions(self) -> list[Position]:
         """Get all open positions."""
         data = await self._request(
-            "GET", "/positions",
+            "GET",
+            "/positions",
             params={"user": self._auth.address},
             client=self._data_http,
             authenticated=False,
@@ -394,7 +413,8 @@ class PolymarketClient(MarketClient):
         6 decimals). We convert to cents: balance / 10_000.
         """
         data = await self._request(
-            "GET", "/balance-allowance",
+            "GET",
+            "/balance-allowance",
             params={
                 "asset_type": "COLLATERAL",
                 "signature_type": "0",
@@ -411,7 +431,8 @@ class PolymarketClient(MarketClient):
             except (ValueError, TypeError):
                 logger.warning(
                     "Unexpected balance format: %r (type=%s), defaulting to 0",
-                    balance_str, type(balance_str).__name__,
+                    balance_str,
+                    type(balance_str).__name__,
                 )
                 return 0
 
@@ -427,7 +448,8 @@ class PolymarketClient(MarketClient):
             params["order_id"] = order_id
 
         data = await self._request(
-            "GET", "/activity",
+            "GET",
+            "/activity",
             params=params,
             client=self._data_http,
             authenticated=False,
@@ -446,7 +468,8 @@ class PolymarketClient(MarketClient):
     async def get_orderbook(self, contract_id: str) -> OrderBook:
         """Get the current order book for a token."""
         data = await self._request(
-            "GET", "/book",
+            "GET",
+            "/book",
             params={"token_id": contract_id},
             authenticated=False,
         )
@@ -455,7 +478,8 @@ class PolymarketClient(MarketClient):
     async def get_market_data(self, contract_id: str) -> MarketData:
         """Get latest market data for a token."""
         data = await self._request(
-            "GET", "/price",
+            "GET",
+            "/price",
             params={"token_id": contract_id},
             authenticated=False,
         )
@@ -466,7 +490,8 @@ class PolymarketClient(MarketClient):
     async def get_contract(self, contract_id: str) -> Contract:
         """Get contract metadata from the Gamma API."""
         data = await self._request(
-            "GET", f"/markets/{contract_id}",
+            "GET",
+            f"/markets/{contract_id}",
             client=self._gamma_http,
             authenticated=False,
         )
@@ -504,7 +529,9 @@ class PolymarketClient(MarketClient):
                 if item.get("success") is False:
                     logger.warning(
                         "Batch order %d/%d failed: %s",
-                        i + 1, len(orders), item.get("errorMsg"),
+                        i + 1,
+                        len(orders),
+                        item.get("errorMsg"),
                     )
                     order = orders[i] if i < len(orders) else orders[-1]
                     order.status = OrderStatus.REJECTED
@@ -519,7 +546,8 @@ class PolymarketClient(MarketClient):
         if len(results) < len(orders):
             logger.warning(
                 "Batch response had %d items for %d orders, marking remainder as rejected",
-                len(results), len(orders),
+                len(results),
+                len(orders),
             )
             for i in range(len(results), len(orders)):
                 orders[i].status = OrderStatus.REJECTED
@@ -543,7 +571,10 @@ class PolymarketClient(MarketClient):
 
         try:
             before_data = await self._request(
-                "GET", "/data/orders", params=params, authenticated=False,
+                "GET",
+                "/data/orders",
+                params=params,
+                authenticated=False,
             )
             before_count = len(before_data) if isinstance(before_data, list) else 0
         except Exception:
@@ -559,7 +590,8 @@ class PolymarketClient(MarketClient):
 
         logger.info(
             "Cancelled all orders%s (had %d open)",
-            f" for {contract_id}" if contract_id else "", before_count,
+            f" for {contract_id}" if contract_id else "",
+            before_count,
         )
         return before_count
 

@@ -44,9 +44,11 @@ class CryptoDomainPlugin(DomainPlugin):
     def get_model(self) -> PredictionModel:
         if self._model is None:
             from sibyl.domains.crypto.model import CryptoPredictionModel
+
             interval = self._config.get("price_interval", "1d")
             self._model = CryptoPredictionModel(
-                model_dir=self._model_dir, interval=interval,
+                model_dir=self._model_dir,
+                interval=interval,
             )
         return self._model
 
@@ -56,6 +58,7 @@ class CryptoDomainPlugin(DomainPlugin):
     def get_polymarket_parser(self) -> ContractParser:
         """Return a Polymarket token parser (requires registry for lookups)."""
         from sibyl.domains.crypto.polymarket_parser import PolymarketCryptoParser
+
         return PolymarketCryptoParser()
 
     def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
@@ -82,12 +85,10 @@ class CryptoDomainPlugin(DomainPlugin):
             # Update EWMA correlation tracker with latest log returns
             if len(prices) >= 2 and len(cross_prices) >= 2:
                 asset_ret = math.log(
-                    float(prices["close"].iloc[-1])
-                    / float(prices["close"].iloc[-2])
+                    float(prices["close"].iloc[-1]) / float(prices["close"].iloc[-2])
                 )
                 cross_ret = math.log(
-                    float(cross_prices["close"].iloc[-1])
-                    / float(cross_prices["close"].iloc[-2])
+                    float(cross_prices["close"].iloc[-1]) / float(cross_prices["close"].iloc[-2])
                 )
                 # Canonical order: BTC first, ETH second
                 if asset == "BTC":
@@ -111,10 +112,7 @@ class CryptoDomainPlugin(DomainPlugin):
 
         # Data freshness check — warn if any source is stale (> 1 hour)
         freshness = self._price_service.get_data_freshness()
-        stale_sources = [
-            src for src, age in freshness.items()
-            if age is not None and age > 3600
-        ]
+        stale_sources = [src for src, age in freshness.items() if age is not None and age > 3600]
         if stale_sources:
             logger.warning(
                 "Stale data sources for %s: %s",

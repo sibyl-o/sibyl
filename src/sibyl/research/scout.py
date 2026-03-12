@@ -26,13 +26,15 @@ except ModuleNotFoundError:  # Python < 3.11
 # Data structures
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class SourceConfig:
     """Configuration for a single research source."""
 
     name: str
     type: str  # "arxiv" | "reddit" | "web" | "github" | "hackernews"
-    access_method: str  # "arxiv_mcp" | "webfetch_api" | "reddit_mcp" | "webfetch" | "github_mcp" | "hn_api" | ...
+    access_method: str
+    # "arxiv_mcp" | "webfetch_api" | "reddit_mcp" | "webfetch" | "github_mcp" | "hn_api" | ...
     domain_focus: list[str] = field(default_factory=list)
     check_interval_days: int = 30
     # Type-specific fields
@@ -82,6 +84,7 @@ ACCESS_FALLBACKS: dict[str, list[str]] = {
 # Scout class
 # ---------------------------------------------------------------------------
 
+
 class ResearchScout:
     """Scans configured sources for new research URLs.
 
@@ -111,23 +114,25 @@ class ResearchScout:
         raw = tomllib.loads(self.config_path.read_text())
         self._scout_cfg = raw.get("scout", {})
         for src in raw.get("sources", []):
-            self.sources.append(SourceConfig(
-                name=src["name"],
-                type=src["type"],
-                access_method=src.get("access_method", "webfetch"),
-                domain_focus=src.get("domain_focus", []),
-                check_interval_days=src.get("check_interval_days", 30),
-                query=src.get("query", ""),
-                subreddit=src.get("subreddit", ""),
-                url=src.get("url", ""),
-                owner=src.get("owner", ""),
-                repo=src.get("repo", ""),
-                hn_feed=src.get("hn_feed", "topstories"),
-                max_results=src.get("max_results", 10),
-                min_score=src.get("min_score", 0),
-                sort=src.get("sort", "top"),
-                timeframe=src.get("timeframe", "week"),
-            ))
+            self.sources.append(
+                SourceConfig(
+                    name=src["name"],
+                    type=src["type"],
+                    access_method=src.get("access_method", "webfetch"),
+                    domain_focus=src.get("domain_focus", []),
+                    check_interval_days=src.get("check_interval_days", 30),
+                    query=src.get("query", ""),
+                    subreddit=src.get("subreddit", ""),
+                    url=src.get("url", ""),
+                    owner=src.get("owner", ""),
+                    repo=src.get("repo", ""),
+                    hn_feed=src.get("hn_feed", "topstories"),
+                    max_results=src.get("max_results", 10),
+                    min_score=src.get("min_score", 0),
+                    sort=src.get("sort", "top"),
+                    timeframe=src.get("timeframe", "week"),
+                )
+            )
 
     @property
     def state_file(self) -> Path:
@@ -389,13 +394,15 @@ class ResearchScout:
                 if name_el is not None and name_el.text:
                     authors.append(name_el.text.strip())
 
-            papers.append({
-                "title": title,
-                "url": url,
-                "arxiv_id": arxiv_id,
-                "authors": ", ".join(authors),
-                "summary": summary,
-            })
+            papers.append(
+                {
+                    "title": title,
+                    "url": url,
+                    "arxiv_id": arxiv_id,
+                    "authors": ", ".join(authors),
+                    "summary": summary,
+                }
+            )
         return papers
 
     # ------------------------------------------------------------------

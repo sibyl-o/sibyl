@@ -152,8 +152,7 @@ def parse_order(data: dict) -> Order:
         associate_trades = data.get("associate_trades", [])
         if associate_trades:
             total_cost = sum(
-                float(t.get("price", 0)) * float(t.get("size", 0))
-                for t in associate_trades
+                float(t.get("price", 0)) * float(t.get("size", 0)) for t in associate_trades
             )
             avg_fill_price = round(total_cost / filled * 100)
         else:

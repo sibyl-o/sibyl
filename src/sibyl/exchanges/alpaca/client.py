@@ -242,7 +242,9 @@ class AlpacaClient(MarketClient):
                     backoff = self._backoff_ms(attempt)
                     logger.warning(
                         "Connection error (attempt %d), retrying in %dms: %s",
-                        attempt + 1, backoff, e,
+                        attempt + 1,
+                        backoff,
+                        e,
                     )
                     await asyncio.sleep(backoff / 1000)
                     continue
@@ -254,7 +256,8 @@ class AlpacaClient(MarketClient):
                     backoff = self._backoff_ms(attempt)
                     logger.warning(
                         "Timeout (attempt %d), retrying in %dms",
-                        attempt + 1, backoff,
+                        attempt + 1,
+                        backoff,
                     )
                     await asyncio.sleep(backoff / 1000)
                     continue
@@ -266,7 +269,8 @@ class AlpacaClient(MarketClient):
                     backoff = self._backoff_ms(attempt, base_ms=1000)
                     logger.warning(
                         "Rate limited (attempt %d), backing off %dms",
-                        attempt + 1, backoff,
+                        attempt + 1,
+                        backoff,
                     )
                     await asyncio.sleep(backoff / 1000)
                     continue
@@ -277,13 +281,13 @@ class AlpacaClient(MarketClient):
                     backoff = self._backoff_ms(attempt)
                     logger.warning(
                         "Server error %d (attempt %d), retrying in %dms",
-                        response.status_code, attempt + 1, backoff,
+                        response.status_code,
+                        attempt + 1,
+                        backoff,
                     )
                     await asyncio.sleep(backoff / 1000)
                     continue
-                raise MarketError(
-                    f"Server error {response.status_code}: {response.text}"
-                )
+                raise MarketError(f"Server error {response.status_code}: {response.text}")
 
             if response.status_code == 404:
                 raise ContractNotFoundError(f"Not found: {path}")
@@ -306,9 +310,7 @@ class AlpacaClient(MarketClient):
                 result: dict = response.json()
                 return result
 
-            raise MarketError(
-                f"Unexpected status {response.status_code}: {response.text}"
-            )
+            raise MarketError(f"Unexpected status {response.status_code}: {response.text}")
 
         raise MarketError("Exhausted retries")
 
@@ -317,7 +319,7 @@ class AlpacaClient(MarketClient):
         import random
 
         base = base_ms or INITIAL_BACKOFF_MS
-        delay = base * (2 ** attempt)
+        delay = base * (2**attempt)
         jitter = random.randint(0, delay // 2)
         return int(delay + jitter)
 
@@ -389,8 +391,7 @@ class AlpacaClient(MarketClient):
         qty = max(1, int(float(alpaca_order.qty)))
         filled_qty = int(float(alpaca_order.filled_qty))
         avg_fill = (
-            _dollars_to_cents(alpaca_order.filled_avg_price)
-            if alpaca_order.filled_avg_price else 0
+            _dollars_to_cents(alpaca_order.filled_avg_price) if alpaca_order.filled_avg_price else 0
         )
 
         strategy = self._order_strategies.get(
@@ -475,7 +476,8 @@ class AlpacaClient(MarketClient):
 
             fill_price = (
                 _dollars_to_cents(alpaca_order.filled_avg_price)
-                if alpaca_order.filled_avg_price else 0
+                if alpaca_order.filled_avg_price
+                else 0
             )
 
             fills.append(
@@ -618,7 +620,9 @@ class AlpacaClient(MarketClient):
             params["strike_price_lte"] = str(strike_price_lte)
 
         data = await self._request(
-            "GET", "/v2/options/contracts", params=params,
+            "GET",
+            "/v2/options/contracts",
+            params=params,
         )
 
         contracts_list = data.get("option_contracts", []) if isinstance(data, dict) else []

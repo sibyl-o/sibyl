@@ -93,9 +93,7 @@ class MambaTrainer:
         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
 
         if torch is None:
-            raise ImportError(
-                "MambaTrainer requires torch. pip install 'sibyl[deep]'"
-            )
+            raise ImportError("MambaTrainer requires torch. pip install 'sibyl[deep]'")
 
         torch.manual_seed(random_state)
 
@@ -104,7 +102,10 @@ class MambaTrainer:
 
         with log_timing(logger, "sequence_build"):
             X_seq, y_seq = self._build_sequences(
-                df_sorted, feature_cols, label_col, lookback,
+                df_sorted,
+                feature_cols,
+                label_col,
+                lookback,
             )
 
         if len(X_seq) < 10:
@@ -120,11 +121,13 @@ class MambaTrainer:
         device = get_device()
 
         X_train = torch.nan_to_num(
-            torch.from_numpy(X_seq[:n_train].astype(np.float32)), nan=0.0,
+            torch.from_numpy(X_seq[:n_train].astype(np.float32)),
+            nan=0.0,
         )
         y_train = torch.from_numpy(y_seq[:n_train].astype(np.float32))
         X_val = torch.nan_to_num(
-            torch.from_numpy(X_seq[n_train:].astype(np.float32)), nan=0.0,
+            torch.from_numpy(X_seq[n_train:].astype(np.float32)),
+            nan=0.0,
         )
         y_val = torch.from_numpy(y_seq[n_train:].astype(np.float32))
 
@@ -191,9 +194,7 @@ class MambaTrainer:
                 if val_loss < best_val_loss:
                     best_val_loss = val_loss
                     patience_counter = 0
-                    best_state = {
-                        k: v.clone() for k, v in model._net.state_dict().items()
-                    }
+                    best_state = {k: v.clone() for k, v in model._net.state_dict().items()}
                 else:
                     patience_counter += 1
 
@@ -226,8 +227,7 @@ class MambaTrainer:
         model._net.to("cpu")
 
         logger.info(
-            "Mamba training complete: %d sequences, %d epochs, "
-            "val_loss=%.4f, val_acc=%.3f",
+            "Mamba training complete: %d sequences, %d epochs, val_loss=%.4f, val_acc=%.3f",
             n_train,
             final_epoch,
             best_val_loss,

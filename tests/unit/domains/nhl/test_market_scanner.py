@@ -76,55 +76,73 @@ def scanner(mock_client: MagicMock) -> NHLMarketScanner:
 class TestClassifyGroup:
     def test_kxnhlgame_series_is_game(self):
         group = NHLMarketScanner._classify_group(
-            "KXNHLGAME-26JAN15BOSTOR-BOS", "KXNHLGAME", "",
+            "KXNHLGAME-26JAN15BOSTOR-BOS",
+            "KXNHLGAME",
+            "",
         )
         assert group == "game"
 
     def test_kxnhl_series_is_futures(self):
         group = NHLMarketScanner._classify_group(
-            "KXNHL-26-BOS", "KXNHL", "",
+            "KXNHL-26-BOS",
+            "KXNHL",
+            "",
         )
         assert group == "futures"
 
     def test_puck_line_ticker_is_game(self):
         group = NHLMarketScanner._classify_group(
-            "KXNHLGAME-26JAN15BOSTOR-PL-BOS-1.5", "UNKNOWN", "",
+            "KXNHLGAME-26JAN15BOSTOR-PL-BOS-1.5",
+            "UNKNOWN",
+            "",
         )
         assert group == "game"
 
     def test_total_ticker_is_game(self):
         group = NHLMarketScanner._classify_group(
-            "KXNHLGAME-26JAN15BOSTOR-TOTAL-O6.5", "UNKNOWN", "",
+            "KXNHLGAME-26JAN15BOSTOR-TOTAL-O6.5",
+            "UNKNOWN",
+            "",
         )
         assert group == "game"
 
     def test_title_fallback_stanley_cup_is_futures(self):
         group = NHLMarketScanner._classify_group(
-            "UNKNOWN-TICKER", "UNKNOWN", "Win the Stanley Cup",
+            "UNKNOWN-TICKER",
+            "UNKNOWN",
+            "Win the Stanley Cup",
         )
         assert group == "futures"
 
     def test_title_fallback_conference_is_futures(self):
         group = NHLMarketScanner._classify_group(
-            "UNKNOWN-TICKER", "UNKNOWN", "Win the Eastern Conference",
+            "UNKNOWN-TICKER",
+            "UNKNOWN",
+            "Win the Eastern Conference",
         )
         assert group == "futures"
 
     def test_title_fallback_moneyline_is_game(self):
         group = NHLMarketScanner._classify_group(
-            "UNKNOWN-TICKER", "UNKNOWN", "Bruins moneyline vs Leafs",
+            "UNKNOWN-TICKER",
+            "UNKNOWN",
+            "Bruins moneyline vs Leafs",
         )
         assert group == "game"
 
     def test_title_fallback_over_is_game(self):
         group = NHLMarketScanner._classify_group(
-            "UNKNOWN-TICKER", "UNKNOWN", "Over 6.5 goals",
+            "UNKNOWN-TICKER",
+            "UNKNOWN",
+            "Over 6.5 goals",
         )
         assert group == "game"
 
     def test_unknown_fallback(self):
         group = NHLMarketScanner._classify_group(
-            "UNKNOWN-TICKER", "UNKNOWN", "Something else",
+            "UNKNOWN-TICKER",
+            "UNKNOWN",
+            "Something else",
         )
         assert group == "unknown"
 
@@ -137,29 +155,38 @@ class TestClassifyGroup:
 class TestScan:
     @pytest.mark.asyncio
     async def test_scan_aggregates_across_series(
-        self, mock_client, scanner,
+        self,
+        mock_client,
+        scanner,
     ):
         """Scan searches both series tickers (KXNHLGAME + KXNHL)."""
         game_event = _make_event("KXNHLGAME-26JAN15BOSTOR", "KXNHLGAME")
         game_market = _make_market(
-            "KXNHLGAME-26JAN15BOSTOR-BOS", "KXNHLGAME-26JAN15BOSTOR",
+            "KXNHLGAME-26JAN15BOSTOR-BOS",
+            "KXNHLGAME-26JAN15BOSTOR",
         )
         futures_event = _make_event("KXNHL-26", "KXNHL", "Stanley Cup Winner")
         futures_market = _make_market(
-            "KXNHL-26-BOS", "KXNHL-26", title="Bruins to win Stanley Cup",
+            "KXNHL-26-BOS",
+            "KXNHL-26",
+            title="Bruins to win Stanley Cup",
         )
 
         mock_client.get_events = AsyncMock(
             side_effect=lambda **kw: (
-                [game_event] if kw.get("series_ticker") == "KXNHLGAME"
-                else [futures_event] if kw.get("series_ticker") == "KXNHL"
+                [game_event]
+                if kw.get("series_ticker") == "KXNHLGAME"
+                else [futures_event]
+                if kw.get("series_ticker") == "KXNHL"
                 else []
             ),
         )
         mock_client.get_markets = AsyncMock(
             side_effect=lambda **kw: (
-                [game_market] if kw.get("event_ticker") == "KXNHLGAME-26JAN15BOSTOR"
-                else [futures_market] if kw.get("event_ticker") == "KXNHL-26"
+                [game_market]
+                if kw.get("event_ticker") == "KXNHLGAME-26JAN15BOSTOR"
+                else [futures_market]
+                if kw.get("event_ticker") == "KXNHL-26"
                 else []
             ),
         )
@@ -223,9 +250,7 @@ class TestScan:
         market = _make_market("KXNHLGAME-26JAN15BOSTOR-BOS")
 
         mock_client.get_events = AsyncMock(
-            side_effect=lambda **kw: (
-                [event] if kw.get("series_ticker") == "KXNHLGAME" else []
-            ),
+            side_effect=lambda **kw: [event] if kw.get("series_ticker") == "KXNHLGAME" else [],
         )
         mock_client.get_markets = AsyncMock(return_value=[market])
 
@@ -240,7 +265,7 @@ class TestScan:
         mock_client.get_events = AsyncMock(
             side_effect=[
                 Exception("API error"),  # First series fails
-                [],                      # Second returns empty
+                [],  # Second returns empty
             ],
         )
 
@@ -293,24 +318,31 @@ class TestScanSummary:
         """by_group and by_type properties group markets correctly."""
         game_event = _make_event("KXNHLGAME-26JAN15BOSTOR", "KXNHLGAME")
         game_market = _make_market(
-            "KXNHLGAME-26JAN15BOSTOR-BOS", "KXNHLGAME-26JAN15BOSTOR",
+            "KXNHLGAME-26JAN15BOSTOR-BOS",
+            "KXNHLGAME-26JAN15BOSTOR",
         )
         futures_event = _make_event("KXNHL-26", "KXNHL", "Stanley Cup Winner")
         futures_market = _make_market(
-            "KXNHL-26-BOS", "KXNHL-26", title="Bruins to win Stanley Cup",
+            "KXNHL-26-BOS",
+            "KXNHL-26",
+            title="Bruins to win Stanley Cup",
         )
 
         mock_client.get_events = AsyncMock(
             side_effect=lambda **kw: (
-                [game_event] if kw.get("series_ticker") == "KXNHLGAME"
-                else [futures_event] if kw.get("series_ticker") == "KXNHL"
+                [game_event]
+                if kw.get("series_ticker") == "KXNHLGAME"
+                else [futures_event]
+                if kw.get("series_ticker") == "KXNHL"
                 else []
             ),
         )
         mock_client.get_markets = AsyncMock(
             side_effect=lambda **kw: (
-                [game_market] if kw.get("event_ticker") == "KXNHLGAME-26JAN15BOSTOR"
-                else [futures_market] if kw.get("event_ticker") == "KXNHL-26"
+                [game_market]
+                if kw.get("event_ticker") == "KXNHLGAME-26JAN15BOSTOR"
+                else [futures_market]
+                if kw.get("event_ticker") == "KXNHL-26"
                 else []
             ),
         )

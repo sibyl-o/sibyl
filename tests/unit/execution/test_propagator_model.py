@@ -92,9 +92,9 @@ def _generate_synthetic_data(
     fills: list[FillRecord] = []
 
     for i in range(n):
-        v = rng.uniform(1, 100)       # quantity (proxy for size fraction)
-        t = rng.uniform(1.0, 120.0)   # delay seconds
-        impact = eta * (v ** delta) * (t ** (-gamma))
+        v = rng.uniform(1, 100)  # quantity (proxy for size fraction)
+        t = rng.uniform(1.0, 120.0)  # delay seconds
+        impact = eta * (v**delta) * (t ** (-gamma))
         # Add small multiplicative noise
         noise = rng.lognormal(0, 0.05)
         noisy_impact = impact * noise
@@ -102,21 +102,25 @@ def _generate_synthetic_data(
         cid = f"SYN-{i:03d}"
         side = "buy"
 
-        shortfalls.append(ShortfallResult(
-            delay_bps=5.0,
-            impact_bps=noisy_impact,
-            total_bps=noisy_impact + 5.0,
-            delay_seconds=t,
-            contract_id=cid,
-            side=side,
-        ))
-        fills.append(FillRecord(
-            fill_time=1000.0 + t,
-            fill_price_cents=50,
-            quantity=int(v),
-            side=side,
-            contract_id=cid,
-        ))
+        shortfalls.append(
+            ShortfallResult(
+                delay_bps=5.0,
+                impact_bps=noisy_impact,
+                total_bps=noisy_impact + 5.0,
+                delay_seconds=t,
+                contract_id=cid,
+                side=side,
+            )
+        )
+        fills.append(
+            FillRecord(
+                fill_time=1000.0 + t,
+                fill_price_cents=50,
+                quantity=int(v),
+                side=side,
+                contract_id=cid,
+            )
+        )
 
     return shortfalls, fills
 
@@ -136,7 +140,7 @@ class TestPropagatorModelPredict:
 
         # G(0.01, 60) = 2.0 * 0.01^0.5 * 60^(-0.5)
         # = 2.0 * 0.1 * 0.129099... = 0.02581...
-        expected = 2.0 * (0.01 ** 0.5) * (60.0 ** (-0.5))
+        expected = 2.0 * (0.01**0.5) * (60.0 ** (-0.5))
         result = model.predict_impact_bps(0.01, 60.0)
         assert abs(result - expected) < 1e-6
 
@@ -216,7 +220,10 @@ class TestPropagatorModelCalibrate:
         """Calibrate from synthetic data recovers ground-truth params."""
         true_eta, true_delta, true_gamma = 3.0, 0.6, 0.4
         shortfalls, fills = _generate_synthetic_data(
-            true_eta, true_delta, true_gamma, n=200,
+            true_eta,
+            true_delta,
+            true_gamma,
+            n=200,
         )
 
         model = PropagatorModel(PropagatorConfig(min_calibration_fills=20))
@@ -248,10 +255,8 @@ class TestPropagatorModelCalibrate:
         model = PropagatorModel(config)
 
         # 3 valid + 5 negative -> only 3 valid, below min_fills=5
-        shortfalls = [
-            _shortfall(contract_id=f"C-{i}", impact_bps=50.0) for i in range(3)
-        ] + [
-            _shortfall(contract_id=f"C-{i+3}", impact_bps=-10.0) for i in range(5)
+        shortfalls = [_shortfall(contract_id=f"C-{i}", impact_bps=50.0) for i in range(3)] + [
+            _shortfall(contract_id=f"C-{i + 3}", impact_bps=-10.0) for i in range(5)
         ]
         fills = [_fill(contract_id=f"C-{i}") for i in range(8)]
 
@@ -263,9 +268,7 @@ class TestPropagatorModelCalibrate:
         config = PropagatorConfig(min_calibration_fills=5)
         model = PropagatorModel(config)
 
-        shortfalls = [
-            _shortfall(contract_id=f"C-{i}", delay_seconds=0.0) for i in range(10)
-        ]
+        shortfalls = [_shortfall(contract_id=f"C-{i}", delay_seconds=0.0) for i in range(10)]
         fills = [_fill(contract_id=f"C-{i}") for i in range(10)]
 
         model.calibrate(shortfalls, fills)
@@ -276,9 +279,7 @@ class TestPropagatorModelCalibrate:
         config = PropagatorConfig(min_calibration_fills=5)
         model = PropagatorModel(config)
 
-        shortfalls = [
-            _shortfall(contract_id=f"UNMATCHED-{i}") for i in range(10)
-        ]
+        shortfalls = [_shortfall(contract_id=f"UNMATCHED-{i}") for i in range(10)]
         # Fills have different contract IDs
         fills = [_fill(contract_id=f"OTHER-{i}") for i in range(10)]
 
@@ -305,10 +306,7 @@ class TestPropagatorModelCalibrate:
             _shortfall(contract_id=f"C-{i}", impact_bps=20.0 + i * 5, delay_seconds=5.0 + i * 2)
             for i in range(10)
         ]
-        fills = [
-            _fill(contract_id=f"C-{i}", quantity=10 + i * 3)
-            for i in range(10)
-        ]
+        fills = [_fill(contract_id=f"C-{i}", quantity=10 + i * 3) for i in range(10)]
 
         model.calibrate(shortfalls, fills)
         assert model.is_calibrated
@@ -353,8 +351,11 @@ class TestPropagatorModelPersistence:
     def test_load_preserves_config(self, tmp_path) -> None:
         """Config values survive the round-trip."""
         config = PropagatorConfig(
-            eta=1.5, delta=0.7, gamma=0.3,
-            min_calibration_fills=50, recalibrate_interval=200,
+            eta=1.5,
+            delta=0.7,
+            gamma=0.3,
+            min_calibration_fills=50,
+            recalibrate_interval=200,
         )
         model = PropagatorModel(config)
         path = tmp_path / "propagator.json"

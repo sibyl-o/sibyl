@@ -276,8 +276,13 @@ class PostTradeTCA:
         logger.info(
             "tca_fill %s %s: total=%.1f bps (timing=%.1f spread=%.1f "
             "impact=%.1f opportunity=%.1f) delay=%.2fs",
-            contract_id, side, result.total_bps, result.timing_bps,
-            result.spread_bps, result.impact_bps, result.opportunity_bps,
+            contract_id,
+            side,
+            result.total_bps,
+            result.timing_bps,
+            result.spread_bps,
+            result.impact_bps,
+            result.opportunity_bps,
             result.delay_seconds,
         )
         return result

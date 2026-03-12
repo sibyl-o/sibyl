@@ -114,7 +114,10 @@ class TestSHAPMonitor:
         X = rng.randn(100, 4)
         y = (X[:, 0] > 0).astype(int)
         model = xgb.XGBClassifier(
-            n_estimators=10, max_depth=2, verbosity=0, random_state=42,
+            n_estimators=10,
+            max_depth=2,
+            verbosity=0,
+            random_state=42,
         )
         model.fit(X, y)
         monitor = SHAPMonitor.from_model(model, X, feature_names)

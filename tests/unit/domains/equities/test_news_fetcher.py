@@ -72,6 +72,7 @@ class TestFetchNews:
     @pytest.mark.asyncio
     async def test_fetch_handles_error(self, fetcher):
         import httpx
+
         fetcher._client.get = AsyncMock(
             side_effect=httpx.ConnectError("timeout"),
         )

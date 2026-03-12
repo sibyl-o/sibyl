@@ -115,9 +115,7 @@ class BorutaSHAPSelector:
 
         n_features = X.shape[1]
         if n_features != len(feature_names):
-            raise ValueError(
-                f"X has {n_features} columns but {len(feature_names)} feature names"
-            )
+            raise ValueError(f"X has {n_features} columns but {len(feature_names)} feature names")
 
         rng = np.random.default_rng(self._random_state)
 
@@ -176,9 +174,7 @@ class BorutaSHAPSelector:
 
             real_importance = mean_abs_shap[:n_features]
             shadow_importance = mean_abs_shap[n_features:]
-            shadow_max = (
-                float(np.max(shadow_importance)) if len(shadow_importance) > 0 else 0.0
-            )
+            shadow_max = float(np.max(shadow_importance)) if len(shadow_importance) > 0 else 0.0
 
             # 5. Record hits
             for j in range(n_features):
@@ -252,9 +248,7 @@ class BorutaSHAPSelector:
 
         n_features = X.shape[1]
         if n_features != len(feature_names):
-            raise ValueError(
-                f"X has {n_features} columns but {len(feature_names)} feature names"
-            )
+            raise ValueError(f"X has {n_features} columns but {len(feature_names)} feature names")
         rng = np.random.default_rng(self._random_state)
 
         hit_counts = np.zeros(n_features, dtype=int)
@@ -293,9 +287,7 @@ class BorutaSHAPSelector:
             all_importance = model.feature_importances_
             real_importance = all_importance[:n_features]
             shadow_importance = all_importance[n_features:]
-            shadow_max = (
-                float(np.max(shadow_importance)) if len(shadow_importance) > 0 else 0.0
-            )
+            shadow_max = float(np.max(shadow_importance)) if len(shadow_importance) > 0 else 0.0
 
             for j in range(n_features):
                 if real_importance[j] > shadow_max:
@@ -324,9 +316,7 @@ class BorutaSHAPSelector:
             if self._tentative_threshold <= hit_fractions[j] < self._confirmation_threshold
         ]
 
-        importance_scores = {
-            feature_names[j]: float(avg_importance[j]) for j in range(n_features)
-        }
+        importance_scores = {feature_names[j]: float(avg_importance[j]) for j in range(n_features)}
 
         logger.info(
             "Boruta (gain-based, %s) complete: %d confirmed, %d rejected, %d tentative",
@@ -344,4 +334,3 @@ class BorutaSHAPSelector:
             shadow_threshold=avg_shadow_max,
             n_iterations=self._n_iterations,
         )
-

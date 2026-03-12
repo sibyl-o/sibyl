@@ -165,9 +165,7 @@ class MarketMaker(TradingStrategy):
     # Fair value management
     # ------------------------------------------------------------------
 
-    def set_fair_value(
-        self, contract_id: str, value_cents: float, confidence: float = 0.8
-    ) -> None:
+    def set_fair_value(self, contract_id: str, value_cents: float, confidence: float = 0.8) -> None:
         """Set the fair value for a contract.
 
         Args:
@@ -242,32 +240,36 @@ class MarketMaker(TradingStrategy):
         if bid is not None:
             bid_qty = self._quote_size_for_side(inventory, adding_yes=True)
             if bid_qty > 0:
-                signals.append(Signal(
-                    contract_id=contract_id,
-                    side=Side.YES,
-                    quantity=bid_qty,
-                    price_cents=bid,
-                    edge_cents=max(1, round(fair_value_cents - bid)),
-                    model_prob=fair_value_cents / 100.0,
-                    confidence=confidence,
-                    strategy=self.name,
-                ))
+                signals.append(
+                    Signal(
+                        contract_id=contract_id,
+                        side=Side.YES,
+                        quantity=bid_qty,
+                        price_cents=bid,
+                        edge_cents=max(1, round(fair_value_cents - bid)),
+                        model_prob=fair_value_cents / 100.0,
+                        confidence=confidence,
+                        strategy=self.name,
+                    )
+                )
                 self._stats["bid_signals"] += 1
 
         if ask is not None:
             ask_qty = self._quote_size_for_side(inventory, adding_yes=False)
             no_price = 100 - ask
             if ask_qty > 0 and 1 <= no_price <= 99:
-                signals.append(Signal(
-                    contract_id=contract_id,
-                    side=Side.NO,
-                    quantity=ask_qty,
-                    price_cents=no_price,
-                    edge_cents=max(1, round(ask - fair_value_cents)),
-                    model_prob=(100.0 - fair_value_cents) / 100.0,
-                    confidence=confidence,
-                    strategy=self.name,
-                ))
+                signals.append(
+                    Signal(
+                        contract_id=contract_id,
+                        side=Side.NO,
+                        quantity=ask_qty,
+                        price_cents=no_price,
+                        edge_cents=max(1, round(ask - fair_value_cents)),
+                        model_prob=(100.0 - fair_value_cents) / 100.0,
+                        confidence=confidence,
+                        strategy=self.name,
+                    )
+                )
                 self._stats["ask_signals"] += 1
 
         if signals:
@@ -277,8 +279,7 @@ class MarketMaker(TradingStrategy):
             self._stats["quotes_generated"] += 1
 
             logger.info(
-                "MM %s: bid=%s ask=%s inv=%d fv=%.1f conf=%.2f"
-                " as=%.2f pin=%.2f",
+                "MM %s: bid=%s ask=%s inv=%d fv=%.1f conf=%.2f as=%.2f pin=%.2f",
                 contract_id,
                 bid,
                 ask,
@@ -291,9 +292,7 @@ class MarketMaker(TradingStrategy):
 
         return signals
 
-    async def on_fill(
-        self, contract_id: str, side: str, price_cents: int, quantity: int
-    ) -> None:
+    async def on_fill(self, contract_id: str, side: str, price_cents: int, quantity: int) -> None:
         """Update inventory on fill.
 
         YES fill -> inventory increases (long more YES).
@@ -371,10 +370,7 @@ class MarketMaker(TradingStrategy):
             pin_estimate: Probability of informed trading (0-1).  From PINModel.
         """
         # PIN pause: if informed trading probability is too high, stop quoting
-        if (
-            self._config.use_adverse_selection
-            and pin_estimate > self._config.pin_pause_threshold
-        ):
+        if self._config.use_adverse_selection and pin_estimate > self._config.pin_pause_threshold:
             self._stats["pin_pauses"] += 1
             logger.info(
                 "MM pausing: PIN %.2f > threshold %.2f",
@@ -395,8 +391,7 @@ class MarketMaker(TradingStrategy):
             total_spread *= self._config.adverse_spread_multiplier
             self._stats["adverse_widens"] += 1
             logger.debug(
-                "MM widening spread: AS component %.2f > threshold %.2f, "
-                "spread *= %.1f",
+                "MM widening spread: AS component %.2f > threshold %.2f, spread *= %.1f",
                 adverse_selection_component,
                 self._config.adverse_selection_threshold,
                 self._config.adverse_spread_multiplier,

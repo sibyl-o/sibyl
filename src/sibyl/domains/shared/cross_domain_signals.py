@@ -29,8 +29,17 @@ logger = logging.getLogger(__name__)
 
 # Sector ETF tickers for breadth computation
 _SECTOR_ETFS = [
-    "XLK", "XLF", "XLE", "XLV", "XLI",
-    "XLY", "XLP", "XLU", "XLRE", "XLC", "XLB",
+    "XLK",
+    "XLF",
+    "XLE",
+    "XLV",
+    "XLI",
+    "XLY",
+    "XLP",
+    "XLU",
+    "XLRE",
+    "XLC",
+    "XLB",
 ]
 
 _BREADTH_CACHE_TTL = 4 * 3600  # 4 hours
@@ -113,7 +122,9 @@ class CrossDomainSignalProvider:
                     consensus = fetcher.get_consensus(indicator)
                     if consensus is not None and consensus.prior_actual is not None:
                         z = fetcher.compute_surprise_z(
-                            indicator, consensus.prior_actual, consensus.estimate,
+                            indicator,
+                            consensus.prior_actual,
+                            consensus.estimate,
                         )
                         result[key] = z
                     else:
@@ -306,7 +317,8 @@ class CrossDomainSignalProvider:
             for path in self._earnings_dir.glob("*.parquet"):
                 try:
                     df = pd.read_parquet(
-                        path, columns=["date", "eps_estimated", "eps_actual"],
+                        path,
+                        columns=["date", "eps_estimated", "eps_actual"],
                     )
                     if df.empty:
                         continue
@@ -322,18 +334,14 @@ class CrossDomainSignalProvider:
                     if actual > estimated:
                         beats += 1
                     if abs(estimated) > 1e-6:
-                        surprise_pcts.append(
-                            (actual - estimated) / abs(estimated) * 100.0
-                        )
+                        surprise_pcts.append((actual - estimated) / abs(estimated) * 100.0)
                 except Exception:
                     continue
 
             if total >= 10:
                 result["earnings_beat_ratio"] = beats / total
             if surprise_pcts:
-                result["earnings_avg_surprise_pct"] = float(
-                    np.mean(surprise_pcts)
-                )
+                result["earnings_avg_surprise_pct"] = float(np.mean(surprise_pcts))
 
             self._earnings_cache = (time.monotonic(), result)
         except Exception:
@@ -425,13 +433,9 @@ class CrossDomainSignalProvider:
                     continue
 
             if len(revisions) >= 10:
-                result["equity_eps_revision_aggregate"] = float(
-                    np.mean(revisions)
-                )
+                result["equity_eps_revision_aggregate"] = float(np.mean(revisions))
             if len(dispersions) >= 10:
-                result["equity_analyst_dispersion"] = float(
-                    np.mean(dispersions)
-                )
+                result["equity_analyst_dispersion"] = float(np.mean(dispersions))
         except Exception:
             logger.debug("Analyst aggregate computation failed", exc_info=True)
 

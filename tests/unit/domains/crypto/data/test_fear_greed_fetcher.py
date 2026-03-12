@@ -67,7 +67,9 @@ class TestFearGreedFetcher:
         fetcher._client = AsyncMock()
         fetcher._client.get = AsyncMock(
             side_effect=httpx.HTTPStatusError(
-                "500", request=MagicMock(), response=MagicMock(),
+                "500",
+                request=MagicMock(),
+                response=MagicMock(),
             ),
         )
 

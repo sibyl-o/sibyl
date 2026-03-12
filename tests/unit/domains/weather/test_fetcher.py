@@ -53,13 +53,17 @@ class TestOpenMeteoFetcher:
 
             # Manually save a cache entry
             cache_path = Path(td) / "CHI_2026-01-15.json"
-            cache_path.write_text(json.dumps({
-                "city": "CHI",
-                "target_date": "2026-01-15",
-                "forecast_high_f": 35.0,
-                "forecast_low_f": 20.0,
-                "forecast_date": "2026-01-14",
-            }))
+            cache_path.write_text(
+                json.dumps(
+                    {
+                        "city": "CHI",
+                        "target_date": "2026-01-15",
+                        "forecast_high_f": 35.0,
+                        "forecast_low_f": 20.0,
+                        "forecast_date": "2026-01-14",
+                    }
+                )
+            )
 
             result = await fetcher.fetch_forecast("CHI", "2026-01-15")
             assert result.forecast_high_f == 35.0
@@ -84,13 +88,18 @@ class TestForecastData:
 
     def test_all_fields_settable(self) -> None:
         fd = ForecastData(
-            city="CHI", target_date="2026-01-15",
-            forecast_high_f=35.0, forecast_low_f=20.0,
-            wind_speed_max_mph=25.0, wind_gusts_max_mph=40.0,
+            city="CHI",
+            target_date="2026-01-15",
+            forecast_high_f=35.0,
+            forecast_low_f=20.0,
+            wind_speed_max_mph=25.0,
+            wind_gusts_max_mph=40.0,
             wind_direction_dominant_deg=270.0,
             precip_probability_max=80.0,
-            precip_sum_in=0.5, snowfall_sum_in=3.0,
-            apparent_temp_max_f=30.0, apparent_temp_min_f=15.0,
+            precip_sum_in=0.5,
+            snowfall_sum_in=3.0,
+            apparent_temp_max_f=30.0,
+            apparent_temp_min_f=15.0,
             sunshine_duration_s=18000.0,
             shortwave_radiation_sum_mj=8.5,
         )
@@ -120,8 +129,10 @@ class TestForecastData:
             fetcher = OpenMeteoFetcher(cache_dir=td)
 
             full_data = ForecastData(
-                city="NYC", target_date="2026-02-01",
-                forecast_high_f=40.0, forecast_low_f=28.0,
+                city="NYC",
+                target_date="2026-02-01",
+                forecast_high_f=40.0,
+                forecast_low_f=28.0,
                 forecast_date="2026-01-31",
                 wind_speed_max_mph=15.0,
                 precip_sum_in=0.3,
@@ -158,7 +169,9 @@ class TestNWSFetcher:
     def test_parse_observations_empty(self) -> None:
         """Empty features list → None temperatures."""
         result = NWSFetcher._parse_observations(
-            "CHI", "2026-01-15", {"features": []},
+            "CHI",
+            "2026-01-15",
+            {"features": []},
         )
         assert result.observed_high_f is None
 
@@ -168,7 +181,7 @@ class TestNWSFetcher:
             "features": [
                 {"properties": {"temperature": {"value": 5.0}}},  # 5°C
                 {"properties": {"temperature": {"value": -2.0}}},  # -2°C
-                {"properties": {"temperature": {"value": 3.0}}},   # 3°C
+                {"properties": {"temperature": {"value": 3.0}}},  # 3°C
             ],
         }
         result = NWSFetcher._parse_observations("CHI", "2026-01-15", data)
@@ -202,8 +215,11 @@ class TestBiasCorrector:
 
         corrector = BiasCorrector()
         corrector._biases["CHI"]["winter"] = CityBias(
-            city="CHI", season="winter",
-            bias_mean=3.0, bias_std=2.5, n_observations=100,
+            city="CHI",
+            season="winter",
+            bias_mean=3.0,
+            bias_std=2.5,
+            n_observations=100,
         )
 
         corrected, sigma = corrector.correct("CHI", 35.0, target_date="2026-01-15")
@@ -216,7 +232,7 @@ class TestBiasCorrector:
         corrector = BiasCorrector()
         corrected, sigma = corrector.correct("UNKNOWN", 50.0, target_date="2026-06-15")
         assert corrected == 50.0  # No correction
-        assert sigma == 5.0       # High uncertainty
+        assert sigma == 5.0  # High uncertainty
 
     def test_season_detection(self) -> None:
         from sibyl.domains.weather.data.bias_correction import _get_season
@@ -276,12 +292,18 @@ class TestBiasCorrector:
         old_data = {
             "CHI": {
                 "winter": {
-                    "city": "CHI", "season": "winter",
-                    "bias_mean": 2.0, "bias_std": 3.0, "n_observations": 50,
+                    "city": "CHI",
+                    "season": "winter",
+                    "bias_mean": 2.0,
+                    "bias_std": 3.0,
+                    "n_observations": 50,
                 },
                 "summer": {
-                    "city": "CHI", "season": "summer",
-                    "bias_mean": -1.0, "bias_std": 2.5, "n_observations": 80,
+                    "city": "CHI",
+                    "season": "summer",
+                    "bias_mean": -1.0,
+                    "bias_std": 2.5,
+                    "n_observations": 80,
                 },
             },
         }
@@ -333,7 +355,8 @@ class TestNewForecastDataFields:
 
     def test_new_fields_settable(self) -> None:
         fd = ForecastData(
-            city="CHI", target_date="2026-01-15",
+            city="CHI",
+            target_date="2026-01-15",
             precip_probability_mean=25.0,
             precip_hours=4.0,
             daylight_duration_s=36000.0,

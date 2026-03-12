@@ -28,6 +28,7 @@ from sibyl.research.digest import (
 # slugify tests
 # ---------------------------------------------------------------------------
 
+
 class TestSlugify:
     def test_basic(self):
         assert slugify("VRP Regime Conditioning") == "vrp-regime-conditioning"
@@ -37,7 +38,9 @@ class TestSlugify:
         assert result == "delta-hedging-pl-decomposition"
 
     def test_plus_sign(self):
-        assert slugify("Foo + Bar Baz") == "foo--bar-baz" or slugify("Foo + Bar Baz") == "foo-bar-baz"
+        assert (
+            slugify("Foo + Bar Baz") == "foo--bar-baz" or slugify("Foo + Bar Baz") == "foo-bar-baz"
+        )
         # After stripping non-alphanum: "Foo  Bar Baz" -> "foo--bar-baz" -> "foo-bar-baz"
         assert slugify("Foo + Bar Baz") == "foo-bar-baz"
 
@@ -152,87 +155,169 @@ class TestParseDigestMarkdown:
 # infer_category tests
 # ---------------------------------------------------------------------------
 
+
 class TestInferCategory:
     def test_section_direct_match(self):
         item = DigestItem(
-            number="1.1", title="X", tier=1, sources="", finding="",
-            action="", files=[], effort="", section="Volatility Risk Premium",
+            number="1.1",
+            title="X",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=[],
+            effort="",
+            section="Volatility Risk Premium",
         )
         assert infer_category(item) == "strategy"
 
     def test_section_regime(self):
         item = DigestItem(
-            number="2.1", title="X", tier=1, sources="", finding="",
-            action="", files=[], effort="", section="Regime Detection",
+            number="2.1",
+            title="X",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=[],
+            effort="",
+            section="Regime Detection",
         )
         assert infer_category(item) == "regime"
 
     def test_section_execution(self):
         item = DigestItem(
-            number="5.1", title="X", tier=1, sources="", finding="",
-            action="", files=[], effort="", section="Execution & Microstructure",
+            number="5.1",
+            title="X",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=[],
+            effort="",
+            section="Execution & Microstructure",
         )
         assert infer_category(item) == "execution"
 
     def test_section_deep_learning(self):
         item = DigestItem(
-            number="11.1", title="X", tier=1, sources="", finding="",
-            action="", files=[], effort="", section="Deep Learning",
+            number="11.1",
+            title="X",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=[],
+            effort="",
+            section="Deep Learning",
         )
         assert infer_category(item) == "deep_learning"
 
     def test_file_path_fallback(self):
         item = DigestItem(
-            number="99.1", title="X", tier=1, sources="", finding="",
-            action="", files=["src/sibyl/risk/kill_switch.py"],
-            effort="", section="Unknown Section",
+            number="99.1",
+            title="X",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=["src/sibyl/risk/kill_switch.py"],
+            effort="",
+            section="Unknown Section",
         )
         assert infer_category(item) == "risk"
 
     def test_fallback_monitoring(self):
         item = DigestItem(
-            number="99.1", title="X", tier=1, sources="", finding="",
-            action="", files=[], effort="", section="Completely Unknown",
+            number="99.1",
+            title="X",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=[],
+            effort="",
+            section="Completely Unknown",
         )
         assert infer_category(item) == "monitoring"
 
     def test_section_equities(self):
         item = DigestItem(
-            number="1.1", title="X", tier=1, sources="", finding="",
-            action="", files=[], effort="", section="Equities-Specific",
+            number="1.1",
+            title="X",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=[],
+            effort="",
+            section="Equities-Specific",
         )
         assert infer_category(item) == "equities"
 
     def test_section_sports(self):
         for section in ("Sports Analytics", "NFL Analytics", "MLB Analytics", "NHL Analytics"):
             item = DigestItem(
-                number="1.1", title="X", tier=1, sources="", finding="",
-                action="", files=[], effort="", section=section,
+                number="1.1",
+                title="X",
+                tier=1,
+                sources="",
+                finding="",
+                action="",
+                files=[],
+                effort="",
+                section=section,
             )
             assert infer_category(item) == "sports", f"Failed for section: {section}"
 
     def test_section_infrastructure(self):
-        for section in ("Infrastructure", "Tooling", "OCaml", "MCP Servers",
-                        "Architecture", "Data Engineering", "Languages"):
+        for section in (
+            "Infrastructure",
+            "Tooling",
+            "OCaml",
+            "MCP Servers",
+            "Architecture",
+            "Data Engineering",
+            "Languages",
+        ):
             item = DigestItem(
-                number="1.1", title="X", tier=1, sources="", finding="",
-                action="", files=[], effort="", section=section,
+                number="1.1",
+                title="X",
+                tier=1,
+                sources="",
+                finding="",
+                action="",
+                files=[],
+                effort="",
+                section=section,
             )
             assert infer_category(item) == "infrastructure", f"Failed for: {section}"
 
     def test_file_path_equities(self):
         item = DigestItem(
-            number="1.1", title="X", tier=1, sources="", finding="",
-            action="", files=["src/sibyl/domains/equities/model.py"],
-            effort="", section="Unknown",
+            number="1.1",
+            title="X",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=["src/sibyl/domains/equities/model.py"],
+            effort="",
+            section="Unknown",
         )
         assert infer_category(item) == "equities"
 
     def test_file_path_nfl_sports(self):
         item = DigestItem(
-            number="1.1", title="X", tier=1, sources="", finding="",
-            action="", files=["src/sibyl/domains/nfl/model.py"],
-            effort="", section="Unknown",
+            number="1.1",
+            title="X",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=["src/sibyl/domains/nfl/model.py"],
+            effort="",
+            section="Unknown",
         )
         assert infer_category(item) == "sports"
 
@@ -241,38 +326,62 @@ class TestInferCategory:
 # _infer_domains tests
 # ---------------------------------------------------------------------------
 
+
 class TestInferDomains:
     def test_crypto_from_files(self):
         item = DigestItem(
-            number="1.1", title="X", tier=1, sources="", finding="",
-            action="", files=["src/sibyl/domains/crypto/feature_extractor.py"],
-            effort="", section="",
+            number="1.1",
+            title="X",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=["src/sibyl/domains/crypto/feature_extractor.py"],
+            effort="",
+            section="",
         )
         assert _infer_domains(item) == ["crypto"]
 
     def test_multiple_domains(self):
         item = DigestItem(
-            number="1.1", title="X", tier=1, sources="", finding="",
-            action="", files=[
+            number="1.1",
+            title="X",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=[
                 "src/sibyl/domains/nfl/model.py",
                 "src/sibyl/domains/mlb/model.py",
             ],
-            effort="", section="",
+            effort="",
+            section="",
         )
         assert _infer_domains(item) == ["mlb", "nfl"]
 
     def test_no_domain_from_core_files(self):
         item = DigestItem(
-            number="1.1", title="X", tier=1, sources="", finding="",
-            action="", files=["src/sibyl/trading/strategy.py"],
-            effort="", section="",
+            number="1.1",
+            title="X",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=["src/sibyl/trading/strategy.py"],
+            effort="",
+            section="",
         )
         assert _infer_domains(item) == []
 
     def test_all_seven_domains(self):
         item = DigestItem(
-            number="1.1", title="X", tier=1, sources="", finding="",
-            action="", files=[
+            number="1.1",
+            title="X",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=[
                 "src/sibyl/domains/nfl/x.py",
                 "src/sibyl/domains/crypto/x.py",
                 "src/sibyl/domains/mlb/x.py",
@@ -281,7 +390,8 @@ class TestInferDomains:
                 "src/sibyl/domains/economics/x.py",
                 "src/sibyl/domains/equities/x.py",
             ],
-            effort="", section="",
+            effort="",
+            section="",
         )
         domains = _infer_domains(item)
         assert len(domains) == 7
@@ -291,6 +401,7 @@ class TestInferDomains:
 # ---------------------------------------------------------------------------
 # domains parsing tests
 # ---------------------------------------------------------------------------
+
 
 class TestDomainsParsing:
     def test_domains_field_parsed(self, tmp_path: Path):
@@ -329,8 +440,15 @@ class TestDomainsParsing:
 
     def test_domains_propagated_to_registry(self):
         item = DigestItem(
-            number="1.1", title="Test", tier=1, sources="", finding="",
-            action="", files=[], effort="~1 hr", section="Test",
+            number="1.1",
+            title="Test",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=[],
+            effort="~1 hr",
+            section="Test",
             domains=["equities", "nfl"],
         )
         entry = digest_to_registry_entry(item)
@@ -338,9 +456,15 @@ class TestDomainsParsing:
 
     def test_domains_inferred_when_empty(self):
         item = DigestItem(
-            number="1.1", title="Test", tier=1, sources="", finding="",
-            action="", files=["src/sibyl/domains/crypto/x.py"],
-            effort="~1 hr", section="Test",
+            number="1.1",
+            title="Test",
+            tier=1,
+            sources="",
+            finding="",
+            action="",
+            files=["src/sibyl/domains/crypto/x.py"],
+            effort="~1 hr",
+            section="Test",
         )
         entry = digest_to_registry_entry(item)
         assert entry["domains"] == ["crypto"]
@@ -349,6 +473,7 @@ class TestDomainsParsing:
 # ---------------------------------------------------------------------------
 # effort / tier conversion tests
 # ---------------------------------------------------------------------------
+
 
 class TestEffortToEnum:
     def test_low(self):
@@ -399,6 +524,7 @@ class TestTierToEvImpact:
 # digest_to_registry_entry tests
 # ---------------------------------------------------------------------------
 
+
 class TestDigestToRegistryEntry:
     def test_full_mapping(self):
         item = DigestItem(
@@ -427,19 +553,30 @@ class TestDigestToRegistryEntry:
 
     def test_auto_category(self):
         item = DigestItem(
-            number="2.1", title="Hurst Detector", tier=2,
-            sources="", finding="", action="",
+            number="2.1",
+            title="Hurst Detector",
+            tier=2,
+            sources="",
+            finding="",
+            action="",
             files=["src/sibyl/learning/regime_detector.py"],
-            effort="~2 hrs", section="Regime Detection",
+            effort="~2 hrs",
+            section="Regime Detection",
         )
         entry = digest_to_registry_entry(item)
         assert entry["category"] == "regime"
 
     def test_explicit_category_override(self):
         item = DigestItem(
-            number="2.1", title="Hurst Detector", tier=2,
-            sources="", finding="", action="",
-            files=[], effort="~2 hrs", section="Regime Detection",
+            number="2.1",
+            title="Hurst Detector",
+            tier=2,
+            sources="",
+            finding="",
+            action="",
+            files=[],
+            effort="~2 hrs",
+            section="Regime Detection",
         )
         entry = digest_to_registry_entry(item, category="drift")
         assert entry["category"] == "drift"
@@ -448,6 +585,7 @@ class TestDigestToRegistryEntry:
 # ---------------------------------------------------------------------------
 # check_duplicates tests
 # ---------------------------------------------------------------------------
+
 
 class TestCheckDuplicates:
     @pytest.fixture()
@@ -492,14 +630,16 @@ class TestCheckDuplicates:
 
     def test_code_target_overlap(self, registry_dir: Path):
         """Specific files (low frequency) still flagged as duplicates."""
-        new_items = [{
-            "item_id": "new-calibrator",
-            "title": "New Calibrator Module",
-            "code_targets": [
-                {"file": "src/sibyl/learning/venn_abers.py"},
-                {"file": "src/sibyl/learning/calibration.py"},
-            ],
-        }]
+        new_items = [
+            {
+                "item_id": "new-calibrator",
+                "title": "New Calibrator Module",
+                "code_targets": [
+                    {"file": "src/sibyl/learning/venn_abers.py"},
+                    {"file": "src/sibyl/learning/calibration.py"},
+                ],
+            }
+        ]
         flagged = check_duplicates(new_items, registry_dir=registry_dir)
         assert len(flagged) == 1
         reason = flagged[0][1][0]
@@ -509,11 +649,13 @@ class TestCheckDuplicates:
         assert "specificity=" in reason
 
     def test_title_jaccard_similarity(self, registry_dir: Path):
-        new_items = [{
-            "item_id": "venn-abers-improved",
-            "title": "Improved Venn-ABERS Calibration Method",
-            "code_targets": [],
-        }]
+        new_items = [
+            {
+                "item_id": "venn-abers-improved",
+                "title": "Improved Venn-ABERS Calibration Method",
+                "code_targets": [],
+            }
+        ]
         flagged = check_duplicates(new_items, registry_dir=registry_dir)
         assert len(flagged) == 1
         reason = flagged[0][1][0]
@@ -522,28 +664,34 @@ class TestCheckDuplicates:
         assert "Venn-ABERS Calibration" in reason
 
     def test_no_false_positives(self, registry_dir: Path):
-        new_items = [{
-            "item_id": "totally-new-thing",
-            "title": "Quantum Machine Learning for Portfolio",
-            "code_targets": [{"file": "src/sibyl/trading/new.py"}],
-        }]
+        new_items = [
+            {
+                "item_id": "totally-new-thing",
+                "title": "Quantum Machine Learning for Portfolio",
+                "code_targets": [{"file": "src/sibyl/trading/new.py"}],
+            }
+        ]
         flagged = check_duplicates(new_items, registry_dir=registry_dir)
         assert len(flagged) == 0
 
     def test_domain_filter_excludes_other_domains(self, registry_dir: Path):
         """domain_filter='equities' should skip crypto-only items."""
-        new_items = [{
-            "item_id": "venn-abers-improved",
-            "title": "Improved Venn-ABERS Calibration Method",
-            "code_targets": [],
-        }]
+        new_items = [
+            {
+                "item_id": "venn-abers-improved",
+                "title": "Improved Venn-ABERS Calibration Method",
+                "code_targets": [],
+            }
+        ]
         # Without filter: flagged (title similar to existing "Venn-ABERS Calibration")
         flagged_no_filter = check_duplicates(new_items, registry_dir=registry_dir)
         assert len(flagged_no_filter) == 1
 
         # With equities filter: existing item has domain ["crypto"], so it's excluded
         flagged_filtered = check_duplicates(
-            new_items, registry_dir=registry_dir, domain_filter="equities",
+            new_items,
+            registry_dir=registry_dir,
+            domain_filter="equities",
         )
         assert len(flagged_filtered) == 0
 
@@ -638,24 +786,24 @@ class TestCheckDuplicatesSpecificity:
             "proposed_at": "2026-03-12",
         }
 
-        (cats_dir / "sports.json").write_text(
-            json.dumps(sports_data, indent=2) + "\n"
-        )
+        (cats_dir / "sports.json").write_text(json.dumps(sports_data, indent=2) + "\n")
         index = {"categories": {"sports": "sports.json"}}
         (reg_dir / "index.json").write_text(json.dumps(index, indent=2) + "\n")
         return reg_dir
 
     def test_hub_file_overlap_not_flagged(self, sports_registry: Path):
         """New sports item sharing hub files with 5 existing items → NOT flagged."""
-        new_items = [{
-            "item_id": "new-sports-research",
-            "title": "Novel Network Hierarchy Approach",
-            "code_targets": [
-                {"file": "domains/nfl/feature_extractor.py"},
-                {"file": "domains/mlb/feature_extractor.py"},
-                {"file": "domains/nhl/feature_extractor.py"},
-            ],
-        }]
+        new_items = [
+            {
+                "item_id": "new-sports-research",
+                "title": "Novel Network Hierarchy Approach",
+                "code_targets": [
+                    {"file": "domains/nfl/feature_extractor.py"},
+                    {"file": "domains/mlb/feature_extractor.py"},
+                    {"file": "domains/nhl/feature_extractor.py"},
+                ],
+            }
+        ]
         flagged = check_duplicates(new_items, registry_dir=sports_registry)
         # Should NOT be flagged — these are hub files (freq=5 each)
         # specificity = 1/5 + 1/5 + 1/5 = 0.6 < 1.0
@@ -663,14 +811,16 @@ class TestCheckDuplicatesSpecificity:
 
     def test_specific_file_overlap_still_flagged(self, sports_registry: Path):
         """New item sharing specific (low-frequency) files → still flagged."""
-        new_items = [{
-            "item_id": "another-svi-thing",
-            "title": "Different SVI Research Direction",
-            "code_targets": [
-                {"file": "domains/crypto/svi_surface.py"},
-                {"file": "domains/crypto/options_implied.py"},
-            ],
-        }]
+        new_items = [
+            {
+                "item_id": "another-svi-thing",
+                "title": "Different SVI Research Direction",
+                "code_targets": [
+                    {"file": "domains/crypto/svi_surface.py"},
+                    {"file": "domains/crypto/options_implied.py"},
+                ],
+            }
+        ]
         flagged = check_duplicates(new_items, registry_dir=sports_registry)
         # Should be flagged — these files appear in only 1 existing item
         # specificity = 1/1 + 1/1 = 2.0 ≥ 1.0
@@ -683,14 +833,16 @@ class TestCheckDuplicatesSpecificity:
 
     def test_mixed_hub_and_specific_below_threshold(self, sports_registry: Path):
         """One hub file + one specific file, but total score < 1.0 → not flagged."""
-        new_items = [{
-            "item_id": "mixed-overlap",
-            "title": "Completely Different Topic",
-            "code_targets": [
-                {"file": "domains/nfl/feature_extractor.py"},  # hub (freq=5)
-                {"file": "domains/crypto/svi_surface.py"},     # specific (freq=1)
-            ],
-        }]
+        new_items = [
+            {
+                "item_id": "mixed-overlap",
+                "title": "Completely Different Topic",
+                "code_targets": [
+                    {"file": "domains/nfl/feature_extractor.py"},  # hub (freq=5)
+                    {"file": "domains/crypto/svi_surface.py"},  # specific (freq=1)
+                ],
+            }
+        ]
         # This new item doesn't share 2 files with any SINGLE existing item,
         # so it won't trigger — layer 2 checks per-item overlap, not global
         flagged = check_duplicates(new_items, registry_dir=sports_registry)
@@ -698,14 +850,16 @@ class TestCheckDuplicatesSpecificity:
 
     def test_enriched_reason_contains_all_details(self, sports_registry: Path):
         """Flagged items include file names, frequencies, and score for review."""
-        new_items = [{
-            "item_id": "svi-overlap",
-            "title": "Unrelated Title",
-            "code_targets": [
-                {"file": "domains/crypto/svi_surface.py"},
-                {"file": "domains/crypto/options_implied.py"},
-            ],
-        }]
+        new_items = [
+            {
+                "item_id": "svi-overlap",
+                "title": "Unrelated Title",
+                "code_targets": [
+                    {"file": "domains/crypto/svi_surface.py"},
+                    {"file": "domains/crypto/options_implied.py"},
+                ],
+            }
+        ]
         flagged = check_duplicates(new_items, registry_dir=sports_registry)
         assert len(flagged) == 1
         reason = flagged[0][1][0]
@@ -720,6 +874,7 @@ class TestCheckDuplicatesSpecificity:
 # ---------------------------------------------------------------------------
 # format_digest_item tests
 # ---------------------------------------------------------------------------
+
 
 class TestFormatDigestItem:
     def test_basic_format(self):

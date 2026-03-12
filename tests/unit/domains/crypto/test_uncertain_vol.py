@@ -25,9 +25,7 @@ def narrow_model() -> UncertainVolModel:
 
 def _bs_call(spot: float, strike: float, tau: float, rate: float, sigma: float) -> float:
     """Black-Scholes call price for reference."""
-    d1 = (math.log(spot / strike) + (rate + 0.5 * sigma * sigma) * tau) / (
-        sigma * math.sqrt(tau)
-    )
+    d1 = (math.log(spot / strike) + (rate + 0.5 * sigma * sigma) * tau) / (sigma * math.sqrt(tau))
     d2 = d1 - sigma * math.sqrt(tau)
     nd1 = 0.5 * math.erfc(-d1 / math.sqrt(2))
     nd2 = 0.5 * math.erfc(-d2 / math.sqrt(2))

@@ -28,14 +28,16 @@ def _make_prices(n: int = 100, start_price: float = 50000.0) -> pd.DataFrame:
         closes.append(closes[-1] * (1 + ret))
 
     closes_arr = np.array(closes)
-    return pd.DataFrame({
-        "timestamp": pd.to_datetime(dates, utc=True),
-        "open": closes_arr * (1 + rng.normal(0, 0.005, n)),
-        "high": closes_arr * (1 + abs(rng.normal(0, 0.01, n))),
-        "low": closes_arr * (1 - abs(rng.normal(0, 0.01, n))),
-        "close": closes_arr,
-        "volume": rng.uniform(100, 1000, n),
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "open": closes_arr * (1 + rng.normal(0, 0.005, n)),
+            "high": closes_arr * (1 + abs(rng.normal(0, 0.01, n))),
+            "low": closes_arr * (1 - abs(rng.normal(0, 0.01, n))),
+            "close": closes_arr,
+            "volume": rng.uniform(100, 1000, n),
+        }
+    )
 
 
 def _make_meta(strike: int = 50000, days_out: int = 7) -> ContractMetadata:
@@ -198,14 +200,16 @@ class TestMicrostructureFeatures:
         extractor = CryptoFeatureExtractor()
         n = 5
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
-        prices = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "open": [100.0] * n,
-            "high": [110.0] * n,
-            "low": [90.0] * n,
-            "close": [90.0] * n,  # Close at low
-            "volume": [1000.0] * n,
-        })
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "open": [100.0] * n,
+                "high": [110.0] * n,
+                "low": [90.0] * n,
+                "close": [90.0] * n,  # Close at low
+                "volume": [1000.0] * n,
+            }
+        )
         meta = _make_meta()
         as_of = datetime(2024, 1, 5, tzinfo=UTC)
         features = extractor.extract(prices, meta, as_of)
@@ -216,14 +220,16 @@ class TestMicrostructureFeatures:
         extractor = CryptoFeatureExtractor()
         n = 5
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
-        prices = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "open": [100.0] * n,
-            "high": [110.0] * n,
-            "low": [90.0] * n,
-            "close": [110.0] * n,  # Close at high
-            "volume": [1000.0] * n,
-        })
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "open": [100.0] * n,
+                "high": [110.0] * n,
+                "low": [90.0] * n,
+                "close": [110.0] * n,  # Close at high
+                "volume": [1000.0] * n,
+            }
+        )
         meta = _make_meta()
         as_of = datetime(2024, 1, 5, tzinfo=UTC)
         features = extractor.extract(prices, meta, as_of)
@@ -234,14 +240,16 @@ class TestMicrostructureFeatures:
         extractor = CryptoFeatureExtractor()
         n = 5
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
-        prices = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "open": [100.0] * n,
-            "high": [100.0] * n,
-            "low": [100.0] * n,
-            "close": [100.0] * n,
-            "volume": [1000.0] * n,
-        })
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "open": [100.0] * n,
+                "high": [100.0] * n,
+                "low": [100.0] * n,
+                "close": [100.0] * n,
+                "volume": [1000.0] * n,
+            }
+        )
         meta = _make_meta()
         as_of = datetime(2024, 1, 5, tzinfo=UTC)
         features = extractor.extract(prices, meta, as_of)
@@ -281,14 +289,16 @@ class TestMicrostructureFeatures:
         n = 250
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
         closes = np.array([50000.0 + i * 100 for i in range(n)])
-        prices = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "open": closes,
-            "high": closes + 50,
-            "low": closes - 50,
-            "close": closes,
-            "volume": [1000.0] * n,
-        })
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "open": closes,
+                "high": closes + 50,
+                "low": closes - 50,
+                "close": closes,
+                "volume": [1000.0] * n,
+            }
+        )
         meta = _make_meta()
         as_of = datetime(2024, 9, 7, tzinfo=UTC)
         features = extractor.extract(prices, meta, as_of)
@@ -300,14 +310,16 @@ class TestMicrostructureFeatures:
         n = 250
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
         closes = np.array([100000.0 - i * 100 for i in range(n)])
-        prices = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "open": closes,
-            "high": closes + 50,
-            "low": closes - 50,
-            "close": closes,
-            "volume": [1000.0] * n,
-        })
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "open": closes,
+                "high": closes + 50,
+                "low": closes - 50,
+                "close": closes,
+                "volume": [1000.0] * n,
+            }
+        )
         meta = _make_meta()
         as_of = datetime(2024, 9, 7, tzinfo=UTC)
         features = extractor.extract(prices, meta, as_of)
@@ -319,32 +331,30 @@ class TestMicrostructureFeatures:
 
 def _make_funding_rates(n: int = 30) -> pd.DataFrame:
     """Create synthetic funding rate data (8h intervals)."""
-    dates = [
-        datetime(2024, 1, 1, tzinfo=UTC) + timedelta(hours=8 * i) for i in range(n)
-    ]
+    dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(hours=8 * i) for i in range(n)]
     rng = np.random.default_rng(42)
-    return pd.DataFrame({
-        "timestamp": pd.to_datetime(dates, utc=True),
-        "rate": rng.normal(0.0001, 0.0003, n),
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "rate": rng.normal(0.0001, 0.0003, n),
+        }
+    )
 
 
 def _make_oi(n: int = 30) -> pd.DataFrame:
     """Create synthetic open interest data (daily)."""
-    dates = [
-        datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)
-    ]
-    return pd.DataFrame({
-        "timestamp": pd.to_datetime(dates, utc=True),
-        "oi": [50000 + i * 100 for i in range(n)],
-    })
+    dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
+    return pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "oi": [50000 + i * 100 for i in range(n)],
+        }
+    )
 
 
 def _make_macro() -> dict[str, pd.DataFrame]:
     """Create synthetic macro data."""
-    dates = [
-        datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(30)
-    ]
+    dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(30)]
     ts = pd.to_datetime(dates, utc=True)
     return {
         "VIXCLS": pd.DataFrame({"timestamp": ts, "value": [13.5 + i * 0.1 for i in range(30)]}),
@@ -560,7 +570,9 @@ class TestCrossAssetFeatures:
         as_of = datetime(2024, 4, 1, tzinfo=UTC)
 
         features = extractor.extract(
-            prices_btc, meta, as_of,
+            prices_btc,
+            meta,
+            as_of,
             cross_asset_prices=prices_eth,
         )
         assert not math.isnan(features["btc_eth_spread"])
@@ -573,7 +585,9 @@ class TestCrossAssetFeatures:
         as_of = datetime(2024, 4, 1, tzinfo=UTC)
 
         features = extractor.extract(
-            prices_btc, meta, as_of,
+            prices_btc,
+            meta,
+            as_of,
             cross_asset_prices=prices_eth,
         )
         # With 91 bars of history, z-score should be available
@@ -657,21 +671,25 @@ class TestContrarianFeatures:
         # Create declining price series
         closes = [50000 - i * 500 for i in range(n)]
         closes_arr = np.array(closes, dtype=float)
-        prices = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "open": closes_arr,
-            "high": closes_arr + 200,
-            "low": closes_arr - 200,
-            "close": closes_arr,
-            "volume": rng.uniform(100, 1000, n),
-        })
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "open": closes_arr,
+                "high": closes_arr + 200,
+                "low": closes_arr - 200,
+                "close": closes_arr,
+                "volume": rng.uniform(100, 1000, n),
+            }
+        )
 
         # Rising OI while price declining = accumulation
         oi_dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
-        oi = pd.DataFrame({
-            "timestamp": pd.to_datetime(oi_dates, utc=True),
-            "oi": [50000 + i * 1000 for i in range(n)],
-        })
+        oi = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(oi_dates, utc=True),
+                "oi": [50000 + i * 1000 for i in range(n)],
+            }
+        )
 
         meta = _make_meta()
         as_of = datetime(2024, 1, 15, tzinfo=UTC)
@@ -688,11 +706,13 @@ class TestFearGreedFeatures:
         meta = _make_meta()
         as_of = datetime(2024, 4, 1, tzinfo=UTC)
 
-        fg = pd.DataFrame({
-            "timestamp": pd.date_range("2024-03-01", periods=30, freq="D", tz=UTC),
-            "value": [25] * 30,
-            "classification": ["Extreme Fear"] * 30,
-        })
+        fg = pd.DataFrame(
+            {
+                "timestamp": pd.date_range("2024-03-01", periods=30, freq="D", tz=UTC),
+                "value": [25] * 30,
+                "classification": ["Extreme Fear"] * 30,
+            }
+        )
 
         features = extractor.extract(prices, meta, as_of, fear_greed=fg)
         assert features["fear_greed_index"] == pytest.approx(0.25)
@@ -704,11 +724,13 @@ class TestFearGreedFeatures:
         as_of = datetime(2024, 4, 1, tzinfo=UTC)
 
         values = [30] * 23 + [50] * 7  # 30 for first 23 days, then 50
-        fg = pd.DataFrame({
-            "timestamp": pd.date_range("2024-03-03", periods=30, freq="D", tz=UTC),
-            "value": values,
-            "classification": ["Fear"] * 30,
-        })
+        fg = pd.DataFrame(
+            {
+                "timestamp": pd.date_range("2024-03-03", periods=30, freq="D", tz=UTC),
+                "value": values,
+                "classification": ["Fear"] * 30,
+            }
+        )
 
         features = extractor.extract(prices, meta, as_of, fear_greed=fg)
         # Latest = 50, 7 days ago (iloc[-8]) = 30
@@ -781,33 +803,63 @@ class TestBackwardCompat:
         """Core features should not include any supplementary features."""
         core = set(extractor.core_feature_names())
         supplementary_expected = {
-            "funding_rate", "funding_rate_7d_avg",
-            "oi_change_1d", "oi_change_7d",
-            "funding_term_premium", "funding_annualized_basis", "funding_extreme",
-            "liquidation_risk_score", "post_liquidation_bounce",
-            "implied_vol", "iv_rv_gap",
-            "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
-            "yield_curve_spread", "fed_balance_sheet_change_4w",
-            "m2_growth_rate", "hy_spread_change_4w",
-            "vrp_regime", "vrp_zscore", "vrp_momentum",
-            "btc_eth_spread", "btc_eth_spread_zscore",
-            "contrarian_signal", "smart_money_indicator",
-            "fear_greed_index", "fear_greed_change_7d",
+            "funding_rate",
+            "funding_rate_7d_avg",
+            "oi_change_1d",
+            "oi_change_7d",
+            "funding_term_premium",
+            "funding_annualized_basis",
+            "funding_extreme",
+            "liquidation_risk_score",
+            "post_liquidation_bounce",
+            "implied_vol",
+            "iv_rv_gap",
+            "vix",
+            "vix_change_7d",
+            "dxy",
+            "yield_10y",
+            "yield_curve",
+            "yield_curve_spread",
+            "fed_balance_sheet_change_4w",
+            "m2_growth_rate",
+            "hy_spread_change_4w",
+            "vrp_regime",
+            "vrp_zscore",
+            "vrp_momentum",
+            "btc_eth_spread",
+            "btc_eth_spread_zscore",
+            "contrarian_signal",
+            "smart_money_indicator",
+            "fear_greed_index",
+            "fear_greed_change_7d",
             # Phase 2B: options expiry
-            "days_to_deribit_expiry", "expiry_week_flag", "iv_term_structure_slope",
+            "days_to_deribit_expiry",
+            "expiry_week_flag",
+            "iv_term_structure_slope",
             # Phase 2D: IV skew
-            "iv_skew_25d", "btc_eth_iv_divergence", "iv_term_structure",
+            "iv_skew_25d",
+            "btc_eth_iv_divergence",
+            "iv_term_structure",
             # Phase 2A: GEX
-            "dealer_gamma_net", "gamma_flip_distance",
-            "max_pain_distance", "total_options_oi",
+            "dealer_gamma_net",
+            "gamma_flip_distance",
+            "max_pain_distance",
+            "total_options_oi",
             # Phase 2C: HMM regime
-            "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
+            "hmm_regime",
+            "hmm_bull_prob",
+            "hmm_bear_prob",
             # Network health (Coin Metrics)
-            "nvt_ratio", "mvrv_zscore", "active_addresses_change_7d",
-            "realized_cap_change_30d", "supply_active_pct",
+            "nvt_ratio",
+            "mvrv_zscore",
+            "active_addresses_change_7d",
+            "realized_cap_change_30d",
+            "supply_active_pct",
             # Exchange flows (CryptoQuant)
-            "exchange_reserve_change_pct", "exchange_netflow_ratio",
-            "exchange_inflow_zscore_7d", "miner_outflow_zscore_7d",
+            "exchange_reserve_change_pct",
+            "exchange_netflow_ratio",
+            "exchange_inflow_zscore_7d",
+            "miner_outflow_zscore_7d",
             "exchange_whale_ratio",
         }
         assert core.isdisjoint(supplementary_expected)
@@ -820,91 +872,153 @@ class TestBackwardCompat:
 
         # supplementary features should match what we expect
         expected_supplementary = {
-            "funding_rate", "funding_rate_7d_avg",
-            "oi_change_1d", "oi_change_7d",
-            "funding_term_premium", "funding_annualized_basis", "funding_extreme",
-            "liquidation_risk_score", "post_liquidation_bounce",
-            "implied_vol", "iv_rv_gap",
-            "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
-            "yield_curve_spread", "fed_balance_sheet_change_4w",
-            "m2_growth_rate", "hy_spread_change_4w",
-            "vrp_regime", "vrp_zscore", "vrp_momentum",
-            "btc_eth_spread", "btc_eth_spread_zscore",
-            "contrarian_signal", "smart_money_indicator",
-            "fear_greed_index", "fear_greed_change_7d",
+            "funding_rate",
+            "funding_rate_7d_avg",
+            "oi_change_1d",
+            "oi_change_7d",
+            "funding_term_premium",
+            "funding_annualized_basis",
+            "funding_extreme",
+            "liquidation_risk_score",
+            "post_liquidation_bounce",
+            "implied_vol",
+            "iv_rv_gap",
+            "vix",
+            "vix_change_7d",
+            "dxy",
+            "yield_10y",
+            "yield_curve",
+            "yield_curve_spread",
+            "fed_balance_sheet_change_4w",
+            "m2_growth_rate",
+            "hy_spread_change_4w",
+            "vrp_regime",
+            "vrp_zscore",
+            "vrp_momentum",
+            "btc_eth_spread",
+            "btc_eth_spread_zscore",
+            "contrarian_signal",
+            "smart_money_indicator",
+            "fear_greed_index",
+            "fear_greed_change_7d",
             # Phase 2B: options expiry
-            "days_to_deribit_expiry", "expiry_week_flag", "iv_term_structure_slope",
+            "days_to_deribit_expiry",
+            "expiry_week_flag",
+            "iv_term_structure_slope",
             # Phase 2D: IV skew
-            "iv_skew_25d", "btc_eth_iv_divergence", "iv_term_structure",
+            "iv_skew_25d",
+            "btc_eth_iv_divergence",
+            "iv_term_structure",
             # Phase 2A: GEX
-            "dealer_gamma_net", "gamma_flip_distance",
-            "max_pain_distance", "total_options_oi",
+            "dealer_gamma_net",
+            "gamma_flip_distance",
+            "max_pain_distance",
+            "total_options_oi",
             # Phase 2C: HMM regime
-            "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
+            "hmm_regime",
+            "hmm_bull_prob",
+            "hmm_bear_prob",
             # Vol surface (SVI)
-            "vol_surface_atm_level", "vol_surface_skew",
-            "vol_surface_curvature", "vol_surface_min_variance_moneyness",
+            "vol_surface_atm_level",
+            "vol_surface_skew",
+            "vol_surface_curvature",
+            "vol_surface_min_variance_moneyness",
             "vol_surface_smile_width",
             # Liquidity (Amihud + Roll)
-            "amihud_illiquidity_20d", "amihud_illiquidity_60d",
-            "roll_spread_20d", "roll_spread_60d",
+            "amihud_illiquidity_20d",
+            "amihud_illiquidity_60d",
+            "roll_spread_20d",
+            "roll_spread_60d",
             # Network health (Coin Metrics)
-            "nvt_ratio", "mvrv_zscore", "active_addresses_change_7d",
-            "realized_cap_change_30d", "supply_active_pct",
+            "nvt_ratio",
+            "mvrv_zscore",
+            "active_addresses_change_7d",
+            "realized_cap_change_30d",
+            "supply_active_pct",
             # Exchange flows (CryptoQuant)
-            "exchange_reserve_change_pct", "exchange_netflow_ratio",
-            "exchange_inflow_zscore_7d", "miner_outflow_zscore_7d",
+            "exchange_reserve_change_pct",
+            "exchange_netflow_ratio",
+            "exchange_inflow_zscore_7d",
+            "miner_outflow_zscore_7d",
             "exchange_whale_ratio",
             # FOMC sentiment
-            "fomc_hawkish_score", "fomc_surprise_delta",
+            "fomc_hawkish_score",
+            "fomc_surprise_delta",
             # News sentiment
-            "news_sentiment_score", "news_sentiment_volume",
+            "news_sentiment_score",
+            "news_sentiment_volume",
             # LLM signals (Claude API)
-            "llm_news_sentiment", "llm_news_confidence", "llm_event_count",
-            "llm_regime_risk_on", "llm_regime_risk_off",
-            "llm_regime_regulatory_fear", "llm_regime_neutral",
-            "llm_event_severity", "llm_event_type_encoded",
+            "llm_news_sentiment",
+            "llm_news_confidence",
+            "llm_event_count",
+            "llm_regime_risk_on",
+            "llm_regime_risk_off",
+            "llm_regime_regulatory_fear",
+            "llm_regime_neutral",
+            "llm_event_severity",
+            "llm_event_type_encoded",
             "llm_event_recency_hours",
-            "llm_social_sentiment", "llm_social_momentum",
+            "llm_social_sentiment",
+            "llm_social_momentum",
             # Phase 1: Fed Funds Rate
-            "fed_funds_rate", "fed_funds_rate_change_60d",
+            "fed_funds_rate",
+            "fed_funds_rate_change_60d",
             # Phase 1: Options Vega/Theta
-            "net_vega", "atm_theta_avg",
+            "net_vega",
+            "atm_theta_avg",
             # Phase 1: DeFi Liquidity
-            "stablecoin_supply_change_7d", "stablecoin_supply_zscore_30d",
-            "eth_tvl_change_7d", "stablecoin_tvl_ratio",
+            "stablecoin_supply_change_7d",
+            "stablecoin_supply_zscore_30d",
+            "eth_tvl_change_7d",
+            "stablecoin_tvl_ratio",
             # Phase 1: OnChain Mempool/HashRate
-            "hash_rate_change_30d", "mempool_size_zscore_7d", "tx_count_change_7d",
+            "hash_rate_change_30d",
+            "mempool_size_zscore_7d",
+            "tx_count_change_7d",
             # Phase 1: Social Sentiment
-            "reddit_engagement_ratio", "social_volume_change_pct",
+            "reddit_engagement_ratio",
+            "social_volume_change_pct",
             "social_sentiment_composite",
             # Phase 2: Adverse Selection
             "adverse_selection_5m",
             # Phase 2: Dollar Bar
-            "dollar_bar_duration_var", "dollar_bar_volume_clock",
-            "dollar_bar_return_autocorr", "dollar_bar_buy_imbalance",
+            "dollar_bar_duration_var",
+            "dollar_bar_volume_clock",
+            "dollar_bar_return_autocorr",
+            "dollar_bar_buy_imbalance",
             # Phase 2: OCaml DX IPC
-            "ocaml_vol_regime", "ocaml_vol_percentile",
-            "vol_arb_mean_zscore", "vol_arb_net_skew",
+            "ocaml_vol_regime",
+            "ocaml_vol_percentile",
+            "vol_arb_mean_zscore",
+            "vol_arb_net_skew",
             # eSSVI vol surface
-            "vol_surface_term_slope", "vol_surface_power_law_gamma",
+            "vol_surface_term_slope",
+            "vol_surface_power_law_gamma",
             "vol_surface_vol_of_vol",
             # Logit jump-diffusion
-            "logit_sigma", "logit_jump_intensity",
-            "logit_total_vol", "logit_post_jump",
+            "logit_sigma",
+            "logit_jump_intensity",
+            "logit_total_vol",
+            "logit_post_jump",
             # Economics cross-domain signals
-            "econ_cpi_surprise_z", "econ_inflation_momentum",
-            "econ_yield_spread_change", "econ_rate_momentum",
-            "econ_fed_sentiment", "econ_hawkish_prob",
+            "econ_cpi_surprise_z",
+            "econ_inflation_momentum",
+            "econ_yield_spread_change",
+            "econ_rate_momentum",
+            "econ_fed_sentiment",
+            "econ_hawkish_prob",
             # Implied skewness
             "implied_skewness_25d",
             # Bar portion (Stoikov 2024)
             "bar_portion",
             # Cat 6: Calendar & external features
-            "days_to_us_holiday", "days_to_btc_futures_expiry",
+            "days_to_us_holiday",
+            "days_to_btc_futures_expiry",
             "cross_asset_stress_flag",
             # SCOF + Dollar Speed (Cat 15.1)
-            "scof_autocorr", "dollar_speed", "scof_regime",
+            "scof_autocorr",
+            "dollar_speed",
+            "scof_regime",
         }
         assert supplementary == expected_supplementary
 
@@ -915,6 +1029,7 @@ class TestBackwardCompat:
 class TestCalendarModule:
     def test_days_until_fomc_on_fomc_day(self):
         from sibyl.domains.shared.calendar import days_until_next_fomc
+
         # Jan 31, 2024 FOMC at 19:00 UTC — before the announcement
         dt = datetime(2024, 1, 31, 12, 0, tzinfo=UTC)
         days = days_until_next_fomc(dt)
@@ -922,6 +1037,7 @@ class TestCalendarModule:
 
     def test_days_until_fomc_between_meetings(self):
         from sibyl.domains.shared.calendar import days_until_next_fomc
+
         # Feb 15, 2024 — between Jan 31 and Mar 20
         dt = datetime(2024, 2, 15, 12, 0, tzinfo=UTC)
         days = days_until_next_fomc(dt)
@@ -930,6 +1046,7 @@ class TestCalendarModule:
 
     def test_hours_since_last_fomc(self):
         from sibyl.domains.shared.calendar import hours_since_last_fomc
+
         # 3 hours after Jan 31 announcement (19:00 UTC)
         dt = datetime(2024, 1, 31, 22, 0, tzinfo=UTC)
         hours = hours_since_last_fomc(dt)
@@ -937,18 +1054,21 @@ class TestCalendarModule:
 
     def test_is_fomc_week_true(self):
         from sibyl.domains.shared.calendar import is_fomc_week
+
         # Jan 31, 2024 (Wed) — FOMC week
         dt = datetime(2024, 1, 29, 12, 0, tzinfo=UTC)  # Monday of that week
         assert is_fomc_week(dt)
 
     def test_is_fomc_week_false(self):
         from sibyl.domains.shared.calendar import is_fomc_week
+
         # Feb 5, 2024 — NOT an FOMC week
         dt = datetime(2024, 2, 5, 12, 0, tzinfo=UTC)
         assert not is_fomc_week(dt)
 
     def test_days_until_cpi(self):
         from sibyl.domains.shared.calendar import days_until_next_cpi
+
         # Jan 10, 2024 — day before CPI (Jan 11)
         dt = datetime(2024, 1, 10, 10, 0, tzinfo=UTC)
         days = days_until_next_cpi(dt)
@@ -956,6 +1076,7 @@ class TestCalendarModule:
 
     def test_far_future_caps_at_30(self):
         from sibyl.domains.shared.calendar import days_until_next_fomc
+
         # Way past all known dates
         dt = datetime(2030, 1, 1, tzinfo=UTC)
         assert days_until_next_fomc(dt) == 30
@@ -968,8 +1089,11 @@ class TestCUSUMFeatures:
         """CUSUM features should be in the feature set."""
         names = extractor.feature_names()
         expected = [
-            "cusum_pos", "cusum_neg", "cusum_break_count",
-            "cusum_time_since_break_pct", "cusum_max_stat",
+            "cusum_pos",
+            "cusum_neg",
+            "cusum_break_count",
+            "cusum_time_since_break_pct",
+            "cusum_max_stat",
         ]
         for feat in expected:
             assert feat in names, f"Missing CUSUM feature: {feat}"
@@ -981,8 +1105,13 @@ class TestCUSUMFeatures:
         as_of = prices["timestamp"].iloc[-1].to_pydatetime()
         features = extractor.extract(prices, meta, as_of)
 
-        for feat in ["cusum_pos", "cusum_neg", "cusum_break_count",
-                      "cusum_time_since_break_pct", "cusum_max_stat"]:
+        for feat in [
+            "cusum_pos",
+            "cusum_neg",
+            "cusum_break_count",
+            "cusum_time_since_break_pct",
+            "cusum_max_stat",
+        ]:
             assert feat in features
             assert math.isfinite(features[feat]), f"{feat} should be finite"
 
@@ -1009,22 +1138,29 @@ class TestCUSUMFeatures:
         meta = _make_meta()
         as_of = prices["timestamp"].iloc[-1].to_pydatetime()
         features = extractor.extract(prices, meta, as_of)
-        for feat in ["cusum_pos", "cusum_neg", "cusum_break_count",
-                      "cusum_time_since_break_pct", "cusum_max_stat"]:
+        for feat in [
+            "cusum_pos",
+            "cusum_neg",
+            "cusum_break_count",
+            "cusum_time_since_break_pct",
+            "cusum_max_stat",
+        ]:
             assert math.isnan(features[feat])
 
     def test_cusum_with_constant_prices(self, extractor):
         """Constant prices → zero returns → no breaks."""
         n = 50
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
-        prices = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "open": [50000.0] * n,
-            "high": [50000.0] * n,
-            "low": [50000.0] * n,
-            "close": [50000.0] * n,
-            "volume": [100.0] * n,
-        })
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "open": [50000.0] * n,
+                "high": [50000.0] * n,
+                "low": [50000.0] * n,
+                "close": [50000.0] * n,
+                "volume": [100.0] * n,
+            }
+        )
         meta = _make_meta()
         as_of = prices["timestamp"].iloc[-1].to_pydatetime()
         features = extractor.extract(prices, meta, as_of)
@@ -1044,14 +1180,16 @@ class TestCUSUMFeatures:
             else:
                 closes.append(closes[-1] * (1 + 0.03 + rng.normal(0, 0.005)))
         closes_arr = np.array(closes, dtype=float)
-        prices = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "open": closes_arr,
-            "high": closes_arr * 1.01,
-            "low": closes_arr * 0.99,
-            "close": closes_arr,
-            "volume": rng.uniform(100, 1000, n),
-        })
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "open": closes_arr,
+                "high": closes_arr * 1.01,
+                "low": closes_arr * 0.99,
+                "close": closes_arr,
+                "volume": rng.uniform(100, 1000, n),
+            }
+        )
         meta = _make_meta()
         as_of = prices["timestamp"].iloc[-1].to_pydatetime()
         features = extractor.extract(prices, meta, as_of)
@@ -1077,8 +1215,13 @@ class TestCUSUMFeatures:
     def test_empty_features_includes_cusum(self, extractor):
         """_empty_features() should include all 5 CUSUM keys."""
         empty = extractor._empty_features()
-        for feat in ["cusum_pos", "cusum_neg", "cusum_break_count",
-                      "cusum_time_since_break_pct", "cusum_max_stat"]:
+        for feat in [
+            "cusum_pos",
+            "cusum_neg",
+            "cusum_break_count",
+            "cusum_time_since_break_pct",
+            "cusum_max_stat",
+        ]:
             assert feat in empty
             assert math.isnan(empty[feat])
 
@@ -1113,9 +1256,14 @@ class TestFrequencyAwareExtraction:
             domain="crypto",
             contract_type="price_above",
             raw_id="KXBTC-test",
-            extra={"asset": "BTC", "strike": 50000,
-                   "expiry_year": 2027, "expiry_month": 1, "expiry_day": 1,
-                   "direction": "above"},
+            extra={
+                "asset": "BTC",
+                "strike": 50000,
+                "expiry_year": 2027,
+                "expiry_month": 1,
+                "expiry_day": 1,
+                "direction": "above",
+            },
         )
 
         # Generate 200 bars of data (enough for daily lookbacks)
@@ -1154,10 +1302,12 @@ class TestFedFundsFeatures:
         as_of = datetime(2024, 4, 1, tzinfo=UTC)
         # Create mock macro data with DFF
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(100)]
-        dff_df = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "value": [5.33] * 100,  # Constant fed funds rate
-        })
+        dff_df = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "value": [5.33] * 100,  # Constant fed funds rate
+            }
+        )
         features = extractor.extract(prices, meta, as_of, macro={"DFF": dff_df})
         assert features["fed_funds_rate"] == pytest.approx(5.33)
 
@@ -1168,10 +1318,12 @@ class TestFedFundsFeatures:
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(100)]
         # Rate goes from 4.5 to 5.5 over 100 days
         values = [4.5 + i * 0.01 for i in range(100)]
-        dff_df = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "value": values,
-        })
+        dff_df = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "value": values,
+            }
+        )
         features = extractor.extract(prices, meta, as_of, macro={"DFF": dff_df})
         assert not math.isnan(features["fed_funds_rate_change_60d"])
         # Change over 60 business days should be about 0.60
@@ -1193,15 +1345,17 @@ class TestOptionsVegaThetaFeatures:
         prices = _make_prices(100)
         meta = _make_meta()
         as_of = datetime(2024, 4, 1, tzinfo=UTC)
-        chain_df = pd.DataFrame({
-            "timestamp": [pd.Timestamp(as_of)],
-            "net_vega": [150.5],
-            "atm_theta_avg": [-0.025],
-            "total_oi": [50000.0],
-            "max_pain_strike": [50000.0],
-            "net_gamma": [0.01],
-            "put_call_oi_ratio": [0.8],
-        })
+        chain_df = pd.DataFrame(
+            {
+                "timestamp": [pd.Timestamp(as_of)],
+                "net_vega": [150.5],
+                "atm_theta_avg": [-0.025],
+                "total_oi": [50000.0],
+                "max_pain_strike": [50000.0],
+                "net_gamma": [0.01],
+                "put_call_oi_ratio": [0.8],
+            }
+        )
         features = extractor.extract(prices, meta, as_of, options_chain=chain_df)
         assert features["net_vega"] == pytest.approx(150.5)
 
@@ -1209,15 +1363,17 @@ class TestOptionsVegaThetaFeatures:
         prices = _make_prices(100)
         meta = _make_meta()
         as_of = datetime(2024, 4, 1, tzinfo=UTC)
-        chain_df = pd.DataFrame({
-            "timestamp": [pd.Timestamp(as_of)],
-            "net_vega": [100.0],
-            "atm_theta_avg": [-0.03],
-            "total_oi": [50000.0],
-            "max_pain_strike": [50000.0],
-            "net_gamma": [0.01],
-            "put_call_oi_ratio": [0.8],
-        })
+        chain_df = pd.DataFrame(
+            {
+                "timestamp": [pd.Timestamp(as_of)],
+                "net_vega": [100.0],
+                "atm_theta_avg": [-0.03],
+                "total_oi": [50000.0],
+                "max_pain_strike": [50000.0],
+                "net_gamma": [0.01],
+                "put_call_oi_ratio": [0.8],
+            }
+        )
         features = extractor.extract(prices, meta, as_of, options_chain=chain_df)
         assert features["atm_theta_avg"] == pytest.approx(-0.03)
 
@@ -1243,14 +1399,18 @@ class TestDeFiFeatures:
 
     def _make_defi_data(self) -> dict[str, pd.DataFrame]:
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(100)]
-        supply_df = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "total_supply_usd": [1e11 + i * 1e8 for i in range(100)],
-        })
-        tvl_df = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "tvl_usd": [5e10 + i * 5e7 for i in range(100)],
-        })
+        supply_df = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "total_supply_usd": [1e11 + i * 1e8 for i in range(100)],
+            }
+        )
+        tvl_df = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "tvl_usd": [5e10 + i * 5e7 for i in range(100)],
+            }
+        )
         return {"stablecoin_supply": supply_df, "tvl": tvl_df}
 
     def test_all_four_features(self, extractor):
@@ -1298,10 +1458,12 @@ class TestOnChainFeatures:
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(100)]
         result: dict[str, pd.DataFrame] = {}
         for metric in ["hash-rate", "mempool-size", "n-transactions"]:
-            result[metric] = pd.DataFrame({
-                "timestamp": pd.to_datetime(dates, utc=True),
-                "value": [100.0 + i * 0.5 for i in range(100)],
-            })
+            result[metric] = pd.DataFrame(
+                {
+                    "timestamp": pd.to_datetime(dates, utc=True),
+                    "value": [100.0 + i * 0.5 for i in range(100)],
+                }
+            )
         return result
 
     def test_all_three_features(self, extractor):
@@ -1388,7 +1550,10 @@ class TestAdverseSelectionFeature:
         meta = _make_meta()
         as_of = datetime(2024, 4, 1, tzinfo=UTC)
         features = extractor.extract(
-            prices, meta, as_of, adverse_selection_score=0.35,
+            prices,
+            meta,
+            as_of,
+            adverse_selection_score=0.35,
         )
         assert features["adverse_selection_5m"] == pytest.approx(0.35)
 
@@ -1416,7 +1581,10 @@ class TestDollarBarFeatures:
             "dollar_bar_buy_imbalance": 0.55,
         }
         features = extractor.extract(
-            prices, meta, as_of, dollar_bar_data=dollar_bar_data,
+            prices,
+            meta,
+            as_of,
+            dollar_bar_data=dollar_bar_data,
         )
         assert features["dollar_bar_duration_var"] == pytest.approx(0.15)
         assert features["dollar_bar_volume_clock"] == pytest.approx(2.3)
@@ -1440,7 +1608,9 @@ class TestDollarBarFeatures:
         meta = _make_meta()
         as_of = datetime(2024, 4, 1, tzinfo=UTC)
         features = extractor.extract(
-            prices, meta, as_of,
+            prices,
+            meta,
+            as_of,
             dollar_bar_data={"dollar_bar_duration_var": 0.15},
         )
         assert features["dollar_bar_duration_var"] == pytest.approx(0.15)
@@ -1457,7 +1627,10 @@ class TestIPCFeatures:
         as_of = datetime(2024, 4, 1, tzinfo=UTC)
         ipc_vol_regime = {"vol_regime": "high", "vol_percentile": 0.85}
         features = extractor.extract(
-            prices, meta, as_of, ipc_vol_regime=ipc_vol_regime,
+            prices,
+            meta,
+            as_of,
+            ipc_vol_regime=ipc_vol_regime,
         )
         # Regime encoded as ordinal: low=0, medium=1, high=2
         assert features["ocaml_vol_regime"] == 2.0
@@ -1470,7 +1643,10 @@ class TestIPCFeatures:
         as_of = datetime(2024, 4, 1, tzinfo=UTC)
         ipc_vol_arb = {"mean_zscore": 1.42, "net_skew": -0.35}
         features = extractor.extract(
-            prices, meta, as_of, ipc_vol_arb=ipc_vol_arb,
+            prices,
+            meta,
+            as_of,
+            ipc_vol_arb=ipc_vol_arb,
         )
         assert features["vol_arb_mean_zscore"] == pytest.approx(1.42)
         assert features["vol_arb_net_skew"] == pytest.approx(-0.35)

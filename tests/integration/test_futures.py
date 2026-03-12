@@ -119,16 +119,12 @@ class TestFuturesIntegration:
 
         # SB probs should sum to ~1.0
         sb_total = sum(results.super_bowl_probs.values())
-        assert 0.95 < sb_total < 1.05, (
-            f"Super Bowl probs sum to {sb_total:.3f}, expected ~1.0"
-        )
+        assert 0.95 < sb_total < 1.05, f"Super Bowl probs sum to {sb_total:.3f}, expected ~1.0"
 
         # At least 15 teams should have non-zero SB probability
         # (with only 100 sims, weaker teams may legitimately get 0 SB wins)
         non_zero_teams = sum(1 for p in results.super_bowl_probs.values() if p > 0)
-        assert non_zero_teams >= 12, (
-            f"Only {non_zero_teams} teams have SB prob > 0 (100 sims)"
-        )
+        assert non_zero_teams >= 12, f"Only {non_zero_teams} teams have SB prob > 0 (100 sims)"
 
     def test_futures_model_load_and_predict(self, db: NFLDatabase) -> None:
         """NFLFuturesModel loads from real DB and predicts SB probability.
@@ -136,7 +132,10 @@ class TestFuturesIntegration:
         Uses small sim count (100) for speed.
         """
         model = NFLFuturesModel(
-            db, n_sims=100, seed=42, elo_seasons=[2022, 2023, 2024],
+            db,
+            n_sims=100,
+            seed=42,
+            elo_seasons=[2022, 2023, 2024],
         )
         model.load()
         assert model._loaded

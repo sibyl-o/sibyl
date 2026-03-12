@@ -116,13 +116,7 @@ def _make_records_6(n: int = 200, seed: int = 42) -> list[FillRecord]:
         horizon = rng.uniform(1.0, 600.0)
         queue_dr = rng.uniform(0.0, 10.0)
 
-        logit = (
-            -0.05 * spread
-            + 0.8 * depth
-            - 2.0 * size
-            + 0.005 * horizon
-            - 0.1 * queue_dr
-        )
+        logit = -0.05 * spread + 0.8 * depth - 2.0 * size + 0.005 * horizon - 0.1 * queue_dr
         p = 1.0 / (1.0 + math.exp(-logit))
         filled = rng.random() < p
 
@@ -627,6 +621,7 @@ class TestExecutorQueueIntegration:
         await executor.submit_signal(sig)
         # Wait a tiny bit for the order to become "stale"
         import asyncio
+
         await asyncio.sleep(0.01)
 
         replacements = await executor.sweep_stale_orders()
@@ -656,6 +651,7 @@ class TestExecutorQueueIntegration:
 
         await executor.submit_signal(sig)
         import asyncio
+
         await asyncio.sleep(0.01)
 
         # Provide an orderbook so the queue model can be consulted
@@ -690,6 +686,7 @@ class TestExecutorQueueIntegration:
 
         await executor.submit_signal(sig)
         import asyncio
+
         await asyncio.sleep(0.01)
 
         # Heavy book ahead of us -> queue model says requote
@@ -716,6 +713,7 @@ class TestExecutorQueueIntegration:
 
         await executor.submit_signal(sig)
         import asyncio
+
         await asyncio.sleep(0.01)
 
         # Provide orderbooks but NOT for our contract
@@ -741,6 +739,7 @@ class TestExecutorQueueIntegration:
 
         await executor.submit_signal(sig)
         import asyncio
+
         await asyncio.sleep(0.01)
 
         await executor.sweep_stale_orders(orderbooks=None)

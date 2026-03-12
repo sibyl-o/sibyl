@@ -12,6 +12,7 @@ from sibyl.domains.base import ContractMetadata
 
 # -- Crypto ensemble tests ---------------------------------------------------
 
+
 class TestCryptoEnsemble:
     """Crypto model ensemble prediction tests."""
 
@@ -40,6 +41,7 @@ class TestCryptoEnsemble:
 
         # Create a mock XGBoost model and save it
         import xgboost as xgb
+
         m = xgb.XGBClassifier(n_estimators=2, max_depth=2, random_state=42)
         X = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]])
         y = np.array([0, 1, 0, 1])
@@ -66,6 +68,7 @@ class TestCryptoEnsemble:
         (model_dir / "features.json").write_text(json.dumps(["f1", "f2"]))
 
         import xgboost as xgb
+
         m = xgb.XGBClassifier(n_estimators=2, max_depth=2, random_state=42)
         X = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]])
         y = np.array([0, 1, 0, 1])
@@ -114,14 +117,17 @@ class TestCryptoEnsemble:
         model._extractor = mock_extractor
 
         import pandas as pd
-        prices = pd.DataFrame({
-            "timestamp": pd.date_range("2025-01-01", periods=100, freq="D"),
-            "open": np.random.RandomState(1).uniform(90000, 100000, 100),
-            "high": np.random.RandomState(2).uniform(90000, 100000, 100),
-            "low": np.random.RandomState(3).uniform(90000, 100000, 100),
-            "close": np.random.RandomState(4).uniform(90000, 100000, 100),
-            "volume": np.random.RandomState(5).uniform(1e9, 5e9, 100),
-        })
+
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.date_range("2025-01-01", periods=100, freq="D"),
+                "open": np.random.RandomState(1).uniform(90000, 100000, 100),
+                "high": np.random.RandomState(2).uniform(90000, 100000, 100),
+                "low": np.random.RandomState(3).uniform(90000, 100000, 100),
+                "close": np.random.RandomState(4).uniform(90000, 100000, 100),
+                "volume": np.random.RandomState(5).uniform(1e9, 5e9, 100),
+            }
+        )
 
         result = model.predict_full("KXBTC-260215-T95000", meta, prices=prices)
         assert "probability" in result
@@ -150,14 +156,17 @@ class TestCryptoEnsemble:
         model._extractor.extract.return_value = {"f1": 0.5}
 
         import pandas as pd
-        prices = pd.DataFrame({
-            "timestamp": pd.date_range("2025-01-01", periods=100, freq="D"),
-            "open": [100] * 100,
-            "high": [100] * 100,
-            "low": [100] * 100,
-            "close": [100] * 100,
-            "volume": [1e9] * 100,
-        })
+
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.date_range("2025-01-01", periods=100, freq="D"),
+                "open": [100] * 100,
+                "high": [100] * 100,
+                "low": [100] * 100,
+                "close": [100] * 100,
+                "volume": [1e9] * 100,
+            }
+        )
 
         meta = self._make_metadata()
         result = model._predict_ml(meta, prices=prices)
@@ -182,12 +191,17 @@ class TestCryptoEnsemble:
         model._extractor.extract.return_value = {"f1": 0.5}
 
         import pandas as pd
-        prices = pd.DataFrame({
-            "timestamp": pd.date_range("2025-01-01", periods=100, freq="D"),
-            "open": [100] * 100, "high": [100] * 100,
-            "low": [100] * 100, "close": [100] * 100,
-            "volume": [1e9] * 100,
-        })
+
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.date_range("2025-01-01", periods=100, freq="D"),
+                "open": [100] * 100,
+                "high": [100] * 100,
+                "low": [100] * 100,
+                "close": [100] * 100,
+                "volume": [1e9] * 100,
+            }
+        )
 
         meta = self._make_metadata()
         result = model._predict_ml(meta, prices=prices)
@@ -205,6 +219,7 @@ class TestCryptoEnsemble:
 
 
 # -- NFL ensemble tests -------------------------------------------------------
+
 
 class TestNFLEnsemble:
     """NFL model ensemble prediction tests."""

@@ -83,7 +83,7 @@ class _GRN(_BaseModule):  # type: ignore[valid-type, misc]
 
         # Skip connection
         skip = self.skip(x) if self.skip is not None else x
-        return self.norm(h + skip)
+        return self.norm(h + skip)  # type: ignore[no-any-return]
 
 
 class _VariableSelectionNetwork(_BaseModule):  # type: ignore[valid-type, misc]
@@ -107,12 +107,18 @@ class _VariableSelectionNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         )
         # Flattened GRN for variable selection weights
         self.selection_grn = _GRN(
-            n_features * hidden_dim, hidden_dim, n_features, dropout, context_dim,
+            n_features * hidden_dim,
+            hidden_dim,
+            n_features,
+            dropout,
+            context_dim,
         )
         self.n_features = n_features
 
     def forward(
-        self, x: torch.Tensor, context: torch.Tensor | None = None,
+        self,
+        x: torch.Tensor,
+        context: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """x: (B, L, F) -> (B, L, H), selection_weights: (B, L, F)."""
         # Transform each feature through its own GRN
@@ -151,11 +157,17 @@ class _TFTNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         super().__init__()
         self.input_proj = nn.Linear(input_dim, hidden_dim)
         self.lstm = nn.LSTM(
-            hidden_dim, hidden_dim, num_layers=n_layers,
-            batch_first=True, dropout=dropout if n_layers > 1 else 0,
+            hidden_dim,
+            hidden_dim,
+            num_layers=n_layers,
+            batch_first=True,
+            dropout=dropout if n_layers > 1 else 0,
         )
         self.attention = nn.MultiheadAttention(
-            hidden_dim, n_heads, dropout=dropout, batch_first=True,
+            hidden_dim,
+            n_heads,
+            dropout=dropout,
+            batch_first=True,
         )
         self.norm = nn.LayerNorm(hidden_dim)
         self.output_head = nn.Sequential(
@@ -170,17 +182,21 @@ class _TFTNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         self.use_variable_selection = use_variable_selection
         if use_variable_selection:
             self.vsn = _VariableSelectionNetwork(
-                n_features=input_dim, hidden_dim=hidden_dim, dropout=dropout,
+                n_features=input_dim,
+                hidden_dim=hidden_dim,
+                dropout=dropout,
             )
 
         # --- V2: Multi-horizon heads ---
         self.multi_horizon = multi_horizon
         if multi_horizon:
-            self.horizon_heads = nn.ModuleDict({
-                "1d": nn.Linear(hidden_dim, 1),
-                "3d": nn.Linear(hidden_dim, 1),
-                "7d": nn.Linear(hidden_dim, 1),
-            })
+            self.horizon_heads = nn.ModuleDict(
+                {
+                    "1d": nn.Linear(hidden_dim, 1),
+                    "3d": nn.Linear(hidden_dim, 1),
+                    "7d": nn.Linear(hidden_dim, 1),
+                }
+            )
 
         # --- V2: Quantile regression ---
         self.use_quantiles = use_quantiles
@@ -330,9 +346,7 @@ class TFTCryptoModel:
         if self.use_variable_selection and self._net._cached_var_weights is not None:
             # Mean across batch and time → (n_features,)
             mean_w = self._net._cached_var_weights.mean(dim=(0, 1)).cpu().numpy()
-            self._last_var_weights = {
-                f"feature_{i}": float(w) for i, w in enumerate(mean_w)
-            }
+            self._last_var_weights = {f"feature_{i}": float(w) for i, w in enumerate(mean_w)}
 
         return float(probs[0]) if single else probs
 

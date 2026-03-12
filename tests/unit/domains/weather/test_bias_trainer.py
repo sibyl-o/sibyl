@@ -13,22 +13,26 @@ from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
 
 def _make_forecast(city: str, date: str, high: float = 40.0) -> ForecastData:
     return ForecastData(
-        city=city, target_date=date,
-        forecast_high_f=high, forecast_low_f=high - 15,
+        city=city,
+        target_date=date,
+        forecast_high_f=high,
+        forecast_low_f=high - 15,
         forecast_date=date,
     )
 
 
 def _make_observation(city: str, date: str, high: float = 38.0) -> ObservationData:
     return ObservationData(
-        city=city, target_date=date,
-        observed_high_f=high, observed_low_f=high - 15,
-        precipitation_in=None, snowfall_in=None,
+        city=city,
+        target_date=date,
+        observed_high_f=high,
+        observed_low_f=high - 15,
+        precipitation_in=None,
+        snowfall_in=None,
     )
 
 
 class TestTrainBias:
-
     @pytest.mark.asyncio
     async def test_basic_training(self, tmp_path):
         """Should train bias corrections and save to output dir."""
@@ -51,8 +55,10 @@ class TestTrainBias:
             MockNWS.return_value = mock_nws
 
             result = await train_bias(
-                n_days=10, output_dir=str(tmp_path),
-                cities=["CHI"], rate_limit_delay=0,
+                n_days=10,
+                output_dir=str(tmp_path),
+                cities=["CHI"],
+                rate_limit_delay=0,
             )
 
             assert result["total_pairs"] > 0
@@ -72,13 +78,17 @@ class TestTrainBias:
             MockMeteo.return_value = mock_meteo
 
             mock_nws = MagicMock()
-            mock_nws.fetch_observation = AsyncMock(return_value=_make_observation("CHI", "2026-01-01"))
+            mock_nws.fetch_observation = AsyncMock(
+                return_value=_make_observation("CHI", "2026-01-01")
+            )
             mock_nws.close = AsyncMock()
             MockNWS.return_value = mock_nws
 
             result = await train_bias(
-                n_days=5, output_dir=str(tmp_path),
-                cities=["CHI"], rate_limit_delay=0,
+                n_days=5,
+                output_dir=str(tmp_path),
+                cities=["CHI"],
+                rate_limit_delay=0,
             )
 
             assert result["total_pairs"] == 0
@@ -93,8 +103,13 @@ class TestTrainBias:
         ):
             mock_meteo = MagicMock()
             mock_meteo.fetch_historical_forecast = AsyncMock(
-                return_value=ForecastData(city="CHI", target_date="2026-01-01",
-                    forecast_high_f=None, forecast_low_f=None, forecast_date=""),
+                return_value=ForecastData(
+                    city="CHI",
+                    target_date="2026-01-01",
+                    forecast_high_f=None,
+                    forecast_low_f=None,
+                    forecast_date="",
+                ),
             )
             mock_meteo.close = AsyncMock()
             MockMeteo.return_value = mock_meteo
@@ -107,8 +122,10 @@ class TestTrainBias:
             MockNWS.return_value = mock_nws
 
             result = await train_bias(
-                n_days=5, output_dir=str(tmp_path),
-                cities=["CHI"], rate_limit_delay=0,
+                n_days=5,
+                output_dir=str(tmp_path),
+                cities=["CHI"],
+                rate_limit_delay=0,
             )
 
             assert result["total_pairs"] == 0
@@ -123,8 +140,13 @@ class TestTrainBias:
             call_count += 1
             if call_count <= 3:  # Only 3 successful
                 return _make_forecast(city, date)
-            return ForecastData(city=city, target_date=date,
-                forecast_high_f=None, forecast_low_f=None, forecast_date="")
+            return ForecastData(
+                city=city,
+                target_date=date,
+                forecast_high_f=None,
+                forecast_low_f=None,
+                forecast_date="",
+            )
 
         with (
             patch("sibyl.domains.weather.bias_trainer.OpenMeteoFetcher") as MockMeteo,
@@ -143,8 +165,10 @@ class TestTrainBias:
             MockNWS.return_value = mock_nws
 
             result = await train_bias(
-                n_days=10, output_dir=str(tmp_path),
-                cities=["CHI"], rate_limit_delay=0,
+                n_days=10,
+                output_dir=str(tmp_path),
+                cities=["CHI"],
+                rate_limit_delay=0,
             )
 
             # Only 3 pairs — below minimum of 5, so 0 cities trained
@@ -172,8 +196,10 @@ class TestTrainBias:
             MockNWS.return_value = mock_nws
 
             await train_bias(
-                n_days=5, output_dir=str(tmp_path),
-                cities=["CHI"], rate_limit_delay=0,
+                n_days=5,
+                output_dir=str(tmp_path),
+                cities=["CHI"],
+                rate_limit_delay=0,
             )
 
             mock_meteo.close.assert_called_once()
@@ -203,8 +229,10 @@ class TestTrainBias:
             MockNWS.return_value = mock_nws
 
             await train_bias(
-                n_days=10, output_dir=str(nested),
-                cities=["CHI"], rate_limit_delay=0,
+                n_days=10,
+                output_dir=str(nested),
+                cities=["CHI"],
+                rate_limit_delay=0,
             )
 
             assert nested.exists()

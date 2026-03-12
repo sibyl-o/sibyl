@@ -66,74 +66,88 @@ def validate_candidate(
     # Feature count sanity
     n_features = candidate_metrics.get("n_features", 0)
     feat_ok = n_features >= min_features
-    checks.append({
-        "name": "min_features",
-        "passed": feat_ok,
-        "detail": f"n_features={n_features} (min={min_features})",
-    })
+    checks.append(
+        {
+            "name": "min_features",
+            "passed": feat_ok,
+            "detail": f"n_features={n_features} (min={min_features})",
+        }
+    )
 
     # Accuracy gate
     cand_acc = candidate_metrics.get("accuracy")
     prod_acc = prod.get("accuracy")
     if cand_acc is not None and prod_acc is not None:
         acc_ok = cand_acc >= prod_acc - accuracy_tolerance
-        checks.append({
-            "name": "accuracy",
-            "passed": acc_ok,
-            "detail": (
-                f"candidate={cand_acc:.4f} vs "
-                f"production={prod_acc:.4f} "
-                f"(tolerance={accuracy_tolerance})"
-            ),
-        })
+        checks.append(
+            {
+                "name": "accuracy",
+                "passed": acc_ok,
+                "detail": (
+                    f"candidate={cand_acc:.4f} vs "
+                    f"production={prod_acc:.4f} "
+                    f"(tolerance={accuracy_tolerance})"
+                ),
+            }
+        )
     else:
-        checks.append({
-            "name": "accuracy",
-            "passed": True,
-            "detail": "skipped (metric not available)",
-        })
+        checks.append(
+            {
+                "name": "accuracy",
+                "passed": True,
+                "detail": "skipped (metric not available)",
+            }
+        )
 
     # AUC gate
     cand_auc = candidate_metrics.get("auc") or candidate_metrics.get("roc_auc")
     prod_auc = prod.get("auc") or prod.get("roc_auc")
     if cand_auc is not None and prod_auc is not None:
         auc_ok = cand_auc >= prod_auc - auc_tolerance
-        checks.append({
-            "name": "auc",
-            "passed": auc_ok,
-            "detail": (
-                f"candidate={cand_auc:.4f} vs "
-                f"production={prod_auc:.4f} "
-                f"(tolerance={auc_tolerance})"
-            ),
-        })
+        checks.append(
+            {
+                "name": "auc",
+                "passed": auc_ok,
+                "detail": (
+                    f"candidate={cand_auc:.4f} vs "
+                    f"production={prod_auc:.4f} "
+                    f"(tolerance={auc_tolerance})"
+                ),
+            }
+        )
     else:
-        checks.append({
-            "name": "auc",
-            "passed": True,
-            "detail": "skipped (metric not available)",
-        })
+        checks.append(
+            {
+                "name": "auc",
+                "passed": True,
+                "detail": "skipped (metric not available)",
+            }
+        )
 
     # Brier score gate (lower is better)
     cand_brier = candidate_metrics.get("brier_score")
     prod_brier = prod.get("brier_score")
     if cand_brier is not None and prod_brier is not None:
         brier_ok = cand_brier <= prod_brier + brier_tolerance
-        checks.append({
-            "name": "brier_score",
-            "passed": brier_ok,
-            "detail": (
-                f"candidate={cand_brier:.4f} vs "
-                f"production={prod_brier:.4f} "
-                f"(tolerance={brier_tolerance})"
-            ),
-        })
+        checks.append(
+            {
+                "name": "brier_score",
+                "passed": brier_ok,
+                "detail": (
+                    f"candidate={cand_brier:.4f} vs "
+                    f"production={prod_brier:.4f} "
+                    f"(tolerance={brier_tolerance})"
+                ),
+            }
+        )
     else:
-        checks.append({
-            "name": "brier_score",
-            "passed": True,
-            "detail": "skipped (metric not available)",
-        })
+        checks.append(
+            {
+                "name": "brier_score",
+                "passed": True,
+                "detail": "skipped (metric not available)",
+            }
+        )
 
     all_passed = all(c["passed"] for c in checks)
 

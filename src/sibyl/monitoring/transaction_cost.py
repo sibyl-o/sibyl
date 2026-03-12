@@ -185,8 +185,7 @@ class TransactionCostAnalyzer:
             exchanges[decomp.exchange][1].append(mid)
 
         return {
-            ex: self._build_report(ex, history, mids)
-            for ex, (history, mids) in exchanges.items()
+            ex: self._build_report(ex, history, mids) for ex, (history, mids) in exchanges.items()
         }
 
     # ---- internals ---------------------------------------------------------
@@ -224,7 +223,9 @@ class TransactionCostAnalyzer:
         )
 
     def get_outliers(
-        self, *, threshold_bps: float = 50.0,
+        self,
+        *,
+        threshold_bps: float = 50.0,
     ) -> list[SlippageDecomposition]:
         """Return trades where ``total_bps > threshold_bps``, sorted desc."""
         outliers = [d for d in self._history if d.total_bps > threshold_bps]

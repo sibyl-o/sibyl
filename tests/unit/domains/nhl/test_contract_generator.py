@@ -55,14 +55,18 @@ def mock_client() -> MagicMock:
 class TestGenerateNHLContracts:
     @pytest.mark.asyncio
     async def test_finds_moneyline_contracts(self, mock_client: MagicMock) -> None:
-        mock_client.get_events = AsyncMock(side_effect=[
-            [_make_event("KXNHLGAME-26MAR01VGKPIT")],  # game series
-            [],  # futures series
-        ])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXNHLGAME-26MAR01VGKPIT-VGK"),
-            _make_market("KXNHLGAME-26MAR01VGKPIT-PIT"),
-        ])
+        mock_client.get_events = AsyncMock(
+            side_effect=[
+                [_make_event("KXNHLGAME-26MAR01VGKPIT")],  # game series
+                [],  # futures series
+            ]
+        )
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXNHLGAME-26MAR01VGKPIT-VGK"),
+                _make_market("KXNHLGAME-26MAR01VGKPIT-PIT"),
+            ]
+        )
 
         contracts = await generate_nhl_contracts(mock_client)
 
@@ -72,14 +76,18 @@ class TestGenerateNHLContracts:
 
     @pytest.mark.asyncio
     async def test_excludes_futures_by_default(self, mock_client: MagicMock) -> None:
-        mock_client.get_events = AsyncMock(side_effect=[
-            [],  # game series
-            [_make_event("KXNHL-26")],  # futures series
-        ])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXNHL-26-COL"),
-            _make_market("KXNHL-26-TB"),
-        ])
+        mock_client.get_events = AsyncMock(
+            side_effect=[
+                [],  # game series
+                [_make_event("KXNHL-26")],  # futures series
+            ]
+        )
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXNHL-26-COL"),
+                _make_market("KXNHL-26-TB"),
+            ]
+        )
 
         contracts = await generate_nhl_contracts(mock_client)
 
@@ -87,14 +95,18 @@ class TestGenerateNHLContracts:
 
     @pytest.mark.asyncio
     async def test_includes_futures_when_requested(self, mock_client: MagicMock) -> None:
-        mock_client.get_events = AsyncMock(side_effect=[
-            [],  # game series
-            [_make_event("KXNHL-26")],  # futures series
-        ])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXNHL-26-COL"),
-            _make_market("KXNHL-26-TB"),
-        ])
+        mock_client.get_events = AsyncMock(
+            side_effect=[
+                [],  # game series
+                [_make_event("KXNHL-26")],  # futures series
+            ]
+        )
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXNHL-26-COL"),
+                _make_market("KXNHL-26-TB"),
+            ]
+        )
 
         contracts = await generate_nhl_contracts(mock_client, include_futures=True)
 
@@ -111,14 +123,18 @@ class TestGenerateNHLContracts:
 
     @pytest.mark.asyncio
     async def test_skips_unparseable_tickers(self, mock_client: MagicMock) -> None:
-        mock_client.get_events = AsyncMock(side_effect=[
-            [_make_event("KXNHLGAME-26MAR01VGKPIT")],
-            [],
-        ])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXNHLGAME-26MAR01VGKPIT-VGK"),
-            _make_market("KXNHLGAME-INVALID-FORMAT"),
-        ])
+        mock_client.get_events = AsyncMock(
+            side_effect=[
+                [_make_event("KXNHLGAME-26MAR01VGKPIT")],
+                [],
+            ]
+        )
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXNHLGAME-26MAR01VGKPIT-VGK"),
+                _make_market("KXNHLGAME-INVALID-FORMAT"),
+            ]
+        )
 
         contracts = await generate_nhl_contracts(mock_client)
 
@@ -127,10 +143,12 @@ class TestGenerateNHLContracts:
 
     @pytest.mark.asyncio
     async def test_mixed_games_and_futures(self, mock_client: MagicMock) -> None:
-        mock_client.get_events = AsyncMock(side_effect=[
-            [_make_event("KXNHLGAME-26MAR01VGKPIT")],
-            [_make_event("KXNHL-26")],
-        ])
+        mock_client.get_events = AsyncMock(
+            side_effect=[
+                [_make_event("KXNHLGAME-26MAR01VGKPIT")],
+                [_make_event("KXNHL-26")],
+            ]
+        )
 
         async def _get_markets(event_ticker: str) -> list[dict]:
             if "GAME" in event_ticker:

@@ -30,49 +30,55 @@ def sample_game() -> dict:
 
 @pytest.fixture()
 def pitching_df() -> pd.DataFrame:
-    return pd.DataFrame({
-        "player_id": [123, 789],
-        "team": ["NYY", "BOS"],
-        "era": [3.50, 2.80],
-        "whip": [1.10, 0.95],
-        "k9": [9.5, 11.0],
-        "bb9": [2.5, 2.0],
-        "fip": [3.30, 2.60],
-        "ip": [180.0, 200.0],
-        "gs": [30, 32],
-        "season": [2025, 2025],
-    })
+    return pd.DataFrame(
+        {
+            "player_id": [123, 789],
+            "team": ["NYY", "BOS"],
+            "era": [3.50, 2.80],
+            "whip": [1.10, 0.95],
+            "k9": [9.5, 11.0],
+            "bb9": [2.5, 2.0],
+            "fip": [3.30, 2.60],
+            "ip": [180.0, 200.0],
+            "gs": [30, 32],
+            "season": [2025, 2025],
+        }
+    )
 
 
 @pytest.fixture()
 def batting_df() -> pd.DataFrame:
-    return pd.DataFrame({
-        "player_id": [1, 2],
-        "team": ["NYY", "BOS"],
-        "season": [2025, 2025],
-        "pa": [500, 500],
-        "ab": [450, 450],
-        "hits": [135, 140],
-        "hr": [30, 35],
-        "bb": [60, 55],
-        "so": [100, 95],
-        "avg": [0.300, 0.311],
-        "obp": [0.380, 0.385],
-        "slg": [0.520, 0.540],
-        "ops": [0.900, 0.925],
-    })
+    return pd.DataFrame(
+        {
+            "player_id": [1, 2],
+            "team": ["NYY", "BOS"],
+            "season": [2025, 2025],
+            "pa": [500, 500],
+            "ab": [450, 450],
+            "hits": [135, 140],
+            "hr": [30, 35],
+            "bb": [60, 55],
+            "so": [100, 95],
+            "avg": [0.300, 0.311],
+            "obp": [0.380, 0.385],
+            "slg": [0.520, 0.540],
+            "ops": [0.900, 0.925],
+        }
+    )
 
 
 @pytest.fixture()
 def rosters_df() -> pd.DataFrame:
-    return pd.DataFrame({
-        "season": [2025, 2025, 2025, 2025],
-        "team": ["NYY", "NYY", "BOS", "BOS"],
-        "player_id": [123, 456, 789, 111],
-        "full_name": ["P1", "P2", "P3", "P4"],
-        "position": ["SP", "RP", "SP", "RP"],
-        "status": ["Active", "10-Day IL", "Active", "Active"],
-    })
+    return pd.DataFrame(
+        {
+            "season": [2025, 2025, 2025, 2025],
+            "team": ["NYY", "NYY", "BOS", "BOS"],
+            "player_id": [123, 456, 789, 111],
+            "full_name": ["P1", "P2", "P3", "P4"],
+            "position": ["SP", "RP", "SP", "RP"],
+            "status": ["Active", "10-Day IL", "Active", "Active"],
+        }
+    )
 
 
 class TestMLBFeatureExtractor:
@@ -87,14 +93,14 @@ class TestMLBFeatureExtractor:
             rosters_df=rosters_df,
         )
         # Spot-check one feature from each group
-        assert "home_starter_era" in features       # pitching
-        assert "home_team_ops" in features           # batting
-        assert "home_field" in features              # situational
-        assert "home_win_streak" in features         # momentum
-        assert "home_il_count" in features           # injuries
-        assert "opening_line" in features            # market
-        assert "home_days_rest" in features          # rest
-        assert "park_factor_runs" in features        # park
+        assert "home_starter_era" in features  # pitching
+        assert "home_team_ops" in features  # batting
+        assert "home_field" in features  # situational
+        assert "home_win_streak" in features  # momentum
+        assert "home_il_count" in features  # injuries
+        assert "opening_line" in features  # market
+        assert "home_days_rest" in features  # rest
+        assert "park_factor_runs" in features  # park
 
     def test_feature_names_sorted(self):
         ext = MLBFeatureExtractor()
@@ -111,15 +117,28 @@ class TestMLBFeatureExtractor:
         ext = MLBFeatureExtractor()
         core = set(ext.core_feature_names())
         supplementary = {
-            "opening_line", "current_line", "line_movement", "line_movement_pct",
-            "opening_total", "current_total", "total_movement", "implied_home_prob",
-            "home_starter_whiff_pct", "away_starter_whiff_pct",
-            "home_team_xwoba", "away_team_xwoba",
-            "home_barrel_pct", "away_barrel_pct",
-            "home_hard_hit_pct", "away_hard_hit_pct",
-            "home_avg_exit_velo", "away_avg_exit_velo",
-            "home_xwoba_diff", "away_xwoba_diff",
-            "home_games_back", "away_games_back",
+            "opening_line",
+            "current_line",
+            "line_movement",
+            "line_movement_pct",
+            "opening_total",
+            "current_total",
+            "total_movement",
+            "implied_home_prob",
+            "home_starter_whiff_pct",
+            "away_starter_whiff_pct",
+            "home_team_xwoba",
+            "away_team_xwoba",
+            "home_barrel_pct",
+            "away_barrel_pct",
+            "home_hard_hit_pct",
+            "away_hard_hit_pct",
+            "home_avg_exit_velo",
+            "away_avg_exit_velo",
+            "home_xwoba_diff",
+            "away_xwoba_diff",
+            "home_games_back",
+            "away_games_back",
         }
         assert core.isdisjoint(supplementary)
 
@@ -152,12 +171,20 @@ class TestMLBFeatureExtractor:
         the game's home_team, so they are always populated for known teams.
         """
         _ALWAYS_POPULATED = {
-            "home_field", "day_night", "is_doubleheader", "game_number",
-            "games_into_series", "is_september", "days_to_deadline",
+            "home_field",
+            "day_night",
+            "is_doubleheader",
+            "game_number",
+            "games_into_series",
+            "is_september",
+            "days_to_deadline",
             "is_interleague",
             # Park factors from static JSON, keyed by home_team
-            "park_factor_runs", "park_factor_hr", "park_factor_hits",
-            "park_handedness_lr", "park_altitude",
+            "park_factor_runs",
+            "park_factor_hr",
+            "park_factor_hits",
+            "park_handedness_lr",
+            "park_altitude",
             # Weather dome flag derived from home_team (static lookup)
             "is_dome",
         }
@@ -240,13 +267,11 @@ class TestMLBFeatureExtractor:
 
         core = ext.core_feature_names()
         nan_core = [
-            n for n in core
-            if features.get(n) is None or (
-                isinstance(features.get(n), float) and math.isnan(features[n])
-            )
+            n
+            for n in core
+            if features.get(n) is None
+            or (isinstance(features.get(n), float) and math.isnan(features[n]))
         ]
         # Allow a few potentially missing (bullpen needs non-starter pitchers)
         # but the majority should be non-NaN
-        assert len(nan_core) < len(core) * 0.5, (
-            f"Too many NaN core features: {nan_core}"
-        )
+        assert len(nan_core) < len(core) * 0.5, f"Too many NaN core features: {nan_core}"

@@ -23,8 +23,23 @@ class TestCityAdjacency:
 
     def test_all_cities_present(self) -> None:
         """All 15 Kalshi cities are in the graph."""
-        expected = {"ATL", "BOS", "CHI", "DCA", "DEN", "DFW", "DTW",
-                    "LAX", "MIA", "MSP", "NYC", "PHX", "SEA", "SFO", "STL"}
+        expected = {
+            "ATL",
+            "BOS",
+            "CHI",
+            "DCA",
+            "DEN",
+            "DFW",
+            "DTW",
+            "LAX",
+            "MIA",
+            "MSP",
+            "NYC",
+            "PHX",
+            "SEA",
+            "SFO",
+            "STL",
+        }
         assert set(CITY_ADJACENCY.keys()) == expected
 
     def test_chi_neighbors(self) -> None:
@@ -83,7 +98,9 @@ class TestSpatialEdgeScanner:
     def test_cents_per_degree_configurable(self) -> None:
         """Custom cents_per_degree scales edge estimate."""
         scanner = SpatialEdgeScanner(
-            min_shift_f=3.0, min_lag_f=2.0, cents_per_degree=5,
+            min_shift_f=3.0,
+            min_lag_f=2.0,
+            cents_per_degree=5,
         )
         edges = scanner.scan({"CHI": -6.0, "DTW": 0.0})
         assert edges[0].estimated_edge_cents == 30  # 6 * 5
@@ -109,7 +126,8 @@ class TestSpatialEdgeScanner:
     def test_target_date_propagated(self) -> None:
         scanner = SpatialEdgeScanner(min_shift_f=3.0, min_lag_f=2.0)
         edges = scanner.scan(
-            {"CHI": -8.0}, target_date="2026-01-15",
+            {"CHI": -8.0},
+            target_date="2026-01-15",
         )
         assert all(e.target_date == "2026-01-15" for e in edges)
 

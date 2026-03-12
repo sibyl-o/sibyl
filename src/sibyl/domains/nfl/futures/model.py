@@ -34,10 +34,16 @@ from sibyl.domains.nfl.teams import normalize_team
 logger = logging.getLogger(__name__)
 
 # Contract types handled by the futures model
-_FUTURES_TYPES = frozenset({
-    "super_bowl", "afc_championship", "nfc_championship",
-    "division", "mvp", "win_total",
-})
+_FUTURES_TYPES = frozenset(
+    {
+        "super_bowl",
+        "afc_championship",
+        "nfc_championship",
+        "division",
+        "mvp",
+        "win_total",
+    }
+)
 
 # Default simulation parameters
 DEFAULT_N_SIMS = 10_000
@@ -80,7 +86,9 @@ class NFLFuturesModel(PredictionModel):
             if games:
                 self._ratings.process_season(games, season=season)
                 logger.info(
-                    "Processed %d games for season %d", len(games), season,
+                    "Processed %d games for season %d",
+                    len(games),
+                    season,
                 )
 
         top = self._ratings.top_teams(5)
@@ -103,7 +111,9 @@ class NFLFuturesModel(PredictionModel):
     ) -> float:
         """Return probability for a futures contract."""
         result: float = self.predict_full(
-            contract_id, metadata, **context,
+            contract_id,
+            metadata,
+            **context,
         )["probability"]
         return result
 
@@ -276,13 +286,15 @@ class NFLFuturesModel(PredictionModel):
                 away = normalize_team(away)
             except ValueError:
                 continue
-            results.append(GameResult(
-                home_team=home,
-                away_team=away,
-                home_score=int(row[2]),
-                away_score=int(row[3]),
-                game_type=str(row[4] or "REG"),
-            ))
+            results.append(
+                GameResult(
+                    home_team=home,
+                    away_team=away,
+                    home_score=int(row[2]),
+                    away_score=int(row[3]),
+                    game_type=str(row[4] or "REG"),
+                )
+            )
         return results
 
     def _fetch_schedule(self, season: int) -> list[ScheduleGame]:
@@ -304,12 +316,14 @@ class NFLFuturesModel(PredictionModel):
                 away = normalize_team(away)
             except ValueError:
                 continue
-            schedule.append(ScheduleGame(
-                home_team=home,
-                away_team=away,
-                week=int(row[2]),
-                game_type=str(row[3] or "REG"),
-            ))
+            schedule.append(
+                ScheduleGame(
+                    home_team=home,
+                    away_team=away,
+                    week=int(row[2]),
+                    game_type=str(row[3] or "REG"),
+                )
+            )
         return schedule
 
     def _detect_coaching_changes(
@@ -335,12 +349,14 @@ class NFLFuturesModel(PredictionModel):
         """
         try:
             rows = self._db.fetch_all(
-                query, (season - 1, season),
+                query,
+                (season - 1, season),
             )
         except Exception:
             logger.debug(
                 "Could not query coaching changes for season %d",
-                season, exc_info=True,
+                season,
+                exc_info=True,
             )
             return {}
 

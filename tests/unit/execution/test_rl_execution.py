@@ -94,8 +94,12 @@ class TestExecutionState:
 
     def test_custom_values(self):
         s = ExecutionState(
-            spread_bps=5.0, book_depth=0.8, volatility=0.02,
-            time_of_day=0.5, fill_rate_ema=0.7, edge_ratio=1.5,
+            spread_bps=5.0,
+            book_depth=0.8,
+            volatility=0.02,
+            time_of_day=0.5,
+            fill_rate_ema=0.7,
+            edge_ratio=1.5,
             urgency=0.3,
         )
         arr = s.to_array()
@@ -209,8 +213,12 @@ class TestPolicyNetwork:
 class TestRLExecutionAgent:
     def _make_state(self, **kwargs: float) -> ExecutionState:
         defaults = dict(
-            spread_bps=5.0, book_depth=0.5, volatility=0.01,
-            time_of_day=0.5, fill_rate_ema=0.6, edge_ratio=1.2,
+            spread_bps=5.0,
+            book_depth=0.5,
+            volatility=0.01,
+            time_of_day=0.5,
+            fill_rate_ema=0.6,
+            edge_ratio=1.2,
             urgency=0.3,
         )
         defaults.update(kwargs)
@@ -267,8 +275,12 @@ class TestRLExecutionAgent:
     def test_extreme_state_values(self):
         agent = RLExecutionAgent(RLExecutionConfig(enabled=True))
         state = ExecutionState(
-            spread_bps=1000.0, book_depth=100.0, volatility=10.0,
-            time_of_day=1.0, fill_rate_ema=1.0, edge_ratio=50.0,
+            spread_bps=1000.0,
+            book_depth=100.0,
+            volatility=10.0,
+            time_of_day=1.0,
+            fill_rate_ema=1.0,
+            edge_ratio=50.0,
             urgency=1.0,
         )
         action = agent.select_action(state)
@@ -378,8 +390,12 @@ class TestTrainingLoop:
         agent = RLExecutionAgent(cfg, seed=42)
 
         state = ExecutionState(
-            spread_bps=5.0, book_depth=0.5, volatility=0.01,
-            time_of_day=0.5, fill_rate_ema=0.6, edge_ratio=1.2,
+            spread_bps=5.0,
+            book_depth=0.5,
+            volatility=0.01,
+            time_of_day=0.5,
+            fill_rate_ema=0.6,
+            edge_ratio=1.2,
             urgency=0.3,
         )
 
@@ -392,8 +408,10 @@ class TestTrainingLoop:
         for _ in range(10):
             for _ in range(20):
                 action = ExecutionAction(
-                    aggression=0.2, order_type="limit",
-                    size_fraction=1.0, action_index=0,
+                    aggression=0.2,
+                    order_type="limit",
+                    size_fraction=1.0,
+                    action_index=0,
                 )
                 reward = ExecutionReward(
                     fill_achieved=True,
@@ -462,14 +480,16 @@ class TestPersistence:
             state = ExecutionState(spread_bps=float(rng.uniform(1, 10)))
             action = agent.select_action(state)
             agent.record_outcome(
-                state, action,
+                state,
+                action,
                 ExecutionReward(fill_achieved=True, price_improvement_bps=2.0),
             )
         for _ in range(5):
             state = ExecutionState(spread_bps=float(rng.uniform(1, 10)))
             action = agent.select_action(state)
             agent.record_outcome(
-                state, action,
+                state,
+                action,
                 ExecutionReward(fill_achieved=True, price_improvement_bps=2.0),
             )
         agent.update()
@@ -497,33 +517,47 @@ class TestComputeReward:
         assert r == pytest.approx(0.0)
 
     def test_price_improvement(self):
-        r = compute_reward(ExecutionReward(
-            fill_achieved=True, price_improvement_bps=10.0,
-        ))
+        r = compute_reward(
+            ExecutionReward(
+                fill_achieved=True,
+                price_improvement_bps=10.0,
+            )
+        )
         assert r > 1.0  # fill bonus + improvement bonus
 
     def test_slippage_penalty(self):
-        r = compute_reward(ExecutionReward(
-            fill_achieved=True, slippage_bps=10.0,
-        ))
+        r = compute_reward(
+            ExecutionReward(
+                fill_achieved=True,
+                slippage_bps=10.0,
+            )
+        )
         assert r < 1.0  # fill bonus minus slippage penalty
 
     def test_time_penalty_capped(self):
         # 120s > 60s, so penalty is capped at 0.1
-        r1 = compute_reward(ExecutionReward(
-            fill_achieved=True, time_to_fill_seconds=120.0,
-        ))
-        r2 = compute_reward(ExecutionReward(
-            fill_achieved=True, time_to_fill_seconds=600.0,
-        ))
+        r1 = compute_reward(
+            ExecutionReward(
+                fill_achieved=True,
+                time_to_fill_seconds=120.0,
+            )
+        )
+        r2 = compute_reward(
+            ExecutionReward(
+                fill_achieved=True,
+                time_to_fill_seconds=600.0,
+            )
+        )
         assert r1 == pytest.approx(r2)
 
     def test_combined_reward(self):
-        r = compute_reward(ExecutionReward(
-            fill_achieved=True,
-            price_improvement_bps=5.0,
-            slippage_bps=2.0,
-            time_to_fill_seconds=30.0,
-        ))
+        r = compute_reward(
+            ExecutionReward(
+                fill_achieved=True,
+                price_improvement_bps=5.0,
+                slippage_bps=2.0,
+                time_to_fill_seconds=30.0,
+            )
+        )
         expected = 1.0 + 0.5 * 5.0 / 10.0 - 0.3 * 2.0 / 10.0 - 0.1 * (30.0 / 60.0)
         assert r == pytest.approx(expected)

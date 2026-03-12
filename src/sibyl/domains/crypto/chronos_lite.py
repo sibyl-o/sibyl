@@ -54,6 +54,7 @@ _BaseModule = nn.Module if nn is not None else object
 # Configuration
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class ChronosLiteConfig:
     """Hyperparameters for ChronosLite."""
@@ -72,16 +73,26 @@ class ChronosLiteConfig:
     @classmethod
     def from_dict(cls, d: dict) -> ChronosLiteConfig:
         # Only pass known fields to avoid TypeErrors on extra keys
-        known = {f.name for f in field().__class__.__dataclass_fields__.values()} if False else {
-            "lookback", "n_channels", "d_model", "n_heads",
-            "n_layers", "dim_ff", "dropout",
-        }
+        known = (
+            {f.name for f in field().__class__.__dataclass_fields__.values()}
+            if False
+            else {
+                "lookback",
+                "n_channels",
+                "d_model",
+                "n_heads",
+                "n_layers",
+                "dim_ff",
+                "dropout",
+            }
+        )
         return cls(**{k: v for k, v in d.items() if k in known})
 
 
 # ---------------------------------------------------------------------------
 # Sinusoidal Positional Encoding
 # ---------------------------------------------------------------------------
+
 
 class _SinusoidalPE(_BaseModule):  # type: ignore[valid-type, misc]
     """Fixed sinusoidal positional encoding (Vaswani et al. 2017)."""
@@ -91,8 +102,7 @@ class _SinusoidalPE(_BaseModule):  # type: ignore[valid-type, misc]
         pe = torch.zeros(max_len, d_model)
         position = torch.arange(0, max_len, dtype=torch.float32).unsqueeze(1)
         div_term = torch.exp(
-            torch.arange(0, d_model, 2, dtype=torch.float32)
-            * (-math.log(10000.0) / d_model)
+            torch.arange(0, d_model, 2, dtype=torch.float32) * (-math.log(10000.0) / d_model)
         )
         pe[:, 0::2] = torch.sin(position * div_term)
         pe[:, 1::2] = torch.cos(position * div_term)
@@ -107,6 +117,7 @@ class _SinusoidalPE(_BaseModule):  # type: ignore[valid-type, misc]
 # ---------------------------------------------------------------------------
 # Network
 # ---------------------------------------------------------------------------
+
 
 class _ChronosLiteNetwork(_BaseModule):  # type: ignore[valid-type, misc]
     """Linear tokenizer -> sinusoidal PE -> TransformerEncoder -> mean-pool -> sigmoid."""
@@ -137,7 +148,8 @@ class _ChronosLiteNetwork(_BaseModule):  # type: ignore[valid-type, misc]
             activation="gelu",
         )
         self.encoder = nn.TransformerEncoder(
-            encoder_layer, num_layers=n_layers,
+            encoder_layer,
+            num_layers=n_layers,
         )
 
         self.norm = nn.LayerNorm(d_model)
@@ -171,6 +183,7 @@ class _ChronosLiteNetwork(_BaseModule):  # type: ignore[valid-type, misc]
 # ---------------------------------------------------------------------------
 # Wrapper model (numpy in / numpy out)
 # ---------------------------------------------------------------------------
+
 
 class ChronosLiteModel:
     """Tokenized-OHLCV Transformer for crypto probability prediction.
@@ -227,9 +240,7 @@ class ChronosLiteModel:
         _check_torch()
 
         if not self._fitted:
-            raise RuntimeError(
-                "ChronosLiteModel has not been trained. Call train() first."
-            )
+            raise RuntimeError("ChronosLiteModel has not been trained. Call train() first.")
 
         single = X_seq.ndim == 2
         if single:
@@ -300,6 +311,7 @@ class ChronosLiteModel:
 # Trainer
 # ---------------------------------------------------------------------------
 
+
 class ChronosLiteTrainer:
     """Train a ChronosLite model from raw OHLCV data.
 
@@ -349,7 +361,9 @@ class ChronosLiteTrainer:
         price_curr = vals[1:, :4]
         # Avoid div-by-zero: clip denominator away from zero
         price_prev_safe = np.where(
-            np.abs(price_prev) < 1e-12, 1e-12, price_prev,
+            np.abs(price_prev) < 1e-12,
+            1e-12,
+            price_prev,
         )
         price_returns = (price_curr - price_prev) / np.abs(price_prev_safe)
 
@@ -451,9 +465,7 @@ class ChronosLiteTrainer:
             Trained ChronosLiteModel, or None if insufficient data.
         """
         if torch is None:
-            raise ImportError(
-                "ChronosLiteTrainer requires torch. pip install 'sibyl[deep]'"
-            )
+            raise ImportError("ChronosLiteTrainer requires torch. pip install 'sibyl[deep]'")
 
         from torch.utils.data import DataLoader, TensorDataset
 
@@ -468,7 +480,8 @@ class ChronosLiteTrainer:
         if len(X_seq) < min_samples:
             logger.warning(
                 "ChronosLite: only %d sequences (need >= %d). Returning None.",
-                len(X_seq), min_samples,
+                len(X_seq),
+                min_samples,
             )
             return None
 
@@ -517,7 +530,9 @@ class ChronosLiteTrainer:
 
         train_ds = TensorDataset(X_train, y_train)
         train_loader = DataLoader(
-            train_ds, batch_size=batch_size, shuffle=True,
+            train_ds,
+            batch_size=batch_size,
+            shuffle=True,
         )
 
         # Training loop
@@ -554,22 +569,24 @@ class ChronosLiteTrainer:
                 if val_loss < best_val_loss:
                     best_val_loss = val_loss
                     patience_counter = 0
-                    best_state = {
-                        k: v.clone() for k, v in model._net.state_dict().items()
-                    }
+                    best_state = {k: v.clone() for k, v in model._net.state_dict().items()}
                 else:
                     patience_counter += 1
 
                 if (epoch + 1) % 10 == 0:
                     logger.info(
                         "ChronosLite epoch %d/%d: train_loss=%.4f, val_loss=%.4f",
-                        epoch + 1, n_epochs, avg_train_loss, val_loss,
+                        epoch + 1,
+                        n_epochs,
+                        avg_train_loss,
+                        val_loss,
                     )
 
                 if patience_counter >= patience:
                     logger.info(
                         "ChronosLite early stopping at epoch %d (patience=%d)",
-                        epoch + 1, patience,
+                        epoch + 1,
+                        patience,
                     )
                     break
 
@@ -588,9 +605,11 @@ class ChronosLiteTrainer:
         model._net.to("cpu")
 
         logger.info(
-            "ChronosLite training complete: %d sequences, %d epochs, "
-            "val_loss=%.4f, val_acc=%.3f",
-            n_train, epoch + 1, best_val_loss, val_acc,  # noqa: F821
+            "ChronosLite training complete: %d sequences, %d epochs, val_loss=%.4f, val_acc=%.3f",
+            n_train,
+            epoch + 1,
+            best_val_loss,
+            val_acc,  # noqa: F821
         )
 
         if output_dir is not None:

@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class VRPDecomposition:
     """Result of Ahmad-Wilmott P&L decomposition."""
+
     variance_edge_cents: float  # Total σ_imp² - σ_real² term (in cents)
     gamma_pnl_cents: float  # 0.5 × Γ × S² × δt contribution
     total_pnl_cents: float  # Full P&L estimate
@@ -66,8 +67,10 @@ class VRPPnLDecomposer:
         n = min(len(implied_vols), len(realized_vols), len(spot_prices))
         if n == 0:
             return VRPDecomposition(
-                variance_edge_cents=0.0, gamma_pnl_cents=0.0,
-                total_pnl_cents=0.0, n_periods=0,
+                variance_edge_cents=0.0,
+                gamma_pnl_cents=0.0,
+                total_pnl_cents=0.0,
+                n_periods=0,
             )
 
         iv = np.asarray(implied_vols[:n], dtype=float)
@@ -75,10 +78,10 @@ class VRPPnLDecomposer:
         s = np.asarray(spot_prices[:n], dtype=float)
 
         # Variance edge per period: σ_imp² - σ_real²
-        var_edge = iv ** 2 - rv ** 2
+        var_edge = iv**2 - rv**2
 
         # P&L per period: 0.5 × Γ × S² × (σ_imp² - σ_real²) × δt
-        period_pnl = 0.5 * gamma * s ** 2 * var_edge * dt
+        period_pnl = 0.5 * gamma * s**2 * var_edge * dt
 
         # Normalize to cents
         avg_s = float(np.mean(s)) if float(np.mean(s)) > 0 else 1.0

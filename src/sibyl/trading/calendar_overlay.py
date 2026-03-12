@@ -101,13 +101,13 @@ class CalendarOverlay:
     # Major US market holidays as (month, day).  Markets close; the
     # pre-holiday drift effect is measured on the preceding trading day.
     US_HOLIDAYS: list[tuple[int, int]] = [
-        (1, 1),    # New Year's Day
-        (1, 15),   # MLK Day (approx — 3rd Monday)
-        (2, 19),   # Presidents' Day (approx — 3rd Monday)
-        (5, 27),   # Memorial Day (approx — last Monday)
-        (6, 19),   # Juneteenth
-        (7, 4),    # Independence Day
-        (9, 1),    # Labor Day (approx — 1st Monday)
+        (1, 1),  # New Year's Day
+        (1, 15),  # MLK Day (approx — 3rd Monday)
+        (2, 19),  # Presidents' Day (approx — 3rd Monday)
+        (5, 27),  # Memorial Day (approx — last Monday)
+        (6, 19),  # Juneteenth
+        (7, 4),  # Independence Day
+        (9, 1),  # Labor Day (approx — 1st Monday)
         (11, 27),  # Thanksgiving (approx — 4th Thursday)
         (12, 25),  # Christmas
     ]
@@ -230,9 +230,7 @@ class CalendarOverlay:
         days_to_first_fri = (4 - first_weekday) % 7
         first_friday = 1 + days_to_first_fri
         third_friday = first_friday + 14
-        third_friday_date = datetime(
-            as_of.year, as_of.month, third_friday, tzinfo=as_of.tzinfo
-        )
+        third_friday_date = datetime(as_of.year, as_of.month, third_friday, tzinfo=as_of.tzinfo)
         # Same ISO week?
         return as_of.isocalendar()[:2] == third_friday_date.isocalendar()[:2]
 
@@ -331,9 +329,5 @@ class CalendarOverlay:
         blackout_hours = self.config.fomc_blackout_days * 24.0
         pre_drift_hours = self.config.fomc_pre_drift_hours
         # Active if within blackout window but NOT in the pre-drift zone
-        active = (
-            hours is not None
-            and hours <= blackout_hours
-            and hours > pre_drift_hours
-        )
+        active = hours is not None and hours <= blackout_hours and hours > pre_drift_hours
         return CalendarEffect(name="fomc_blackout", active=active, tilt=-0.1, weight=0.15)

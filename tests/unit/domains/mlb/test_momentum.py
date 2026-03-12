@@ -51,16 +51,26 @@ def streak_games_df(base_date) -> pd.DataFrame:
     rows = []
     # 5 home wins
     for i in range(5):
-        rows.append(_make_game_row(
-            base_date - timedelta(days=10 - i),
-            "NYY", "BOS", 5, 3,
-        ))
+        rows.append(
+            _make_game_row(
+                base_date - timedelta(days=10 - i),
+                "NYY",
+                "BOS",
+                5,
+                3,
+            )
+        )
     # 2 road losses (NYY is away team and loses)
     for i in range(2):
-        rows.append(_make_game_row(
-            base_date - timedelta(days=4 - i),
-            "BOS", "NYY", 6, 2,
-        ))
+        rows.append(
+            _make_game_row(
+                base_date - timedelta(days=4 - i),
+                "BOS",
+                "NYY",
+                6,
+                2,
+            )
+        )
     return pd.DataFrame(rows)
 
 
@@ -79,21 +89,24 @@ class TestMomentumFeatureExtractor:
         ext = MomentumFeatureExtractor()
         features = ext.extract(sample_game, games_df=None)
         expected = {
-            "home_win_streak", "away_win_streak",
-            "home_run_diff_7g", "away_run_diff_7g",
-            "home_run_diff_14g", "away_run_diff_14g",
-            "home_pythagorean_wpct", "away_pythagorean_wpct",
-            "home_pythagorean_luck", "away_pythagorean_luck",
-            "home_scoring_trend_7g", "away_scoring_trend_7g",
+            "home_win_streak",
+            "away_win_streak",
+            "home_run_diff_7g",
+            "away_run_diff_7g",
+            "home_run_diff_14g",
+            "away_run_diff_14g",
+            "home_pythagorean_wpct",
+            "away_pythagorean_wpct",
+            "home_pythagorean_luck",
+            "away_pythagorean_luck",
+            "home_scoring_trend_7g",
+            "away_scoring_trend_7g",
         }
         assert set(features.keys()) == expected
 
     def test_win_streak_all_wins(self):
         """Team that wins 5 in a row has streak = +5."""
-        rows = [
-            _make_game_row(date(2025, 6, i + 1), "NYY", "BOS", 5, 3)
-            for i in range(5)
-        ]
+        rows = [_make_game_row(date(2025, 6, i + 1), "NYY", "BOS", 5, 3) for i in range(5)]
         df = pd.DataFrame(rows)
         game = _g(date(2025, 7, 1))
         ext = MomentumFeatureExtractor()
@@ -102,10 +115,7 @@ class TestMomentumFeatureExtractor:
 
     def test_win_streak_all_losses(self):
         """Team on 3-game skid has streak = -3."""
-        rows = [
-            _make_game_row(date(2025, 6, i + 1), "BOS", "NYY", 5, 3)
-            for i in range(3)
-        ]
+        rows = [_make_game_row(date(2025, 6, i + 1), "BOS", "NYY", 5, 3) for i in range(3)]
         df = pd.DataFrame(rows)
         game = _g(date(2025, 7, 1))
         ext = MomentumFeatureExtractor()
@@ -141,25 +151,19 @@ class TestMomentumFeatureExtractor:
     def test_pythagorean_wpct(self):
         """Known RS/RA produces correct Pythagorean win%."""
         # NYY: 5 RS, 3 RA per game for 20 games
-        rows = [
-            _make_game_row(date(2025, 4, i + 1), "NYY", "BOS", 5, 3)
-            for i in range(20)
-        ]
+        rows = [_make_game_row(date(2025, 4, i + 1), "NYY", "BOS", 5, 3) for i in range(20)]
         df = pd.DataFrame(rows)
         ext = MomentumFeatureExtractor()
         features = ext.extract(_g(date(2025, 7, 1)), df)
         rs = 100.0
         ra = 60.0
-        expected_pyth = (rs ** _PYTH_EXP) / (rs ** _PYTH_EXP + ra ** _PYTH_EXP)
+        expected_pyth = (rs**_PYTH_EXP) / (rs**_PYTH_EXP + ra**_PYTH_EXP)
         assert features["home_pythagorean_wpct"] == pytest.approx(expected_pyth, rel=1e-4)
 
     def test_pythagorean_luck_positive(self):
         """Actual W% > Pythagorean → positive luck."""
         # NYY goes 20-0 (perfect) but RS=RA (should be ~0.5 pyth)
-        rows = [
-            _make_game_row(date(2025, 4, i + 1), "NYY", "BOS", 5, 4)
-            for i in range(20)
-        ]
+        rows = [_make_game_row(date(2025, 4, i + 1), "NYY", "BOS", 5, 4) for i in range(20)]
         df = pd.DataFrame(rows)
         ext = MomentumFeatureExtractor()
         features = ext.extract(_g(date(2025, 7, 1)), df)
@@ -168,10 +172,7 @@ class TestMomentumFeatureExtractor:
 
     def test_scoring_trend_increasing(self):
         """Rising run production → positive slope."""
-        rows = [
-            _make_game_row(date(2025, 6, i + 1), "NYY", "BOS", i + 1, 3)
-            for i in range(7)
-        ]
+        rows = [_make_game_row(date(2025, 6, i + 1), "NYY", "BOS", i + 1, 3) for i in range(7)]
         df = pd.DataFrame(rows)
         ext = MomentumFeatureExtractor()
         features = ext.extract(_g(date(2025, 7, 1)), df)
@@ -179,10 +180,7 @@ class TestMomentumFeatureExtractor:
 
     def test_scoring_trend_flat(self):
         """Constant run production → slope near 0."""
-        rows = [
-            _make_game_row(date(2025, 6, i + 1), "NYY", "BOS", 5, 3)
-            for i in range(7)
-        ]
+        rows = [_make_game_row(date(2025, 6, i + 1), "NYY", "BOS", 5, 3) for i in range(7)]
         df = pd.DataFrame(rows)
         ext = MomentumFeatureExtractor()
         features = ext.extract(_g(date(2025, 7, 1)), df)
@@ -203,8 +201,7 @@ class TestMomentumFeatureExtractor:
     def test_season_isolation(self):
         """Games from a different season are not counted."""
         rows = [
-            _make_game_row(date(2024, 6, i + 1), "NYY", "BOS", 5, 3, season=2024)
-            for i in range(10)
+            _make_game_row(date(2024, 6, i + 1), "NYY", "BOS", 5, 3, season=2024) for i in range(10)
         ]
         df = pd.DataFrame(rows)
         ext = MomentumFeatureExtractor()

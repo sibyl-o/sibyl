@@ -504,7 +504,8 @@ class TestExceptionBoundaries:
         cvar_gate = MagicMock(spec=CVaRGate)
         cvar_gate.check.side_effect = RuntimeError("boom")
         config = RiskManagerConfig(
-            enforce_feature_health=False, enforce_cvar_gate=True,
+            enforce_feature_health=False,
+            enforce_cvar_gate=True,
         )
         rm = RiskManager(bankroll_cents=100_000, config=config, cvar_gate=cvar_gate)
         result = rm.check_signal(_signal())
@@ -520,7 +521,9 @@ class TestExceptionBoundaries:
 
         config = RiskManagerConfig(enforce_feature_health=False)
         rm = RiskManager(
-            bankroll_cents=100_000, config=config, drift_gate=gate,
+            bankroll_cents=100_000,
+            config=config,
+            drift_gate=gate,
         )
         result = rm.check_signal(_signal())
         assert result.approved  # DriftGate always fails open
@@ -529,7 +532,8 @@ class TestExceptionBoundaries:
     def test_fail_closed_false_skips_layer_on_exception(self):
         """fail_closed=False → layer exception is skipped, signal passes."""
         config = RiskManagerConfig(
-            enforce_feature_health=False, fail_closed=False,
+            enforce_feature_health=False,
+            fail_closed=False,
         )
         rm = RiskManager(bankroll_cents=100_000, config=config)
         rm._position_checker = MagicMock()
@@ -609,7 +613,9 @@ class TestSubResults:
         gate = DriftGate(detector=detector)
         config = RiskManagerConfig(enforce_feature_health=False)
         rm = RiskManager(
-            bankroll_cents=100_000, config=config, drift_gate=gate,
+            bankroll_cents=100_000,
+            config=config,
+            drift_gate=gate,
         )
         result = rm.check_signal(_signal(), positions=[])
         assert result.approved
@@ -621,11 +627,14 @@ class TestSubResults:
         from sibyl.risk.tail_risk import CVaRGate
 
         config = RiskManagerConfig(
-            enforce_feature_health=False, enforce_cvar_gate=True,
+            enforce_feature_health=False,
+            enforce_cvar_gate=True,
         )
         gate = CVaRGate()  # Cold start
         rm = RiskManager(
-            bankroll_cents=100_000, config=config, cvar_gate=gate,
+            bankroll_cents=100_000,
+            config=config,
+            cvar_gate=gate,
         )
         result = rm.check_signal(_signal())
         assert result.approved
@@ -637,7 +646,10 @@ class TestSubResults:
         rm = RiskManager(bankroll_cents=100_000, feature_groups=FEATURE_GROUPS)
         rm.kill_switch.manual_trigger("test")
         result = rm.check_signal(
-            _signal(), features=_healthy_features(), positions=[], audit_mode=True,
+            _signal(),
+            features=_healthy_features(),
+            positions=[],
+            audit_mode=True,
         )
         # Should be blocked by kill switch (first layer)
         assert not result.approved

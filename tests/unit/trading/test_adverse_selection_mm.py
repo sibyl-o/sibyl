@@ -175,7 +175,8 @@ class TestAdverseSelectionAnalyzerBasic:
     def test_empty_fills(self):
         """Empty fills -> empty DataFrame."""
         analyzer = AdverseSelectionAnalyzer.from_dataframes(
-            pd.DataFrame(), pd.DataFrame(),
+            pd.DataFrame(),
+            pd.DataFrame(),
         )
         result = analyzer.analyze()
         assert result.empty
@@ -183,7 +184,8 @@ class TestAdverseSelectionAnalyzerBasic:
     def test_empty_fills_summary(self):
         """Empty fills -> summary with n_fills=0."""
         analyzer = AdverseSelectionAnalyzer.from_dataframes(
-            pd.DataFrame(), pd.DataFrame(),
+            pd.DataFrame(),
+            pd.DataFrame(),
         )
         summary = analyzer.summary()
         assert summary["n_fills"] == 0
@@ -194,21 +196,27 @@ class TestAdverseSelectionAnalyzerBasic:
     def test_yes_buy_adverse(self):
         """YES buy: mid drops -> positive adverse selection."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "yes",
-            "price_cents": 60,
-            "quantity": 10,
-        }])
-        snaps = _snapshots_df([
-            # 5 min: mid dropped to 55 -> adverse = 60 - 55 = 5
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 55},
-            # 15 min: mid dropped to 52 -> adverse = 60 - 52 = 8
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 52},
-            # 60 min: mid recovered to 58 -> adverse = 60 - 58 = 2
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 58},
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 60,
+                    "quantity": 10,
+                }
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                # 5 min: mid dropped to 55 -> adverse = 60 - 55 = 5
+                {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 55},
+                # 15 min: mid dropped to 52 -> adverse = 60 - 52 = 8
+                {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 52},
+                # 60 min: mid recovered to 58 -> adverse = 60 - 58 = 2
+                {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 58},
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         df = analyzer.analyze()
 
@@ -220,19 +228,25 @@ class TestAdverseSelectionAnalyzerBasic:
     def test_yes_buy_favorable(self):
         """YES buy: mid rises -> negative adverse selection (favorable)."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "yes",
-            "price_cents": 50,
-            "quantity": 5,
-        }])
-        snaps = _snapshots_df([
-            # mid rose to 55 -> adverse = 50 - 55 = -5 (favorable!)
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 55},
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 55},
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 55},
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 50,
+                    "quantity": 5,
+                }
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                # mid rose to 55 -> adverse = 50 - 55 = -5 (favorable!)
+                {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 55},
+                {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 55},
+                {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 55},
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         df = analyzer.analyze()
 
@@ -241,19 +255,25 @@ class TestAdverseSelectionAnalyzerBasic:
     def test_no_buy_adverse(self):
         """NO buy (sell YES): mid rises -> positive adverse selection."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "no",
-            "price_cents": 40,  # sold YES at 60 (100-40=60)
-            "quantity": 10,
-        }])
-        snaps = _snapshots_df([
-            # mid rose to 65 -> adverse = 65 - 40 = 25
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 65},
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 65},
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 65},
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "no",
+                    "price_cents": 40,  # sold YES at 60 (100-40=60)
+                    "quantity": 10,
+                }
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                # mid rose to 65 -> adverse = 65 - 40 = 25
+                {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 65},
+                {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 65},
+                {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 65},
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         df = analyzer.analyze()
 
@@ -262,19 +282,25 @@ class TestAdverseSelectionAnalyzerBasic:
     def test_no_buy_favorable(self):
         """NO buy: mid drops -> negative adverse selection (favorable)."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "no",
-            "price_cents": 40,
-            "quantity": 10,
-        }])
-        snaps = _snapshots_df([
-            # mid dropped to 35 -> adverse = 35 - 40 = -5 (favorable!)
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 35},
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 35},
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 35},
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "no",
+                    "price_cents": 40,
+                    "quantity": 10,
+                }
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                # mid dropped to 35 -> adverse = 35 - 40 = -5 (favorable!)
+                {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 35},
+                {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 35},
+                {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 35},
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         df = analyzer.analyze()
 
@@ -287,35 +313,48 @@ class TestAdverseSelectionMultipleFills:
     def test_multiple_fills_averaged(self):
         """Summary averages across fills."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([
-            {
-                "timestamp": base,
-                "contract_id": "C-1",
-                "side": "yes",
-                "price_cents": 60,
-                "quantity": 10,
-            },
-            {
-                "timestamp": base + timedelta(hours=1),
-                "contract_id": "C-1",
-                "side": "yes",
-                "price_cents": 55,
-                "quantity": 5,
-            },
-        ])
-        snaps = _snapshots_df([
-            # Fill 1 5m: adverse = 60 - 58 = 2
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 58},
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 58},
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 58},
-            # Fill 2 5m: adverse = 55 - 51 = 4
-            {"timestamp": base + timedelta(hours=1, minutes=5),
-             "contract_id": "C-1", "mid_cents": 51},
-            {"timestamp": base + timedelta(hours=1, minutes=15),
-             "contract_id": "C-1", "mid_cents": 51},
-            {"timestamp": base + timedelta(hours=1, minutes=60),
-             "contract_id": "C-1", "mid_cents": 51},
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 60,
+                    "quantity": 10,
+                },
+                {
+                    "timestamp": base + timedelta(hours=1),
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 55,
+                    "quantity": 5,
+                },
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                # Fill 1 5m: adverse = 60 - 58 = 2
+                {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 58},
+                {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 58},
+                {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 58},
+                # Fill 2 5m: adverse = 55 - 51 = 4
+                {
+                    "timestamp": base + timedelta(hours=1, minutes=5),
+                    "contract_id": "C-1",
+                    "mid_cents": 51,
+                },
+                {
+                    "timestamp": base + timedelta(hours=1, minutes=15),
+                    "contract_id": "C-1",
+                    "mid_cents": 51,
+                },
+                {
+                    "timestamp": base + timedelta(hours=1, minutes=60),
+                    "contract_id": "C-1",
+                    "mid_cents": 51,
+                },
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         df = analyzer.analyze()
 
@@ -328,35 +367,48 @@ class TestAdverseSelectionMultipleFills:
     def test_mixed_sides(self):
         """Fills on different sides computed correctly."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([
-            {
-                "timestamp": base,
-                "contract_id": "C-1",
-                "side": "yes",
-                "price_cents": 60,
-                "quantity": 10,
-            },
-            {
-                "timestamp": base + timedelta(hours=1),
-                "contract_id": "C-1",
-                "side": "no",
-                "price_cents": 40,
-                "quantity": 10,
-            },
-        ])
-        snaps = _snapshots_df([
-            # Fill 1 (YES): mid at 58 -> adverse = 60-58 = 2
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 58},
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 58},
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 58},
-            # Fill 2 (NO): mid at 42 -> adverse = 42-40 = 2
-            {"timestamp": base + timedelta(hours=1, minutes=5),
-             "contract_id": "C-1", "mid_cents": 42},
-            {"timestamp": base + timedelta(hours=1, minutes=15),
-             "contract_id": "C-1", "mid_cents": 42},
-            {"timestamp": base + timedelta(hours=1, minutes=60),
-             "contract_id": "C-1", "mid_cents": 42},
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 60,
+                    "quantity": 10,
+                },
+                {
+                    "timestamp": base + timedelta(hours=1),
+                    "contract_id": "C-1",
+                    "side": "no",
+                    "price_cents": 40,
+                    "quantity": 10,
+                },
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                # Fill 1 (YES): mid at 58 -> adverse = 60-58 = 2
+                {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 58},
+                {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 58},
+                {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 58},
+                # Fill 2 (NO): mid at 42 -> adverse = 42-40 = 2
+                {
+                    "timestamp": base + timedelta(hours=1, minutes=5),
+                    "contract_id": "C-1",
+                    "mid_cents": 42,
+                },
+                {
+                    "timestamp": base + timedelta(hours=1, minutes=15),
+                    "contract_id": "C-1",
+                    "mid_cents": 42,
+                },
+                {
+                    "timestamp": base + timedelta(hours=1, minutes=60),
+                    "contract_id": "C-1",
+                    "mid_cents": 42,
+                },
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         df = analyzer.analyze()
 
@@ -371,16 +423,22 @@ class TestAdverseSelectionCustomHorizons:
     def test_single_horizon(self):
         """Single custom horizon produces one column."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "yes",
-            "price_cents": 50,
-            "quantity": 10,
-        }])
-        snaps = _snapshots_df([
-            {"timestamp": base + timedelta(minutes=30), "contract_id": "C-1", "mid_cents": 48},
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 50,
+                    "quantity": 10,
+                }
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                {"timestamp": base + timedelta(minutes=30), "contract_id": "C-1", "mid_cents": 48},
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         df = analyzer.analyze(lookback_minutes=[30])
 
@@ -391,18 +449,24 @@ class TestAdverseSelectionCustomHorizons:
     def test_multiple_custom_horizons(self):
         """Multiple custom horizons all produce columns."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "yes",
-            "price_cents": 50,
-            "quantity": 10,
-        }])
-        snaps = _snapshots_df([
-            {"timestamp": base + timedelta(minutes=1), "contract_id": "C-1", "mid_cents": 49},
-            {"timestamp": base + timedelta(minutes=10), "contract_id": "C-1", "mid_cents": 47},
-            {"timestamp": base + timedelta(minutes=30), "contract_id": "C-1", "mid_cents": 45},
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 50,
+                    "quantity": 10,
+                }
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                {"timestamp": base + timedelta(minutes=1), "contract_id": "C-1", "mid_cents": 49},
+                {"timestamp": base + timedelta(minutes=10), "contract_id": "C-1", "mid_cents": 47},
+                {"timestamp": base + timedelta(minutes=30), "contract_id": "C-1", "mid_cents": 45},
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         df = analyzer.analyze(lookback_minutes=[1, 10, 30])
 
@@ -417,13 +481,17 @@ class TestAdverseSelectionMissingData:
     def test_no_snapshots_returns_nan(self):
         """No snapshots -> all adverse columns are NaN."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "yes",
-            "price_cents": 50,
-            "quantity": 10,
-        }])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 50,
+                    "quantity": 10,
+                }
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, pd.DataFrame())
         df = analyzer.analyze()
 
@@ -435,13 +503,17 @@ class TestAdverseSelectionMissingData:
     def test_no_snapshots_summary(self):
         """No snapshots -> summary means are 0 (NaN dropped)."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "yes",
-            "price_cents": 50,
-            "quantity": 10,
-        }])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 50,
+                    "quantity": 10,
+                }
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, pd.DataFrame())
         summary = analyzer.summary()
         assert summary["n_fills"] == 1
@@ -467,20 +539,28 @@ class TestAdverseSelectionResult:
     def test_get_result(self):
         """get_result() returns a frozen AdverseSelectionResult."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "yes",
-            "price_cents": 60,
-            "quantity": 10,
-        }])
-        snaps = _snapshots_df([
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 55},
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 52},
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 58},
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 60,
+                    "quantity": 10,
+                }
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 55},
+                {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 52},
+                {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 58},
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(
-            fills, snaps, severity_threshold=3.0,
+            fills,
+            snaps,
+            severity_threshold=3.0,
         )
         result = analyzer.get_result()
 
@@ -499,21 +579,29 @@ class TestAdverseSelectionSeverity:
     def test_severe_when_above_threshold(self):
         """is_severe=True when worst horizon mean > threshold."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "yes",
-            "price_cents": 60,
-            "quantity": 10,
-        }])
-        snaps = _snapshots_df([
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 55},
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 55},
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 55},
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 60,
+                    "quantity": 10,
+                }
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 55},
+                {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 55},
+                {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 55},
+            ]
+        )
         # Mean adverse = 5 at all horizons, threshold = 4 -> severe
         analyzer = AdverseSelectionAnalyzer.from_dataframes(
-            fills, snaps, severity_threshold=4.0,
+            fills,
+            snaps,
+            severity_threshold=4.0,
         )
         summary = analyzer.summary()
         assert summary["is_severe"] is True
@@ -521,21 +609,29 @@ class TestAdverseSelectionSeverity:
     def test_not_severe_when_below_threshold(self):
         """is_severe=False when all horizons below threshold."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "yes",
-            "price_cents": 50,
-            "quantity": 10,
-        }])
-        snaps = _snapshots_df([
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 49},
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 49},
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 49},
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 50,
+                    "quantity": 10,
+                }
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 49},
+                {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 49},
+                {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 49},
+            ]
+        )
         # Mean adverse = 1 at all horizons, threshold = 3 -> not severe
         analyzer = AdverseSelectionAnalyzer.from_dataframes(
-            fills, snaps, severity_threshold=3.0,
+            fills,
+            snaps,
+            severity_threshold=3.0,
         )
         summary = analyzer.summary()
         assert summary["is_severe"] is False
@@ -547,21 +643,36 @@ class TestAdverseSelectionWorstHorizon:
     def test_worst_horizon_15m(self):
         """Worst horizon is 15m when that has highest adverse."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "yes",
-            "price_cents": 60,
-            "quantity": 10,
-        }])
-        snaps = _snapshots_df([
-            {"timestamp": base + timedelta(minutes=5),
-             "contract_id": "C-1", "mid_cents": 58},   # adverse=2
-            {"timestamp": base + timedelta(minutes=15),
-             "contract_id": "C-1", "mid_cents": 50},   # adverse=10
-            {"timestamp": base + timedelta(minutes=60),
-             "contract_id": "C-1", "mid_cents": 57},   # adverse=3
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 60,
+                    "quantity": 10,
+                }
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                {
+                    "timestamp": base + timedelta(minutes=5),
+                    "contract_id": "C-1",
+                    "mid_cents": 58,
+                },  # adverse=2
+                {
+                    "timestamp": base + timedelta(minutes=15),
+                    "contract_id": "C-1",
+                    "mid_cents": 50,
+                },  # adverse=10
+                {
+                    "timestamp": base + timedelta(minutes=60),
+                    "contract_id": "C-1",
+                    "mid_cents": 57,
+                },  # adverse=3
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         summary = analyzer.summary()
         assert summary["worst_horizon"] == "15m"
@@ -569,21 +680,36 @@ class TestAdverseSelectionWorstHorizon:
     def test_worst_horizon_60m(self):
         """Worst horizon is 60m when that has highest adverse."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "yes",
-            "price_cents": 60,
-            "quantity": 10,
-        }])
-        snaps = _snapshots_df([
-            {"timestamp": base + timedelta(minutes=5),
-             "contract_id": "C-1", "mid_cents": 59},   # adverse=1
-            {"timestamp": base + timedelta(minutes=15),
-             "contract_id": "C-1", "mid_cents": 58},   # adverse=2
-            {"timestamp": base + timedelta(minutes=60),
-             "contract_id": "C-1", "mid_cents": 45},   # adverse=15
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 60,
+                    "quantity": 10,
+                }
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                {
+                    "timestamp": base + timedelta(minutes=5),
+                    "contract_id": "C-1",
+                    "mid_cents": 59,
+                },  # adverse=1
+                {
+                    "timestamp": base + timedelta(minutes=15),
+                    "contract_id": "C-1",
+                    "mid_cents": 58,
+                },  # adverse=2
+                {
+                    "timestamp": base + timedelta(minutes=60),
+                    "contract_id": "C-1",
+                    "mid_cents": 45,
+                },  # adverse=15
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         summary = analyzer.summary()
         assert summary["worst_horizon"] == "60m"
@@ -595,18 +721,24 @@ class TestAdverseSelectionReset:
     def test_reset_clears_cache(self):
         """reset() clears last analysis."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([{
-            "timestamp": base,
-            "contract_id": "C-1",
-            "side": "yes",
-            "price_cents": 50,
-            "quantity": 10,
-        }])
-        snaps = _snapshots_df([
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 48},
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 48},
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 48},
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 50,
+                    "quantity": 10,
+                }
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 48},
+                {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 48},
+                {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 48},
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         analyzer.analyze()
         assert analyzer._last_detail_df is not None
@@ -621,32 +753,36 @@ class TestAdverseSelectionContractFiltering:
     def test_multi_contract(self):
         """Each fill matches snapshots for its own contract."""
         base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-        fills = _fills_df([
-            {
-                "timestamp": base,
-                "contract_id": "C-1",
-                "side": "yes",
-                "price_cents": 60,
-                "quantity": 10,
-            },
-            {
-                "timestamp": base,
-                "contract_id": "C-2",
-                "side": "yes",
-                "price_cents": 40,
-                "quantity": 10,
-            },
-        ])
-        snaps = _snapshots_df([
-            # C-1 mid drops to 55 -> adverse = 5
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 55},
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 55},
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 55},
-            # C-2 mid drops to 38 -> adverse = 2
-            {"timestamp": base + timedelta(minutes=5), "contract_id": "C-2", "mid_cents": 38},
-            {"timestamp": base + timedelta(minutes=15), "contract_id": "C-2", "mid_cents": 38},
-            {"timestamp": base + timedelta(minutes=60), "contract_id": "C-2", "mid_cents": 38},
-        ])
+        fills = _fills_df(
+            [
+                {
+                    "timestamp": base,
+                    "contract_id": "C-1",
+                    "side": "yes",
+                    "price_cents": 60,
+                    "quantity": 10,
+                },
+                {
+                    "timestamp": base,
+                    "contract_id": "C-2",
+                    "side": "yes",
+                    "price_cents": 40,
+                    "quantity": 10,
+                },
+            ]
+        )
+        snaps = _snapshots_df(
+            [
+                # C-1 mid drops to 55 -> adverse = 5
+                {"timestamp": base + timedelta(minutes=5), "contract_id": "C-1", "mid_cents": 55},
+                {"timestamp": base + timedelta(minutes=15), "contract_id": "C-1", "mid_cents": 55},
+                {"timestamp": base + timedelta(minutes=60), "contract_id": "C-1", "mid_cents": 55},
+                # C-2 mid drops to 38 -> adverse = 2
+                {"timestamp": base + timedelta(minutes=5), "contract_id": "C-2", "mid_cents": 38},
+                {"timestamp": base + timedelta(minutes=15), "contract_id": "C-2", "mid_cents": 38},
+                {"timestamp": base + timedelta(minutes=60), "contract_id": "C-2", "mid_cents": 38},
+            ]
+        )
         analyzer = AdverseSelectionAnalyzer.from_dataframes(fills, snaps)
         df = analyzer.analyze()
 

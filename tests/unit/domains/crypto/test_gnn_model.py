@@ -182,7 +182,10 @@ class TestGNNNetwork:
         # Row-stochastic: each row sums to ~1
         row_sums = adj[0].sum(dim=-1)
         torch.testing.assert_close(
-            row_sums, torch.ones(3), atol=1e-5, rtol=1e-5,
+            row_sums,
+            torch.ones(3),
+            atol=1e-5,
+            rtol=1e-5,
         )
         # All non-negative (softmax guarantees)
         assert (adj >= 0).all()
@@ -303,8 +306,7 @@ class TestGNNCryptoModel:
         model._fitted = True
 
         # Set adjacency init to test its persistence
-        corr = np.array([[1, 0.8, 0.3], [0.8, 1, 0.5], [0.3, 0.5, 1]],
-                        dtype=np.float32)
+        corr = np.array([[1, 0.8, 0.3], [0.8, 1, 0.5], [0.3, 0.5, 1]], dtype=np.float32)
         model._net.set_adj_init(corr)
 
         X = np.random.randn(4, 3, 10, 5).astype(np.float32)
@@ -415,7 +417,11 @@ class TestGNNTrainer:
         feature_cols = [f"f{i}" for i in range(5)]
 
         X, y = GNNTrainer._build_multi_asset_sequences(
-            dfs, feature_cols, "label", lookback=10, target_asset="BTC",
+            dfs,
+            feature_cols,
+            "label",
+            lookback=10,
+            target_asset="BTC",
         )
 
         assert X.ndim == 4

@@ -16,6 +16,7 @@ from sibyl.learning.bayesian_expert import BayesianExpert, _sigmoid
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 def _make_expert(
     n_draws: int = 100,
     n_features: int = 3,
@@ -46,6 +47,7 @@ def _make_features(n_features: int = 3) -> dict[str, float]:
 # ---------------------------------------------------------------------------
 # Tests: Core functionality
 # ---------------------------------------------------------------------------
+
 
 class TestBayesianExpertPredict:
     def test_predict_single_returns_probability(self):
@@ -108,7 +110,9 @@ class TestBayesianExpertCredibleInterval:
 
         # Low variance expert
         expert_low = BayesianExpert(
-            model_type="test", domain="test", n_draws=100,
+            model_type="test",
+            domain="test",
+            n_draws=100,
             feature_names=names,
             intercept_draws=rng.normal(0, 0.01, size=100),
             coef_draws=rng.normal(0, 0.01, size=(100, 3)),
@@ -117,7 +121,9 @@ class TestBayesianExpertCredibleInterval:
 
         # High variance expert
         expert_high = BayesianExpert(
-            model_type="test", domain="test", n_draws=100,
+            model_type="test",
+            domain="test",
+            n_draws=100,
             feature_names=names,
             intercept_draws=rng.normal(0, 5.0, size=100),
             coef_draws=rng.normal(0, 5.0, size=(100, 3)),
@@ -180,6 +186,7 @@ class TestBayesianExpertProperties:
 # Tests: Persistence
 # ---------------------------------------------------------------------------
 
+
 class TestBayesianExpertPersistence:
     def test_save_load_roundtrip(self, tmp_path: Path):
         expert = _make_expert(n_draws=50, n_features=4)
@@ -238,7 +245,9 @@ class TestBayesianExpertPersistence:
     def test_save_load_with_random_effects(self, tmp_path: Path):
         rng = np.random.default_rng(42)
         expert = BayesianExpert(
-            model_type="test", domain="test", n_draws=20,
+            model_type="test",
+            domain="test",
+            n_draws=20,
             feature_names=["x"],
             intercept_draws=rng.normal(0, 1, size=20),
             coef_draws=rng.normal(0, 1, size=(20, 1)),
@@ -261,6 +270,7 @@ class TestBayesianExpertPersistence:
 # ---------------------------------------------------------------------------
 # Tests: Sigmoid
 # ---------------------------------------------------------------------------
+
 
 class TestSigmoid:
     def test_sigmoid_zero(self):
@@ -290,6 +300,7 @@ class TestSigmoid:
 # ---------------------------------------------------------------------------
 # Tests: load() schema validation
 # ---------------------------------------------------------------------------
+
 
 def _write_artifact(tmp_path: Path, artifact: dict) -> Path:
     """Write a JSON artifact dict to tmp_path/posterior.json."""

@@ -26,10 +26,10 @@ logger = logging.getLogger(__name__)
 class LiquidityConfig:
     """Thresholds for the liquidity gate."""
 
-    max_spread_pct: float = 0.15       # Block if spread > 15% of mid
-    min_depth_contracts: int = 10      # Block if best level < 10 contracts
+    max_spread_pct: float = 0.15  # Block if spread > 15% of mid
+    min_depth_contracts: int = 10  # Block if best level < 10 contracts
     scale_threshold_pct: float = 0.08  # Scale down if spread > 8% of mid
-    scale_factor: float = 0.5          # Reduce to 50% when scaling
+    scale_factor: float = 0.5  # Reduce to 50% when scaling
     polymarket_volume_discount: float = 0.5  # Treat Polymarket volume as 50% real
     enforce: bool = True
 
@@ -99,7 +99,9 @@ class LiquidityGate:
         mid = orderbook.mid_price_cents
         if mid is None or mid <= 0:
             return LiquidityCheckResult(
-                approved=False, reason="zero_mid_price", spread_pct=1.0,
+                approved=False,
+                reason="zero_mid_price",
+                spread_pct=1.0,
             )
 
         # Compute spread as fraction of mid
@@ -127,24 +129,24 @@ class LiquidityGate:
         # Hard block: spread too wide
         if spread_pct > self.config.max_spread_pct:
             base.approved = False
-            base.reason = (
-                f"spread_too_wide ({spread_pct:.1%} > {self.config.max_spread_pct:.0%})"
-            )
+            base.reason = f"spread_too_wide ({spread_pct:.1%} > {self.config.max_spread_pct:.0%})"
             logger.info(
                 "Liquidity block: %s spread=%.1f%% > %.0f%%",
-                signal.contract_id, spread_pct * 100, self.config.max_spread_pct * 100,
+                signal.contract_id,
+                spread_pct * 100,
+                self.config.max_spread_pct * 100,
             )
             return base
 
         # Hard block: book too thin
         if effective_depth < self.config.min_depth_contracts:
             base.approved = False
-            base.reason = (
-                f"thin_book (depth={best_depth} < {self.config.min_depth_contracts})"
-            )
+            base.reason = f"thin_book (depth={best_depth} < {self.config.min_depth_contracts})"
             logger.info(
                 "Liquidity block: %s depth=%d < %d",
-                signal.contract_id, best_depth, self.config.min_depth_contracts,
+                signal.contract_id,
+                best_depth,
+                self.config.min_depth_contracts,
             )
             return base
 

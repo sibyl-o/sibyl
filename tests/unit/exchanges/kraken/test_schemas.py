@@ -27,16 +27,19 @@ class TestPriceConversion:
 
     def test_dollars_to_cents_integer(self):
         from sibyl.exchanges.kraken.schemas import _dollars_to_cents
+
         assert _dollars_to_cents("100.00") == 10000
         assert _dollars_to_cents("50000.50") == 5000050
 
     def test_dollars_to_cents_fractional(self):
         from sibyl.exchanges.kraken.schemas import _dollars_to_cents
+
         assert _dollars_to_cents("0.01") == 1
         assert _dollars_to_cents("99.99") == 9999
 
     def test_cents_to_dollars(self):
         from sibyl.exchanges.kraken.schemas import _cents_to_dollars
+
         assert _cents_to_dollars(10000) == "100.00000000"
         assert _cents_to_dollars(1) == "0.01000000"
 
@@ -158,22 +161,28 @@ class TestParsePosition:
     """Test Kraken position parsing."""
 
     def test_buy_position(self):
-        pos = parse_position("XXBTZUSD", {
-            "type": "buy",
-            "vol": "2",
-            "cost": "100000.00",  # $100,000 total
-        })
+        pos = parse_position(
+            "XXBTZUSD",
+            {
+                "type": "buy",
+                "vol": "2",
+                "cost": "100000.00",  # $100,000 total
+            },
+        )
         assert pos.contract_id == "XXBTZUSD"
         assert pos.side == Side.BUY
         assert pos.quantity == 2
         assert pos.avg_entry_cents == 5000000  # $50,000
 
     def test_sell_position(self):
-        pos = parse_position("XETHZUSD", {
-            "type": "sell",
-            "vol": "10",
-            "cost": "30000.00",
-        })
+        pos = parse_position(
+            "XETHZUSD",
+            {
+                "type": "sell",
+                "vol": "10",
+                "cost": "30000.00",
+            },
+        )
         assert pos.side == Side.SELL
         assert pos.quantity == 10
 
@@ -213,8 +222,8 @@ class TestParseMarketData:
         ticker = {
             "a": ["50001.00", "1", "1.000"],  # ask
             "b": ["50000.00", "1", "1.000"],  # bid
-            "c": ["50000.50", "0.1"],          # last trade
-            "v": ["100", "500"],               # volume [today, 24h]
+            "c": ["50000.50", "0.1"],  # last trade
+            "v": ["100", "500"],  # volume [today, 24h]
         }
         md = parse_market_data("XXBTZUSD", ticker)
         assert md.contract_id == "XXBTZUSD"

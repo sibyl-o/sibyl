@@ -252,35 +252,41 @@ class TestLogQueryEngineEdgeCases:
         from sibyl.monitoring.log_query import LogQueryEngine
 
         # Main file
-        _write_jsonl(tmp_path / "trades.jsonl", [
-            {
-                "timestamp": _ts(0),
-                "event": "signal",
-                "data": {
-                    "contract_id": "KXBTC-MAIN",
-                    "side": "yes",
-                    "price_cents": 50,
-                    "risk_approved": True,
-                    "trace_id": "main000",
-                    "cycle": 1,
+        _write_jsonl(
+            tmp_path / "trades.jsonl",
+            [
+                {
+                    "timestamp": _ts(0),
+                    "event": "signal",
+                    "data": {
+                        "contract_id": "KXBTC-MAIN",
+                        "side": "yes",
+                        "price_cents": 50,
+                        "risk_approved": True,
+                        "trace_id": "main000",
+                        "cycle": 1,
+                    },
                 },
-            },
-        ])
+            ],
+        )
         # Rotated file (Python RotatingFileHandler style)
-        _write_jsonl(tmp_path / "trades.jsonl.1", [
-            {
-                "timestamp": _ts(-3600),
-                "event": "signal",
-                "data": {
-                    "contract_id": "KXBTC-ROTATED",
-                    "side": "yes",
-                    "price_cents": 45,
-                    "risk_approved": True,
-                    "trace_id": "rot000",
-                    "cycle": 1,
+        _write_jsonl(
+            tmp_path / "trades.jsonl.1",
+            [
+                {
+                    "timestamp": _ts(-3600),
+                    "event": "signal",
+                    "data": {
+                        "contract_id": "KXBTC-ROTATED",
+                        "side": "yes",
+                        "price_cents": 45,
+                        "risk_approved": True,
+                        "trace_id": "rot000",
+                        "cycle": 1,
+                    },
                 },
-            },
-        ])
+            ],
+        )
 
         engine = LogQueryEngine(log_dir=str(tmp_path))
         df = engine.signals(last_n=100)
@@ -295,21 +301,41 @@ class TestLogQueryEngineEdgeCases:
 
         path = tmp_path / "trades.jsonl"
         with open(path, "w") as f:
-            f.write(json.dumps({
-                "timestamp": _ts(0),
-                "event": "signal",
-                "data": {"contract_id": "KXBTC-GOOD", "side": "yes",
-                         "price_cents": 50, "risk_approved": True,
-                         "trace_id": "good", "cycle": 1},
-            }) + "\n")
+            f.write(
+                json.dumps(
+                    {
+                        "timestamp": _ts(0),
+                        "event": "signal",
+                        "data": {
+                            "contract_id": "KXBTC-GOOD",
+                            "side": "yes",
+                            "price_cents": 50,
+                            "risk_approved": True,
+                            "trace_id": "good",
+                            "cycle": 1,
+                        },
+                    }
+                )
+                + "\n"
+            )
             f.write("THIS IS NOT JSON\n")
-            f.write(json.dumps({
-                "timestamp": _ts(1),
-                "event": "signal",
-                "data": {"contract_id": "KXBTC-ALSO-GOOD", "side": "no",
-                         "price_cents": 60, "risk_approved": True,
-                         "trace_id": "also", "cycle": 2},
-            }) + "\n")
+            f.write(
+                json.dumps(
+                    {
+                        "timestamp": _ts(1),
+                        "event": "signal",
+                        "data": {
+                            "contract_id": "KXBTC-ALSO-GOOD",
+                            "side": "no",
+                            "price_cents": 60,
+                            "risk_approved": True,
+                            "trace_id": "also",
+                            "cycle": 2,
+                        },
+                    }
+                )
+                + "\n"
+            )
 
         engine = LogQueryEngine(log_dir=str(tmp_path))
         df = engine.signals(last_n=100)

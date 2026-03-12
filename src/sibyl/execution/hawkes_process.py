@@ -125,9 +125,7 @@ class HawkesEstimator:
             ll = float(np.sum(np.log(intensities)))
             ll -= mu * T
             for i in range(n):
-                ll -= (alpha / beta) * (
-                    1 - math.exp(-beta * (T - events_arr[i]))
-                )
+                ll -= (alpha / beta) * (1 - math.exp(-beta * (T - events_arr[i])))
             return -ll  # type: ignore[no-any-return]
 
         x0 = np.array([n / T, 0.3, 1.0])
@@ -142,6 +140,4 @@ class HawkesEstimator:
         mu, alpha, beta = result.x
         if alpha >= beta:
             alpha = beta * 0.95
-        return cls(
-            HawkesParams(mu=float(mu), alpha=float(alpha), beta=float(beta))
-        )
+        return cls(HawkesParams(mu=float(mu), alpha=float(alpha), beta=float(beta)))

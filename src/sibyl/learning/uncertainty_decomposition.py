@@ -47,9 +47,7 @@ class UncertaintyConfig:
 
     def __post_init__(self) -> None:
         if self.epistemic_weight < 0:
-            raise ValueError(
-                f"epistemic_weight must be >= 0, got {self.epistemic_weight}"
-            )
+            raise ValueError(f"epistemic_weight must be >= 0, got {self.epistemic_weight}")
         if not 0.0 < self.min_scale <= 1.0:
             raise ValueError(f"min_scale must be in (0, 1], got {self.min_scale}")
 
@@ -86,9 +84,7 @@ class UncertaintyDecomposer:
     def __init__(self, config: UncertaintyConfig | None = None) -> None:
         self._config = config or UncertaintyConfig()
 
-    def decompose(
-        self, expert_predictions: dict[str, float]
-    ) -> UncertaintyEstimate:
+    def decompose(self, expert_predictions: dict[str, float]) -> UncertaintyEstimate:
         """Decompose expert predictions into uncertainty components.
 
         Parameters

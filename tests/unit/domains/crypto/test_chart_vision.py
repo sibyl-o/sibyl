@@ -14,6 +14,7 @@ from sibyl.domains.crypto.chart_vision import (
 
 try:
     import matplotlib  # noqa: F401
+
     _has_matplotlib = True
 except ImportError:
     _has_matplotlib = False
@@ -30,13 +31,15 @@ def _make_ohlcv_df(n: int = 60) -> pd.DataFrame:
     """Generate a simple synthetic OHLCV DataFrame."""
     rng = np.random.RandomState(42)
     close = 100.0 + np.cumsum(rng.randn(n) * 0.5)
-    return pd.DataFrame({
-        "open": close - rng.rand(n) * 0.3,
-        "high": close + rng.rand(n) * 0.5,
-        "low": close - rng.rand(n) * 0.5,
-        "close": close,
-        "volume": rng.randint(1000, 10000, size=n).astype(float),
-    })
+    return pd.DataFrame(
+        {
+            "open": close - rng.rand(n) * 0.3,
+            "high": close + rng.rand(n) * 0.5,
+            "low": close - rng.rand(n) * 0.5,
+            "close": close,
+            "volume": rng.randint(1000, 10000, size=n).astype(float),
+        }
+    )
 
 
 # =========================================================================
@@ -162,7 +165,8 @@ class TestExtractFeaturesCache:
         """Returns dict with 3 expected keys."""
         vlm = ChartPatternVLM()
         monkeypatch.setattr(
-            vlm, "analyze_chart",
+            vlm,
+            "analyze_chart",
             lambda png: ChartAnalysis(
                 pattern="bull_flag",
                 pattern_encoded=7,

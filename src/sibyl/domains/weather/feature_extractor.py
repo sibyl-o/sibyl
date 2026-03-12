@@ -212,14 +212,18 @@ class WeatherFeatureExtractor:
         low = forecast.forecast_low_f
         features["forecast_high_f"] = high if high is not None else nan
         features["forecast_low_f"] = low if low is not None else nan
-        features["temp_spread_f"] = (
-            (high - low) if high is not None and low is not None else nan
-        )
+        features["temp_spread_f"] = (high - low) if high is not None and low is not None else nan
         features["departure_from_norm_f"] = self._departure(
-            forecast.city, target_date, high, _MONTHLY_NORMAL_HIGH,
+            forecast.city,
+            target_date,
+            high,
+            _MONTHLY_NORMAL_HIGH,
         )
         features["departure_from_norm_low_f"] = self._departure(
-            forecast.city, target_date, low, _MONTHLY_NORMAL_LOW,
+            forecast.city,
+            target_date,
+            low,
+            _MONTHLY_NORMAL_LOW,
         )
 
         # --- Wind features ---
@@ -247,14 +251,10 @@ class WeatherFeatureExtractor:
         features["apparent_temp_max_f"] = _or_nan(app_max)
         features["apparent_temp_min_f"] = _or_nan(app_min)
         features["apparent_temp_spread_f"] = (
-            (app_max - app_min)
-            if app_max is not None and app_min is not None
-            else nan
+            (app_max - app_min) if app_max is not None and app_min is not None else nan
         )
         features["wind_chill_delta_f"] = (
-            (low - app_min)
-            if low is not None and app_min is not None
-            else nan
+            (low - app_min) if low is not None and app_min is not None else nan
         )
 
         # --- Precipitation features ---
@@ -294,7 +294,8 @@ class WeatherFeatureExtractor:
         features["latitude"] = coords[0] if coords else nan
         features["longitude"] = coords[1] if coords else nan
         features["city_elevation_m"] = _CITY_ELEVATION_M.get(
-            forecast.city.upper(), nan,
+            forecast.city.upper(),
+            nan,
         )
 
         # --- Bias correction features ---
@@ -341,14 +342,14 @@ class WeatherFeatureExtractor:
             # Agreement: do members agree with deterministic forecast direction?
             ens_mean = getattr(ensemble, "temp_high_mean", None)
             features["ensemble_agreement"] = (
-                1.0 if ens_mean is not None and ens_std is not None and ens_std < 2.0
-                else 0.0 if ens_std is not None
+                1.0
+                if ens_mean is not None and ens_std is not None and ens_std < 2.0
+                else 0.0
+                if ens_std is not None
                 else nan
             )
 
-            features["ensemble_skew"] = _or_nan(
-                getattr(ensemble, "temp_high_skew", None)
-            )
+            features["ensemble_skew"] = _or_nan(getattr(ensemble, "temp_high_skew", None))
             features["ensemble_precip_prob_any"] = _or_nan(
                 getattr(ensemble, "precip_frac_nonzero", None)
             )
@@ -383,22 +384,20 @@ class WeatherFeatureExtractor:
             gfs_high = features.get("forecast_high_f", nan)
             gfs_low = features.get("forecast_low_f", nan)
             features["ecmwf_gfs_high_diff"] = (
-                (ec_high - gfs_high) if ec_high is not None
-                and not math.isnan(gfs_high) else nan
+                (ec_high - gfs_high) if ec_high is not None and not math.isnan(gfs_high) else nan
             )
             features["ecmwf_gfs_low_diff"] = (
-                (ec_low - gfs_low) if ec_low is not None
-                and not math.isnan(gfs_low) else nan
+                (ec_low - gfs_low) if ec_low is not None and not math.isnan(gfs_low) else nan
             )
             # NWP consensus: mean of GFS and ECMWF
             features["nwp_consensus_high_f"] = (
-                (gfs_high + ec_high) / 2.0 if ec_high is not None
-                and not math.isnan(gfs_high) else nan
+                (gfs_high + ec_high) / 2.0
+                if ec_high is not None and not math.isnan(gfs_high)
+                else nan
             )
             # Absolute disagreement
             features["nwp_disagreement_f"] = (
-                abs(ec_high - gfs_high) if ec_high is not None
-                and not math.isnan(gfs_high) else nan
+                abs(ec_high - gfs_high) if ec_high is not None and not math.isnan(gfs_high) else nan
             )
             # Ensemble vs deterministic: abs(ensemble_mean - deterministic)
             ens_mean = features.get("ensemble_temp_std", nan)
@@ -432,8 +431,9 @@ class WeatherFeatureExtractor:
             # HRRR-GFS disagreement at different spatial resolutions
             gfs_high = features.get("forecast_high_f", nan)
             features["hrrr_gfs_diff"] = (
-                (hrrr_high - gfs_high) if hrrr_high is not None
-                and not math.isnan(gfs_high) else nan
+                (hrrr_high - gfs_high)
+                if hrrr_high is not None and not math.isnan(gfs_high)
+                else nan
             )
             features["hrrr_wind_speed_max_mph"] = _or_nan(
                 getattr(hrrr, "wind_speed_max_mph", None),

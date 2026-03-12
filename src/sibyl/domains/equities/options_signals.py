@@ -122,7 +122,9 @@ class OptionsSignalGenerator:
         """
         if confidence < 0.5:
             logger.debug(
-                "Low confidence %.2f for %s, skipping signal", confidence, underlying,
+                "Low confidence %.2f for %s, skipping signal",
+                confidence,
+                underlying,
             )
             return []
 
@@ -147,7 +149,10 @@ class OptionsSignalGenerator:
         if contract is None:
             logger.warning(
                 "No suitable %s contract found for %s (DTE=%d±%d)",
-                option_type, underlying, self._target_dte, self._max_dte_deviation,
+                option_type,
+                underlying,
+                self._target_dte,
+                self._max_dte_deviation,
             )
             return []
 
@@ -169,8 +174,12 @@ class OptionsSignalGenerator:
 
         logger.info(
             "Generated signal: %s %s %dx @ $%.2f exp=%s (conf=%.2f)",
-            option_type.upper(), signal.symbol, qty,
-            contract["strike"], contract["expiry"], confidence,
+            option_type.upper(),
+            signal.symbol,
+            qty,
+            contract["strike"],
+            contract["expiry"],
+            confidence,
         )
 
         return [signal]

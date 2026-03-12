@@ -32,9 +32,7 @@ class TestDatabaseConnectivity:
 
     def test_games_table_has_data(self, db: NFLDatabase) -> None:
         """games table has rows for TEST_SEASON."""
-        result = db.fetch_one(
-            "SELECT COUNT(*) FROM games WHERE season = %s", (TEST_SEASON,)
-        )
+        result = db.fetch_one("SELECT COUNT(*) FROM games WHERE season = %s", (TEST_SEASON,))
         assert result is not None
         assert result[0] > 0, f"No games found for {TEST_SEASON}"
 
@@ -71,9 +69,7 @@ class TestPlayFeatures:
     def test_turnover_luck(self, db: NFLDatabase) -> None:
         """extract_turnover_luck returns matchup-level features."""
         extractor = PlayFeatureExtractor(db)
-        features = extractor.extract_turnover_luck(
-            TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK
-        )
+        features = extractor.extract_turnover_luck(TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK)
         assert len(features) > 0
 
     def test_epa_values_in_range(self, db: NFLDatabase) -> None:
@@ -155,9 +151,7 @@ class TestOpponentFeatures:
     def test_opponent_returns_60_plus_features(self, db: NFLDatabase) -> None:
         """extract returns ~60 features (7 DVOA + 15 SoV + 38 splits)."""
         extractor = OpponentFeatureExtractor(db)
-        features = extractor.extract(
-            TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK
-        )
+        features = extractor.extract(TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK)
         assert len(features) >= 60
         # Spot-check a split feature was computed (not default 0.0)
         non_zero = sum(1 for v in features.values() if v != 0.0 and v != 0)
@@ -166,9 +160,7 @@ class TestOpponentFeatures:
     def test_opponent_all_numeric(self, db: NFLDatabase) -> None:
         """All opponent features are numeric, no NaN."""
         extractor = OpponentFeatureExtractor(db)
-        features = extractor.extract(
-            TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK
-        )
+        features = extractor.extract(TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK)
         for k, v in features.items():
             assert isinstance(v, (int, float)), f"{k} is {type(v)}"
             assert not math.isnan(v), f"{k} is NaN"
@@ -180,9 +172,7 @@ class TestOpponentFeatures:
         has no effect on predictions — a silent regression.
         """
         extractor = OpponentFeatureExtractor(db)
-        features = extractor.extract(
-            TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK
-        )
+        features = extractor.extract(TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK)
         dvoa_keys = [k for k in features if "dvoa" in k.lower() or "adj" in k.lower()]
         if dvoa_keys:
             non_zero = sum(1 for k in dvoa_keys if features[k] != 0.0)
@@ -199,9 +189,7 @@ class TestSituationalFeatures:
     def test_situational_returns_features(self, db: NFLDatabase) -> None:
         """extract returns features for a matchup."""
         extractor = SituationalFeatureExtractor(db)
-        features = extractor.extract(
-            TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK
-        )
+        features = extractor.extract(TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK)
         assert isinstance(features, dict)
         assert len(features) > 0
 
@@ -213,9 +201,7 @@ class TestMarketFeatures:
     def test_market_returns_features(self, db: NFLDatabase) -> None:
         """extract returns market features (may be NaN if no odds data)."""
         extractor = MarketFeatureExtractor(db)
-        features = extractor.extract(
-            TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK
-        )
+        features = extractor.extract(TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK)
         assert isinstance(features, dict)
         assert len(features) > 0
 
@@ -226,14 +212,11 @@ class TestMarketFeatures:
         Now they should have actual spread/total/moneyline data.
         """
         extractor = MarketFeatureExtractor(db)
-        features = extractor.extract(
-            TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK
-        )
+        features = extractor.extract(TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK)
 
         # Count non-NaN market features
         non_nan = sum(
-            1 for v in features.values()
-            if isinstance(v, (int, float)) and not math.isnan(v)
+            1 for v in features.values() if isinstance(v, (int, float)) and not math.isnan(v)
         )
         total = len(features)
 

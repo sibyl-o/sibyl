@@ -79,17 +79,14 @@ class FmpPeerFetcher:
                 params={
                     "industry": industry,
                     "sector": sector,
-                    "limit": 11, # Target + 10 peers
+                    "limit": 11,  # Target + 10 peers
                     "apikey": key,
                 },
             )
             resp.raise_for_status()
             screen_results = resp.json()
 
-            peers = [
-                s.get("symbol") for s in screen_results
-                if s.get("symbol") != ticker
-            ]
+            peers = [s.get("symbol") for s in screen_results if s.get("symbol") != ticker]
 
             logger.info("Found %d industry peers for %s (%s)", len(peers), ticker, industry)
             return peers[:10]

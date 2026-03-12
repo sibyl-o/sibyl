@@ -63,9 +63,9 @@ class ForecastData:
 
     city: str
     target_date: str
-    forecast_high_f: float | None = None    # GFS predicted daily high (Fahrenheit)
-    forecast_low_f: float | None = None     # GFS predicted daily low (Fahrenheit)
-    forecast_date: str = ""                 # Date the forecast was issued
+    forecast_high_f: float | None = None  # GFS predicted daily high (Fahrenheit)
+    forecast_low_f: float | None = None  # GFS predicted daily low (Fahrenheit)
+    forecast_date: str = ""  # Date the forecast was issued
 
     # Wind
     wind_speed_max_mph: float | None = None
@@ -75,9 +75,9 @@ class ForecastData:
     # Precipitation
     precip_probability_max: float | None = None  # 0-100%
     precip_probability_mean: float | None = None  # 0-100% (mean across day)
-    precip_sum_in: float | None = None           # inches
-    snowfall_sum_in: float | None = None         # inches
-    precip_hours: float | None = None            # hours with precip
+    precip_sum_in: float | None = None  # inches
+    snowfall_sum_in: float | None = None  # inches
+    precip_hours: float | None = None  # hours with precip
 
     # Comfort / apparent temperature
     apparent_temp_max_f: float | None = None
@@ -93,17 +93,26 @@ class ForecastData:
 
 
 # Common daily variable list for both forecast and historical endpoints
-_DAILY_VARS = ",".join([
-    "temperature_2m_max", "temperature_2m_min",
-    "wind_speed_10m_max", "wind_gusts_10m_max",
-    "wind_direction_10m_dominant",
-    "precipitation_probability_max", "precipitation_probability_mean",
-    "precipitation_sum", "snowfall_sum", "precipitation_hours",
-    "apparent_temperature_max", "apparent_temperature_min",
-    "sunshine_duration", "daylight_duration",
-    "shortwave_radiation_sum",
-    "et0_fao_evapotranspiration",
-])
+_DAILY_VARS = ",".join(
+    [
+        "temperature_2m_max",
+        "temperature_2m_min",
+        "wind_speed_10m_max",
+        "wind_gusts_10m_max",
+        "wind_direction_10m_dominant",
+        "precipitation_probability_max",
+        "precipitation_probability_mean",
+        "precipitation_sum",
+        "snowfall_sum",
+        "precipitation_hours",
+        "apparent_temperature_max",
+        "apparent_temperature_min",
+        "sunshine_duration",
+        "daylight_duration",
+        "shortwave_radiation_sum",
+        "et0_fao_evapotranspiration",
+    ]
+)
 
 
 class OpenMeteoFetcher:
@@ -159,17 +168,20 @@ class OpenMeteoFetcher:
         lat, lon = coords
 
         try:
-            resp = await self._client.get(GFS_BASE, params={
-                "latitude": lat,
-                "longitude": lon,
-                "daily": _DAILY_VARS,
-                "temperature_unit": "fahrenheit",
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "start_date": target_date,
-                "end_date": target_date,
-                "timezone": "America/New_York",
-            })
+            resp = await self._client.get(
+                GFS_BASE,
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "daily": _DAILY_VARS,
+                    "temperature_unit": "fahrenheit",
+                    "wind_speed_unit": "mph",
+                    "precipitation_unit": "inch",
+                    "start_date": target_date,
+                    "end_date": target_date,
+                    "timezone": "America/New_York",
+                },
+            )
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
@@ -200,17 +212,20 @@ class OpenMeteoFetcher:
         lat, lon = coords
 
         try:
-            resp = await self._client.get(HISTORICAL_BASE, params={
-                "latitude": lat,
-                "longitude": lon,
-                "daily": _DAILY_VARS,
-                "temperature_unit": "fahrenheit",
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "start_date": target_date,
-                "end_date": target_date,
-                "timezone": "America/New_York",
-            })
+            resp = await self._client.get(
+                HISTORICAL_BASE,
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "daily": _DAILY_VARS,
+                    "temperature_unit": "fahrenheit",
+                    "wind_speed_unit": "mph",
+                    "precipitation_unit": "inch",
+                    "start_date": target_date,
+                    "end_date": target_date,
+                    "timezone": "America/New_York",
+                },
+            )
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
@@ -222,7 +237,9 @@ class OpenMeteoFetcher:
         return result
 
     async def fetch_hourly_precip(
-        self, city: str, target_date: str,
+        self,
+        city: str,
+        target_date: str,
     ) -> list[float]:
         """Fetch 24 hourly precipitation values (inches) for a city/date.
 
@@ -234,15 +251,18 @@ class OpenMeteoFetcher:
             return []
         lat, lon = coords
         try:
-            resp = await self._client.get(GFS_BASE, params={
-                "latitude": lat,
-                "longitude": lon,
-                "hourly": "precipitation",
-                "precipitation_unit": "inch",
-                "start_date": target_date,
-                "end_date": target_date,
-                "timezone": "America/New_York",
-            })
+            resp = await self._client.get(
+                GFS_BASE,
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "hourly": "precipitation",
+                    "precipitation_unit": "inch",
+                    "start_date": target_date,
+                    "end_date": target_date,
+                    "timezone": "America/New_York",
+                },
+            )
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException):
@@ -289,7 +309,9 @@ class OpenMeteoFetcher:
 
 
 def _parse_daily_response(
-    city: str, target_date: str, data: dict,
+    city: str,
+    target_date: str,
+    data: dict,
 ) -> ForecastData:
     """Parse Open-Meteo daily API response into ForecastData.
 

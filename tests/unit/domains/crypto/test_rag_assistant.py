@@ -123,7 +123,8 @@ class TestCache:
         # Mock _retrieve and _llm_qa
         monkeypatch.setattr(assistant, "_llm_qa", mock_llm_qa)
         monkeypatch.setattr(
-            assistant, "_retrieve",
+            assistant,
+            "_retrieve",
             lambda q: [("chunk", "doc.txt", 0.9)],
         )
 
@@ -159,7 +160,8 @@ class TestCache:
         assistant._chunk_sources = ["doc.txt"]
         monkeypatch.setattr(assistant, "_llm_qa", mock_llm_qa)
         monkeypatch.setattr(
-            assistant, "_retrieve",
+            assistant,
+            "_retrieve",
             lambda q: [("chunk", "doc.txt", 0.9)],
         )
 

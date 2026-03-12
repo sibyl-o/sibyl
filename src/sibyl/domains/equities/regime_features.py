@@ -30,8 +30,17 @@ NAN = float("nan")
 
 # SPDR sector ETF tickers for correlation regime
 SECTOR_ETFS = [
-    "XLB", "XLC", "XLE", "XLF", "XLI",
-    "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY",
+    "XLB",
+    "XLC",
+    "XLE",
+    "XLF",
+    "XLI",
+    "XLK",
+    "XLP",
+    "XLRE",
+    "XLU",
+    "XLV",
+    "XLY",
 ]
 
 
@@ -79,9 +88,7 @@ class EquitiesRegimeFeatureProvider:
             spy = spy[spy["date"] <= train_end]
 
         if len(spy) < 60:
-            logger.warning(
-                "Insufficient SPY data for HMM fit (%d rows)", len(spy)
-            )
+            logger.warning("Insufficient SPY data for HMM fit (%d rows)", len(spy))
             return self
 
         # Fit HMM on SPY
@@ -110,16 +117,12 @@ class EquitiesRegimeFeatureProvider:
                 CorrelationRegimeDetector,
             )
 
-            corr_series = self._compute_correlation_series(
-                sector_etf_prices, train_end
-            )
+            corr_series = self._compute_correlation_series(sector_etf_prices, train_end)
             if corr_series is not None and len(corr_series) >= 60:
                 self._corr_detector = CorrelationRegimeDetector()
                 self._corr_detector.fit(corr_series)
                 # Feed full history into update buffer
-                full_corr = self._compute_correlation_series(
-                    sector_etf_prices, None
-                )
+                full_corr = self._compute_correlation_series(sector_etf_prices, None)
                 if full_corr is not None:
                     for val in full_corr:
                         self._corr_detector.update(val)
@@ -170,12 +173,8 @@ class EquitiesRegimeFeatureProvider:
                 if len(spy_pit) >= 8:
                     hmm_result = self._hmm.predict(spy_pit["close"].values)
                     result["regime_state"] = hmm_result.get("hmm_regime", NAN)
-                    result["regime_prob_bull"] = hmm_result.get(
-                        "hmm_bull_prob", NAN
-                    )
-                    result["regime_prob_bear"] = hmm_result.get(
-                        "hmm_bear_prob", NAN
-                    )
+                    result["regime_prob_bull"] = hmm_result.get("hmm_bull_prob", NAN)
+                    result["regime_prob_bear"] = hmm_result.get("hmm_bear_prob", NAN)
             except Exception:
                 logger.debug("HMM predict failed at %s", dt, exc_info=True)
 
@@ -207,27 +206,19 @@ class EquitiesRegimeFeatureProvider:
         # Correlation regime from sector ETFs
         if self._corr_detector is not None:
             try:
-                corr_val = self._compute_correlation_at_date(
-                    sector_etf_prices, dt
-                )
+                corr_val = self._compute_correlation_at_date(sector_etf_prices, dt)
                 if corr_val is not None and not np.isnan(corr_val):
                     self._corr_detector.update(corr_val)
-                result["correlation_regime"] = float(
-                    self._corr_detector.predict()
-                )
+                result["correlation_regime"] = float(self._corr_detector.predict())
             except Exception:
-                logger.debug(
-                    "Correlation regime predict failed at %s", dt, exc_info=True
-                )
+                logger.debug("Correlation regime predict failed at %s", dt, exc_info=True)
 
         self._cache[cache_key] = result
         return result
 
     # -- helpers --
 
-    def _build_state_series(
-        self, spy_df: pd.DataFrame, prices: np.ndarray
-    ) -> pd.Series:
+    def _build_state_series(self, spy_df: pd.DataFrame, prices: np.ndarray) -> pd.Series:
         """Build date-indexed regime state series using single HMM pass.
 
         Uses the full price series to compute features once, then runs
@@ -241,10 +232,12 @@ class EquitiesRegimeFeatureProvider:
 
         try:
             log_returns = np.diff(np.log(prices))
-            rolling_vol = np.array([
-                np.std(log_returns[max(0, i - 6) : i + 1]) * np.sqrt(365)
-                for i in range(len(log_returns))
-            ])
+            rolling_vol = np.array(
+                [
+                    np.std(log_returns[max(0, i - 6) : i + 1]) * np.sqrt(365)
+                    for i in range(len(log_returns))
+                ]
+            )
             X = np.column_stack([log_returns, rolling_vol])
 
             # Single pass: get Viterbi path for all states

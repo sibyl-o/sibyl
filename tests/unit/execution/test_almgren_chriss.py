@@ -56,14 +56,16 @@ class TestScheduleBasicProperties:
         assert total == 1000.0
 
     def test_cumulative_monotonically_increasing(
-        self, default_scheduler: AlmgrenChrissScheduler,
+        self,
+        default_scheduler: AlmgrenChrissScheduler,
     ) -> None:
         slices = default_scheduler.schedule(100, n_steps=10)
         for i in range(1, len(slices)):
             assert slices[i].cumulative >= slices[i - 1].cumulative
 
     def test_remaining_monotonically_decreasing(
-        self, default_scheduler: AlmgrenChrissScheduler,
+        self,
+        default_scheduler: AlmgrenChrissScheduler,
     ) -> None:
         slices = default_scheduler.schedule(100, n_steps=10)
         for i in range(1, len(slices)):
@@ -145,7 +147,8 @@ class TestRiskAversionEffects:
     """Verify that risk aversion controls schedule shape."""
 
     def test_high_risk_aversion_front_loaded(
-        self, high_risk_scheduler: AlmgrenChrissScheduler,
+        self,
+        high_risk_scheduler: AlmgrenChrissScheduler,
     ) -> None:
         """High risk aversion should front-load trades (first slice > last slice)."""
         slices = high_risk_scheduler.schedule(100, n_steps=10)
@@ -157,9 +160,7 @@ class TestRiskAversionEffects:
         quantities = [s.quantity for s in slices]
         mean_qty = sum(quantities) / len(quantities)
         for q in quantities:
-            assert abs(q - mean_qty) < 2.0, (
-                f"TWAP deviation too large: {q} vs mean {mean_qty}"
-            )
+            assert abs(q - mean_qty) < 2.0, f"TWAP deviation too large: {q} vs mean {mean_qty}"
 
     def test_higher_risk_aversion_more_front_loaded(self) -> None:
         """Compare two schedules: higher lambda -> more in first step."""

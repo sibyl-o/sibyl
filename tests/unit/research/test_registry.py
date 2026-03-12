@@ -19,6 +19,7 @@ from sibyl.research.registry import (
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 def _make_entry(**overrides) -> ResearchEntry:
     """Create a ResearchEntry with sensible defaults."""
     defaults = {
@@ -56,51 +57,60 @@ def registry(registry_path: Path) -> ResearchRegistry:
 def populated_registry(registry_path: Path) -> ResearchRegistry:
     """Registry with 4 items across different categories/priorities."""
     reg = ResearchRegistry(path=registry_path)
-    reg.register(_make_entry(
-        item_id="deep-ensemble",
-        title="Deep Ensemble",
-        category="ensemble",
-        priority=1,
-        effort="low",
-        ev_impact="moderate",
-        domains=["crypto", "nfl"],
-    ))
-    reg.register(_make_entry(
-        item_id="venn-abers",
-        title="Venn-ABERS Calibration",
-        category="calibration",
-        priority=2,
-        effort="low",
-        ev_impact="moderate",
-        blocks=["conformal-prediction"],
-        new_deps=["venn-abers"],
-        domains=["crypto", "nfl"],
-    ))
-    reg.register(_make_entry(
-        item_id="conformal-prediction",
-        title="Conformal Prediction Sets",
-        category="calibration",
-        priority=2,
-        effort="medium",
-        ev_impact="significant",
-        depends_on=["venn-abers"],
-        domains=["crypto", "nfl"],
-    ))
-    reg.register(_make_entry(
-        item_id="drift-detection",
-        title="ADWIN Drift Detection",
-        category="drift",
-        priority=3,
-        effort="medium",
-        ev_impact="significant",
-        domains=["crypto"],
-    ))
+    reg.register(
+        _make_entry(
+            item_id="deep-ensemble",
+            title="Deep Ensemble",
+            category="ensemble",
+            priority=1,
+            effort="low",
+            ev_impact="moderate",
+            domains=["crypto", "nfl"],
+        )
+    )
+    reg.register(
+        _make_entry(
+            item_id="venn-abers",
+            title="Venn-ABERS Calibration",
+            category="calibration",
+            priority=2,
+            effort="low",
+            ev_impact="moderate",
+            blocks=["conformal-prediction"],
+            new_deps=["venn-abers"],
+            domains=["crypto", "nfl"],
+        )
+    )
+    reg.register(
+        _make_entry(
+            item_id="conformal-prediction",
+            title="Conformal Prediction Sets",
+            category="calibration",
+            priority=2,
+            effort="medium",
+            ev_impact="significant",
+            depends_on=["venn-abers"],
+            domains=["crypto", "nfl"],
+        )
+    )
+    reg.register(
+        _make_entry(
+            item_id="drift-detection",
+            title="ADWIN Drift Detection",
+            category="drift",
+            priority=3,
+            effort="medium",
+            ev_impact="significant",
+            domains=["crypto"],
+        )
+    )
     return reg
 
 
 # ---------------------------------------------------------------------------
 # ResearchEntry tests
 # ---------------------------------------------------------------------------
+
 
 class TestResearchEntry:
     def test_create_entry(self):
@@ -122,7 +132,14 @@ class TestResearchEntry:
         assert entry.implemented_in_session is None
 
     def test_entry_with_papers(self):
-        papers = [{"title": "Test Paper", "authors": "Smith", "year": "2024", "url": "https://example.com"}]
+        papers = [
+            {
+                "title": "Test Paper",
+                "authors": "Smith",
+                "year": "2024",
+                "url": "https://example.com",
+            }
+        ]
         entry = _make_entry(papers=papers)
         assert len(entry.papers) == 1
         assert entry.papers[0]["title"] == "Test Paper"
@@ -139,6 +156,7 @@ class TestResearchEntry:
 # ---------------------------------------------------------------------------
 # ResearchRegistry CRUD tests
 # ---------------------------------------------------------------------------
+
 
 class TestRegistryRegister:
     def test_register_new_entry(self, registry: ResearchRegistry):
@@ -310,10 +328,13 @@ class TestRegistryDependencies:
 # Persistence / roundtrip tests
 # ---------------------------------------------------------------------------
 
+
 class TestPersistence:
     def test_save_load_roundtrip(self, registry: ResearchRegistry, registry_path: Path):
         entry = _make_entry(
-            papers=[{"title": "Paper", "authors": "Author", "year": "2024", "url": "https://x.com"}],
+            papers=[
+                {"title": "Paper", "authors": "Author", "year": "2024", "url": "https://x.com"}
+            ],
             code_targets=[{"file": "a.py", "symbol": "Foo", "action": "replace", "notes": "test"}],
             benchmark={"auc": 0.95},
         )
@@ -345,6 +366,7 @@ class TestPersistence:
 # ---------------------------------------------------------------------------
 # dict_to_entry helper tests
 # ---------------------------------------------------------------------------
+
 
 class TestDictToEntry:
     def test_minimal_dict(self):
@@ -386,6 +408,7 @@ class TestDictToEntry:
 # ---------------------------------------------------------------------------
 # Real registry.json loading test
 # ---------------------------------------------------------------------------
+
 
 class TestNewCategories:
     """Tests for the 3 new categories added in session 35."""
@@ -435,8 +458,15 @@ class TestNewCategories:
     def test_all_nine_categories_accepted(self, registry: ResearchRegistry):
         """All 9 categories (6 original + 3 new) are accepted."""
         all_categories = [
-            "calibration", "ensemble", "sizing", "drift", "regime", "execution",
-            "risk", "feature_selection", "backtesting",
+            "calibration",
+            "ensemble",
+            "sizing",
+            "drift",
+            "regime",
+            "execution",
+            "risk",
+            "feature_selection",
+            "backtesting",
         ]
         for i, cat in enumerate(all_categories):
             registry.register(_make_entry(item_id=f"cat-{i}", category=cat))
@@ -474,6 +504,7 @@ class TestNewCategories:
 # ---------------------------------------------------------------------------
 # Multi-file registry tests
 # ---------------------------------------------------------------------------
+
 
 def _create_multi_file_structure(base_dir: Path) -> Path:
     """Create a multi-file registry structure with index.json + categories/*.json."""
@@ -588,11 +619,13 @@ class TestMultiFileRegistry:
     def test_register_new_item_creates_category_file(self, registry_dir: Path):
         """Registering into a new category auto-creates the category file."""
         reg = ResearchRegistry(registry_dir=registry_dir)
-        reg.register(_make_entry(
-            item_id="drift-new",
-            category="drift",
-            priority=3,
-        ))
+        reg.register(
+            _make_entry(
+                item_id="drift-new",
+                category="drift",
+                priority=3,
+            )
+        )
 
         drift_path = registry_dir / "categories" / "drift.json"
         assert drift_path.exists()
@@ -602,11 +635,13 @@ class TestMultiFileRegistry:
     def test_register_updates_index(self, registry_dir: Path):
         """New category is added to index.json."""
         reg = ResearchRegistry(registry_dir=registry_dir)
-        reg.register(_make_entry(
-            item_id="risk-new",
-            category="risk",
-            priority=2,
-        ))
+        reg.register(
+            _make_entry(
+                item_id="risk-new",
+                category="risk",
+                priority=2,
+            )
+        )
 
         index_data = json.loads((registry_dir / "index.json").read_text())
         assert "risk" in index_data["categories"]
@@ -757,6 +792,7 @@ class TestRealRegistry:
 # CLI tests
 # ---------------------------------------------------------------------------
 
+
 class TestCLI:
     @pytest.fixture(autouse=True)
     def _setup_cli(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -764,20 +800,24 @@ class TestCLI:
         self.registry_path = tmp_path / "registry.json"
         # Populate a small registry
         reg = ResearchRegistry(path=self.registry_path)
-        reg.register(_make_entry(
-            item_id="deep-ensemble",
-            title="Deep Ensemble",
-            category="ensemble",
-            priority=1,
-            domains=["crypto"],
-        ))
-        reg.register(_make_entry(
-            item_id="venn-abers",
-            title="Venn-ABERS",
-            category="calibration",
-            priority=2,
-            domains=["crypto", "nfl"],
-        ))
+        reg.register(
+            _make_entry(
+                item_id="deep-ensemble",
+                title="Deep Ensemble",
+                category="ensemble",
+                priority=1,
+                domains=["crypto"],
+            )
+        )
+        reg.register(
+            _make_entry(
+                item_id="venn-abers",
+                title="Venn-ABERS",
+                category="calibration",
+                priority=2,
+                domains=["crypto", "nfl"],
+            )
+        )
         # Patch default path by capturing the real __init__ first
         _real_init = ResearchRegistry.__init__
         registry_path = self.registry_path
@@ -866,7 +906,8 @@ class TestCLI:
 
         runner = CliRunner()
         result = runner.invoke(
-            app, ["research", "benchmark", "deep-ensemble", "auc=0.901", "brier=0.131"],
+            app,
+            ["research", "benchmark", "deep-ensemble", "auc=0.901", "brier=0.131"],
         )
         assert result.exit_code == 0
         assert "0.901" in result.output

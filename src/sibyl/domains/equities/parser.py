@@ -23,10 +23,22 @@ from sibyl.domains.base import ContractMetadata, ContractParser
 _TICKER_PATTERN = re.compile(r"^[A-Z]{1,5}(?:\.[A-Z])?$")
 
 # Known Kalshi/prediction market prefixes to exclude
-_EXCLUDED_PREFIXES = frozenset({
-    "KX", "KXNFL", "KXBTC", "KXETH", "KXMLB", "KXNHL", "KXSB",
-    "KXECON", "KXWX", "INX", "INXD", "INXW",
-})
+_EXCLUDED_PREFIXES = frozenset(
+    {
+        "KX",
+        "KXNFL",
+        "KXBTC",
+        "KXETH",
+        "KXMLB",
+        "KXNHL",
+        "KXSB",
+        "KXECON",
+        "KXWX",
+        "INX",
+        "INXD",
+        "INXW",
+    }
+)
 
 
 class EquitiesContractParser(ContractParser):

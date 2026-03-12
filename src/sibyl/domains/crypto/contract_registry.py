@@ -90,9 +90,7 @@ class UnifiedContractEntry:
     def settlement_sources_differ(self) -> bool:
         """True if both exchanges have known but different settlement sources."""
         sources = [
-            info.settlement_source
-            for info in self.exchanges.values()
-            if info.settlement_source
+            info.settlement_source for info in self.exchanges.values() if info.settlement_source
         ]
         return len(sources) >= 2 and len(set(sources)) > 1
 

@@ -186,9 +186,7 @@ class AnomalyExplainer:
             )
 
         # Default template for unknown anomaly types
-        feature_part = (
-            f" in '{context.feature_name}'" if context.feature_name else ""
-        )
+        feature_part = f" in '{context.feature_name}'" if context.feature_name else ""
         return _DEFAULT_TEMPLATE.format(
             anomaly_type=context.anomaly_type,
             feature_part=feature_part,
@@ -228,7 +226,9 @@ class AnomalyExplainer:
                     response.usage.output_tokens,
                 )
                 self._budget.record_spend(
-                    cost, module="anomaly_explainer", model=self._model,
+                    cost,
+                    module="anomaly_explainer",
+                    model=self._model,
                     tokens_in=response.usage.input_tokens,
                     tokens_out=response.usage.output_tokens,
                 )

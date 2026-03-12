@@ -201,8 +201,10 @@ class TestOptionsImpliedIntegration:
 
         calc = OptionsImpliedCalculator()
         result = calc.implied_prob(
-            spot=60000.0, target=65000.0,
-            iv=0.5, days_to_expiry=7,
+            spot=60000.0,
+            target=65000.0,
+            iv=0.5,
+            days_to_expiry=7,
         )
         # Should have z_prob and american_prob at minimum
         assert result.zscore_prob is not None
@@ -216,7 +218,8 @@ class TestOptionsImpliedIntegration:
 
         calc = OptionsImpliedCalculator()
         result = calc.implied_prob(
-            spot=60000.0, target=65000.0,
+            spot=60000.0,
+            target=65000.0,
             days_to_expiry=7,
         )
         assert result.american_prob is None

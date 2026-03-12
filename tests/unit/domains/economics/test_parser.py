@@ -61,8 +61,20 @@ class TestParseCPI:
         assert meta.extra["direction"] == "below"
 
     def test_cpi_all_months(self, parser):
-        months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-                   "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+        months = [
+            "JAN",
+            "FEB",
+            "MAR",
+            "APR",
+            "MAY",
+            "JUN",
+            "JUL",
+            "AUG",
+            "SEP",
+            "OCT",
+            "NOV",
+            "DEC",
+        ]
         for i, month in enumerate(months, 1):
             meta = parser.parse(f"KXCPI-26{month}")
             assert meta is not None

@@ -19,6 +19,7 @@ from sibyl.domains.mlb.data.statcast import (
 # _import_pybaseball helper
 # ---------------------------------------------------------------------------
 
+
 class TestImportPybaseball:
     def test_raises_import_error_when_missing(self) -> None:
         with patch.dict("sys.modules", {"pybaseball": None}):
@@ -35,6 +36,7 @@ class TestImportPybaseball:
 # ---------------------------------------------------------------------------
 # StatcastFetcher.fetch_batting_advanced
 # ---------------------------------------------------------------------------
+
 
 class TestFetchBattingAdvanced:
     def test_returns_dataframe(self) -> None:
@@ -82,6 +84,7 @@ class TestFetchBattingAdvanced:
 # StatcastFetcher.fetch_pitching_advanced
 # ---------------------------------------------------------------------------
 
+
 class TestFetchPitchingAdvanced:
     def test_returns_dataframe(self) -> None:
         mock_pb = MagicMock()
@@ -128,6 +131,7 @@ class TestFetchPitchingAdvanced:
 # StatcastFetcher.fetch_statcast_batter
 # ---------------------------------------------------------------------------
 
+
 class TestFetchStatcastBatter:
     def test_returns_dataframe(self) -> None:
         mock_pb = MagicMock()
@@ -169,6 +173,7 @@ class TestFetchStatcastBatter:
 # ---------------------------------------------------------------------------
 # StatcastFetcher.fetch_statcast_pitcher
 # ---------------------------------------------------------------------------
+
 
 class TestFetchStatcastPitcher:
     def test_returns_dataframe(self) -> None:

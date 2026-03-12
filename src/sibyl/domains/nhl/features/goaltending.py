@@ -91,13 +91,24 @@ class GoaltendingFeatureExtractor:
 
         if prior_games is not None:
             self._extract_from_game_log(
-                features, prior_games, home_team, away_team,
-                home_sid, away_sid, nan,
+                features,
+                prior_games,
+                home_team,
+                away_team,
+                home_sid,
+                away_sid,
+                nan,
             )
         elif goalie_df is not None and not goalie_df.empty:
             self._extract_from_goalie_df(
-                features, goalie_df, season, home_team, away_team,
-                home_sid, away_sid, nan,
+                features,
+                goalie_df,
+                season,
+                home_team,
+                away_team,
+                home_sid,
+                away_sid,
+                nan,
             )
 
         return features
@@ -119,8 +130,15 @@ class GoaltendingFeatureExtractor:
         if games_df is None or games_df.empty or game_date is None:
             return None
 
-        required = {"game_date", "home_starter_id", "away_starter_id",
-                     "home_shots", "away_shots", "home_score", "away_score"}
+        required = {
+            "game_date",
+            "home_starter_id",
+            "away_starter_id",
+            "home_shots",
+            "away_shots",
+            "home_score",
+            "away_score",
+        }
         if not required.issubset(games_df.columns):
             return None
 
@@ -163,13 +181,15 @@ class GoaltendingFeatureExtractor:
                 ga = g.get("away_score")
                 if pd.notna(sa) and pd.notna(ga) and float(sa) > 0:
                     sa_f, ga_f = float(sa), float(ga)
-                    rows.append({
-                        "game_date": g["game_date"],
-                        "shots_against": sa_f,
-                        "goals_against": ga_f,
-                        "saves": sa_f - ga_f,
-                        "shutout": 1.0 if ga_f == 0 else 0.0,
-                    })
+                    rows.append(
+                        {
+                            "game_date": g["game_date"],
+                            "shots_against": sa_f,
+                            "goals_against": ga_f,
+                            "saves": sa_f - ga_f,
+                            "shutout": 1.0 if ga_f == 0 else 0.0,
+                        }
+                    )
             # Away starts
             away_mask = prior_games["away_starter_id"] == goalie_id
             for _, g in prior_games[away_mask].iterrows():
@@ -177,13 +197,15 @@ class GoaltendingFeatureExtractor:
                 ga = g.get("home_score")
                 if pd.notna(sa) and pd.notna(ga) and float(sa) > 0:
                     sa_f, ga_f = float(sa), float(ga)
-                    rows.append({
-                        "game_date": g["game_date"],
-                        "shots_against": sa_f,
-                        "goals_against": ga_f,
-                        "saves": sa_f - ga_f,
-                        "shutout": 1.0 if ga_f == 0 else 0.0,
-                    })
+                    rows.append(
+                        {
+                            "game_date": g["game_date"],
+                            "shots_against": sa_f,
+                            "goals_against": ga_f,
+                            "saves": sa_f - ga_f,
+                            "shutout": 1.0 if ga_f == 0 else 0.0,
+                        }
+                    )
         elif team is not None:
             # No goalie ID — use team's most-frequent starter
             goalie_id = self._most_frequent_starter(prior_games, team)
@@ -197,16 +219,10 @@ class GoaltendingFeatureExtractor:
         return log
 
     @staticmethod
-    def _most_frequent_starter(
-        prior_games: pd.DataFrame, team: str
-    ) -> int | None:
+    def _most_frequent_starter(prior_games: pd.DataFrame, team: str) -> int | None:
         """Find the goalie with the most starts for a team in prior games."""
-        home_starts = prior_games.loc[
-            prior_games["home_team"] == team, "home_starter_id"
-        ].dropna()
-        away_starts = prior_games.loc[
-            prior_games["away_team"] == team, "away_starter_id"
-        ].dropna()
+        home_starts = prior_games.loc[prior_games["home_team"] == team, "home_starter_id"].dropna()
+        away_starts = prior_games.loc[prior_games["away_team"] == team, "away_starter_id"].dropna()
         all_starts = pd.concat([home_starts, away_starts])
         if all_starts.empty:
             return None
@@ -220,8 +236,11 @@ class GoaltendingFeatureExtractor:
         nan = float("nan")
         if log.empty:
             return {
-                "sv_pct": nan, "gaa": nan, "gsaa": nan,
-                "shutouts": nan, "games_started": nan,
+                "sv_pct": nan,
+                "gaa": nan,
+                "gsaa": nan,
+                "shutouts": nan,
+                "games_started": nan,
             }
         n = len(log)
         total_sa = log["shots_against"].sum()
@@ -263,15 +282,24 @@ class GoaltendingFeatureExtractor:
 
         # Backup GAA from game log
         features["home_backup_gaa"] = self._backup_gaa_from_games(
-            prior_games, home_team, home_sid, home_log,
+            prior_games,
+            home_team,
+            home_sid,
+            home_log,
         )
         features["away_backup_gaa"] = self._backup_gaa_from_games(
-            prior_games, away_team, away_sid, away_log,
+            prior_games,
+            away_team,
+            away_sid,
+            away_log,
         )
 
         # Rolling 6-game features
         self._populate_rolling_features(
-            features, home_log, away_log, nan,
+            features,
+            home_log,
+            away_log,
+            nan,
         )
 
     def _backup_gaa_from_games(
@@ -287,12 +315,8 @@ class GoaltendingFeatureExtractor:
             return nan
 
         # Find all goalies who started for this team
-        home_starts = prior_games.loc[
-            prior_games["home_team"] == team, "home_starter_id"
-        ].dropna()
-        away_starts = prior_games.loc[
-            prior_games["away_team"] == team, "away_starter_id"
-        ].dropna()
+        home_starts = prior_games.loc[prior_games["home_team"] == team, "home_starter_id"].dropna()
+        away_starts = prior_games.loc[prior_games["away_team"] == team, "away_starter_id"].dropna()
         all_starts = pd.concat([home_starts, away_starts])
         if all_starts.empty:
             return nan
@@ -351,10 +375,16 @@ class GoaltendingFeatureExtractor:
         home_resolved_id = self._resolve_id(home_row, home_sid)
         away_resolved_id = self._resolve_id(away_row, away_sid)
         features["home_backup_gaa"] = self._backup_gaa_from_df(
-            season_df, home_team, home_resolved_id, nan,
+            season_df,
+            home_team,
+            home_resolved_id,
+            nan,
         )
         features["away_backup_gaa"] = self._backup_gaa_from_df(
-            season_df, away_team, away_resolved_id, nan,
+            season_df,
+            away_team,
+            away_resolved_id,
+            nan,
         )
 
         # Rolling features are NaN when using goalie_df (no game-level data)
@@ -362,7 +392,9 @@ class GoaltendingFeatureExtractor:
 
     @staticmethod
     def _resolve_starter_from_df(
-        season_df: pd.DataFrame, player_id: int | None, team: str | None,
+        season_df: pd.DataFrame,
+        player_id: int | None,
+        team: str | None,
     ) -> pd.Series | None:
         """Find the goalie row for the given starter, or fall back to the
         team's most-started goalie."""
@@ -378,19 +410,25 @@ class GoaltendingFeatureExtractor:
         if "games_started" not in team_goalies.columns:
             return team_goalies.iloc[0]
         team_goalies = team_goalies.sort_values(
-            "games_started", ascending=False, na_position="last",
+            "games_started",
+            ascending=False,
+            na_position="last",
         )
         return team_goalies.iloc[0]
 
     @staticmethod
     def _goalie_stats_from_row(
-        row: pd.Series | None, nan: float,
+        row: pd.Series | None,
+        nan: float,
     ) -> dict[str, float]:
         """Extract goalie stats dict from a goalie_df row."""
         if row is None:
             return {
-                "sv_pct": nan, "gaa": nan, "gsaa": nan,
-                "shutouts": nan, "games_started": nan,
+                "sv_pct": nan,
+                "gaa": nan,
+                "gsaa": nan,
+                "shutouts": nan,
+                "games_started": nan,
             }
 
         def _safe_float(col: str) -> float:
@@ -416,8 +454,11 @@ class GoaltendingFeatureExtractor:
             gsaa = nan
 
         return {
-            "sv_pct": sv_pct, "gaa": gaa, "gsaa": gsaa,
-            "shutouts": shutouts, "games_started": gs,
+            "sv_pct": sv_pct,
+            "gaa": gaa,
+            "gsaa": gsaa,
+            "shutouts": shutouts,
+            "games_started": gs,
         }
 
     @staticmethod
@@ -441,16 +482,14 @@ class GoaltendingFeatureExtractor:
             return nan
         if "games_started" in team_goalies.columns:
             team_goalies = team_goalies.sort_values(
-                "games_started", ascending=False, na_position="last",
+                "games_started",
+                ascending=False,
+                na_position="last",
             )
         if starter_id is not None:
             backups = team_goalies[team_goalies["player_id"] != starter_id]
         else:
-            backups = (
-                team_goalies.iloc[1:]
-                if len(team_goalies) > 1
-                else pd.DataFrame()
-            )
+            backups = team_goalies.iloc[1:] if len(team_goalies) > 1 else pd.DataFrame()
         if backups.empty:
             return nan
         gaa_val = backups.iloc[0].get("gaa")
@@ -484,23 +523,17 @@ class GoaltendingFeatureExtractor:
 
         h_sv, a_sv = home_s["sv_pct"], away_s["sv_pct"]
         features["starter_sv_pct_diff"] = (
-            (h_sv - a_sv)
-            if not pd.isna(h_sv) and not pd.isna(a_sv)
-            else nan
+            (h_sv - a_sv) if not pd.isna(h_sv) and not pd.isna(a_sv) else nan
         )
 
         h_gaa, a_gaa = home_s["gaa"], away_s["gaa"]
         features["starter_gaa_diff"] = (
-            (a_gaa - h_gaa)
-            if not pd.isna(h_gaa) and not pd.isna(a_gaa)
-            else nan
+            (a_gaa - h_gaa) if not pd.isna(h_gaa) and not pd.isna(a_gaa) else nan
         )
 
         h_gsaa, a_gsaa = home_s["gsaa"], away_s["gsaa"]
         features["starter_gsaa_diff"] = (
-            (h_gsaa - a_gsaa)
-            if not pd.isna(h_gsaa) and not pd.isna(a_gsaa)
-            else nan
+            (h_gsaa - a_gsaa) if not pd.isna(h_gsaa) and not pd.isna(a_gsaa) else nan
         )
 
     # ------------------------------------------------------------------

@@ -74,7 +74,11 @@ class TestITransformerNetwork:
 
     def test_parameter_count(self) -> None:
         net = _ITransformerNetwork(
-            input_dim=32, lookback=24, d_model=64, n_heads=4, n_layers=2,
+            input_dim=32,
+            lookback=24,
+            d_model=64,
+            n_heads=4,
+            n_layers=2,
         )
         n_params = sum(p.numel() for p in net.parameters())
         assert 10_000 < n_params < 500_000  # sanity check: ~100-200K expected

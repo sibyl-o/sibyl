@@ -66,8 +66,7 @@ def _build_state_summary(state: SupervisorState, data_dir: Path) -> str:
             wr = f"{wins / trades:.1%}" if trades > 0 else "N/A"
             ret = f"{(equity - initial) / initial:+.2%}" if initial > 0 else "N/A"
             lines.append(
-                f"{path.stem}: equity=${equity / 100:.0f} return={ret} "
-                f"trades={trades} wr={wr}",
+                f"{path.stem}: equity=${equity / 100:.0f} return={ret} trades={trades} wr={wr}",
             )
         except (json.JSONDecodeError, OSError):
             continue
@@ -154,11 +153,17 @@ class SupervisorAnalyst:
         log_path = Path(self._config.log_path)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("a") as f:
-            f.write(json.dumps({
-                "timestamp": datetime.now(UTC).isoformat(),
-                "event": "daily_digest",
-                "used_llm": digest.get("used_llm", False),
-            }, default=str) + "\n")
+            f.write(
+                json.dumps(
+                    {
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "event": "daily_digest",
+                        "used_llm": digest.get("used_llm", False),
+                    },
+                    default=str,
+                )
+                + "\n"
+            )
 
         return digest
 
@@ -212,18 +217,22 @@ class SupervisorAnalyst:
         recommendations = []
 
         for refit in state.pending_refits:
-            diagnosis.append({
-                "domain": refit.domain,
-                "issue": refit.reason,
-                "likely_cause": "accuracy degradation detected by Bayesian trigger",
-                "confidence": refit.confidence,
-            })
-            recommendations.append({
-                "action": "retrain",
-                "domain": refit.domain,
-                "priority": "high" if refit.confidence > 0.7 else "medium",
-                "reasoning": f"Accuracy posterior {refit.accuracy_posterior:.3f}",
-            })
+            diagnosis.append(
+                {
+                    "domain": refit.domain,
+                    "issue": refit.reason,
+                    "likely_cause": "accuracy degradation detected by Bayesian trigger",
+                    "confidence": refit.confidence,
+                }
+            )
+            recommendations.append(
+                {
+                    "action": "retrain",
+                    "domain": refit.domain,
+                    "priority": "high" if refit.confidence > 0.7 else "medium",
+                    "reasoning": f"Accuracy posterior {refit.accuracy_posterior:.3f}",
+                }
+            )
 
         return {
             "diagnosis": diagnosis,

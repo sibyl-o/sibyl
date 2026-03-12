@@ -264,29 +264,39 @@ class TestDeflatedSharpe:
     def test_dsr_high_sharpe(self):
         """High Sharpe with few trials should produce high DSR."""
         dsr = CPCVSplitter.deflated_sharpe_ratio(
-            sharpe=2.5, n_trials=5, variance=0.1,
+            sharpe=2.5,
+            n_trials=5,
+            variance=0.1,
         )
         assert 0.0 < dsr <= 1.0
 
     def test_dsr_many_trials(self):
         """Same Sharpe with many trials should produce lower DSR."""
         dsr_few = CPCVSplitter.deflated_sharpe_ratio(
-            sharpe=1.5, n_trials=5, variance=0.1,
+            sharpe=1.5,
+            n_trials=5,
+            variance=0.1,
         )
         dsr_many = CPCVSplitter.deflated_sharpe_ratio(
-            sharpe=1.5, n_trials=100, variance=0.1,
+            sharpe=1.5,
+            n_trials=100,
+            variance=0.1,
         )
         assert dsr_many < dsr_few
 
     def test_dsr_zero_variance(self):
         dsr = CPCVSplitter.deflated_sharpe_ratio(
-            sharpe=1.0, n_trials=5, variance=0.0,
+            sharpe=1.0,
+            n_trials=5,
+            variance=0.0,
         )
         assert dsr == 0.0
 
     def test_dsr_zero_trials(self):
         dsr = CPCVSplitter.deflated_sharpe_ratio(
-            sharpe=1.0, n_trials=0, variance=0.1,
+            sharpe=1.0,
+            n_trials=0,
+            variance=0.1,
         )
         assert dsr == 0.0
 
@@ -295,7 +305,9 @@ class TestDeflatedSharpe:
         for sharpe in [0.0, 0.5, 1.0, 2.0, 5.0]:
             for n_trials in [1, 5, 10, 50, 100]:
                 dsr = CPCVSplitter.deflated_sharpe_ratio(
-                    sharpe=sharpe, n_trials=n_trials, variance=0.1,
+                    sharpe=sharpe,
+                    n_trials=n_trials,
+                    variance=0.1,
                 )
                 assert 0.0 <= dsr <= 1.0
 
@@ -329,7 +341,8 @@ class TestCPCVResult:
 
     def test_with_scores(self):
         r = CPCVResult(
-            pbo=0.2, n_splits=5,
+            pbo=0.2,
+            n_splits=5,
             is_scores=[0.8, 0.7, 0.9, 0.6, 0.75],
             oos_scores=[0.7, 0.65, 0.85, 0.55, 0.7],
         )

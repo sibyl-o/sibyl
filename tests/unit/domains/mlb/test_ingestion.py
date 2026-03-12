@@ -18,6 +18,7 @@ from sibyl.domains.mlb.db import MLBDatabase
 # Helpers / sample data
 # ---------------------------------------------------------------------------
 
+
 def _make_mock_db() -> MagicMock:
     """Return a MagicMock that quacks like MLBDatabase."""
     db = MagicMock(spec=MLBDatabase)
@@ -95,6 +96,7 @@ def _sample_roster(team_abbrev: str = "NYY", season: int = 2025) -> list[dict[st
 # Construction
 # ---------------------------------------------------------------------------
 
+
 class TestConstruction:
     def test_uses_provided_fetcher(self) -> None:
         db = _make_mock_db()
@@ -118,6 +120,7 @@ class TestConstruction:
 # ---------------------------------------------------------------------------
 # _ingest_games
 # ---------------------------------------------------------------------------
+
 
 class TestIngestGames:
     def test_returns_count_of_inserted_rows(self) -> None:
@@ -214,6 +217,7 @@ class TestIngestGames:
 # _ingest_standings
 # ---------------------------------------------------------------------------
 
+
 class TestIngestStandings:
     def test_returns_count_of_inserted_rows(self) -> None:
         db = _make_mock_db()
@@ -290,6 +294,7 @@ class TestIngestStandings:
 # ---------------------------------------------------------------------------
 # _ingest_rosters
 # ---------------------------------------------------------------------------
+
 
 class TestIngestRosters:
     def test_returns_total_roster_count(self) -> None:
@@ -380,6 +385,7 @@ class TestIngestRosters:
 # _ingest_batting_stats / _ingest_pitching_stats stubs
 # ---------------------------------------------------------------------------
 
+
 class TestBattingPitchingStubs:
     def test_batting_stub_returns_zero(self) -> None:
         db = _make_mock_db()
@@ -413,6 +419,7 @@ class TestBattingPitchingStubs:
 # ---------------------------------------------------------------------------
 # ingest_season — end-to-end with mocks
 # ---------------------------------------------------------------------------
+
 
 class TestIngestSeason:
     def test_returns_dict_with_all_table_keys(self) -> None:
@@ -504,6 +511,7 @@ class TestIngestSeason:
 # ---------------------------------------------------------------------------
 # _ingest_statcast (mocked StatcastFetcher)
 # ---------------------------------------------------------------------------
+
 
 class TestIngestStatcast:
     def _make_batting_df(self) -> Any:
@@ -656,6 +664,7 @@ class TestIngestStatcast:
 # ---------------------------------------------------------------------------
 # execute_many_dicts on MLBDatabase
 # ---------------------------------------------------------------------------
+
 
 class TestExecuteManyDicts:
     """Verify the new execute_many_dicts method on MLBDatabase."""

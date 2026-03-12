@@ -26,23 +26,25 @@ def sample_game() -> dict:
 
 @pytest.fixture()
 def goalie_df() -> pd.DataFrame:
-    return pd.DataFrame({
-        "player_id": [100, 101, 200, 201],
-        "team": ["BOS", "BOS", "TOR", "TOR"],
-        "season": [2025, 2025, 2025, 2025],
-        "games_played": [45, 20, 50, 15],
-        "games_started": [42, 18, 48, 12],
-        "wins": [25, 10, 28, 6],
-        "losses": [12, 6, 15, 5],
-        "ot_losses": [5, 2, 5, 1],
-        "save_pct": [0.920, 0.905, 0.915, 0.900],
-        "gaa": [2.40, 2.90, 2.60, 3.10],
-        "shutouts": [4, 1, 3, 0],
-        "saves": [1200, 500, 1300, 400],
-        "shots_against": [1304, 553, 1421, 444],
-        "goals_against": [104, 53, 121, 44],
-        "toi": [2700.0, 1080.0, 3000.0, 900.0],
-    })
+    return pd.DataFrame(
+        {
+            "player_id": [100, 101, 200, 201],
+            "team": ["BOS", "BOS", "TOR", "TOR"],
+            "season": [2025, 2025, 2025, 2025],
+            "games_played": [45, 20, 50, 15],
+            "games_started": [42, 18, 48, 12],
+            "wins": [25, 10, 28, 6],
+            "losses": [12, 6, 15, 5],
+            "ot_losses": [5, 2, 5, 1],
+            "save_pct": [0.920, 0.905, 0.915, 0.900],
+            "gaa": [2.40, 2.90, 2.60, 3.10],
+            "shutouts": [4, 1, 3, 0],
+            "saves": [1200, 500, 1300, 400],
+            "shots_against": [1304, 553, 1421, 444],
+            "goals_against": [104, 53, 121, 44],
+            "toi": [2700.0, 1080.0, 3000.0, 900.0],
+        }
+    )
 
 
 class TestGoaltendingFeatureExtractor:
@@ -50,15 +52,27 @@ class TestGoaltendingFeatureExtractor:
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(sample_game, goalie_df)
         expected = {
-            "home_starter_sv_pct", "home_starter_gaa", "home_starter_gsaa",
-            "home_starter_shutouts", "home_starter_games_started",
-            "away_starter_sv_pct", "away_starter_gaa", "away_starter_gsaa",
-            "away_starter_shutouts", "away_starter_games_started",
-            "starter_sv_pct_diff", "starter_gaa_diff", "starter_gsaa_diff",
-            "home_backup_gaa", "away_backup_gaa",
-            "home_starter_sv_pct_6g", "away_starter_sv_pct_6g",
-            "home_starter_gaa_6g", "away_starter_gaa_6g",
-            "home_starter_trend", "away_starter_trend",
+            "home_starter_sv_pct",
+            "home_starter_gaa",
+            "home_starter_gsaa",
+            "home_starter_shutouts",
+            "home_starter_games_started",
+            "away_starter_sv_pct",
+            "away_starter_gaa",
+            "away_starter_gsaa",
+            "away_starter_shutouts",
+            "away_starter_games_started",
+            "starter_sv_pct_diff",
+            "starter_gaa_diff",
+            "starter_gsaa_diff",
+            "home_backup_gaa",
+            "away_backup_gaa",
+            "home_starter_sv_pct_6g",
+            "away_starter_sv_pct_6g",
+            "home_starter_gaa_6g",
+            "away_starter_gaa_6g",
+            "home_starter_trend",
+            "away_starter_trend",
         }
         assert set(features.keys()) == expected
 
@@ -187,23 +201,25 @@ class TestGoaltendingFeatureExtractor:
 
     def test_season_filtering(self, sample_game):
         """Only goalies from the matching season are used."""
-        df = pd.DataFrame({
-            "player_id": [100, 100],
-            "team": ["BOS", "BOS"],
-            "season": [2025, 2024],
-            "games_played": [45, 50],
-            "games_started": [42, 48],
-            "wins": [25, 30],
-            "losses": [12, 10],
-            "ot_losses": [5, 4],
-            "save_pct": [0.920, 0.900],
-            "gaa": [2.40, 3.00],
-            "shutouts": [4, 2],
-            "saves": [1200, 1100],
-            "shots_against": [1304, 1222],
-            "goals_against": [104, 122],
-            "toi": [2700.0, 2800.0],
-        })
+        df = pd.DataFrame(
+            {
+                "player_id": [100, 100],
+                "team": ["BOS", "BOS"],
+                "season": [2025, 2024],
+                "games_played": [45, 50],
+                "games_started": [42, 48],
+                "wins": [25, 30],
+                "losses": [12, 10],
+                "ot_losses": [5, 4],
+                "save_pct": [0.920, 0.900],
+                "gaa": [2.40, 3.00],
+                "shutouts": [4, 2],
+                "saves": [1200, 1100],
+                "shots_against": [1304, 1222],
+                "goals_against": [104, 122],
+                "toi": [2700.0, 2800.0],
+            }
+        )
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(sample_game, df)
         assert features["home_starter_sv_pct"] == pytest.approx(0.920)
@@ -211,23 +227,25 @@ class TestGoaltendingFeatureExtractor:
 
     def test_single_team_goalie_no_backup(self):
         """Team with only one goalie -> backup GAA is NaN."""
-        df = pd.DataFrame({
-            "player_id": [100, 200],
-            "team": ["BOS", "TOR"],
-            "season": [2025, 2025],
-            "games_played": [50, 50],
-            "games_started": [50, 50],
-            "wins": [30, 28],
-            "losses": [15, 17],
-            "ot_losses": [5, 5],
-            "save_pct": [0.920, 0.915],
-            "gaa": [2.40, 2.60],
-            "shutouts": [5, 3],
-            "saves": [1300, 1400],
-            "shots_against": [1413, 1530],
-            "goals_against": [113, 130],
-            "toi": [3000.0, 3000.0],
-        })
+        df = pd.DataFrame(
+            {
+                "player_id": [100, 200],
+                "team": ["BOS", "TOR"],
+                "season": [2025, 2025],
+                "games_played": [50, 50],
+                "games_started": [50, 50],
+                "wins": [30, 28],
+                "losses": [15, 17],
+                "ot_losses": [5, 5],
+                "save_pct": [0.920, 0.915],
+                "gaa": [2.40, 2.60],
+                "shutouts": [5, 3],
+                "saves": [1300, 1400],
+                "shots_against": [1413, 1530],
+                "goals_against": [113, 130],
+                "toi": [3000.0, 3000.0],
+            }
+        )
         game = {
             "home_team": "BOS",
             "away_team": "TOR",
@@ -242,18 +260,20 @@ class TestGoaltendingFeatureExtractor:
 
     def test_missing_save_pct_column(self, sample_game):
         """Goalie row without save_pct returns NaN for that stat."""
-        df = pd.DataFrame({
-            "player_id": [100, 200],
-            "team": ["BOS", "TOR"],
-            "season": [2025, 2025],
-            "games_played": [50, 50],
-            "games_started": [50, 50],
-            "gaa": [2.40, 2.60],
-            "shutouts": [5, 3],
-            "saves": [1300, 1400],
-            "shots_against": [1413, 1530],
-            "goals_against": [113, 130],
-        })
+        df = pd.DataFrame(
+            {
+                "player_id": [100, 200],
+                "team": ["BOS", "TOR"],
+                "season": [2025, 2025],
+                "games_played": [50, 50],
+                "games_started": [50, 50],
+                "gaa": [2.40, 2.60],
+                "shutouts": [5, 3],
+                "saves": [1300, 1400],
+                "shots_against": [1413, 1530],
+                "goals_against": [113, 130],
+            }
+        )
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(sample_game, df)
         assert math.isnan(features["home_starter_sv_pct"])
@@ -263,17 +283,19 @@ class TestGoaltendingFeatureExtractor:
 
     def test_missing_saves_column_gsaa_nan(self, sample_game):
         """Without saves column, GSAA is NaN."""
-        df = pd.DataFrame({
-            "player_id": [100, 200],
-            "team": ["BOS", "TOR"],
-            "season": [2025, 2025],
-            "games_played": [50, 50],
-            "games_started": [50, 50],
-            "save_pct": [0.920, 0.915],
-            "gaa": [2.40, 2.60],
-            "shutouts": [5, 3],
-            "shots_against": [1413, 1530],
-        })
+        df = pd.DataFrame(
+            {
+                "player_id": [100, 200],
+                "team": ["BOS", "TOR"],
+                "season": [2025, 2025],
+                "games_played": [50, 50],
+                "games_started": [50, 50],
+                "save_pct": [0.920, 0.915],
+                "gaa": [2.40, 2.60],
+                "shutouts": [5, 3],
+                "shots_against": [1413, 1530],
+            }
+        )
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(sample_game, df)
         assert math.isnan(features["home_starter_gsaa"])
@@ -299,34 +321,43 @@ class TestPointInTimePath:
         """8 games: goalie 100 starts 5 home for BOS, goalie 200 starts 5 away for TOR."""
         from datetime import date
 
-        return pd.DataFrame({
-            "game_id": list(range(1, 9)),
-            "season": [2025] * 8,
-            "game_date": [
-                date(2025, 10, 10), date(2025, 10, 12),
-                date(2025, 10, 14), date(2025, 10, 16),
-                date(2025, 10, 18), date(2025, 10, 20),
-                date(2025, 10, 22), date(2025, 10, 24),
-            ],
-            "home_team": ["BOS", "TOR", "BOS", "TOR", "BOS", "TOR", "BOS", "TOR"],
-            "away_team": ["TOR", "BOS", "TOR", "BOS", "TOR", "BOS", "TOR", "BOS"],
-            "home_score": [3, 2, 2, 4, 1, 3, 2, 1],
-            "away_score": [2, 3, 1, 2, 3, 2, 0, 4],
-            "home_shots": [30, 28, 32, 35, 25, 30, 28, 26],
-            "away_shots": [27, 30, 26, 28, 31, 25, 30, 32],
-            "home_starter_id": [100, 200, 100, 200, 100, 200, 100, 200],
-            "away_starter_id": [200, 100, 200, 100, 200, 100, 200, 100],
-            "game_state": ["OFF"] * 8,
-        })
+        return pd.DataFrame(
+            {
+                "game_id": list(range(1, 9)),
+                "season": [2025] * 8,
+                "game_date": [
+                    date(2025, 10, 10),
+                    date(2025, 10, 12),
+                    date(2025, 10, 14),
+                    date(2025, 10, 16),
+                    date(2025, 10, 18),
+                    date(2025, 10, 20),
+                    date(2025, 10, 22),
+                    date(2025, 10, 24),
+                ],
+                "home_team": ["BOS", "TOR", "BOS", "TOR", "BOS", "TOR", "BOS", "TOR"],
+                "away_team": ["TOR", "BOS", "TOR", "BOS", "TOR", "BOS", "TOR", "BOS"],
+                "home_score": [3, 2, 2, 4, 1, 3, 2, 1],
+                "away_score": [2, 3, 1, 2, 3, 2, 0, 4],
+                "home_shots": [30, 28, 32, 35, 25, 30, 28, 26],
+                "away_shots": [27, 30, 26, 28, 31, 25, 30, 32],
+                "home_starter_id": [100, 200, 100, 200, 100, 200, 100, 200],
+                "away_starter_id": [200, 100, 200, 100, 200, 100, 200, 100],
+                "game_state": ["OFF"] * 8,
+            }
+        )
 
     def test_pit_path_sv_pct(self, games_df):
         """Point-in-time SV% computed from game-level shots/goals."""
         from datetime import date
 
         game = {
-            "home_team": "BOS", "away_team": "TOR", "season": 2025,
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2025,
             "game_date": date(2025, 10, 26),
-            "home_starter_id": 100, "away_starter_id": 200,
+            "home_starter_id": 100,
+            "away_starter_id": 200,
         }
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(game, None, games_df=games_df)
@@ -344,9 +375,12 @@ class TestPointInTimePath:
         from datetime import date
 
         game = {
-            "home_team": "BOS", "away_team": "TOR", "season": 2025,
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2025,
             "game_date": date(2025, 10, 26),
-            "home_starter_id": 100, "away_starter_id": 200,
+            "home_starter_id": 100,
+            "away_starter_id": 200,
         }
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(game, None, games_df=games_df)
@@ -359,9 +393,12 @@ class TestPointInTimePath:
         from datetime import date
 
         game = {
-            "home_team": "BOS", "away_team": "TOR", "season": 2025,
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2025,
             "game_date": date(2025, 10, 26),
-            "home_starter_id": 100, "away_starter_id": 200,
+            "home_starter_id": 100,
+            "away_starter_id": 200,
         }
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(game, None, games_df=games_df)
@@ -374,9 +411,12 @@ class TestPointInTimePath:
         from datetime import date
 
         game = {
-            "home_team": "BOS", "away_team": "TOR", "season": 2025,
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2025,
             "game_date": date(2025, 10, 26),
-            "home_starter_id": 100, "away_starter_id": 200,
+            "home_starter_id": 100,
+            "away_starter_id": 200,
         }
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(game, None, games_df=games_df)
@@ -387,9 +427,12 @@ class TestPointInTimePath:
         from datetime import date
 
         game = {
-            "home_team": "BOS", "away_team": "TOR", "season": 2025,
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2025,
             "game_date": date(2025, 10, 26),
-            "home_starter_id": 100, "away_starter_id": 200,
+            "home_starter_id": 100,
+            "away_starter_id": 200,
         }
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(game, None, games_df=games_df)
@@ -401,9 +444,12 @@ class TestPointInTimePath:
 
         # Set game_date to after only 4 games
         game = {
-            "home_team": "BOS", "away_team": "TOR", "season": 2025,
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2025,
             "game_date": date(2025, 10, 17),  # after games 1-4 only
-            "home_starter_id": 100, "away_starter_id": 200,
+            "home_starter_id": 100,
+            "away_starter_id": 200,
         }
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(game, None, games_df=games_df)
@@ -411,24 +457,32 @@ class TestPointInTimePath:
         # Goalie 100 has 4 starts before 10/17
         assert features["home_starter_games_started"] == pytest.approx(4.0)
 
-    def test_pit_path_fallback_no_game_date(self, games_df, ):
+    def test_pit_path_fallback_no_game_date(
+        self,
+        games_df,
+    ):
         """Without game_date, falls back to goalie_df."""
-        goalie_df = pd.DataFrame({
-            "player_id": [100, 200],
-            "team": ["BOS", "TOR"],
-            "season": [2025, 2025],
-            "games_played": [50, 50],
-            "games_started": [50, 50],
-            "save_pct": [0.920, 0.915],
-            "gaa": [2.40, 2.60],
-            "shutouts": [5, 3],
-            "saves": [1300, 1400],
-            "shots_against": [1413, 1530],
-            "goals_against": [113, 130],
-        })
+        goalie_df = pd.DataFrame(
+            {
+                "player_id": [100, 200],
+                "team": ["BOS", "TOR"],
+                "season": [2025, 2025],
+                "games_played": [50, 50],
+                "games_started": [50, 50],
+                "save_pct": [0.920, 0.915],
+                "gaa": [2.40, 2.60],
+                "shutouts": [5, 3],
+                "saves": [1300, 1400],
+                "shots_against": [1413, 1530],
+                "goals_against": [113, 130],
+            }
+        )
         game = {
-            "home_team": "BOS", "away_team": "TOR", "season": 2025,
-            "home_starter_id": 100, "away_starter_id": 200,
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2025,
+            "home_starter_id": 100,
+            "away_starter_id": 200,
             # no game_date
         }
         ext = GoaltendingFeatureExtractor()
@@ -441,7 +495,9 @@ class TestPointInTimePath:
         from datetime import date
 
         game = {
-            "home_team": "BOS", "away_team": "TOR", "season": 2025,
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2025,
             "game_date": date(2025, 10, 26),
             # no starter IDs
         }
@@ -462,30 +518,35 @@ class TestRollingFeatures:
 
         base = date(2025, 10, 10)
         n = 10
-        return pd.DataFrame({
-            "game_id": list(range(1, n + 1)),
-            "season": [2025] * n,
-            "game_date": [base + timedelta(days=2 * i) for i in range(n)],
-            "home_team": ["BOS"] * n,
-            "away_team": ["TOR"] * n,
-            # Goals against: first 5 games bad (3/game), last 5 good (1/game)
-            "home_score": [3] * n,
-            "away_score": [3, 3, 3, 3, 3, 1, 1, 1, 1, 1],
-            "home_shots": [30] * n,
-            "away_shots": [30] * n,
-            "home_starter_id": [100] * n,
-            "away_starter_id": [200] * n,
-            "game_state": ["OFF"] * n,
-        })
+        return pd.DataFrame(
+            {
+                "game_id": list(range(1, n + 1)),
+                "season": [2025] * n,
+                "game_date": [base + timedelta(days=2 * i) for i in range(n)],
+                "home_team": ["BOS"] * n,
+                "away_team": ["TOR"] * n,
+                # Goals against: first 5 games bad (3/game), last 5 good (1/game)
+                "home_score": [3] * n,
+                "away_score": [3, 3, 3, 3, 3, 1, 1, 1, 1, 1],
+                "home_shots": [30] * n,
+                "away_shots": [30] * n,
+                "home_starter_id": [100] * n,
+                "away_starter_id": [200] * n,
+                "game_state": ["OFF"] * n,
+            }
+        )
 
     def test_rolling_sv_pct(self, games_df_10):
         """6-game rolling SV% uses last 6 games only."""
         from datetime import date
 
         game = {
-            "home_team": "BOS", "away_team": "TOR", "season": 2025,
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2025,
             "game_date": date(2025, 10, 30),  # after all 10 games
-            "home_starter_id": 100, "away_starter_id": 200,
+            "home_starter_id": 100,
+            "away_starter_id": 200,
         }
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(game, None, games_df=games_df_10)
@@ -499,9 +560,12 @@ class TestRollingFeatures:
         from datetime import date
 
         game = {
-            "home_team": "BOS", "away_team": "TOR", "season": 2025,
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2025,
             "game_date": date(2025, 10, 30),
-            "home_starter_id": 100, "away_starter_id": 200,
+            "home_starter_id": 100,
+            "away_starter_id": 200,
         }
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(game, None, games_df=games_df_10)
@@ -514,9 +578,12 @@ class TestRollingFeatures:
         from datetime import date
 
         game = {
-            "home_team": "BOS", "away_team": "TOR", "season": 2025,
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2025,
             "game_date": date(2025, 10, 30),
-            "home_starter_id": 100, "away_starter_id": 200,
+            "home_starter_id": 100,
+            "away_starter_id": 200,
         }
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(game, None, games_df=games_df_10)
@@ -531,24 +598,29 @@ class TestRollingFeatures:
         """Rolling features are NaN when goalie has < 3 starts."""
         from datetime import date
 
-        games_df = pd.DataFrame({
-            "game_id": [1, 2],
-            "season": [2025, 2025],
-            "game_date": [date(2025, 10, 10), date(2025, 10, 12)],
-            "home_team": ["BOS", "BOS"],
-            "away_team": ["TOR", "TOR"],
-            "home_score": [3, 2],
-            "away_score": [2, 1],
-            "home_shots": [30, 28],
-            "away_shots": [27, 25],
-            "home_starter_id": [100, 100],
-            "away_starter_id": [200, 200],
-            "game_state": ["OFF", "OFF"],
-        })
+        games_df = pd.DataFrame(
+            {
+                "game_id": [1, 2],
+                "season": [2025, 2025],
+                "game_date": [date(2025, 10, 10), date(2025, 10, 12)],
+                "home_team": ["BOS", "BOS"],
+                "away_team": ["TOR", "TOR"],
+                "home_score": [3, 2],
+                "away_score": [2, 1],
+                "home_shots": [30, 28],
+                "away_shots": [27, 25],
+                "home_starter_id": [100, 100],
+                "away_starter_id": [200, 200],
+                "game_state": ["OFF", "OFF"],
+            }
+        )
         game = {
-            "home_team": "BOS", "away_team": "TOR", "season": 2025,
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2025,
             "game_date": date(2025, 10, 14),
-            "home_starter_id": 100, "away_starter_id": 200,
+            "home_starter_id": 100,
+            "away_starter_id": 200,
         }
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(game, None, games_df=games_df)
@@ -561,24 +633,29 @@ class TestRollingFeatures:
         """Base features still computed even when rolling is NaN."""
         from datetime import date
 
-        games_df = pd.DataFrame({
-            "game_id": [1, 2],
-            "season": [2025, 2025],
-            "game_date": [date(2025, 10, 10), date(2025, 10, 12)],
-            "home_team": ["BOS", "BOS"],
-            "away_team": ["TOR", "TOR"],
-            "home_score": [3, 2],
-            "away_score": [2, 1],
-            "home_shots": [30, 28],
-            "away_shots": [27, 25],
-            "home_starter_id": [100, 100],
-            "away_starter_id": [200, 200],
-            "game_state": ["OFF", "OFF"],
-        })
+        games_df = pd.DataFrame(
+            {
+                "game_id": [1, 2],
+                "season": [2025, 2025],
+                "game_date": [date(2025, 10, 10), date(2025, 10, 12)],
+                "home_team": ["BOS", "BOS"],
+                "away_team": ["TOR", "TOR"],
+                "home_score": [3, 2],
+                "away_score": [2, 1],
+                "home_shots": [30, 28],
+                "away_shots": [27, 25],
+                "home_starter_id": [100, 100],
+                "away_starter_id": [200, 200],
+                "game_state": ["OFF", "OFF"],
+            }
+        )
         game = {
-            "home_team": "BOS", "away_team": "TOR", "season": 2025,
+            "home_team": "BOS",
+            "away_team": "TOR",
+            "season": 2025,
             "game_date": date(2025, 10, 14),
-            "home_starter_id": 100, "away_starter_id": 200,
+            "home_starter_id": 100,
+            "away_starter_id": 200,
         }
         ext = GoaltendingFeatureExtractor()
         features = ext.extract(game, None, games_df=games_df)

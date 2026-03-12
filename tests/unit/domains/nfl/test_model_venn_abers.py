@@ -37,10 +37,14 @@ class TestNFLModelWithCalibrator:
 
         model = NFLPredictionModel()
         # Mock a loaded model
-        mock_xgb = type("MockXGB", (), {
-            "predict": lambda self, X: np.array([3.5]),
-            "predict_proba": lambda self, X: np.array([[0.35, 0.65]]),
-        })()
+        mock_xgb = type(
+            "MockXGB",
+            (),
+            {
+                "predict": lambda self, X: np.array([3.5]),
+                "predict_proba": lambda self, X: np.array([[0.35, 0.65]]),
+            },
+        )()
         model._spread_model = mock_xgb
         model._total_model = mock_xgb
         model._win_prob_model = mock_xgb
@@ -59,10 +63,14 @@ class TestNFLModelWithCalibrator:
         import numpy as np
 
         model = NFLPredictionModel()
-        mock_xgb = type("MockXGB", (), {
-            "predict": lambda self, X: np.array([3.5]),
-            "predict_proba": lambda self, X: np.array([[0.35, 0.65]]),
-        })()
+        mock_xgb = type(
+            "MockXGB",
+            (),
+            {
+                "predict": lambda self, X: np.array([3.5]),
+                "predict_proba": lambda self, X: np.array([[0.35, 0.65]]),
+            },
+        )()
         model._spread_model = mock_xgb
         model._total_model = mock_xgb
         model._win_prob_model = mock_xgb

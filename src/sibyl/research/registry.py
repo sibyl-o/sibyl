@@ -9,15 +9,31 @@ from pathlib import Path
 from typing import Any
 
 VALID_STATUSES = frozenset(
-    {"proposed", "evaluating", "implementing", "implemented", "rejected", "deferred",
-     "superseded"}
+    {"proposed", "evaluating", "implementing", "implemented", "rejected", "deferred", "superseded"}
 )
 VALID_CATEGORIES = frozenset(
-    {"calibration", "ensemble", "sizing", "drift", "regime", "execution",
-     "risk", "feature_selection", "feature_engineering", "backtesting",
-     "monitoring", "portfolio", "strategy",
-     "deep_learning", "microstructure", "llm_signals", "weather",
-     "equities", "sports", "infrastructure"}
+    {
+        "calibration",
+        "ensemble",
+        "sizing",
+        "drift",
+        "regime",
+        "execution",
+        "risk",
+        "feature_selection",
+        "feature_engineering",
+        "backtesting",
+        "monitoring",
+        "portfolio",
+        "strategy",
+        "deep_learning",
+        "microstructure",
+        "llm_signals",
+        "weather",
+        "equities",
+        "sports",
+        "infrastructure",
+    }
 )
 VALID_EFFORTS = frozenset({"low", "medium", "medium-high", "high"})
 VALID_EV_IMPACTS = frozenset({"marginal", "moderate", "significant"})
@@ -201,18 +217,11 @@ class ResearchRegistry:
         entry = self._entries.get(item_id)
         if entry is None:
             return []
-        return [
-            self._entries[dep_id]
-            for dep_id in entry.depends_on
-            if dep_id in self._entries
-        ]
+        return [self._entries[dep_id] for dep_id in entry.depends_on if dep_id in self._entries]
 
     def get_blocked_by(self, item_id: str) -> list[ResearchEntry]:
         """Get items that are blocked by this item."""
-        return [
-            e for e in self._entries.values()
-            if item_id in e.depends_on
-        ]
+        return [e for e in self._entries.values() if item_id in e.depends_on]
 
     def list_categories(self) -> list[str]:
         """Return sorted list of categories that have at least one entry."""
@@ -336,8 +345,7 @@ class ResearchRegistry:
         self._registry_dir.mkdir(parents=True, exist_ok=True)
         index_data: dict[str, Any] = {
             "categories": {
-                cat: cat_path.name
-                for cat, cat_path in sorted(self._category_files.items())
+                cat: cat_path.name for cat, cat_path in sorted(self._category_files.items())
             },
         }
         # Auto-compute stats from entries

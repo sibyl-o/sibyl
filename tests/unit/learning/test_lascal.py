@@ -38,9 +38,7 @@ class TestLaSCalRecalibratorShift:
 
         original = 0.6
         adjusted = recal.recalibrate(original)
-        assert adjusted > original, (
-            f"Bullish shift should increase p=0.6, got {adjusted}"
-        )
+        assert adjusted > original, f"Bullish shift should increase p=0.6, got {adjusted}"
 
     def test_shift_toward_0_decreases_high_prob(self):
         """Bearish shift: target_prior < source_prior decreases high-prob predictions."""
@@ -49,9 +47,7 @@ class TestLaSCalRecalibratorShift:
 
         original = 0.6
         adjusted = recal.recalibrate(original)
-        assert adjusted < original, (
-            f"Bearish shift should decrease p=0.6, got {adjusted}"
-        )
+        assert adjusted < original, f"Bearish shift should decrease p=0.6, got {adjusted}"
 
     def test_bullish_shift_on_low_prob(self):
         """Bullish shift also increases low-prob predictions."""
@@ -232,7 +228,7 @@ class TestLaSCalMathematicalProperties:
         for i in range(len(adjusted) - 1):
             assert adjusted[i] < adjusted[i + 1], (
                 f"Monotonicity violated: f({probs[i]})={adjusted[i]} "
-                f">= f({probs[i+1]})={adjusted[i+1]}"
+                f">= f({probs[i + 1]})={adjusted[i + 1]}"
             )
 
     def test_extreme_shift_magnitude(self):

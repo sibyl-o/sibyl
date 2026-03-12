@@ -71,23 +71,34 @@ class TestTrainerConfig:
 
 class TestSummarizeInsider:
     def test_empty_df_returns_none(self) -> None:
-        df = pd.DataFrame(columns=["date", "insider_name", "title",
-                                    "transaction_type", "shares", "price",
-                                    "value", "shares_owned_after"])
+        df = pd.DataFrame(
+            columns=[
+                "date",
+                "insider_name",
+                "title",
+                "transaction_type",
+                "shares",
+                "price",
+                "value",
+                "shares_owned_after",
+            ]
+        )
         result = EquitiesModelTrainer._summarize_insider(df)
         assert result is None
 
     def test_basic_summary(self) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01", "2026-01-05"], utc=True),
-            "insider_name": ["Alice", "Bob"],
-            "title": ["CEO", "CFO"],
-            "transaction_type": ["P", "S"],
-            "shares": [1000, 500],
-            "price": [100.0, 105.0],
-            "value": [100_000.0, 52_500.0],
-            "shares_owned_after": [10_000, 5_000],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01", "2026-01-05"], utc=True),
+                "insider_name": ["Alice", "Bob"],
+                "title": ["CEO", "CFO"],
+                "transaction_type": ["P", "S"],
+                "shares": [1000, 500],
+                "price": [100.0, 105.0],
+                "value": [100_000.0, 52_500.0],
+                "shares_owned_after": [10_000, 5_000],
+            }
+        )
         result = EquitiesModelTrainer._summarize_insider(df)
         assert result is not None
         # Now returns InsiderFetcher.compute_insider_signals keys
@@ -149,14 +160,16 @@ class TestBuildFeatureMatrixNewData:
         # Price data needs enough rows
         n = 100
         dates = pd.date_range("2024-01-01", periods=n, freq="B", tz="UTC")
-        prices_df = pd.DataFrame({
-            "date": dates,
-            "open": np.random.default_rng(42).uniform(90, 110, n),
-            "high": np.random.default_rng(42).uniform(100, 120, n),
-            "low": np.random.default_rng(42).uniform(80, 100, n),
-            "close": np.random.default_rng(42).uniform(90, 110, n),
-            "volume": np.random.default_rng(42).uniform(1e6, 5e6, n),
-        })
+        prices_df = pd.DataFrame(
+            {
+                "date": dates,
+                "open": np.random.default_rng(42).uniform(90, 110, n),
+                "high": np.random.default_rng(42).uniform(100, 120, n),
+                "low": np.random.default_rng(42).uniform(80, 100, n),
+                "close": np.random.default_rng(42).uniform(90, 110, n),
+                "volume": np.random.default_rng(42).uniform(1e6, 5e6, n),
+            }
+        )
         mock_store.load_prices.return_value = prices_df
         mock_store.load_fundamentals.return_value = pd.DataFrame()
         mock_store.load_earnings.return_value = pd.DataFrame()
@@ -195,14 +208,16 @@ class TestBuildFeatureMatrixNewData:
         n = 100
         dates = pd.date_range("2024-01-01", periods=n, freq="B", tz="UTC")
         rng = np.random.default_rng(42)
-        prices_df = pd.DataFrame({
-            "date": dates,
-            "open": rng.uniform(90, 110, n),
-            "high": rng.uniform(100, 120, n),
-            "low": rng.uniform(80, 100, n),
-            "close": 100.0 + np.cumsum(rng.standard_normal(n) * 0.5),
-            "volume": rng.uniform(1e6, 5e6, n),
-        })
+        prices_df = pd.DataFrame(
+            {
+                "date": dates,
+                "open": rng.uniform(90, 110, n),
+                "high": rng.uniform(100, 120, n),
+                "low": rng.uniform(80, 100, n),
+                "close": 100.0 + np.cumsum(rng.standard_normal(n) * 0.5),
+                "volume": rng.uniform(1e6, 5e6, n),
+            }
+        )
         mock_store.load_prices.return_value = prices_df
         mock_store.load_fundamentals.return_value = pd.DataFrame()
         mock_store.load_earnings.return_value = pd.DataFrame()
@@ -210,14 +225,16 @@ class TestBuildFeatureMatrixNewData:
         mock_store.load_analyses.return_value = pd.DataFrame()
 
         # Provide news data so compute_news_signals gets called
-        news_df = pd.DataFrame({
-            "date": pd.to_datetime(["2024-03-01", "2024-06-01"], utc=True),
-            "title": ["Good news", "Bad news"],
-            "source": ["Reuters", "Bloomberg"],
-            "description": ["desc1", "desc2"],
-            "sentiment": [1.0, -1.0],
-            "keywords": ["tech", "market"],
-        })
+        news_df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2024-03-01", "2024-06-01"], utc=True),
+                "title": ["Good news", "Bad news"],
+                "source": ["Reuters", "Bloomberg"],
+                "description": ["desc1", "desc2"],
+                "sentiment": [1.0, -1.0],
+                "keywords": ["tech", "market"],
+            }
+        )
         mock_store.load_news.return_value = news_df
 
         # Others empty
@@ -231,9 +248,7 @@ class TestBuildFeatureMatrixNewData:
         mock_universe.get_tickers.return_value = ["AAPL"]
 
         # Patch the extractor to capture calls (imported inside method body)
-        with patch(
-            "sibyl.domains.equities.extractor.EquitiesFeatureExtractor"
-        ) as MockExtractor:
+        with patch("sibyl.domains.equities.extractor.EquitiesFeatureExtractor") as MockExtractor:
             mock_ext_instance = MagicMock()
             mock_ext_instance.extract.return_value = {"feat_a": 1.0}
             MockExtractor.return_value = mock_ext_instance
@@ -295,14 +310,16 @@ class TestTrainerNewDataLoading:
         n = 100
         dates = pd.date_range("2024-01-01", periods=n, freq="B", tz="UTC")
         rng = np.random.default_rng(42)
-        prices_df = pd.DataFrame({
-            "date": dates,
-            "open": rng.uniform(90, 110, n),
-            "high": rng.uniform(100, 120, n),
-            "low": rng.uniform(80, 100, n),
-            "close": 100.0 + np.cumsum(rng.standard_normal(n) * 0.5),
-            "volume": rng.uniform(1e6, 5e6, n),
-        })
+        prices_df = pd.DataFrame(
+            {
+                "date": dates,
+                "open": rng.uniform(90, 110, n),
+                "high": rng.uniform(100, 120, n),
+                "low": rng.uniform(80, 100, n),
+                "close": 100.0 + np.cumsum(rng.standard_normal(n) * 0.5),
+                "volume": rng.uniform(1e6, 5e6, n),
+            }
+        )
         mock_store.load_prices.return_value = prices_df
         mock_store.load_fundamentals.return_value = pd.DataFrame()
         mock_store.load_earnings.return_value = pd.DataFrame()
@@ -338,31 +355,60 @@ class TestWeeklySampling:
     """Verify sample_frequency_days subsamples the date loop."""
 
     def _make_store_and_universe(
-        self, n_days: int = 200, n_tickers: int = 1,
+        self,
+        n_days: int = 200,
+        n_tickers: int = 1,
     ) -> tuple[MagicMock, MagicMock]:
         """Helper to create mock store/universe with price data."""
         mock_store = MagicMock()
         rng = np.random.default_rng(42)
         dates = pd.date_range("2023-01-01", periods=n_days, freq="B", tz="UTC")
-        prices_df = pd.DataFrame({
-            "date": dates,
-            "open": rng.uniform(90, 110, n_days),
-            "high": rng.uniform(100, 120, n_days),
-            "low": rng.uniform(80, 100, n_days),
-            "close": 100.0 + np.cumsum(rng.standard_normal(n_days) * 0.5),
-            "volume": rng.uniform(1e6, 5e6, n_days),
-        })
+        prices_df = pd.DataFrame(
+            {
+                "date": dates,
+                "open": rng.uniform(90, 110, n_days),
+                "high": rng.uniform(100, 120, n_days),
+                "low": rng.uniform(80, 100, n_days),
+                "close": 100.0 + np.cumsum(rng.standard_normal(n_days) * 0.5),
+                "volume": rng.uniform(1e6, 5e6, n_days),
+            }
+        )
         prices_df = prices_df.sort_values("date").reset_index(drop=True)
         # Return prices for test tickers but empty for SPY/sector ETFs
         # to skip regime provider fitting (HMM can hang on synthetic data)
-        _skip = {"SPY", "XLK", "XLF", "XLE", "XLV", "XLI", "XLY", "XLP", "XLU", "XLRE", "XLC", "XLB"}
-        mock_store.load_prices.side_effect = lambda t, **kwargs: pd.DataFrame() if t in _skip else prices_df
+        _skip = {
+            "SPY",
+            "XLK",
+            "XLF",
+            "XLE",
+            "XLV",
+            "XLI",
+            "XLY",
+            "XLP",
+            "XLU",
+            "XLRE",
+            "XLC",
+            "XLB",
+        }
+        mock_store.load_prices.side_effect = lambda t, **kwargs: (
+            pd.DataFrame() if t in _skip else prices_df
+        )
         for attr in [
-            "load_fundamentals", "load_earnings", "load_insider_txns",
-            "load_analyses", "load_news", "load_institutional",
-            "load_short_interest", "load_estimates", "load_options_flow",
-            "load_congressional", "load_price_targets", "load_financial_scores",
-            "load_peers", "load_grades", "load_growth",
+            "load_fundamentals",
+            "load_earnings",
+            "load_insider_txns",
+            "load_analyses",
+            "load_news",
+            "load_institutional",
+            "load_short_interest",
+            "load_estimates",
+            "load_options_flow",
+            "load_congressional",
+            "load_price_targets",
+            "load_financial_scores",
+            "load_peers",
+            "load_grades",
+            "load_growth",
         ]:
             getattr(mock_store, attr).side_effect = lambda t, **kwargs: pd.DataFrame()
 
@@ -423,7 +469,8 @@ class TestNaNColumnPruning:
         """Columns that are 100% NaN should be dropped."""
         trainer = EquitiesModelTrainer(
             config=EquitiesTrainerConfig(
-                nan_threshold=0.90, use_boruta=False,
+                nan_threshold=0.90,
+                use_boruta=False,
             ),
         )
         n = 100
@@ -431,13 +478,16 @@ class TestNaNColumnPruning:
         dates = pd.date_range("2024-01-01", periods=n, freq="B", tz="UTC")
         tickers = [f"T{i % 5:02d}" for i in range(n)]
 
-        feature_df = pd.DataFrame({
-            "good_feat": rng.standard_normal(n),
-            "sparse_feat": [np.nan] * n,
-            "mostly_nan": [np.nan] * 95 + list(rng.standard_normal(5)),
-        })
+        feature_df = pd.DataFrame(
+            {
+                "good_feat": rng.standard_normal(n),
+                "sparse_feat": [np.nan] * n,
+                "mostly_nan": [np.nan] * 95 + list(rng.standard_normal(5)),
+            }
+        )
         feature_df.index = pd.MultiIndex.from_arrays(
-            [tickers, dates], names=["ticker", "date"],
+            [tickers, dates],
+            names=["ticker", "date"],
         )
         target = pd.Series(rng.uniform(0, 1, n), index=feature_df.index)
 
@@ -470,16 +520,18 @@ class TestSummarizeInsiderKeyAlignment:
 
     def test_returns_compute_insider_signals_keys(self) -> None:
         """Keys must match InsiderFetcher.compute_insider_signals output."""
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01", "2026-01-05"], utc=True),
-            "insider_name": ["Alice", "Bob"],
-            "title": ["CEO", "Director"],
-            "transaction_type": ["P", "S"],
-            "shares": [1000, 500],
-            "price": [100.0, 105.0],
-            "value": [100_000.0, 52_500.0],
-            "shares_owned_after": [10_000, 5_000],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01", "2026-01-05"], utc=True),
+                "insider_name": ["Alice", "Bob"],
+                "title": ["CEO", "Director"],
+                "transaction_type": ["P", "S"],
+                "shares": [1000, 500],
+                "price": [100.0, 105.0],
+                "value": [100_000.0, 52_500.0],
+                "shares_owned_after": [10_000, 5_000],
+            }
+        )
         result = EquitiesModelTrainer._summarize_insider(df)
         assert result is not None
 
@@ -495,15 +547,17 @@ class TestSummarizeInsiderKeyAlignment:
 
     def test_purchase_type_normalized(self) -> None:
         """FMP 'P' → 'buy' normalization."""
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-03"], utc=True),
-            "insider_name": ["A", "B", "C"],
-            "title": ["CEO", "CFO", "COO"],
-            "transaction_type": ["P", "P", "P"],
-            "shares": [100, 200, 300],
-            "price": [10.0, 10.0, 10.0],
-            "value": [1000.0, 2000.0, 3000.0],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-03"], utc=True),
+                "insider_name": ["A", "B", "C"],
+                "title": ["CEO", "CFO", "COO"],
+                "transaction_type": ["P", "P", "P"],
+                "shares": [100, 200, 300],
+                "price": [10.0, 10.0, 10.0],
+                "value": [1000.0, 2000.0, 3000.0],
+            }
+        )
         result = EquitiesModelTrainer._summarize_insider(df)
         assert result is not None
         assert result["net_insider_buys_90d"] == 3
@@ -512,15 +566,17 @@ class TestSummarizeInsiderKeyAlignment:
 
     def test_sell_type_normalized(self) -> None:
         """FMP 'S' → 'sell' normalization."""
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "insider_name": ["Alice"],
-            "title": ["CEO"],
-            "transaction_type": ["S"],
-            "shares": [500],
-            "price": [50.0],
-            "value": [25_000.0],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "insider_name": ["Alice"],
+                "title": ["CEO"],
+                "transaction_type": ["S"],
+                "shares": [500],
+                "price": [50.0],
+                "value": [25_000.0],
+            }
+        )
         result = EquitiesModelTrainer._summarize_insider(df)
         assert result is not None
         assert result["net_insider_buys_90d"] == -1
@@ -529,15 +585,17 @@ class TestSummarizeInsiderKeyAlignment:
 
     def test_recency_days_computed(self) -> None:
         """recency_days = days between most recent buy and data end."""
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01", "2026-01-10"], utc=True),
-            "insider_name": ["A", "B"],
-            "title": ["CEO", "CFO"],
-            "transaction_type": ["P", "S"],
-            "shares": [100, 200],
-            "price": [10.0, 10.0],
-            "value": [1000.0, 2000.0],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01", "2026-01-10"], utc=True),
+                "insider_name": ["A", "B"],
+                "title": ["CEO", "CFO"],
+                "transaction_type": ["P", "S"],
+                "shares": [100, 200],
+                "price": [10.0, 10.0],
+                "value": [1000.0, 2000.0],
+            }
+        )
         result = EquitiesModelTrainer._summarize_insider(df)
         assert result is not None
         # Most recent buy is 2026-01-01, data end is 2026-01-10 → 9 days
@@ -553,6 +611,7 @@ class TestGradesMethodName:
     def test_compute_grades_signals_exists(self) -> None:
         """GradesFetcher has compute_grades_signals (plural), not compute_grade_signals."""
         from sibyl.domains.equities.data.grades_fetcher import GradesFetcher
+
         assert hasattr(GradesFetcher, "compute_grades_signals")
         assert not hasattr(GradesFetcher, "compute_grade_signals")
 
@@ -565,25 +624,33 @@ class TestGradesMethodName:
 class TestSectorRelativeFeatures:
     def test_adds_10_columns(self) -> None:
         """Should add 10 sr_* columns."""
-        df = pd.DataFrame({
-            "ticker": ["AAPL", "MSFT", "GOOGL", "AMZN", "META",
-                        "JPM", "BAC", "GS", "MS", "C"],
-            "date": pd.to_datetime("2026-01-01"),
-            "pe_ratio": [25, 30, 22, 50, 20, 10, 8, 12, 11, 9],
-            "pb_ratio": [10, 12, 8, 15, 9, 1.5, 1.2, 1.8, 1.4, 1.1],
-            "ev_ebitda": [20, 25, 18, 40, 16, 8, 6, 10, 9, 7],
-            "roic": [0.3, 0.25, 0.2, 0.15, 0.35, 0.12, 0.10, 0.14, 0.11, 0.09],
-            "roe": [0.4, 0.3, 0.25, 0.2, 0.45, 0.15, 0.12, 0.18, 0.14, 0.10],
-            "gross_margin": [0.6, 0.65, 0.55, 0.4, 0.7, 0.5, 0.45, 0.55, 0.48, 0.42],
-            "operating_margin": [0.3, 0.35, 0.25, 0.15, 0.4, 0.3, 0.25, 0.35, 0.28, 0.22],
-            "debt_to_equity": [0.5, 0.4, 0.3, 0.8, 0.2, 2.0, 2.5, 1.8, 2.2, 2.8],
-            "revenue_growth_yoy": [0.1, 0.15, 0.08, 0.2, 0.12, 0.05, 0.03, 0.07, 0.04, 0.02],
-            "ret_3m": [0.05, 0.08, 0.03, 0.12, 0.06, 0.02, -0.01, 0.04, 0.01, -0.02],
-        })
+        df = pd.DataFrame(
+            {
+                "ticker": ["AAPL", "MSFT", "GOOGL", "AMZN", "META", "JPM", "BAC", "GS", "MS", "C"],
+                "date": pd.to_datetime("2026-01-01"),
+                "pe_ratio": [25, 30, 22, 50, 20, 10, 8, 12, 11, 9],
+                "pb_ratio": [10, 12, 8, 15, 9, 1.5, 1.2, 1.8, 1.4, 1.1],
+                "ev_ebitda": [20, 25, 18, 40, 16, 8, 6, 10, 9, 7],
+                "roic": [0.3, 0.25, 0.2, 0.15, 0.35, 0.12, 0.10, 0.14, 0.11, 0.09],
+                "roe": [0.4, 0.3, 0.25, 0.2, 0.45, 0.15, 0.12, 0.18, 0.14, 0.10],
+                "gross_margin": [0.6, 0.65, 0.55, 0.4, 0.7, 0.5, 0.45, 0.55, 0.48, 0.42],
+                "operating_margin": [0.3, 0.35, 0.25, 0.15, 0.4, 0.3, 0.25, 0.35, 0.28, 0.22],
+                "debt_to_equity": [0.5, 0.4, 0.3, 0.8, 0.2, 2.0, 2.5, 1.8, 2.2, 2.8],
+                "revenue_growth_yoy": [0.1, 0.15, 0.08, 0.2, 0.12, 0.05, 0.03, 0.07, 0.04, 0.02],
+                "ret_3m": [0.05, 0.08, 0.03, 0.12, 0.06, 0.02, -0.01, 0.04, 0.01, -0.02],
+            }
+        )
         sector_map = {
-            "AAPL": "IT", "MSFT": "IT", "GOOGL": "IT", "AMZN": "IT", "META": "IT",
-            "JPM": "Financials", "BAC": "Financials", "GS": "Financials",
-            "MS": "Financials", "C": "Financials",
+            "AAPL": "IT",
+            "MSFT": "IT",
+            "GOOGL": "IT",
+            "AMZN": "IT",
+            "META": "IT",
+            "JPM": "Financials",
+            "BAC": "Financials",
+            "GS": "Financials",
+            "MS": "Financials",
+            "C": "Financials",
         }
         result = EquitiesModelTrainer._add_sector_relative_features(df, sector_map)
         sr_cols = [c for c in result.columns if c.startswith("sr_")]
@@ -591,11 +658,13 @@ class TestSectorRelativeFeatures:
 
     def test_sector_median_subtraction(self) -> None:
         """Sector-relative should be value - sector median."""
-        df = pd.DataFrame({
-            "ticker": ["A", "B", "C", "D", "E"],
-            "date": pd.to_datetime("2026-01-01"),
-            "pe_ratio": [10.0, 20.0, 30.0, 40.0, 50.0],
-        })
+        df = pd.DataFrame(
+            {
+                "ticker": ["A", "B", "C", "D", "E"],
+                "date": pd.to_datetime("2026-01-01"),
+                "pe_ratio": [10.0, 20.0, 30.0, 40.0, 50.0],
+            }
+        )
         sector_map = {"A": "X", "B": "X", "C": "X", "D": "X", "E": "X"}
         result = EquitiesModelTrainer._add_sector_relative_features(df, sector_map)
         # Median of [10, 20, 30, 40, 50] = 30
@@ -605,21 +674,25 @@ class TestSectorRelativeFeatures:
 
     def test_small_sector_skipped(self) -> None:
         """Sectors with <5 tickers get NaN sector-relative features."""
-        df = pd.DataFrame({
-            "ticker": ["A", "B", "C"],
-            "date": pd.to_datetime("2026-01-01"),
-            "pe_ratio": [10.0, 20.0, 30.0],
-        })
+        df = pd.DataFrame(
+            {
+                "ticker": ["A", "B", "C"],
+                "date": pd.to_datetime("2026-01-01"),
+                "pe_ratio": [10.0, 20.0, 30.0],
+            }
+        )
         sector_map = {"A": "X", "B": "X", "C": "X"}
         result = EquitiesModelTrainer._add_sector_relative_features(df, sector_map)
         assert np.isnan(result["sr_pe_ratio"]).all()
 
     def test_missing_base_feature_is_nan(self) -> None:
         """If a base feature doesn't exist, sr_ column is all NaN."""
-        df = pd.DataFrame({
-            "ticker": ["A", "B", "C", "D", "E"],
-            "date": pd.to_datetime("2026-01-01"),
-        })
+        df = pd.DataFrame(
+            {
+                "ticker": ["A", "B", "C", "D", "E"],
+                "date": pd.to_datetime("2026-01-01"),
+            }
+        )
         sector_map = {"A": "X", "B": "X", "C": "X", "D": "X", "E": "X"}
         result = EquitiesModelTrainer._add_sector_relative_features(df, sector_map)
         assert np.isnan(result["sr_pe_ratio"]).all()

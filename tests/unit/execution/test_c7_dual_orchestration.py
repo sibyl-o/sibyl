@@ -371,16 +371,23 @@ class TestArbOrchestrator:
 
         # Populate registry with a matched entry
         canonical = CanonicalContract(
-            asset="BTC", strike=100000, expiry_date="2026-03-01", direction="above",
+            asset="BTC",
+            strike=100000,
+            expiry_date="2026-03-01",
+            direction="above",
         )
         entry = UnifiedContractEntry(canonical=canonical)
         entry.exchanges["kalshi"] = ExchangeContractInfo(
-            exchange="kalshi", contract_id="KXBTC-100K",
-            price_yes_cents=40, price_no_cents=60,
+            exchange="kalshi",
+            contract_id="KXBTC-100K",
+            price_yes_cents=40,
+            price_no_cents=60,
         )
         entry.exchanges["polymarket"] = ExchangeContractInfo(
-            exchange="polymarket", contract_id="0xabc",
-            price_yes_cents=55, price_no_cents=45,
+            exchange="polymarket",
+            contract_id="0xabc",
+            price_yes_cents=55,
+            price_no_cents=45,
         )
         registry._entries[canonical.match_key] = entry
         registry._exchange_id_map["KXBTC-100K"] = canonical.match_key
@@ -412,14 +419,23 @@ class TestArbOrchestrator:
 
         # Populate registry
         canonical = CanonicalContract(
-            asset="BTC", strike=100000, expiry_date="2026-03-01", direction="above",
+            asset="BTC",
+            strike=100000,
+            expiry_date="2026-03-01",
+            direction="above",
         )
         entry = UnifiedContractEntry(canonical=canonical)
         entry.exchanges["kalshi"] = ExchangeContractInfo(
-            exchange="kalshi", contract_id="K1", price_yes_cents=40, price_no_cents=60,
+            exchange="kalshi",
+            contract_id="K1",
+            price_yes_cents=40,
+            price_no_cents=60,
         )
         entry.exchanges["polymarket"] = ExchangeContractInfo(
-            exchange="polymarket", contract_id="P1", price_yes_cents=55, price_no_cents=45,
+            exchange="polymarket",
+            contract_id="P1",
+            price_yes_cents=55,
+            price_no_cents=45,
         )
         registry._entries[canonical.match_key] = entry
         registry._exchange_id_map["K1"] = canonical.match_key
@@ -443,14 +459,23 @@ class TestArbOrchestrator:
 
         # Populate registry
         canonical = CanonicalContract(
-            asset="ETH", strike=5000, expiry_date="2026-03-01", direction="above",
+            asset="ETH",
+            strike=5000,
+            expiry_date="2026-03-01",
+            direction="above",
         )
         entry = UnifiedContractEntry(canonical=canonical)
         entry.exchanges["kalshi"] = ExchangeContractInfo(
-            exchange="kalshi", contract_id="K2", price_yes_cents=30, price_no_cents=70,
+            exchange="kalshi",
+            contract_id="K2",
+            price_yes_cents=30,
+            price_no_cents=70,
         )
         entry.exchanges["polymarket"] = ExchangeContractInfo(
-            exchange="polymarket", contract_id="P2", price_yes_cents=50, price_no_cents=50,
+            exchange="polymarket",
+            contract_id="P2",
+            price_yes_cents=50,
+            price_no_cents=50,
         )
         registry._entries[canonical.match_key] = entry
         registry._exchange_id_map["K2"] = canonical.match_key
@@ -521,16 +546,23 @@ class TestArbOrchestrator:
         """UnifiedContractEntry → MatchedContract conversion works."""
         orch, *_ = self._make_orchestrator()
         canonical = CanonicalContract(
-            asset="BTC", strike=100000, expiry_date="2026-03-01", direction="above",
+            asset="BTC",
+            strike=100000,
+            expiry_date="2026-03-01",
+            direction="above",
         )
         entry = UnifiedContractEntry(canonical=canonical)
         entry.exchanges["kalshi"] = ExchangeContractInfo(
-            exchange="kalshi", contract_id="K-TICK",
-            price_yes_cents=40, price_no_cents=60,
+            exchange="kalshi",
+            contract_id="K-TICK",
+            price_yes_cents=40,
+            price_no_cents=60,
         )
         entry.exchanges["polymarket"] = ExchangeContractInfo(
-            exchange="polymarket", contract_id="0xpoly",
-            price_yes_cents=55, price_no_cents=45,
+            exchange="polymarket",
+            contract_id="0xpoly",
+            price_yes_cents=55,
+            price_no_cents=45,
         )
 
         result = orch._to_matched_contracts([entry])
@@ -546,12 +578,17 @@ class TestArbOrchestrator:
         """Entries missing one exchange are skipped."""
         orch, *_ = self._make_orchestrator()
         canonical = CanonicalContract(
-            asset="BTC", strike=100000, expiry_date="2026-03-01", direction="above",
+            asset="BTC",
+            strike=100000,
+            expiry_date="2026-03-01",
+            direction="above",
         )
         entry = UnifiedContractEntry(canonical=canonical)
         entry.exchanges["kalshi"] = ExchangeContractInfo(
-            exchange="kalshi", contract_id="K1",
-            price_yes_cents=40, price_no_cents=60,
+            exchange="kalshi",
+            contract_id="K1",
+            price_yes_cents=40,
+            price_no_cents=60,
         )
         # No polymarket entry
         result = orch._to_matched_contracts([entry])
@@ -584,6 +621,7 @@ class TestArbOrchestrator:
         orch._on_fill_callback(order, signal)
         # The callback creates a task; need to let the event loop process it
         import asyncio
+
         await asyncio.sleep(0.01)
         strategy.on_fill.assert_awaited_once()
 
@@ -640,6 +678,7 @@ class TestFactory:
             mock_clt.return_value = mock_trader
 
             from sibyl.cli.factory import create_arb_trader
+
             trader, orch = create_arb_trader(cfg, paper=True)
 
             assert trader is mock_trader
@@ -665,6 +704,7 @@ class TestFactory:
             mock_cmc.return_value = MagicMock()
 
             from sibyl.cli.factory import create_arb_trader
+
             trader, orch = create_arb_trader(cfg, paper=True)
 
             assert trader is mock_trader
@@ -691,6 +731,7 @@ class TestFactory:
             mock_cmc.return_value = MagicMock()
 
             from sibyl.cli.factory import create_arb_trader
+
             trader, orch = create_arb_trader(cfg, paper=True)
 
             assert orch._config.scan_interval_seconds == 30.0
@@ -703,6 +744,7 @@ class TestFactory:
         import inspect
 
         from sibyl.cli.factory import create_live_trader
+
         sig = inspect.signature(create_live_trader)
         params = list(sig.parameters.keys())
         assert "config" in params
@@ -725,13 +767,18 @@ class TestResearchRegistry:
         """Load the research registry."""
         registry_dir = Path(__file__).resolve().parents[3] / "research"
         from sibyl.research.registry import ResearchRegistry
+
         reg = ResearchRegistry(registry_dir=str(registry_dir))
-        return {eid: {
-            "status": e.status, "category": e.category,
-            "implemented_in_session": e.implemented_in_session,
-            "code_targets": [{"file": t.get("file", "")} for t in (e.code_targets or [])],
-            "domains": e.domains or [],
-        } for eid, e in reg._entries.items()}
+        return {
+            eid: {
+                "status": e.status,
+                "category": e.category,
+                "implemented_in_session": e.implemented_in_session,
+                "code_targets": [{"file": t.get("file", "")} for t in (e.code_targets or [])],
+                "domains": e.domains or [],
+            }
+            for eid, e in reg._entries.items()
+        }
 
     def test_thompson_strategy_implemented(self, registry_data):
         """thompson-strategy should be implemented (C4)."""
@@ -739,40 +786,28 @@ class TestResearchRegistry:
         assert entry["status"] == "implemented"
         assert entry["implemented_in_session"] == "C4"
         # Code target should point to actual file
-        assert any(
-            "thompson_selector.py" in t["file"]
-            for t in entry["code_targets"]
-        )
+        assert any("thompson_selector.py" in t["file"] for t in entry["code_targets"])
 
     def test_boruta_shap_implemented(self, registry_data):
         """boruta-shap should be implemented (C5)."""
         entry = registry_data["boruta-shap"]
         assert entry["status"] == "implemented"
         assert entry["implemented_in_session"] == "C5"
-        assert any(
-            "boruta_shap.py" in t["file"]
-            for t in entry["code_targets"]
-        )
+        assert any("boruta_shap.py" in t["file"] for t in entry["code_targets"])
 
     def test_meta_labeling_implemented(self, registry_data):
         """meta-labeling should be implemented (C3)."""
         entry = registry_data["meta-labeling"]
         assert entry["status"] == "implemented"
         assert entry["implemented_in_session"] == "C3"
-        assert any(
-            "meta_labeler.py" in t["file"]
-            for t in entry["code_targets"]
-        )
+        assert any("meta_labeler.py" in t["file"] for t in entry["code_targets"])
 
     def test_glicko2_implemented(self, registry_data):
         """glicko2-ratings should be implemented (B3)."""
         entry = registry_data["glicko2-ratings"]
         assert entry["status"] == "implemented"
         assert entry["implemented_in_session"] == "B3"
-        assert any(
-            "glicko2.py" in t["file"]
-            for t in entry["code_targets"]
-        )
+        assert any("glicko2.py" in t["file"] for t in entry["code_targets"])
 
     def test_cross_exchange_arb_entry_exists(self, registry_data):
         """cross-exchange-arb entry should exist."""

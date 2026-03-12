@@ -141,7 +141,10 @@ class TFTTrainer:
         # Build sliding windows
         with log_timing(logger, "sequence_build"):
             X_seq, y_seq = self._build_sequences(
-                df_sorted, feature_cols, label_col, lookback,
+                df_sorted,
+                feature_cols,
+                label_col,
+                lookback,
             )
 
         if len(X_seq) < 10:
@@ -157,11 +160,13 @@ class TFTTrainer:
         device = get_device()
 
         X_train = torch.nan_to_num(
-            torch.from_numpy(X_seq[:n_train].astype(np.float32)), nan=0.0,
+            torch.from_numpy(X_seq[:n_train].astype(np.float32)),
+            nan=0.0,
         )
         y_train = torch.from_numpy(y_seq[:n_train].astype(np.float32))
         X_val = torch.nan_to_num(
-            torch.from_numpy(X_seq[n_train:].astype(np.float32)), nan=0.0,
+            torch.from_numpy(X_seq[n_train:].astype(np.float32)),
+            nan=0.0,
         )
         y_val = torch.from_numpy(y_seq[n_train:].astype(np.float32))
 
@@ -259,13 +264,17 @@ class TFTTrainer:
                 if (epoch + 1) % 10 == 0:
                     logger.info(
                         "TFT epoch %d/%d: train_loss=%.4f, val_loss=%.4f",
-                        epoch + 1, n_epochs, avg_train_loss, val_loss,
+                        epoch + 1,
+                        n_epochs,
+                        avg_train_loss,
+                        val_loss,
                     )
 
                 if patience_counter >= patience:
                     logger.info(
                         "TFT early stopping at epoch %d (patience=%d)",
-                        epoch + 1, patience,
+                        epoch + 1,
+                        patience,
                     )
                     break
 
@@ -284,9 +293,11 @@ class TFTTrainer:
         model._net.to("cpu")
 
         logger.info(
-            "TFT training complete: %d sequences, %d epochs, "
-            "val_loss=%.4f, val_acc=%.3f",
-            n_train, epoch + 1, best_val_loss, val_acc,
+            "TFT training complete: %d sequences, %d epochs, val_loss=%.4f, val_acc=%.3f",
+            n_train,
+            epoch + 1,
+            best_val_loss,
+            val_acc,
         )
 
         return model

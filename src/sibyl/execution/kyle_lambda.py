@@ -158,8 +158,8 @@ class KyleLambda:
         X = np.empty((n, 2), dtype=np.float64)
         for i, (dp, sv) in enumerate(self._buffer):
             y[i] = dp
-            X[i, 0] = 1.0   # intercept
-            X[i, 1] = sv     # signed volume
+            X[i, 0] = 1.0  # intercept
+            X[i, 1] = sv  # signed volume
 
         # Ridge OLS: beta = (X'X + reg*I)^{-1} X'y
         XtX = X.T @ X

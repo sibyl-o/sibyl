@@ -40,8 +40,7 @@ class EstimatesFetcher:
     def _require_key(self) -> str:
         if not self._api_key:
             raise ValueError(
-                "FMP_API_KEY is required. "
-                "Get a key at https://financialmodelingprep.com"
+                "FMP_API_KEY is required. Get a key at https://financialmodelingprep.com"
             )
         return self._api_key
 
@@ -87,16 +86,18 @@ class EstimatesFetcher:
 
         results = []
         for entry in data:
-            results.append({
-                "date": entry.get("date", ""),
-                "estimated_eps_avg": entry.get("estimatedEpsAvg"),
-                "estimated_revenue_avg": entry.get("estimatedRevenueAvg"),
-                "number_of_analysts": entry.get("numberAnalystEstimatedEps"),
-                "estimated_eps_low": entry.get("estimatedEpsLow"),
-                "estimated_eps_high": entry.get("estimatedEpsHigh"),
-                "estimated_revenue_low": entry.get("estimatedRevenueLow"),
-                "estimated_revenue_high": entry.get("estimatedRevenueHigh"),
-            })
+            results.append(
+                {
+                    "date": entry.get("date", ""),
+                    "estimated_eps_avg": entry.get("estimatedEpsAvg"),
+                    "estimated_revenue_avg": entry.get("estimatedRevenueAvg"),
+                    "number_of_analysts": entry.get("numberAnalystEstimatedEps"),
+                    "estimated_eps_low": entry.get("estimatedEpsLow"),
+                    "estimated_eps_high": entry.get("estimatedEpsHigh"),
+                    "estimated_revenue_low": entry.get("estimatedRevenueLow"),
+                    "estimated_revenue_high": entry.get("estimatedRevenueHigh"),
+                }
+            )
 
         logger.info("Fetched %d analyst estimate records for %s", len(results), ticker)
         return results

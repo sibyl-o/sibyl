@@ -334,9 +334,7 @@ class MLBIngestion:
                     ON CONFLICT (season, player_id) DO NOTHING
                 """
                 self._db.execute_many_dicts(query, batting_rows)
-                logger.info(
-                    "Inserted %d batting stats for season %d", len(batting_rows), season
-                )
+                logger.info("Inserted %d batting stats for season %d", len(batting_rows), season)
                 total += len(batting_rows)
 
         # ---- Pitching ----
@@ -357,9 +355,7 @@ class MLBIngestion:
                     ON CONFLICT (season, player_id) DO NOTHING
                 """
                 self._db.execute_many_dicts(query, pitching_rows)
-                logger.info(
-                    "Inserted %d pitching stats for season %d", len(pitching_rows), season
-                )
+                logger.info("Inserted %d pitching stats for season %d", len(pitching_rows), season)
                 total += len(pitching_rows)
 
         return total
@@ -421,9 +417,7 @@ class MLBIngestion:
                     resp.raise_for_status()
                     data = resp.json()
                 except Exception as exc:
-                    logger.warning(
-                        "Failed to fetch boxscore for game %d: %s", game_id, exc
-                    )
+                    logger.warning("Failed to fetch boxscore for game %d: %s", game_id, exc)
                     time.sleep(0.33)
                     continue
 
@@ -461,9 +455,7 @@ class MLBIngestion:
                 ON CONFLICT (game_id, player_id) DO NOTHING
             """
             self._db.execute_many_dicts(pitching_query, all_pitching)
-            logger.info(
-                "Inserted %d pitching lines for season %d", len(all_pitching), season
-            )
+            logger.info("Inserted %d pitching lines for season %d", len(all_pitching), season)
 
         # Bulk insert batting lines.
         if all_batting:
@@ -481,9 +473,7 @@ class MLBIngestion:
                 ON CONFLICT (game_id, player_id) DO NOTHING
             """
             self._db.execute_many_dicts(batting_query, all_batting)
-            logger.info(
-                "Inserted %d batting lines for season %d", len(all_batting), season
-            )
+            logger.info("Inserted %d batting lines for season %d", len(all_batting), season)
 
         total = len(all_pitching) + len(all_batting)
         logger.info(
@@ -583,9 +573,7 @@ class MLBIngestion:
                             "walks": int(pitching_stats.get("baseOnBalls", 0)),
                             "strikeouts": int(pitching_stats.get("strikeOuts", 0)),
                             "home_runs": int(pitching_stats.get("homeRuns", 0)),
-                            "pitches_thrown": int(
-                                pitching_stats.get("pitchesThrown", 0)
-                            ),
+                            "pitches_thrown": int(pitching_stats.get("pitchesThrown", 0)),
                         }
                     )
 
@@ -662,9 +650,7 @@ class MLBIngestion:
         "FIP": "fip",
     }
 
-    def _transform_batting(
-        self, df: Any, season: int
-    ) -> list[dict[str, Any]]:
+    def _transform_batting(self, df: Any, season: int) -> list[dict[str, Any]]:
         """Map FanGraphs batting DataFrame to ``mlb_batting_stats`` rows.
 
         Args:
@@ -697,9 +683,7 @@ class MLBIngestion:
             rows.append(record)
         return rows
 
-    def _transform_pitching(
-        self, df: Any, season: int
-    ) -> list[dict[str, Any]]:
+    def _transform_pitching(self, df: Any, season: int) -> list[dict[str, Any]]:
         """Map FanGraphs pitching DataFrame to ``mlb_pitching_stats`` rows.
 
         Args:

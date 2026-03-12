@@ -168,12 +168,14 @@ class MetaLabeler:
         import xgboost as xgb
 
         # Ensure correct column order, filling missing columns with NaN
-        X = np.column_stack([
-            meta_features_df[col].values
-            if col in meta_features_df.columns
-            else np.full(len(meta_features_df), np.nan)
-            for col in self._feature_names
-        ])
+        X = np.column_stack(
+            [
+                meta_features_df[col].values
+                if col in meta_features_df.columns
+                else np.full(len(meta_features_df), np.nan)
+                for col in self._feature_names
+            ]
+        )
 
         y = np.asarray(labels, dtype=np.float64)
 
@@ -191,7 +193,9 @@ class MetaLabeler:
 
         logger.info(
             "MetaLabeler fitted on %d samples (%d positive, %d features)",
-            len(y), int(y.sum()), len(self._feature_names),
+            len(y),
+            int(y.sum()),
+            len(self._feature_names),
         )
         return self
 
@@ -214,10 +218,7 @@ class MetaLabeler:
 
         import numpy as np
 
-        X = np.array([[
-            meta_features.get(f, float("nan"))
-            for f in self._feature_names
-        ]])
+        X = np.array([[meta_features.get(f, float("nan")) for f in self._feature_names]])
 
         prob = float(self._model.predict_proba(X)[0, 1])
         return prob

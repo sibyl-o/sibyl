@@ -59,9 +59,7 @@ class CausalSelectorConfig:
         if self.alpha <= 0.0 or self.alpha >= 1.0:
             raise ValueError(f"alpha must be in (0, 1), got {self.alpha}")
         if self.max_cond_set_size < 0:
-            raise ValueError(
-                f"max_cond_set_size must be >= 0, got {self.max_cond_set_size}"
-            )
+            raise ValueError(f"max_cond_set_size must be >= 0, got {self.max_cond_set_size}")
         if self.min_samples < 2:
             raise ValueError(f"min_samples must be >= 2, got {self.min_samples}")
 
@@ -245,14 +243,9 @@ class CausalFeatureSelector:
         """
         n_samples, n_features = X.shape
         if n_samples < self._config.min_samples:
-            raise ValueError(
-                f"Need at least {self._config.min_samples} samples, "
-                f"got {n_samples}"
-            )
+            raise ValueError(f"Need at least {self._config.min_samples} samples, got {n_samples}")
         if len(y) != n_samples:
-            raise ValueError(
-                f"X has {n_samples} rows but y has {len(y)} elements"
-            )
+            raise ValueError(f"X has {n_samples} rows but y has {len(y)} elements")
         if n_features == 0:
             return CausalResult(
                 causal_features=[],
@@ -279,9 +272,7 @@ class CausalFeatureSelector:
                 )
 
         # --- Phase 1: Skeleton discovery ---
-        adj, sep_sets, p_values = self._discover_skeleton(
-            data, n_vars, all_names
-        )
+        adj, sep_sets, p_values = self._discover_skeleton(data, n_vars, all_names)
 
         # --- Phase 2: Orient v-structures ---
         dag = self._orient_v_structures(adj, sep_sets, n_vars)
@@ -312,8 +303,7 @@ class CausalFeatureSelector:
                     dag_edges.append((all_names[i], all_names[j]))
 
         logger.info(
-            "PC algorithm complete: %d causal, %d spurious features "
-            "(alpha=%.3f, max_cond=%d)",
+            "PC algorithm complete: %d causal, %d spurious features (alpha=%.3f, max_cond=%d)",
             len(causal_features),
             len(spurious_features),
             self._config.alpha,
@@ -372,9 +362,7 @@ class CausalFeatureSelector:
                     continue  # Already removed
 
                 # Neighbors of i (excluding j)
-                neighbors_i = [
-                    k for k in range(n_vars) if adj[i, k] == 1 and k != j
-                ]
+                neighbors_i = [k for k in range(n_vars) if adj[i, k] == 1 and k != j]
 
                 if len(neighbors_i) < cond_size:
                     continue
@@ -510,9 +498,7 @@ class CausalFeatureSelector:
         return dag
 
     @staticmethod
-    def _meek_r1(
-        dag: np.ndarray, i: int, j: int, n_vars: int
-    ) -> bool:
+    def _meek_r1(dag: np.ndarray, i: int, j: int, n_vars: int) -> bool:
         """R1: k -> i - j, k and j non-adjacent => orient i -> j."""
         for k in range(n_vars):
             if k == i or k == j:
@@ -525,9 +511,7 @@ class CausalFeatureSelector:
         return False
 
     @staticmethod
-    def _meek_r2(
-        dag: np.ndarray, i: int, j: int, n_vars: int
-    ) -> bool:
+    def _meek_r2(dag: np.ndarray, i: int, j: int, n_vars: int) -> bool:
         """R2: i -> k -> j and i - j => orient i -> j."""
         for k in range(n_vars):
             if k == i or k == j:
@@ -540,9 +524,7 @@ class CausalFeatureSelector:
         return False
 
     @staticmethod
-    def _meek_r3(
-        dag: np.ndarray, i: int, j: int, n_vars: int
-    ) -> bool:
+    def _meek_r3(dag: np.ndarray, i: int, j: int, n_vars: int) -> bool:
         """R3: k -> j, l -> j, k - i, l - i, k !adj l => orient i -> j."""
         # Collect nodes with directed edge to j that are undirected with i
         candidates = []

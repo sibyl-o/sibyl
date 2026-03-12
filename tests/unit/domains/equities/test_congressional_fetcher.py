@@ -28,14 +28,20 @@ class TestFetchCongressional:
 
         fetcher._cache = [
             {
-                "ticker": "AAPL", "transaction_date": recent,
-                "representative": "Nancy Pelosi", "type": "purchase",
-                "amount": "$1,000,001 - $5,000,000", "party": "Democrat",
+                "ticker": "AAPL",
+                "transaction_date": recent,
+                "representative": "Nancy Pelosi",
+                "type": "purchase",
+                "amount": "$1,000,001 - $5,000,000",
+                "party": "Democrat",
             },
             {
-                "ticker": "MSFT", "transaction_date": recent,
-                "representative": "Other Person", "type": "purchase",
-                "amount": "$1,001 - $15,000", "party": "Republican",
+                "ticker": "MSFT",
+                "transaction_date": recent,
+                "representative": "Other Person",
+                "type": "purchase",
+                "amount": "$1,001 - $15,000",
+                "party": "Republican",
             },
         ]
 
@@ -50,10 +56,22 @@ class TestFetchCongressional:
         old = (now - timedelta(days=200)).strftime("%Y-%m-%d")
 
         fetcher._cache = [
-            {"ticker": "AAPL", "transaction_date": recent,
-             "representative": "A", "type": "purchase", "amount": "", "party": ""},
-            {"ticker": "AAPL", "transaction_date": old,
-             "representative": "B", "type": "purchase", "amount": "", "party": ""},
+            {
+                "ticker": "AAPL",
+                "transaction_date": recent,
+                "representative": "A",
+                "type": "purchase",
+                "amount": "",
+                "party": "",
+            },
+            {
+                "ticker": "AAPL",
+                "transaction_date": old,
+                "representative": "B",
+                "type": "purchase",
+                "amount": "",
+                "party": "",
+            },
         ]
 
         trades = await fetcher.fetch_congressional_trades("AAPL", days_back=30)
@@ -65,8 +83,14 @@ class TestFetchCongressional:
         recent = (now - timedelta(days=5)).strftime("%Y-%m-%d")
 
         fetcher._cache = [
-            {"ticker": "BRK-B", "transaction_date": recent,
-             "representative": "Test", "type": "purchase", "amount": "", "party": ""},
+            {
+                "ticker": "BRK-B",
+                "transaction_date": recent,
+                "representative": "Test",
+                "type": "purchase",
+                "amount": "",
+                "party": "",
+            },
         ]
 
         trades = await fetcher.fetch_congressional_trades("BRK.B", days_back=30)
@@ -75,6 +99,7 @@ class TestFetchCongressional:
     @pytest.mark.asyncio
     async def test_fetch_handles_api_error(self, fetcher):
         import httpx
+
         fetcher._client.get = AsyncMock(
             side_effect=httpx.ConnectError("timeout"),
         )
@@ -99,10 +124,18 @@ class TestComputeCongressionalSignals:
         recent = (now - timedelta(days=5)).strftime("%Y-%m-%d")
 
         trades = [
-            {"date": recent, "representative": "Person A",
-             "transaction_type": "purchase", "party": "Democrat"},
-            {"date": recent, "representative": "Person B",
-             "transaction_type": "purchase", "party": "Republican"},
+            {
+                "date": recent,
+                "representative": "Person A",
+                "transaction_type": "purchase",
+                "party": "Democrat",
+            },
+            {
+                "date": recent,
+                "representative": "Person B",
+                "transaction_type": "purchase",
+                "party": "Republican",
+            },
         ]
         signals = CongressionalFetcher.compute_congressional_signals(trades)
         assert signals["congress_net_buys_90d"] == 2
@@ -114,12 +147,9 @@ class TestComputeCongressionalSignals:
         recent = (now - timedelta(days=5)).strftime("%Y-%m-%d")
 
         trades = [
-            {"date": recent, "representative": "A",
-             "transaction_type": "purchase", "party": "D"},
-            {"date": recent, "representative": "B",
-             "transaction_type": "sale_full", "party": "R"},
-            {"date": recent, "representative": "C",
-             "transaction_type": "purchase", "party": "D"},
+            {"date": recent, "representative": "A", "transaction_type": "purchase", "party": "D"},
+            {"date": recent, "representative": "B", "transaction_type": "sale_full", "party": "R"},
+            {"date": recent, "representative": "C", "transaction_type": "purchase", "party": "D"},
         ]
         signals = CongressionalFetcher.compute_congressional_signals(trades)
         assert signals["congress_net_buys_90d"] == 1  # 2 buys - 1 sell

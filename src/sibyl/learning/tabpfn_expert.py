@@ -39,8 +39,7 @@ class TabPFNExpert:
             from tabpfn import TabPFNClassifier
         except ImportError:
             raise ImportError(
-                "tabpfn is required for TabPFNExpert. "
-                "Install with: pip install tabpfn"
+                "tabpfn is required for TabPFNExpert. Install with: pip install tabpfn"
             )
         self._model: Any = TabPFNClassifier(n_ensemble=n_ensemble)
         self._n_ensemble = n_ensemble
@@ -84,9 +83,7 @@ class TabPFNExpert:
         result = proba[:, 1] if proba.ndim == 2 else proba
         return np.asarray(result)
 
-    def predict_single(
-        self, features: dict[str, float], feature_names: list[str]
-    ) -> float:
+    def predict_single(self, features: dict[str, float], feature_names: list[str]) -> float:
         """Single prediction for live use.
 
         Constructs a 1-row feature matrix from *features* dict using the

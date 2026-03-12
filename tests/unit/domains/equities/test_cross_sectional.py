@@ -57,7 +57,9 @@ def perfect_predictions() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     n_dates = 5
     dates = np.repeat(np.arange(n_dates), n_stocks)
     # actual returns are linearly spaced; predictions are the same ordering
-    actual = np.tile(np.linspace(-0.05, 0.05, n_stocks), n_dates) + rng.normal(0, 1e-6, n_dates * n_stocks)
+    actual = np.tile(np.linspace(-0.05, 0.05, n_stocks), n_dates) + rng.normal(
+        0, 1e-6, n_dates * n_stocks
+    )
     predicted = actual.copy()  # perfect oracle
     return predicted, actual, dates
 
@@ -179,8 +181,10 @@ def test_sector_neutral_changes_ranking() -> None:
     ]
     df = pd.DataFrame(rows)
     sector_map = {
-        "AAPL": "Technology", "MSFT": "Technology",
-        "NEE": "Utilities", "SO": "Utilities",
+        "AAPL": "Technology",
+        "MSFT": "Technology",
+        "NEE": "Utilities",
+        "SO": "Utilities",
     }
 
     # Without sector neutralization: Tech stocks ranked higher
@@ -204,10 +208,13 @@ def test_sector_neutral_preserves_range() -> None:
     tickers = [f"T{i:02d}" for i in range(20)]
     sector_map = {t: f"Sector{i % 4}" for i, t in enumerate(tickers)}
 
-    df = pd.DataFrame({
-        "date": dates, "ticker": tickers,
-        "fwd_return": rng.normal(0.0, 0.05, 20),
-    })
+    df = pd.DataFrame(
+        {
+            "date": dates,
+            "ticker": tickers,
+            "fwd_return": rng.normal(0.0, 0.05, 20),
+        }
+    )
     target = build_regression_target(df, sector_map=sector_map)
     assert (target >= 0.0 - 1e-9).all()
     assert (target <= 1.0 + 1e-9).all()
@@ -322,7 +329,9 @@ def test_vol_adjust_and_sector_neutral_combined() -> None:
     vol_series = pd.Series([0.02, 0.03, 0.01, 0.01], index=df.index)
 
     target = build_regression_target(
-        df, sector_map=sector_map, vol_series=vol_series,
+        df,
+        sector_map=sector_map,
+        vol_series=vol_series,
     )
     assert len(target) == 4
     assert (target >= 0.0 - 1e-9).all()

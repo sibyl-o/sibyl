@@ -89,9 +89,7 @@ class WeatherBayesianExpert(BayesianExpert):
         super().__init__(**kwargs)
         self._city = city.upper() if city else ""
         self._season = season.lower() if season else ""
-        self._bias_posteriors: dict[str, dict[str, dict[str, float]]] = (
-            bias_posteriors or {}
-        )
+        self._bias_posteriors: dict[str, dict[str, dict[str, float]]] = bias_posteriors or {}
         self._sigma_obs = sigma_obs
         self._observation_count = 0
 
@@ -160,17 +158,13 @@ class WeatherBayesianExpert(BayesianExpert):
         # Add city:season interaction random effect
         if city_key and season_key and "city:season" in self._random_effects:
             interaction_key = f"{city_key}:{season_key}"
-            interaction_re = self._random_effects["city:season"].get(
-                interaction_key
-            )
+            interaction_re = self._random_effects["city:season"].get(interaction_key)
             if interaction_re is not None:
                 logits = logits + interaction_re
 
         return logits  # type: ignore[no-any-return]
 
-    def predict_single(
-        self, features: dict[str, float], feature_names: list[str]
-    ) -> float:
+    def predict_single(self, features: dict[str, float], feature_names: list[str]) -> float:
         """Single prediction with random effects and online bias adjustment.
 
         Sets city/season from features if available, then delegates to
@@ -222,7 +216,8 @@ class WeatherBayesianExpert(BayesianExpert):
         if not self._city or not self._season:
             logger.debug(
                 "on_observation skipped: city=%r season=%r",
-                self._city, self._season,
+                self._city,
+                self._season,
             )
             return
 
@@ -235,7 +230,7 @@ class WeatherBayesianExpert(BayesianExpert):
         n = entry["n"]
 
         # Observation precision
-        precision_obs = 1.0 / (self._sigma_obs ** 2)
+        precision_obs = 1.0 / (self._sigma_obs**2)
 
         # Running sufficient statistics: we track the posterior directly.
         # Each new observation shifts the posterior incrementally.
@@ -253,15 +248,20 @@ class WeatherBayesianExpert(BayesianExpert):
         logger.debug(
             "Weather bias update #%d [%s/%s]: residual=%.2f "
             "mu=%.4f->%.4f precision=%.4f->%.4f n=%d",
-            self._observation_count, self._city, self._season,
-            residual, mu_0, mu_n, precision_0, precision_n, n + 1,
+            self._observation_count,
+            self._city,
+            self._season,
+            residual,
+            mu_0,
+            mu_n,
+            precision_0,
+            precision_n,
+            n + 1,
         )
 
     # -- Internal helpers ---------------------------------------------------
 
-    def _get_bias_entry(
-        self, city: str, season: str
-    ) -> dict[str, float]:
+    def _get_bias_entry(self, city: str, season: str) -> dict[str, float]:
         """Get or create the bias posterior entry for a city/season pair."""
         if not city:
             city = "_default"
@@ -300,9 +300,7 @@ class WeatherBayesianExpert(BayesianExpert):
         # Build random effects dict
         random_effects: dict[str, dict[str, list[float]]] = {}
         for group_var, levels in self._random_effects.items():
-            random_effects[group_var] = {
-                level: draws.tolist() for level, draws in levels.items()
-            }
+            random_effects[group_var] = {level: draws.tolist() for level, draws in levels.items()}
 
         artifact: dict[str, Any] = {
             "model_type": "brms_hierarchical_bias",
@@ -323,7 +321,9 @@ class WeatherBayesianExpert(BayesianExpert):
         logger.info(
             "WeatherBayesianExpert saved to %s (%d draws, %d features, "
             "%d city/season bias entries)",
-            p, self._n_draws, len(self._feature_names),
+            p,
+            self._n_draws,
+            len(self._feature_names),
             sum(len(s) for s in self._bias_posteriors.values()),
         )
 
@@ -361,8 +361,7 @@ class WeatherBayesianExpert(BayesianExpert):
         random_effects: dict[str, dict[str, np.ndarray]] = {}
         for group_var, levels in artifact.get("random_effects", {}).items():
             random_effects[group_var] = {
-                level: np.array(draws, dtype=np.float64)
-                for level, draws in levels.items()
+                level: np.array(draws, dtype=np.float64) for level, draws in levels.items()
             }
 
         # Load online-updated bias posteriors
@@ -387,7 +386,9 @@ class WeatherBayesianExpert(BayesianExpert):
         logger.info(
             "WeatherBayesianExpert loaded from %s (%d draws, %d features, "
             "%d city/season bias entries)",
-            p, n_draws, len(feature_names),
+            p,
+            n_draws,
+            len(feature_names),
             sum(len(s) for s in bias_posteriors.values()),
         )
         return expert

@@ -57,11 +57,11 @@ _MAX_IMPACT_BPS = 1000.0
 class PropagatorConfig:
     """Parameters for the Bouchaud propagator impact model."""
 
-    eta: float = 1.0       # Impact coefficient (scaling factor)
-    delta: float = 0.5     # Size exponent (concavity of volume impact)
-    gamma: float = 0.5     # Decay exponent (transient impact decay rate)
-    min_calibration_fills: int = 20   # Minimum fills to run calibration
-    recalibrate_interval: int = 100   # Re-calibrate every N fills
+    eta: float = 1.0  # Impact coefficient (scaling factor)
+    delta: float = 0.5  # Size exponent (concavity of volume impact)
+    gamma: float = 0.5  # Decay exponent (transient impact decay rate)
+    min_calibration_fills: int = 20  # Minimum fills to run calibration
+    recalibrate_interval: int = 100  # Re-calibrate every N fills
 
 
 # ---------------------------------------------------------------------------
@@ -109,8 +109,8 @@ class PropagatorModel:
             return 0.0
 
         # G(v, t) = eta * v^delta * t^(-gamma)
-        impact = self._eta * (order_size_frac ** self._delta) * (
-            time_horizon_seconds ** (-self._gamma)
+        impact = (
+            self._eta * (order_size_frac**self._delta) * (time_horizon_seconds ** (-self._gamma))
         )
 
         return float(max(_MIN_IMPACT_BPS, min(_MAX_IMPACT_BPS, impact)))
@@ -184,11 +184,13 @@ class PropagatorModel:
         # OLS: log(impact) = beta0 + beta1 * log(v) + beta2 * log(t)
         # where beta0 = log(eta), beta1 = delta, beta2 = -gamma
         y = np.array(log_impacts)
-        X = np.column_stack([
-            np.ones(n),
-            np.array(log_sizes),
-            np.array(log_times),
-        ])
+        X = np.column_stack(
+            [
+                np.ones(n),
+                np.array(log_sizes),
+                np.array(log_times),
+            ]
+        )
 
         # Use numpy lstsq for robust OLS
         result, _, _, _ = np.linalg.lstsq(X, y, rcond=None)
@@ -205,7 +207,8 @@ class PropagatorModel:
         if not math.isfinite(new_delta) or not math.isfinite(new_gamma):
             logger.warning(
                 "Propagator calibration rejected: delta=%.4f, gamma=%.4f",
-                new_delta, new_gamma,
+                new_delta,
+                new_gamma,
             )
             return
 
@@ -217,7 +220,10 @@ class PropagatorModel:
 
         logger.info(
             "Propagator calibrated: eta=%.4f, delta=%.4f, gamma=%.4f (n=%d)",
-            self._eta, self._delta, self._gamma, n,
+            self._eta,
+            self._delta,
+            self._gamma,
+            n,
         )
 
     @property
@@ -284,7 +290,10 @@ class PropagatorCostModel(DynamicCostModel):
     propagator: PropagatorModel = field(default_factory=PropagatorModel)
 
     def estimate_slippage(
-        self, orderbook: OrderBook, side: Side, quantity: int,
+        self,
+        orderbook: OrderBook,
+        side: Side,
+        quantity: int,
     ) -> int:
         """Estimate slippage using propagator model when calibrated.
 

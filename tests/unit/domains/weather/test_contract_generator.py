@@ -30,7 +30,6 @@ def summer_date():
 
 
 class TestGeneratePaperContracts:
-
     def test_generates_contracts(self, winter_date):
         contracts = generate_paper_contracts(as_of=winter_date, horizon_days=1)
         assert len(contracts) > 0
@@ -79,7 +78,9 @@ class TestGeneratePaperContracts:
     def test_custom_cities(self, winter_date):
         """Should respect custom city list."""
         contracts = generate_paper_contracts(
-            as_of=winter_date, horizon_days=1, cities=["CHI", "NYC"],
+            as_of=winter_date,
+            horizon_days=1,
+            cities=["CHI", "NYC"],
         )
         cities_seen = set()
         parser = WeatherContractParser()
@@ -94,8 +95,10 @@ class TestGeneratePaperContracts:
         from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
 
         fc = ForecastData(
-            city="CHI", target_date="2026-01-15",
-            forecast_high_f=38.0, forecast_low_f=25.0,
+            city="CHI",
+            target_date="2026-01-15",
+            forecast_high_f=38.0,
+            forecast_low_f=25.0,
             forecast_date="2026-01-14",
         )
         mock_service = MagicMock()
@@ -130,7 +133,9 @@ class TestGeneratePaperContracts:
     def test_date_format(self, winter_date):
         """Contract dates should match YYMMMDD format."""
         contracts = generate_paper_contracts(
-            as_of=winter_date, horizon_days=1, cities=["NYC"],
+            as_of=winter_date,
+            horizon_days=1,
+            cities=["NYC"],
         )
         # Jan 15 2026 -> 26JAN15
         for cid in contracts:
@@ -139,7 +144,9 @@ class TestGeneratePaperContracts:
     def test_both_high_and_low(self, winter_date):
         """Should generate both KXHIGH and KXLOW contracts."""
         contracts = generate_paper_contracts(
-            as_of=winter_date, horizon_days=1, cities=["NYC"],
+            as_of=winter_date,
+            horizon_days=1,
+            cities=["NYC"],
         )
         has_high = any(c.startswith("KXHIGH") for c in contracts)
         has_low = any(c.startswith("KXLOW") for c in contracts)
@@ -151,8 +158,10 @@ class TestGeneratePaperContracts:
         from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
 
         fc = ForecastData(
-            city="NYC", target_date="2026-01-15",
-            forecast_high_f=40.0, forecast_low_f=25.0,
+            city="NYC",
+            target_date="2026-01-15",
+            forecast_high_f=40.0,
+            forecast_low_f=25.0,
             forecast_date="2026-01-14",
         )
         mock_service = MagicMock()
@@ -177,8 +186,10 @@ class TestGeneratePaperContracts:
         from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
 
         fc = ForecastData(
-            city="DEN", target_date="2026-01-15",
-            forecast_high_f=45.0, forecast_low_f=None,
+            city="DEN",
+            target_date="2026-01-15",
+            forecast_high_f=45.0,
+            forecast_low_f=None,
         )
         mock_service = MagicMock()
         mock_service.get_forecast.return_value = fc
@@ -208,7 +219,9 @@ class TestGeneratePaperContracts:
     def test_snow_contracts_winter(self, winter_date):
         """Winter generates snowfall contracts."""
         contracts = generate_paper_contracts(
-            as_of=winter_date, horizon_days=1, cities=["CHI"],
+            as_of=winter_date,
+            horizon_days=1,
+            cities=["CHI"],
         )
         snow = [c for c in contracts if c.startswith("KXSNOW")]
         assert len(snow) == 6  # 6 thresholds
@@ -218,7 +231,9 @@ class TestGeneratePaperContracts:
     def test_no_snow_summer(self, summer_date):
         """Summer does NOT generate snowfall contracts."""
         contracts = generate_paper_contracts(
-            as_of=summer_date, horizon_days=1, cities=["CHI"],
+            as_of=summer_date,
+            horizon_days=1,
+            cities=["CHI"],
         )
         snow = [c for c in contracts if c.startswith("KXSNOW")]
         assert len(snow) == 0
@@ -226,10 +241,14 @@ class TestGeneratePaperContracts:
     def test_rain_contracts_all_seasons(self, winter_date, summer_date):
         """Rain contracts generated in both winter and summer."""
         winter_contracts = generate_paper_contracts(
-            as_of=winter_date, horizon_days=1, cities=["CHI"],
+            as_of=winter_date,
+            horizon_days=1,
+            cities=["CHI"],
         )
         summer_contracts = generate_paper_contracts(
-            as_of=summer_date, horizon_days=1, cities=["CHI"],
+            as_of=summer_date,
+            horizon_days=1,
+            cities=["CHI"],
         )
         winter_rain = [c for c in winter_contracts if c.startswith("KXRAIN")]
         summer_rain = [c for c in summer_contracts if c.startswith("KXRAIN")]
@@ -239,7 +258,9 @@ class TestGeneratePaperContracts:
     def test_snow_rain_parseable(self, parser, winter_date):
         """All snow/rain contracts should round-trip through parser."""
         contracts = generate_paper_contracts(
-            as_of=winter_date, horizon_days=1, cities=["CHI"],
+            as_of=winter_date,
+            horizon_days=1,
+            cities=["CHI"],
         )
         for cid in contracts:
             if cid.startswith("KXSNOW") or cid.startswith("KXRAIN"):
@@ -252,8 +273,10 @@ class TestGeneratePaperContracts:
         from sibyl.domains.weather.data.openmeteo_fetcher import ForecastData
 
         fc = ForecastData(
-            city="MIA", target_date="2026-01-15",
-            forecast_high_f=75.0, forecast_low_f=60.0,
+            city="MIA",
+            target_date="2026-01-15",
+            forecast_high_f=75.0,
+            forecast_low_f=60.0,
         )
         mock_service = MagicMock()
         mock_service.get_forecast.return_value = fc

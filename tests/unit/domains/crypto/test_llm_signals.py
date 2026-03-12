@@ -56,10 +56,14 @@ class TestLLMSignalSnapshot:
 
     def test_snapshot_with_events(self) -> None:
         snap = LLMSignalSnapshot(
-            news_sentiment=0.5, news_confidence=0.8, event_count=2,
-            event_severity=0.7, event_type_encoded=3,
+            news_sentiment=0.5,
+            news_confidence=0.8,
+            event_count=2,
+            event_severity=0.7,
+            event_type_encoded=3,
             event_recency_hours=1.5,
-            social_sentiment=0.4, social_momentum=0.1,
+            social_sentiment=0.4,
+            social_momentum=0.1,
         )
         assert snap.event_severity == 0.7
         assert snap.event_type_encoded == 3
@@ -149,7 +153,8 @@ class TestLLMSignalCache:
             raise RuntimeError("API down")
 
         cfg = LLMSignalCacheConfig(
-            refresh_interval_seconds=0.05, assets=["BTC"],
+            refresh_interval_seconds=0.05,
+            assets=["BTC"],
         )
         cache = LLMSignalCache(config=cfg, refresh_fn=failing_refresh)
         cache.start_background_refresh()
@@ -283,8 +288,7 @@ class TestClaudeNewsAnalyzer:
         mock_response = MagicMock()
         mock_response.content = [MagicMock()]
         mock_response.content[0].text = (
-            '{"sentiment_score": 0.7, "confidence": 0.9, '
-            '"key_events": ["ETF approval expected"]}'
+            '{"sentiment_score": 0.7, "confidence": 0.9, "key_events": ["ETF approval expected"]}'
         )
 
         analyzer._client = MagicMock()
@@ -303,9 +307,9 @@ class TestClaudeNewsAnalyzer:
 
         mock_response = MagicMock()
         mock_response.content = [MagicMock()]
-        mock_response.content[0].text = (
-            '{"sentiment_score": 5.0, "confidence": 2.0, "key_events": []}'
-        )
+        mock_response.content[
+            0
+        ].text = '{"sentiment_score": 5.0, "confidence": 2.0, "key_events": []}'
 
         analyzer._client = MagicMock()
         analyzer._client.messages.create.return_value = mock_response
@@ -324,15 +328,16 @@ class TestClaudeNewsAnalyzer:
 class TestStructuredEvent:
     def test_create(self) -> None:
         e = StructuredEvent(
-            event_type="regulatory_action", magnitude=0.7,
-            affected_assets=["ETH"], description="SEC lawsuit",
+            event_type="regulatory_action",
+            magnitude=0.7,
+            affected_assets=["ETH"],
+            description="SEC lawsuit",
         )
         assert e.event_type == "regulatory_action"
         assert e.magnitude == 0.7
 
     def test_invalid_type_clamped(self) -> None:
-        e = StructuredEvent(event_type="unknown", magnitude=1.5,
-                            affected_assets=[], description="")
+        e = StructuredEvent(event_type="unknown", magnitude=1.5, affected_assets=[], description="")
         assert e.magnitude == 1.5  # clamped in analyzer, not in dataclass
 
     def test_event_types_enum(self) -> None:
@@ -346,8 +351,7 @@ class TestNewsAnalyzerExtended:
     def test_keyword_fallback_produces_structured_events(self) -> None:
         analyzer = ClaudeNewsAnalyzer(NewsAnalyzerConfig(enabled=False))
         result = analyzer.analyze(
-            ["SEC files lawsuit against major exchange",
-             "Bitcoin ETF approved by regulators"],
+            ["SEC files lawsuit against major exchange", "Bitcoin ETF approved by regulators"],
             asset="BTC",
         )
         assert isinstance(result.structured_events, list)
@@ -364,7 +368,8 @@ class TestNewsAnalyzerExtended:
     def test_keyword_social_context_sentiment(self) -> None:
         analyzer = ClaudeNewsAnalyzer(NewsAnalyzerConfig(enabled=False))
         result = analyzer.analyze(
-            [], asset="BTC",
+            [],
+            asset="BTC",
             social_context="Reddit: surge rally etf moon bullish",
         )
         # With bullish social keywords, sentiment should be positive
@@ -380,6 +385,7 @@ class TestNewsAnalyzerExtended:
 class TestExtractorLLMFeatures:
     def test_new_event_features_present(self) -> None:
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+
         ext = CryptoFeatureExtractor.__new__(CryptoFeatureExtractor)
         empty = ext._empty_features()
         assert "llm_event_severity" in empty
@@ -390,12 +396,17 @@ class TestExtractorLLMFeatures:
 
     def test_llm_features_from_snapshot(self) -> None:
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+
         ext = CryptoFeatureExtractor.__new__(CryptoFeatureExtractor)
         snap = LLMSignalSnapshot(
-            news_sentiment=0.5, news_confidence=0.8, event_count=2,
-            event_severity=0.7, event_type_encoded=3,
+            news_sentiment=0.5,
+            news_confidence=0.8,
+            event_count=2,
+            event_severity=0.7,
+            event_type_encoded=3,
             event_recency_hours=1.5,
-            social_sentiment=0.4, social_momentum=0.1,
+            social_sentiment=0.4,
+            social_momentum=0.1,
         )
         features = ext._llm_signal_features(snap)
         assert features["llm_event_severity"] == 0.7
@@ -407,6 +418,7 @@ class TestExtractorLLMFeatures:
     def test_llm_features_none_returns_nan(self) -> None:
         import math
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+
         ext = CryptoFeatureExtractor.__new__(CryptoFeatureExtractor)
         features = ext._llm_signal_features(None)
         assert math.isnan(features["llm_event_severity"])

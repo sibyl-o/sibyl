@@ -15,8 +15,11 @@ class TestRoBERTaSentimentDataclass:
 
     def test_fields(self):
         s = RoBERTaSentiment(
-            hawkish_score=0.6, dovish_score=0.3,
-            net_sentiment=0.3, n_sentences=10, model_used="roberta",
+            hawkish_score=0.6,
+            dovish_score=0.3,
+            net_sentiment=0.3,
+            n_sentences=10,
+            model_used="roberta",
         )
         assert s.hawkish_score == 0.6
         assert s.dovish_score == 0.3
@@ -83,9 +86,7 @@ class TestGetFeatures:
 
     def test_net_equals_hawk_minus_dove(self):
         analyzer = FOMCRoBERTaAnalyzer(force_keyword=True)
-        features = analyzer.get_features(
-            "The labor market is strong. Price pressures persist."
-        )
+        features = analyzer.get_features("The labor market is strong. Price pressures persist.")
         assert features["fomc_roberta_net"] == pytest.approx(
             features["fomc_roberta_hawkish"] - features["fomc_roberta_dovish"],
             abs=1e-9,

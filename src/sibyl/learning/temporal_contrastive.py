@@ -44,9 +44,7 @@ _BaseModule = nn.Module if nn is not None else object
 
 def _check_torch() -> None:
     if torch is None:
-        raise ImportError(
-            "TS2VecEncoder requires PyTorch. Install with: pip install 'sibyl[deep]'"
-        )
+        raise ImportError("TS2VecEncoder requires PyTorch. Install with: pip install 'sibyl[deep]'")
 
 
 def _get_device() -> Any:
@@ -183,9 +181,7 @@ def _hierarchical_contrastive_loss(
             flat2 = z2.reshape(-1, D)
 
             # Cosine similarity matrix
-            sim = F.cosine_similarity(
-                flat1.unsqueeze(1), flat2.unsqueeze(0), dim=-1
-            )
+            sim = F.cosine_similarity(flat1.unsqueeze(1), flat2.unsqueeze(0), dim=-1)
             # sim[i, j] = cos(z1_flat[i], z2_flat[j])
 
             # Positive pairs are on the diagonal
@@ -226,6 +222,8 @@ def _random_crop(x: Any, min_len: int = 2) -> tuple[Any, Any]:
     B, L, F = x.shape
     crop_len = max(min_len, torch.randint(min_len, L + 1, (1,)).item())
     start = torch.randint(0, L - crop_len + 1, (1,)).item()
+    crop_len = int(crop_len)
+    start = int(start)
     return x[:, start : start + crop_len], x[:, start : start + crop_len].clone()
 
 
@@ -258,9 +256,7 @@ class TS2VecEncoder:
         embeddings = encoder.encode(X_new)  # (N, 64)
     """
 
-    def __init__(
-        self, input_dim: int, config: TS2VecConfig | None = None
-    ) -> None:
+    def __init__(self, input_dim: int, config: TS2VecConfig | None = None) -> None:
         _check_torch()
         self._config = config or TS2VecConfig()
         self._input_dim = input_dim
@@ -349,9 +345,7 @@ class TS2VecEncoder:
                 )
 
         self._fitted = True
-        logger.info(
-            "TS2Vec pre-training complete, %d epochs", self._config.n_epochs
-        )
+        logger.info("TS2Vec pre-training complete, %d epochs", self._config.n_epochs)
         return losses
 
     def encode(self, X: np.ndarray) -> np.ndarray:
@@ -364,9 +358,7 @@ class TS2VecEncoder:
             (N, embed_dim) embeddings (mean-pooled over time).
         """
         if not self._fitted or self._network is None:
-            raise RuntimeError(
-                "TS2VecEncoder not fitted. Call pretrain() first."
-            )
+            raise RuntimeError("TS2VecEncoder not fitted. Call pretrain() first.")
 
         _check_torch()
         device = _get_device()
@@ -379,7 +371,7 @@ class TS2VecEncoder:
             # Mean pool over time dimension
             embeddings = z.mean(dim=1)  # (N, D)
 
-        return embeddings.cpu().numpy()
+        return embeddings.cpu().numpy()  # type: ignore[no-any-return]
 
     def save(self, path: str) -> None:
         """Save encoder to directory."""
@@ -394,9 +386,7 @@ class TS2VecEncoder:
             "input_dim": self._input_dim,
             "config": asdict(self._config),
         }
-        (save_dir / "config.json").write_text(
-            json.dumps(config_data, indent=2)
-        )
+        (save_dir / "config.json").write_text(json.dumps(config_data, indent=2))
 
         # Save weights
         torch.save(self._network.state_dict(), save_dir / "encoder.pt")
@@ -416,9 +406,7 @@ class TS2VecEncoder:
         encoder._network = _TS2VecNetwork(input_dim, config)
 
         device = _get_device()
-        state = torch.load(
-            load_dir / "encoder.pt", map_location=device, weights_only=True
-        )
+        state = torch.load(load_dir / "encoder.pt", map_location=device, weights_only=True)
         encoder._network.load_state_dict(state)
         encoder._network = encoder._network.to(device)
         encoder._network.eval()

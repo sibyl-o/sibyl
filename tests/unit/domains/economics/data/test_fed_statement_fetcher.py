@@ -39,7 +39,9 @@ class TestFedStatementFetcher:
         """Create temp dir with sample FOMC texts."""
         d = tmp_path / "fomc_texts"
         d.mkdir()
-        (d / "2026-01-29_statement.txt").write_text("The committee decided to maintain the target range.")
+        (d / "2026-01-29_statement.txt").write_text(
+            "The committee decided to maintain the target range."
+        )
         (d / "2026-01-29_minutes.txt").write_text("Minutes of the January 2026 meeting.")
         (d / "2025-12-18_statement.txt").write_text("December 2025 statement text.")
         (d / "2025-12-18_minutes.txt").write_text("December 2025 minutes text.")
@@ -78,7 +80,8 @@ class TestFedStatementFetcher:
     def test_get_statement_before_any_file(self, fetcher, monkeypatch):
         # No local file before 2025 and web fetch mocked out
         monkeypatch.setattr(
-            "sibyl.domains.economics.data.fed_statement_fetcher._HAS_HTTPX", False,
+            "sibyl.domains.economics.data.fed_statement_fetcher._HAS_HTTPX",
+            False,
         )
         as_of = datetime(2025, 1, 1, tzinfo=UTC)
         result = fetcher.get_latest_statement(as_of=as_of)
@@ -86,7 +89,8 @@ class TestFedStatementFetcher:
 
     def test_nonexistent_directory(self, monkeypatch):
         monkeypatch.setattr(
-            "sibyl.domains.economics.data.fed_statement_fetcher._HAS_HTTPX", False,
+            "sibyl.domains.economics.data.fed_statement_fetcher._HAS_HTTPX",
+            False,
         )
         fetcher = FedStatementFetcher(local_dir="/nonexistent/path")
         assert fetcher.get_latest_statement() is None
@@ -94,7 +98,8 @@ class TestFedStatementFetcher:
 
     def test_empty_directory(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
-            "sibyl.domains.economics.data.fed_statement_fetcher._HAS_HTTPX", False,
+            "sibyl.domains.economics.data.fed_statement_fetcher._HAS_HTTPX",
+            False,
         )
         empty = tmp_path / "empty"
         empty.mkdir()
@@ -123,7 +128,8 @@ class TestFedStatementFetcher:
 
     def test_web_fetch_disabled_without_httpx(self, monkeypatch):
         monkeypatch.setattr(
-            "sibyl.domains.economics.data.fed_statement_fetcher._HAS_HTTPX", False,
+            "sibyl.domains.economics.data.fed_statement_fetcher._HAS_HTTPX",
+            False,
         )
         fetcher = FedStatementFetcher(local_dir="/nonexistent")
         assert fetcher._fetch_latest_statement(None) is None

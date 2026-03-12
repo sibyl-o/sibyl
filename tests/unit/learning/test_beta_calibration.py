@@ -94,6 +94,7 @@ class TestBetaCalibrator:
         probs = [i / 20.0 + 0.025 for i in range(20)]  # 0.025 to 0.975
         labels = []
         import random
+
         rng = random.Random(42)
         # Repeat each prob 50 times for stable estimation
         all_probs = []
@@ -107,9 +108,7 @@ class TestBetaCalibrator:
         # After fitting, transform should approximately preserve well-calibrated probs
         for p in [0.2, 0.5, 0.8]:
             result = cal.transform(p)
-            assert abs(result - p) < 0.15, (
-                f"Expected near-identity for p={p}, got {result}"
-            )
+            assert abs(result - p) < 0.15, f"Expected near-identity for p={p}, got {result}"
 
     def test_fit_on_overconfident_model(self) -> None:
         """Beta cal should pull overconfident predictions toward center."""
@@ -128,6 +127,7 @@ class TestBetaCalibrator:
         """Beta calibration should reduce (or not worsen) Brier score on calibration data."""
         cal = BetaCalibrator()
         import random
+
         rng = random.Random(123)
 
         # Generate slightly miscalibrated predictions
@@ -165,6 +165,7 @@ class TestBetaCalibrator:
         """When data fits a Platt sigmoid, beta cal should converge to similar output."""
         cal = BetaCalibrator()
         import random
+
         rng = random.Random(99)
 
         # Platt-style data: logistic(2*logit(p) + 0.5) is the true calibration

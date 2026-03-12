@@ -264,9 +264,11 @@ class TestEventCalendar:
         assert recent[0].event_type == EventType.FOMC
 
     def test_get_recent_events_none(self) -> None:
-        cal = EventCalendar(events=[
-            Event(EventType.FOMC, datetime(2025, 3, 19, 18, 0, tzinfo=UTC)),
-        ])
+        cal = EventCalendar(
+            events=[
+                Event(EventType.FOMC, datetime(2025, 3, 19, 18, 0, tzinfo=UTC)),
+            ]
+        )
         now = datetime(2025, 3, 20, 12, 0, tzinfo=UTC)
         assert len(cal.get_recent_events(now, hours_behind=4.0)) == 0
 
@@ -331,9 +333,11 @@ class TestEventCalendar:
         assert nxt.scheduled_at.month == 4
 
     def test_next_event_none(self) -> None:
-        cal = EventCalendar(events=[
-            Event(EventType.FOMC, datetime(2025, 3, 19, 18, 0, tzinfo=UTC)),
-        ])
+        cal = EventCalendar(
+            events=[
+                Event(EventType.FOMC, datetime(2025, 3, 19, 18, 0, tzinfo=UTC)),
+            ]
+        )
         now = datetime(2030, 1, 1, 0, 0, tzinfo=UTC)
         assert cal.next_event(now) is None
 
@@ -366,9 +370,7 @@ class TestEventCalendar:
     def test_default_event_count(self) -> None:
         """Default calendar should have all FOMC + CPI + JOBS + GDP dates."""
         cal = EventCalendar()
-        expected = (
-            len(FOMC_DATES) + len(CPI_DATES) + len(JOBS_DATES) + len(GDP_DATES)
-        )
+        expected = len(FOMC_DATES) + len(CPI_DATES) + len(JOBS_DATES) + len(GDP_DATES)
         assert len(cal.events) == expected
 
 

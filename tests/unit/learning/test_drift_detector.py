@@ -40,6 +40,7 @@ class TestStableStream:
     def test_no_drift_on_well_calibrated_stream(self):
         detector = CalibrationDriftDetector(delta=0.002)
         import random
+
         rng = random.Random(42)
         for _ in range(200):
             outcome = rng.random() < 0.65

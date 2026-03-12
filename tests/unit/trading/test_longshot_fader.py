@@ -24,11 +24,13 @@ def strategy() -> LongshotFaderStrategy:
 
 @pytest.fixture
 def conservative_strategy() -> LongshotFaderStrategy:
-    return LongshotFaderStrategy(config=LongshotFaderConfig(
-        threshold_cents=10,
-        min_edge_cents=5,
-        kelly_fraction_cap=0.05,
-    ))
+    return LongshotFaderStrategy(
+        config=LongshotFaderConfig(
+            threshold_cents=10,
+            min_edge_cents=5,
+            kelly_fraction_cap=0.05,
+        )
+    )
 
 
 def _md(last_price: int) -> MarketData:
@@ -63,7 +65,9 @@ class TestSignalGeneration:
     async def test_fade_longshot(self, strategy: LongshotFaderStrategy) -> None:
         """YES at 10c → buy NO."""
         signals = await strategy.on_market_data(
-            "KXNFL-26-AFC-KC", _md(10), _ob(10),
+            "KXNFL-26-AFC-KC",
+            _md(10),
+            _ob(10),
         )
         assert len(signals) == 1
         assert signals[0].side == Side.NO
@@ -74,7 +78,9 @@ class TestSignalGeneration:
     async def test_fade_favourite(self, strategy: LongshotFaderStrategy) -> None:
         """YES at 90c → buy YES (NO is the overpriced longshot)."""
         signals = await strategy.on_market_data(
-            "KXNFL-26-AFC-KC", _md(90), _ob(90),
+            "KXNFL-26-AFC-KC",
+            _md(90),
+            _ob(90),
         )
         assert len(signals) == 1
         assert signals[0].side == Side.YES
@@ -82,40 +88,50 @@ class TestSignalGeneration:
 
     @pytest.mark.asyncio
     async def test_no_signal_in_skip_zone(
-        self, strategy: LongshotFaderStrategy,
+        self,
+        strategy: LongshotFaderStrategy,
     ) -> None:
         """Prices in [40-60] should generate no signals."""
         for price in [40, 50, 60]:
             signals = await strategy.on_market_data(
-                "KXNFL-26-AFC-KC", _md(price), _ob(price),
+                "KXNFL-26-AFC-KC",
+                _md(price),
+                _ob(price),
             )
             assert len(signals) == 0
         assert strategy.stats["skipped_zone"] == 3
 
     @pytest.mark.asyncio
     async def test_no_signal_in_neutral_zone(
-        self, strategy: LongshotFaderStrategy,
+        self,
+        strategy: LongshotFaderStrategy,
     ) -> None:
         """Prices between threshold and skip zone should not generate."""
         for price in [20, 30, 70, 80]:
             signals = await strategy.on_market_data(
-                "KXNFL-26-AFC-KC", _md(price), _ob(price),
+                "KXNFL-26-AFC-KC",
+                _md(price),
+                _ob(price),
             )
             assert len(signals) == 0
 
     @pytest.mark.asyncio
     async def test_edge_at_threshold(
-        self, strategy: LongshotFaderStrategy,
+        self,
+        strategy: LongshotFaderStrategy,
     ) -> None:
         """Price exactly at threshold (15) → should still trigger."""
         signals = await strategy.on_market_data(
-            "KXNFL-26-AFC-KC", _md(15), _ob(15),
+            "KXNFL-26-AFC-KC",
+            _md(15),
+            _ob(15),
         )
         assert len(signals) == 1
 
     @pytest.mark.asyncio
     async def test_no_market_price(
-        self, strategy: LongshotFaderStrategy,
+        self,
+        strategy: LongshotFaderStrategy,
     ) -> None:
         """No usable price → no signal."""
         md = MarketData(
@@ -138,10 +154,13 @@ class TestSignalGeneration:
 class TestCategoryFiltering:
     @pytest.mark.asyncio
     async def test_sports_category(
-        self, strategy: LongshotFaderStrategy,
+        self,
+        strategy: LongshotFaderStrategy,
     ) -> None:
         signals = await strategy.on_market_data(
-            "KXNFL-26-AFC-KC", _md(5), _ob(5),
+            "KXNFL-26-AFC-KC",
+            _md(5),
+            _ob(5),
         )
         assert len(signals) == 1
         assert signals[0].metadata["category"] == "sports"
@@ -149,11 +168,14 @@ class TestCategoryFiltering:
 
     @pytest.mark.asyncio
     async def test_crypto_category(
-        self, strategy: LongshotFaderStrategy,
+        self,
+        strategy: LongshotFaderStrategy,
     ) -> None:
         """Crypto contracts use the crypto multiplier."""
         signals = await strategy.on_market_data(
-            "KXBTC-26JAN15-B60000", _md(5), _ob(5),
+            "KXBTC-26JAN15-B60000",
+            _md(5),
+            _ob(5),
         )
         assert len(signals) == 1
         assert signals[0].metadata["category"] == "crypto"
@@ -167,17 +189,22 @@ class TestCategoryFiltering:
         )
         strategy = LongshotFaderStrategy(config=cfg)
         signals = await strategy.on_market_data(
-            "KXNFL-26-AFC-KC", _md(5), _ob(5),
+            "KXNFL-26-AFC-KC",
+            _md(5),
+            _ob(5),
         )
         assert len(signals) == 0
         assert strategy.stats["skipped_category"] == 1
 
     @pytest.mark.asyncio
     async def test_weather_category(
-        self, strategy: LongshotFaderStrategy,
+        self,
+        strategy: LongshotFaderStrategy,
     ) -> None:
         signals = await strategy.on_market_data(
-            "KXHIGH-26JAN15-CHI-T50", _md(5), _ob(5),
+            "KXHIGH-26JAN15-CHI-T50",
+            _md(5),
+            _ob(5),
         )
         assert len(signals) == 1
         assert signals[0].metadata["category"] == "weather"
@@ -195,18 +222,22 @@ class TestLiquidityFilter:
         cfg = LongshotFaderConfig(min_book_depth=20)
         strategy = LongshotFaderStrategy(config=cfg)
         signals = await strategy.on_market_data(
-            "KXNFL-26-AFC-KC", _md(5), _ob(5, depth=5),
+            "KXNFL-26-AFC-KC",
+            _md(5),
+            _ob(5, depth=5),
         )
         assert len(signals) == 0
         assert strategy.stats["skipped_liquidity"] == 1
 
     @pytest.mark.asyncio
     async def test_no_orderbook_passes(
-        self, strategy: LongshotFaderStrategy,
+        self,
+        strategy: LongshotFaderStrategy,
     ) -> None:
         """No orderbook → liquidity filter passes (deferred to LiquidityGate)."""
         signals = await strategy.on_market_data(
-            "KXNFL-26-AFC-KC", _md(5),
+            "KXNFL-26-AFC-KC",
+            _md(5),
         )
         assert len(signals) == 1
 
@@ -225,7 +256,9 @@ class TestSizing:
         )
         strategy = LongshotFaderStrategy(config=cfg)
         signals = await strategy.on_market_data(
-            "KXNFL-26-AFC-KC", _md(5), _ob(5),
+            "KXNFL-26-AFC-KC",
+            _md(5),
+            _ob(5),
         )
         assert len(signals) == 1
         assert signals[0].quantity <= 5
@@ -236,10 +269,14 @@ class TestSizing:
         large = LongshotFaderStrategy(config=LongshotFaderConfig(bankroll_cents=1_000_000))
 
         small_signals = await small.on_market_data(
-            "KXNFL-26-AFC-KC", _md(5), _ob(5),
+            "KXNFL-26-AFC-KC",
+            _md(5),
+            _ob(5),
         )
         large_signals = await large.on_market_data(
-            "KXNFL-26-AFC-KC", _md(5), _ob(5),
+            "KXNFL-26-AFC-KC",
+            _md(5),
+            _ob(5),
         )
 
         assert len(small_signals) == 1
@@ -255,16 +292,21 @@ class TestSizing:
 class TestCooldown:
     @pytest.mark.asyncio
     async def test_cooldown_blocks_repeat(
-        self, strategy: LongshotFaderStrategy,
+        self,
+        strategy: LongshotFaderStrategy,
     ) -> None:
         """Second call within cooldown should be blocked."""
         signals1 = await strategy.on_market_data(
-            "KXNFL-26-AFC-KC", _md(5), _ob(5),
+            "KXNFL-26-AFC-KC",
+            _md(5),
+            _ob(5),
         )
         assert len(signals1) == 1
 
         signals2 = await strategy.on_market_data(
-            "KXNFL-26-AFC-KC", _md(5), _ob(5),
+            "KXNFL-26-AFC-KC",
+            _md(5),
+            _ob(5),
         )
         assert len(signals2) == 0  # Cooldown active
 
@@ -277,7 +319,8 @@ class TestCooldown:
 class TestStats:
     @pytest.mark.asyncio
     async def test_stats_tracking(
-        self, strategy: LongshotFaderStrategy,
+        self,
+        strategy: LongshotFaderStrategy,
     ) -> None:
         await strategy.on_market_data("KXNFL-26-AFC-KC", _md(5), _ob(5))
         await strategy.on_market_data("KXNFL-26-SB-KC", _md(90), _ob(90))

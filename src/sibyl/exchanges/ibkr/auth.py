@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_HOST = "127.0.0.1"
 PAPER_PORT = 4002  # IB Gateway paper
-LIVE_PORT = 4001   # IB Gateway live
+LIVE_PORT = 4001  # IB Gateway live
 TWS_PAPER_PORT = 7497
 TWS_LIVE_PORT = 7496
 
@@ -70,7 +70,10 @@ class IBKRAuth:
 
         logger.info(
             "IBKR connection: %s:%d (client_id=%d, paper=%s)",
-            host, port, client_id, paper,
+            host,
+            port,
+            client_id,
+            paper,
         )
         return cls(host=host, port=port, client_id=client_id, paper=paper)
 

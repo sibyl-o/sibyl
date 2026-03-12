@@ -110,9 +110,7 @@ class ClaudeTradeReviewer:
         self._context_fn = context_fn
         self._budget = budget
         api_key = self._config.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
-        self._use_llm = (
-            self._config.enabled and _HAS_ANTHROPIC and bool(api_key)
-        )
+        self._use_llm = self._config.enabled and _HAS_ANTHROPIC and bool(api_key)
         self._client = None
         if self._use_llm:
             self._client = anthropic.Anthropic(api_key=api_key)
@@ -208,7 +206,9 @@ class ClaudeTradeReviewer:
                 response.usage.output_tokens,
             )
             self._budget.record_spend(
-                cost, module="trade_reviewer", model=self._config.model,
+                cost,
+                module="trade_reviewer",
+                model=self._config.model,
                 tokens_in=response.usage.input_tokens,
                 tokens_out=response.usage.output_tokens,
             )
@@ -231,7 +231,8 @@ class ClaudeTradeReviewer:
             ),
             feature_suggestions=list(data.get("feature_suggestions", []))[:3],
             confidence_in_review=max(
-                0.0, min(1.0, float(data.get("confidence_in_review", 0.5))),
+                0.0,
+                min(1.0, float(data.get("confidence_in_review", 0.5))),
             ),
             used_llm=True,
             reviewed_at=datetime.now().isoformat(),

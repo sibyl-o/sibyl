@@ -97,56 +97,68 @@ class NHLFeatureExtractor:
             self._safe_merge(
                 "goaltending",
                 self._goaltending.extract,
-                game, goalie_df, games_df,
+                game,
+                goalie_df,
+                games_df,
             )
         )
         features.update(
             self._safe_merge(
                 "offense",
                 self._offense.extract,
-                game, games_df, skater_df,
+                game,
+                games_df,
+                skater_df,
             )
         )
         features.update(
             self._safe_merge(
                 "defense",
                 self._defense.extract,
-                game, games_df, skater_df,
+                game,
+                games_df,
+                skater_df,
             )
         )
         features.update(
             self._safe_merge(
                 "situational",
                 self._situational.extract,
-                game, games_df, standings_df,
+                game,
+                games_df,
+                standings_df,
             )
         )
         features.update(
             self._safe_merge(
                 "fatigue",
                 self._fatigue.extract,
-                game, games_df,
+                game,
+                games_df,
             )
         )
         features.update(
             self._safe_merge(
                 "momentum",
                 self._momentum.extract,
-                game, games_df,
+                game,
+                games_df,
             )
         )
         features.update(
             self._safe_merge(
                 "matchup",
                 self._matchup.extract,
-                game, games_df,
+                game,
+                games_df,
             )
         )
         features.update(
             self._safe_merge(
                 "market",
                 self._market.extract,
-                game, odds_df,
+                game,
+                odds_df,
             )
         )
 
@@ -165,8 +177,14 @@ class NHLFeatureExtractor:
         """
         supplementary = {
             # Market features (require odds API)
-            "opening_line", "current_line", "line_movement", "line_movement_pct",
-            "opening_total", "current_total", "total_movement", "implied_home_prob",
+            "opening_line",
+            "current_line",
+            "line_movement",
+            "line_movement_pct",
+            "opening_total",
+            "current_total",
+            "total_movement",
+            "implied_home_prob",
             # Standings-based (optional)
             "is_playoff_hunt",
         }

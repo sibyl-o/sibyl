@@ -29,23 +29,35 @@ class TestExchangeMismatch:
     def test_expected_exchange_match(self):
         """All rows match expected → False."""
         df = pd.DataFrame({"exchange": ["binance", "binance"]})
-        assert DataQualityMonitor.flag_exchange_mismatch(
-            df, expected_exchange="binance",
-        ) is False
+        assert (
+            DataQualityMonitor.flag_exchange_mismatch(
+                df,
+                expected_exchange="binance",
+            )
+            is False
+        )
 
     def test_expected_exchange_mismatch(self):
         """Some rows don't match expected → True."""
         df = pd.DataFrame({"exchange": ["binance", "coinbase"]})
-        assert DataQualityMonitor.flag_exchange_mismatch(
-            df, expected_exchange="binance",
-        ) is True
+        assert (
+            DataQualityMonitor.flag_exchange_mismatch(
+                df,
+                expected_exchange="binance",
+            )
+            is True
+        )
 
     def test_custom_column_name(self):
         """Custom exchange column name works."""
         df = pd.DataFrame({"source": ["A", "B"]})
-        assert DataQualityMonitor.flag_exchange_mismatch(
-            df, exchange_col="source",
-        ) is True
+        assert (
+            DataQualityMonitor.flag_exchange_mismatch(
+                df,
+                exchange_col="source",
+            )
+            is True
+        )
 
     def test_nan_values_ignored(self):
         """NaN exchange values are dropped before check."""

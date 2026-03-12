@@ -131,26 +131,20 @@ class CPCVSplitter:
         """
         n_samples = len(timestamps)
         if n_samples < self._n_groups:
-            raise ValueError(
-                f"Need at least {self._n_groups} samples, got {n_samples}"
-            )
+            raise ValueError(f"Need at least {self._n_groups} samples, got {n_samples}")
 
         # Sort indices by timestamp
         sorted_idx = np.argsort(timestamps)
 
         # Assign samples to groups (roughly equal-sized temporal blocks)
         group_boundaries = np.array_split(sorted_idx, self._n_groups)
-        group_indices: list[np.ndarray] = [
-            np.sort(g) for g in group_boundaries
-        ]
+        group_indices: list[np.ndarray] = [np.sort(g) for g in group_boundaries]
 
         embargo_size = max(1, int(n_samples * self._embargo_pct))
 
         splits: list[CPCVSplit] = []
         for test_groups in combinations(range(self._n_groups), self._n_test_groups):
-            train_groups = tuple(
-                g for g in range(self._n_groups) if g not in test_groups
-            )
+            train_groups = tuple(g for g in range(self._n_groups) if g not in test_groups)
 
             test_idx = np.concatenate([group_indices[g] for g in test_groups])
             train_idx = np.concatenate([group_indices[g] for g in train_groups])
@@ -159,23 +153,30 @@ class CPCVSplitter:
             # any test sample boundary
             if self._purge_window > 0 or self._embargo_pct > 0:
                 train_idx = self._apply_purge_embargo(
-                    train_idx, test_idx, embargo_size,
+                    train_idx,
+                    test_idx,
+                    embargo_size,
                 )
 
             if len(train_idx) == 0 or len(test_idx) == 0:
                 continue
 
-            splits.append(CPCVSplit(
-                train_indices=np.sort(train_idx),
-                test_indices=np.sort(test_idx),
-                train_groups=train_groups,
-                test_groups=test_groups,
-            ))
+            splits.append(
+                CPCVSplit(
+                    train_indices=np.sort(train_idx),
+                    test_indices=np.sort(test_idx),
+                    train_groups=train_groups,
+                    test_groups=test_groups,
+                )
+            )
 
         logger.info(
             "CPCV: %d splits from C(%d, %d), purge=%d, embargo=%.2f%%",
-            len(splits), self._n_groups, self._n_test_groups,
-            self._purge_window, self._embargo_pct * 100,
+            len(splits),
+            self._n_groups,
+            self._n_test_groups,
+            self._purge_window,
+            self._embargo_pct * 100,
         )
         return splits
 
@@ -320,17 +321,12 @@ class CPCVSplitter:
 
         # Expected maximum Sharpe under null (Euler-Mascheroni correction)
         euler_mascheroni = 0.5772156649
-        expected_max_sr = (
-            (1 - euler_mascheroni) * stats.norm.ppf(1 - 1 / n_trials)
-            + euler_mascheroni * stats.norm.ppf(1 - 1 / (n_trials * np.e))
-        )
+        expected_max_sr = (1 - euler_mascheroni) * stats.norm.ppf(
+            1 - 1 / n_trials
+        ) + euler_mascheroni * stats.norm.ppf(1 - 1 / (n_trials * np.e))
 
         # Sharpe ratio standard error with higher-moment correction
-        se = np.sqrt(variance) * np.sqrt(
-            1
-            - skewness * sharpe
-            + ((kurtosis - 1) / 4) * sharpe**2
-        )
+        se = np.sqrt(variance) * np.sqrt(1 - skewness * sharpe + ((kurtosis - 1) / 4) * sharpe**2)
 
         if se <= 0:
             return 1.0 if sharpe > expected_max_sr else 0.0

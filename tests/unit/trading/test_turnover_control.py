@@ -1,4 +1,5 @@
 """Tests for priority-best turnover control (Item 5.7) and multi-asset Kelly (4.3)."""
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -23,9 +24,9 @@ class TestPriorityBestTurnover:
         config = OrchestratorConfig(max_turnover_pct=0.15)
         orch = PortfolioOrchestrator(config)
         trades = [
-            {"domain": "crypto", "target_weight": 0.3, "edge": 2},   # 0.2 turnover
-            {"domain": "nfl", "target_weight": 0.2, "edge": 10},     # 0.1 turnover
-            {"domain": "mlb", "target_weight": 0.15, "edge": 5},     # 0.05 turnover
+            {"domain": "crypto", "target_weight": 0.3, "edge": 2},  # 0.2 turnover
+            {"domain": "nfl", "target_weight": 0.2, "edge": 10},  # 0.1 turnover
+            {"domain": "mlb", "target_weight": 0.15, "edge": 5},  # 0.05 turnover
         ]
         current = {"crypto": 0.1, "nfl": 0.1, "mlb": 0.1}
         result = orch.priority_best_filter(trades, current, max_turnover_pct=0.15)
@@ -110,9 +111,11 @@ class TestMultiAssetKelly:
         )
         orch = PortfolioOrchestrator(config)
         rng = np.random.default_rng(42)
-        rets = pd.DataFrame({
-            "crypto": rng.normal(0.001, 0.03, 100),
-            "nfl": rng.normal(0.002, 0.02, 100),
-        })
+        rets = pd.DataFrame(
+            {
+                "crypto": rng.normal(0.001, 0.03, 100),
+                "nfl": rng.normal(0.002, 0.02, 100),
+            }
+        )
         lev = orch._compute_portfolio_kelly_leverage(rets)
         assert 0 <= lev <= 0.50

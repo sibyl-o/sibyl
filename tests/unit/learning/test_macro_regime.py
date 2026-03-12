@@ -64,8 +64,7 @@ class TestFit:
         ordered_hy = [means[s, 0] for s in detector._state_order]
         for i in range(len(ordered_hy) - 1):
             assert ordered_hy[i] < ordered_hy[i + 1], (
-                f"State {i} HY={ordered_hy[i]:.0f} not < "
-                f"state {i+1} HY={ordered_hy[i+1]:.0f}"
+                f"State {i} HY={ordered_hy[i]:.0f} not < state {i + 1} HY={ordered_hy[i + 1]:.0f}"
             )
 
 

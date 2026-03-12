@@ -55,9 +55,7 @@ class NFLFeatureExtractor:
         self._semantic = SemanticFeatureExtractor(db)
         self._cache: dict[tuple, tuple[dict[str, float], float]] = {}
 
-    def extract(
-        self, home_team: str, away_team: str, season: int, week: int
-    ) -> dict[str, float]:
+    def extract(self, home_team: str, away_team: str, season: int, week: int) -> dict[str, float]:
         """Extract full feature vector for an NFL game.
 
         Args:
@@ -82,7 +80,10 @@ class NFLFeatureExtractor:
         except Exception:
             logger.exception(
                 "Feature extraction failed for %s vs %s (s%d w%d), returning defaults",
-                home_team, away_team, season, week,
+                home_team,
+                away_team,
+                season,
+                week,
             )
             features = self._default_features()
 
@@ -109,21 +110,24 @@ class NFLFeatureExtractor:
                 "extract_playcalling",
             ]:
                 self._safe_merge(
-                    features, prefix,
+                    features,
+                    prefix,
                     lambda m=method_name, t=team: getattr(self._play, m)(t, season, week),
                     method_name,
                 )
 
             # Tracking features
             self._safe_merge(
-                features, prefix,
+                features,
+                prefix,
                 lambda t=team: self._tracking.extract(t, season, week),
                 "tracking",
             )
 
             # QBR features
             self._safe_merge(
-                features, prefix,
+                features,
+                prefix,
                 lambda t=team: self._qbr.extract(t, season, week),
                 "qbr",
             )
@@ -132,42 +136,48 @@ class NFLFeatureExtractor:
 
         # Turnover luck (matchup-level method on PlayFeatureExtractor)
         self._safe_merge(
-            features, None,
+            features,
+            None,
             lambda: self._play.extract_turnover_luck(home_team, away_team, season, week),
             "turnover_luck",
         )
 
         # Opponent-adjusted features
         self._safe_merge(
-            features, None,
+            features,
+            None,
             lambda: self._opponent.extract(home_team, away_team, season, week),
             "opponent",
         )
 
         # Situational features
         self._safe_merge(
-            features, None,
+            features,
+            None,
             lambda: self._situational.extract(home_team, away_team, season, week),
             "situational",
         )
 
         # Market features
         self._safe_merge(
-            features, None,
+            features,
+            None,
             lambda: self._market.extract(home_team, away_team, season, week),
             "market",
         )
 
         # Semantic features
         self._safe_merge(
-            features, None,
+            features,
+            None,
             lambda: self._semantic.extract(home_team, away_team, season, week),
             "semantic",
         )
 
         # --- Derived features (synthetic, computed from base features) ---
         self._safe_merge(
-            features, None,
+            features,
+            None,
             lambda: self._synthetic.extract(features),
             "synthetic",
         )

@@ -21,25 +21,19 @@ from sibyl.domains.crypto.polymarket_scanner import (
 
 class TestQuestionPattern:
     def test_bitcoin_above(self):
-        m = _QUESTION_PATTERN.search(
-            "Will the price of Bitcoin be above $97,000 on February 25?"
-        )
+        m = _QUESTION_PATTERN.search("Will the price of Bitcoin be above $97,000 on February 25?")
         assert m is not None
         assert m.group(1).lower() == "bitcoin"
         assert m.group(2) == "97,000"
 
     def test_ethereum_above(self):
-        m = _QUESTION_PATTERN.search(
-            "Will the price of Ethereum be above $3,200 on March 1?"
-        )
+        m = _QUESTION_PATTERN.search("Will the price of Ethereum be above $3,200 on March 1?")
         assert m is not None
         assert m.group(1).lower() == "ethereum"
         assert m.group(2) == "3,200"
 
     def test_no_be_word(self):
-        m = _QUESTION_PATTERN.search(
-            "Will the price of Bitcoin above $100,000 on Jan 1?"
-        )
+        m = _QUESTION_PATTERN.search("Will the price of Bitcoin above $100,000 on Jan 1?")
         assert m is not None
 
     def test_no_match(self):
@@ -55,19 +49,38 @@ class TestQuestionPattern:
 class TestPolymarketCryptoScanSummary:
     def test_by_asset(self):
         s = PolymarketCryptoScanSummary(
-            events_searched=2, markets_found=3,
+            events_searched=2,
+            markets_found=3,
             markets=[
                 PolymarketCryptoScanResult(
-                    condition_id="a", token_id_yes="1", token_id_no="2",
-                    question="BTC above 97000", slug="btc", asset="BTC",
-                    strike=97000.0, expiry_date="2026-02-25", direction="above",
-                    yes_price_cents=65, no_price_cents=35, volume=100, active=True,
+                    condition_id="a",
+                    token_id_yes="1",
+                    token_id_no="2",
+                    question="BTC above 97000",
+                    slug="btc",
+                    asset="BTC",
+                    strike=97000.0,
+                    expiry_date="2026-02-25",
+                    direction="above",
+                    yes_price_cents=65,
+                    no_price_cents=35,
+                    volume=100,
+                    active=True,
                 ),
                 PolymarketCryptoScanResult(
-                    condition_id="b", token_id_yes="3", token_id_no="4",
-                    question="ETH above 3200", slug="eth", asset="ETH",
-                    strike=3200.0, expiry_date="2026-03-01", direction="above",
-                    yes_price_cents=55, no_price_cents=45, volume=200, active=True,
+                    condition_id="b",
+                    token_id_yes="3",
+                    token_id_no="4",
+                    question="ETH above 3200",
+                    slug="eth",
+                    asset="ETH",
+                    strike=3200.0,
+                    expiry_date="2026-03-01",
+                    direction="above",
+                    yes_price_cents=55,
+                    no_price_cents=45,
+                    volume=200,
+                    active=True,
                 ),
             ],
         )
@@ -134,7 +147,7 @@ class TestParseMarket:
             "question": "Will the price of Bitcoin be above $100,000?",
             "conditionId": "0x1",
             "clobTokenIds": ["a", "b"],
-            "outcomePrices": '[0.72, 0.28]',
+            "outcomePrices": "[0.72, 0.28]",
             "endDate": "2026-01-01T00:00:00Z",
             "active": True,
         }
@@ -235,20 +248,24 @@ class TestScannerScan:
         mock_http = AsyncMock(spec=httpx.AsyncClient)
 
         btc_response = MagicMock()
-        btc_response.json.return_value = [{
-            "slug": "bitcoin-above-97000-on-feb-25",
-            "endDate": "2026-02-25T22:00:00Z",
-            "title": "Bitcoin above $97,000",
-            "markets": [{
-                "question": "Will the price of Bitcoin be above $97,000 on February 25?",
-                "conditionId": "0xabc",
-                "clobTokenIds": ["tok1", "tok2"],
-                "outcomePrices": [0.65, 0.35],
+        btc_response.json.return_value = [
+            {
+                "slug": "bitcoin-above-97000-on-feb-25",
                 "endDate": "2026-02-25T22:00:00Z",
-                "volume": "5000",
-                "active": True,
-            }],
-        }]
+                "title": "Bitcoin above $97,000",
+                "markets": [
+                    {
+                        "question": "Will the price of Bitcoin be above $97,000 on February 25?",
+                        "conditionId": "0xabc",
+                        "clobTokenIds": ["tok1", "tok2"],
+                        "outcomePrices": [0.65, 0.35],
+                        "endDate": "2026-02-25T22:00:00Z",
+                        "volume": "5000",
+                        "active": True,
+                    }
+                ],
+            }
+        ]
         btc_response.raise_for_status = MagicMock()
 
         eth_response = MagicMock()

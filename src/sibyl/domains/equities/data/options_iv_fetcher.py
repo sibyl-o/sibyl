@@ -132,9 +132,7 @@ class OptionsIVFetcher:
             return result
 
         # Get snapshots with IV data
-        all_symbols = [
-            c.symbol for c in calls if hasattr(c, "symbol")
-        ] + [
+        all_symbols = [c.symbol for c in calls if hasattr(c, "symbol")] + [
             p.symbol for p in puts if hasattr(p, "symbol")
         ]
 
@@ -246,10 +244,7 @@ class OptionsIVFetcher:
         self, options: list[dict], target_dte: int, dte_tolerance: int = 15
     ) -> float | None:
         """Find ATM implied vol for options near target DTE."""
-        candidates = [
-            o for o in options
-            if abs(o["dte"] - target_dte) <= dte_tolerance
-        ]
+        candidates = [o for o in options if abs(o["dte"] - target_dte) <= dte_tolerance]
         if not candidates:
             return None
 
@@ -271,12 +266,8 @@ class OptionsIVFetcher:
 
         Approximates 25-delta by selecting options at ~5% OTM.
         """
-        near_calls = [
-            c for c in calls if abs(c["dte"] - target_dte) <= dte_tolerance
-        ]
-        near_puts = [
-            p for p in puts if abs(p["dte"] - target_dte) <= dte_tolerance
-        ]
+        near_calls = [c for c in calls if abs(c["dte"] - target_dte) <= dte_tolerance]
+        near_puts = [p for p in puts if abs(p["dte"] - target_dte) <= dte_tolerance]
 
         if not near_calls or not near_puts:
             return None

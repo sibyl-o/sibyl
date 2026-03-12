@@ -32,22 +32,38 @@ ESPN_NFL_RSS = "https://www.espn.com/espn/rss/nfl/news"
 
 # NFL team abbreviations → ESPN team page slugs
 TEAM_ESPN_SLUGS: dict[str, str] = {
-    "ARI": "arizona-cardinals", "ATL": "atlanta-falcons",
-    "BAL": "baltimore-ravens", "BUF": "buffalo-bills",
-    "CAR": "carolina-panthers", "CHI": "chicago-bears",
-    "CIN": "cincinnati-bengals", "CLE": "cleveland-browns",
-    "DAL": "dallas-cowboys", "DEN": "denver-broncos",
-    "DET": "detroit-lions", "GB": "green-bay-packers",
-    "HOU": "houston-texans", "IND": "indianapolis-colts",
-    "JAX": "jacksonville-jaguars", "KC": "kansas-city-chiefs",
-    "LV": "las-vegas-raiders", "LAC": "los-angeles-chargers",
-    "LAR": "los-angeles-rams", "MIA": "miami-dolphins",
-    "MIN": "minnesota-vikings", "NE": "new-england-patriots",
-    "NO": "new-orleans-saints", "NYG": "new-york-giants",
-    "NYJ": "new-york-jets", "PHI": "philadelphia-eagles",
-    "PIT": "pittsburgh-steelers", "SF": "san-francisco-49ers",
-    "SEA": "seattle-seahawks", "TB": "tampa-bay-buccaneers",
-    "TEN": "tennessee-titans", "WAS": "washington-commanders",
+    "ARI": "arizona-cardinals",
+    "ATL": "atlanta-falcons",
+    "BAL": "baltimore-ravens",
+    "BUF": "buffalo-bills",
+    "CAR": "carolina-panthers",
+    "CHI": "chicago-bears",
+    "CIN": "cincinnati-bengals",
+    "CLE": "cleveland-browns",
+    "DAL": "dallas-cowboys",
+    "DEN": "denver-broncos",
+    "DET": "detroit-lions",
+    "GB": "green-bay-packers",
+    "HOU": "houston-texans",
+    "IND": "indianapolis-colts",
+    "JAX": "jacksonville-jaguars",
+    "KC": "kansas-city-chiefs",
+    "LV": "las-vegas-raiders",
+    "LAC": "los-angeles-chargers",
+    "LAR": "los-angeles-rams",
+    "MIA": "miami-dolphins",
+    "MIN": "minnesota-vikings",
+    "NE": "new-england-patriots",
+    "NO": "new-orleans-saints",
+    "NYG": "new-york-giants",
+    "NYJ": "new-york-jets",
+    "PHI": "philadelphia-eagles",
+    "PIT": "pittsburgh-steelers",
+    "SF": "san-francisco-49ers",
+    "SEA": "seattle-seahawks",
+    "TB": "tampa-bay-buccaneers",
+    "TEN": "tennessee-titans",
+    "WAS": "washington-commanders",
 }
 
 # Injury keyword patterns (matches semantic_features.py heuristics)
@@ -113,8 +129,12 @@ class NewsIngester:
             published = entry.get("published_parsed")
             if published:
                 pub_dt = datetime(
-                    published[0], published[1], published[2],
-                    published[3], published[4], published[5],
+                    published[0],
+                    published[1],
+                    published[2],
+                    published[3],
+                    published[4],
+                    published[5],
                     tzinfo=UTC,
                 )
             else:
@@ -124,18 +144,23 @@ class NewsIngester:
             # RSS summary is often HTML; strip tags for plain text
             body = re.sub(r"<[^>]+>", "", entry.get("summary", ""))
 
-            articles.append({
-                "headline": headline,
-                "body": body,
-                "published_at": pub_dt,
-                "source": "espn",
-                "link": entry.get("link", ""),
-            })
+            articles.append(
+                {
+                    "headline": headline,
+                    "body": body,
+                    "published_at": pub_dt,
+                    "source": "espn",
+                    "link": entry.get("link", ""),
+                }
+            )
 
         return articles
 
     def _map_team_from_article(
-        self, headline: str, body: str, target_team: str | None = None,
+        self,
+        headline: str,
+        body: str,
+        target_team: str | None = None,
     ) -> str | None:
         """Determine which NFL team an article is about.
 
@@ -204,8 +229,12 @@ class NewsIngester:
         return stored
 
     async def ingest_team(
-        self, team: str, season: int, week: int,
-        *, game_id: str | None = None,
+        self,
+        team: str,
+        season: int,
+        week: int,
+        *,
+        game_id: str | None = None,
     ) -> int:
         """Fetch and store news for a specific team and week.
 
@@ -234,19 +263,22 @@ class NewsIngester:
             articles = await self._fetch_feed(url)
             for article in articles:
                 if self._map_team_from_article(
-                    article["headline"], article["body"], target_team=team,
+                    article["headline"],
+                    article["body"],
+                    target_team=team,
                 ):
                     all_articles.append(article)
 
-        rows = [
-            self._article_to_row(a, team, season, week, game_id)
-            for a in all_articles
-        ]
+        rows = [self._article_to_row(a, team, season, week, game_id) for a in all_articles]
 
         stored = self._store_rows(rows)
         logger.info(
             "News ingest: %d articles found, %d stored for %s S%dW%d",
-            len(all_articles), stored, team, season, week,
+            len(all_articles),
+            stored,
+            team,
+            season,
+            week,
         )
         return stored
 
@@ -259,7 +291,10 @@ class NewsIngester:
         return total
 
     async def backfill(
-        self, season: int, *, weeks: list[int] | None = None,
+        self,
+        season: int,
+        *,
+        weeks: list[int] | None = None,
     ) -> int:
         """Backfill news for a season using the general NFL RSS feed.
 
@@ -317,13 +352,15 @@ class NewsIngester:
                     continue
                 # Article published within the game week window (±3 days)
                 from datetime import timedelta
+
                 if start - timedelta(days=3) <= pub <= end + timedelta(days=1):
                     best_week = wk
                     break
 
             # Try to map to a team
             team = self._map_team_from_article(
-                article["headline"], article["body"],
+                article["headline"],
+                article["body"],
             )
             if team is None:
                 continue

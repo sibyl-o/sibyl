@@ -32,9 +32,7 @@ from sibyl.domains.base import ContractMetadata, ContractParser
 CRYPTO_PREFIXES = ("KXBTC", "KXETH")
 
 # Format 1: KXBTC-YYMMDD-T95000 (numeric date)
-_NUMERIC_PATTERN = re.compile(
-    r"KX(BTC|ETH)-(\d{6})-([TB])(\d+(?:\.\d+)?)$", re.IGNORECASE
-)
+_NUMERIC_PATTERN = re.compile(r"KX(BTC|ETH)-(\d{6})-([TB])(\d+(?:\.\d+)?)$", re.IGNORECASE)
 
 # Format 2: KXBTC-26FEB2017-B69000 (alpha month + hour)
 _ALPHA_PATTERN = re.compile(
@@ -44,14 +42,22 @@ _ALPHA_PATTERN = re.compile(
 )
 
 _MONTH_MAP = {
-    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
-    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+    "JAN": 1,
+    "FEB": 2,
+    "MAR": 3,
+    "APR": 4,
+    "MAY": 5,
+    "JUN": 6,
+    "JUL": 7,
+    "AUG": 8,
+    "SEP": 9,
+    "OCT": 10,
+    "NOV": 11,
+    "DEC": 12,
 }
 
 # Generic fallback for other crypto series
-_GENERIC_PATTERN = re.compile(
-    r"KX(BTC|ETH)-(.+)$", re.IGNORECASE
-)
+_GENERIC_PATTERN = re.compile(r"KX(BTC|ETH)-(.+)$", re.IGNORECASE)
 
 
 class CryptoContractParser(ContractParser):
@@ -75,7 +81,13 @@ class CryptoContractParser(ContractParser):
             day = int(date_str[4:6])
 
             return self._make_metadata(
-                contract_id, asset, year, month, day, direction, strike,
+                contract_id,
+                asset,
+                year,
+                month,
+                day,
+                direction,
+                strike,
             )
 
         # Try alpha format: KXBTC-26FEB2017-B69000
@@ -92,7 +104,13 @@ class CryptoContractParser(ContractParser):
             month = _MONTH_MAP[month_str]
 
             return self._make_metadata(
-                contract_id, asset, year, month, day, direction, strike,
+                contract_id,
+                asset,
+                year,
+                month,
+                day,
+                direction,
+                strike,
             )
 
         # Fallback: any KXBTC/KXETH contract

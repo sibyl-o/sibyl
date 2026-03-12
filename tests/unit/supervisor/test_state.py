@@ -18,20 +18,24 @@ class TestSupervisorState:
         """State survives save → load cycle."""
         path = tmp_path / "state.json"
         state = SupervisorState()
-        state.add_pending_refit(PendingRefit(
-            domain="crypto",
-            reason="low accuracy",
-            confidence=0.8,
-            accuracy_posterior=0.48,
-            n_observations=50,
-            queued_at="2026-03-08T00:00:00+00:00",
-        ))
-        state.record_intervention(Intervention(
-            timestamp="2026-03-08T00:00:00+00:00",
-            domain="crypto",
-            trigger="refit_accuracy",
-            action="retrain",
-        ))
+        state.add_pending_refit(
+            PendingRefit(
+                domain="crypto",
+                reason="low accuracy",
+                confidence=0.8,
+                accuracy_posterior=0.48,
+                n_observations=50,
+                queued_at="2026-03-08T00:00:00+00:00",
+            )
+        )
+        state.record_intervention(
+            Intervention(
+                timestamp="2026-03-08T00:00:00+00:00",
+                domain="crypto",
+                trigger="refit_accuracy",
+                action="retrain",
+            )
+        )
         state.set_cooldown("nfl", "2099-01-01T00:00:00+00:00")
         state.last_watch_cycle = "2026-03-08T00:00:00+00:00"
         state.save(path)
@@ -61,8 +65,11 @@ class TestSupervisorState:
         """Adding duplicate domain refit is ignored."""
         state = SupervisorState()
         refit = PendingRefit(
-            domain="crypto", reason="low acc", confidence=0.8,
-            accuracy_posterior=0.48, n_observations=50,
+            domain="crypto",
+            reason="low acc",
+            confidence=0.8,
+            accuracy_posterior=0.48,
+            n_observations=50,
             queued_at="2026-03-08T00:00:00+00:00",
         )
         state.add_pending_refit(refit)
@@ -72,16 +79,26 @@ class TestSupervisorState:
     def test_pop_highest_confidence(self):
         """Pop returns highest-confidence refit."""
         state = SupervisorState()
-        state.add_pending_refit(PendingRefit(
-            domain="nfl", reason="r1", confidence=0.3,
-            accuracy_posterior=0.5, n_observations=40,
-            queued_at="2026-03-08T00:00:00+00:00",
-        ))
-        state.add_pending_refit(PendingRefit(
-            domain="crypto", reason="r2", confidence=0.9,
-            accuracy_posterior=0.45, n_observations=60,
-            queued_at="2026-03-08T00:00:00+00:00",
-        ))
+        state.add_pending_refit(
+            PendingRefit(
+                domain="nfl",
+                reason="r1",
+                confidence=0.3,
+                accuracy_posterior=0.5,
+                n_observations=40,
+                queued_at="2026-03-08T00:00:00+00:00",
+            )
+        )
+        state.add_pending_refit(
+            PendingRefit(
+                domain="crypto",
+                reason="r2",
+                confidence=0.9,
+                accuracy_posterior=0.45,
+                n_observations=60,
+                queued_at="2026-03-08T00:00:00+00:00",
+            )
+        )
 
         best = state.pop_highest_confidence_refit()
         assert best is not None
@@ -114,12 +131,14 @@ class TestSupervisorState:
         """Interventions trimmed to last 100."""
         state = SupervisorState()
         for i in range(110):
-            state.record_intervention(Intervention(
-                timestamp=f"2026-03-{i:03d}",
-                domain="test",
-                trigger="test",
-                action="test",
-            ))
+            state.record_intervention(
+                Intervention(
+                    timestamp=f"2026-03-{i:03d}",
+                    domain="test",
+                    trigger="test",
+                    action="test",
+                )
+            )
         assert len(state.interventions) == 100
 
     def test_refit_history_trimming(self):

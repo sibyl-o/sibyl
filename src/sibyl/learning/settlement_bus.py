@@ -48,7 +48,8 @@ class SettlementBus:
     def publish(self, event: SettlementEvent) -> None:
         logger.debug(
             "settlement_publish %s to %d subscribers",
-            event.contract_id, len(self._subscribers),
+            event.contract_id,
+            len(self._subscribers),
         )
         for sub in self._subscribers:
             try:

@@ -26,45 +26,53 @@ def games_df() -> pd.DataFrame:
     """10 games per team, BOS always wins at home, TOR always wins away."""
     rows = []
     for i in range(5):
-        rows.append({
-            "season": 2025,
-            "game_date": date(2025, 3, i + 1),
-            "home_team": "BOS",
-            "away_team": "MTL",
-            "home_score": 3,
-            "away_score": 2,
-            "game_state": "FINAL",
-        })
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 3, i + 1),
+                "home_team": "BOS",
+                "away_team": "MTL",
+                "home_score": 3,
+                "away_score": 2,
+                "game_state": "FINAL",
+            }
+        )
     for i in range(5):
-        rows.append({
-            "season": 2025,
-            "game_date": date(2025, 3, i + 1),
-            "home_team": "MTL",
-            "away_team": "BOS",
-            "home_score": 3,
-            "away_score": 2,
-            "game_state": "FINAL",
-        })
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 3, i + 1),
+                "home_team": "MTL",
+                "away_team": "BOS",
+                "home_score": 3,
+                "away_score": 2,
+                "game_state": "FINAL",
+            }
+        )
     for i in range(5):
-        rows.append({
-            "season": 2025,
-            "game_date": date(2025, 3, i + 1),
-            "home_team": "TOR",
-            "away_team": "OTT",
-            "home_score": 4,
-            "away_score": 3,
-            "game_state": "FINAL",
-        })
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 3, i + 1),
+                "home_team": "TOR",
+                "away_team": "OTT",
+                "home_score": 4,
+                "away_score": 3,
+                "game_state": "FINAL",
+            }
+        )
     for i in range(5):
-        rows.append({
-            "season": 2025,
-            "game_date": date(2025, 3, i + 1),
-            "home_team": "OTT",
-            "away_team": "TOR",
-            "home_score": 2,
-            "away_score": 3,
-            "game_state": "FINAL",
-        })
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 3, i + 1),
+                "home_team": "OTT",
+                "away_team": "TOR",
+                "home_score": 2,
+                "away_score": 3,
+                "game_state": "FINAL",
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -74,11 +82,17 @@ class TestSituationalFeatureExtractor:
         features = ext.extract(sample_game, games_df)
         expected = {
             "home_ice_advantage",
-            "rest_days_home", "rest_days_away", "rest_days_diff",
-            "home_back_to_back", "away_back_to_back",
-            "home_win_pct_season", "away_win_pct_season",
-            "home_home_win_pct", "away_away_win_pct",
-            "games_into_season", "is_playoff_hunt",
+            "rest_days_home",
+            "rest_days_away",
+            "rest_days_diff",
+            "home_back_to_back",
+            "away_back_to_back",
+            "home_win_pct_season",
+            "away_win_pct_season",
+            "home_home_win_pct",
+            "away_away_win_pct",
+            "games_into_season",
+            "is_playoff_hunt",
         }
         assert set(features.keys()) == expected
 
@@ -112,15 +126,17 @@ class TestSituationalFeatureExtractor:
             "season": 2025,
             "game_date": date(2025, 3, 10),
         }
-        df = pd.DataFrame({
-            "season": [2025, 2025],
-            "game_date": [date(2025, 3, 9), date(2025, 3, 7)],
-            "home_team": ["BOS", "TOR"],
-            "away_team": ["MTL", "OTT"],
-            "home_score": [3, 4],
-            "away_score": [2, 3],
-            "game_state": ["FINAL", "FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025, 2025],
+                "game_date": [date(2025, 3, 9), date(2025, 3, 7)],
+                "home_team": ["BOS", "TOR"],
+                "away_team": ["MTL", "OTT"],
+                "home_score": [3, 4],
+                "away_score": [2, 3],
+                "game_state": ["FINAL", "FINAL"],
+            }
+        )
         ext = SituationalFeatureExtractor()
         features = ext.extract(game, df)
         assert features["home_back_to_back"] == 1.0
@@ -136,15 +152,17 @@ class TestSituationalFeatureExtractor:
             "season": 2025,
             "game_date": date(2025, 3, 20),
         }
-        df = pd.DataFrame({
-            "season": [2025],
-            "game_date": [date(2025, 3, 1)],
-            "home_team": ["BOS"],
-            "away_team": ["TOR"],
-            "home_score": [3],
-            "away_score": [2],
-            "game_state": ["FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025],
+                "game_date": [date(2025, 3, 1)],
+                "home_team": ["BOS"],
+                "away_team": ["TOR"],
+                "home_score": [3],
+                "away_score": [2],
+                "game_state": ["FINAL"],
+            }
+        )
         ext = SituationalFeatureExtractor()
         features = ext.extract(game, df)
         assert features["rest_days_home"] == pytest.approx(7.0)
@@ -158,15 +176,17 @@ class TestSituationalFeatureExtractor:
             "season": 2025,
             "game_date": date(2025, 3, 15),
         }
-        df = pd.DataFrame({
-            "season": [2025],
-            "game_date": [date(2025, 3, 1)],
-            "home_team": ["BOS"],
-            "away_team": ["TOR"],
-            "home_score": [3],
-            "away_score": [2],
-            "game_state": ["FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025],
+                "game_date": [date(2025, 3, 1)],
+                "home_team": ["BOS"],
+                "away_team": ["TOR"],
+                "home_score": [3],
+                "away_score": [2],
+                "game_state": ["FINAL"],
+            }
+        )
         ext = SituationalFeatureExtractor()
         features = ext.extract(game, df)
         assert features["rest_days_home"] == pytest.approx(7.0)
@@ -211,15 +231,18 @@ class TestSituationalFeatureExtractor:
             "season": 2025,
             "game_date": date(2026, 5, 1),
         }
-        rows = [{
-            "season": 2025,
-            "game_date": date(2025, 10, 1 + i % 28),
-            "home_team": "BOS" if i % 2 == 0 else "MTL",
-            "away_team": "MTL" if i % 2 == 0 else "BOS",
-            "home_score": 3,
-            "away_score": 2,
-            "game_state": "FINAL",
-        } for i in range(90)]
+        rows = [
+            {
+                "season": 2025,
+                "game_date": date(2025, 10, 1 + i % 28),
+                "home_team": "BOS" if i % 2 == 0 else "MTL",
+                "away_team": "MTL" if i % 2 == 0 else "BOS",
+                "home_score": 3,
+                "away_score": 2,
+                "game_state": "FINAL",
+            }
+            for i in range(90)
+        ]
         df = pd.DataFrame(rows)
         ext = SituationalFeatureExtractor()
         features = ext.extract(game, df)
@@ -271,17 +294,33 @@ class TestSituationalFeatureExtractor:
         """Playoff hunt check runs in March when standings are provided."""
         # Build minimal standings with enough teams
         teams_east = [
-            "BOS", "BUF", "DET", "FLA", "MTL", "OTT", "TBL", "TOR",
-            "CAR", "CBJ", "NJD", "NYI", "NYR", "PHI", "PIT", "WSH",
+            "BOS",
+            "BUF",
+            "DET",
+            "FLA",
+            "MTL",
+            "OTT",
+            "TBL",
+            "TOR",
+            "CAR",
+            "CBJ",
+            "NJD",
+            "NYI",
+            "NYR",
+            "PHI",
+            "PIT",
+            "WSH",
         ]
-        standings = pd.DataFrame({
-            "season": [2025] * len(teams_east),
-            "team": teams_east,
-            "as_of_date": [date(2025, 3, 14)] * len(teams_east),
-            "points": [90, 85, 80, 75, 70, 65, 60, 55, 95, 88, 82, 78, 73, 68, 63, 58],
-            "conference": ["E"] * len(teams_east),
-            "division": ["ATL"] * 8 + ["MET"] * 8,
-        })
+        standings = pd.DataFrame(
+            {
+                "season": [2025] * len(teams_east),
+                "team": teams_east,
+                "as_of_date": [date(2025, 3, 14)] * len(teams_east),
+                "points": [90, 85, 80, 75, 70, 65, 60, 55, 95, 88, 82, 78, 73, 68, 63, 58],
+                "conference": ["E"] * len(teams_east),
+                "division": ["ATL"] * 8 + ["MET"] * 8,
+            }
+        )
         ext = SituationalFeatureExtractor()
         features = ext.extract(sample_game, games_df, standings_df=standings)
         # BOS has 90 points, 8th place is 55 => well within hunt
@@ -295,15 +334,17 @@ class TestSituationalFeatureExtractor:
             "season": 2025,
             "game_date": date(2025, 3, 15),
         }
-        df = pd.DataFrame({
-            "season": [2025],
-            "game_date": [date(2025, 3, 1)],
-            "home_team": ["BOS"],
-            "away_team": ["TOR"],
-            "home_score": [3],
-            "away_score": [2],
-            "game_state": ["FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025],
+                "game_date": [date(2025, 3, 1)],
+                "home_team": ["BOS"],
+                "away_team": ["TOR"],
+                "home_score": [3],
+                "away_score": [2],
+                "game_state": ["FINAL"],
+            }
+        )
         ext = SituationalFeatureExtractor()
         features = ext.extract(game, df)
         assert math.isnan(features["home_win_pct_season"])

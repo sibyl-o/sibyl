@@ -129,10 +129,9 @@ def test_signals_filtered() -> None:
     ]
 
     forwarded = [
-        sig for sig in cycle_signals
-        if sig.get("approved") and any(
-            inst in sig["contract_id"] for inst in dx_signal_instruments
-        )
+        sig
+        for sig in cycle_signals
+        if sig.get("approved") and any(inst in sig["contract_id"] for inst in dx_signal_instruments)
     ]
     assert len(forwarded) == 2
     assert forwarded[0]["contract_id"] == "BTC-PERP-2026Q1"

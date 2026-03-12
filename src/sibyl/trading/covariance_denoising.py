@@ -148,9 +148,7 @@ def detone_covariance(cov: np.ndarray, n_remove: int = 1) -> np.ndarray:
     if n_remove <= 0:
         return cov.copy()
     if n_remove >= n_features:
-        raise ValueError(
-            f"n_remove ({n_remove}) must be less than matrix size ({n_features})"
-        )
+        raise ValueError(f"n_remove ({n_remove}) must be less than matrix size ({n_features})")
 
     eigenvalues, eigenvectors = np.linalg.eigh(cov)
 

@@ -95,9 +95,7 @@ class ClaudeBriefingGenerator:
         self._config = config or BriefingConfig()
         self._budget = budget
         api_key = self._config.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
-        self._use_llm = (
-            self._config.enabled and _HAS_ANTHROPIC and bool(api_key)
-        )
+        self._use_llm = self._config.enabled and _HAS_ANTHROPIC and bool(api_key)
         self._client = None
         if self._use_llm:
             self._client = anthropic.Anthropic(api_key=api_key)
@@ -183,7 +181,10 @@ class ClaudeBriefingGenerator:
     # -- LLM generation ---------------------------------------------------
 
     def _generate_llm(
-        self, portfolio_data: str, recent_trades: str, market_context: str,
+        self,
+        portfolio_data: str,
+        recent_trades: str,
+        market_context: str,
     ) -> DailyBriefing:
         """Generate briefing via Claude."""
         prompt = _BRIEFING_PROMPT.format(
@@ -206,7 +207,9 @@ class ClaudeBriefingGenerator:
                 response.usage.output_tokens,
             )
             self._budget.record_spend(
-                cost, module="daily_briefing", model=self._config.model,
+                cost,
+                module="daily_briefing",
+                model=self._config.model,
                 tokens_in=response.usage.input_tokens,
                 tokens_out=response.usage.output_tokens,
             )
@@ -222,9 +225,7 @@ class ClaudeBriefingGenerator:
             date=datetime.now().strftime("%Y-%m-%d"),
             summary=str(data.get("summary", "")),
             total_pnl_cents=int(perf.get("total_pnl_cents", 0)),
-            domain_breakdown={
-                k: int(v) for k, v in perf.get("domain_breakdown", {}).items()
-            },
+            domain_breakdown={k: int(v) for k, v in perf.get("domain_breakdown", {}).items()},
             sharpe_estimate=perf.get("sharpe_estimate"),
             max_drawdown_pct=perf.get("max_drawdown_pct"),
             notable_trades=list(data.get("notable_trades", []))[:3],
@@ -242,8 +243,7 @@ class ClaudeBriefingGenerator:
         return DailyBriefing(
             date=datetime.now().strftime("%Y-%m-%d"),
             summary=(
-                "Daily briefing generated without LLM"
-                " — portfolio data available for manual review."
+                "Daily briefing generated without LLM — portfolio data available for manual review."
             ),
             action_items=["Review portfolio data manually", "Check for upcoming catalysts"],
             confidence=0.2,

@@ -17,17 +17,21 @@ import pytest
 # Phase 3A: MetaLabeler
 # ---------------------------------------------------------------------------
 
+
 class TestMetaLabelerImport:
     def test_importable(self):
         from sibyl.learning.meta_labeler import MetaLabeler
+
         assert MetaLabeler is not None
 
     def test_in_learning_init(self):
         from sibyl.learning import MetaLabeler
+
         assert MetaLabeler is not None
 
     def test_feature_names_constant(self):
         from sibyl.learning.meta_labeler import _META_FEATURE_NAMES
+
         assert len(_META_FEATURE_NAMES) == 12
         assert "model_confidence" in _META_FEATURE_NAMES
         assert "edge_magnitude" in _META_FEATURE_NAMES
@@ -35,12 +39,14 @@ class TestMetaLabelerImport:
 
     def test_default_params(self):
         from sibyl.learning.meta_labeler import MetaLabeler
+
         ml = MetaLabeler()
         assert ml.fitted is False
         assert len(ml.feature_names) == 12
 
     def test_custom_params(self):
         from sibyl.learning.meta_labeler import MetaLabeler
+
         ml = MetaLabeler(n_estimators=50, max_depth=2, random_state=99)
         assert ml._n_estimators == 50
         assert ml._max_depth == 2
@@ -52,6 +58,7 @@ class TestMetaFeatureExtraction:
 
     def test_crypto_full_output(self):
         from sibyl.learning.meta_labeler import MetaLabeler
+
         full_output = {
             "probability": 0.72,
             "prob_lower": 0.65,
@@ -82,6 +89,7 @@ class TestMetaFeatureExtraction:
     def test_minimal_output_nan_fill(self):
         """Missing keys should yield NaN, not crash."""
         from sibyl.learning.meta_labeler import MetaLabeler
+
         features = MetaLabeler.extract_meta_features({"probability": 0.5}, 50)
 
         assert features["model_confidence"] == 0.0
@@ -99,14 +107,17 @@ class TestMetaFeatureExtraction:
     def test_zero_strike_nan(self):
         """spot_strike_ratio should be NaN when strike is 0."""
         from sibyl.learning.meta_labeler import MetaLabeler
+
         features = MetaLabeler.extract_meta_features(
-            {"probability": 0.6, "spot": 100, "strike": 0}, 60,
+            {"probability": 0.6, "spot": 100, "strike": 0},
+            60,
         )
         assert math.isnan(features["spot_strike_ratio"])
 
     def test_nfl_output_works(self):
         """MetaLabeler should work with NFL-style output (domain-agnostic)."""
         from sibyl.learning.meta_labeler import MetaLabeler
+
         nfl_output = {
             "probability": 0.65,
             "home_win_probability": 0.65,
@@ -121,12 +132,14 @@ class TestMetaFeatureExtraction:
 
     def test_returns_all_feature_names(self):
         from sibyl.learning.meta_labeler import _META_FEATURE_NAMES, MetaLabeler
+
         features = MetaLabeler.extract_meta_features({"probability": 0.5}, 50)
         assert set(features.keys()) == set(_META_FEATURE_NAMES)
 
     def test_edge_magnitude_direction_agnostic(self):
         """Edge is absolute difference, regardless of direction."""
         from sibyl.learning.meta_labeler import MetaLabeler
+
         # Model says 70%, market says 80% → edge = 10
         f1 = MetaLabeler.extract_meta_features({"probability": 0.70}, 80)
         # Model says 80%, market says 70% → edge = 10
@@ -136,8 +149,10 @@ class TestMetaFeatureExtraction:
     def test_only_one_interval_bound(self):
         """If only one bound is present, interval_width should be NaN."""
         from sibyl.learning.meta_labeler import MetaLabeler
+
         features = MetaLabeler.extract_meta_features(
-            {"probability": 0.5, "prob_lower": 0.4}, 50,
+            {"probability": 0.5, "prob_lower": 0.4},
+            50,
         )
         assert math.isnan(features["interval_width"])
         assert features["prob_lower"] == 0.4
@@ -147,12 +162,14 @@ class TestMetaFeatureExtraction:
 class TestMetaLabelerUnfitted:
     def test_predict_raises_when_unfitted(self):
         from sibyl.learning.meta_labeler import MetaLabeler
+
         ml = MetaLabeler()
         with pytest.raises(RuntimeError, match="not been fitted"):
             ml.predict_proba({"model_confidence": 0.5})
 
     def test_save_raises_when_unfitted(self):
         from sibyl.learning.meta_labeler import MetaLabeler
+
         ml = MetaLabeler()
         with pytest.raises(RuntimeError, match="unfitted"):
             ml.save("/tmp/test_ml.json")
@@ -216,11 +233,13 @@ class TestMetaLabelerFitPredict:
 
         rng = np.random.default_rng(42)
         n = 50
-        df = pd.DataFrame({
-            "model_confidence": rng.uniform(0, 1, n),
-            "edge_magnitude": rng.uniform(0, 30, n),
-            # Missing all other columns
-        })
+        df = pd.DataFrame(
+            {
+                "model_confidence": rng.uniform(0, 1, n),
+                "edge_magnitude": rng.uniform(0, 30, n),
+                # Missing all other columns
+            }
+        )
         labels = rng.integers(0, 2, n)
 
         ml = MetaLabeler(n_estimators=5, max_depth=2)
@@ -286,6 +305,7 @@ class TestMetaLabelerSaveLoad:
 
     def test_load_missing_file_raises(self, tmp_path):
         from sibyl.learning.meta_labeler import MetaLabeler
+
         with pytest.raises(FileNotFoundError):
             MetaLabeler.load(tmp_path / "nonexistent.json")
 
@@ -294,11 +314,13 @@ class TestMetaLabelerSaveLoad:
 # Phase 3A: DirectionalStrategy meta-labeling integration
 # ---------------------------------------------------------------------------
 
+
 class TestComputeMetaProb:
     """Test _compute_meta_prob in DirectionalStrategy."""
 
     def test_no_classifier_returns_1(self):
         from sibyl.trading.directional import DirectionalStrategy
+
         strategy = DirectionalStrategy()
         result = strategy._compute_meta_prob({"probability": 0.7}, 60)
         assert result == 1.0
@@ -322,14 +344,18 @@ class TestComputeMetaProb:
         """Legacy classifier (has compute_meta_features_from_prediction)."""
         from sibyl.trading.directional import DirectionalStrategy
 
-        mock_classifier = MagicMock(spec=[
-            "compute_meta_features_from_prediction", "predict_probability",
-        ])
+        mock_classifier = MagicMock(
+            spec=[
+                "compute_meta_features_from_prediction",
+                "predict_probability",
+            ]
+        )
         mock_classifier.predict_probability.return_value = 0.8
 
         strategy = DirectionalStrategy(meta_classifier=mock_classifier)
         result = strategy._compute_meta_prob(
-            {"home_win_probability": 0.65, "home_spread": -3}, 55,
+            {"home_win_probability": 0.65, "home_spread": -3},
+            55,
         )
 
         assert result == 0.8
@@ -351,20 +377,24 @@ class TestComputeMetaProb:
 # Phase 3A: Crypto model meta-labeler loading
 # ---------------------------------------------------------------------------
 
+
 class TestCryptoModelMetaLabeler:
     def test_meta_labeler_none_by_default(self):
         from sibyl.domains.crypto.model import CryptoPredictionModel
+
         model = CryptoPredictionModel()
         model.load()
         assert model.meta_labeler is None
 
     def test_meta_labeler_property_exists(self):
         from sibyl.domains.crypto.model import CryptoPredictionModel
+
         model = CryptoPredictionModel()
         assert hasattr(model, "meta_labeler")
 
     def test_unload_clears_meta_labeler(self):
         from sibyl.domains.crypto.model import CryptoPredictionModel
+
         model = CryptoPredictionModel()
         model._meta_labeler = "fake"
         model.unload()
@@ -375,23 +405,28 @@ class TestCryptoModelMetaLabeler:
 # Phase 3B: BaseLearner
 # ---------------------------------------------------------------------------
 
+
 class TestBaseLearnerImport:
     def test_importable(self):
         from sibyl.learning.ensemble_base import BaseLearner
+
         assert BaseLearner is not None
 
     def test_in_learning_init(self):
         from sibyl.learning import BaseLearner
+
         assert BaseLearner is not None
 
     def test_lgb_wrapper_importable(self):
         from sibyl.learning.ensemble_base import _LGBWrapper
+
         assert _LGBWrapper is not None
 
 
 class TestBaseLearnerProperties:
     def test_learner_type(self):
         from sibyl.learning.ensemble_base import BaseLearner
+
         mock_model = MagicMock()
         bl = BaseLearner(mock_model, "xgboost", 42)
         assert bl.learner_type == "xgboost"
@@ -399,6 +434,7 @@ class TestBaseLearnerProperties:
 
     def test_predict_proba_delegates(self):
         from sibyl.learning.ensemble_base import BaseLearner
+
         mock_model = MagicMock()
         mock_model.predict_proba.return_value = np.array([[0.3, 0.7]])
         bl = BaseLearner(mock_model, "xgboost", 42)
@@ -411,6 +447,7 @@ class TestBaseLearnerSaveLoad:
     def test_xgboost_save_creates_meta_json(self, tmp_path):
         """save() should write a .meta.json sidecar."""
         from sibyl.learning.ensemble_base import BaseLearner
+
         mock_model = MagicMock()
         bl = BaseLearner(mock_model, "xgboost", 43)
         save_path = tmp_path / "model_seed_43.json"
@@ -425,6 +462,7 @@ class TestBaseLearnerSaveLoad:
 
     def test_lightgbm_save_uses_booster(self, tmp_path):
         from sibyl.learning.ensemble_base import BaseLearner
+
         mock_model = MagicMock()
         mock_model.booster_ = MagicMock()
         bl = BaseLearner(mock_model, "lightgbm", 45)
@@ -434,6 +472,7 @@ class TestBaseLearnerSaveLoad:
 
     def test_catboost_save(self, tmp_path):
         from sibyl.learning.ensemble_base import BaseLearner
+
         mock_model = MagicMock()
         bl = BaseLearner(mock_model, "catboost", 46)
         save_path = tmp_path / "model_seed_46.json"
@@ -488,6 +527,7 @@ class TestBaseLearnerSaveLoad:
 class TestLGBWrapper:
     def test_predict_proba_shape(self):
         from sibyl.learning.ensemble_base import _LGBWrapper
+
         mock_booster = MagicMock()
         mock_booster.predict.return_value = np.array([0.3, 0.7, 0.5])
         wrapper = _LGBWrapper(mock_booster)
@@ -502,12 +542,14 @@ class TestLGBWrapper:
 # Phase 3B: Ensemble diversification in trainer
 # ---------------------------------------------------------------------------
 
+
 class TestTrainerEnsembleDiversity:
     """Test that the trainer creates diverse ensemble members."""
 
     def test_trainer_imports_base_learner(self):
         """BaseLearner is imported in trainer ensemble block."""
         from sibyl.learning.ensemble_base import BaseLearner
+
         assert BaseLearner is not None
 
     def test_save_model_accepts_ensemble_learners(self):
@@ -515,6 +557,7 @@ class TestTrainerEnsembleDiversity:
         import inspect
 
         from sibyl.domains.crypto.trainer import CryptoModelTrainer
+
         sig = inspect.signature(CryptoModelTrainer._save_model)
         assert "ensemble_learners" in sig.parameters
 
@@ -523,6 +566,7 @@ class TestTrainerEnsembleDiversity:
         import inspect
 
         from sibyl.domains.crypto.trainer import CryptoModelTrainer
+
         sig = inspect.signature(CryptoModelTrainer._save_model)
         assert "meta_labeler" in sig.parameters
 
@@ -531,6 +575,7 @@ class TestTrainerEnsembleDiversity:
         import inspect
 
         from sibyl.domains.crypto.trainer import CryptoModelTrainer
+
         sig = inspect.signature(CryptoModelTrainer._save_model)
         assert "ensemble_models" not in sig.parameters
 
@@ -598,9 +643,11 @@ class TestCryptoModelEnsembleLoading:
 # Phase 3B: pyproject.toml extras
 # ---------------------------------------------------------------------------
 
+
 class TestCryptoMLExtras:
     def test_crypto_ml_includes_lightgbm(self):
         import tomllib
+
         with open("pyproject.toml", "rb") as f:
             config = tomllib.load(f)
         crypto_ml = config["project"]["optional-dependencies"]["crypto-ml"]
@@ -608,6 +655,7 @@ class TestCryptoMLExtras:
 
     def test_crypto_ml_includes_catboost(self):
         import tomllib
+
         with open("pyproject.toml", "rb") as f:
             config = tomllib.load(f)
         crypto_ml = config["project"]["optional-dependencies"]["crypto-ml"]
@@ -615,6 +663,7 @@ class TestCryptoMLExtras:
 
     def test_crypto_ml_still_has_hmmlearn(self):
         import tomllib
+
         with open("pyproject.toml", "rb") as f:
             config = tomllib.load(f)
         crypto_ml = config["project"]["optional-dependencies"]["crypto-ml"]
@@ -624,6 +673,7 @@ class TestCryptoMLExtras:
 # ---------------------------------------------------------------------------
 # Phase 3: Integration
 # ---------------------------------------------------------------------------
+
 
 class TestPhase3Integration:
     """Cross-cutting integration tests."""
@@ -649,27 +699,27 @@ class TestPhase3Integration:
 
         # Verify all features extracted
         assert len(features) == 12
-        assert all(
-            not math.isnan(v) for k, v in features.items()
-            if k not in ("funding_rate",)
-        )
+        assert all(not math.isnan(v) for k, v in features.items() if k not in ("funding_rate",))
         # funding_rate not in this output → NaN
         assert math.isnan(features["funding_rate"])
 
     def test_all_new_exports_available(self):
         """Both MetaLabeler and BaseLearner exported from learning."""
         from sibyl.learning import BaseLearner, MetaLabeler
+
         assert MetaLabeler is not None
         assert BaseLearner is not None
 
     def test_meta_labeler_feature_count_stable(self):
         """12 meta-features is the contract."""
         from sibyl.learning.meta_labeler import _META_FEATURE_NAMES
+
         assert len(_META_FEATURE_NAMES) == 12
 
     def test_base_learner_types(self):
         """Three learner types supported."""
         from sibyl.learning.ensemble_base import BaseLearner
+
         for ltype in ("xgboost", "lightgbm", "catboost"):
             bl = BaseLearner(MagicMock(), ltype, 42)
             assert bl.learner_type == ltype
@@ -679,6 +729,7 @@ class TestPhase3Integration:
         import inspect
 
         from sibyl.domains.crypto.trainer import CryptoModelTrainer
+
         sig = inspect.signature(CryptoModelTrainer._save_model)
         params = list(sig.parameters.keys())
         assert "ensemble_learners" in params
@@ -687,12 +738,14 @@ class TestPhase3Integration:
     def test_crypto_model_has_meta_labeler_property(self):
         """CryptoPredictionModel exposes meta_labeler for factory injection."""
         from sibyl.domains.crypto.model import CryptoPredictionModel
+
         model = CryptoPredictionModel()
         assert hasattr(model, "meta_labeler")
 
     def test_directional_strategy_meta_classifier_slot(self):
         """DirectionalStrategy accepts meta_classifier injection."""
         from sibyl.trading.directional import DirectionalStrategy
+
         mock_mc = MagicMock()
         strategy = DirectionalStrategy(meta_classifier=mock_mc)
         assert strategy._meta_classifier is mock_mc

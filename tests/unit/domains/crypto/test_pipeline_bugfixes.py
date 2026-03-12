@@ -27,14 +27,16 @@ def _make_prices(n: int = 200, base: float = 100_000.0) -> pd.DataFrame:
     rng = np.random.default_rng(42)
     dates = pd.date_range("2024-01-01", periods=n, freq="h", tz=UTC)
     close = base * np.exp(np.cumsum(rng.normal(0, 0.005, n)))
-    return pd.DataFrame({
-        "timestamp": dates,
-        "open": close * (1 + rng.normal(0, 0.001, n)),
-        "high": close * (1 + np.abs(rng.normal(0, 0.003, n))),
-        "low": close * (1 - np.abs(rng.normal(0, 0.003, n))),
-        "close": close,
-        "volume": rng.uniform(100, 10000, n),
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": dates,
+            "open": close * (1 + rng.normal(0, 0.001, n)),
+            "high": close * (1 + np.abs(rng.normal(0, 0.003, n))),
+            "low": close * (1 - np.abs(rng.normal(0, 0.003, n))),
+            "close": close,
+            "volume": rng.uniform(100, 10000, n),
+        }
+    )
 
 
 def _btc_metadata(strike: int = 100_000) -> ContractMetadata:
@@ -246,8 +248,12 @@ class TestHMMRegimePassthrough:
         # Mock extractor to return features including HMM ones
         mock_extractor = MagicMock()
         mock_extractor.extract.return_value = {
-            "ret_1d": 0.01, "vol_7d": 0.3, "moneyness": 1.0,
-            "hmm_regime": 1.0, "hmm_bull_prob": 0.2, "hmm_bear_prob": 0.3,
+            "ret_1d": 0.01,
+            "vol_7d": 0.3,
+            "moneyness": 1.0,
+            "hmm_regime": 1.0,
+            "hmm_bull_prob": 0.2,
+            "hmm_bear_prob": 0.3,
         }
         model._extractor = mock_extractor
 
@@ -354,6 +360,7 @@ class TestDLExpertContext:
 
         # Mock extractor
         call_count = 0
+
         def mock_extract(*args, **kwargs):
             nonlocal call_count
             call_count += 1
@@ -400,6 +407,7 @@ class TestNeuralRegimeInference:
 
         try:
             from sibyl.learning.neural_regime import NeuralRegimeDetector
+
             # Constructor calls _check_torch() — may raise even if import succeeds
             detector = NeuralRegimeDetector()
         except (ImportError, AttributeError):
@@ -464,7 +472,9 @@ class TestNeuralRegimeInference:
         # Mock extractor
         model._extractor = MagicMock()
         model._extractor.extract.return_value = {
-            "ret_1d": 0.01, "vol_7d": 0.3, "moneyness": 1.0,
+            "ret_1d": 0.01,
+            "vol_7d": 0.3,
+            "moneyness": 1.0,
         }
 
         prices = _make_prices(50)
@@ -478,9 +488,7 @@ class TestNeuralRegimeInference:
         assert result["neural_bear_prob"] == pytest.approx(0.10)
         # Check probabilities sum to ~1
         total = (
-            result["neural_bull_prob"]
-            + result["neural_neutral_prob"]
-            + result["neural_bear_prob"]
+            result["neural_bull_prob"] + result["neural_neutral_prob"] + result["neural_bear_prob"]
         )
         assert total == pytest.approx(1.0, abs=0.01)
 
@@ -524,14 +532,16 @@ class TestTrainerHMMSave:
         # Mock the store to return sufficient price data
         rng = np.random.default_rng(42)
         n = 365
-        prices = pd.DataFrame({
-            "timestamp": pd.date_range("2023-01-01", periods=n, freq="D", tz=UTC),
-            "open": 100_000 + rng.normal(0, 1000, n),
-            "high": 101_000 + rng.normal(0, 1000, n),
-            "low": 99_000 + rng.normal(0, 1000, n),
-            "close": 100_000 + np.cumsum(rng.normal(0, 500, n)),
-            "volume": rng.uniform(1e6, 1e7, n),
-        })
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.date_range("2023-01-01", periods=n, freq="D", tz=UTC),
+                "open": 100_000 + rng.normal(0, 1000, n),
+                "high": 101_000 + rng.normal(0, 1000, n),
+                "low": 99_000 + rng.normal(0, 1000, n),
+                "close": 100_000 + np.cumsum(rng.normal(0, 500, n)),
+                "volume": rng.uniform(1e6, 1e7, n),
+            }
+        )
 
         trainer._store = MagicMock()
         trainer._store.load.return_value = prices
@@ -656,7 +666,11 @@ class TestFeatureShapeMismatch:
         # Mock extractor to return all 5 features
         model._extractor = MagicMock()
         model._extractor.extract.return_value = {
-            "a": 0.1, "b": 0.2, "c": 0.3, "d": 0.4, "e": 0.5,
+            "a": 0.1,
+            "b": 0.2,
+            "c": 0.3,
+            "d": 0.4,
+            "e": 0.5,
         }
 
         prices = _make_prices(50)
@@ -726,6 +740,7 @@ class TestDLInferenceWiring:
         model_dir = _make_model_with_features(tmp_path)
         try:
             from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
+
             expert = PatchTSTModel(input_dim=3, lookback=10)
         except ImportError:
             pytest.skip("torch not installed")
@@ -742,6 +757,7 @@ class TestDLInferenceWiring:
         model_dir = _make_model_with_features(tmp_path)
         try:
             from sibyl.domains.crypto.mamba_model import MambaCryptoModel
+
             expert = MambaCryptoModel(input_dim=3, lookback=10)
         except ImportError:
             pytest.skip("torch not installed")
@@ -782,7 +798,9 @@ class TestDLInferenceWiring:
         # Mock extractor
         model._extractor = MagicMock()
         model._extractor.extract.return_value = {
-            "ret_1d": 0.01, "vol_7d": 0.3, "moneyness": 1.0,
+            "ret_1d": 0.01,
+            "vol_7d": 0.3,
+            "moneyness": 1.0,
         }
 
         prices = _make_prices(50)
@@ -808,7 +826,9 @@ class TestDLInferenceWiring:
 
         model._extractor = MagicMock()
         model._extractor.extract.return_value = {
-            "ret_1d": 0.02, "vol_7d": 0.25, "moneyness": 0.98,
+            "ret_1d": 0.02,
+            "vol_7d": 0.25,
+            "moneyness": 0.98,
         }
 
         prices = _make_prices(50)
@@ -837,7 +857,9 @@ class TestDLInferenceWiring:
 
         model._extractor = MagicMock()
         model._extractor.extract.return_value = {
-            "ret_1d": 0.01, "vol_7d": 0.3, "moneyness": 1.0,
+            "ret_1d": 0.01,
+            "vol_7d": 0.3,
+            "moneyness": 1.0,
         }
 
         prices = _make_prices(50)
@@ -868,7 +890,9 @@ class TestDLInferenceWiring:
 
         model._extractor = MagicMock()
         model._extractor.extract.return_value = {
-            "ret_1d": 0.01, "vol_7d": 0.3, "moneyness": 1.0,
+            "ret_1d": 0.01,
+            "vol_7d": 0.3,
+            "moneyness": 1.0,
         }
 
         prices = _make_prices(50)
@@ -951,7 +975,9 @@ class TestDLInferenceWiring:
 
         model._extractor = MagicMock()
         model._extractor.extract.return_value = {
-            "ret_1d": 0.01, "vol_7d": 0.3, "moneyness": 1.0,
+            "ret_1d": 0.01,
+            "vol_7d": 0.3,
+            "moneyness": 1.0,
         }
 
         prices = _make_prices(50)
@@ -976,7 +1002,9 @@ class TestDLInferenceWiring:
 
         model._extractor = MagicMock()
         model._extractor.extract.return_value = {
-            "ret_1d": 0.01, "vol_7d": 0.3, "moneyness": 1.0,
+            "ret_1d": 0.01,
+            "vol_7d": 0.3,
+            "moneyness": 1.0,
         }
 
         prices = _make_prices(50)

@@ -8,7 +8,6 @@ from sibyl.domains.shared.news_dedup import JaccardDedup
 
 
 class TestJaccardDedup:
-
     def test_identical_text_is_duplicate(self):
         dedup = JaccardDedup(threshold=0.65)
         assert dedup.is_duplicate("BTC drops 5% after SEC ruling") is False

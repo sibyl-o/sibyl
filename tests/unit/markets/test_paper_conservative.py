@@ -1,4 +1,5 @@
 """Tests for conservative paper fill mode (Item 5.3)."""
+
 import pytest
 
 from sibyl.markets.paper_client import PaperMarketClient
@@ -32,8 +33,11 @@ class TestConservativeFill:
         """Conservative: order at limit price does NOT fill."""
         c = conservative_client
         order = Order(
-            order_id="t1", contract_id="TEST",
-            side=Side.YES, price_cents=48, quantity=1,
+            order_id="t1",
+            contract_id="TEST",
+            side=Side.YES,
+            price_cents=48,
+            quantity=1,
         )
         await c.place_order(order)
         # Move price so ask = 48 (exactly at limit)
@@ -50,8 +54,11 @@ class TestConservativeFill:
         """Conservative: fills when price trades THROUGH limit."""
         c = conservative_client
         order = Order(
-            order_id="t2", contract_id="TEST",
-            side=Side.YES, price_cents=48, quantity=1,
+            order_id="t2",
+            contract_id="TEST",
+            side=Side.YES,
+            price_cents=48,
+            quantity=1,
         )
         await c.place_order(order)
         # Move price significantly below: mid=42 → ask=44, well below 48-1=47
@@ -63,8 +70,11 @@ class TestConservativeFill:
         """Normal mode: fills at limit price."""
         c = normal_client
         order = Order(
-            order_id="t3", contract_id="TEST",
-            side=Side.YES, price_cents=48, quantity=1,
+            order_id="t3",
+            contract_id="TEST",
+            side=Side.YES,
+            price_cents=48,
+            quantity=1,
         )
         await c.place_order(order)
         c.set_price("TEST", 46)  # ask = 48 = limit

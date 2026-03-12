@@ -41,7 +41,9 @@ class TestFetchSeries:
         fetcher._client = AsyncMock()
         fetcher._client.get = AsyncMock(
             side_effect=httpx.HTTPStatusError(
-                "500", request=MagicMock(), response=MagicMock(),
+                "500",
+                request=MagicMock(),
+                response=MagicMock(),
             ),
         )
 
@@ -65,8 +67,15 @@ class TestFetchAll:
 
         result = await fetcher.fetch_all()
         assert set(result.keys()) == {
-            "VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF",
-            "T10Y2Y", "WALCL", "M2SL", "BAMLH0A0HYM2",
+            "VIXCLS",
+            "DTWEXBGS",
+            "DGS10",
+            "DGS2",
+            "DFF",
+            "T10Y2Y",
+            "WALCL",
+            "M2SL",
+            "BAMLH0A0HYM2",
         }
         assert all(len(v) == 1 for v in result.values())
 

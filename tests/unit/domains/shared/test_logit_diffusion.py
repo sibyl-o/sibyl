@@ -92,40 +92,26 @@ class TestImpliedBeliefVol:
 class TestFirstPassage:
     def test_50_50_symmetric(self):
         """From 50%, probability of reaching 60% should equal reaching 40%."""
-        p_up = first_passage_prob(
-            current_prob=0.50, target_prob=0.60, sigma=0.5, ttl_hours=24
-        )
-        p_down = first_passage_prob(
-            current_prob=0.50, target_prob=0.40, sigma=0.5, ttl_hours=24
-        )
+        p_up = first_passage_prob(current_prob=0.50, target_prob=0.60, sigma=0.5, ttl_hours=24)
+        p_down = first_passage_prob(current_prob=0.50, target_prob=0.40, sigma=0.5, ttl_hours=24)
         assert abs(p_up - p_down) < 0.05
 
     def test_longer_ttl_higher_prob(self):
-        p_short = first_passage_prob(
-            current_prob=0.50, target_prob=0.70, sigma=0.5, ttl_hours=6
-        )
-        p_long = first_passage_prob(
-            current_prob=0.50, target_prob=0.70, sigma=0.5, ttl_hours=48
-        )
+        p_short = first_passage_prob(current_prob=0.50, target_prob=0.70, sigma=0.5, ttl_hours=6)
+        p_long = first_passage_prob(current_prob=0.50, target_prob=0.70, sigma=0.5, ttl_hours=48)
         assert p_long > p_short
 
     def test_zero_ttl(self):
-        p = first_passage_prob(
-            current_prob=0.50, target_prob=0.70, sigma=0.5, ttl_hours=0
-        )
+        p = first_passage_prob(current_prob=0.50, target_prob=0.70, sigma=0.5, ttl_hours=0)
         assert p == 0.0
 
 
 class TestIsPostJump:
     def test_smooth_move(self):
-        assert not is_post_jump(
-            prices=[0.50, 0.505, 0.51, 0.515], sigma=0.5, dt=1 / 24
-        )
+        assert not is_post_jump(prices=[0.50, 0.505, 0.51, 0.515], sigma=0.5, dt=1 / 24)
 
     def test_sudden_jump(self):
-        assert is_post_jump(
-            prices=[0.50, 0.505, 0.51, 0.70], sigma=0.5, dt=1 / 24
-        )
+        assert is_post_jump(prices=[0.50, 0.505, 0.51, 0.70], sigma=0.5, dt=1 / 24)
 
     def test_single_price(self):
         assert not is_post_jump(prices=[0.50], sigma=0.5, dt=1 / 24)

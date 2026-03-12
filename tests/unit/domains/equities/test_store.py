@@ -39,15 +39,17 @@ class TestInit:
 
 class TestPrices:
     def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01", "2026-01-02"], utc=True),
-            "open": [150.0, 151.0],
-            "high": [155.0, 156.0],
-            "low": [148.0, 149.0],
-            "close": [153.0, 154.0],
-            "volume": [1e6, 1.2e6],
-            "vwap": [152.0, 153.5],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01", "2026-01-02"], utc=True),
+                "open": [150.0, 151.0],
+                "high": [155.0, 156.0],
+                "low": [148.0, 149.0],
+                "close": [153.0, 154.0],
+                "volume": [1e6, 1.2e6],
+                "vwap": [152.0, 153.5],
+            }
+        )
         store.save_prices("AAPL", df)
         loaded = store.load_prices("AAPL")
         assert len(loaded) == 2
@@ -59,27 +61,31 @@ class TestPrices:
         assert "date" in loaded.columns
 
     def test_merge_save_deduplicates(self, store: EquityDataStore) -> None:
-        df1 = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01", "2026-01-02"], utc=True),
-            "open": [150.0, 151.0],
-            "high": [155.0, 156.0],
-            "low": [148.0, 149.0],
-            "close": [153.0, 154.0],
-            "volume": [1e6, 1.2e6],
-            "vwap": [152.0, 153.5],
-        })
+        df1 = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01", "2026-01-02"], utc=True),
+                "open": [150.0, 151.0],
+                "high": [155.0, 156.0],
+                "low": [148.0, 149.0],
+                "close": [153.0, 154.0],
+                "volume": [1e6, 1.2e6],
+                "vwap": [152.0, 153.5],
+            }
+        )
         store.save_prices("AAPL", df1)
 
         # Save again with overlapping date and new data
-        df2 = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-02", "2026-01-03"], utc=True),
-            "open": [152.0, 155.0],
-            "high": [157.0, 160.0],
-            "low": [150.0, 153.0],
-            "close": [156.0, 158.0],
-            "volume": [1.5e6, 2e6],
-            "vwap": [154.0, 157.0],
-        })
+        df2 = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-02", "2026-01-03"], utc=True),
+                "open": [152.0, 155.0],
+                "high": [157.0, 160.0],
+                "low": [150.0, 153.0],
+                "close": [156.0, 158.0],
+                "volume": [1.5e6, 2e6],
+                "vwap": [154.0, 157.0],
+            }
+        )
         store.save_prices("AAPL", df2)
 
         loaded = store.load_prices("AAPL")
@@ -90,17 +96,20 @@ class TestPrices:
         assert jan02["close"] == 156.0
 
     def test_date_filtering_start(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(
-                ["2026-01-01", "2026-01-02", "2026-01-03"], utc=True,
-            ),
-            "open": [150.0, 151.0, 152.0],
-            "high": [155.0, 156.0, 157.0],
-            "low": [148.0, 149.0, 150.0],
-            "close": [153.0, 154.0, 155.0],
-            "volume": [1e6, 1.2e6, 1.3e6],
-            "vwap": [152.0, 153.5, 154.5],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(
+                    ["2026-01-01", "2026-01-02", "2026-01-03"],
+                    utc=True,
+                ),
+                "open": [150.0, 151.0, 152.0],
+                "high": [155.0, 156.0, 157.0],
+                "low": [148.0, 149.0, 150.0],
+                "close": [153.0, 154.0, 155.0],
+                "volume": [1e6, 1.2e6, 1.3e6],
+                "vwap": [152.0, 153.5, 154.5],
+            }
+        )
         store.save_prices("AAPL", df)
 
         loaded = store.load_prices(
@@ -110,17 +119,20 @@ class TestPrices:
         assert len(loaded) == 2
 
     def test_date_filtering_end(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(
-                ["2026-01-01", "2026-01-02", "2026-01-03"], utc=True,
-            ),
-            "open": [150.0, 151.0, 152.0],
-            "high": [155.0, 156.0, 157.0],
-            "low": [148.0, 149.0, 150.0],
-            "close": [153.0, 154.0, 155.0],
-            "volume": [1e6, 1.2e6, 1.3e6],
-            "vwap": [152.0, 153.5, 154.5],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(
+                    ["2026-01-01", "2026-01-02", "2026-01-03"],
+                    utc=True,
+                ),
+                "open": [150.0, 151.0, 152.0],
+                "high": [155.0, 156.0, 157.0],
+                "low": [148.0, 149.0, 150.0],
+                "close": [153.0, 154.0, 155.0],
+                "volume": [1e6, 1.2e6, 1.3e6],
+                "vwap": [152.0, 153.5, 154.5],
+            }
+        )
         store.save_prices("AAPL", df)
 
         loaded = store.load_prices(
@@ -130,11 +142,17 @@ class TestPrices:
         assert len(loaded) == 2
 
     def test_ticker_case_insensitive(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "open": [150.0], "high": [155.0], "low": [148.0],
-            "close": [153.0], "volume": [1e6], "vwap": [152.0],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "open": [150.0],
+                "high": [155.0],
+                "low": [148.0],
+                "close": [153.0],
+                "volume": [1e6],
+                "vwap": [152.0],
+            }
+        )
         store.save_prices("aapl", df)
         loaded = store.load_prices("AAPL")
         assert len(loaded) == 1
@@ -147,14 +165,24 @@ class TestPrices:
 
 class TestFundamentals:
     def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "pe": [25.0], "pb": [5.0], "ps": [8.0], "ev_ebitda": [15.0],
-            "roe": [0.35], "roa": [0.15], "debt_to_equity": [1.2],
-            "current_ratio": [1.5], "gross_margin": [0.42],
-            "operating_margin": [0.3], "net_margin": [0.25],
-            "dividend_yield": [0.006], "payout_ratio": [0.2],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "pe": [25.0],
+                "pb": [5.0],
+                "ps": [8.0],
+                "ev_ebitda": [15.0],
+                "roe": [0.35],
+                "roa": [0.15],
+                "debt_to_equity": [1.2],
+                "current_ratio": [1.5],
+                "gross_margin": [0.42],
+                "operating_margin": [0.3],
+                "net_margin": [0.25],
+                "dividend_yield": [0.006],
+                "payout_ratio": [0.2],
+            }
+        )
         store.save_fundamentals("AAPL", df)
         loaded = store.load_fundamentals("AAPL")
         assert len(loaded) == 1
@@ -172,14 +200,16 @@ class TestFundamentals:
 
 class TestAnalyses:
     def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-15"], utc=True),
-            "ticker": ["AAPL"],
-            "analysis_type": ["llm"],
-            "signal": [0.72],
-            "confidence": [0.85],
-            "text": ["Strong moat"],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-15"], utc=True),
+                "ticker": ["AAPL"],
+                "analysis_type": ["llm"],
+                "signal": [0.72],
+                "confidence": [0.85],
+                "text": ["Strong moat"],
+            }
+        )
         store.save_analyses("AAPL", df)
         loaded = store.load_analyses("AAPL")
         assert len(loaded) == 1
@@ -197,16 +227,18 @@ class TestAnalyses:
 
 class TestInsiderTxns:
     def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-10"], utc=True),
-            "insider_name": ["Tim Cook"],
-            "title": ["CEO"],
-            "transaction_type": ["buy"],
-            "shares": [10000.0],
-            "price": [185.0],
-            "value": [1_850_000.0],
-            "shares_owned_after": [500_000.0],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-10"], utc=True),
+                "insider_name": ["Tim Cook"],
+                "title": ["CEO"],
+                "transaction_type": ["buy"],
+                "shares": [10000.0],
+                "price": [185.0],
+                "value": [1_850_000.0],
+                "shares_owned_after": [500_000.0],
+            }
+        )
         store.save_insider_txns("AAPL", df)
         loaded = store.load_insider_txns("AAPL")
         assert len(loaded) == 1
@@ -224,14 +256,16 @@ class TestInsiderTxns:
 
 class TestEarnings:
     def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-28"], utc=True),
-            "eps_estimated": [1.50],
-            "eps_actual": [1.65],
-            "surprise_pct": [10.0],
-            "revenue_estimated": [1.2e11],
-            "revenue_actual": [1.25e11],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-28"], utc=True),
+                "eps_estimated": [1.50],
+                "eps_actual": [1.65],
+                "surprise_pct": [10.0],
+                "revenue_estimated": [1.2e11],
+                "revenue_actual": [1.25e11],
+            }
+        )
         store.save_earnings("AAPL", df)
         loaded = store.load_earnings("AAPL")
         assert len(loaded) == 1
@@ -256,11 +290,17 @@ class TestHasData:
         assert not store.has_data("AAPL", "earnings")
 
     def test_with_prices(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "open": [150.0], "high": [155.0], "low": [148.0],
-            "close": [153.0], "volume": [1e6], "vwap": [152.0],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "open": [150.0],
+                "high": [155.0],
+                "low": [148.0],
+                "close": [153.0],
+                "volume": [1e6],
+                "vwap": [152.0],
+            }
+        )
         store.save_prices("AAPL", df)
         assert store.has_data("AAPL", "prices")
         assert not store.has_data("AAPL", "fundamentals")
@@ -270,15 +310,17 @@ class TestHasData:
             store.has_data("AAPL", "invalid_type")
 
     def test_save_returns_row_count(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01", "2026-01-02"], utc=True),
-            "open": [150.0, 151.0],
-            "high": [155.0, 156.0],
-            "low": [148.0, 149.0],
-            "close": [153.0, 154.0],
-            "volume": [1e6, 1.2e6],
-            "vwap": [152.0, 153.5],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01", "2026-01-02"], utc=True),
+                "open": [150.0, 151.0],
+                "high": [155.0, 156.0],
+                "low": [148.0, 149.0],
+                "close": [153.0, 154.0],
+                "volume": [1e6, 1.2e6],
+                "vwap": [152.0, 153.5],
+            }
+        )
         count = store.save_prices("AAPL", df)
         assert count == 2
 
@@ -288,8 +330,16 @@ class TestHasData:
         assert count == 0
 
     def test_has_data_new_types(self, store: EquityDataStore) -> None:
-        for dt in ("news", "institutional", "short_interest", "estimates",
-                    "filings", "transcripts", "options_flow", "congressional"):
+        for dt in (
+            "news",
+            "institutional",
+            "short_interest",
+            "estimates",
+            "filings",
+            "transcripts",
+            "options_flow",
+            "congressional",
+        ):
             assert not store.has_data("AAPL", dt)
 
 
@@ -300,14 +350,16 @@ class TestHasData:
 
 class TestNews:
     def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-02-15"], utc=True),
-            "title": ["AAPL beats earnings"],
-            "source": ["Reuters"],
-            "description": ["Strong Q4 results"],
-            "sentiment": [1.0],
-            "keywords": ["earnings,tech"],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-02-15"], utc=True),
+                "title": ["AAPL beats earnings"],
+                "source": ["Reuters"],
+                "description": ["Strong Q4 results"],
+                "sentiment": [1.0],
+                "keywords": ["earnings,tech"],
+            }
+        )
         store.save_news("AAPL", df)
         loaded = store.load_news("AAPL")
         assert len(loaded) == 1
@@ -325,13 +377,15 @@ class TestNews:
 
 class TestInstitutional:
     def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2025-12-31"], utc=True),
-            "institution_count": [120],
-            "shares_held_total": [50_000_000],
-            "shares_change_pct": [5.0],
-            "top10_concentration": [0.45],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2025-12-31"], utc=True),
+                "institution_count": [120],
+                "shares_held_total": [50_000_000],
+                "shares_change_pct": [5.0],
+                "top10_concentration": [0.45],
+            }
+        )
         store.save_institutional("AAPL", df)
         loaded = store.load_institutional("AAPL")
         assert len(loaded) == 1
@@ -349,13 +403,15 @@ class TestInstitutional:
 
 class TestShortInterest:
     def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-02-15"], utc=True),
-            "short_interest": [10_000_000],
-            "short_pct_float": [10.0],
-            "days_to_cover": [2.0],
-            "short_change_pct": [5.0],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-02-15"], utc=True),
+                "short_interest": [10_000_000],
+                "short_pct_float": [10.0],
+                "days_to_cover": [2.0],
+                "short_change_pct": [5.0],
+            }
+        )
         store.save_short_interest("AAPL", df)
         loaded = store.load_short_interest("AAPL")
         assert len(loaded) == 1
@@ -373,13 +429,15 @@ class TestShortInterest:
 
 class TestEstimates:
     def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-03-01"], utc=True),
-            "estimated_eps_avg": [2.05],
-            "estimated_revenue_avg": [1.1e11],
-            "number_of_analysts": [32],
-            "eps_revision_pct": [3.5],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-03-01"], utc=True),
+                "estimated_eps_avg": [2.05],
+                "estimated_revenue_avg": [1.1e11],
+                "number_of_analysts": [32],
+                "eps_revision_pct": [3.5],
+            }
+        )
         store.save_estimates("AAPL", df)
         loaded = store.load_estimates("AAPL")
         assert len(loaded) == 1
@@ -397,12 +455,14 @@ class TestEstimates:
 
 class TestFilingMeta:
     def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2025-11-01"], utc=True),
-            "form_type": ["10-K"],
-            "accession_number": ["0001-23-456"],
-            "primary_document_url": ["https://sec.gov/example"],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2025-11-01"], utc=True),
+                "form_type": ["10-K"],
+                "accession_number": ["0001-23-456"],
+                "primary_document_url": ["https://sec.gov/example"],
+            }
+        )
         store.save_filing_meta("AAPL", df)
         loaded = store.load_filing_meta("AAPL")
         assert len(loaded) == 1
@@ -420,12 +480,14 @@ class TestFilingMeta:
 
 class TestTranscripts:
     def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2025-10-28"], utc=True),
-            "quarter": [4],
-            "year": [2025],
-            "text": ["Good morning, welcome to our Q4 call..."],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2025-10-28"], utc=True),
+                "quarter": [4],
+                "year": [2025],
+                "text": ["Good morning, welcome to our Q4 call..."],
+            }
+        )
         store.save_transcripts("AAPL", df)
         loaded = store.load_transcripts("AAPL")
         assert len(loaded) == 1
@@ -443,13 +505,15 @@ class TestTranscripts:
 
 class TestOptionsFlow:
     def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-02-28"], utc=True),
-            "put_call_ratio": [0.8],
-            "iv_percentile": [0.65],
-            "unusual_volume_flag": [1],
-            "options_volume_ratio": [50000],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-02-28"], utc=True),
+                "put_call_ratio": [0.8],
+                "iv_percentile": [0.65],
+                "unusual_volume_flag": [1],
+                "options_volume_ratio": [50000],
+            }
+        )
         store.save_options_flow("AAPL", df)
         loaded = store.load_options_flow("AAPL")
         assert len(loaded) == 1
@@ -467,13 +531,15 @@ class TestOptionsFlow:
 
 class TestCongressional:
     def test_save_load_roundtrip(self, store: EquityDataStore) -> None:
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-02-01"], utc=True),
-            "representative": ["Nancy Pelosi"],
-            "chamber": ["house"],
-            "transaction_type": ["purchase"],
-            "amount_range": ["$1,000,001 - $5,000,000"],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-02-01"], utc=True),
+                "representative": ["Nancy Pelosi"],
+                "chamber": ["house"],
+                "transaction_type": ["purchase"],
+                "amount_range": ["$1,000,001 - $5,000,000"],
+            }
+        )
         store.save_congressional("AAPL", df)
         loaded = store.load_congressional("AAPL")
         assert len(loaded) == 1

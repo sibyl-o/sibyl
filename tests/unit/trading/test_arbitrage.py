@@ -48,30 +48,22 @@ def _orderbook(
 
 class TestContractPair:
     def test_combined_cost(self):
-        pair = ContractPair(
-            contract_id="TEST", yes_price_cents=47, no_price_cents=48
-        )
+        pair = ContractPair(contract_id="TEST", yes_price_cents=47, no_price_cents=48)
         assert pair.combined_cost == 95
 
     def test_edge_positive(self):
         """5c arb: YES@47 + NO@48 = 95c, edge = 5c."""
-        pair = ContractPair(
-            contract_id="TEST", yes_price_cents=47, no_price_cents=48
-        )
+        pair = ContractPair(contract_id="TEST", yes_price_cents=47, no_price_cents=48)
         assert pair.edge_cents == 5
 
     def test_edge_zero(self):
         """No arb: YES@50 + NO@50 = 100c."""
-        pair = ContractPair(
-            contract_id="TEST", yes_price_cents=50, no_price_cents=50
-        )
+        pair = ContractPair(contract_id="TEST", yes_price_cents=50, no_price_cents=50)
         assert pair.edge_cents == 0
 
     def test_edge_negative(self):
         """Overpriced: YES@55 + NO@50 = 105c (negative edge)."""
-        pair = ContractPair(
-            contract_id="TEST", yes_price_cents=55, no_price_cents=50
-        )
+        pair = ContractPair(contract_id="TEST", yes_price_cents=55, no_price_cents=50)
         assert pair.edge_cents == -5
 
     def test_none_when_missing_price(self):

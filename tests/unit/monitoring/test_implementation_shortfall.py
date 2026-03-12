@@ -267,7 +267,8 @@ class TestEdgeCases:
         assert result.impact_bps == pytest.approx(-1_000.0)
 
     def test_benchmark_consumed_after_fill(
-        self, tracker: ImplementationShortfallTracker,
+        self,
+        tracker: ImplementationShortfallTracker,
     ) -> None:
         """After fill, the pending benchmark is consumed (popped)."""
         tracker.record_benchmark("C1", "buy", _bm())
@@ -279,7 +280,8 @@ class TestEdgeCases:
         assert result2 is None
 
     def test_overwrite_benchmark(
-        self, tracker: ImplementationShortfallTracker,
+        self,
+        tracker: ImplementationShortfallTracker,
     ) -> None:
         """Recording a new benchmark for same contract replaces the old one."""
         tracker.record_benchmark("C1", "buy", _bm(mid=50, spread=4))
@@ -291,7 +293,8 @@ class TestEdgeCases:
         assert result.total_bps == pytest.approx((62 - 60) / 60 * 10_000)
 
     def test_multiple_contracts_independent(
-        self, tracker: ImplementationShortfallTracker,
+        self,
+        tracker: ImplementationShortfallTracker,
     ) -> None:
         """Multiple contracts tracked independently."""
         tracker.record_benchmark("A", "buy", _bm(mid=50))
@@ -369,7 +372,9 @@ class TestPersistence:
     """Save/load round-trip tests."""
 
     def test_save_load_round_trip(
-        self, tracker: ImplementationShortfallTracker, tmp_path: Path,
+        self,
+        tracker: ImplementationShortfallTracker,
+        tmp_path: Path,
     ) -> None:
         """History survives JSON save + load."""
         tracker.record_benchmark("C1", "buy", _bm(mid=50, spread=4, t=1000.0))
@@ -394,7 +399,9 @@ class TestPersistence:
         )
 
     def test_save_load_pending(
-        self, tracker: ImplementationShortfallTracker, tmp_path: Path,
+        self,
+        tracker: ImplementationShortfallTracker,
+        tmp_path: Path,
     ) -> None:
         """Pending benchmarks survive save + load."""
         tracker.record_benchmark("C1", "buy", _bm(mid=50, spread=4, t=1000.0))
@@ -411,14 +418,18 @@ class TestPersistence:
         assert result.total_bps == pytest.approx(400.0)
 
     def test_load_nonexistent_file(
-        self, tracker: ImplementationShortfallTracker, tmp_path: Path,
+        self,
+        tracker: ImplementationShortfallTracker,
+        tmp_path: Path,
     ) -> None:
         """Loading a missing file silently does nothing."""
         tracker.load(str(tmp_path / "does_not_exist.json"))
         assert tracker.get_stats().n_fills == 0
 
     def test_save_creates_parent_dirs(
-        self, tracker: ImplementationShortfallTracker, tmp_path: Path,
+        self,
+        tracker: ImplementationShortfallTracker,
+        tmp_path: Path,
     ) -> None:
         """Save creates parent directories if needed."""
         tracker.record_benchmark("C1", "buy", _bm())
@@ -429,7 +440,9 @@ class TestPersistence:
         assert Path(path).is_file()
 
     def test_save_empty_tracker(
-        self, tracker: ImplementationShortfallTracker, tmp_path: Path,
+        self,
+        tracker: ImplementationShortfallTracker,
+        tmp_path: Path,
     ) -> None:
         """Saving an empty tracker produces valid JSON."""
         path = str(tmp_path / "empty.json")
@@ -521,8 +534,12 @@ class TestDataClasses:
 
     def test_shortfall_result_immutable(self) -> None:
         r = ShortfallResult(
-            delay_bps=100.0, impact_bps=50.0, total_bps=150.0,
-            delay_seconds=1.0, contract_id="C1", side="buy",
+            delay_bps=100.0,
+            impact_bps=50.0,
+            total_bps=150.0,
+            delay_seconds=1.0,
+            contract_id="C1",
+            side="buy",
         )
         with pytest.raises(AttributeError):
             r.total_bps = 999.0  # type: ignore[misc]
@@ -530,8 +547,10 @@ class TestDataClasses:
     def test_shortfall_stats_mutable(self) -> None:
         """ShortfallStats is a regular (mutable) dataclass."""
         s = ShortfallStats(
-            mean_total_bps=100.0, mean_delay_seconds=1.0,
-            mean_impact_bps=50.0, n_fills=5,
+            mean_total_bps=100.0,
+            mean_delay_seconds=1.0,
+            mean_impact_bps=50.0,
+            n_fills=5,
         )
         s.n_fills = 10
         assert s.n_fills == 10

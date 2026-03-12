@@ -156,8 +156,7 @@ class OnlineFeatureSelector:
                 if adwin.drift_detected and fname not in self._drift_detected_at:
                     self._drift_detected_at[fname] = self._settlement_count
                     logger.info(
-                        "ADWIN drift detected for feature '%s' "
-                        "(observation #%d, settlement #%d)",
+                        "ADWIN drift detected for feature '%s' (observation #%d, settlement #%d)",
                         fname,
                         self._observation_counts[fname],
                         self._settlement_count,
@@ -218,10 +217,7 @@ class OnlineFeatureSelector:
 
     def is_drift_candidate(self, feature_name: str) -> bool:
         """True if feature has had drift detected but not yet retired."""
-        return (
-            feature_name in self._drift_detected_at
-            and feature_name not in self._retired
-        )
+        return feature_name in self._drift_detected_at and feature_name not in self._retired
 
     def status(self) -> dict[str, object]:
         """Return a diagnostic summary dict."""
@@ -264,15 +260,9 @@ class OnlineFeatureSelector:
         selector._retired = set(data["retired"])
         selector._all_features = data["all_features"]
         selector._feature_index = {f: i for i, f in enumerate(data["all_features"])}
-        selector._importance_sum = {
-            k: float(v) for k, v in data["importance_sum"].items()
-        }
-        selector._observation_counts = {
-            k: int(v) for k, v in data["observation_counts"].items()
-        }
-        selector._drift_detected_at = {
-            k: int(v) for k, v in data["drift_detected_at"].items()
-        }
+        selector._importance_sum = {k: float(v) for k, v in data["importance_sum"].items()}
+        selector._observation_counts = {k: int(v) for k, v in data["observation_counts"].items()}
+        selector._drift_detected_at = {k: int(v) for k, v in data["drift_detected_at"].items()}
         return selector
 
     # -- Internal ------------------------------------------------------------
@@ -299,7 +289,9 @@ class OnlineFeatureSelector:
                 logger.debug(
                     "Feature '%s' importance recovered (mean=%.6f >= threshold=%.6f), "
                     "clearing drift marker",
-                    fname, mean_imp, cfg.min_importance_threshold,
+                    fname,
+                    mean_imp,
+                    cfg.min_importance_threshold,
                 )
                 continue
 

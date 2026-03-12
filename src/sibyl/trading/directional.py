@@ -89,7 +89,7 @@ class DirectionalConfig(StrategyConfig):
     exit_edge_cents: int = 0  # Close when edge drops to this (0 = no edge left)
     stop_loss_cents: int = 0  # Exit if position loss exceeds this (0 = disabled)
     partial_exit_enabled: bool = False  # Enable graduated position exits
-    partial_exit_edge_cents: int = 5   # Partial exit when edge drops below this
+    partial_exit_edge_cents: int = 5  # Partial exit when edge drops below this
 
     # Dynamic exit: ramp up exit threshold near expiry
     dynamic_exit_enabled: bool = False  # Ramp up exit threshold near expiry
@@ -123,13 +123,15 @@ class DirectionalConfig(StrategyConfig):
     # 5-bucket price regime edge multipliers (Burgi et al. 2025, Fed Reserve).
     # When non-empty, takes priority over longshot/favorite 2-threshold system.
     # Keys are "lo-hi" cent ranges, values are multipliers on min_edge_cents.
-    price_bucket_edges: dict[str, float] = field(default_factory=lambda: {
-        "0-10": 3.0,    # Severe longshots: >60% losses documented
-        "10-25": 1.6,   # Low-prob
-        "25-75": 1.0,   # Mid-range: standard
-        "75-90": 0.6,   # Favorites: underpriced per Burgi
-        "90-100": 1.2,  # Near-certainties: low liquidity, high cost
-    })
+    price_bucket_edges: dict[str, float] = field(
+        default_factory=lambda: {
+            "0-10": 3.0,  # Severe longshots: >60% losses documented
+            "10-25": 1.6,  # Low-prob
+            "25-75": 1.0,  # Mid-range: standard
+            "75-90": 0.6,  # Favorites: underpriced per Burgi
+            "90-100": 1.2,  # Near-certainties: low liquidity, high cost
+        }
+    )
 
     # YES/NO asymmetry correction (Becker 2025)
     # YES at low prices is structurally disadvantaged; NO at high prices has structural edge.
@@ -140,17 +142,17 @@ class DirectionalConfig(StrategyConfig):
 
     # Maker positioning (Becker 2025): post passively when spread is wide
     maker_enabled: bool = True
-    maker_spread_threshold_cents: int = 4     # Post passively when spread >= this
-    maker_offset_cents: int = 0               # Cents inside BBO (0 = at BBO)
-    maker_max_wait_seconds: float = 60.0      # Cancel-replace timeout
-    maker_requote_aggression_cents: int = 1   # Price improvement per requote
-    maker_max_requotes: int = 3               # Max requotes before giving up
+    maker_spread_threshold_cents: int = 4  # Post passively when spread >= this
+    maker_offset_cents: int = 0  # Cents inside BBO (0 = at BBO)
+    maker_max_wait_seconds: float = 60.0  # Cancel-replace timeout
+    maker_requote_aggression_cents: int = 1  # Price improvement per requote
+    maker_max_requotes: int = 3  # Max requotes before giving up
 
     # Calibration regime gate: skip or scale signals in poorly-calibrated buckets
     calibration_regime_filter: bool = False
-    calibration_audit_path: str = ""           # Path to calibration audit JSON
-    overconfident_scale: float = 0.5           # Scale quantity for overconfident buckets
-    underconfident_scale: float = 0.5          # Scale quantity for underconfident buckets
+    calibration_audit_path: str = ""  # Path to calibration audit JSON
+    overconfident_scale: float = 0.5  # Scale quantity for overconfident buckets
+    underconfident_scale: float = 0.5  # Scale quantity for underconfident buckets
 
     # Wasserstein-Kelly: DRO sizing (replaces fixed kelly_fraction_cap when enabled)
     use_wasserstein_kelly: bool = False
@@ -176,8 +178,8 @@ class DirectionalConfig(StrategyConfig):
     # secondary alpha source when it diverges significantly from the market
     # price.  Disabled by default — opt-in to avoid changing v6/v7 behavior.
     use_options_divergence: bool = False
-    min_options_divergence_pct: float = 8.0   # Min divergence (pp) to act
-    options_divergence_weight: float = 0.5    # How much to weight options signal
+    min_options_divergence_pct: float = 8.0  # Min divergence (pp) to act
+    options_divergence_weight: float = 0.5  # How much to weight options signal
 
     # Settlement zone edge boost: increase edge near settlement for
     # high-confidence crypto predictions (SettlementRuleEngine, F2)
@@ -188,9 +190,9 @@ class DirectionalConfig(StrategyConfig):
     # Expiry gamma scaling: reduce position near expiry to limit gamma risk
     # (binary contracts have extreme delta/gamma as TTE → 0).
     use_expiry_gamma_scaler: bool = False
-    expiry_min_tte_hours: float = 1.0      # Hard block below this TTE
+    expiry_min_tte_hours: float = 1.0  # Hard block below this TTE
     expiry_ramp_start_hours: float = 24.0  # Start scaling at this TTE
-    expiry_min_scale: float = 0.25         # Min scale at min_tte_hours
+    expiry_min_scale: float = 0.25  # Min scale at min_tte_hours
 
     # Event-driven calendar integration (F4)
     use_event_scaling: bool = False
@@ -202,16 +204,16 @@ class DirectionalConfig(StrategyConfig):
     # CUSUM structural break detection (G6): suppress new entries when a
     # change-point is detected in the contract's price series.
     use_cusum: bool = False
-    cusum_threshold: float = 5.0       # Detection threshold (h)
-    cusum_drift: float = 0.5           # Expected mean shift allowance (v)
+    cusum_threshold: float = 5.0  # Detection threshold (h)
+    cusum_drift: float = 0.5  # Expected mean shift allowance (v)
     cusum_cooldown_seconds: int = 300  # 5 min pause after break
 
     # LaSCal label-shift recalibration (G7): Bayesian adjustment of model
     # probabilities when the deployment class prior drifts from training.
     # Target prior is estimated via EMA of observed market prices.
     use_lascal: bool = False
-    lascal_source_prior: float = 0.5   # Training-time class prior P(Y=1)
-    lascal_ema_alpha: float = 0.05     # EMA smoothing for target prior update
+    lascal_source_prior: float = 0.5  # Training-time class prior P(Y=1)
+    lascal_ema_alpha: float = 0.05  # EMA smoothing for target prior update
 
     # Sentiment contra-signal filter (G9): when sentiment contradicts the
     # model's predicted direction, scale down Kelly fraction to reduce
@@ -251,7 +253,7 @@ class DirectionalConfig(StrategyConfig):
     # (disagreement < consensus_threshold), boost Kelly by consensus_scale.
     # When they disagree (> disagreement_threshold), reduce by disagreement_scale.
     use_weather_consensus: bool = False
-    weather_consensus_scale: float = 1.5   # Multiplier when GFS/ECMWF agree
+    weather_consensus_scale: float = 1.5  # Multiplier when GFS/ECMWF agree
     weather_disagreement_scale: float = 0.5  # Multiplier when they disagree
     weather_consensus_threshold_f: float = 2.0  # Max disagreement for consensus boost
     weather_disagreement_threshold_f: float = 5.0  # Min disagreement for reduction
@@ -345,10 +347,12 @@ class DirectionalStrategy(TradingStrategy):
         if cfg.use_lascal:
             from sibyl.learning.lascal import LaSCalConfig, LaSCalRecalibrator
 
-            self._lascal = LaSCalRecalibrator(LaSCalConfig(
-                source_prior=cfg.lascal_source_prior,
-                ema_alpha=cfg.lascal_ema_alpha,
-            ))
+            self._lascal = LaSCalRecalibrator(
+                LaSCalConfig(
+                    source_prior=cfg.lascal_source_prior,
+                    ema_alpha=cfg.lascal_ema_alpha,
+                )
+            )
 
         # Live bankroll: updated by LiveTrader after each equity snapshot.
         # Defaults to config value; overwritten by update_bankroll().
@@ -364,8 +368,10 @@ class DirectionalStrategy(TradingStrategy):
                 )
 
                 self._sentiment_fetcher = CryptoSentimentFetcher()
-                logger.info("Sentiment contra-signal filter enabled (scale=%.2f)",
-                            cfg.sentiment_contra_scale)
+                logger.info(
+                    "Sentiment contra-signal filter enabled (scale=%.2f)",
+                    cfg.sentiment_contra_scale,
+                )
             except Exception:
                 logger.warning(
                     "Failed to create CryptoSentimentFetcher, sentiment filter disabled",
@@ -406,8 +412,7 @@ class DirectionalStrategy(TradingStrategy):
                 )
             )
             logger.info(
-                "VolatilityTracker kelly scaling enabled "
-                "(target_vol=%.3f, min_scale=%.2f)",
+                "VolatilityTracker kelly scaling enabled (target_vol=%.3f, min_scale=%.2f)",
                 cfg.vol_tracker_target_vol,
                 cfg.vol_tracker_min_kelly_scale,
             )
@@ -421,7 +426,8 @@ class DirectionalStrategy(TradingStrategy):
                 self._regime_map = load_regime_map(cfg.calibration_audit_path)
                 logger.info(
                     "Loaded calibration regime map from %s (%d buckets)",
-                    cfg.calibration_audit_path, len(self._regime_map),
+                    cfg.calibration_audit_path,
+                    len(self._regime_map),
                 )
             except Exception:
                 logger.warning(
@@ -552,15 +558,24 @@ class DirectionalStrategy(TradingStrategy):
 
         logger.debug(
             "%s: model=%d¢ market=%d¢ gross_edge=%+d¢ net_edge=%+d¢ cost=%d¢ type=%s conf=%.2f",
-            contract_id, model_prob_cents, market_price_cents,
-            gross_edge_cents, edge_cents, rt_cost,
-            prediction.full_output.get("model_type", "?"), prediction.confidence,
+            contract_id,
+            model_prob_cents,
+            market_price_cents,
+            gross_edge_cents,
+            edge_cents,
+            rt_cost,
+            prediction.full_output.get("model_type", "?"),
+            prediction.confidence,
         )
 
         # Check for exit signals BEFORE cooldown (exits should be immediate)
         exit_signal = self._check_exit(
-            contract_id, edge_cents, market_price_cents,
-            prediction, positions, market_data,
+            contract_id,
+            edge_cents,
+            market_price_cents,
+            prediction,
+            positions,
+            market_data,
         )
         if exit_signal is not None:
             return [exit_signal]
@@ -574,17 +589,20 @@ class DirectionalStrategy(TradingStrategy):
             if contract_id not in self._cusum_detectors:
                 from sibyl.monitoring.cusum_detector import CUSUMConfig, CUSUMDetector
 
-                self._cusum_detectors[contract_id] = CUSUMDetector(CUSUMConfig(
-                    threshold=self._config.cusum_threshold,
-                    drift=self._config.cusum_drift,
-                    cooldown_seconds=self._config.cusum_cooldown_seconds,
-                ))
+                self._cusum_detectors[contract_id] = CUSUMDetector(
+                    CUSUMConfig(
+                        threshold=self._config.cusum_threshold,
+                        drift=self._config.cusum_drift,
+                        cooldown_seconds=self._config.cusum_cooldown_seconds,
+                    )
+                )
             detector = self._cusum_detectors[contract_id]
             broke = detector.update(float(market_data.last_price_cents or 0))
             if broke:
                 logger.info(
                     "%s: CUSUM structural break detected, entering %ds cooldown",
-                    contract_id, self._config.cusum_cooldown_seconds,
+                    contract_id,
+                    self._config.cusum_cooldown_seconds,
                 )
             if detector.in_cooldown():
                 logger.debug(
@@ -609,7 +627,9 @@ class DirectionalStrategy(TradingStrategy):
         if self._regime_tactics is not None:
             hmm_regime = (prediction.full_output or {}).get("hmm_regime")
             regime_min_edge, _ = self._regime_tactics.adjust(
-                min_edge, self._config.kelly_fraction_cap, hmm_regime,
+                min_edge,
+                self._config.kelly_fraction_cap,
+                hmm_regime,
             )
             min_edge = regime_min_edge
 
@@ -625,14 +645,21 @@ class DirectionalStrategy(TradingStrategy):
         else:
             logger.debug(
                 "%s: edge %+d¢ below bias-adjusted threshold %d¢ (%s side, market=%d¢)",
-                contract_id, edge_cents, min_edge, candidate_side.value, market_price_cents,
+                contract_id,
+                edge_cents,
+                min_edge,
+                candidate_side.value,
+                market_price_cents,
             )
             return []  # Edge below bias-adjusted threshold
 
         logger.debug(
             "%s: bias-adjusted min_edge=%d¢ (base=%d¢, market=%d¢, side=%s)",
-            contract_id, min_edge, self._config.min_edge_cents,
-            market_price_cents, side.value,
+            contract_id,
+            min_edge,
+            self._config.min_edge_cents,
+            market_price_cents,
+            side.value,
         )
 
         # Calibration regime gate: scale down if model is in a poorly-calibrated bucket
@@ -645,13 +672,17 @@ class DirectionalStrategy(TradingStrategy):
                 regime_scale = self._config.overconfident_scale
                 logger.debug(
                     "%s: overconfident regime at p=%.2f, scaling %.1fx",
-                    contract_id, prediction.probability, regime_scale,
+                    contract_id,
+                    prediction.probability,
+                    regime_scale,
                 )
             elif regime == "underconfident":
                 regime_scale = self._config.underconfident_scale
                 logger.debug(
                     "%s: underconfident regime at p=%.2f, scaling %.1fx",
-                    contract_id, prediction.probability, regime_scale,
+                    contract_id,
+                    prediction.probability,
+                    regime_scale,
                 )
 
         # Skip if already holding a position on this contract+side
@@ -664,12 +695,15 @@ class DirectionalStrategy(TradingStrategy):
         meta_prob = 1.0
         if self._config.use_meta_labeling and self._meta_classifier is not None:
             meta_prob = self._compute_meta_prob(
-                prediction.full_output, market_price_cents,
+                prediction.full_output,
+                market_price_cents,
             )
             if meta_prob < self._config.min_meta_prob:
                 logger.debug(
                     "Meta-label rejected %s: prob=%.2f < %.2f",
-                    contract_id, meta_prob, self._config.min_meta_prob,
+                    contract_id,
+                    meta_prob,
+                    self._config.min_meta_prob,
                 )
                 return []
 
@@ -705,16 +739,19 @@ class DirectionalStrategy(TradingStrategy):
 
             tte_days = prediction.full_output.get("tte_days")
             tte_hours = tte_days * 24.0 if tte_days is not None else None
-            scaler = ExpiryGammaScaler(ExpiryScalerConfig(
-                min_tte_hours=self._config.expiry_min_tte_hours,
-                ramp_start_hours=self._config.expiry_ramp_start_hours,
-                min_scale=self._config.expiry_min_scale,
-            ))
+            scaler = ExpiryGammaScaler(
+                ExpiryScalerConfig(
+                    min_tte_hours=self._config.expiry_min_tte_hours,
+                    ramp_start_hours=self._config.expiry_ramp_start_hours,
+                    min_scale=self._config.expiry_min_scale,
+                )
+            )
             quantity = scaler.scale_quantity(quantity, tte_hours)
             if quantity <= 0:
                 logger.info(
                     "%s: blocked by expiry gamma scaler (TTE=%.1fh)",
-                    contract_id, tte_hours or 0,
+                    contract_id,
+                    tte_hours or 0,
                 )
                 return []
 
@@ -733,7 +770,10 @@ class DirectionalStrategy(TradingStrategy):
                 sentiment_meta["pre_sentiment_qty"] = pre_sentiment_qty
                 logger.debug(
                     "%s: sentiment contra-signal → qty %d→%d (scale=%.2f)",
-                    contract_id, pre_sentiment_qty, quantity, sentiment_scale,
+                    contract_id,
+                    pre_sentiment_qty,
+                    quantity,
+                    sentiment_scale,
                 )
 
         if quantity <= 0:
@@ -748,7 +788,8 @@ class DirectionalStrategy(TradingStrategy):
                 # Divergence between options-implied prob and current market price
                 options_divergence_pct = abs(options_prob - market_price_cents / 100.0) * 100.0
                 options_divergence_meta["options_divergence_pct"] = round(
-                    options_divergence_pct, 2,
+                    options_divergence_pct,
+                    2,
                 )
                 if options_divergence_pct >= self._config.min_options_divergence_pct:
                     # Determine whether options signal agrees with model direction
@@ -767,8 +808,11 @@ class DirectionalStrategy(TradingStrategy):
                         )
                         logger.debug(
                             "%s: options divergence %.1fpp agrees → edge %d¢→%d¢ (+%.0f%%)",
-                            contract_id, options_divergence_pct,
-                            effective_edge, options_adjusted_edge, weight * 100,
+                            contract_id,
+                            options_divergence_pct,
+                            effective_edge,
+                            options_adjusted_edge,
+                            weight * 100,
                         )
                     else:
                         # Options contradicts model — reduce effective edge
@@ -776,8 +820,11 @@ class DirectionalStrategy(TradingStrategy):
                         options_adjusted_edge = round(effective_edge * reduction)
                         logger.debug(
                             "%s: options divergence %.1fpp disagrees → edge %d¢→%d¢ (-%.0f%%)",
-                            contract_id, options_divergence_pct,
-                            effective_edge, options_adjusted_edge, weight * 50,
+                            contract_id,
+                            options_divergence_pct,
+                            effective_edge,
+                            options_adjusted_edge,
+                            weight * 50,
                         )
 
         # Settlement zone edge boost: increase edge near settlement for
@@ -793,7 +840,8 @@ class DirectionalStrategy(TradingStrategy):
             if hours is not None:
                 settlement_meta["hours_to_settlement"] = round(hours, 2)
                 boost = engine.settlement_edge_boost(
-                    hours, prediction.confidence,
+                    hours,
+                    prediction.confidence,
                     boost_factor=self._config.settlement_edge_boost,
                 )
                 if boost > 1.0:
@@ -803,7 +851,10 @@ class DirectionalStrategy(TradingStrategy):
                     settlement_meta["pre_settlement_edge"] = pre_boost
                     logger.debug(
                         "%s: settlement boost %.2fx → edge %d¢→%d¢ (%.1fh to settlement)",
-                        contract_id, boost, pre_boost, options_adjusted_edge,
+                        contract_id,
+                        boost,
+                        pre_boost,
+                        options_adjusted_edge,
                         hours,
                     )
 
@@ -825,18 +876,21 @@ class DirectionalStrategy(TradingStrategy):
                 event_meta["event_cooldown"] = True
                 event_meta["cooldown_event_type"] = cooldown_event.event_type.value
                 event_meta["cooldown_hours_ago"] = round(
-                    -cooldown_event.hours_until(now), 2,
+                    -cooldown_event.hours_until(now),
+                    2,
                 )
                 logger.debug(
                     "%s: event cooldown active (%s %.1fh ago)",
-                    contract_id, cooldown_event.event_type.value,
+                    contract_id,
+                    cooldown_event.event_type.value,
                     -cooldown_event.hours_until(now),
                 )
                 return []
 
             # 2. Approach boost: boost edge when event is approaching
             upcoming = cal.get_upcoming_events(
-                now, hours_ahead=self._config.event_approach_hours,
+                now,
+                hours_ahead=self._config.event_approach_hours,
             )
             if upcoming:
                 next_evt = upcoming[0]
@@ -848,7 +902,8 @@ class DirectionalStrategy(TradingStrategy):
                 # Apply per-event-type multiplier if configured
                 if self._config.event_edge_multipliers:
                     type_mult = self._config.event_edge_multipliers.get(
-                        next_evt.event_type.value, 1.0,
+                        next_evt.event_type.value,
+                        1.0,
                     )
                     boost *= type_mult
 
@@ -861,8 +916,12 @@ class DirectionalStrategy(TradingStrategy):
                     event_meta["pre_event_edge"] = pre_boost
                     logger.debug(
                         "%s: event approach boost %.2fx → edge %d¢→%d¢ (%s in %.1fh)",
-                        contract_id, boost, pre_boost, options_adjusted_edge,
-                        next_evt.event_type.value, hours_until,
+                        contract_id,
+                        boost,
+                        pre_boost,
+                        options_adjusted_edge,
+                        next_evt.event_type.value,
+                        hours_until,
                     )
 
         # Logit diffusion post-jump scaling: reduce edge after detected jumps
@@ -920,17 +979,16 @@ class DirectionalStrategy(TradingStrategy):
             and orderbook.spread_cents >= self._config.maker_spread_threshold_cents
         ):
             passive_price = self._compute_maker_price(
-                side, orderbook, model_prob_cents, min_edge,
+                side,
+                orderbook,
+                model_prob_cents,
+                min_edge,
             )
             if passive_price is not None:
                 signal.price_cents = passive_price
                 signal.metadata["execution_style"] = "maker"
-                signal.metadata["maker_max_wait_seconds"] = (
-                    self._config.maker_max_wait_seconds
-                )
-                signal.metadata["maker_max_requotes"] = (
-                    self._config.maker_max_requotes
-                )
+                signal.metadata["maker_max_wait_seconds"] = self._config.maker_max_wait_seconds
+                signal.metadata["maker_max_requotes"] = self._config.maker_max_requotes
                 signal.metadata["maker_requote_aggression_cents"] = (
                     self._config.maker_requote_aggression_cents
                 )
@@ -1047,8 +1105,13 @@ class DirectionalStrategy(TradingStrategy):
 
                 logger.info(
                     "Partial exit: %s %s %d/%dx @%d¢ (edge=%d¢, partial_threshold=%d¢)",
-                    exit_side.value.upper(), contract_id, partial_qty, held_pos.quantity,
-                    exit_price, relevant_edge, partial_threshold,
+                    exit_side.value.upper(),
+                    contract_id,
+                    partial_qty,
+                    held_pos.quantity,
+                    exit_price,
+                    relevant_edge,
+                    partial_threshold,
                 )
                 self._record_signal(contract_id)
                 meta = self._build_signal_metadata(prediction, contract_id)
@@ -1075,8 +1138,11 @@ class DirectionalStrategy(TradingStrategy):
                 sell_price = market_price_cents
                 logger.info(
                     "Exit: SELL YES %s %dx @%d¢ (edge=%d¢ <= %d¢)",
-                    contract_id, held_pos.quantity, sell_price,
-                    edge_cents, threshold,
+                    contract_id,
+                    held_pos.quantity,
+                    sell_price,
+                    edge_cents,
+                    threshold,
                 )
                 self._record_signal(contract_id)
                 self._partial_exits.discard(contract_id)
@@ -1100,8 +1166,11 @@ class DirectionalStrategy(TradingStrategy):
                 sell_price = 100 - market_price_cents
                 logger.info(
                     "Exit: SELL NO %s %dx @%d¢ (inv_edge=%d¢ <= %d¢)",
-                    contract_id, held_pos.quantity, sell_price,
-                    inverted_edge, threshold,
+                    contract_id,
+                    held_pos.quantity,
+                    sell_price,
+                    inverted_edge,
+                    threshold,
                 )
                 self._record_signal(contract_id)
                 self._partial_exits.discard(contract_id)
@@ -1137,8 +1206,12 @@ class DirectionalStrategy(TradingStrategy):
 
                 logger.info(
                     "Stop-loss: %s %s %dx @%d¢ (loss=%d¢ > %d¢)",
-                    exit_side.value.upper(), contract_id, held_pos.quantity,
-                    exit_price, loss, self._config.stop_loss_cents,
+                    exit_side.value.upper(),
+                    contract_id,
+                    held_pos.quantity,
+                    exit_price,
+                    loss,
+                    self._config.stop_loss_cents,
                 )
                 self._record_signal(contract_id)
                 self._partial_exits.discard(contract_id)
@@ -1160,7 +1233,9 @@ class DirectionalStrategy(TradingStrategy):
         return None
 
     def _build_signal_metadata(
-        self, prediction: CachedPrediction, contract_id: str = "",
+        self,
+        prediction: CachedPrediction,
+        contract_id: str = "",
     ) -> dict[str, Any]:
         """Extract model context from a prediction for JSONL logging."""
         out = prediction.full_output
@@ -1234,7 +1309,9 @@ class DirectionalStrategy(TradingStrategy):
                 self._prediction_cache[cache_key] = pred
                 logger.debug(
                     "Predicted %s: prob=%.3f conf=%.2f",
-                    contract_id, prob, conf,
+                    contract_id,
+                    prob,
+                    conf,
                 )
                 return pred
 
@@ -1303,9 +1380,7 @@ class DirectionalStrategy(TradingStrategy):
             logger.exception("Legacy prediction failed for %s", contract_id)
             return None
 
-    def _get_market_price(
-        self, market_data: MarketData, orderbook: OrderBook | None
-    ) -> int | None:
+    def _get_market_price(self, market_data: MarketData, orderbook: OrderBook | None) -> int | None:
         """Extract the market price in cents for edge calculation.
 
         Prefers microprice from the order book (volume-weighted), falls
@@ -1330,7 +1405,9 @@ class DirectionalStrategy(TradingStrategy):
         return None
 
     def _compute_effective_min_edge(
-        self, market_price_cents: int, side: Side | None = None,
+        self,
+        market_price_cents: int,
+        side: Side | None = None,
     ) -> int:
         """Compute price-dependent min edge threshold.
 
@@ -1460,9 +1537,7 @@ class DirectionalStrategy(TradingStrategy):
             return None
         return max(1, min(99, passive_price))
 
-    def _compute_meta_prob(
-        self, full_output: dict[str, Any], market_price_cents: int
-    ) -> float:
+    def _compute_meta_prob(self, full_output: dict[str, Any], market_price_cents: int) -> float:
         """Run meta-labeling classifier on this trade opportunity.
 
         Supports two interfaces:
@@ -1479,7 +1554,8 @@ class DirectionalStrategy(TradingStrategy):
             # with any domain's full_output dict
             if hasattr(self._meta_classifier, "extract_meta_features"):
                 meta_features = self._meta_classifier.extract_meta_features(
-                    full_output, market_price_cents,
+                    full_output,
+                    market_price_cents,
                 )
                 return float(self._meta_classifier.predict_proba(meta_features))
 
@@ -1538,11 +1614,7 @@ class DirectionalStrategy(TradingStrategy):
 
         rho = self._config.cross_group_correlation
         sum_sq = sum(f * f for f in allocs)
-        sum_cross = sum(
-            allocs[i] * allocs[j]
-            for i in range(n)
-            for j in range(i + 1, n)
-        )
+        sum_cross = sum(allocs[i] * allocs[j] for i in range(n) for j in range(i + 1, n))
         variance = sum_sq + 2 * rho * sum_cross
         return float(max(0.0, variance) ** 0.5)
 
@@ -1601,7 +1673,10 @@ class DirectionalStrategy(TradingStrategy):
         return self._config.default_n_effective
 
     def _bayesian_kelly(
-        self, p_lower: float, p_upper: float, market_prob: float,
+        self,
+        p_lower: float,
+        p_upper: float,
+        market_prob: float,
         n_points: int = 50,
     ) -> float:
         """Kelly fraction integrated over Venn-ABERS interval.
@@ -1710,7 +1785,8 @@ class DirectionalStrategy(TradingStrategy):
         if corr is not None and abs(corr) > self._config.correlation_scale_threshold:
             corr_scale = max(
                 self._config.correlation_min_scale,
-                1.0 - (abs(corr) - self._config.correlation_scale_threshold)
+                1.0
+                - (abs(corr) - self._config.correlation_scale_threshold)
                 / (1.0 - self._config.correlation_scale_threshold),
             )
             kelly_raw *= corr_scale
@@ -1723,7 +1799,9 @@ class DirectionalStrategy(TradingStrategy):
         if self._regime_tactics is not None and full_output is not None:
             hmm_regime = full_output.get("hmm_regime")
             _, kelly_cap = self._regime_tactics.adjust(
-                self._config.min_edge_cents, kelly_cap, hmm_regime,
+                self._config.min_edge_cents,
+                kelly_cap,
+                hmm_regime,
             )
 
         # Regime-dependent Kelly cap: absolute caps constrain further (take min)
@@ -1764,19 +1842,13 @@ class DirectionalStrategy(TradingStrategy):
                 kelly_capped = 0.0
             elif current_risk > 0:
                 rho = self._config.cross_group_correlation
-                other_allocs = sum(
-                    v for k, v in self._group_kelly_used.items() if k != group
-                )
+                other_allocs = sum(v for k, v in self._group_kelly_used.items() if k != group)
                 marginal = (group_used + rho * other_allocs) / current_risk
                 max_kelly = portfolio_remaining / max(marginal, 0.01)
                 kelly_capped = min(kelly_capped, max_kelly)
 
         # Vol-targeting overlay: scale Kelly by vol_target / realized_vol
-        if (
-            self._config.vol_target > 0
-            and realized_vol is not None
-            and realized_vol > 0
-        ):
+        if self._config.vol_target > 0 and realized_vol is not None and realized_vol > 0:
             vol_scalar = min(self._config.vol_target / realized_vol, 2.0)
             kelly_capped *= vol_scalar
 
@@ -1811,8 +1883,6 @@ class DirectionalStrategy(TradingStrategy):
         # Record allocation for correlation tracking
         if group is not None and quantity > 0:
             actual_fraction = (quantity * c) / bankroll_dollars
-            self._group_kelly_used[group] = (
-                self._group_kelly_used.get(group, 0.0) + actual_fraction
-            )
+            self._group_kelly_used[group] = self._group_kelly_used.get(group, 0.0) + actual_fraction
 
         return quantity

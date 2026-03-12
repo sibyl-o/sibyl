@@ -64,9 +64,7 @@ class DashboardDataReader:
 
     # -- cache helpers -------------------------------------------------------
 
-    def _cached_read(
-        self, path: Path, parser: Any, cache_key: str | None = None
-    ) -> Any:
+    def _cached_read(self, path: Path, parser: Any, cache_key: str | None = None) -> Any:
         """Read *path* through *parser* with mtime + TTL cache."""
         key = cache_key or str(path)
         now = time.monotonic()
@@ -128,9 +126,7 @@ class DashboardDataReader:
             f = data_dir / filename
             if not f.is_file():
                 continue
-            parsed = self._cached_read(
-                f, self._parse_paper_state, cache_key=f"paper:{filename}"
-            )
+            parsed = self._cached_read(f, self._parse_paper_state, cache_key=f"paper:{filename}")
             if parsed is not None:
                 parsed["domain"] = domain
                 parsed["label"] = label
@@ -223,11 +219,19 @@ class DashboardDataReader:
 
         # Pass through domain-specific extras
         for key in (
-            "last_vrp", "last_vix", "last_realized_vol", "vrp_snapshots",
-            "signals_generated", "scan_count",
-            "quotes_generated", "total_fills", "bid_fills", "ask_fills",
+            "last_vrp",
+            "last_vix",
+            "last_realized_vol",
+            "vrp_snapshots",
+            "signals_generated",
+            "scan_count",
+            "quotes_generated",
+            "total_fills",
+            "bid_fills",
+            "ask_fills",
             "spread_captured_cents",
-            "contracts_scanned", "last_scan",
+            "contracts_scanned",
+            "last_scan",
         ):
             if key in raw:
                 val = raw[key]
@@ -325,9 +329,7 @@ class DashboardDataReader:
         # Also check versioned dirs: logs/trading_v11, etc.
         candidates = [base]
         if base.parent.is_dir():
-            candidates.extend(
-                sorted(base.parent.glob(f"{base.name}_v*"), reverse=True)
-            )
+            candidates.extend(sorted(base.parent.glob(f"{base.name}_v*"), reverse=True))
 
         for cand in candidates:
             jsonl = cand / "trades.jsonl"
@@ -569,8 +571,7 @@ class DashboardDataReader:
             "ipc_active": ipc.get("active_files", 0),
             "ipc_stale": ipc.get("stale_files", 0),
             "active_versions": [
-                s.get("label", s["version"])
-                for s in states if s.get("open_positions", 0) > 0
+                s.get("label", s["version"]) for s in states if s.get("open_positions", 0) > 0
             ],
         }
 
@@ -650,10 +651,7 @@ class DashboardDataReader:
         fill_rate = fills / orders if orders > 0 else 0.0
         avg_edge = sum(edges) / len(edges) if edges else 0.0
         avg_filled_edge = sum(filled_edges) / len(filled_edges) if filled_edges else 0.0
-        zero_edge_pct = (
-            sum(1 for e in edges if e <= 0) / len(edges) * 100
-            if edges else 0.0
-        )
+        zero_edge_pct = sum(1 for e in edges if e <= 0) / len(edges) * 100 if edges else 0.0
 
         return {
             "signals": signals,
@@ -682,7 +680,9 @@ class DashboardDataReader:
             return {"configured": False}
         try:
             result: dict[str, Any] = self._cached_read(
-                alloc_path, self._parse_allocation, "allocation",
+                alloc_path,
+                self._parse_allocation,
+                "allocation",
             )
             return result
         except Exception:
@@ -783,16 +783,18 @@ class DashboardDataReader:
                     if dt.tzinfo is None:
                         dt = dt.replace(tzinfo=UTC)
                     days_until = (dt - now).total_seconds() / 86400
-                    settlements.append({
-                        "trader": label,
-                        "domain": domain,
-                        "contract": pos.get("ticker", pos.get("contract_id", "?")),
-                        "side": pos.get("side", "?"),
-                        "quantity": pos.get("quantity", 0),
-                        "settlement_date": settle_str,
-                        "days_until": round(days_until, 1),
-                        "overdue": days_until < 0,
-                    })
+                    settlements.append(
+                        {
+                            "trader": label,
+                            "domain": domain,
+                            "contract": pos.get("ticker", pos.get("contract_id", "?")),
+                            "side": pos.get("side", "?"),
+                            "quantity": pos.get("quantity", 0),
+                            "settlement_date": settle_str,
+                            "days_until": round(days_until, 1),
+                            "overdue": days_until < 0,
+                        }
+                    )
                 except (ValueError, TypeError):
                     pass
 
@@ -847,13 +849,9 @@ class DashboardDataReader:
 
         alive_count = sum(1 for p in processes if p["alive"])
         stale_count = sum(
-            1 for p in processes
-            if p.get("state_age_s") is not None and p["state_age_s"] > 600
+            1 for p in processes if p.get("state_age_s") is not None and p["state_age_s"] > 600
         )
-        kill_switched = sum(
-            1 for s in states
-            if s.get("kill_switch_active")
-        )
+        kill_switched = sum(1 for s in states if s.get("kill_switch_active"))
         return {
             "processes": processes,
             "alive": alive_count,

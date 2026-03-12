@@ -130,14 +130,17 @@ class TestMAENetwork:
 
 class TestPretrainer:
     def test_build_sequences(
-        self, sample_df: pd.DataFrame, feature_cols: list[str],
+        self,
+        sample_df: pd.DataFrame,
+        feature_cols: list[str],
     ) -> None:
         pretrainer = MaskedAutoencoderPretrainer(lookback=30, n_epochs=1)
         X = pretrainer._build_sequences(sample_df, feature_cols)
         assert X.shape == (170, 30, 10)  # 200 - 30 = 170 sequences
 
     def test_build_sequences_too_short(
-        self, feature_cols: list[str],
+        self,
+        feature_cols: list[str],
     ) -> None:
         """DataFrame shorter than lookback → empty."""
         df = pd.DataFrame({col: [0.0] * 10 for col in feature_cols})
@@ -146,11 +149,16 @@ class TestPretrainer:
         assert X.shape[0] == 0
 
     def test_pretrain_saves_encoder(
-        self, sample_df: pd.DataFrame, feature_cols: list[str],
+        self,
+        sample_df: pd.DataFrame,
+        feature_cols: list[str],
     ) -> None:
         """Pretraining saves pretrained_encoder.pt."""
         pretrainer = MaskedAutoencoderPretrainer(
-            lookback=30, n_epochs=3, batch_size=32, patience=10,
+            lookback=30,
+            n_epochs=3,
+            batch_size=32,
+            patience=10,
         )
         with tempfile.TemporaryDirectory() as tmpdir:
             path = pretrainer.pretrain(
@@ -167,7 +175,8 @@ class TestPretrainer:
             assert len(state) > 0
 
     def test_pretrain_too_few_samples(
-        self, feature_cols: list[str],
+        self,
+        feature_cols: list[str],
     ) -> None:
         """Too few sequences → returns None."""
         df = pd.DataFrame({col: [0.0] * 35 for col in feature_cols})
@@ -181,7 +190,8 @@ class TestPretrainer:
             assert result is None
 
     def test_pretrain_handles_nan(
-        self, feature_cols: list[str],
+        self,
+        feature_cols: list[str],
     ) -> None:
         """NaN values in features are handled (replaced with 0)."""
         rng = np.random.default_rng(42)
@@ -192,7 +202,10 @@ class TestPretrainer:
         df = pd.DataFrame(data)
 
         pretrainer = MaskedAutoencoderPretrainer(
-            lookback=30, n_epochs=2, batch_size=32, patience=10,
+            lookback=30,
+            n_epochs=2,
+            batch_size=32,
+            patience=10,
         )
         with tempfile.TemporaryDirectory() as tmpdir:
             path = pretrainer.pretrain(
@@ -203,12 +216,17 @@ class TestPretrainer:
             assert path is not None
 
     def test_pretrain_loss_converges(
-        self, sample_df: pd.DataFrame, feature_cols: list[str],
+        self,
+        sample_df: pd.DataFrame,
+        feature_cols: list[str],
     ) -> None:
         """Pretraining should reduce loss (basic sanity)."""
         # Run for more epochs to verify convergence
         pretrainer = MaskedAutoencoderPretrainer(
-            lookback=30, n_epochs=10, batch_size=32, patience=20,
+            lookback=30,
+            n_epochs=10,
+            batch_size=32,
+            patience=20,
         )
         with tempfile.TemporaryDirectory() as tmpdir:
             path = pretrainer.pretrain(
@@ -230,8 +248,12 @@ class TestEncoderTransfer:
         """Pretrained encoder weights are compatible with PatchTST architecture."""
         # Create MAE with same architecture as PatchTST
         mae = MaskedAutoencoderNetwork(
-            n_features=10, lookback=30, patch_size=6,
-            d_model=32, n_heads=4, n_layers=3,
+            n_features=10,
+            lookback=30,
+            patch_size=6,
+            d_model=32,
+            n_heads=4,
+            n_layers=3,
         )
 
         # Get encoder state dict
@@ -239,8 +261,12 @@ class TestEncoderTransfer:
 
         # Create a fresh MAE (simulating PatchTST encoder)
         mae2 = MaskedAutoencoderNetwork(
-            n_features=10, lookback=30, patch_size=6,
-            d_model=32, n_heads=4, n_layers=3,
+            n_features=10,
+            lookback=30,
+            patch_size=6,
+            d_model=32,
+            n_heads=4,
+            n_layers=3,
         )
 
         # Load encoder weights (partial load)

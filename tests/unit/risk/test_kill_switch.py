@@ -261,7 +261,7 @@ class TestKillSwitchCrashRecovery:
         """snapshot_state() returns all critical fields."""
         ks = KillSwitch(initial_equity_cents=100_000)
         ks.update_equity(105_000)  # New peak
-        ks.update_equity(98_000)   # Drawdown
+        ks.update_equity(98_000)  # Drawdown
         snap = ks.snapshot_state()
         assert snap["triggered"] is False
         assert snap["peak_equity_cents"] == 105_000
@@ -281,14 +281,16 @@ class TestKillSwitchCrashRecovery:
         """Restored peak equity prevents the killer bug (doubled daily loss)."""
         ks = KillSwitch(initial_equity_cents=100_000)
         # Simulate pre-crash state: peak was 105k, current is 98k
-        ks.restore_state({
-            "triggered": False,
-            "peak_equity_cents": 105_000,
-            "current_equity_cents": 98_000,
-            "day_start_equity_cents": 100_000,
-            "current_day": "2026-02-20",
-            "consecutive_errors": 0,
-        })
+        ks.restore_state(
+            {
+                "triggered": False,
+                "peak_equity_cents": 105_000,
+                "current_equity_cents": 98_000,
+                "day_start_equity_cents": 100_000,
+                "current_day": "2026-02-20",
+                "consecutive_errors": 0,
+            }
+        )
         assert ks._peak_equity_cents == 105_000
         assert ks._current_equity_cents == 98_000
         # Drawdown should be (105000-98000)/105000 ≈ 6.67%
@@ -305,11 +307,13 @@ class TestKillSwitchCrashRecovery:
     def test_restore_day_start_equity(self):
         """Restored day_start_equity preserves daily loss tracking."""
         ks = KillSwitch(initial_equity_cents=100_000)
-        ks.restore_state({
-            "day_start_equity_cents": 95_000,
-            "current_equity_cents": 90_000,
-            "current_day": "2026-02-20",
-        })
+        ks.restore_state(
+            {
+                "day_start_equity_cents": 95_000,
+                "current_equity_cents": 90_000,
+                "current_day": "2026-02-20",
+            }
+        )
         # Daily loss = (90000-95000)/95000 ≈ -5.26%
         assert ks.daily_pnl_pct == pytest.approx(-5000 / 95000, rel=1e-4)
 

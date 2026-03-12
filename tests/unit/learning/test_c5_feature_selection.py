@@ -62,8 +62,12 @@ class TestBorutaResultDataclass:
         from sibyl.learning.boruta_shap import BorutaResult
 
         r = BorutaResult(
-            confirmed=[], rejected=[], tentative=[],
-            importance_scores={}, shadow_threshold=0.0, n_iterations=0,
+            confirmed=[],
+            rejected=[],
+            tentative=[],
+            importance_scores={},
+            shadow_threshold=0.0,
+            n_iterations=0,
         )
         assert r.selected == []
         assert r.selected_with_tentative == []
@@ -73,9 +77,11 @@ class TestBorutaResultDataclass:
 
         r = BorutaResult(
             confirmed=["a", "b", "c"],
-            rejected=[], tentative=[],
+            rejected=[],
+            tentative=[],
             importance_scores={"a": 1.0, "b": 0.5, "c": 0.3},
-            shadow_threshold=0.01, n_iterations=20,
+            shadow_threshold=0.01,
+            n_iterations=20,
         )
         assert len(r.selected) == 3
         assert r.selected_with_tentative == r.selected
@@ -203,10 +209,14 @@ class TestBorutaRunWithoutShap:
 
         X, y, names = dataset
         lenient = BorutaSHAPSelector(
-            n_iterations=5, confirmation_threshold=0.3, random_state=42,
+            n_iterations=5,
+            confirmation_threshold=0.3,
+            random_state=42,
         )
         strict = BorutaSHAPSelector(
-            n_iterations=5, confirmation_threshold=0.9, random_state=42,
+            n_iterations=5,
+            confirmation_threshold=0.9,
+            random_state=42,
         )
         r_lenient = lenient.run_without_shap(X, y, names)
         r_strict = strict.run_without_shap(X, y, names)
@@ -481,11 +491,16 @@ class TestPhase5Integration:
         )
         from sibyl.learning import BorutaResult, BorutaSHAPSelector
 
-        assert all(cls is not None for cls in [
-            BorutaResult, BorutaSHAPSelector,
-            SavitzkyGolayDenoiser, DenoiseConfig,
-            DEFAULT_DENOISE_FEATURES,
-        ])
+        assert all(
+            cls is not None
+            for cls in [
+                BorutaResult,
+                BorutaSHAPSelector,
+                SavitzkyGolayDenoiser,
+                DenoiseConfig,
+                DEFAULT_DENOISE_FEATURES,
+            ]
+        )
 
     def test_denoise_config_features_match_extractor(self):
         """Default denoise features exist in the known crypto feature set."""

@@ -29,14 +29,16 @@ def _make_ohlcv(n: int = 300, seed: int = 42) -> pd.DataFrame:
     open_ = close + rng.uniform(-1.0, 1.0, size=n)
     volume = rng.uniform(1e6, 5e6, size=n)
 
-    return pd.DataFrame({
-        "date": dates,
-        "open": open_,
-        "high": high,
-        "low": low,
-        "close": close,
-        "volume": volume,
-    })
+    return pd.DataFrame(
+        {
+            "date": dates,
+            "open": open_,
+            "high": high,
+            "low": low,
+            "close": close,
+            "volume": volume,
+        }
+    )
 
 
 # ------------------------------------------------------------------ #
@@ -83,16 +85,12 @@ class TestExtractNoData:
         assert len(features) == 248
         assert all(np.isnan(v) for v in features.values())
 
-    def test_none_prices_all_nan_technical(
-        self, extractor: EquitiesFeatureExtractor
-    ) -> None:
+    def test_none_prices_all_nan_technical(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor.extract(prices=None)
         assert np.isnan(features["sma_20_ratio"])
         assert np.isnan(features["rsi_14"])
 
-    def test_empty_prices_all_nan_technical(
-        self, extractor: EquitiesFeatureExtractor
-    ) -> None:
+    def test_empty_prices_all_nan_technical(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor.extract(prices=pd.DataFrame())
         assert np.isnan(features["sma_20_ratio"])
         assert np.isnan(features["ret_1d"])
@@ -164,9 +162,7 @@ class TestTechnicalFeatures:
         assert not np.isnan(features["high_52w_pct"])
         assert 0 <= features["high_52w_pct"] <= 1.0
 
-    def test_drawdown_from_high_negative_or_zero(
-        self, extractor: EquitiesFeatureExtractor
-    ) -> None:
+    def test_drawdown_from_high_negative_or_zero(self, extractor: EquitiesFeatureExtractor) -> None:
         df = _make_ohlcv(300)
         features = extractor.extract(prices=df)
         assert not np.isnan(features["drawdown_from_high"])
@@ -234,10 +230,15 @@ class TestTechnicalFeatures:
         assert np.isnan(features["sma_20_ratio"])
 
     def test_single_row_returns_nan(self, extractor: EquitiesFeatureExtractor) -> None:
-        df = pd.DataFrame({
-            "open": [100.0], "high": [110.0], "low": [90.0],
-            "close": [105.0], "volume": [1e6],
-        })
+        df = pd.DataFrame(
+            {
+                "open": [100.0],
+                "high": [110.0],
+                "low": [90.0],
+                "close": [105.0],
+                "volume": [1e6],
+            }
+        )
         features = extractor._technical_features(df, None)
         # < 2 bars, most features should be NaN
         assert np.isnan(features["sma_20_ratio"])
@@ -459,10 +460,12 @@ class TestInsiderFeatures:
 class TestMacroFeatures:
     def test_vix_feature(self, extractor: EquitiesFeatureExtractor) -> None:
         as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
-        vix_df = pd.DataFrame({
-            "timestamp": pd.date_range("2025-01-01", periods=300, freq="B", tz="UTC"),
-            "value": np.random.RandomState(42).uniform(12, 35, 300),
-        })
+        vix_df = pd.DataFrame(
+            {
+                "timestamp": pd.date_range("2025-01-01", periods=300, freq="B", tz="UTC"),
+                "value": np.random.RandomState(42).uniform(12, 35, 300),
+            }
+        )
         macro = {"VIXCLS": vix_df}
         features = extractor._macro_features(macro, as_of, None, None)
         assert not np.isnan(features["macro_vix"])
@@ -470,42 +473,54 @@ class TestMacroFeatures:
 
     def test_yield_curve(self, extractor: EquitiesFeatureExtractor) -> None:
         as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
-        y10 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
-            "value": [4.2],
-        })
-        y2 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
-            "value": [4.0],
-        })
+        y10 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
+                "value": [4.2],
+            }
+        )
+        y2 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
+                "value": [4.0],
+            }
+        )
         macro = {"DGS10": y10, "DGS2": y2}
         features = extractor._macro_features(macro, as_of, None, None)
         assert abs(features["macro_yield_curve"] - 0.2) < 1e-10
 
     def test_credit_spread(self, extractor: EquitiesFeatureExtractor) -> None:
         as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
-        baa = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
-            "value": [5.5],
-        })
-        aaa = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
-            "value": [4.8],
-        })
+        baa = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
+                "value": [5.5],
+            }
+        )
+        aaa = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
+                "value": [4.8],
+            }
+        )
         macro = {"DBAA": baa, "DAAA": aaa}
         features = extractor._macro_features(macro, as_of, None, None)
         assert abs(features["macro_credit_spread"] - 0.7) < 1e-10
 
     def test_sector_relative_strength(self, extractor: EquitiesFeatureExtractor) -> None:
         dates = pd.date_range("2025-11-01", periods=30, freq="B")
-        sector = pd.DataFrame({
-            "date": dates,
-            "close": np.linspace(100, 110, 30),  # +10% over period
-        })
-        spy = pd.DataFrame({
-            "date": dates,
-            "close": np.linspace(100, 105, 30),  # +5% over period
-        })
+        sector = pd.DataFrame(
+            {
+                "date": dates,
+                "close": np.linspace(100, 110, 30),  # +10% over period
+            }
+        )
+        spy = pd.DataFrame(
+            {
+                "date": dates,
+                "close": np.linspace(100, 105, 30),  # +5% over period
+            }
+        )
         as_of = datetime(2025, 12, 15, tzinfo=timezone.utc)
         features = extractor._macro_features(None, as_of, sector, spy)
         assert not np.isnan(features["sector_relative_strength_21d"])
@@ -535,10 +550,12 @@ def _make_fred_series(values: list[float], n: int = 100) -> pd.DataFrame:
         vals = [values[0]] * n
     else:
         vals = list(values) + [values[-1]] * max(0, n - len(values))
-    return pd.DataFrame({
-        "timestamp": dates[:len(vals)],
-        "value": vals[:len(dates)],
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": dates[: len(vals)],
+            "value": vals[: len(dates)],
+        }
+    )
 
 
 class TestNewMacroFREDFeatures:
@@ -605,9 +622,14 @@ class TestNewMacroFREDFeatures:
     def test_all_new_nan_when_no_macro(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor._macro_features(None, None, None, None)
         for key in [
-            "macro_real_rate", "macro_breakeven_10y", "macro_breakeven_change",
-            "macro_fed_funds", "macro_rate_momentum", "macro_hy_spread",
-            "macro_icsa_4wk_avg", "macro_icsa_change",
+            "macro_real_rate",
+            "macro_breakeven_10y",
+            "macro_breakeven_change",
+            "macro_fed_funds",
+            "macro_rate_momentum",
+            "macro_hy_spread",
+            "macro_icsa_4wk_avg",
+            "macro_icsa_change",
         ]:
             assert np.isnan(features[key]), f"{key} should be NaN with no macro data"
 
@@ -776,11 +798,15 @@ class TestFullExtract:
         now = datetime(2026, 1, 15, tzinfo=timezone.utc)
         prices = _make_ohlcv(300)
         fundamentals = {
-            "pe": 20.0, "roe": 0.3, "gross_margin": 0.4,
+            "pe": 20.0,
+            "roe": 0.3,
+            "gross_margin": 0.4,
         }
         analysis = EquityAnalysis(
-            management_quality=0.7, moat_durability=0.6,
-            used_llm=True, analyzed_at=now.isoformat(),
+            management_quality=0.7,
+            moat_durability=0.6,
+            used_llm=True,
+            analyzed_at=now.isoformat(),
         )
         insider = {
             "net_insider_buys_90d": 3,
@@ -924,9 +950,7 @@ class TestPriceTargetFeatures:
         features = extractor._price_target_features(None)
         assert len(features) == 2
 
-    def test_extract_includes_price_targets(
-        self, extractor: EquitiesFeatureExtractor
-    ) -> None:
+    def test_extract_includes_price_targets(self, extractor: EquitiesFeatureExtractor) -> None:
         prices = _make_ohlcv(50)
         pt_data = {"avg_target": 200.0, "analyst_count": 12}
         features = extractor.extract(prices=prices, price_target_data=pt_data)
@@ -949,39 +973,49 @@ class TestInteractionFeatures:
         assert all(np.isnan(v) for v in features.values())
 
     def test_momentum_vix_interaction(self, extractor: EquitiesFeatureExtractor) -> None:
-        features = extractor._interaction_features({
-            "ret_3m": 0.10,
-            "macro_vix_zscore": 2.0,
-        })
+        features = extractor._interaction_features(
+            {
+                "ret_3m": 0.10,
+                "macro_vix_zscore": 2.0,
+            }
+        )
         assert abs(features["momentum_vix_interaction"] - 0.20) < 1e-10
 
     def test_value_yield_interaction(self, extractor: EquitiesFeatureExtractor) -> None:
-        features = extractor._interaction_features({
-            "pe_ratio": 20.0,
-            "macro_yield_curve": 1.5,
-        })
+        features = extractor._interaction_features(
+            {
+                "pe_ratio": 20.0,
+                "macro_yield_curve": 1.5,
+            }
+        )
         assert abs(features["value_yield_interaction"] - (1.0 / 20.0) * 1.5) < 1e-10
 
     def test_quality_spread_interaction(self, extractor: EquitiesFeatureExtractor) -> None:
-        features = extractor._interaction_features({
-            "roe": 0.25,
-            "macro_hy_spread": 4.0,
-        })
+        features = extractor._interaction_features(
+            {
+                "roe": 0.25,
+                "macro_hy_spread": 4.0,
+            }
+        )
         assert abs(features["quality_spread_interaction"] - 1.0) < 1e-10
 
     def test_leverage_rate_interaction(self, extractor: EquitiesFeatureExtractor) -> None:
-        features = extractor._interaction_features({
-            "debt_to_equity": 1.5,
-            "macro_rate_momentum": -0.10,
-        })
+        features = extractor._interaction_features(
+            {
+                "debt_to_equity": 1.5,
+                "macro_rate_momentum": -0.10,
+            }
+        )
         assert abs(features["leverage_rate_interaction"] - (-0.15)) < 1e-10
 
     def test_value_yield_skips_zero_pe(self, extractor: EquitiesFeatureExtractor) -> None:
         """PE of 0 would cause division by zero — should return NaN."""
-        features = extractor._interaction_features({
-            "pe_ratio": 0.0,
-            "macro_yield_curve": 1.5,
-        })
+        features = extractor._interaction_features(
+            {
+                "pe_ratio": 0.0,
+                "macro_yield_curve": 1.5,
+            }
+        )
         assert np.isnan(features["value_yield_interaction"])
 
 
@@ -995,13 +1029,26 @@ class TestFundamentalSnakeCaseKeys:
 
     def test_all_snake_case_keys(self, extractor: EquitiesFeatureExtractor) -> None:
         fund = {
-            "pe": 28.5, "forward_pe": 24.0, "pb": 4.2, "ps": 7.1,
-            "ev_ebitda": 16.5, "roe": 0.30, "roa": 0.12, "roic": 0.25,
-            "gross_margin": 0.45, "operating_margin": 0.32, "net_margin": 0.26,
-            "revenue_growth_yoy": 0.08, "earnings_growth_yoy": 0.12,
-            "debt_to_equity": 1.1, "current_ratio": 1.4, "fcf_yield": 0.04,
-            "dividend_yield": 0.006, "payout_ratio": 0.15,
-            "revenue_per_share": 24.5, "book_value_per_share": 4.0,
+            "pe": 28.5,
+            "forward_pe": 24.0,
+            "pb": 4.2,
+            "ps": 7.1,
+            "ev_ebitda": 16.5,
+            "roe": 0.30,
+            "roa": 0.12,
+            "roic": 0.25,
+            "gross_margin": 0.45,
+            "operating_margin": 0.32,
+            "net_margin": 0.26,
+            "revenue_growth_yoy": 0.08,
+            "earnings_growth_yoy": 0.12,
+            "debt_to_equity": 1.1,
+            "current_ratio": 1.4,
+            "fcf_yield": 0.04,
+            "dividend_yield": 0.006,
+            "payout_ratio": 0.15,
+            "revenue_per_share": 24.5,
+            "book_value_per_share": 4.0,
             "margin_expansion": 0.02,
         }
         features = extractor._fundamental_features(fund)

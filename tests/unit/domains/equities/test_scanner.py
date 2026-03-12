@@ -85,11 +85,17 @@ class TestScanner:
         from sibyl.domains.equities.data.store import EquityDataStore
 
         store = EquityDataStore(data_dir=str(data_dir))
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "open": [150.0], "high": [155.0], "low": [148.0],
-            "close": [153.0], "volume": [1e6], "vwap": [152.0],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "open": [150.0],
+                "high": [155.0],
+                "low": [148.0],
+                "close": [153.0],
+                "volume": [1e6],
+                "vwap": [152.0],
+            }
+        )
         store.save_prices("AAPL", df)
 
         config = ScannerConfig(data_dir=str(data_dir))
@@ -129,6 +135,7 @@ class TestScanner:
         summary = scanner.scan()
         # Only energy tickers (full S&P 500 energy sector)
         from sibyl.domains.equities.data.universe import EquityUniverse
+
         energy_tickers = set(EquityUniverse().filter_by_sector(["Energy"]))
         for result in summary.results:
             assert result.ticker in energy_tickers
@@ -141,26 +148,57 @@ class TestScanner:
         store = EquityDataStore(data_dir=str(data_dir))
 
         # AAPL has prices only
-        store.save_prices("AAPL", pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "open": [150.0], "high": [155.0], "low": [148.0],
-            "close": [153.0], "volume": [1e6], "vwap": [152.0],
-        }))
+        store.save_prices(
+            "AAPL",
+            pd.DataFrame(
+                {
+                    "date": pd.to_datetime(["2026-01-01"], utc=True),
+                    "open": [150.0],
+                    "high": [155.0],
+                    "low": [148.0],
+                    "close": [153.0],
+                    "volume": [1e6],
+                    "vwap": [152.0],
+                }
+            ),
+        )
 
         # MSFT has both prices and fundamentals
-        store.save_prices("MSFT", pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "open": [350.0], "high": [355.0], "low": [348.0],
-            "close": [353.0], "volume": [2e6], "vwap": [352.0],
-        }))
-        store.save_fundamentals("MSFT", pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "pe": [30.0], "pb": [10.0], "ps": [12.0], "ev_ebitda": [20.0],
-            "roe": [0.4], "roa": [0.2], "debt_to_equity": [0.5],
-            "current_ratio": [1.8], "gross_margin": [0.7],
-            "operating_margin": [0.4], "net_margin": [0.35],
-            "dividend_yield": [0.008], "payout_ratio": [0.25],
-        }))
+        store.save_prices(
+            "MSFT",
+            pd.DataFrame(
+                {
+                    "date": pd.to_datetime(["2026-01-01"], utc=True),
+                    "open": [350.0],
+                    "high": [355.0],
+                    "low": [348.0],
+                    "close": [353.0],
+                    "volume": [2e6],
+                    "vwap": [352.0],
+                }
+            ),
+        )
+        store.save_fundamentals(
+            "MSFT",
+            pd.DataFrame(
+                {
+                    "date": pd.to_datetime(["2026-01-01"], utc=True),
+                    "pe": [30.0],
+                    "pb": [10.0],
+                    "ps": [12.0],
+                    "ev_ebitda": [20.0],
+                    "roe": [0.4],
+                    "roa": [0.2],
+                    "debt_to_equity": [0.5],
+                    "current_ratio": [1.8],
+                    "gross_margin": [0.7],
+                    "operating_margin": [0.4],
+                    "net_margin": [0.35],
+                    "dividend_yield": [0.008],
+                    "payout_ratio": [0.25],
+                }
+            ),
+        )
 
         config = ScannerConfig(data_dir=str(data_dir))
         universe = EquityUniverse(tickers=["AAPL", "MSFT"])

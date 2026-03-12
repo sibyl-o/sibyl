@@ -149,7 +149,8 @@ class TestBridgeEdges:
     def test_write_edges_overwrites(self, bridge: DXBridge):
         bridge.write_edges([_make_edge()], scan_cycle=1)
         bridge.write_edges(
-            [_make_edge(contract_id="NEW")], scan_cycle=2,
+            [_make_edge(contract_id="NEW")],
+            scan_cycle=2,
         )
         result = bridge.read_edges()
         assert result is not None
@@ -281,11 +282,21 @@ class TestOCamlCompat:
         edge = _make_edge()
         parsed = json.loads(to_json(edge))
         expected_fields = {
-            "contract_id", "domain", "exchange", "model_prob_cents",
-            "market_mid_cents", "yes_bid_cents", "yes_ask_cents",
-            "gross_edge_cents", "rt_cost_cents", "net_edge_cents",
-            "kelly_fraction", "confidence", "model_source",
-            "volume_24h", "open_interest",
+            "contract_id",
+            "domain",
+            "exchange",
+            "model_prob_cents",
+            "market_mid_cents",
+            "yes_bid_cents",
+            "yes_ask_cents",
+            "gross_edge_cents",
+            "rt_cost_cents",
+            "net_edge_cents",
+            "kelly_fraction",
+            "confidence",
+            "model_source",
+            "volume_24h",
+            "open_interest",
         }
         assert set(parsed.keys()) == expected_fields
 
@@ -298,8 +309,16 @@ class TestOCamlCompat:
         arb = _make_arb()
         parsed = json.loads(to_json(arb))
         expected = {
-            "pair_id", "kalshi_ticker", "polymarket_token_id",
-            "kalshi_yes_bid", "kalshi_yes_ask", "poly_yes_bid", "poly_yes_ask",
-            "direction", "gross_arb_cents", "net_arb_cents", "max_quantity",
+            "pair_id",
+            "kalshi_ticker",
+            "polymarket_token_id",
+            "kalshi_yes_bid",
+            "kalshi_yes_ask",
+            "poly_yes_bid",
+            "poly_yes_ask",
+            "direction",
+            "gross_arb_cents",
+            "net_arb_cents",
+            "max_quantity",
         }
         assert set(parsed.keys()) == expected

@@ -27,7 +27,9 @@ def stacker(expert_names: list[str]) -> NeuralStacker:
 
 
 def _make_training_data(
-    n: int = 500, n_experts: int = 3, seed: int = 42,
+    n: int = 500,
+    n_experts: int = 3,
+    seed: int = 42,
 ) -> tuple[dict[str, np.ndarray], np.ndarray]:
     """Generate correlated expert predictions + labels."""
     rng = np.random.default_rng(seed)

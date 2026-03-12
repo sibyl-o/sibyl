@@ -95,7 +95,9 @@ class LiquidityFeatureExtractor:
         # Slice to the window (need window+1 prices for window returns)
         start = max(0, n - window - 1)
         c = close[start:]
-        v = volume[start + 1:]  # align volume with returns (return[i] uses close[i] and close[i+1])
+        v = volume[
+            start + 1 :
+        ]  # align volume with returns (return[i] uses close[i] and close[i+1])
 
         if len(c) < 2:
             return float("nan")

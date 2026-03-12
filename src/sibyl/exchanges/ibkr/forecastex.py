@@ -95,7 +95,8 @@ class ForecastExHelper:
         opposing = self._get_opposing_contract(contract_id)
         logger.info(
             "ForecastEx BUY-only: converted SELL %s → BUY %s",
-            contract_id, opposing,
+            contract_id,
+            opposing,
         )
         return Side.BUY, opposing
 

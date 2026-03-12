@@ -25,6 +25,7 @@ def __getattr__(name: str):
             CrossExchangeArbConfig,
             CrossExchangeArbStrategy,
         )
+
         _map = {
             "CrossExchangeArbConfig": CrossExchangeArbConfig,
             "CrossExchangeArbStrategy": CrossExchangeArbStrategy,
@@ -36,6 +37,7 @@ def __getattr__(name: str):
             EnsembleConfig,
             SignalEnsembleStrategy,
         )
+
         _map = {
             "SignalEnsembleStrategy": SignalEnsembleStrategy,
             "EnsembleConfig": EnsembleConfig,
@@ -47,6 +49,7 @@ def __getattr__(name: str):
             ContextualBanditConfig,
             ContextualStrategySelector,
         )
+
         _map = {
             "ContextualStrategySelector": ContextualStrategySelector,
             "ContextualBanditConfig": ContextualBanditConfig,
@@ -58,6 +61,7 @@ def __getattr__(name: str):
             MeanReversionConfig,
             MeanReversionStrategy,
         )
+
         _map = {
             "MeanReversionConfig": MeanReversionConfig,
             "MeanReversionStrategy": MeanReversionStrategy,

@@ -48,17 +48,11 @@ class ScanSummary:
 
     def tickers_needing_analysis(self) -> list[str]:
         """Return tickers that need fresh Claude analysis."""
-        return [
-            r.ticker for r in self.results
-            if not r.has_analysis or r.analysis_stale
-        ]
+        return [r.ticker for r in self.results if not r.has_analysis or r.analysis_stale]
 
     def ready_tickers(self) -> list[str]:
         """Return tickers ready for prediction (have prices + fundamentals)."""
-        return [
-            r.ticker for r in self.results
-            if r.has_prices and r.has_fundamentals
-        ]
+        return [r.ticker for r in self.results if r.has_prices and r.has_fundamentals]
 
 
 @dataclass
@@ -115,9 +109,7 @@ class EquitiesMarketScanner:
             with_fundamentals=sum(1 for r in results if r.has_fundamentals),
             with_analysis=sum(1 for r in results if r.has_analysis),
             stale_analyses=sum(1 for r in results if r.analysis_stale),
-            ready_for_prediction=sum(
-                1 for r in results if r.has_prices and r.has_fundamentals
-            ),
+            ready_for_prediction=sum(1 for r in results if r.has_prices and r.has_fundamentals),
             results=results,
         )
 

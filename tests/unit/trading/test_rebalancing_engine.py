@@ -252,7 +252,11 @@ class TestComputeNewWeights:
     def test_no_allocator_equal_weight(self):
         e = RebalancingEngine(domains=["a", "b", "c"])
         w = e.compute_new_weights()
-        assert w == {"a": pytest.approx(1/3), "b": pytest.approx(1/3), "c": pytest.approx(1/3)}
+        assert w == {
+            "a": pytest.approx(1 / 3),
+            "b": pytest.approx(1 / 3),
+            "c": pytest.approx(1 / 3),
+        }
 
     def test_allocator_called(self):
         allocator = MagicMock()

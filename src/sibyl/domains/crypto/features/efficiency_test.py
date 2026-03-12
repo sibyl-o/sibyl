@@ -121,7 +121,8 @@ class VarianceRatioTest:
     """
 
     def __init__(
-        self, config: VarianceRatioConfig | None = None,
+        self,
+        config: VarianceRatioConfig | None = None,
     ) -> None:
         self._config = config or VarianceRatioConfig()
 
@@ -175,12 +176,10 @@ class VarianceRatioTest:
 
         # Classify trending/mean-reverting (significance threshold: |z*| > 1.96)
         significant_trending = sum(
-            1 for s in ratios.values()
-            if s.ratio > 1.0 and abs(s.z_robust) > 1.96
+            1 for s in ratios.values() if s.ratio > 1.0 and abs(s.z_robust) > 1.96
         )
         significant_reverting = sum(
-            1 for s in ratios.values()
-            if s.ratio < 1.0 and abs(s.z_robust) > 1.96
+            1 for s in ratios.values() if s.ratio < 1.0 and abs(s.z_robust) > 1.96
         )
         total = len(ratios)
 
@@ -202,7 +201,8 @@ class VarianceRatioTest:
         return names
 
     def features_as_dict(
-        self, result: VarianceRatioResult | None,
+        self,
+        result: VarianceRatioResult | None,
     ) -> dict[str, float]:
         """Convert result to a flat dict for ML features."""
         features: dict[str, float] = {}
@@ -216,9 +216,7 @@ class VarianceRatioTest:
 
         if result is not None:
             features["vr_is_trending"] = 1.0 if result.is_trending else 0.0
-            features["vr_is_mean_reverting"] = (
-                1.0 if result.is_mean_reverting else 0.0
-            )
+            features["vr_is_mean_reverting"] = 1.0 if result.is_mean_reverting else 0.0
         else:
             features["vr_is_trending"] = float("nan")
             features["vr_is_mean_reverting"] = float("nan")
@@ -277,7 +275,7 @@ class VarianceRatioTest:
                 denom += (returns[t] - mu) ** 2
 
             if denom > 0:
-                delta_j = (nq * numer) / (denom ** 2)
+                delta_j = (nq * numer) / (denom**2)
             else:
                 delta_j = 0.0
 

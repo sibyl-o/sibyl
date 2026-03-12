@@ -40,8 +40,11 @@ def _normal_cdf(x: float) -> float:
 
 
 def _bs_prob(
-    spot: float, strike: float, tte_years: float,
-    vol: float, r: float = _DEFAULT_RISK_FREE,
+    spot: float,
+    strike: float,
+    tte_years: float,
+    vol: float,
+    r: float = _DEFAULT_RISK_FREE,
 ) -> float:
     """Black-Scholes probability that price > strike at expiry."""
     if strike <= 0 or spot <= 0:
@@ -49,9 +52,7 @@ def _bs_prob(
     if tte_years <= 0:
         # Expired: return intrinsic value
         return 0.98 if spot > strike else 0.02
-    d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte_years) / (
-        vol * math.sqrt(tte_years)
-    )
+    d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte_years) / (vol * math.sqrt(tte_years))
     return max(0.02, min(0.98, _normal_cdf(d2)))
 
 
@@ -73,7 +74,7 @@ class PaperPriceFeed:
 
         Use this to bootstrap price data when no contracts exist yet.
         """
-        for asset in (assets or ["BTC", "ETH"]):
+        for asset in assets or ["BTC", "ETH"]:
             try:
                 await self._price_service.refresh(asset)
             except Exception:
@@ -100,11 +101,15 @@ class PaperPriceFeed:
                         n = await self._price_service.refresh(asset)
                         if n > 0:
                             logger.info(
-                                "Price feed refreshed %s: %d new bars", asset, n,
+                                "Price feed refreshed %s: %d new bars",
+                                asset,
+                                n,
                             )
                     except Exception:
                         logger.debug(
-                            "Price refresh failed for %s", asset, exc_info=True,
+                            "Price refresh failed for %s",
+                            asset,
+                            exc_info=True,
                         )
 
         # Update contract prices from refreshed spot data
@@ -159,6 +164,7 @@ class PaperPriceFeed:
 # Helpers for precipitation / snow CDFs
 # ---------------------------------------------------------------------------
 
+
 def _lognormal_exceedance(threshold: float, mu_ln: float, sigma_ln: float) -> float:
     """P(X > threshold) where log(X) ~ N(mu_ln, sigma_ln²)."""
     if threshold <= 0:
@@ -170,6 +176,7 @@ def _lognormal_exceedance(threshold: float, mu_ln: float, sigma_ln: float) -> fl
 # ---------------------------------------------------------------------------
 # Weather paper price feed
 # ---------------------------------------------------------------------------
+
 
 class WeatherPaperPriceFeed:
     """Set paper contract prices from raw GFS forecast + simple CDF.
@@ -230,7 +237,10 @@ class WeatherPaperPriceFeed:
         self._client.set_price(contract_id, price_cents)
 
     def _raw_probability(
-        self, contract_type: str, threshold: float, forecast: object,
+        self,
+        contract_type: str,
+        threshold: float,
+        forecast: object,
     ) -> float | None:
         """Raw CDF probability WITHOUT bias correction."""
         if contract_type == "daily_high":
@@ -275,6 +285,7 @@ class WeatherPaperPriceFeed:
 # Composite price feed — delegates to multiple domain feeds
 # ---------------------------------------------------------------------------
 
+
 class CompositePaperPriceFeed:
     """Combines multiple domain price feeds into one.
 
@@ -295,7 +306,8 @@ class CompositePaperPriceFeed:
                     feed.update_prices(contract_ids)
             except Exception:
                 logger.debug(
-                    "Composite feed: child %s failed", type(feed).__name__,
+                    "Composite feed: child %s failed",
+                    type(feed).__name__,
                     exc_info=True,
                 )
 
@@ -309,7 +321,8 @@ class CompositePaperPriceFeed:
                     feed.update_prices(contract_ids)
             except Exception:
                 logger.debug(
-                    "Composite feed: child %s failed", type(feed).__name__,
+                    "Composite feed: child %s failed",
+                    type(feed).__name__,
                     exc_info=True,
                 )
 
@@ -322,7 +335,8 @@ class CompositePaperPriceFeed:
                 except Exception:
                     logger.debug(
                         "Composite feed: refresh failed for %s",
-                        type(feed).__name__, exc_info=True,
+                        type(feed).__name__,
+                        exc_info=True,
                     )
 
 
@@ -334,9 +348,9 @@ class CompositePaperPriceFeed:
 # Used instead of flat 50c when no live market data is available.
 ECONOMICS_BASE_RATES: dict[str, int] = {
     "KXRATECUTCOUNT": 55,  # Fed rate cut count — moderate probability in easing cycle
-    "KXCPI": 52,           # CPI above/below threshold — near coin flip historically
-    "KXGDP": 58,           # GDP growth — positive growth most quarters
-    "KXPAYROLLS": 55,      # Payrolls above threshold — slight positive bias
+    "KXCPI": 52,  # CPI above/below threshold — near coin flip historically
+    "KXGDP": 58,  # GDP growth — positive growth most quarters
+    "KXPAYROLLS": 55,  # Payrolls above threshold — slight positive bias
 }
 
 
@@ -356,6 +370,7 @@ def get_economics_init_price(contract_id: str) -> int:
 # ---------------------------------------------------------------------------
 # Model-based initial pricing
 # ---------------------------------------------------------------------------
+
 
 def model_init_price(registry: DomainRegistry, contract_id: str) -> int:
     """Use the domain model to derive an initial price for a paper contract.

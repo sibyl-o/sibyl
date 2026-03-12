@@ -99,7 +99,8 @@ Respond with ONLY valid JSON. No markdown, no code fences.\
 # Composite prompt (filing + news -> overall conviction)
 # ---------------------------------------------------------------------------
 
-COMPOSITE_PROMPT = """\
+COMPOSITE_PROMPT = (
+    """\
 You are synthesizing a final investment signal for {ticker}.
 
 Filing analysis (structured JSON from 10-K/10-Q review):
@@ -126,10 +127,7 @@ You may adjust the filing and news signal values based on the full picture. \
 The overall_conviction should reflect your holistic assessment.
 
 Respond with ONLY valid JSON. No markdown, no code fences.\
-""".replace(
-    "{filing_fields}", _FILING_FIELDS
-).replace(
-    "{news_fields}", _NEWS_FIELDS
-).replace(
-    "{composite_fields}", _COMPOSITE_FIELDS
+""".replace("{filing_fields}", _FILING_FIELDS)
+    .replace("{news_fields}", _NEWS_FIELDS)
+    .replace("{composite_fields}", _COMPOSITE_FIELDS)
 )

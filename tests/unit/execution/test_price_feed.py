@@ -36,11 +36,16 @@ def _make_metadata(
 
 
 def _make_price_df(close: float = 95000.0) -> pd.DataFrame:
-    return pd.DataFrame({
-        "timestamp": pd.to_datetime(["2026-02-15"]),
-        "open": [close], "high": [close + 500], "low": [close - 500],
-        "close": [close], "volume": [1000.0],
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(["2026-02-15"]),
+            "open": [close],
+            "high": [close + 500],
+            "low": [close - 500],
+            "close": [close],
+            "volume": [1000.0],
+        }
+    )
 
 
 class TestBsProb:
@@ -109,7 +114,9 @@ class TestPaperPriceFeed:
         feed, client, price_service, registry = setup
         # NFL contract — not crypto domain
         registry.parse_contract.return_value = ContractMetadata(
-            domain="nfl", contract_type="win", raw_id="KXNFL-26-WIN-KC",
+            domain="nfl",
+            contract_type="win",
+            raw_id="KXNFL-26-WIN-KC",
         )
 
         await feed.update(["KXNFL-26-WIN-KC"])
@@ -225,7 +232,9 @@ class TestPaperPriceFeed:
         """NFL-only contracts don't trigger any refresh."""
         feed, client, price_service, registry = setup
         registry.parse_contract.return_value = ContractMetadata(
-            domain="nfl", contract_type="win", raw_id="KXNFL-test",
+            domain="nfl",
+            contract_type="win",
+            raw_id="KXNFL-test",
         )
 
         await feed.update(["KXNFL-26-WIN-KC"])

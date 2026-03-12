@@ -18,52 +18,76 @@ class TestBSDigitalProb:
     def test_atm_near_half(self):
         """ATM option (spot=strike) with short expiry should be near 0.5."""
         prob = CryptoModelTrainer._bs_digital_prob(
-            spot=50000, strike=50000, vol=0.65, tte_years=1 / 365,
+            spot=50000,
+            strike=50000,
+            vol=0.65,
+            tte_years=1 / 365,
         )
         assert 0.4 < prob < 0.6
 
     def test_deep_itm_near_one(self):
         """Deep ITM (spot >> strike) should be near 1.0."""
         prob = CryptoModelTrainer._bs_digital_prob(
-            spot=100000, strike=50000, vol=0.65, tte_years=7 / 365,
+            spot=100000,
+            strike=50000,
+            vol=0.65,
+            tte_years=7 / 365,
         )
         assert prob > 0.9
 
     def test_deep_otm_near_zero(self):
         """Deep OTM (spot << strike) should be near 0.0."""
         prob = CryptoModelTrainer._bs_digital_prob(
-            spot=50000, strike=100000, vol=0.65, tte_years=7 / 365,
+            spot=50000,
+            strike=100000,
+            vol=0.65,
+            tte_years=7 / 365,
         )
         assert prob < 0.1
 
     def test_zero_vol_returns_half(self):
         """Zero vol should return 0.5 (degenerate case)."""
         prob = CryptoModelTrainer._bs_digital_prob(
-            spot=50000, strike=50000, vol=0.0, tte_years=7 / 365,
+            spot=50000,
+            strike=50000,
+            vol=0.0,
+            tte_years=7 / 365,
         )
         assert prob == 0.5
 
     def test_zero_tte_returns_half(self):
         """Zero time-to-expiry should return 0.5 (degenerate case)."""
         prob = CryptoModelTrainer._bs_digital_prob(
-            spot=50000, strike=50000, vol=0.65, tte_years=0.0,
+            spot=50000,
+            strike=50000,
+            vol=0.65,
+            tte_years=0.0,
         )
         assert prob == 0.5
 
     def test_negative_strike_returns_half(self):
         """Negative strike should return 0.5 (degenerate case)."""
         prob = CryptoModelTrainer._bs_digital_prob(
-            spot=50000, strike=-1, vol=0.65, tte_years=7 / 365,
+            spot=50000,
+            strike=-1,
+            vol=0.65,
+            tte_years=7 / 365,
         )
         assert prob == 0.5
 
     def test_higher_vol_widens_distribution(self):
         """Higher vol should move OTM prob closer to 0.5 (wider distribution)."""
         prob_low_vol = CryptoModelTrainer._bs_digital_prob(
-            spot=50000, strike=55000, vol=0.30, tte_years=7 / 365,
+            spot=50000,
+            strike=55000,
+            vol=0.30,
+            tte_years=7 / 365,
         )
         prob_high_vol = CryptoModelTrainer._bs_digital_prob(
-            spot=50000, strike=55000, vol=0.90, tte_years=7 / 365,
+            spot=50000,
+            strike=55000,
+            vol=0.90,
+            tte_years=7 / 365,
         )
         # Higher vol makes OTM option more likely to expire ITM
         assert prob_high_vol > prob_low_vol
@@ -164,7 +188,7 @@ class TestModelInferenceMode:
         model = CryptoPredictionModel(model_dir=str(tmp_path))
         # Can't fully load without model.json, but check attribute after
         # simulating what load() does
-        model._target_mode = json.loads(
-            (tmp_path / "model_config.json").read_text()
-        ).get("target_mode", "outcome")
+        model._target_mode = json.loads((tmp_path / "model_config.json").read_text()).get(
+            "target_mode", "outcome"
+        )
         assert model._target_mode == "edge_residual"

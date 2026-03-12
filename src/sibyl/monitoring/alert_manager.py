@@ -127,13 +127,18 @@ class AlertManager:
         msg = f"{side} {quantity}x {contract_id} @{price_cents}¢"
         if pnl_cents:
             msg += f" (P&L: {pnl_cents}¢)"
-        return self.alert(AlertLevel.INFO, "Fill", msg, {
-            "contract_id": contract_id,
-            "side": side,
-            "price_cents": price_cents,
-            "quantity": quantity,
-            "pnl_cents": pnl_cents,
-        })
+        return self.alert(
+            AlertLevel.INFO,
+            "Fill",
+            msg,
+            {
+                "contract_id": contract_id,
+                "side": side,
+                "price_cents": price_cents,
+                "quantity": quantity,
+                "pnl_cents": pnl_cents,
+            },
+        )
 
     def alert_risk_breach(
         self,
@@ -216,7 +221,10 @@ class AlertManager:
                 last_exc = exc
                 logger.debug(
                     "Webhook attempt %d/%d failed for '%s': %s",
-                    attempt, len(backoffs), alert.title, exc,
+                    attempt,
+                    len(backoffs),
+                    alert.title,
+                    exc,
                 )
                 if attempt < len(backoffs):
                     time.sleep(backoff)
@@ -225,7 +233,9 @@ class AlertManager:
         self._failed_alerts += 1
         logger.critical(
             "Webhook delivery FAILED after %d attempts for '%s': %s",
-            len(backoffs), alert.title, last_exc,
+            len(backoffs),
+            alert.title,
+            last_exc,
         )
 
     # ------------------------------------------------------------------

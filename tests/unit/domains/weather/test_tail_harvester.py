@@ -12,8 +12,12 @@ pytestmark = pytest.mark.anyio
 
 
 def _make_ensemble(
-    p10: float = 25.0, p25: float = 30.0, p50: float = 35.0,
-    p75: float = 40.0, p90: float = 48.0, skew: float = 0.0,
+    p10: float = 25.0,
+    p25: float = 30.0,
+    p50: float = 35.0,
+    p75: float = 40.0,
+    p90: float = 48.0,
+    skew: float = 0.0,
     std: float = 6.0,
 ) -> MagicMock:
     ens = MagicMock()
@@ -34,13 +38,17 @@ def _make_registry(prob: float = 0.20, threshold: int = 45) -> MagicMock:
     metadata.domain = "weather"
     metadata.contract_type = "daily_high"
     metadata.extra = {
-        "city": "CHI", "target_date": "2026-01-15",
-        "threshold": threshold, "year": 2026,
+        "city": "CHI",
+        "target_date": "2026-01-15",
+        "threshold": threshold,
+        "year": 2026,
     }
     registry.parse_contract.return_value = metadata
     model = MagicMock()
     model.predict_full.return_value = {
-        "probability": prob, "confidence": 0.6, "lead_days": 3,
+        "probability": prob,
+        "confidence": 0.6,
+        "lead_days": 3,
     }
     registry.get_model_for_contract.return_value = model
     return registry
@@ -82,7 +90,8 @@ class TestEnsembleTailHarvester:
         ensemble = _make_ensemble(p10=25.0, p25=30.0, p75=40.0, p90=48.0)
         plugin = MagicMock()
         plugin.get_prediction_context.return_value = {
-            "ensemble": ensemble, "forecast_high_f": 35.0,
+            "ensemble": ensemble,
+            "forecast_high_f": 35.0,
         }
         registry.get_plugin.return_value = plugin
         return EnsembleTailHarvester(
@@ -141,7 +150,8 @@ class TestEnsembleTailHarvester:
         ensemble = _make_ensemble(skew=1.5)
         plugin = MagicMock()
         plugin.get_prediction_context.return_value = {
-            "ensemble": ensemble, "forecast_high_f": 35.0,
+            "ensemble": ensemble,
+            "forecast_high_f": 35.0,
         }
         registry.get_plugin.return_value = plugin
         strategy_no_skew = EnsembleTailHarvester(
@@ -213,7 +223,9 @@ class TestEnsembleTailHarvester:
         strategy = EnsembleTailHarvester()
         assert strategy.name == "tail_harvester"
 
-    async def test_signal_metadata_contains_tail_info(self, strategy: EnsembleTailHarvester) -> None:
+    async def test_signal_metadata_contains_tail_info(
+        self, strategy: EnsembleTailHarvester
+    ) -> None:
         """Emitted signal should contain tail-specific metadata."""
         md = _make_market_data(yes_bid=10, yes_ask=14)
         signals = await strategy.on_market_data("KXHIGH-26JAN15-CHI-T042", md)

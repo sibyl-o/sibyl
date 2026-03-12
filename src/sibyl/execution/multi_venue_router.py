@@ -40,9 +40,17 @@ from sibyl.trading.signal import Signal
 logger = logging.getLogger(__name__)
 
 
-ALL_DOMAINS = frozenset({
-    "nfl", "crypto", "economics", "mlb", "nhl", "weather", "equities",
-})
+ALL_DOMAINS = frozenset(
+    {
+        "nfl",
+        "crypto",
+        "economics",
+        "mlb",
+        "nhl",
+        "weather",
+        "equities",
+    }
+)
 
 
 # ---------------------------------------------------------------------------
@@ -242,10 +250,7 @@ class MultiVenueRouter:
             )
 
         # Fetch orderbooks concurrently
-        ob_tasks = {
-            name: self._get_orderbook(name, signal.contract_id)
-            for name in eligible
-        }
+        ob_tasks = {name: self._get_orderbook(name, signal.contract_id) for name in eligible}
         orderbooks: dict[str, OrderBook | None] = {}
         results = await asyncio.gather(*ob_tasks.values())
         for name, ob in zip(ob_tasks.keys(), results):
@@ -265,7 +270,9 @@ class MultiVenueRouter:
             # APY carry credit: reduces effective cost for long-hold positions
             if vc.apy_rate > 0 and self._config.carry_holding_days > 0:
                 carry_credit = self._carry_credit_cents(
-                    signal.price_cents, vc.apy_rate, self._config.carry_holding_days,
+                    signal.price_cents,
+                    vc.apy_rate,
+                    self._config.carry_holding_days,
                 )
                 eff -= carry_credit
                 if carry_credit > 0:
@@ -316,11 +323,7 @@ class MultiVenueRouter:
         """Return venues that can handle this domain."""
         if not domain:
             return dict(self._venues)  # No domain filter — all venues eligible
-        return {
-            name: vc
-            for name, vc in self._venues.items()
-            if domain.lower() in vc.domains
-        }
+        return {name: vc for name, vc in self._venues.items() if domain.lower() in vc.domains}
 
     # ------------------------------------------------------------------
     # Effective price computation
@@ -339,7 +342,9 @@ class MultiVenueRouter:
 
         if cost_model is not None:
             slippage = cost_model.estimate_slippage(
-                orderbook, signal.side, signal.quantity,
+                orderbook,
+                signal.side,
+                signal.quantity,
             )
         else:
             slippage = 0
@@ -348,7 +353,9 @@ class MultiVenueRouter:
 
     @staticmethod
     def _carry_credit_cents(
-        price_cents: int, apy_rate: float, holding_days: float,
+        price_cents: int,
+        apy_rate: float,
+        holding_days: float,
     ) -> float:
         """Compute APY carry credit in cents.
 
@@ -368,7 +375,9 @@ class MultiVenueRouter:
     # ------------------------------------------------------------------
 
     async def _get_orderbook(
-        self, venue: str, contract_id: str,
+        self,
+        venue: str,
+        contract_id: str,
     ) -> OrderBook | None:
         """Fetch an orderbook, using the TTL cache."""
         cache_key = f"{venue}:{contract_id}"
@@ -392,7 +401,9 @@ class MultiVenueRouter:
         except Exception:
             logger.debug(
                 "Failed to fetch orderbook from %s for %s",
-                venue, contract_id[:20], exc_info=True,
+                venue,
+                contract_id[:20],
+                exc_info=True,
             )
             return None
 
@@ -404,7 +415,8 @@ class MultiVenueRouter:
         """Submit via default venue or signal metadata."""
         self._stats["fallback_routes"] += 1
         venue_name = signal.metadata.get(
-            "target_exchange", self._config.default_venue,
+            "target_exchange",
+            self._config.default_venue,
         )
         vc = self._venues.get(venue_name)
         if vc is None:
@@ -426,7 +438,8 @@ class MultiVenueRouter:
         """Evict expired cache entries. Returns count of evicted entries."""
         now = time.monotonic()
         stale_keys = [
-            k for k, (ts, _) in self._ob_cache.items()
+            k
+            for k, (ts, _) in self._ob_cache.items()
             if (now - ts) >= self._config.cache_ttl_seconds
         ]
         for k in stale_keys:

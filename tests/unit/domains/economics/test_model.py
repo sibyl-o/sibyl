@@ -27,10 +27,7 @@ def _make_macro(
     n: int = 60,
 ) -> dict[str, pd.DataFrame]:
     """Create macro data with specified levels."""
-    dates = [
-        datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i)
-        for i in range(n)
-    ]
+    dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
     ts = pd.to_datetime(dates, utc=True)
     return {
         "DFF": pd.DataFrame({"timestamp": ts, "value": [ff_rate] * n}),
@@ -56,8 +53,10 @@ class TestPredictBasic:
         macro = _make_macro()
         meta = _make_meta("RATE_CUTS")
         prob = model.predict(
-            "KXRATECUTCOUNT-26DEC31", meta,
-            macro=macro, as_of=_AS_OF,
+            "KXRATECUTCOUNT-26DEC31",
+            meta,
+            macro=macro,
+            as_of=_AS_OF,
         )
         assert 0.0 < prob < 1.0
 
@@ -65,7 +64,10 @@ class TestPredictBasic:
         macro = _make_macro()
         meta = _make_meta("CPI")
         result = model.predict_full(
-            "KXCPI-26FEB", meta, macro=macro, as_of=_AS_OF,
+            "KXCPI-26FEB",
+            meta,
+            macro=macro,
+            as_of=_AS_OF,
         )
 
         assert "probability" in result
@@ -80,8 +82,10 @@ class TestPredictBasic:
         macro = _make_macro()
         meta = _make_meta("RATE_CUTS")
         result = model.predict_full(
-            "KXRATECUTCOUNT-26DEC31", meta,
-            macro=macro, as_of=_AS_OF,
+            "KXRATECUTCOUNT-26DEC31",
+            meta,
+            macro=macro,
+            as_of=_AS_OF,
         )
 
         assert 0.02 <= result["probability"] <= 0.98
@@ -96,10 +100,16 @@ class TestRateCutPrediction:
         meta = _make_meta("RATE_CUTS")
 
         prob_normal = model.predict(
-            "KXTEST", meta, macro=normal, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=normal,
+            as_of=_AS_OF,
         )
         prob_inverted = model.predict(
-            "KXTEST", meta, macro=inverted, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=inverted,
+            as_of=_AS_OF,
         )
 
         assert prob_inverted > prob_normal
@@ -112,10 +122,16 @@ class TestRateCutPrediction:
         meta = _make_meta("RATE_CUTS")
 
         prob_high = model.predict(
-            "KXTEST", meta, macro=high_rate, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=high_rate,
+            as_of=_AS_OF,
         )
         prob_low = model.predict(
-            "KXTEST", meta, macro=low_rate, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=low_rate,
+            as_of=_AS_OF,
         )
 
         assert prob_high > prob_low
@@ -128,10 +144,16 @@ class TestRateCutPrediction:
         meta = _make_meta("RATE_CUTS")
 
         prob_calm = model.predict(
-            "KXTEST", meta, macro=calm, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=calm,
+            as_of=_AS_OF,
         )
         prob_stressed = model.predict(
-            "KXTEST", meta, macro=stressed, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=stressed,
+            as_of=_AS_OF,
         )
 
         assert prob_stressed > prob_calm
@@ -142,7 +164,10 @@ class TestCPIPrediction:
         macro = _make_macro()
         meta = _make_meta("CPI")
         prob = model.predict(
-            "KXCPI-26FEB", meta, macro=macro, as_of=_AS_OF,
+            "KXCPI-26FEB",
+            meta,
+            macro=macro,
+            as_of=_AS_OF,
         )
         assert 0.02 <= prob <= 0.98
 
@@ -154,12 +179,16 @@ class TestCPIPrediction:
         meta_below = _make_meta("CPI", direction="below")
 
         prob_above = model.predict(
-            "KXCPI-26FEB-T3", meta_above,
-            macro=macro, as_of=_AS_OF,
+            "KXCPI-26FEB-T3",
+            meta_above,
+            macro=macro,
+            as_of=_AS_OF,
         )
         prob_below = model.predict(
-            "KXCPI-26FEB-B3", meta_below,
-            macro=macro, as_of=_AS_OF,
+            "KXCPI-26FEB-B3",
+            meta_below,
+            macro=macro,
+            as_of=_AS_OF,
         )
 
         # Above + below should sum to ~1 (before clamping)
@@ -171,7 +200,10 @@ class TestGDPPrediction:
         macro = _make_macro()
         meta = _make_meta("GDP")
         prob = model.predict(
-            "KXGDP-26Q1", meta, macro=macro, as_of=_AS_OF,
+            "KXGDP-26Q1",
+            meta,
+            macro=macro,
+            as_of=_AS_OF,
         )
         assert 0.02 <= prob <= 0.98
 
@@ -183,10 +215,16 @@ class TestGDPPrediction:
         meta = _make_meta("GDP", direction="above")
 
         prob_normal = model.predict(
-            "KXGDP-26Q1", meta, macro=normal, as_of=_AS_OF,
+            "KXGDP-26Q1",
+            meta,
+            macro=normal,
+            as_of=_AS_OF,
         )
         prob_inverted = model.predict(
-            "KXGDP-26Q1", meta, macro=inverted, as_of=_AS_OF,
+            "KXGDP-26Q1",
+            meta,
+            macro=inverted,
+            as_of=_AS_OF,
         )
 
         assert prob_normal > prob_inverted
@@ -197,7 +235,10 @@ class TestPayrollsPrediction:
         macro = _make_macro()
         meta = _make_meta("PAYROLLS")
         prob = model.predict(
-            "KXPAYROLLS-26FEB", meta, macro=macro, as_of=_AS_OF,
+            "KXPAYROLLS-26FEB",
+            meta,
+            macro=macro,
+            as_of=_AS_OF,
         )
         assert 0.02 <= prob <= 0.98
 
@@ -209,10 +250,16 @@ class TestPayrollsPrediction:
         meta = _make_meta("PAYROLLS")
 
         prob_calm = model.predict(
-            "KXTEST", meta, macro=calm, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=calm,
+            as_of=_AS_OF,
         )
         prob_stressed = model.predict(
-            "KXTEST", meta, macro=stressed, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=stressed,
+            as_of=_AS_OF,
         )
 
         assert prob_calm > prob_stressed
@@ -224,7 +271,10 @@ class TestConfidence:
         macro = _make_macro()
         meta = _make_meta("RATE_CUTS")
         result = model.predict_full(
-            "KXTEST", meta, macro=macro, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=macro,
+            as_of=_AS_OF,
         )
 
         assert 0.0 <= result["confidence"] <= 0.65
@@ -232,11 +282,17 @@ class TestConfidence:
     def test_confidence_scales_with_edge(self, model):
         """Further from 0.5 -> higher confidence."""
         strong_signal = _make_macro(
-            ff_rate=6.0, y10=3.0, y2=5.0, vix=35.0,
+            ff_rate=6.0,
+            y10=3.0,
+            y2=5.0,
+            vix=35.0,
         )
         meta = _make_meta("RATE_CUTS")
         result = model.predict_full(
-            "KXTEST", meta, macro=strong_signal, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=strong_signal,
+            as_of=_AS_OF,
         )
 
         assert result["confidence"] > 0.2
@@ -310,7 +366,9 @@ class TestNoData:
         """Without macro data, should return ~0.5 base probability."""
         meta = _make_meta("CPI")
         result = model.predict_full(
-            "KXCPI-26FEB", meta, as_of=_AS_OF,
+            "KXCPI-26FEB",
+            meta,
+            as_of=_AS_OF,
         )
 
         assert 0.45 <= result["probability"] <= 0.55

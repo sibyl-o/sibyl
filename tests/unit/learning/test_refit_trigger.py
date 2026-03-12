@@ -38,7 +38,9 @@ class TestInit:
 
     def test_initial_posterior_is_prior(self):
         trigger = BayesianRefitTrigger(
-            domain="nfl", model_name="nfl_elo", prior_strength=5.0,
+            domain="nfl",
+            model_name="nfl_elo",
+            prior_strength=5.0,
         )
         assert trigger.posterior_mean == 0.5  # 5/(5+5)
 
@@ -62,7 +64,9 @@ class TestDomainFiltering:
 class TestAccuracyTracking:
     def test_correct_prediction_increments_alpha(self):
         trigger = BayesianRefitTrigger(
-            domain="nfl", model_name="nfl_elo", prior_strength=5.0,
+            domain="nfl",
+            model_name="nfl_elo",
+            prior_strength=5.0,
         )
         trigger.on_settlement(_event(predicted_prob=0.7, outcome=True))
         assert trigger._alpha == 6.0
@@ -70,7 +74,9 @@ class TestAccuracyTracking:
 
     def test_incorrect_prediction_increments_beta(self):
         trigger = BayesianRefitTrigger(
-            domain="nfl", model_name="nfl_elo", prior_strength=5.0,
+            domain="nfl",
+            model_name="nfl_elo",
+            prior_strength=5.0,
         )
         trigger.on_settlement(_event(predicted_prob=0.7, outcome=False))
         assert trigger._alpha == 5.0
@@ -78,7 +84,9 @@ class TestAccuracyTracking:
 
     def test_posterior_converges_with_data(self):
         trigger = BayesianRefitTrigger(
-            domain="nfl", model_name="nfl_elo", prior_strength=5.0,
+            domain="nfl",
+            model_name="nfl_elo",
+            prior_strength=5.0,
         )
         # 60% accuracy over 100 observations
         for _ in range(60):
@@ -92,8 +100,10 @@ class TestAccuracyTracking:
 class TestShouldRefit:
     def test_not_triggered_below_min_observations(self):
         trigger = BayesianRefitTrigger(
-            domain="nfl", model_name="nfl_elo",
-            accuracy_threshold=0.55, min_observations=30,
+            domain="nfl",
+            model_name="nfl_elo",
+            accuracy_threshold=0.55,
+            min_observations=30,
         )
         # All wrong but only 5 observations
         for _ in range(5):
@@ -102,8 +112,11 @@ class TestShouldRefit:
 
     def test_triggered_on_low_accuracy(self):
         trigger = BayesianRefitTrigger(
-            domain="nfl", model_name="nfl_elo",
-            accuracy_threshold=0.55, min_observations=10, prior_strength=2.0,
+            domain="nfl",
+            model_name="nfl_elo",
+            accuracy_threshold=0.55,
+            min_observations=10,
+            prior_strength=2.0,
         )
         # Very poor accuracy
         for _ in range(2):
@@ -114,8 +127,11 @@ class TestShouldRefit:
 
     def test_not_triggered_on_good_accuracy(self):
         trigger = BayesianRefitTrigger(
-            domain="nfl", model_name="nfl_elo",
-            accuracy_threshold=0.52, min_observations=10, prior_strength=2.0,
+            domain="nfl",
+            model_name="nfl_elo",
+            accuracy_threshold=0.52,
+            min_observations=10,
+            prior_strength=2.0,
         )
         for _ in range(30):
             trigger.on_settlement(_event(predicted_prob=0.7, outcome=True))
@@ -125,8 +141,11 @@ class TestShouldRefit:
 
     def test_recommendation_has_correct_fields(self):
         trigger = BayesianRefitTrigger(
-            domain="nfl", model_name="nfl_elo",
-            accuracy_threshold=0.55, min_observations=5, prior_strength=1.0,
+            domain="nfl",
+            model_name="nfl_elo",
+            accuracy_threshold=0.55,
+            min_observations=5,
+            prior_strength=1.0,
         )
         for _ in range(10):
             trigger.on_settlement(_event(predicted_prob=0.7, outcome=False))
@@ -139,8 +158,11 @@ class TestShouldRefit:
 
     def test_no_recommendation_when_good(self):
         trigger = BayesianRefitTrigger(
-            domain="nfl", model_name="nfl_elo",
-            accuracy_threshold=0.52, min_observations=5, prior_strength=2.0,
+            domain="nfl",
+            model_name="nfl_elo",
+            accuracy_threshold=0.52,
+            min_observations=5,
+            prior_strength=2.0,
         )
         for _ in range(20):
             trigger.on_settlement(_event(predicted_prob=0.7, outcome=True))
@@ -150,7 +172,9 @@ class TestShouldRefit:
 class TestReset:
     def test_reset_clears_observations(self):
         trigger = BayesianRefitTrigger(
-            domain="nfl", model_name="nfl_elo", prior_strength=5.0,
+            domain="nfl",
+            model_name="nfl_elo",
+            prior_strength=5.0,
         )
         for _ in range(10):
             trigger.on_settlement(_event(predicted_prob=0.7, outcome=True))
@@ -167,8 +191,10 @@ class TestDriftDetectorIntegration:
             is_drifting = True
 
         trigger = BayesianRefitTrigger(
-            domain="nfl", model_name="nfl_elo",
-            accuracy_threshold=0.30, min_observations=5,
+            domain="nfl",
+            model_name="nfl_elo",
+            accuracy_threshold=0.30,
+            min_observations=5,
             drift_detector=FakeDrift(),
         )
         # Good accuracy but drift detected
@@ -183,8 +209,10 @@ class TestDriftDetectorIntegration:
             is_drifting = False
 
         trigger = BayesianRefitTrigger(
-            domain="nfl", model_name="nfl_elo",
-            accuracy_threshold=0.30, min_observations=5,
+            domain="nfl",
+            model_name="nfl_elo",
+            accuracy_threshold=0.30,
+            min_observations=5,
             drift_detector=FakeDrift(),
         )
         for _ in range(10):
@@ -195,8 +223,11 @@ class TestDriftDetectorIntegration:
 class TestPersistence:
     def test_save_and_load_roundtrip(self, tmp_path: Path):
         trigger = BayesianRefitTrigger(
-            domain="nfl", model_name="nfl_elo",
-            accuracy_threshold=0.55, min_observations=20, prior_strength=3.0,
+            domain="nfl",
+            model_name="nfl_elo",
+            accuracy_threshold=0.55,
+            min_observations=20,
+            prior_strength=3.0,
         )
         for _ in range(15):
             trigger.on_settlement(_event(predicted_prob=0.7, outcome=True))

@@ -85,20 +85,20 @@ class TestOffensiveFeatures:
             0.42,  # third_down_conv_rate
             0.18,  # pass_epa_per_play
             0.52,  # pass_success_rate
-            7.2,   # avg_yds_per_pass
+            7.2,  # avg_yds_per_pass
             0.66,  # completion_pct
             0.05,  # sack_rate
             0.12,  # rush_epa_per_play
             0.48,  # rush_success_rate
-            4.5,   # avg_yds_per_rush
-            0.018, # turnover_rate
-            0.048, # penalty_rate
+            4.5,  # avg_yds_per_rush
+            0.018,  # turnover_rate
+            0.048,  # penalty_rate
             0.58,  # rz_tds_per_game
             68.0,  # avg_plays
             24.5,  # avg_points
-            355.0, # avg_yards
-            245.0, # avg_pass_yards
-            110.0, # avg_rush_yards
+            355.0,  # avg_yards
+            245.0,  # avg_pass_yards
+            110.0,  # avg_rush_yards
             0.38,  # scoring_drives_pct
         )
 
@@ -161,27 +161,27 @@ class TestDefensiveFeatures:
         mock_db.fetch_one.side_effect = [
             (
                 -0.05,  # avg_epa
-                0.42,   # success_rate
+                0.42,  # success_rate
                 -0.03,  # pass_epa
                 -0.07,  # rush_epa
-                0.03,   # turnover_rate
-                0.15,   # explosive_rate
-                0.22,   # stuff_rate
-                0.32,   # first_down_rate
-                0.37,   # third_down_conv_rate
-                0.50,   # red_zone_td_rate
-                6.2,    # avg_yds_per_pass
-                0.62,   # completion_pct
-                0.44,   # pass_success_rate
-                0.08,   # sack_rate
-                0.28,   # pressure_rate
-                4.0,    # avg_yds_per_rush
-                0.40,   # rush_success_rate
-                0.03,   # penalty_rate
-                0.32,   # blitz_proxy
+                0.03,  # turnover_rate
+                0.15,  # explosive_rate
+                0.22,  # stuff_rate
+                0.32,  # first_down_rate
+                0.37,  # third_down_conv_rate
+                0.50,  # red_zone_td_rate
+                6.2,  # avg_yds_per_pass
+                0.62,  # completion_pct
+                0.44,  # pass_success_rate
+                0.08,  # sack_rate
+                0.28,  # pressure_rate
+                4.0,  # avg_yds_per_rush
+                0.40,  # rush_success_rate
+                0.03,  # penalty_rate
+                0.32,  # blitz_proxy
             ),
             (
-                20.0,   # avg_points_allowed
+                20.0,  # avg_points_allowed
                 320.0,  # avg_yds_allowed
                 210.0,  # avg_pass_yds_allowed
                 110.0,  # avg_rush_yds_allowed
@@ -262,9 +262,7 @@ class TestPossessionValue:
 class TestPlaycalling:
     """Tests for playcalling feature extraction."""
 
-    def test_playcalling_basic(
-        self, extractor: PlayFeatureExtractor, mock_db: MagicMock
-    ) -> None:
+    def test_playcalling_basic(self, extractor: PlayFeatureExtractor, mock_db: MagicMock) -> None:
         """Test playcalling features returns expected structure."""
         extractor._get_recent_game_ids = MagicMock(
             return_value=["2024_01_KC_BUF", "2023_18_KC_LAC"]
@@ -272,19 +270,19 @@ class TestPlaycalling:
 
         # Mock playcalling stats - 14 fields (tuple)
         mock_db.fetch_one.return_value = (
-            0.42,   # fourth_down_go_rate
-            0.60,   # fourth_down_conversion_rate
-            1.31,   # fourth_down_aggressiveness_index
-            1.2,    # fourth_down_attempts_per_game
-            0.15,   # deep_pass_rate
-            0.25,   # deep_pass_epa
-            0.45,   # deep_pass_success_rate
-            9.2,    # air_yards_per_attempt
-            0.15,   # q4_wpa_sum
-            0.08,   # high_leverage_wpa
-            0.58,   # clutch_performance
-            0.02,   # trailing_wpa
-            0.10,   # leading_wpa
+            0.42,  # fourth_down_go_rate
+            0.60,  # fourth_down_conversion_rate
+            1.31,  # fourth_down_aggressiveness_index
+            1.2,  # fourth_down_attempts_per_game
+            0.15,  # deep_pass_rate
+            0.25,  # deep_pass_epa
+            0.45,  # deep_pass_success_rate
+            9.2,  # air_yards_per_attempt
+            0.15,  # q4_wpa_sum
+            0.08,  # high_leverage_wpa
+            0.58,  # clutch_performance
+            0.02,  # trailing_wpa
+            0.10,  # leading_wpa
             0.002,  # wpa_per_play
         )
 
@@ -298,9 +296,7 @@ class TestPlaycalling:
         # Check aggressive playcalling
         assert features["fourth_down_go_rate"] == 0.42
 
-    def test_playcalling_count(
-        self, extractor: PlayFeatureExtractor, mock_db: MagicMock
-    ) -> None:
+    def test_playcalling_count(self, extractor: PlayFeatureExtractor, mock_db: MagicMock) -> None:
         """Test playcalling features returns expected number of features."""
         extractor._get_recent_game_ids = MagicMock(return_value=[])
 
@@ -318,9 +314,7 @@ class TestPlaycalling:
 class TestTurnoverLuck:
     """Tests for turnover luck feature extraction."""
 
-    def test_turnover_luck_basic(
-        self, extractor: PlayFeatureExtractor, mock_db: MagicMock
-    ) -> None:
+    def test_turnover_luck_basic(self, extractor: PlayFeatureExtractor, mock_db: MagicMock) -> None:
         """Test turnover luck features returns expected structure."""
         # Mock game-level turnovers
         mock_db.fetch_dataframe.return_value = MagicMock()
@@ -354,9 +348,7 @@ class TestTurnoverLuck:
         # Expected fumble recovery rate defaults to 0.50 (50/50 coin flip)
         assert features["home_fumble_recovery_rate_l5"] == 0.50
 
-    def test_turnover_luck_count(
-        self, extractor: PlayFeatureExtractor, mock_db: MagicMock
-    ) -> None:
+    def test_turnover_luck_count(self, extractor: PlayFeatureExtractor, mock_db: MagicMock) -> None:
         """Test turnover luck features returns expected number of features."""
         # Mock insufficient data
         mock_db.fetch_dataframe.return_value = MagicMock()
@@ -386,7 +378,9 @@ class TestIntegration:
         assert extractor_6.lookback_window == 6
 
     def test_defaults_when_no_data(
-        self, extractor: PlayFeatureExtractor, mock_db: MagicMock,
+        self,
+        extractor: PlayFeatureExtractor,
+        mock_db: MagicMock,
     ) -> None:
         """Test all extractors return sensible defaults when no games found."""
         extractor._get_recent_game_ids = MagicMock(return_value=[])

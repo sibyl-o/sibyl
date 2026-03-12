@@ -127,7 +127,9 @@ class SplitConformalPredictor:
 
         logger.info(
             "SplitConformal fitted: n=%d, alpha=%.3f, quantile=%.4f",
-            n, self._alpha, self._quantile,
+            n,
+            self._alpha,
+            self._quantile,
         )
 
     def predict_interval(self, score: float) -> ConformalInterval:
@@ -284,7 +286,9 @@ class AdaptiveConformalPredictor:
 
         logger.info(
             "AdaptiveConformal fitted: n=%d, alpha_target=%.3f, gamma=%.4f",
-            len(scores), self._alpha_target, self._gamma,
+            len(scores),
+            self._alpha_target,
+            self._gamma,
         )
 
     def predict_interval(self, score: float) -> ConformalInterval:
@@ -406,12 +410,8 @@ class RegimeConformalConfig:
     Bull regime (2): tighter intervals (alpha=0.05) — low uncertainty.
     """
 
-    regime_alphas: dict[int, float] = field(
-        default_factory=lambda: {0: 0.15, 1: 0.10, 2: 0.05}
-    )
-    regime_gammas: dict[int, float] = field(
-        default_factory=lambda: {0: 0.015, 1: 0.01, 2: 0.005}
-    )
+    regime_alphas: dict[int, float] = field(default_factory=lambda: {0: 0.15, 1: 0.10, 2: 0.05})
+    regime_gammas: dict[int, float] = field(default_factory=lambda: {0: 0.015, 1: 0.01, 2: 0.005})
     global_alpha: float = 0.10
     min_samples_per_regime: int = 20
 
@@ -525,12 +525,8 @@ class RegimeConformalPredictor:
         data: dict[str, Any] = {
             "type": "regime_conformal",
             "config": {
-                "regime_alphas": {
-                    str(k): v for k, v in self._config.regime_alphas.items()
-                },
-                "regime_gammas": {
-                    str(k): v for k, v in self._config.regime_gammas.items()
-                },
+                "regime_alphas": {str(k): v for k, v in self._config.regime_alphas.items()},
+                "regime_gammas": {str(k): v for k, v in self._config.regime_gammas.items()},
                 "global_alpha": self._config.global_alpha,
                 "min_samples_per_regime": self._config.min_samples_per_regime,
             },
@@ -564,12 +560,8 @@ class RegimeConformalPredictor:
 
         cfg_data = data.get("config", {})
         config = RegimeConformalConfig(
-            regime_alphas={
-                int(k): v for k, v in cfg_data.get("regime_alphas", {}).items()
-            },
-            regime_gammas={
-                int(k): v for k, v in cfg_data.get("regime_gammas", {}).items()
-            },
+            regime_alphas={int(k): v for k, v in cfg_data.get("regime_alphas", {}).items()},
+            regime_gammas={int(k): v for k, v in cfg_data.get("regime_gammas", {}).items()},
             global_alpha=cfg_data.get("global_alpha", 0.10),
             min_samples_per_regime=cfg_data.get("min_samples_per_regime", 20),
         )

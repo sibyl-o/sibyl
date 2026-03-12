@@ -45,9 +45,7 @@ class TestTeamMap:
 
     def test_all_values_are_nonempty_strings(self) -> None:
         for abbr, name in TEAM_MAP.items():
-            assert isinstance(name, str) and len(name) > 0, (
-                f"Bad name for {abbr}: {name!r}"
-            )
+            assert isinstance(name, str) and len(name) > 0, f"Bad name for {abbr}: {name!r}"
 
     def test_includes_utah_hockey_club(self) -> None:
         assert "UTA" in TEAM_MAP
@@ -730,9 +728,7 @@ class TestParseGoalieStats:
 
 class TestFetchScheduleByDateHTTP:
     def test_calls_correct_endpoint(self, fetcher: NHLFetcher) -> None:
-        with patch.object(
-            fetcher, "_get", return_value={"games": []}
-        ) as mock_get:
+        with patch.object(fetcher, "_get", return_value={"games": []}) as mock_get:
             result = fetcher.fetch_schedule_by_date("2026-01-15")
         mock_get.assert_called_once_with("/v1/score/2026-01-15")
         assert result == []
@@ -740,17 +736,13 @@ class TestFetchScheduleByDateHTTP:
 
 class TestFetchStandingsHTTP:
     def test_calls_now_endpoint(self, fetcher: NHLFetcher) -> None:
-        with patch.object(
-            fetcher, "_get", return_value={"standings": []}
-        ) as mock_get:
+        with patch.object(fetcher, "_get", return_value={"standings": []}) as mock_get:
             result = fetcher.fetch_standings(2026)
         mock_get.assert_called_once_with("/v1/standings/now")
         assert result == []
 
     def test_calls_date_endpoint_with_as_of(self, fetcher: NHLFetcher) -> None:
-        with patch.object(
-            fetcher, "_get", return_value={"standings": []}
-        ) as mock_get:
+        with patch.object(fetcher, "_get", return_value={"standings": []}) as mock_get:
             fetcher.fetch_standings(2026, as_of=date(2026, 1, 15))
         mock_get.assert_called_once_with("/v1/standings/2026-01-15")
 
@@ -767,9 +759,7 @@ class TestFetchRosterHTTP:
 
 class TestFetchSkaterStatsHTTP:
     def test_calls_correct_endpoint(self, fetcher: NHLFetcher) -> None:
-        with patch.object(
-            fetcher, "_get", return_value={"skaters": [], "goalies": []}
-        ) as mock_get:
+        with patch.object(fetcher, "_get", return_value={"skaters": [], "goalies": []}) as mock_get:
             result = fetcher.fetch_skater_stats("TOR", 2026)
         mock_get.assert_called_once_with("/v1/club-stats/TOR/20252026/2")
         assert result == []
@@ -777,9 +767,7 @@ class TestFetchSkaterStatsHTTP:
 
 class TestFetchGoalieStatsHTTP:
     def test_calls_correct_endpoint(self, fetcher: NHLFetcher) -> None:
-        with patch.object(
-            fetcher, "_get", return_value={"skaters": [], "goalies": []}
-        ) as mock_get:
+        with patch.object(fetcher, "_get", return_value={"skaters": [], "goalies": []}) as mock_get:
             result = fetcher.fetch_goalie_stats("TOR", 2026)
         mock_get.assert_called_once_with("/v1/club-stats/TOR/20252026/2")
         assert result == []
@@ -868,9 +856,7 @@ class TestErrorHandling:
 
 class TestContextManager:
     def test_context_manager_closes_client(self) -> None:
-        with patch(
-            "sibyl.domains.nhl.data.fetcher.httpx.Client"
-        ) as mock_client_cls:
+        with patch("sibyl.domains.nhl.data.fetcher.httpx.Client") as mock_client_cls:
             mock_client = MagicMock()
             mock_client_cls.return_value = mock_client
             with NHLFetcher() as f:
@@ -878,9 +864,7 @@ class TestContextManager:
             mock_client.close.assert_called_once()
 
     def test_close_calls_client_close(self) -> None:
-        with patch(
-            "sibyl.domains.nhl.data.fetcher.httpx.Client"
-        ) as mock_client_cls:
+        with patch("sibyl.domains.nhl.data.fetcher.httpx.Client") as mock_client_cls:
             mock_client = MagicMock()
             mock_client_cls.return_value = mock_client
             f = NHLFetcher()
@@ -895,9 +879,7 @@ class TestContextManager:
 
 class TestGetMethod:
     def test_get_returns_json(self) -> None:
-        with patch(
-            "sibyl.domains.nhl.data.fetcher.httpx.Client"
-        ) as mock_client_cls:
+        with patch("sibyl.domains.nhl.data.fetcher.httpx.Client") as mock_client_cls:
             mock_client = MagicMock()
             mock_resp = MagicMock()
             mock_resp.json.return_value = {"key": "value"}
@@ -910,9 +892,7 @@ class TestGetMethod:
             mock_resp.raise_for_status.assert_called_once()
 
     def test_get_raises_on_non_2xx(self) -> None:
-        with patch(
-            "sibyl.domains.nhl.data.fetcher.httpx.Client"
-        ) as mock_client_cls:
+        with patch("sibyl.domains.nhl.data.fetcher.httpx.Client") as mock_client_cls:
             mock_client = MagicMock()
             mock_resp = MagicMock()
             mock_resp.raise_for_status.side_effect = httpx.HTTPStatusError(
@@ -926,9 +906,7 @@ class TestGetMethod:
                 f._get("/v1/bad")
 
     def test_get_passes_params(self) -> None:
-        with patch(
-            "sibyl.domains.nhl.data.fetcher.httpx.Client"
-        ) as mock_client_cls:
+        with patch("sibyl.domains.nhl.data.fetcher.httpx.Client") as mock_client_cls:
             mock_client = MagicMock()
             mock_resp = MagicMock()
             mock_resp.json.return_value = {}
@@ -937,6 +915,4 @@ class TestGetMethod:
 
             f = NHLFetcher()
             f._get("/v1/test", params={"foo": "bar"})
-            mock_client.get.assert_called_once_with(
-                "/v1/test", params={"foo": "bar"}
-            )
+            mock_client.get.assert_called_once_with("/v1/test", params={"foo": "bar"})

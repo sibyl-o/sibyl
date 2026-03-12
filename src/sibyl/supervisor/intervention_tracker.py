@@ -123,7 +123,9 @@ class InterventionTracker:
         if ratio < 0.5:
             logger.warning(
                 "Sharpe decay alert: backtest=%.3f live=%.3f ratio=%.2f",
-                backtest_sr, live_sr, ratio,
+                backtest_sr,
+                live_sr,
+                ratio,
             )
             return True
         return False

@@ -627,11 +627,20 @@ class PlayFeatureExtractor:
             return {
                 k: v
                 for k, v in self.DEFAULTS.items()
-                if k.startswith((
-                    "fourth_down", "deep_pass", "air_yards", "q4",
-                    "high_leverage", "clutch", "trailing", "leading",
-                    "wpa", "motion",
-                ))
+                if k.startswith(
+                    (
+                        "fourth_down",
+                        "deep_pass",
+                        "air_yards",
+                        "q4",
+                        "high_leverage",
+                        "clutch",
+                        "trailing",
+                        "leading",
+                        "wpa",
+                        "motion",
+                    )
+                )
             }
 
         # Query playcalling stats
@@ -725,11 +734,20 @@ class PlayFeatureExtractor:
             return {
                 k: v
                 for k, v in self.DEFAULTS.items()
-                if k.startswith((
-                    "fourth_down", "deep_pass", "air_yards", "q4",
-                    "high_leverage", "clutch", "trailing", "leading",
-                    "wpa", "motion",
-                ))
+                if k.startswith(
+                    (
+                        "fourth_down",
+                        "deep_pass",
+                        "air_yards",
+                        "q4",
+                        "high_leverage",
+                        "clutch",
+                        "trailing",
+                        "leading",
+                        "wpa",
+                        "motion",
+                    )
+                )
             }
 
         features = {
@@ -794,7 +812,8 @@ class PlayFeatureExtractor:
 
         def get_team_luck(team: str) -> dict[str, Any]:
             rows = self.db.fetch_all(
-                query, (team, team, team, team, season - 2, season, season, week),
+                query,
+                (team, team, team, team, season - 2, season, season, week),
             )
 
             if len(rows) < 3:
@@ -878,8 +897,8 @@ class PlayFeatureExtractor:
         features["expected_regression_diff"] = (
             home_luck["expected_regression_points"] - away_luck["expected_regression_points"]
         )
-        features["composite_luck_diff"] = features["turnover_luck_diff"] * 0.7 + features[
-            "fumble_recovery_luck_diff"
-        ] * 10 * 0.3
+        features["composite_luck_diff"] = (
+            features["turnover_luck_diff"] * 0.7 + features["fumble_recovery_luck_diff"] * 10 * 0.3
+        )
 
         return features

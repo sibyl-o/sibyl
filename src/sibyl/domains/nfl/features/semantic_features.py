@@ -235,9 +235,7 @@ class SemanticFeatureExtractor:
                 r"(injur|hurt|sideline|hamstring|ankle|knee|concuss|ACL|MCL|shoulder|fracture)",
                 re.IGNORECASE,
             )
-            qb_pattern = re.compile(
-                r"\b(quarterback|QB|qb)\b", re.IGNORECASE
-            )
+            qb_pattern = re.compile(r"\b(quarterback|QB|qb)\b", re.IGNORECASE)
 
             for headline, body, _, inj_mentions, _ in rows:
                 text = ((headline or "") + " " + (body or "")).lower()
@@ -266,14 +264,10 @@ class SemanticFeatureExtractor:
 
             # NER heuristic features
             features["injury_ner_count"] = float(injury_ner_count)
-            features["injury_ner_severity"] = min(
-                1.0, injury_ner_severity / max(1.0, len(rows))
-            )
+            features["injury_ner_severity"] = min(1.0, injury_ner_severity / max(1.0, len(rows)))
 
             # key_player_risk: QB injury mentions / total articles
-            features["key_player_risk"] = min(
-                1.0, qb_injury_articles / max(1.0, len(rows))
-            )
+            features["key_player_risk"] = min(1.0, qb_injury_articles / max(1.0, len(rows)))
 
             # overreaction_indicator: |sentiment_24h - sentiment_7d| / max(0.01, |sentiment_7d|)
             s24 = features.get("sentiment_24h", float("nan"))
@@ -371,9 +365,7 @@ class SemanticFeatureExtractor:
             features["sentiment_acceleration"] = scores[-1] - 2 * scores[-2] + scores[-3]
 
         # Half-life: days since peak absolute sentiment
-        max_idx = max(
-            range(len(sentiments_sorted)), key=lambda i: abs(sentiments_sorted[i][1])
-        )
+        max_idx = max(range(len(sentiments_sorted)), key=lambda i: abs(sentiments_sorted[i][1]))
         days_since_peak = (as_of - sentiments_sorted[max_idx][0]).total_seconds() / 86400
         features["sentiment_halflife"] = min(1.0, days_since_peak / 7.0)  # Normalize
 

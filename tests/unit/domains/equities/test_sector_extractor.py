@@ -23,14 +23,16 @@ def _make_price_df(n: int = 300, base: float = 100.0, seed: int = 42) -> pd.Data
     dates = pd.date_range("2024-01-01", periods=n, freq="B", tz="UTC")
     close = base + np.cumsum(rng.standard_normal(n) * 0.5)
     close = np.maximum(close, 1.0)  # prevent negative prices
-    return pd.DataFrame({
-        "date": dates,
-        "open": close * (1.0 + rng.uniform(-0.01, 0.01, n)),
-        "high": close * (1.0 + rng.uniform(0.0, 0.02, n)),
-        "low": close * (1.0 - rng.uniform(0.0, 0.02, n)),
-        "close": close,
-        "volume": rng.uniform(1e6, 5e6, n),
-    })
+    return pd.DataFrame(
+        {
+            "date": dates,
+            "open": close * (1.0 + rng.uniform(-0.01, 0.01, n)),
+            "high": close * (1.0 + rng.uniform(0.0, 0.02, n)),
+            "low": close * (1.0 - rng.uniform(0.0, 0.02, n)),
+            "close": close,
+            "volume": rng.uniform(1e6, 5e6, n),
+        }
+    )
 
 
 def _make_etf_prices(n: int = 300) -> dict[str, pd.DataFrame]:
@@ -124,12 +126,16 @@ class TestExtract:
         as_of = etf_prices["XLK"]["date"].iloc[-1]
 
         f_xlk = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLK", as_of=as_of,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLK",
+            as_of=as_of,
         )
         f_xle = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLE", as_of=as_of,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLE",
+            as_of=as_of,
         )
 
         # Different ETFs should have different momentum values
@@ -169,8 +175,10 @@ class TestMomentumFeatures:
         as_of = etf_prices["XLK"]["date"].iloc[-1]
 
         features = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLK", as_of=as_of,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLK",
+            as_of=as_of,
         )
 
         for name in ["ret_21d_rank", "ret_63d_rank", "ret_126d_rank", "ret_252d_rank"]:
@@ -186,8 +194,10 @@ class TestMomentumFeatures:
         as_of = etf_prices["XLK"]["date"].iloc[-1]
 
         features = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLK", as_of=as_of,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLK",
+            as_of=as_of,
         )
 
         r252 = features["ret_252d"]
@@ -204,8 +214,10 @@ class TestMomentumFeatures:
         as_of = etf_prices["XLK"]["date"].iloc[-1]
 
         features = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLK", as_of=as_of,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLK",
+            as_of=as_of,
         )
 
         breadth = features["momentum_breadth"]
@@ -221,8 +233,10 @@ class TestMomentumFeatures:
         as_of = etf_prices["XLK"]["date"].iloc[-1]
 
         features = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLK", as_of=as_of,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLK",
+            as_of=as_of,
         )
 
         assert np.isnan(features["ret_252d"])
@@ -242,8 +256,10 @@ class TestTechnicalFeatures:
         as_of = etf_prices["XLK"]["date"].iloc[-1]
 
         features = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLK", as_of=as_of,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLK",
+            as_of=as_of,
         )
 
         rsi = features["rsi_14"]
@@ -257,8 +273,10 @@ class TestTechnicalFeatures:
         as_of = etf_prices["XLK"]["date"].iloc[-1]
 
         features = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLK", as_of=as_of,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLK",
+            as_of=as_of,
         )
 
         vol = features["vol_21d"]
@@ -272,8 +290,10 @@ class TestTechnicalFeatures:
         as_of = etf_prices["XLK"]["date"].iloc[-1]
 
         features = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLK", as_of=as_of,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLK",
+            as_of=as_of,
         )
 
         dd = features["drawdown_from_high"]
@@ -295,8 +315,10 @@ class TestRelativeStrengthFeatures:
         as_of = etf_prices["XLK"]["date"].iloc[-1]
 
         features = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLK", as_of=as_of,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLK",
+            as_of=as_of,
         )
 
         rs = features["relative_strength_vs_spy_21d"]
@@ -311,14 +333,18 @@ class TestRelativeStrengthFeatures:
         as_of = etf_prices["XLK"]["date"].iloc[-1]
 
         features = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLK", as_of=as_of,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLK",
+            as_of=as_of,
         )
 
         # SPY absolute momentum is same regardless of which ETF
         f_xlf = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLF", as_of=as_of,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLF",
+            as_of=as_of,
         )
 
         assert features["spy_absolute_momentum_252d"] == f_xlf["spy_absolute_momentum_252d"]
@@ -414,15 +440,19 @@ class TestPointInTime:
         # Mid-series as_of
         midpoint = etf_prices["XLK"]["date"].iloc[150]
         features_mid = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLK", as_of=midpoint,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLK",
+            as_of=midpoint,
         )
 
         # End of series
         endpoint = etf_prices["XLK"]["date"].iloc[-1]
         features_end = extractor.extract(
-            etf_prices=etf_prices, spy_prices=spy,
-            target_etf="XLK", as_of=endpoint,
+            etf_prices=etf_prices,
+            spy_prices=spy,
+            target_etf="XLK",
+            as_of=endpoint,
         )
 
         # Different as_of should produce different features

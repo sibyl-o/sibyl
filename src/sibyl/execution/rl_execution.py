@@ -63,9 +63,7 @@ _ORDER_TYPES: list[str] = ["limit", "ioc", "market"]
 
 # 9 discrete actions = 3 aggression x 3 order_type
 _ACTION_MAP: list[tuple[float, str]] = [
-    (agg, ot)
-    for agg in _AGGRESSION_LEVELS
-    for ot in _ORDER_TYPES
+    (agg, ot) for agg in _AGGRESSION_LEVELS for ot in _ORDER_TYPES
 ]
 
 
@@ -119,15 +117,11 @@ class RLExecutionConfig:
             raise ValueError(f"hidden_dim must be >= 1, got {self.hidden_dim}")
         lo, hi = self.aggression_bounds
         if lo >= hi:
-            raise ValueError(
-                f"aggression_bounds lower ({lo}) must be < upper ({hi})"
-            )
+            raise ValueError(f"aggression_bounds lower ({lo}) must be < upper ({hi})")
         if self.clip_epsilon <= 0:
             raise ValueError(f"clip_epsilon must be > 0, got {self.clip_epsilon}")
         if self.update_every_n_fills < 1:
-            raise ValueError(
-                f"update_every_n_fills must be >= 1, got {self.update_every_n_fills}"
-            )
+            raise ValueError(f"update_every_n_fills must be >= 1, got {self.update_every_n_fills}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -511,9 +505,7 @@ class RLExecutionAgent:
             advantages = (advantages - advantages.mean()) / adv_std
 
         # --- Collect old log-probs and states --------------------------
-        old_log_probs = np.array(
-            [t.log_prob for t in self._buffer], dtype=np.float64
-        )
+        old_log_probs = np.array([t.log_prob for t in self._buffer], dtype=np.float64)
         states = np.array([t.state for t in self._buffer], dtype=np.float32)
         actions = np.array([t.action for t in self._buffer], dtype=np.int64)
 
@@ -667,7 +659,7 @@ class RLExecutionAgent:
 
         # Backprop through tanh at policy layer 2
         dh2_p = dlogits @ self._net.W3_p.T
-        dh2_p_pre = dh2_p * (1.0 - h2_p ** 2)
+        dh2_p_pre = dh2_p * (1.0 - h2_p**2)
         dW2_p = np.outer(h1, dh2_p_pre)
         db2_p = dh2_p_pre
 
@@ -679,7 +671,7 @@ class RLExecutionAgent:
         db3_v = dvalue_out
 
         dh2_v = dvalue_out @ self._net.W3_v.T
-        dh2_v_pre = dh2_v * (1.0 - h2_v ** 2)
+        dh2_v_pre = dh2_v * (1.0 - h2_v**2)
         dW2_v = np.outer(h1, dh2_v_pre)
         db2_v = dh2_v_pre
 
@@ -687,7 +679,7 @@ class RLExecutionAgent:
         dh1_p = dh2_p_pre @ self._net.W2_p.T
         dh1_v = dh2_v_pre @ self._net.W2_v.T
         dh1 = dh1_p + self._config.value_coeff * dh1_v
-        dh1_pre = dh1 * (1.0 - h1 ** 2)
+        dh1_pre = dh1 * (1.0 - h1**2)
         dW1 = np.outer(state, dh1_pre)
         db1 = dh1_pre
 

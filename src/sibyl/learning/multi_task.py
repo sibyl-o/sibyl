@@ -52,8 +52,7 @@ def _check_torch() -> None:
     """Raise ImportError if torch is not available."""
     if torch is None:
         raise ImportError(
-            "MultiTaskModel requires PyTorch. "
-            "Install with: pip install 'sibyl[deep]'"
+            "MultiTaskModel requires PyTorch. Install with: pip install 'sibyl[deep]'"
         )
 
 
@@ -188,10 +187,7 @@ class _MultiTaskNetwork(_BaseModule):  # type: ignore[valid-type, misc]
 
         # Per-domain classification heads
         self.heads = nn.ModuleDict(
-            {
-                domain: _DomainHead(config.shared_dim, config.dropout)
-                for domain in domain_dims
-            }
+            {domain: _DomainHead(config.shared_dim, config.dropout) for domain in domain_dims}
         )
 
     def forward(self, x: Any, domain: str) -> Any:
@@ -318,10 +314,7 @@ class MultiTaskModel:
             weights = dict(self._config.domain_weights)
         else:
             total = sum(X.shape[0] for X, _ in domain_data.values())
-            weights = {
-                d: total / max(X.shape[0], 1)
-                for d, (X, _) in domain_data.items()
-            }
+            weights = {d: total / max(X.shape[0], 1) for d, (X, _) in domain_data.items()}
             w_sum = sum(weights.values())
             weights = {d: w / w_sum for d, w in weights.items()}
 
@@ -373,9 +366,7 @@ class MultiTaskModel:
                 loss_histories[d].append(avg)
 
             if verbose and (epoch + 1) % 10 == 0:
-                loss_str = ", ".join(
-                    f"{d}={loss_histories[d][-1]:.4f}" for d in domain_data
-                )
+                loss_str = ", ".join(f"{d}={loss_histories[d][-1]:.4f}" for d in domain_data)
                 logger.info(
                     "MultiTask epoch %d/%d: %s",
                     epoch + 1,
@@ -418,7 +409,7 @@ class MultiTaskModel:
         with torch.no_grad():
             pred = self._network(X_t, domain)
 
-        return pred.cpu().numpy().flatten()
+        return pred.cpu().numpy().flatten()  # type: ignore[no-any-return]
 
     def predict_single(self, domain: str, X: np.ndarray) -> float:
         """Predict a single probability value.
@@ -434,9 +425,7 @@ class MultiTaskModel:
         probs = self.predict(domain, arr)
         return float(probs[0])
 
-    def get_shared_representation(
-        self, domain: str, X: np.ndarray
-    ) -> np.ndarray:
+    def get_shared_representation(self, domain: str, X: np.ndarray) -> np.ndarray:
         """Get shared backbone representation for analysis or transfer.
 
         Args:
@@ -460,7 +449,7 @@ class MultiTaskModel:
         X_t = torch.from_numpy(X_arr).to(device)
         with torch.no_grad():
             h = self._network.forward_shared(X_t, domain)
-        return h.cpu().numpy()
+        return h.cpu().numpy()  # type: ignore[no-any-return]
 
     # ------------------------------------------------------------------
     # Backbone freeze / unfreeze for transfer learning
@@ -528,9 +517,7 @@ class MultiTaskModel:
         model._network = _MultiTaskNetwork(domain_dims, config)
 
         device = _get_device()
-        state = torch.load(
-            load_dir / "model.pt", map_location=device, weights_only=True
-        )
+        state = torch.load(load_dir / "model.pt", map_location=device, weights_only=True)
         model._network.load_state_dict(state)
         model._network = model._network.to(device)
         model._network.eval()

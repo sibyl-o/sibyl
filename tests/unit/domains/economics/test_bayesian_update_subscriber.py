@@ -15,17 +15,14 @@ from sibyl.learning.settlement_bus import SettlementEvent
 
 
 def _make_distributional_expert(
-    n_features: int = 3, n_draws: int = 100,
+    n_features: int = 3,
+    n_draws: int = 100,
 ) -> EconomicsBayesianExpert:
     """Create a distributional expert with controlled coefficients."""
     rng = np.random.RandomState(42)
     feature_names = [f"f{i}" for i in range(n_features)]
-    regime_coef_draws = [
-        rng.randn(n_draws, n_features) * 0.1 for _ in range(2)
-    ]
-    regime_intercept_draws = [
-        rng.randn(n_draws) * 0.1 for _ in range(2)
-    ]
+    regime_coef_draws = [rng.randn(n_draws, n_features) * 0.1 for _ in range(2)]
+    regime_intercept_draws = [rng.randn(n_draws) * 0.1 for _ in range(2)]
     # Regime 0 has a positive intercept shift, regime 1 negative
     regime_intercept_draws[0] += 1.0
     regime_intercept_draws[1] -= 1.0
@@ -40,12 +37,8 @@ def _make_distributional_expert(
         regime_coef_draws=regime_coef_draws,
         regime_intercept_draws=regime_intercept_draws,
         transition_matrix=transition_matrix,
-        regime_sigma_coef_draws=[
-            np.zeros((n_draws, n_features)) for _ in range(2)
-        ],
-        regime_sigma_intercept_draws=[
-            rng.randn(n_draws) * 0.1 - 1.0 for _ in range(2)
-        ],
+        regime_sigma_coef_draws=[np.zeros((n_draws, n_features)) for _ in range(2)],
+        regime_sigma_intercept_draws=[rng.randn(n_draws) * 0.1 - 1.0 for _ in range(2)],
         is_distributional=True,
     )
 
@@ -61,9 +54,12 @@ class TestOnObservationWithFeatures:
         # giving differentiated likelihoods per regime.
         features = {"f0": 0.0, "f1": 0.0, "f2": 0.0}
         expert.on_observation(
-            observed=1.0, predicted=0.5,
-            features=features, indicator="CPI",
-            threshold=0.0, direction="above",
+            observed=1.0,
+            predicted=0.5,
+            features=features,
+            indicator="CPI",
+            threshold=0.0,
+            direction="above",
         )
         updated = expert.regime_probs
         assert not np.allclose(initial, updated)
@@ -76,9 +72,12 @@ class TestOnObservationWithFeatures:
 
         for _ in range(5):
             expert.on_observation(
-                observed=1.0, predicted=0.6,
-                features=features, indicator="CPI",
-                threshold=0.0, direction="above",
+                observed=1.0,
+                predicted=0.6,
+                features=features,
+                indicator="CPI",
+                threshold=0.0,
+                direction="above",
             )
 
         # After 5 consistent observations, one regime should dominate
@@ -101,7 +100,8 @@ class TestOnObservationWithFeatures:
         initial = expert.regime_probs.copy()
 
         expert.on_observation(
-            observed=1.0, predicted=0.6,
+            observed=1.0,
+            predicted=0.6,
             features={"f0": 1.0, "f1": 0.0, "f2": 0.0},
             indicator="RATE_CUTS",
         )
@@ -113,9 +113,12 @@ class TestOnObservationWithFeatures:
         features = {"f0": 0.0, "f1": 0.0, "f2": 0.0}
 
         expert.on_observation(
-            observed=1.0, predicted=0.5,
-            features=features, indicator="CPI",
-            threshold=3.0, direction="below",
+            observed=1.0,
+            predicted=0.5,
+            features=features,
+            indicator="CPI",
+            threshold=3.0,
+            direction="below",
         )
         probs = expert.regime_probs
         assert abs(probs.sum() - 1.0) < 1e-6
@@ -156,7 +159,9 @@ class TestBayesianUpdateSubscriber:
         model = self._make_mock_model(features)
 
         sub = BayesianUpdateSubscriber(
-            plugin=plugin, model=model, expert=expert,
+            plugin=plugin,
+            model=model,
+            expert=expert,
         )
 
         initial = expert.regime_probs.copy()
@@ -181,7 +186,9 @@ class TestBayesianUpdateSubscriber:
         model = self._make_mock_model(None)
 
         sub = BayesianUpdateSubscriber(
-            plugin=plugin, model=model, expert=expert,
+            plugin=plugin,
+            model=model,
+            expert=expert,
         )
 
         initial = expert.regime_probs.copy()
@@ -204,7 +211,9 @@ class TestBayesianUpdateSubscriber:
         model = self._make_mock_model(None)
 
         sub = BayesianUpdateSubscriber(
-            plugin=plugin, model=model, expert=expert,
+            plugin=plugin,
+            model=model,
+            expert=expert,
         )
 
         initial = expert.regime_probs.copy()
@@ -224,13 +233,16 @@ class TestBayesianUpdateSubscriber:
     def test_subscriber_handles_unfitted_expert(self):
         """No crash when expert isn't fitted."""
         expert = EconomicsBayesianExpert(
-            model_type="test", domain="economics",
+            model_type="test",
+            domain="economics",
         )
         plugin = self._make_mock_plugin()
         model = self._make_mock_model(None)
 
         sub = BayesianUpdateSubscriber(
-            plugin=plugin, model=model, expert=expert,
+            plugin=plugin,
+            model=model,
+            expert=expert,
         )
 
         event = SettlementEvent(

@@ -48,10 +48,7 @@ class LogQueryEngine:
 
     def _base_query(self) -> str:
         """Base FROM clause using read_json_auto."""
-        return (
-            f"read_json_auto('{self._jsonl_glob}', "
-            f"ignore_errors=true, union_by_name=true)"
-        )
+        return f"read_json_auto('{self._jsonl_glob}', ignore_errors=true, union_by_name=true)"
 
     def signals(
         self,
@@ -71,8 +68,7 @@ class LogQueryEngine:
         where = "WHERE event = 'signal'"
         if contract_id:
             where += (
-                f" AND json_extract_string(data, '$.contract_id')"
-                f" LIKE '%{_escape(contract_id)}%'"
+                f" AND json_extract_string(data, '$.contract_id') LIKE '%{_escape(contract_id)}%'"
             )
 
         sql = f"""
@@ -114,8 +110,7 @@ class LogQueryEngine:
             where += f" AND timestamp >= '{_escape(since)}'"
         if contract_id:
             where += (
-                f" AND json_extract_string(data, '$.contract_id')"
-                f" LIKE '%{_escape(contract_id)}%'"
+                f" AND json_extract_string(data, '$.contract_id') LIKE '%{_escape(contract_id)}%'"
             )
 
         sql = f"""

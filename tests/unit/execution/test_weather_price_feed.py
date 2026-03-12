@@ -24,7 +24,9 @@ def registry():
     return MagicMock()
 
 
-def _make_metadata(contract_type: str, city: str, target_date: str, threshold, raw_id: str = "TEST") -> ContractMetadata:
+def _make_metadata(
+    contract_type: str, city: str, target_date: str, threshold, raw_id: str = "TEST"
+) -> ContractMetadata:
     """Helper to build a weather ContractMetadata."""
     return ContractMetadata(
         domain="weather",
@@ -36,12 +38,19 @@ def _make_metadata(contract_type: str, city: str, target_date: str, threshold, r
 
 class TestWeatherPaperPriceFeed:
     def test_update_sets_realistic_price_for_high_contract(
-        self, paper_client, forecast_service, registry,
+        self,
+        paper_client,
+        forecast_service,
+        registry,
     ):
         """KXHIGH contract near forecast should price ~50c, not exactly 50."""
         # Contract: will CHI high exceed 35°F?
         registry.parse_contract.return_value = _make_metadata(
-            "daily_high", "CHI", "2026-01-15", 35, "KXHIGH-26JAN15-CHI-T35",
+            "daily_high",
+            "CHI",
+            "2026-01-15",
+            35,
+            "KXHIGH-26JAN15-CHI-T35",
         )
 
         # GFS says 40°F high → raw CDF P(>35) should be high (~85-90%)
@@ -60,7 +69,11 @@ class TestWeatherPaperPriceFeed:
     def test_update_low_contract(self, paper_client, forecast_service, registry):
         """KXLOW contract priced from forecast_low_f."""
         registry.parse_contract.return_value = _make_metadata(
-            "daily_low", "CHI", "2026-01-15", 20, "KXLOW-26JAN15-CHI-T20",
+            "daily_low",
+            "CHI",
+            "2026-01-15",
+            20,
+            "KXLOW-26JAN15-CHI-T20",
         )
 
         fc = MagicMock()
@@ -77,7 +90,11 @@ class TestWeatherPaperPriceFeed:
     def test_no_forecast_returns_50(self, paper_client, forecast_service, registry):
         """When no forecast available, don't change from 50c default."""
         registry.parse_contract.return_value = _make_metadata(
-            "daily_high", "CHI", "2026-01-15", 35, "KXHIGH-26JAN15-CHI-T35",
+            "daily_high",
+            "CHI",
+            "2026-01-15",
+            35,
+            "KXHIGH-26JAN15-CHI-T35",
         )
         forecast_service.get_forecast.return_value = None
 
@@ -97,7 +114,11 @@ class TestWeatherPaperPriceFeed:
     def test_snow_contract_pricing(self, paper_client, forecast_service, registry):
         """KXSNOW contracts use log-normal CDF from forecast snowfall."""
         registry.parse_contract.return_value = _make_metadata(
-            "snowfall", "CHI", "2026-01-15", 2.0, "KXSNOW-26JAN15-CHI-S2",
+            "snowfall",
+            "CHI",
+            "2026-01-15",
+            2.0,
+            "KXSNOW-26JAN15-CHI-S2",
         )
 
         fc = MagicMock()
@@ -115,7 +136,11 @@ class TestWeatherPaperPriceFeed:
     def test_rain_contract_pricing(self, paper_client, forecast_service, registry):
         """KXRAIN contracts use forecast precip."""
         registry.parse_contract.return_value = _make_metadata(
-            "precipitation", "NYC", "2026-03-10", 0.25, "KXRAIN-26MAR10-NYC-R0.25",
+            "precipitation",
+            "NYC",
+            "2026-03-10",
+            0.25,
+            "KXRAIN-26MAR10-NYC-R0.25",
         )
 
         fc = MagicMock()
@@ -132,12 +157,19 @@ class TestWeatherPaperPriceFeed:
         assert 40 <= price <= 85
 
     def test_extreme_threshold_prices_at_tails(
-        self, paper_client, forecast_service, registry,
+        self,
+        paper_client,
+        forecast_service,
+        registry,
     ):
         """Contract threshold far from forecast should price near tails."""
         # Forecast high is 40°F, contract asks if high > 70°F → very unlikely
         registry.parse_contract.return_value = _make_metadata(
-            "daily_high", "CHI", "2026-01-15", 70, "KXHIGH-26JAN15-CHI-T70",
+            "daily_high",
+            "CHI",
+            "2026-01-15",
+            70,
+            "KXHIGH-26JAN15-CHI-T70",
         )
 
         fc = MagicMock()
@@ -154,7 +186,11 @@ class TestWeatherPaperPriceFeed:
     def test_wind_contract_pricing(self, paper_client, forecast_service, registry):
         """KXWIND contracts use forecast wind speed."""
         registry.parse_contract.return_value = _make_metadata(
-            "wind_speed", "CHI", "2026-01-15", 25, "KXWIND-26JAN15-CHI-W25",
+            "wind_speed",
+            "CHI",
+            "2026-01-15",
+            25,
+            "KXWIND-26JAN15-CHI-W25",
         )
 
         fc = MagicMock()

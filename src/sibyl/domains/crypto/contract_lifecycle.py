@@ -128,7 +128,8 @@ class ContractLifecycleModel:
     """
 
     def __init__(
-        self, config: ContractLifecycleConfig | None = None,
+        self,
+        config: ContractLifecycleConfig | None = None,
     ) -> None:
         self._config = config or ContractLifecycleConfig()
 
@@ -214,7 +215,8 @@ class ContractLifecycleModel:
 
         # Convergence rate: estimated from price trajectory
         convergence_rate = self._estimate_convergence_rate(
-            current_price, time_frac,
+            current_price,
+            time_frac,
         )
 
         # Volume lifecycle ratio

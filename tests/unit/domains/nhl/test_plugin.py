@@ -11,6 +11,7 @@ from sibyl.domains.nhl.plugin import NHLDomainPlugin
 def _has_psycopg2() -> bool:
     try:
         import psycopg2  # noqa: F401
+
         return True
     except ImportError:
         return False
@@ -108,9 +109,9 @@ class TestConfigure:
         plugin.configure({"season": 2026})
         assert plugin._model_dir == original_dir
 
-
     @pytest.mark.skipif(
-        not _has_psycopg2(), reason="psycopg2 not installed",
+        not _has_psycopg2(),
+        reason="psycopg2 not installed",
     )
     def test_configure_database_creates_db(self, plugin: NHLDomainPlugin) -> None:
         """database key in config should create an NHLDatabase instance."""
@@ -121,7 +122,8 @@ class TestConfigure:
         assert isinstance(plugin._db, NHLDatabase)
 
     @pytest.mark.skipif(
-        not _has_psycopg2(), reason="psycopg2 not installed",
+        not _has_psycopg2(),
+        reason="psycopg2 not installed",
     )
     def test_configure_database_passed_to_model(self, plugin: NHLDomainPlugin) -> None:
         """Model created after configure should receive the DB instance."""

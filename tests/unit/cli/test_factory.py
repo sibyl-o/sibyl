@@ -265,7 +265,10 @@ class TestCryptoBootstrapRecovery:
     @patch("sibyl.domains.crypto.data.fetcher.CryptoDataFetcher")
     @patch("sibyl.domains.crypto.data.price_service.CryptoPriceService")
     def test_bootstrap_fetch_error_does_not_crash(
-        self, mock_svc_cls, mock_fetcher_cls, mock_store_cls,
+        self,
+        mock_svc_cls,
+        mock_fetcher_cls,
+        mock_store_cls,
     ):
         """If bootstrap fetch fails, create_live_trader still returns a trader."""
         mock_svc = MagicMock()
@@ -295,7 +298,10 @@ class TestCryptoBootstrapRecovery:
     @patch("sibyl.domains.crypto.data.fetcher.CryptoDataFetcher")
     @patch("sibyl.domains.crypto.data.price_service.CryptoPriceService")
     def test_bootstrap_success_generates_contracts(
-        self, mock_svc_cls, mock_fetcher_cls, mock_store_cls,
+        self,
+        mock_svc_cls,
+        mock_fetcher_cls,
+        mock_store_cls,
     ):
         """When bootstrap succeeds, contracts are auto-generated."""
         mock_svc = MagicMock()
@@ -313,11 +319,16 @@ class TestCryptoBootstrapRecovery:
                     columns=["timestamp", "open", "high", "low", "close", "volume"],
                 )
             # After bootstrap: return data
-            return pd.DataFrame({
-                "timestamp": pd.to_datetime(["2026-02-15"]),
-                "open": [95000.0], "high": [96000.0], "low": [94000.0],
-                "close": [95000.0], "volume": [1000.0],
-            })
+            return pd.DataFrame(
+                {
+                    "timestamp": pd.to_datetime(["2026-02-15"]),
+                    "open": [95000.0],
+                    "high": [96000.0],
+                    "low": [94000.0],
+                    "close": [95000.0],
+                    "volume": [1000.0],
+                }
+            )
 
         mock_svc.get_prices = _get_prices
         mock_svc.preload = MagicMock()
@@ -338,7 +349,10 @@ class TestCryptoBootstrapRecovery:
     @patch("sibyl.domains.crypto.data.fetcher.CryptoDataFetcher")
     @patch("sibyl.domains.crypto.data.price_service.CryptoPriceService")
     def test_refresher_always_created_even_on_empty_prices(
-        self, mock_svc_cls, mock_fetcher_cls, mock_store_cls,
+        self,
+        mock_svc_cls,
+        mock_fetcher_cls,
+        mock_store_cls,
     ):
         """Refresher callback is created even when bootstrap has no price data."""
         mock_svc = MagicMock()
@@ -441,7 +455,9 @@ class TestDriftDetectorLoadingFromModelDir:
             mock_load.assert_called_once()
             assert trader._risk_manager._health_checker._pca_detector is mock_detector
             assert trader._risk_manager._health_checker._pca_feature_names == [
-                "feat_a", "feat_b", "feat_c",
+                "feat_a",
+                "feat_b",
+                "feat_c",
             ]
 
     def test_ae_detector_loaded_when_artifact_exists(self, tmp_path):
@@ -764,15 +780,17 @@ class TestVPINGateWiring:
 
     def test_vpin_created_when_enabled(self):
         """Factory creates VPINEstimator when enforce_vpin_gate=True."""
-        cfg = _cfg(risk=RiskConfig(
-            bankroll_cents=50_000,
-            enforce_vpin_gate=True,
-            vpin_bucket_volume=100,
-            vpin_n_buckets=20,
-            vpin_toxicity_threshold=0.8,
-            vpin_scale_threshold=0.4,
-            vpin_min_scale=0.2,
-        ))
+        cfg = _cfg(
+            risk=RiskConfig(
+                bankroll_cents=50_000,
+                enforce_vpin_gate=True,
+                vpin_bucket_volume=100,
+                vpin_n_buckets=20,
+                vpin_toxicity_threshold=0.8,
+                vpin_scale_threshold=0.4,
+                vpin_min_scale=0.2,
+            )
+        )
         rm, vpin = create_risk_manager(cfg)
         assert vpin is not None
         assert rm._vpin_estimator is vpin

@@ -181,7 +181,9 @@ class TestDirectionalStrategy:
         md = _market_data(last_price=55)
         ob = _orderbook(bid=54, ask=56)
         signals = await strategy.on_market_data(
-            "KXNFL-26-SPREAD-KC-BUF-3.5", md, ob,
+            "KXNFL-26-SPREAD-KC-BUF-3.5",
+            md,
+            ob,
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -204,7 +206,9 @@ class TestDirectionalStrategy:
         md = _market_data(last_price=55)
         ob = _orderbook(bid=54, ask=56)
         signals = await strat.on_market_data(
-            "KXNFL-26-SPREAD-KC-BUF-3.5", md, ob,
+            "KXNFL-26-SPREAD-KC-BUF-3.5",
+            md,
+            ob,
         )
         assert len(signals) == 0
 
@@ -222,7 +226,9 @@ class TestDirectionalStrategy:
         md = _market_data(last_price=55)
         ob = _orderbook(bid=54, ask=56)
         signals = await strat.on_market_data(
-            "KXNFL-26-SPREAD-KC-BUF-3.5", md, ob,
+            "KXNFL-26-SPREAD-KC-BUF-3.5",
+            md,
+            ob,
         )
         assert len(signals) == 1
         assert signals[0].side == Side.NO
@@ -262,7 +268,8 @@ class TestDirectionalStrategy:
 
         md = _market_data(last_price=55)
         signals = await strat.on_market_data(
-            "KXNFL-26-SPREAD-KC-BUF-3.5", md,
+            "KXNFL-26-SPREAD-KC-BUF-3.5",
+            md,
         )
         assert len(signals) == 0
 
@@ -271,12 +278,16 @@ class TestDirectionalStrategy:
         md = _market_data(last_price=55)
         ob = _orderbook(bid=54, ask=56)
         signals1 = await strategy.on_market_data(
-            "KXNFL-26-SPREAD-KC-BUF-3.5", md, ob,
+            "KXNFL-26-SPREAD-KC-BUF-3.5",
+            md,
+            ob,
         )
         assert len(signals1) == 1
 
         signals2 = await strategy.on_market_data(
-            "KXNFL-26-SPREAD-KC-BUF-3.5", md, ob,
+            "KXNFL-26-SPREAD-KC-BUF-3.5",
+            md,
+            ob,
         )
         assert len(signals2) == 0
 
@@ -285,7 +296,9 @@ class TestDirectionalStrategy:
         md = _market_data(last_price=55)
         ob = _orderbook(bid=54, ask=56)
         await strategy.on_market_data(
-            "KXNFL-26-SPREAD-KC-BUF-3.5", md, ob,
+            "KXNFL-26-SPREAD-KC-BUF-3.5",
+            md,
+            ob,
         )
         assert strategy._model.predict.call_count == 1
 
@@ -633,13 +646,19 @@ class TestCorrelationKelly:
 
         # First BTC contract: big edge, gets full allocation
         qty1 = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
         assert qty1 > 0
 
         # Second BTC contract: same edge, but group budget partly used
         qty2 = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
 
         # Second should be smaller (group budget depleted)
@@ -651,13 +670,22 @@ class TestCorrelationKelly:
 
         # Allocate until group exhausted
         qty1 = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
         qty2 = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
         qty3 = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
 
         assert qty1 > 0
@@ -673,15 +701,24 @@ class TestCorrelationKelly:
 
         # Exhaust BTC group
         strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
         strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
 
         # ETH should still have its own budget
         qty_eth = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="ETH",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="ETH",
         )
         assert qty_eth > 0
 
@@ -694,13 +731,19 @@ class TestCorrelationKelly:
 
         # Fill BTC to near portfolio cap
         qty_btc = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
         assert qty_btc > 0
 
         # ETH should be constrained by portfolio cap (not just group cap)
         qty_eth = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="ETH",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="ETH",
         )
         # Total portfolio exposure should respect portfolio_kelly_cap
         bankroll = 1000.0
@@ -712,19 +755,31 @@ class TestCorrelationKelly:
         # Low correlation: more capacity
         strat_low = self._make_strategy(cross_group_correlation=0.2)
         strat_low._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
         qty_low = strat_low._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="ETH",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="ETH",
         )
 
         # High correlation: less capacity
         strat_high = self._make_strategy(cross_group_correlation=0.95)
         strat_high._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
         qty_high = strat_high._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="ETH",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="ETH",
         )
 
         # Higher correlation should give less to the second group
@@ -736,15 +791,24 @@ class TestCorrelationKelly:
 
         # Allocate until exhausted
         strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
         strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
 
         # Group should be exhausted
         qty_before = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
 
         # Reset cycle
@@ -752,7 +816,10 @@ class TestCorrelationKelly:
 
         # Budget restored
         qty_after = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
         assert qty_after > qty_before
 
@@ -761,10 +828,16 @@ class TestCorrelationKelly:
         strat = self._make_strategy()
 
         qty_no_group = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group=None,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group=None,
         )
         qty_with_group = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
         # Without group: no correlation constraint (same raw Kelly)
         assert qty_no_group > 0
@@ -820,7 +893,8 @@ class TestConfidenceFloor:
 
         reg = MagicMock()
         reg.parse_contract.return_value = ContractMetadata(
-            domain="crypto", contract_type="price_above",
+            domain="crypto",
+            contract_type="price_above",
             raw_id="KXBTC-expired",
             extra={"asset": "BTC", "strike": 95000},
         )
@@ -835,13 +909,19 @@ class TestConfidenceFloor:
         )
 
         config = DirectionalConfig(
-            min_edge_cents=5, bankroll_cents=100_000, use_meta_labeling=False,
+            min_edge_cents=5,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
         )
         strat = DirectionalStrategy(config=config, registry=reg)
 
         md = MarketData(
-            contract_id="KXBTC-expired", last_price_cents=50,
-            yes_bid_cents=49, yes_ask_cents=51, volume_24h=100, open_interest=0,
+            contract_id="KXBTC-expired",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
         )
         ob = OrderBook(
             contract_id="KXBTC-expired",
@@ -871,7 +951,8 @@ class TestExitSignals:
         from sibyl.domains.base import ContractMetadata
 
         reg.parse_contract.return_value = ContractMetadata(
-            domain="crypto", contract_type="price_above",
+            domain="crypto",
+            contract_type="price_above",
             raw_id="KXBTC-260220-T95000",
             extra={"asset": "BTC", "strike": 95000},
         )
@@ -888,12 +969,18 @@ class TestExitSignals:
         # Model says 45% but market is at 50% → edge = -5, we hold YES
         model.predict_full.return_value = {"probability": 0.45, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         md = MarketData(
-            contract_id="KXBTC-260220-T95000", last_price_cents=50,
-            yes_bid_cents=49, yes_ask_cents=51, volume_24h=100, open_interest=0,
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
         )
         ob = OrderBook(
             contract_id="KXBTC-260220-T95000",
@@ -901,7 +988,10 @@ class TestExitSignals:
             yes_asks=[OrderBookLevel(price_cents=51, quantity=50)],
         )
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -914,12 +1004,18 @@ class TestExitSignals:
         # Model says 55% but market is at 50% → edge = +5, we hold NO
         model.predict_full.return_value = {"probability": 0.55, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.NO,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.NO,
+            quantity=10,
+            avg_entry_cents=50,
         )
         md = MarketData(
-            contract_id="KXBTC-260220-T95000", last_price_cents=50,
-            yes_bid_cents=49, yes_ask_cents=51, volume_24h=100, open_interest=0,
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
         )
         ob = OrderBook(
             contract_id="KXBTC-260220-T95000",
@@ -927,7 +1023,10 @@ class TestExitSignals:
             yes_asks=[OrderBookLevel(price_cents=51, quantity=50)],
         )
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -940,12 +1039,18 @@ class TestExitSignals:
         # Model says 70% but market is at 50% → big positive edge
         model.predict_full.return_value = {"probability": 0.70, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         md = MarketData(
-            contract_id="KXBTC-260220-T95000", last_price_cents=50,
-            yes_bid_cents=49, yes_ask_cents=51, volume_24h=100, open_interest=0,
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
         )
         ob = OrderBook(
             contract_id="KXBTC-260220-T95000",
@@ -953,7 +1058,10 @@ class TestExitSignals:
             yes_asks=[OrderBookLevel(price_cents=51, quantity=50)],
         )
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         # Should generate an entry signal (not exit)
         if signals:
@@ -964,8 +1072,12 @@ class TestExitSignals:
         strat, model = self._make_strategy()
         model.predict_full.return_value = {"probability": 0.70, "confidence": 0.7}
         md = MarketData(
-            contract_id="KXBTC-260220-T95000", last_price_cents=50,
-            yes_bid_cents=49, yes_ask_cents=51, volume_24h=100, open_interest=0,
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
         )
         ob = OrderBook(
             contract_id="KXBTC-260220-T95000",
@@ -973,7 +1085,10 @@ class TestExitSignals:
             yes_asks=[OrderBookLevel(price_cents=51, quantity=50)],
         )
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[],
         )
         assert len(signals) == 1
         assert signals[0].side == Side.YES  # Normal entry
@@ -984,12 +1099,18 @@ class TestExitSignals:
         # Edge = 48 - 50 = -2 (below min_edge=5, so no entry; and exits disabled)
         model.predict_full.return_value = {"probability": 0.48, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         md = MarketData(
-            contract_id="KXBTC-260220-T95000", last_price_cents=50,
-            yes_bid_cents=49, yes_ask_cents=51, volume_24h=100, open_interest=0,
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
         )
         ob = OrderBook(
             contract_id="KXBTC-260220-T95000",
@@ -997,7 +1118,10 @@ class TestExitSignals:
             yes_asks=[OrderBookLevel(price_cents=51, quantity=50)],
         )
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         # No exit (disabled) and edge=-2 is below entry threshold too
         assert len(signals) == 0
@@ -1007,12 +1131,18 @@ class TestExitSignals:
         strat, model = self._make_strategy(cooldown_seconds=3600)
         model.predict_full.return_value = {"probability": 0.70, "confidence": 0.7}
         pos_yes = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         md = MarketData(
-            contract_id="KXBTC-260220-T95000", last_price_cents=50,
-            yes_bid_cents=49, yes_ask_cents=51, volume_24h=100, open_interest=0,
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
         )
         ob = OrderBook(
             contract_id="KXBTC-260220-T95000",
@@ -1021,7 +1151,10 @@ class TestExitSignals:
         )
         # First call: entry signal
         signals1 = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[],
         )
         assert len(signals1) == 1
 
@@ -1029,7 +1162,10 @@ class TestExitSignals:
         model.predict_full.return_value = {"probability": 0.40, "confidence": 0.7}
         strat._prediction_cache.clear()  # Force re-predict
         signals2 = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos_yes],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos_yes],
         )
         # Exit should fire despite cooldown
         assert len(signals2) == 1
@@ -1054,7 +1190,8 @@ class TestEntryDeduplication:
         from sibyl.domains.base import ContractMetadata
 
         reg.parse_contract.return_value = ContractMetadata(
-            domain="crypto", contract_type="price_above",
+            domain="crypto",
+            contract_type="price_above",
             raw_id="KXBTC-260220-T95000",
             extra={"asset": "BTC", "strike": 95000},
         )
@@ -1071,12 +1208,18 @@ class TestEntryDeduplication:
         # Model says 60% → edge +10 over market at 50
         model.predict_full.return_value = {"probability": 0.60, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         md = MarketData(
-            contract_id="KXBTC-260220-T95000", last_price_cents=50,
-            yes_bid_cents=49, yes_ask_cents=51, volume_24h=100, open_interest=0,
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
         )
         ob = OrderBook(
             contract_id="KXBTC-260220-T95000",
@@ -1084,7 +1227,10 @@ class TestEntryDeduplication:
             yes_asks=[OrderBookLevel(price_cents=51, quantity=50)],
         )
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         assert len(signals) == 0
 
@@ -1093,8 +1239,12 @@ class TestEntryDeduplication:
         strat, model = self._make_strategy()
         model.predict_full.return_value = {"probability": 0.60, "confidence": 0.7}
         md = MarketData(
-            contract_id="KXBTC-260220-T95000", last_price_cents=50,
-            yes_bid_cents=49, yes_ask_cents=51, volume_24h=100, open_interest=0,
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
         )
         ob = OrderBook(
             contract_id="KXBTC-260220-T95000",
@@ -1102,7 +1252,10 @@ class TestEntryDeduplication:
             yes_asks=[OrderBookLevel(price_cents=51, quantity=50)],
         )
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[],
         )
         assert len(signals) == 1
         assert signals[0].side == Side.YES
@@ -1113,12 +1266,18 @@ class TestEntryDeduplication:
         # Model says 40% → edge -10 (buy NO), but holding YES
         model.predict_full.return_value = {"probability": 0.40, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         md = MarketData(
-            contract_id="KXBTC-260220-T95000", last_price_cents=50,
-            yes_bid_cents=49, yes_ask_cents=51, volume_24h=100, open_interest=0,
+            contract_id="KXBTC-260220-T95000",
+            last_price_cents=50,
+            yes_bid_cents=49,
+            yes_ask_cents=51,
+            volume_24h=100,
+            open_interest=0,
         )
         ob = OrderBook(
             contract_id="KXBTC-260220-T95000",
@@ -1126,7 +1285,10 @@ class TestEntryDeduplication:
             yes_asks=[OrderBookLevel(price_cents=51, quantity=50)],
         )
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         # Should get an exit signal (edge reversed), not blocked by dedup
         assert len(signals) == 1
@@ -1149,10 +1311,15 @@ class TestVolTargeting:
         strat = self._make_strategy(vol_target=0.5)
         await strat.on_cycle_start()
         qty = strat._compute_quantity(
-            model_prob=0.65, price_cents=50, meta_prob=0.7, realized_vol=1.0,
+            model_prob=0.65,
+            price_cents=50,
+            meta_prob=0.7,
+            realized_vol=1.0,
         )
         qty_no_vol = strat._compute_quantity(
-            model_prob=0.65, price_cents=50, meta_prob=0.7,
+            model_prob=0.65,
+            price_cents=50,
+            meta_prob=0.7,
         )
         # vol_target/realized_vol = 0.5/1.0 = 0.5x → roughly half
         assert qty < qty_no_vol
@@ -1163,10 +1330,15 @@ class TestVolTargeting:
         strat = self._make_strategy(vol_target=0.5)
         await strat.on_cycle_start()
         qty = strat._compute_quantity(
-            model_prob=0.65, price_cents=50, meta_prob=0.7, realized_vol=0.25,
+            model_prob=0.65,
+            price_cents=50,
+            meta_prob=0.7,
+            realized_vol=0.25,
         )
         qty_no_vol = strat._compute_quantity(
-            model_prob=0.65, price_cents=50, meta_prob=0.7,
+            model_prob=0.65,
+            price_cents=50,
+            meta_prob=0.7,
         )
         # vol_target/realized_vol = 0.5/0.25 = 2.0x → double
         assert qty >= qty_no_vol
@@ -1176,10 +1348,15 @@ class TestVolTargeting:
         strat = self._make_strategy(vol_target=0.0)
         await strat.on_cycle_start()
         qty_with = strat._compute_quantity(
-            model_prob=0.65, price_cents=50, meta_prob=0.7, realized_vol=1.0,
+            model_prob=0.65,
+            price_cents=50,
+            meta_prob=0.7,
+            realized_vol=1.0,
         )
         qty_without = strat._compute_quantity(
-            model_prob=0.65, price_cents=50, meta_prob=0.7,
+            model_prob=0.65,
+            price_cents=50,
+            meta_prob=0.7,
         )
         # No scaling when vol_target = 0
         assert qty_with == qty_without
@@ -1189,10 +1366,15 @@ class TestVolTargeting:
         strat = self._make_strategy(vol_target=1.0)
         await strat.on_cycle_start()
         qty = strat._compute_quantity(
-            model_prob=0.65, price_cents=50, meta_prob=0.7, realized_vol=0.1,
+            model_prob=0.65,
+            price_cents=50,
+            meta_prob=0.7,
+            realized_vol=0.1,
         )
         qty_base = strat._compute_quantity(
-            model_prob=0.65, price_cents=50, meta_prob=0.7,
+            model_prob=0.65,
+            price_cents=50,
+            meta_prob=0.7,
         )
         # vol_target/realized_vol = 1.0/0.1 = 10x, but capped at 2x
         assert qty <= qty_base * 2 + 1  # +1 for rounding
@@ -1216,8 +1398,12 @@ class TestMicroprice:
         """With bid/ask sizes, should use volume-weighted microprice."""
         strat = DirectionalStrategy()
         market = MarketData(
-            contract_id="test", yes_bid_cents=45, yes_ask_cents=55,
-            last_price_cents=50, volume_24h=100, open_interest=50,
+            contract_id="test",
+            yes_bid_cents=45,
+            yes_ask_cents=55,
+            last_price_cents=50,
+            volume_24h=100,
+            open_interest=50,
         )
         # Bid-heavy book: microprice should be above midpoint (50)
         orderbook = OrderBook(
@@ -1233,8 +1419,12 @@ class TestMicroprice:
         """Without quantities, should fall back to midpoint."""
         strat = DirectionalStrategy()
         market = MarketData(
-            contract_id="test", yes_bid_cents=45, yes_ask_cents=55,
-            last_price_cents=50, volume_24h=100, open_interest=50,
+            contract_id="test",
+            yes_bid_cents=45,
+            yes_ask_cents=55,
+            last_price_cents=50,
+            volume_24h=100,
+            open_interest=50,
         )
         # Zero-quantity levels → can't use microprice
         orderbook = OrderBook(
@@ -1338,7 +1528,9 @@ class TestBakerMcHaleShrinkage:
     def test_large_n_large_edge_minimal_shrinkage(self):
         """n=1000, edge=0.15 → shrinkage factor ≈ 1 - 1/(1000*0.0225) ≈ 0.956."""
         result = DirectionalStrategy._apply_shrinkage(
-            kelly_frac=0.10, edge=0.15, n_effective=1000.0,
+            kelly_frac=0.10,
+            edge=0.15,
+            n_effective=1000.0,
         )
         # Shrinkage factor: 1 - 1/(1000*0.0225) = 0.9556
         assert result > 0.09  # Very little shrinkage
@@ -1366,7 +1558,8 @@ class TestBakerMcHaleShrinkage:
     def test_default_n_when_no_output(self):
         """full_output=None → uses config default."""
         config = DirectionalConfig(
-            bankroll_cents=100_000, use_meta_labeling=False,
+            bankroll_cents=100_000,
+            use_meta_labeling=False,
             default_n_effective=200.0,
         )
         strat = DirectionalStrategy(config=config)
@@ -1385,12 +1578,16 @@ class TestBakerMcHaleShrinkage:
 
         # Large n → minimal shrinkage
         qty_large = strat_large_n._compute_quantity(
-            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"calibration_n": 2000},
         )
         # Small n → heavy shrinkage
         qty_small = strat_small_n._compute_quantity(
-            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"calibration_n": 10},
         )
         assert qty_large > qty_small
@@ -1467,13 +1664,18 @@ class TestBayesianKelly:
 
         # Point estimate: uses default_n_effective=500 for shrinkage
         qty_point = strat_point._compute_quantity(
-            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=1.0,
         )
         # Wide interval: n_eff derived from width=0.30 → n_eff≈11 → heavy shrinkage
         qty_interval = strat_interval._compute_quantity(
-            model_prob=0.70, price_cents=50, meta_prob=1.0,
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"prob_lower": 0.55, "prob_upper": 0.85},
-            prob_lower=0.55, prob_upper=0.85,
+            prob_lower=0.55,
+            prob_upper=0.85,
         )
         # Despite KL convexity boosting the raw Kelly, the much smaller
         # n_eff from the wide interval causes heavier shrinkage
@@ -1498,8 +1700,11 @@ class TestBayesianKelly:
         )
         strat = DirectionalStrategy(config=config)
         qty = strat._compute_quantity(
-            model_prob=0.70, price_cents=50, meta_prob=1.0,
-            prob_lower=None, prob_upper=None,
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=1.0,
+            prob_lower=None,
+            prob_upper=None,
         )
         assert qty > 0
 
@@ -1519,17 +1724,25 @@ class TestConformalIntervalIntegration:
 
         # Venn-ABERS [0.62, 0.78] only
         qty_va = strat_va._compute_quantity(
-            model_prob=0.70, price_cents=50, meta_prob=1.0,
-            prob_lower=0.62, prob_upper=0.78,
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=1.0,
+            prob_lower=0.62,
+            prob_upper=0.78,
             full_output={"prob_lower": 0.62, "prob_upper": 0.78},
         )
         # Conformal intersects: [0.62, 0.78] ∩ [0.64, 0.76] = [0.64, 0.76]
         qty_both = strat_both._compute_quantity(
-            model_prob=0.70, price_cents=50, meta_prob=1.0,
-            prob_lower=0.62, prob_upper=0.78,
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=1.0,
+            prob_lower=0.62,
+            prob_upper=0.78,
             full_output={
-                "prob_lower": 0.62, "prob_upper": 0.78,
-                "conformal_lower": 0.64, "conformal_upper": 0.76,
+                "prob_lower": 0.62,
+                "prob_upper": 0.78,
+                "conformal_lower": 0.64,
+                "conformal_upper": 0.76,
             },
         )
         assert qty_va > 0
@@ -1549,16 +1762,23 @@ class TestConformalIntervalIntegration:
 
         # No intervals → bounded Kelly (point estimate)
         qty_point = strat_point._compute_quantity(
-            model_prob=0.70, price_cents=50, meta_prob=1.0,
-            prob_lower=None, prob_upper=None,
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=1.0,
+            prob_lower=None,
+            prob_upper=None,
             full_output={},
         )
         # Conformal only → Bayesian Kelly over [0.65, 0.75]
         qty_conformal = strat_conformal._compute_quantity(
-            model_prob=0.70, price_cents=50, meta_prob=1.0,
-            prob_lower=None, prob_upper=None,
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=1.0,
+            prob_lower=None,
+            prob_upper=None,
             full_output={
-                "conformal_lower": 0.65, "conformal_upper": 0.75,
+                "conformal_lower": 0.65,
+                "conformal_upper": 0.75,
             },
         )
         assert qty_point > 0
@@ -1578,17 +1798,25 @@ class TestConformalIntervalIntegration:
 
         full_output = {"prob_lower": 0.65, "prob_upper": 0.75}
         qty_without = strat_a._compute_quantity(
-            model_prob=0.70, price_cents=50, meta_prob=1.0,
-            prob_lower=0.65, prob_upper=0.75,
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=1.0,
+            prob_lower=0.65,
+            prob_upper=0.75,
             full_output=full_output,
         )
         full_output_none = {
-            "prob_lower": 0.65, "prob_upper": 0.75,
-            "conformal_lower": None, "conformal_upper": None,
+            "prob_lower": 0.65,
+            "prob_upper": 0.75,
+            "conformal_lower": None,
+            "conformal_upper": None,
         }
         qty_with_none = strat_b._compute_quantity(
-            model_prob=0.70, price_cents=50, meta_prob=1.0,
-            prob_lower=0.65, prob_upper=0.75,
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=1.0,
+            prob_lower=0.65,
+            prob_upper=0.75,
             full_output=full_output_none,
         )
         assert qty_without == qty_with_none
@@ -1605,23 +1833,30 @@ class TestConformalIntervalIntegration:
 
         # Conformal [0.65, 0.75] (no overlap with VA [0.50, 0.58])
         qty_conformal = strat_conformal._compute_quantity(
-            model_prob=0.70, price_cents=50, meta_prob=1.0,
-            prob_lower=0.50, prob_upper=0.58,
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=1.0,
+            prob_lower=0.50,
+            prob_upper=0.58,
             full_output={
-                "prob_lower": 0.50, "prob_upper": 0.58,
-                "conformal_lower": 0.65, "conformal_upper": 0.75,
+                "prob_lower": 0.50,
+                "prob_upper": 0.58,
+                "conformal_lower": 0.65,
+                "conformal_upper": 0.75,
             },
         )
         # VA only [0.50, 0.58] — less edge than conformal [0.65, 0.75]
         qty_va = strat_va_only._compute_quantity(
-            model_prob=0.70, price_cents=50, meta_prob=1.0,
-            prob_lower=0.50, prob_upper=0.58,
+            model_prob=0.70,
+            price_cents=50,
+            meta_prob=1.0,
+            prob_lower=0.50,
+            prob_upper=0.58,
             full_output={"prob_lower": 0.50, "prob_upper": 0.58},
         )
         assert qty_conformal > 0
         # Conformal interval [0.65, 0.75] has more edge than VA [0.50, 0.58]
         assert qty_conformal != qty_va
-
 
 
 class TestExpiryGammaScaling:
@@ -1994,7 +2229,10 @@ class TestEventScaling:
         md, ob = self._md_and_ob()
 
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         # Exit should fire despite event cooldown (exits happen before cooldown check)
         assert len(signals) == 1
@@ -2026,7 +2264,8 @@ class TestStopLoss:
         from sibyl.domains.base import ContractMetadata
 
         reg.parse_contract.return_value = ContractMetadata(
-            domain="crypto", contract_type="price_above",
+            domain="crypto",
+            contract_type="price_above",
             raw_id="KXBTC-260220-T95000",
             extra={"asset": "BTC", "strike": 95000},
         )
@@ -2060,12 +2299,17 @@ class TestStopLoss:
         # Entry at 60, market now at 50 → loss = 10 > 8 → stop-loss triggers
         model.predict_full.return_value = {"probability": 0.55, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=60,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=60,
         )
         md, ob = self._md_and_ob(market_price=50)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -2082,12 +2326,17 @@ class TestStopLoss:
         # Model says 65% (edge positive, so normal edge-exit won't fire for NO holder)
         model.predict_full.return_value = {"probability": 0.35, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.NO,
-            quantity=10, avg_entry_cents=40,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.NO,
+            quantity=10,
+            avg_entry_cents=40,
         )
         md, ob = self._md_and_ob(market_price=70)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -2103,12 +2352,17 @@ class TestStopLoss:
         # Edge = 55 - 50 = 5 ≥ exit_edge_cents=0, so no edge-based exit either
         model.predict_full.return_value = {"probability": 0.55, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=80,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=80,
         )
         md, ob = self._md_and_ob(market_price=50)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         # No stop-loss exit; may or may not generate entry depending on edge
         # The key assertion: no signal has stop_loss metadata
@@ -2122,12 +2376,17 @@ class TestStopLoss:
         # Edge = 55 - 50 = 5 ≥ exit_edge_cents=0, so no edge-based exit either
         model.predict_full.return_value = {"probability": 0.55, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=55,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=55,
         )
         md, ob = self._md_and_ob(market_price=50)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         # No stop-loss exit
         for sig in signals:
@@ -2139,12 +2398,17 @@ class TestStopLoss:
         # avg_entry_cents=0 (unknown entry price) → stop-loss should skip
         model.predict_full.return_value = {"probability": 0.55, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=0,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=0,
         )
         md, ob = self._md_and_ob(market_price=50)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         # No stop-loss exit
         for sig in signals:
@@ -2176,7 +2440,8 @@ class TestPartialExits:
         from sibyl.domains.base import ContractMetadata
 
         reg.parse_contract.return_value = ContractMetadata(
-            domain="crypto", contract_type="price_above",
+            domain="crypto",
+            contract_type="price_above",
             raw_id="KXBTC-260220-T95000",
             extra={"asset": "BTC", "strike": 95000},
         )
@@ -2206,18 +2471,24 @@ class TestPartialExits:
     async def test_partial_exit_fires_in_edge_zone(self):
         """YES position with edge between partial (5) and full (0) exits 50%."""
         strat, model = self._make_strategy(
-            exit_edge_cents=0, partial_exit_edge_cents=5,
+            exit_edge_cents=0,
+            partial_exit_edge_cents=5,
         )
         # Model says 53% → edge = 53 - 50 = 3, which is > 0 (no full exit)
         # but <= 5 (partial exit fires)
         model.predict_full.return_value = {"probability": 0.53, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         md, ob = self._md_and_ob(market_price=50)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -2230,18 +2501,24 @@ class TestPartialExits:
     async def test_partial_exit_no_position(self):
         """NO position in the partial zone exits 50%."""
         strat, model = self._make_strategy(
-            exit_edge_cents=0, partial_exit_edge_cents=5,
+            exit_edge_cents=0,
+            partial_exit_edge_cents=5,
         )
         # We hold NO. Model says 47% → edge = 47 - 50 = -3
         # Inverted (relevant) edge for NO = -(-3) = 3, which is > 0 but <= 5
         model.predict_full.return_value = {"probability": 0.47, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.NO,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.NO,
+            quantity=10,
+            avg_entry_cents=50,
         )
         md, ob = self._md_and_ob(market_price=50)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -2252,18 +2529,24 @@ class TestPartialExits:
     async def test_partial_exit_disabled_no_effect(self):
         """partial_exit_enabled=False means no partial exit."""
         strat, model = self._make_strategy(
-            exit_edge_cents=0, partial_exit_enabled=False,
+            exit_edge_cents=0,
+            partial_exit_enabled=False,
             partial_exit_edge_cents=5,
         )
         # Edge of 3 is in the partial zone but feature is disabled
         model.predict_full.return_value = {"probability": 0.53, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         md, ob = self._md_and_ob(market_price=50)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         # No partial exit signal — edge is still positive so no full exit either
         for sig in signals:
@@ -2272,18 +2555,24 @@ class TestPartialExits:
     async def test_partial_exit_only_fires_once(self):
         """Same contract can only trigger partial exit once."""
         strat, model = self._make_strategy(
-            exit_edge_cents=0, partial_exit_edge_cents=5,
+            exit_edge_cents=0,
+            partial_exit_edge_cents=5,
         )
         model.predict_full.return_value = {"probability": 0.53, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         md, ob = self._md_and_ob(market_price=50)
 
         # First call: partial exit fires
         signals1 = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         assert len(signals1) == 1
         assert signals1[0].metadata.get("partial_exit") is True
@@ -2291,11 +2580,16 @@ class TestPartialExits:
         # Second call with same conditions: partial exit does NOT fire again
         # (Simulate that 5 were sold, now holding 5)
         pos2 = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=5, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=5,
+            avg_entry_cents=50,
         )
         signals2 = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos2],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos2],
         )
         # No partial exit; edge is still positive so no full exit either
         for sig in signals2:
@@ -2304,17 +2598,23 @@ class TestPartialExits:
     async def test_partial_exit_cleared_on_full_exit(self):
         """After a full exit, the contract is eligible for partial exit again."""
         strat, model = self._make_strategy(
-            exit_edge_cents=0, partial_exit_edge_cents=5,
+            exit_edge_cents=0,
+            partial_exit_edge_cents=5,
         )
         # First: trigger partial exit (edge=3, in zone 0..5)
         model.predict_full.return_value = {"probability": 0.53, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         md, ob = self._md_and_ob(market_price=50)
         signals1 = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         assert len(signals1) == 1
         assert signals1[0].metadata.get("partial_exit") is True
@@ -2324,11 +2624,16 @@ class TestPartialExits:
         model.predict_full.return_value = {"probability": 0.50, "confidence": 0.7}
         strat._prediction_cache.clear()  # Clear cache so new mock value is used
         pos2 = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=5, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=5,
+            avg_entry_cents=50,
         )
         signals2 = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos2],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos2],
         )
         assert len(signals2) == 1
         assert signals2[0].metadata.get("partial_exit") is not True
@@ -2339,11 +2644,16 @@ class TestPartialExits:
         model.predict_full.return_value = {"probability": 0.53, "confidence": 0.7}
         strat._prediction_cache.clear()  # Clear cache so new mock value is used
         pos3 = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         signals3 = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos3],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos3],
         )
         assert len(signals3) == 1
         assert signals3[0].metadata.get("partial_exit") is True
@@ -2351,16 +2661,22 @@ class TestPartialExits:
     async def test_partial_exit_single_contract_no_split(self):
         """Position of quantity=1 does NOT partial exit (can't split 1 contract)."""
         strat, model = self._make_strategy(
-            exit_edge_cents=0, partial_exit_edge_cents=5,
+            exit_edge_cents=0,
+            partial_exit_edge_cents=5,
         )
         model.predict_full.return_value = {"probability": 0.53, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=1, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=1,
+            avg_entry_cents=50,
         )
         md, ob = self._md_and_ob(market_price=50)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         # No partial exit for quantity=1
         for sig in signals:
@@ -2392,7 +2708,8 @@ class TestDynamicExitThresholds:
         from sibyl.domains.base import ContractMetadata
 
         reg.parse_contract.return_value = ContractMetadata(
-            domain="crypto", contract_type="price_above",
+            domain="crypto",
+            contract_type="price_above",
             raw_id="KXBTC-260220-T95000",
             extra={"asset": "BTC", "strike": 95000},
         )
@@ -2429,19 +2746,26 @@ class TestDynamicExitThresholds:
         """
 
         strat, model = self._make_strategy(
-            exit_edge_cents=0, min_edge_cents=5,
-            dynamic_exit_enabled=True, dynamic_exit_ramp_hours=24.0,
+            exit_edge_cents=0,
+            min_edge_cents=5,
+            dynamic_exit_enabled=True,
+            dynamic_exit_ramp_hours=24.0,
         )
         # Model 52%, market 50 → edge = 2. With dynamic threshold of ~2, exit fires.
         model.predict_full.return_value = {"probability": 0.52, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         expiry = datetime.now(UTC) + timedelta(hours=12)
         md, ob = self._md_and_ob(market_price=50, expiration=expiry)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -2456,18 +2780,25 @@ class TestDynamicExitThresholds:
         """
 
         strat, model = self._make_strategy(
-            exit_edge_cents=0, min_edge_cents=5,
-            dynamic_exit_enabled=True, dynamic_exit_ramp_hours=24.0,
+            exit_edge_cents=0,
+            min_edge_cents=5,
+            dynamic_exit_enabled=True,
+            dynamic_exit_ramp_hours=24.0,
         )
         model.predict_full.return_value = {"probability": 0.52, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         expiry = datetime.now(UTC) + timedelta(hours=48)
         md, ob = self._md_and_ob(market_price=50, expiration=expiry)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         # Edge=2 > exit_edge_cents=0, no exit. May produce entry (but unlikely
         # since edge=2 < min_edge=5). No exit signal either way.
@@ -2480,20 +2811,27 @@ class TestDynamicExitThresholds:
         """dynamic_exit_enabled=False uses static exit_edge_cents threshold."""
 
         strat, model = self._make_strategy(
-            exit_edge_cents=0, min_edge_cents=5,
-            dynamic_exit_enabled=False, dynamic_exit_ramp_hours=24.0,
+            exit_edge_cents=0,
+            min_edge_cents=5,
+            dynamic_exit_enabled=False,
+            dynamic_exit_ramp_hours=24.0,
         )
         # Edge=2, even though 12h from expiry, should NOT exit because
         # dynamic exit is disabled and static threshold is 0
         model.predict_full.return_value = {"probability": 0.52, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         expiry = datetime.now(UTC) + timedelta(hours=12)
         md, ob = self._md_and_ob(market_price=50, expiration=expiry)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         for sig in signals:
             if sig.side == Side.NO and sig.quantity == 10:
@@ -2502,18 +2840,25 @@ class TestDynamicExitThresholds:
     async def test_dynamic_exit_no_expiration_uses_static(self):
         """MarketData with no expiration uses static exit_edge_cents."""
         strat, model = self._make_strategy(
-            exit_edge_cents=0, min_edge_cents=5,
-            dynamic_exit_enabled=True, dynamic_exit_ramp_hours=24.0,
+            exit_edge_cents=0,
+            min_edge_cents=5,
+            dynamic_exit_enabled=True,
+            dynamic_exit_ramp_hours=24.0,
         )
         # Edge=2, no expiration → static threshold (0), no exit
         model.predict_full.return_value = {"probability": 0.52, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         md, ob = self._md_and_ob(market_price=50, expiration=None)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         for sig in signals:
             if sig.side == Side.NO and sig.quantity == 10:
@@ -2527,20 +2872,27 @@ class TestDynamicExitThresholds:
         """
 
         strat, model = self._make_strategy(
-            exit_edge_cents=0, min_edge_cents=5,
-            dynamic_exit_enabled=True, dynamic_exit_ramp_hours=24.0,
+            exit_edge_cents=0,
+            min_edge_cents=5,
+            dynamic_exit_enabled=True,
+            dynamic_exit_ramp_hours=24.0,
         )
         # Model 54%, market 50 → edge = 4, which is < min_edge_cents=5
         model.predict_full.return_value = {"probability": 0.54, "confidence": 0.7}
         pos = Position(
-            contract_id="KXBTC-260220-T95000", side=Side.YES,
-            quantity=10, avg_entry_cents=50,
+            contract_id="KXBTC-260220-T95000",
+            side=Side.YES,
+            quantity=10,
+            avg_entry_cents=50,
         )
         # Expiry in the past
         expiry = datetime.now(UTC) - timedelta(minutes=5)
         md, ob = self._md_and_ob(market_price=50, expiration=expiry)
         signals = await strat.on_market_data(
-            "KXBTC-260220-T95000", md, ob, positions=[pos],
+            "KXBTC-260220-T95000",
+            md,
+            ob,
+            positions=[pos],
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -2640,7 +2992,9 @@ class TestSentimentFilter:
         # First call WITHOUT sentiment to get baseline quantity
         strategy_baseline, _ = self._make_strategy(use_sentiment_filter=False)
         baseline_signals = await strategy_baseline.on_market_data(
-            "KXBTC-260220-T95000", md, ob,
+            "KXBTC-260220-T95000",
+            md,
+            ob,
         )
         assert len(baseline_signals) == 1
         baseline_qty = baseline_signals[0].quantity
@@ -2847,8 +3201,8 @@ class TestGroupKellySeeding:
             Position("KXETH-A", Side.YES, quantity=50, avg_entry_cents=40),
         ]
         await strategy.on_cycle_start(positions=positions)
-        assert abs(strategy._group_kelly_used["BTC"] - 0.05) < 1e-6   # 5000/100000
-        assert abs(strategy._group_kelly_used["ETH"] - 0.02) < 1e-6   # 2000/100000
+        assert abs(strategy._group_kelly_used["BTC"] - 0.05) < 1e-6  # 5000/100000
+        assert abs(strategy._group_kelly_used["ETH"] - 0.02) < 1e-6  # 2000/100000
 
     async def test_seeded_positions_reduce_kelly_budget(self):
         """After seeding, new signals get reduced Kelly budget."""
@@ -2860,12 +3214,18 @@ class TestGroupKellySeeding:
         await strategy.on_cycle_start(positions=positions)
         # Only 0.02 remaining in group budget
         qty = strategy._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
         # Should be much smaller than without seeding (full 0.10 budget)
         strategy2, _ = self._make_strategy(group_kelly_cap=0.10)
         qty_full = strategy2._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0, group="BTC",
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
+            group="BTC",
         )
         assert qty < qty_full
 
@@ -2884,13 +3244,17 @@ class TestUpdateBankroll:
         strat = DirectionalStrategy(config=config)
 
         qty_before = strat._compute_quantity(
-            model_prob=0.70, price_cents=55, meta_prob=1.0,
+            model_prob=0.70,
+            price_cents=55,
+            meta_prob=1.0,
         )
 
         # Simulate account growing to $200
         strat.update_bankroll(20_000)
         qty_after = strat._compute_quantity(
-            model_prob=0.70, price_cents=55, meta_prob=1.0,
+            model_prob=0.70,
+            price_cents=55,
+            meta_prob=1.0,
         )
 
         # Doubled bankroll should roughly double quantity
@@ -2950,8 +3314,9 @@ class TestUpdateBankroll:
             def name(self) -> str:
                 return "dummy"
 
-            async def on_market_data(self, contract_id, market_data,
-                                     orderbook=None, positions=None):
+            async def on_market_data(
+                self, contract_id, market_data, orderbook=None, positions=None
+            ):
                 return []
 
         strat = DummyStrategy()
@@ -2971,7 +3336,9 @@ class TestPriceBucketEdge:
         """Create a DirectionalStrategy with configurable price buckets."""
         config = DirectionalConfig(
             min_edge_cents=5,
-            price_bucket_edges=buckets if buckets is not None else {
+            price_bucket_edges=buckets
+            if buckets is not None
+            else {
                 "0-10": 3.0,
                 "10-25": 1.6,
                 "25-75": 1.0,
@@ -3097,10 +3464,13 @@ class TestWeatherConsensusScaling:
 
         # Baseline without consensus
         strategy_base, _, model_base = self._make_strategy(
-            use_weather_consensus=False, nwp_disagreement_f=1.0,
+            use_weather_consensus=False,
+            nwp_disagreement_f=1.0,
         )
         base_signals = await strategy_base.on_market_data(
-            "KXHIGH-26JAN15-CHI-T35", md, ob,
+            "KXHIGH-26JAN15-CHI-T35",
+            md,
+            ob,
         )
         assert len(base_signals) == 1
         base_qty = base_signals[0].quantity
@@ -3119,10 +3489,13 @@ class TestWeatherConsensusScaling:
 
         # Baseline without consensus
         strategy_base, _, _ = self._make_strategy(
-            use_weather_consensus=False, nwp_disagreement_f=6.0,
+            use_weather_consensus=False,
+            nwp_disagreement_f=6.0,
         )
         base_signals = await strategy_base.on_market_data(
-            "KXHIGH-26JAN15-CHI-T35", md, ob,
+            "KXHIGH-26JAN15-CHI-T35",
+            md,
+            ob,
         )
         assert len(base_signals) == 1
         base_qty = base_signals[0].quantity
@@ -3140,10 +3513,13 @@ class TestWeatherConsensusScaling:
         mid_qty = signals[0].quantity
 
         strategy_base, _, _ = self._make_strategy(
-            use_weather_consensus=False, nwp_disagreement_f=3.5,
+            use_weather_consensus=False,
+            nwp_disagreement_f=3.5,
         )
         base_signals = await strategy_base.on_market_data(
-            "KXHIGH-26JAN15-CHI-T35", md, ob,
+            "KXHIGH-26JAN15-CHI-T35",
+            md,
+            ob,
         )
         assert len(base_signals) == 1
         base_qty = base_signals[0].quantity
@@ -3160,10 +3536,13 @@ class TestWeatherConsensusScaling:
         assert len(signals) == 1
 
         strategy_base, _, _ = self._make_strategy(
-            use_weather_consensus=False, nwp_disagreement_f=None,
+            use_weather_consensus=False,
+            nwp_disagreement_f=None,
         )
         base_signals = await strategy_base.on_market_data(
-            "KXHIGH-26JAN15-CHI-T35", md, ob,
+            "KXHIGH-26JAN15-CHI-T35",
+            md,
+            ob,
         )
         assert len(base_signals) == 1
         assert signals[0].quantity == base_signals[0].quantity
@@ -3171,7 +3550,8 @@ class TestWeatherConsensusScaling:
     async def test_disabled_flag_no_effect(self):
         """When use_weather_consensus=False, consensus data is ignored."""
         strategy, _, _ = self._make_strategy(
-            use_weather_consensus=False, nwp_disagreement_f=1.0,
+            use_weather_consensus=False,
+            nwp_disagreement_f=1.0,
         )
         md, ob = self._md_and_ob(market_price=50)
 

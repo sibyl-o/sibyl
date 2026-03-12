@@ -99,7 +99,8 @@ class GamePrediction:
             return None
         return _normal_cdf(
             self.predicted_spread + self.spread_close,
-            loc=0, scale=self.spread_std,
+            loc=0,
+            scale=self.spread_std,
         )
 
     @property
@@ -117,7 +118,9 @@ class GamePrediction:
         if self.total_close is None:
             return None
         return 1.0 - _normal_cdf(
-            self.total_close, loc=self.predicted_total, scale=self.total_std,
+            self.total_close,
+            loc=self.predicted_total,
+            scale=self.total_std,
         )
 
     @property
@@ -187,8 +190,7 @@ class BacktestReport:
         lines = [
             "=" * 70,
             "NFL Backtest Report",
-            f"Training start: {self.train_start}, "
-            f"min train seasons: {self.min_train_seasons}",
+            f"Training start: {self.train_start}, min train seasons: {self.min_train_seasons}",
             "=" * 70,
         ]
         for sr in self.season_reports:
@@ -208,9 +210,7 @@ class BacktestReport:
         agg_acc = float(np.mean((y_pred >= 0.5) == y_true))
         agg_brier = _brier_score(y_true, y_pred)
 
-        lines.append(
-            f"TOTAL: {n}g | win={agg_acc:.1%} brier={agg_brier:.4f}"
-        )
+        lines.append(f"TOTAL: {n}g | win={agg_acc:.1%} brier={agg_brier:.4f}")
         lines.append("=" * 70)
         return "\n".join(lines)
 
@@ -236,10 +236,7 @@ class BacktestReport:
         if total == 0:
             return 0.0
 
-        ece = sum(
-            abs(pred - obs) * count / total
-            for pred, obs, count in bins if count > 0
-        )
+        ece = sum(abs(pred - obs) * count / total for pred, obs, count in bins if count > 0)
         return float(ece)
 
     def calibration_analysis(self) -> str:
@@ -297,12 +294,7 @@ class BacktestReport:
         avg_full = np.mean([sr.roi_full_kelly for sr in self.season_reports])
 
         lines.append("-" * 50)
-        lines.append(
-            f"  AVG:  "
-            f"¼K={avg_quarter:+.1%}  "
-            f"½K={avg_half:+.1%}  "
-            f"1K={avg_full:+.1%}"
-        )
+        lines.append(f"  AVG:  ¼K={avg_quarter:+.1%}  ½K={avg_half:+.1%}  1K={avg_full:+.1%}")
 
         # Recommend based on Sharpe-like analysis
         rois = {
@@ -386,25 +378,28 @@ class NFLBacktester:
 
         logger.info(
             "Backtest: train_start=%d, test_seasons=%s, min_train=%d",
-            train_start, test_seasons, min_train_seasons,
+            train_start,
+            test_seasons,
+            min_train_seasons,
         )
 
         season_reports: list[SeasonReport] = []
 
         for test_season in test_seasons:
-            train_seasons = [
-                s for s in available
-                if train_start <= s < test_season
-            ]
+            train_seasons = [s for s in available if train_start <= s < test_season]
             if len(train_seasons) < min_train_seasons:
                 logger.warning(
                     "Skipping %d: only %d train seasons (need %d)",
-                    test_season, len(train_seasons), min_train_seasons,
+                    test_season,
+                    len(train_seasons),
+                    min_train_seasons,
                 )
                 continue
 
             logger.info(
-                "Testing season %d (training on %s)", test_season, train_seasons,
+                "Testing season %d (training on %s)",
+                test_season,
+                train_seasons,
             )
             report = self._run_single_season(train_seasons, test_season)
             season_reports.append(report)
@@ -539,7 +534,9 @@ class NFLBacktester:
             predictions.append(pred)
 
         logger.info(
-            "Generated %d predictions for season %d", len(predictions), season,
+            "Generated %d predictions for season %d",
+            len(predictions),
+            season,
         )
         return predictions
 
@@ -577,7 +574,8 @@ class NFLBacktester:
         ats_preds = [p for p in predictions if p.home_covered is not None]
         if ats_preds:
             ats_correct = sum(
-                1 for p in ats_preds
+                1
+                for p in ats_preds
                 if (p.spread_prob is not None and p.spread_prob >= 0.5) == p.home_covered
             )
             report.spread_ats_accuracy = ats_correct / len(ats_preds)
@@ -603,7 +601,8 @@ class NFLBacktester:
         ou_preds = [p for p in predictions if p.total_went_over is not None]
         if ou_preds:
             ou_correct = sum(
-                1 for p in ou_preds
+                1
+                for p in ou_preds
                 if (p.total_over_prob is not None and p.total_over_prob >= 0.5) == p.total_went_over
             )
             report.total_ou_accuracy = ou_correct / len(ou_preds)

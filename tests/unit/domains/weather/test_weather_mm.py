@@ -49,7 +49,9 @@ class TestWeatherFairValueBridge:
         registry = MagicMock()
         model = MagicMock()
         model.predict_full.return_value = {
-            "probability": 0.65, "confidence": 0.8, "lead_days": 3,
+            "probability": 0.65,
+            "confidence": 0.8,
+            "lead_days": 3,
         }
         registry.get_model_for_contract.return_value = model
         plugin = MagicMock()
@@ -72,7 +74,9 @@ class TestWeatherFairValueBridge:
         registry = MagicMock()
         model = MagicMock()
         model.predict_full.return_value = {
-            "probability": 0.65, "confidence": 0.8, "lead_days": 1,
+            "probability": 0.65,
+            "confidence": 0.8,
+            "lead_days": 1,
         }
         registry.get_model_for_contract.return_value = model
         plugin = MagicMock()
@@ -98,7 +102,9 @@ class TestWeatherFairValueBridge:
         registry = MagicMock()
         model = MagicMock()
         model.predict_full.return_value = {
-            "probability": 0.65, "confidence": 0.8, "lead_days": 3,
+            "probability": 0.65,
+            "confidence": 0.8,
+            "lead_days": 3,
         }
         registry.get_model_for_contract.return_value = model
         plugin = MagicMock()
@@ -146,7 +152,9 @@ class TestWeatherFairValueBridge:
         registry = MagicMock()
         model = MagicMock()
         model.predict_full.return_value = {
-            "probability": 0.65, "confidence": 0.8, "lead_days": 3,
+            "probability": 0.65,
+            "confidence": 0.8,
+            "lead_days": 3,
         }
         registry.get_model_for_contract.return_value = model
         plugin = MagicMock()

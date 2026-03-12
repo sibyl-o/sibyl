@@ -48,7 +48,8 @@ class NHLDomainPlugin(DomainPlugin):
     def get_model(self) -> PredictionModel:
         if self._model is None:
             self._model = NHLPredictionModel(
-                model_dir=self._model_dir, db=self._db,
+                model_dir=self._model_dir,
+                db=self._db,
             )
         return self._model
 
@@ -88,8 +89,12 @@ class NHLDomainPlugin(DomainPlugin):
             },
             "offense": {
                 "prefixes": [
-                    "home_gf_", "away_gf_", "home_pp_",
-                    "away_pp_", "home_shots_", "away_shots_",
+                    "home_gf_",
+                    "away_gf_",
+                    "home_pp_",
+                    "away_pp_",
+                    "home_shots_",
+                    "away_shots_",
                 ],
                 "min_count": 4,
                 "critical": True,
@@ -97,8 +102,12 @@ class NHLDomainPlugin(DomainPlugin):
             },
             "defense": {
                 "prefixes": [
-                    "home_ga_", "away_ga_", "home_pk_",
-                    "away_pk_", "home_sa_", "away_sa_",
+                    "home_ga_",
+                    "away_ga_",
+                    "home_pk_",
+                    "away_pk_",
+                    "home_sa_",
+                    "away_sa_",
                 ],
                 "min_count": 4,
                 "critical": True,
@@ -112,8 +121,10 @@ class NHLDomainPlugin(DomainPlugin):
             },
             "momentum": {
                 "prefixes": [
-                    "home_win_streak", "away_win_streak",
-                    "home_goal_diff_", "away_goal_diff_",
+                    "home_win_streak",
+                    "away_win_streak",
+                    "home_goal_diff_",
+                    "away_goal_diff_",
                 ],
                 "min_count": 3,
                 "critical": False,

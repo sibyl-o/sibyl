@@ -42,9 +42,7 @@ class LogitDiffusionParams:
 
     def total_vol(self) -> float:
         """Total volatility including jump contribution."""
-        jump_var = self.jump_intensity * (
-            self.jump_mean_logit**2 + self.jump_std_logit**2
-        )
+        jump_var = self.jump_intensity * (self.jump_mean_logit**2 + self.jump_std_logit**2)
         return math.sqrt(self.sigma**2 + jump_var)
 
 

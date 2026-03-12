@@ -126,7 +126,11 @@ class VRPCalculator:
         )
         logger.debug(
             "VRP state: vrp=%.2f vix=%.2f rvol=%.2f pct=%.2f fat=%s",
-            vrp, vix_level, realized_vol, vrp_percentile, state.is_premium_fat,
+            vrp,
+            vix_level,
+            realized_vol,
+            vrp_percentile,
+            state.is_premium_fat,
         )
         return state
 
@@ -175,9 +179,7 @@ class VRPCalculator:
             if len(window_returns) < self.lookback_days:
                 continue
 
-            rv = float(
-                window_returns.iloc[-self.lookback_days :].std() * np.sqrt(252) * 100
-            )
+            rv = float(window_returns.iloc[-self.lookback_days :].std() * np.sqrt(252) * 100)
             vrp = float(vix_val) - rv
             records.append(
                 {
@@ -194,7 +196,9 @@ class VRPCalculator:
         df = pd.DataFrame(records).sort_values("date").reset_index(drop=True)
         logger.debug(
             "VRP history computed: %d rows, vrp mean=%.2f std=%.2f",
-            len(df), df["vrp"].mean(), df["vrp"].std(),
+            len(df),
+            df["vrp"].mean(),
+            df["vrp"].std(),
         )
         return df
 
@@ -296,15 +300,14 @@ class VRPCalculator:
         if len(log_returns) < self.lookback_days:
             logger.debug(
                 "Insufficient SPY data for realized vol: need %d, got %d",
-                self.lookback_days, len(log_returns),
+                self.lookback_days,
+                len(log_returns),
             )
             return 0.0
         window = log_returns.iloc[-self.lookback_days :]
         return float(window.std() * np.sqrt(252) * 100)
 
-    def _vrp_history_from_prices(
-        self, vix_level: float, spy_prices: pd.DataFrame
-    ) -> np.ndarray:
+    def _vrp_history_from_prices(self, vix_level: float, spy_prices: pd.DataFrame) -> np.ndarray:
         """Build a simple VRP history by computing rolling RV over all available data.
 
         Uses the most recent VIX level as a proxy for the full history (this is
@@ -325,7 +328,9 @@ class VRPCalculator:
         return np.array(vrp_values)
 
     def _realized_vol_corrected(
-        self, spy_prices: pd.DataFrame, short_term_rv: float,
+        self,
+        spy_prices: pd.DataFrame,
+        short_term_rv: float,
     ) -> float:
         """Mean-reversion corrected realized vol (Item 1.3).
 
@@ -342,13 +347,13 @@ class VRPCalculator:
         if len(log_returns) < self._long_run_window:
             return short_term_rv
 
-        long_run_rv = float(
-            log_returns.iloc[-self._long_run_window:].std() * np.sqrt(252) * 100
-        )
+        long_run_rv = float(log_returns.iloc[-self._long_run_window :].std() * np.sqrt(252) * 100)
         corrected = (1.0 - self._mr_weight) * short_term_rv + self._mr_weight * long_run_rv
         logger.debug(
             "RV correction: short=%.2f long=%.2f adj=%.2f",
-            short_term_rv, long_run_rv, corrected,
+            short_term_rv,
+            long_run_rv,
+            corrected,
         )
         return corrected
 
@@ -366,7 +371,7 @@ class VRPCalculator:
 
         # Use the most recent quartile_window observations
         if len(history) > self._quartile_window:
-            recent = history[-self._quartile_window:]
+            recent = history[-self._quartile_window :]
         else:
             recent = history
         q25 = float(np.percentile(recent, 25))

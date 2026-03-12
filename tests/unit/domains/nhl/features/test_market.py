@@ -25,16 +25,18 @@ def sample_game() -> dict:
 
 @pytest.fixture()
 def odds_df() -> pd.DataFrame:
-    return pd.DataFrame({
-        "game_id": ["2025020100"],
-        "home_team": ["BOS"],
-        "away_team": ["TOR"],
-        "season": [2025],
-        "open_ml": [-150.0],
-        "current_ml": [-160.0],
-        "open_total": [6.0],
-        "current_total": [5.5],
-    })
+    return pd.DataFrame(
+        {
+            "game_id": ["2025020100"],
+            "home_team": ["BOS"],
+            "away_team": ["TOR"],
+            "season": [2025],
+            "open_ml": [-150.0],
+            "current_ml": [-160.0],
+            "open_total": [6.0],
+            "current_total": [5.5],
+        }
+    )
 
 
 class TestAmericanToProb:
@@ -76,10 +78,14 @@ class TestMarketFeatureExtractor:
         ext = MarketFeatureExtractor()
         features = ext.extract(sample_game, odds_df)
         expected = {
-            "opening_line", "current_line",
-            "line_movement", "line_movement_pct",
-            "opening_total", "current_total",
-            "total_movement", "implied_home_prob",
+            "opening_line",
+            "current_line",
+            "line_movement",
+            "line_movement_pct",
+            "opening_total",
+            "current_total",
+            "total_movement",
+            "implied_home_prob",
         }
         assert set(features.keys()) == expected
 
@@ -160,15 +166,17 @@ class TestMarketFeatureExtractor:
 
     def test_fallback_to_team_matching(self, sample_game):
         """When no game_id column, falls back to team + season match."""
-        df = pd.DataFrame({
-            "home_team": ["BOS"],
-            "away_team": ["TOR"],
-            "season": [2025],
-            "open_ml": [-140.0],
-            "current_ml": [-145.0],
-            "open_total": [6.5],
-            "current_total": [6.5],
-        })
+        df = pd.DataFrame(
+            {
+                "home_team": ["BOS"],
+                "away_team": ["TOR"],
+                "season": [2025],
+                "open_ml": [-140.0],
+                "current_ml": [-145.0],
+                "open_total": [6.5],
+                "current_total": [6.5],
+            }
+        )
         ext = MarketFeatureExtractor()
         features = ext.extract(sample_game, df)
         assert features["opening_line"] == pytest.approx(-140.0)
@@ -176,12 +184,14 @@ class TestMarketFeatureExtractor:
 
     def test_missing_columns_partial_nan(self, sample_game):
         """Missing some columns -> those features NaN, others populated."""
-        df = pd.DataFrame({
-            "game_id": ["2025020100"],
-            "open_ml": [-150.0],
-            "current_ml": [-160.0],
-            # No total columns
-        })
+        df = pd.DataFrame(
+            {
+                "game_id": ["2025020100"],
+                "open_ml": [-150.0],
+                "current_ml": [-160.0],
+                # No total columns
+            }
+        )
         ext = MarketFeatureExtractor()
         features = ext.extract(sample_game, df)
         assert features["opening_line"] == pytest.approx(-150.0)
@@ -190,13 +200,15 @@ class TestMarketFeatureExtractor:
 
     def test_zero_opening_line_no_movement_pct(self, sample_game):
         """open_ml == 0 -> no implied prob (returns None -> NaN)."""
-        df = pd.DataFrame({
-            "game_id": ["2025020100"],
-            "open_ml": [0.0],
-            "current_ml": [-150.0],
-            "open_total": [6.0],
-            "current_total": [6.0],
-        })
+        df = pd.DataFrame(
+            {
+                "game_id": ["2025020100"],
+                "open_ml": [0.0],
+                "current_ml": [-150.0],
+                "open_total": [6.0],
+                "current_total": [6.0],
+            }
+        )
         ext = MarketFeatureExtractor()
         features = ext.extract(sample_game, df)
         # line_movement computed, but movement_pct uses abs(open_ml) as denom
@@ -207,13 +219,15 @@ class TestMarketFeatureExtractor:
 
     def test_positive_home_underdog(self, sample_game):
         """Home underdog with positive odds."""
-        df = pd.DataFrame({
-            "game_id": ["2025020100"],
-            "open_ml": [130.0],
-            "current_ml": [140.0],
-            "open_total": [5.5],
-            "current_total": [5.5],
-        })
+        df = pd.DataFrame(
+            {
+                "game_id": ["2025020100"],
+                "open_ml": [130.0],
+                "current_ml": [140.0],
+                "open_total": [5.5],
+                "current_total": [5.5],
+            }
+        )
         ext = MarketFeatureExtractor()
         features = ext.extract(sample_game, df)
         assert features["opening_line"] == pytest.approx(130.0)

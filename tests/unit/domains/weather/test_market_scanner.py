@@ -14,7 +14,9 @@ from sibyl.domains.weather.market_scanner import (
 )
 
 
-def _make_market(ticker: str, title: str = "", yes_bid: int = 40, yes_ask: int = 45, volume: int = 100) -> dict:
+def _make_market(
+    ticker: str, title: str = "", yes_bid: int = 40, yes_ask: int = 45, volume: int = 100
+) -> dict:
     return {
         "ticker": ticker,
         "title": title or ticker,
@@ -39,7 +41,6 @@ def scanner(mock_client):
 
 
 class TestWeatherMarketScanner:
-
     @pytest.mark.asyncio
     async def test_empty_scan(self, scanner):
         summary = await scanner.scan()
@@ -50,13 +51,17 @@ class TestWeatherMarketScanner:
 
     @pytest.mark.asyncio
     async def test_scan_finds_high_contracts(self, scanner, mock_client):
-        mock_client.get_events = AsyncMock(return_value=[
-            {"event_ticker": "KXHIGH-26JAN15"},
-        ])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXHIGH-26JAN15-CHI-T35"),
-            _make_market("KXHIGH-26JAN15-NYC-T40"),
-        ])
+        mock_client.get_events = AsyncMock(
+            return_value=[
+                {"event_ticker": "KXHIGH-26JAN15"},
+            ]
+        )
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXHIGH-26JAN15-CHI-T35"),
+                _make_market("KXHIGH-26JAN15-NYC-T40"),
+            ]
+        )
 
         summary = await scanner.scan(series=["KXHIGH"])
         assert summary.events_searched == 1
@@ -65,25 +70,33 @@ class TestWeatherMarketScanner:
 
     @pytest.mark.asyncio
     async def test_scan_finds_low_contracts(self, scanner, mock_client):
-        mock_client.get_events = AsyncMock(return_value=[
-            {"event_ticker": "KXLOW-26JAN15"},
-        ])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXLOW-26JAN15-CHI-T20"),
-        ])
+        mock_client.get_events = AsyncMock(
+            return_value=[
+                {"event_ticker": "KXLOW-26JAN15"},
+            ]
+        )
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXLOW-26JAN15-CHI-T20"),
+            ]
+        )
 
         summary = await scanner.scan(series=["KXLOW"])
         assert summary.markets_found == 1
 
     @pytest.mark.asyncio
     async def test_scan_skips_unparseable(self, scanner, mock_client):
-        mock_client.get_events = AsyncMock(return_value=[
-            {"event_ticker": "KXHIGH-26JAN15"},
-        ])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("NOT-A-WEATHER-CONTRACT"),
-            _make_market("KXHIGH-26JAN15-CHI-T35"),
-        ])
+        mock_client.get_events = AsyncMock(
+            return_value=[
+                {"event_ticker": "KXHIGH-26JAN15"},
+            ]
+        )
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("NOT-A-WEATHER-CONTRACT"),
+                _make_market("KXHIGH-26JAN15-CHI-T35"),
+            ]
+        )
 
         summary = await scanner.scan(series=["KXHIGH"])
         assert summary.markets_found == 1
@@ -98,9 +111,11 @@ class TestWeatherMarketScanner:
 
     @pytest.mark.asyncio
     async def test_scan_handles_market_error(self, scanner, mock_client):
-        mock_client.get_events = AsyncMock(return_value=[
-            {"event_ticker": "KXHIGH-26JAN15"},
-        ])
+        mock_client.get_events = AsyncMock(
+            return_value=[
+                {"event_ticker": "KXHIGH-26JAN15"},
+            ]
+        )
         mock_client.get_markets = AsyncMock(side_effect=Exception("API error"))
 
         summary = await scanner.scan(series=["KXHIGH"])
@@ -134,12 +149,16 @@ class TestWeatherMarketScanner:
 
     @pytest.mark.asyncio
     async def test_parsed_fields_populated(self, scanner, mock_client):
-        mock_client.get_events = AsyncMock(return_value=[
-            {"event_ticker": "KXHIGH-26JAN15"},
-        ])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXHIGH-26JAN15-CHI-T35"),
-        ])
+        mock_client.get_events = AsyncMock(
+            return_value=[
+                {"event_ticker": "KXHIGH-26JAN15"},
+            ]
+        )
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXHIGH-26JAN15-CHI-T35"),
+            ]
+        )
 
         summary = await scanner.scan(series=["KXHIGH"])
         result = summary.markets[0]
@@ -159,12 +178,16 @@ class TestWeatherMarketScanner:
 
     @pytest.mark.asyncio
     async def test_scan_finds_snow_contracts(self, scanner, mock_client):
-        mock_client.get_events = AsyncMock(return_value=[
-            {"event_ticker": "KXSNOW-26JAN15"},
-        ])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXSNOW-26JAN15-CHI-S6"),
-        ])
+        mock_client.get_events = AsyncMock(
+            return_value=[
+                {"event_ticker": "KXSNOW-26JAN15"},
+            ]
+        )
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXSNOW-26JAN15-CHI-S6"),
+            ]
+        )
 
         summary = await scanner.scan(series=["KXSNOW"])
         assert summary.markets_found == 1
@@ -173,12 +196,16 @@ class TestWeatherMarketScanner:
 
     @pytest.mark.asyncio
     async def test_scan_finds_rain_contracts(self, scanner, mock_client):
-        mock_client.get_events = AsyncMock(return_value=[
-            {"event_ticker": "KXRAIN-26JAN15"},
-        ])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXRAIN-26JAN15-NYC-R0.5"),
-        ])
+        mock_client.get_events = AsyncMock(
+            return_value=[
+                {"event_ticker": "KXRAIN-26JAN15"},
+            ]
+        )
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXRAIN-26JAN15-NYC-R0.5"),
+            ]
+        )
 
         summary = await scanner.scan(series=["KXRAIN"])
         assert summary.markets_found == 1

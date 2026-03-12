@@ -188,9 +188,7 @@ class PaperMonitorEngine:
 
         # Compute derived metrics
         if reading.peak_equity_cents > 0:
-            reading.drawdown_pct = (
-                1.0 - reading.equity_cents / reading.peak_equity_cents
-            )
+            reading.drawdown_pct = 1.0 - reading.equity_cents / reading.peak_equity_cents
         if reading.equity_cents > 0 and reading.daily_pnl_cents < 0:
             reading.daily_loss_pct = abs(reading.daily_pnl_cents) / reading.equity_cents
 
@@ -202,38 +200,47 @@ class PaperMonitorEngine:
 
         # Rule 1: Daily loss > 5% → PAUSE
         triggered = reading.daily_loss_pct > 0.05
-        rules.append(RuleResult(
-            rule_name="daily_loss_limit",
-            triggered=triggered,
-            action="pause" if triggered else "",
-            detail=f"daily_loss={reading.daily_loss_pct:.1%}" if triggered else "",
-        ))
+        rules.append(
+            RuleResult(
+                rule_name="daily_loss_limit",
+                triggered=triggered,
+                action="pause" if triggered else "",
+                detail=f"daily_loss={reading.daily_loss_pct:.1%}" if triggered else "",
+            )
+        )
 
         # Rule 2: Win rate below 50% (from settlements, need enough data)
         enough_settlements = reading.total_settlements >= 10
         low_accuracy = enough_settlements and reading.win_rate < 0.50
-        rules.append(RuleResult(
-            rule_name="low_accuracy",
-            triggered=low_accuracy,
-            action="increase_min_edge" if low_accuracy else "",
-            detail=f"win_rate={reading.win_rate:.1%} ({reading.total_settlements} settlements)"
-                if low_accuracy else "",
-            adjustment_key="min_edge_cents" if low_accuracy else "",
-            adjustment_value=self._compute_new_min_edge(reading, direction="up")
-                if low_accuracy else None,
-        ))
+        rules.append(
+            RuleResult(
+                rule_name="low_accuracy",
+                triggered=low_accuracy,
+                action="increase_min_edge" if low_accuracy else "",
+                detail=f"win_rate={reading.win_rate:.1%} ({reading.total_settlements} settlements)"
+                if low_accuracy
+                else "",
+                adjustment_key="min_edge_cents" if low_accuracy else "",
+                adjustment_value=self._compute_new_min_edge(reading, direction="up")
+                if low_accuracy
+                else None,
+            )
+        )
 
         # Rule 3: Consecutive losses > 8
         triggered = reading.consecutive_losses > 8
-        rules.append(RuleResult(
-            rule_name="consecutive_losses",
-            triggered=triggered,
-            action="increase_min_edge" if triggered else "",
-            detail=f"consecutive_losses={reading.consecutive_losses}" if triggered else "",
-            adjustment_key="min_edge_cents" if triggered else "",
-            adjustment_value=self._compute_new_min_edge(reading, direction="up")
-                if triggered else None,
-        ))
+        rules.append(
+            RuleResult(
+                rule_name="consecutive_losses",
+                triggered=triggered,
+                action="increase_min_edge" if triggered else "",
+                detail=f"consecutive_losses={reading.consecutive_losses}" if triggered else "",
+                adjustment_key="min_edge_cents" if triggered else "",
+                adjustment_value=self._compute_new_min_edge(reading, direction="up")
+                if triggered
+                else None,
+            )
+        )
 
         # Rule 4: Calibration drift (simple proxy: mean |error| > 0.15)
         if reading.settlement_errors:
@@ -244,23 +251,26 @@ class PaperMonitorEngine:
         else:
             mean_error = 0.0
             triggered = False
-        rules.append(RuleResult(
-            rule_name="calibration_drift",
-            triggered=triggered,
-            action="scale_kelly" if triggered else "",
-            detail=f"mean_abs_error={mean_error:.3f}" if triggered else "",
-            adjustment_key="kelly_fraction_cap" if triggered else "",
-            adjustment_value=self._compute_new_kelly(direction="down")
-                if triggered else None,
-        ))
+        rules.append(
+            RuleResult(
+                rule_name="calibration_drift",
+                triggered=triggered,
+                action="scale_kelly" if triggered else "",
+                detail=f"mean_abs_error={mean_error:.3f}" if triggered else "",
+                adjustment_key="kelly_fraction_cap" if triggered else "",
+                adjustment_value=self._compute_new_kelly(direction="down") if triggered else None,
+            )
+        )
 
         # Rule 5: Kill switch active → alert only
-        rules.append(RuleResult(
-            rule_name="kill_switch_active",
-            triggered=reading.kill_switch_active,
-            action="alert" if reading.kill_switch_active else "",
-            detail="kill switch tripped" if reading.kill_switch_active else "",
-        ))
+        rules.append(
+            RuleResult(
+                rule_name="kill_switch_active",
+                triggered=reading.kill_switch_active,
+                action="alert" if reading.kill_switch_active else "",
+                detail="kill switch tripped" if reading.kill_switch_active else "",
+            )
+        )
 
         return rules
 
@@ -306,9 +316,7 @@ class PaperMonitorEngine:
 
         # Total signals (last 24 hours)
         try:
-            df = engine.query(
-                "SELECT COUNT(*) as cnt FROM logs WHERE event = 'signal'"
-            )
+            df = engine.query("SELECT COUNT(*) as cnt FROM logs WHERE event = 'signal'")
             if not df.empty:
                 reading.total_signals = int(df.iloc[0]["cnt"])
         except Exception:
@@ -419,7 +427,10 @@ class PaperMonitorEngine:
         reading.kill_switch_active = kill_switch.get("active", False)
 
     def _compute_new_min_edge(
-        self, reading: MonitorReading, *, direction: str,
+        self,
+        reading: MonitorReading,
+        *,
+        direction: str,
     ) -> int:
         """Compute new min_edge_cents value with bounds."""
         current: int = self._adjuster.load().get("min_edge_cents", 8)
@@ -479,9 +490,7 @@ class PaperMonitorEngine:
                     bounds=bounds,
                 )
                 if changed:
-                    actions.append(
-                        f"adjust:{rule.adjustment_key}={rule.adjustment_value}"
-                    )
+                    actions.append(f"adjust:{rule.adjustment_key}={rule.adjustment_value}")
 
         return actions
 

@@ -31,9 +31,7 @@ class TestOrchestratorEndToEnd:
         assert len(features) > 100, f"Only {len(features)} features extracted"
 
         for key, value in features.items():
-            assert isinstance(
-                value, (int, float)
-            ), f"{key} is {type(value)}, not numeric"
+            assert isinstance(value, (int, float)), f"{key} is {type(value)}, not numeric"
 
     def test_home_away_prefixing(self, db: NFLDatabase) -> None:
         """Team-level features have home_/away_ prefixes."""
@@ -98,9 +96,7 @@ class TestModelLoadAndPredict:
             },
         )
 
-        result = model.predict_full(
-            contract_id, metadata, week=TEST_WEEK
-        )
+        result = model.predict_full(contract_id, metadata, week=TEST_WEEK)
 
         # Should have prediction keys
         assert "probability" in result
@@ -114,15 +110,17 @@ class TestPluginWiring:
     def test_plugin_end_to_end(self, db_config: NFLDatabaseConfig) -> None:
         """NFLDomainPlugin wired with real DB config can get model and predict."""
         plugin = NFLDomainPlugin()
-        plugin.configure({
-            "database": {
-                "host": db_config.host,
-                "port": db_config.port,
-                "dbname": db_config.dbname,
-                "user": db_config.user,
-                "password": db_config.password,
-            },
-        })
+        plugin.configure(
+            {
+                "database": {
+                    "host": db_config.host,
+                    "port": db_config.port,
+                    "dbname": db_config.dbname,
+                    "user": db_config.user,
+                    "password": db_config.password,
+                },
+            }
+        )
 
         model = plugin.get_model()
         assert model is not None

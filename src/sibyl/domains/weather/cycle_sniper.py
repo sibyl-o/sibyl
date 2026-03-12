@@ -159,18 +159,20 @@ class CycleSniperStrategy(TradingStrategy):
 
         self._last_signal_time[contract_id] = now
 
-        return [Signal(
-            contract_id=contract_id,
-            side=side,
-            quantity=quantity,
-            price_cents=market_cents,
-            edge_cents=int(total_edge),
-            model_prob=prob,
-            confidence=prediction.get("confidence", 0.5),
-            strategy=self.name,
-            metadata={
-                "cycle_bonus_cents": cycle_bonus,
-                "base_edge_cents": base_edge,
-                "city": city,
-            },
-        )]
+        return [
+            Signal(
+                contract_id=contract_id,
+                side=side,
+                quantity=quantity,
+                price_cents=market_cents,
+                edge_cents=int(total_edge),
+                model_prob=prob,
+                confidence=prediction.get("confidence", 0.5),
+                strategy=self.name,
+                metadata={
+                    "cycle_bonus_cents": cycle_bonus,
+                    "base_edge_cents": base_edge,
+                    "city": city,
+                },
+            )
+        ]

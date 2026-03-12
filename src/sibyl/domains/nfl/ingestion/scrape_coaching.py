@@ -26,14 +26,38 @@ logger = logging.getLogger(__name__)
 
 # PFR team abbreviations → standard NFL abbreviations
 PFR_TO_NFL = {
-    "crd": "ARI", "atl": "ATL", "rav": "BAL", "buf": "BUF",
-    "car": "CAR", "chi": "CHI", "cin": "CIN", "cle": "CLE",
-    "dal": "DAL", "den": "DEN", "det": "DET", "gnb": "GB",
-    "htx": "HOU", "clt": "IND", "jax": "JAX", "kan": "KC",
-    "sdg": "LAC", "ram": "LAR", "mia": "MIA", "min": "MIN",
-    "nwe": "NE", "nor": "NO", "nyg": "NYG", "nyj": "NYJ",
-    "rai": "LV", "phi": "PHI", "pit": "PIT", "sfo": "SF",
-    "sea": "SEA", "tam": "TB", "oti": "TEN", "was": "WAS",
+    "crd": "ARI",
+    "atl": "ATL",
+    "rav": "BAL",
+    "buf": "BUF",
+    "car": "CAR",
+    "chi": "CHI",
+    "cin": "CIN",
+    "cle": "CLE",
+    "dal": "DAL",
+    "den": "DEN",
+    "det": "DET",
+    "gnb": "GB",
+    "htx": "HOU",
+    "clt": "IND",
+    "jax": "JAX",
+    "kan": "KC",
+    "sdg": "LAC",
+    "ram": "LAR",
+    "mia": "MIA",
+    "min": "MIN",
+    "nwe": "NE",
+    "nor": "NO",
+    "nyg": "NYG",
+    "nyj": "NYJ",
+    "rai": "LV",
+    "phi": "PHI",
+    "pit": "PIT",
+    "sfo": "SF",
+    "sea": "SEA",
+    "tam": "TB",
+    "oti": "TEN",
+    "was": "WAS",
 }
 
 PFR_TEAMS = list(PFR_TO_NFL.keys())
@@ -46,15 +70,20 @@ class CoachingScraper:
         self.base_url = "https://www.pro-football-reference.com"
         self.delay = delay
         self.session = requests.Session()
-        self.session.headers.update({
-            "User-Agent": (
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            ),
-        })
+        self.session.headers.update(
+            {
+                "User-Agent": (
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ),
+            }
+        )
 
     def scrape_team_season(
-        self, pfr_team: str, season: int, retries: int = 2,
+        self,
+        pfr_team: str,
+        season: int,
+        retries: int = 2,
     ) -> dict[str, Any] | None:
         """Scrape coaching staff for a single team-season."""
         url = f"{self.base_url}/teams/{pfr_team}/{season}.htm"
@@ -66,10 +95,7 @@ class CoachingScraper:
                 resp.raise_for_status()
                 soup = BeautifulSoup(resp.content, "html.parser")
 
-                coaches_div = (
-                    soup.find("div", id="all_coaches")
-                    or soup.find("div", id="coaches")
-                )
+                coaches_div = soup.find("div", id="all_coaches") or soup.find("div", id="coaches")
                 if not coaches_div:
                     heading = soup.find("h2", string=lambda s: s and "Coaches" in s)
                     if heading:
@@ -88,13 +114,15 @@ class CoachingScraper:
                     "offensive_coordinator": self._extract_coach(text, "Offensive Coordinator"),
                     "defensive_coordinator": self._extract_coach(text, "Defensive Coordinator"),
                     "special_teams_coordinator": self._extract_coach(
-                        text, "Special Teams Coordinator",
+                        text,
+                        "Special Teams Coordinator",
                     ),
                 }
 
                 logger.info(
                     "%s %d: HC=%s OC=%s DC=%s",
-                    nfl_team, season,
+                    nfl_team,
+                    season,
                     result["head_coach"],
                     result["offensive_coordinator"],
                     result["defensive_coordinator"],
@@ -106,7 +134,10 @@ class CoachingScraper:
             except requests.exceptions.RequestException as e:
                 logger.warning(
                     "Request failed %s %d (attempt %d): %s",
-                    nfl_team, season, attempt + 1, e,
+                    nfl_team,
+                    season,
+                    attempt + 1,
+                    e,
                 )
                 if attempt < retries:
                     time.sleep(5)
@@ -125,14 +156,15 @@ class CoachingScraper:
             if position in line and i + 1 < len(lines):
                 name = lines[i + 1].strip().split("(")[0].strip()
                 if name and not any(
-                    kw in name.lower()
-                    for kw in ("coordinator", "coach", "assistant", "director")
+                    kw in name.lower() for kw in ("coordinator", "coach", "assistant", "director")
                 ):
                     return name
         return None
 
     def scrape_all(
-        self, start_season: int, end_season: int,
+        self,
+        start_season: int,
+        end_season: int,
     ) -> list[dict[str, Any]]:
         """Scrape coaching data for all 32 teams across a season range."""
         results = []
@@ -186,7 +218,8 @@ def load_into_db(records: list[dict[str, Any]], db: Any) -> int:
         except Exception:
             logger.exception(
                 "Error upserting coaching for %s %d",
-                rec.get("team"), rec.get("season"),
+                rec.get("team"),
+                rec.get("season"),
             )
 
     return stored
@@ -207,6 +240,7 @@ def main() -> None:
 
     if args.output_csv:
         import pandas as pd
+
         df = pd.DataFrame(records)
         df.to_csv(args.output_csv, index=False)
         logger.info("Saved %d records to %s", len(records), args.output_csv)

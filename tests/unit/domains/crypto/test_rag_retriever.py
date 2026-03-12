@@ -43,7 +43,8 @@ class TestConfigDefaults:
 
 class TestBuildIndex:
     def test_build_index(
-        self, prices_and_outcomes: tuple[np.ndarray, np.ndarray],
+        self,
+        prices_and_outcomes: tuple[np.ndarray, np.ndarray],
     ) -> None:
         prices, outcomes = prices_and_outcomes
         cfg = RetrieverConfig(window_size=30, stride=5, embedding_dim=16)
@@ -81,7 +82,8 @@ class TestBuildIndex:
 
 class TestRetrieve:
     def test_retrieve_returns_sorted(
-        self, built_retriever: FinancialPatternRetriever,
+        self,
+        built_retriever: FinancialPatternRetriever,
     ) -> None:
         query = built_retriever._patterns[0]  # type: ignore[index]
         results = built_retriever.retrieve(query, k=5)
@@ -98,7 +100,8 @@ class TestRetrieve:
 
 class TestPredict:
     def test_predict_from_retrieval(
-        self, built_retriever: FinancialPatternRetriever,
+        self,
+        built_retriever: FinancialPatternRetriever,
     ) -> None:
         query = built_retriever._patterns[0]  # type: ignore[index]
         pred = built_retriever.predict_from_retrieval(query)
@@ -121,7 +124,8 @@ class TestPredict:
 
 class TestMinSimilarityFilter:
     def test_min_similarity_filter(
-        self, prices_and_outcomes: tuple[np.ndarray, np.ndarray],
+        self,
+        prices_and_outcomes: tuple[np.ndarray, np.ndarray],
     ) -> None:
         prices, outcomes = prices_and_outcomes
 

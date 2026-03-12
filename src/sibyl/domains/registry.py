@@ -80,9 +80,7 @@ class DomainRegistry:
         if domain not in self._plugins:
             raise ValueError(f"Domain '{domain}' is not registered")
         self._parsers.append((domain, parser))
-        logger.info(
-            "Added parser for domain '%s' (position: %d)", domain, len(self._parsers) - 1
-        )
+        logger.info("Added parser for domain '%s' (position: %d)", domain, len(self._parsers) - 1)
 
     def get_plugin(self, contract_id: str) -> DomainPlugin | None:
         """Find the plugin that handles a contract ID.
@@ -97,9 +95,7 @@ class DomainRegistry:
                 if parser.can_handle(contract_id):
                     return self._plugins[name]
             except Exception:
-                logger.exception(
-                    "Parser error in domain '%s' for contract '%s'", name, contract_id
-                )
+                logger.exception("Parser error in domain '%s' for contract '%s'", name, contract_id)
         logger.debug("No domain matched contract: %s", contract_id)
         return None
 
@@ -123,9 +119,7 @@ class DomainRegistry:
                         contract_id,
                     )
             except Exception:
-                logger.exception(
-                    "Parser error in domain '%s' for contract '%s'", name, contract_id
-                )
+                logger.exception("Parser error in domain '%s' for contract '%s'", name, contract_id)
         logger.debug("No domain matched contract: %s", contract_id)
         return None
 

@@ -50,7 +50,7 @@ class ImpliedProbResult:
     breeden_litz: float | None = None  # Breeden-Litzenberger PDF probability
     disagreement_std: float = 0.0  # Standard deviation across methods
     consensus: float = 0.5  # Weighted average of available methods
-    n_methods: int = 0    # Number of methods that produced results
+    n_methods: int = 0  # Number of methods that produced results
 
 
 class OptionsImpliedCalculator:
@@ -97,10 +97,7 @@ class OptionsImpliedCalculator:
             return None
 
         # Find calls nearest to target_lower and target_upper
-        calls = [
-            s for s in chain_summaries
-            if getattr(s, "option_type", "") == "call"
-        ]
+        calls = [s for s in chain_summaries if getattr(s, "option_type", "") == "call"]
         if len(calls) < 2:
             return None
 
@@ -336,7 +333,10 @@ class OptionsImpliedCalculator:
                 baw = BAWPricer()
                 tte_years = days_to_expiry / self._days_per_year
                 a_prob = baw.implied_probability(
-                    S=spot, target=target, T=tte_years, sigma=iv,
+                    S=spot,
+                    target=target,
+                    T=tte_years,
+                    sigma=iv,
                 )
             except Exception:
                 logger.debug("BAW pricing failed", exc_info=True)
@@ -353,15 +353,15 @@ class OptionsImpliedCalculator:
         # Build consensus
         probs: list[tuple[float, float]] = []  # (prob, weight)
         if z_prob is not None:
-            probs.append((z_prob, 1.0))     # Z-score is most reliable
+            probs.append((z_prob, 1.0))  # Z-score is most reliable
         if v_prob is not None:
-            probs.append((v_prob, 0.8))     # Vertical spread
+            probs.append((v_prob, 0.8))  # Vertical spread
         if t_prob is not None:
-            probs.append((t_prob, 0.5))     # Touch prob (upper bound)
+            probs.append((t_prob, 0.5))  # Touch prob (upper bound)
         if a_prob is not None:
-            probs.append((a_prob, 0.6))     # American option (BAW)
+            probs.append((a_prob, 0.6))  # American option (BAW)
         if bem_prob is not None:
-            probs.append((bem_prob, 0.7))   # Binary expected move
+            probs.append((bem_prob, 0.7))  # Binary expected move
 
         n_methods = len(probs)
         disagreement = 0.0

@@ -118,9 +118,7 @@ class CryptoDataStore:
         """
         path = self._path(asset, interval)
         if not path.exists():
-            return pd.DataFrame(
-                columns=["timestamp", "open", "high", "low", "close", "volume"]
-            )
+            return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
 
         df = pd.read_parquet(path)
         df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
@@ -152,7 +150,10 @@ class CryptoDataStore:
     # ── Generic parquet helpers ────────────────────────────
 
     def _save_df(
-        self, path: Path, new_df: pd.DataFrame, timestamp_col: str = "timestamp",
+        self,
+        path: Path,
+        new_df: pd.DataFrame,
+        timestamp_col: str = "timestamp",
     ) -> int:
         """Merge-save a DataFrame to parquet, deduplicating by timestamp."""
         if new_df.empty:
@@ -215,11 +216,17 @@ class CryptoDataStore:
         return self._save_df(self._funding_path(asset), df)
 
     def load_funding_rates(
-        self, asset: str, start: datetime | None = None, end: datetime | None = None,
+        self,
+        asset: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> pd.DataFrame:
         """Load funding rates. Columns: timestamp, rate."""
         return self._load_df(
-            self._funding_path(asset), ["timestamp", "rate"], start, end,
+            self._funding_path(asset),
+            ["timestamp", "rate"],
+            start,
+            end,
         )
 
     # ── Open interest ──────────────────────────────────────
@@ -237,11 +244,17 @@ class CryptoDataStore:
         return self._save_df(self._oi_path(asset), df)
 
     def load_open_interest(
-        self, asset: str, start: datetime | None = None, end: datetime | None = None,
+        self,
+        asset: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> pd.DataFrame:
         """Load open interest. Columns: timestamp, oi."""
         return self._load_df(
-            self._oi_path(asset), ["timestamp", "oi"], start, end,
+            self._oi_path(asset),
+            ["timestamp", "oi"],
+            start,
+            end,
         )
 
     # ── Implied vol ────────────────────────────────────────
@@ -259,11 +272,17 @@ class CryptoDataStore:
         return self._save_df(self._iv_path(asset), df)
 
     def load_iv(
-        self, asset: str, start: datetime | None = None, end: datetime | None = None,
+        self,
+        asset: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> pd.DataFrame:
         """Load IV history. Columns: timestamp, vol."""
         return self._load_df(
-            self._iv_path(asset), ["timestamp", "vol"], start, end,
+            self._iv_path(asset),
+            ["timestamp", "vol"],
+            start,
+            end,
         )
 
     # ── Macro series ───────────────────────────────────────
@@ -281,11 +300,17 @@ class CryptoDataStore:
         return self._save_df(self._macro_path(series_id), df)
 
     def load_macro(
-        self, series_id: str, start: datetime | None = None, end: datetime | None = None,
+        self,
+        series_id: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> pd.DataFrame:
         """Load macro series. Columns: timestamp, value."""
         return self._load_df(
-            self._macro_path(series_id), ["timestamp", "value"], start, end,
+            self._macro_path(series_id),
+            ["timestamp", "value"],
+            start,
+            end,
         )
 
     # ── Fear & Greed Index ──────────────────────────────────
@@ -307,13 +332,16 @@ class CryptoDataStore:
         return self._save_df(self._fear_greed_path(), df)
 
     def load_fear_greed(
-        self, start: datetime | None = None, end: datetime | None = None,
+        self,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> pd.DataFrame:
         """Load Fear & Greed data. Columns: timestamp, value, classification."""
         return self._load_df(
             self._fear_greed_path(),
             ["timestamp", "value", "classification"],
-            start, end,
+            start,
+            end,
         )
 
     # ── On-chain metrics ────────────────────────────────────
@@ -331,11 +359,17 @@ class CryptoDataStore:
         return self._save_df(self._onchain_path(metric), df)
 
     def load_onchain(
-        self, metric: str, start: datetime | None = None, end: datetime | None = None,
+        self,
+        metric: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> pd.DataFrame:
         """Load on-chain metric. Columns: timestamp, value."""
         return self._load_df(
-            self._onchain_path(metric), ["timestamp", "value"], start, end,
+            self._onchain_path(metric),
+            ["timestamp", "value"],
+            start,
+            end,
         )
 
     # ── Stablecoin supply ───────────────────────────────────
@@ -356,13 +390,16 @@ class CryptoDataStore:
         return self._save_df(self._stablecoin_path(), df)
 
     def load_stablecoin_supply(
-        self, start: datetime | None = None, end: datetime | None = None,
+        self,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> pd.DataFrame:
         """Load stablecoin supply. Columns: timestamp, total_supply_usd."""
         return self._load_df(
             self._stablecoin_path(),
             ["timestamp", "total_supply_usd"],
-            start, end,
+            start,
+            end,
         )
 
     # ── TVL (Total Value Locked) ────────────────────────────
@@ -383,11 +420,16 @@ class CryptoDataStore:
         return self._save_df(self._tvl_path(), df)
 
     def load_tvl(
-        self, start: datetime | None = None, end: datetime | None = None,
+        self,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> pd.DataFrame:
         """Load TVL data. Columns: timestamp, tvl_usd."""
         return self._load_df(
-            self._tvl_path(), ["timestamp", "tvl_usd"], start, end,
+            self._tvl_path(),
+            ["timestamp", "tvl_usd"],
+            start,
+            end,
         )
 
     # ── Options chain ──────────────────────────────────────
@@ -411,7 +453,10 @@ class CryptoDataStore:
         return self._save_df(self._options_chain_path(asset), df)
 
     def load_options_chain(
-        self, asset: str, start: datetime | None = None, end: datetime | None = None,
+        self,
+        asset: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
     ) -> pd.DataFrame:
         """Load options chain data.
 
@@ -420,7 +465,8 @@ class CryptoDataStore:
         return self._load_df(
             self._options_chain_path(asset),
             ["timestamp", "total_oi", "max_pain_strike", "net_gamma", "put_call_oi_ratio"],
-            start, end,
+            start,
+            end,
         )
 
     # ── Trades (raw tick data) ────────────────────────────
@@ -431,7 +477,9 @@ class CryptoDataStore:
         return trades_dir / f"{asset.upper()}_trades.parquet"
 
     def save_trades(
-        self, asset: str, trades: list[Any],
+        self,
+        asset: str,
+        trades: list[Any],
     ) -> int:
         """Save raw trade ticks to parquet, returns total rows.
 
@@ -482,7 +530,9 @@ class CryptoDataStore:
         return self._dir / f"{asset.upper()}_dollar_bars.parquet"
 
     def save_dollar_bars(
-        self, asset: str, bars: list[Any],
+        self,
+        asset: str,
+        bars: list[Any],
     ) -> int:
         """Save aggregated dollar bars to parquet, returns total rows.
 
@@ -545,7 +595,10 @@ class CryptoDataStore:
         return self._dir / f"coinmetrics_{asset.lower()}_{metric}.parquet"
 
     def save_coinmetrics(
-        self, asset: str, metric: str, points: list[CoinMetricsPoint],
+        self,
+        asset: str,
+        metric: str,
+        points: list[CoinMetricsPoint],
     ) -> int:
         """Save Coin Metrics data to parquet, returns total rows."""
         if not points:
@@ -569,7 +622,8 @@ class CryptoDataStore:
         return self._load_df(
             self._coinmetrics_path(asset, metric),
             ["timestamp", "value"],
-            start, end,
+            start,
+            end,
         )
 
     # ── CryptoQuant (exchange flows) ─────────────────────
@@ -578,7 +632,10 @@ class CryptoDataStore:
         return self._dir / f"exchange_flow_{asset.lower()}_{metric}.parquet"
 
     def save_exchange_flow(
-        self, asset: str, metric: str, points: list[ExchangeFlowPoint],
+        self,
+        asset: str,
+        metric: str,
+        points: list[ExchangeFlowPoint],
     ) -> int:
         """Save exchange flow data to parquet, returns total rows."""
         if not points:
@@ -602,5 +659,6 @@ class CryptoDataStore:
         return self._load_df(
             self._exchange_flow_path(asset, metric),
             ["timestamp", "value"],
-            start, end,
+            start,
+            end,
         )

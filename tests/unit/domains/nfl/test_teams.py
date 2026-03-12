@@ -18,10 +18,40 @@ class TestNormalizeTeam:
 
     def test_canonical_passthrough(self) -> None:
         """Canonical teams pass through unchanged."""
-        for team in ["ARI", "ATL", "BAL", "BUF", "CAR", "CHI", "CIN", "CLE",
-                     "DAL", "DEN", "DET", "GB", "HOU", "IND", "JAX", "KC",
-                     "LAC", "LAR", "LV", "MIA", "MIN", "NE", "NO", "NYG",
-                     "NYJ", "PHI", "PIT", "SEA", "SF", "TB", "TEN", "WAS"]:
+        for team in [
+            "ARI",
+            "ATL",
+            "BAL",
+            "BUF",
+            "CAR",
+            "CHI",
+            "CIN",
+            "CLE",
+            "DAL",
+            "DEN",
+            "DET",
+            "GB",
+            "HOU",
+            "IND",
+            "JAX",
+            "KC",
+            "LAC",
+            "LAR",
+            "LV",
+            "MIA",
+            "MIN",
+            "NE",
+            "NO",
+            "NYG",
+            "NYJ",
+            "PHI",
+            "PIT",
+            "SEA",
+            "SF",
+            "TB",
+            "TEN",
+            "WAS",
+        ]:
             assert normalize_team(team) == team
 
     def test_la_to_lar(self) -> None:
@@ -64,10 +94,39 @@ class TestTeamForDb:
 
     def test_canonical_passthrough(self) -> None:
         """Most canonical teams pass through unchanged."""
-        for team in ["ARI", "ATL", "BAL", "BUF", "CAR", "CHI", "CIN", "CLE",
-                     "DAL", "DEN", "DET", "GB", "HOU", "IND", "JAX", "KC",
-                     "LAC", "LV", "MIA", "MIN", "NE", "NO", "NYG",
-                     "NYJ", "PHI", "PIT", "SEA", "SF", "TB", "TEN", "WAS"]:
+        for team in [
+            "ARI",
+            "ATL",
+            "BAL",
+            "BUF",
+            "CAR",
+            "CHI",
+            "CIN",
+            "CLE",
+            "DAL",
+            "DEN",
+            "DET",
+            "GB",
+            "HOU",
+            "IND",
+            "JAX",
+            "KC",
+            "LAC",
+            "LV",
+            "MIA",
+            "MIN",
+            "NE",
+            "NO",
+            "NYG",
+            "NYJ",
+            "PHI",
+            "PIT",
+            "SEA",
+            "SF",
+            "TB",
+            "TEN",
+            "WAS",
+        ]:
             assert team_for_db(team) == team
 
     def test_historical_passthrough(self) -> None:

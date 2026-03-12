@@ -64,14 +64,16 @@ class EquitiesTrainerConfig:
     use_boruta: bool = True
     n_estimators: int = 500
     early_stopping_rounds: int = 50
-    xgb_params: dict[str, Any] = field(default_factory=lambda: {
-        "max_depth": 6,
-        "learning_rate": 0.05,
-        "subsample": 0.8,
-        "colsample_bytree": 0.8,
-        "reg_alpha": 0.1,
-        "reg_lambda": 1.5,
-    })
+    xgb_params: dict[str, Any] = field(
+        default_factory=lambda: {
+            "max_depth": 6,
+            "learning_rate": 0.05,
+            "subsample": 0.8,
+            "colsample_bytree": 0.8,
+            "reg_alpha": 0.1,
+            "reg_lambda": 1.5,
+        }
+    )
 
 
 class EquitiesModelTrainer:
@@ -152,9 +154,7 @@ class EquitiesModelTrainer:
             allow_set = set(allow)
             keep_cols = [c for c in feature_df.columns if c in allow_set]
             if len(keep_cols) < 10:
-                raise ValueError(
-                    f"Allowlist kept too few features ({len(keep_cols)})."
-                )
+                raise ValueError(f"Allowlist kept too few features ({len(keep_cols)}).")
             feature_df = feature_df[keep_cols]
             logger.info(
                 "Applied feature allowlist %s: %d -> %d features",
@@ -183,7 +183,10 @@ class EquitiesModelTrainer:
 
         logger.info(
             "Split: %d train, %d val_es, %d val_cal, %d test",
-            len(X_train), len(X_val_es), len(X_val_cal), len(X_test),
+            len(X_train),
+            len(X_val_es),
+            len(X_val_cal),
+            len(X_test),
         )
 
         # Replace inf with NaN -- XGBoost handles NaN natively
@@ -217,8 +220,10 @@ class EquitiesModelTrainer:
                 if not pre_test.empty:
                     current_regime = int(pre_test.iloc[-1])
                     regime_multipliers = self._compute_regime_weights(
-                        train_dates, regime_series,
-                        current_regime, cfg.regime_weight_alpha,
+                        train_dates,
+                        regime_series,
+                        current_regime,
+                        cfg.regime_weight_alpha,
                     )
                     sample_weights = sample_weights * regime_multipliers
 
@@ -256,7 +261,9 @@ class EquitiesModelTrainer:
                     mode="regression" if is_cross_sectional else "classification",
                 )
                 boruta_result = selector.run(
-                    X_train.values, y_train.values, feature_names=feature_names,
+                    X_train.values,
+                    y_train.values,
+                    feature_names=feature_names,
                 )
                 selected = boruta_result.selected
                 if len(selected) >= 10:
@@ -292,8 +299,12 @@ class EquitiesModelTrainer:
         if is_lambdarank and is_cross_sectional:
             logger.info("Step 6/8: Training LightGBM LambdaRank (NDCG)...")
             model = self._train_lambdarank(  # type: ignore[call-arg]
-                X_train, y_train, X_val_es, y_val_es,
-                sample_weights, list(feature_names),  # type: ignore[arg-type]
+                X_train,
+                y_train,
+                X_val_es,
+                y_val_es,
+                sample_weights,
+                list(feature_names),  # type: ignore[arg-type]
             )
         else:
             params = {
@@ -320,7 +331,11 @@ class EquitiesModelTrainer:
                 )
 
             self._fit_with_early_stopping(
-                model, X_train, y_train, X_val_es, y_val_es,
+                model,
+                X_train,
+                y_train,
+                X_val_es,
+                y_val_es,
                 sample_weight=sample_weights,
             )
 
@@ -346,8 +361,7 @@ class EquitiesModelTrainer:
 
         # Feature importance
         feature_importance = {
-            f: float(v)
-            for f, v in zip(feature_names, model.feature_importances_)
+            f: float(v) for f, v in zip(feature_names, model.feature_importances_)
         }
 
         # Save artifacts
@@ -429,6 +443,7 @@ class EquitiesModelTrainer:
         fred_macro: dict[str, pd.DataFrame] | None = None
         try:
             from sibyl.domains.shared.macro_provider import MacroDataProvider
+
             macro_provider = MacroDataProvider(data_dir="data/crypto")
             fred_macro = macro_provider.load() or None
         except Exception:
@@ -540,7 +555,9 @@ class EquitiesModelTrainer:
             if fwd_return.empty:
                 logger.warning(
                     "Skipping %s: no forward returns (len=%d, horizon=%d)",
-                    ticker, len(closes), horizon,
+                    ticker,
+                    len(closes),
+                    horizon,
                 )
                 continue
             ticker_returns[ticker] = fwd_return
@@ -563,7 +580,8 @@ class EquitiesModelTrainer:
                 prices_pit = prices[prices["date"] <= dt]
                 fund_pit = (
                     fundamentals[fundamentals["date"] <= dt]
-                    if not fundamentals.empty else fundamentals
+                    if not fundamentals.empty
+                    else fundamentals
                 )
                 _earn_pit = earnings[earnings["date"] <= dt] if not earnings.empty else earnings
 
@@ -664,6 +682,7 @@ class EquitiesModelTrainer:
                     grades_pit = grades_df[grades_df["date"] <= dt]
                     if not grades_pit.empty:
                         from sibyl.domains.equities.data.grades_fetcher import GradesFetcher
+
                         grades_signals = GradesFetcher.compute_grades_signals(
                             grades_pit.to_dict("records")
                         )
@@ -674,6 +693,7 @@ class EquitiesModelTrainer:
                     growth_pit = growth_df[growth_df["date"] <= dt]
                     if not growth_pit.empty:
                         from sibyl.domains.equities.data.growth_fetcher import GrowthFetcher
+
                         growth_signals = GrowthFetcher.compute_growth_signals(
                             growth_pit.to_dict("records")
                         )
@@ -682,9 +702,7 @@ class EquitiesModelTrainer:
                 # The extractor expects a flat dict with snake_case keys
                 # matching the ingestion store columns (pe, pb, roe, etc.).
                 fund_dict = (
-                    fund_pit.sort_values("date").iloc[-1].to_dict()
-                    if not fund_pit.empty
-                    else None
+                    fund_pit.sort_values("date").iloc[-1].to_dict() if not fund_pit.empty else None
                 )
 
                 # Merge earnings signals into the fundamentals dict
@@ -696,15 +714,9 @@ class EquitiesModelTrainer:
                     earn_signals = EarningsFetcher.compute_earnings_signals(
                         _earn_pit.to_dict("records"),
                     )
-                    fund_dict["earnings_surprise_avg"] = earn_signals[
-                        "avg_surprise_pct"
-                    ]
-                    fund_dict["earnings_surprise_streak"] = earn_signals[
-                        "surprise_streak"
-                    ]
-                    fund_dict["revenue_beat_rate"] = earn_signals[
-                        "revenue_beat_rate"
-                    ]
+                    fund_dict["earnings_surprise_avg"] = earn_signals["avg_surprise_pct"]
+                    fund_dict["earnings_surprise_streak"] = earn_signals["surprise_streak"]
+                    fund_dict["revenue_beat_rate"] = earn_signals["revenue_beat_rate"]
 
                 # Peer signals (v6)
                 peer_signals = None
@@ -737,8 +749,8 @@ class EquitiesModelTrainer:
                         if pe_values:
                             own_pe = fund_dict.get("pe") if fund_dict else None
                             if own_pe is not None and np.mean(pe_values) > 0:
-                                peer_signals["relative_valuation"] = (
-                                    float(own_pe) / np.mean(pe_values)
+                                peer_signals["relative_valuation"] = float(own_pe) / np.mean(
+                                    pe_values
                                 )
 
                 # Regime features (point-in-time, shared across tickers)
@@ -746,7 +758,9 @@ class EquitiesModelTrainer:
                 if regime_provider is not None:
                     try:
                         regime_feats = regime_provider.compute_at_date(
-                            spy_prices, sector_etf_dict, dt,
+                            spy_prices,
+                            sector_etf_dict,
+                            dt,
                         )
                     except Exception:
                         pass
@@ -775,7 +789,9 @@ class EquitiesModelTrainer:
                 except Exception:
                     logger.debug(
                         "Feature extraction failed for %s on %s, skipping",
-                        ticker, dt, exc_info=True,
+                        ticker,
+                        dt,
+                        exc_info=True,
                     )
                     continue
 
@@ -849,7 +865,9 @@ class EquitiesModelTrainer:
                 )
             logger.info(
                 "Cross-sectional target: mean=%.3f, std=%.3f, winsor=%.3f",
-                target.mean(), target.std(), self.config.target_winsor_pct,
+                target.mean(),
+                target.std(),
+                self.config.target_winsor_pct,
             )
         else:
             # Binary target: outperform cross-sectional median
@@ -866,14 +884,16 @@ class EquitiesModelTrainer:
 
         # Set multi-index (ticker, date) for temporal splitting
         feature_df.index = pd.MultiIndex.from_arrays(
-            [df["ticker"], df["date"]], names=["ticker", "date"],
+            [df["ticker"], df["date"]],
+            names=["ticker", "date"],
         )
         target.index = feature_df.index
 
         logger.info(
-            "Built feature matrix: %d samples, %d features, %d tickers, "
-            "target mean=%.3f",
-            len(feature_df), len(feature_cols), len(ticker_returns),
+            "Built feature matrix: %d samples, %d features, %d tickers, target mean=%.3f",
+            len(feature_df),
+            len(feature_cols),
+            len(ticker_returns),
             target.mean(),
         )
 
@@ -884,9 +904,16 @@ class EquitiesModelTrainer:
     # ------------------------------------------------------------------ #
 
     SECTOR_RELATIVE_BASES: list[str] = [
-        "pe_ratio", "pb_ratio", "ev_ebitda", "roic", "roe",
-        "gross_margin", "operating_margin", "debt_to_equity",
-        "revenue_growth_yoy", "ret_3m",
+        "pe_ratio",
+        "pb_ratio",
+        "ev_ebitda",
+        "roic",
+        "roe",
+        "gross_margin",
+        "operating_margin",
+        "debt_to_equity",
+        "revenue_growth_yoy",
+        "ret_3m",
     ]
 
     @staticmethod
@@ -942,8 +969,14 @@ class EquitiesModelTrainer:
         feature_df: pd.DataFrame,
         target: pd.Series,
     ) -> tuple[
-        pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame,
-        pd.Series, pd.Series, pd.Series, pd.Series,
+        pd.DataFrame,
+        pd.DataFrame,
+        pd.DataFrame,
+        pd.DataFrame,
+        pd.Series,
+        pd.Series,
+        pd.Series,
+        pd.Series,
     ]:
         """Walk-forward temporal split: train / val_es / val_cal / test.
 
@@ -1010,7 +1043,8 @@ class EquitiesModelTrainer:
 
             logger.info(
                 "Val split: %d val_es (60%%), %d val_cal (40%%)",
-                len(X_val_es), len(X_val_cal),
+                len(X_val_es),
+                len(X_val_cal),
             )
 
         return X_train, X_val_es, X_val_cal, X_test, y_train, y_val_es, y_val_cal, y_test
@@ -1036,7 +1070,9 @@ class EquitiesModelTrainer:
         weights = 2.0 ** (-days_ago / halflife_days)
         logger.info(
             "Sample weights: min=%.4f (%.0f days ago), max=%.4f",
-            weights.min(), days_ago.max(), weights.max(),
+            weights.min(),
+            days_ago.max(),
+            weights.max(),
         )
         return np.asarray(weights)
 
@@ -1076,7 +1112,10 @@ class EquitiesModelTrainer:
         n_same = int(np.sum(multipliers == 1.0))
         logger.info(
             "Regime weights: alpha=%.2f, %d/%d same-regime samples (regime=%d)",
-            alpha, n_same, len(train_dates), current_regime,
+            alpha,
+            n_same,
+            len(train_dates),
+            current_regime,
         )
         return multipliers
 
@@ -1150,7 +1189,8 @@ class EquitiesModelTrainer:
             )
         except Exception as e:
             logger.warning(
-                "LambdaRank early stopping failed (%s), retraining without", e,
+                "LambdaRank early stopping failed (%s), retraining without",
+                e,
             )
             model.fit(
                 X_train.values,
@@ -1179,14 +1219,16 @@ class EquitiesModelTrainer:
         """Try fitting with early stopping; fall back to plain fit on failure."""
         try:
             model.fit(
-                X_tr, y_tr,
+                X_tr,
+                y_tr,
                 eval_set=[(X_v, y_v)],
                 sample_weight=sample_weight,
                 verbose=False,
             )
         except Exception as e:
             logger.warning(
-                "Early stopping failed (%s), retraining without eval_set", e,
+                "Early stopping failed (%s), retraining without eval_set",
+                e,
             )
             model.set_params(early_stopping_rounds=None)
             model.fit(X_tr, y_tr, sample_weight=sample_weight, verbose=False)
@@ -1219,7 +1261,10 @@ class EquitiesModelTrainer:
             from sklearn.calibration import calibration_curve
 
             fraction_pos, mean_pred = calibration_curve(
-                y_test, probs, n_bins=5, strategy="uniform",
+                y_test,
+                probs,
+                n_bins=5,
+                strategy="uniform",
             )
             metrics["calibration_curve"] = {
                 "fraction_positive": [round(float(x), 4) for x in fraction_pos],
@@ -1273,9 +1318,13 @@ class EquitiesModelTrainer:
         logger.info(
             "Cross-sectional eval: Rank IC=%.4f (std=%.4f), IR=%.2f, "
             "hit=%.1f%%, L/S=%.4f, mono=%.2f, %d periods",
-            ic_result.rank_ic, ic_result.rank_ic_std, ic_result.rank_ic_ir,
-            ic_result.hit_rate * 100, ic_result.long_short_return,
-            ic_result.monotonicity, ic_result.n_periods,
+            ic_result.rank_ic,
+            ic_result.rank_ic_std,
+            ic_result.rank_ic_ir,
+            ic_result.hit_rate * 100,
+            ic_result.long_short_return,
+            ic_result.monotonicity,
+            ic_result.n_periods,
         )
 
         return metrics
@@ -1427,17 +1476,19 @@ class EquitiesModelTrainer:
                 norm_type = "sell"
             else:
                 norm_type = tt.lower()
-            txns.append({
-                "transaction_type": norm_type,
-                "title": str(row.get("title", "")),
-                "insider_name": str(row.get("insider_name", "")),
-                "date": str(row.get("date", ""))[:10],
-                "value": (
-                    float(row["value"])
-                    if "value" in row.index and pd.notna(row.get("value"))
-                    else 0.0
-                ),
-            })
+            txns.append(
+                {
+                    "transaction_type": norm_type,
+                    "title": str(row.get("title", "")),
+                    "insider_name": str(row.get("insider_name", "")),
+                    "date": str(row.get("date", ""))[:10],
+                    "value": (
+                        float(row["value"])
+                        if "value" in row.index and pd.notna(row.get("value"))
+                        else 0.0
+                    ),
+                }
+            )
 
         signals = InsiderFetcher.compute_insider_signals(txns)
 
@@ -1448,6 +1499,7 @@ class EquitiesModelTrainer:
 
         if buy_txns:
             from datetime import datetime as _dt
+
             buy_dates = []
             for b in buy_txns:
                 try:

@@ -24,14 +24,16 @@ def _write_price_parquet(path, n=200, start_price=50000.0):
     for i in range(n):
         ret = rng.normal(0.001, 0.02)
         price *= 1 + ret
-        rows.append({
-            "timestamp": datetime(2023, 1, 1, tzinfo=UTC) + timedelta(days=i),
-            "open": price * 0.999,
-            "high": price * 1.01,
-            "low": price * 0.99,
-            "close": price,
-            "volume": float(rng.uniform(100, 1000)),
-        })
+        rows.append(
+            {
+                "timestamp": datetime(2023, 1, 1, tzinfo=UTC) + timedelta(days=i),
+                "open": price * 0.999,
+                "high": price * 1.01,
+                "low": price * 0.99,
+                "close": price,
+                "volume": float(rng.uniform(100, 1000)),
+            }
+        )
     df = pd.DataFrame(rows)
     df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
     df.to_parquet(path, index=False)
@@ -55,7 +57,8 @@ class TestQueryPrices:
 
         # Only 2023 data: first 365 days start from 2023-01-01
         df = engine.query_prices(
-            "BTC", "1d",
+            "BTC",
+            "1d",
             start="2023-03-01",
             end="2023-06-01",
         )
@@ -97,7 +100,8 @@ class TestGenerateLabelsBatch:
         engine = DuckDBQueryEngine(tmp_path)
 
         labels = engine.generate_labels_batch(
-            "BTC", "1d",
+            "BTC",
+            "1d",
             strike_pcts=[0.95, 1.05],
             expiry_days=[3, 7],
             start_idx=90,
@@ -118,7 +122,8 @@ class TestGenerateLabelsBatch:
         engine = DuckDBQueryEngine(tmp_path)
 
         labels = engine.generate_labels_batch(
-            "BTC", "1d",
+            "BTC",
+            "1d",
             strike_pcts=[0.95, 1.05],
             expiry_days=[7],
             start_idx=90,
@@ -140,7 +145,11 @@ class TestGenerateLabelsBatch:
         start_idx = 90
 
         duck_labels = engine.generate_labels_batch(
-            "BTC", "1d", strike_pcts, expiry_days, start_idx,
+            "BTC",
+            "1d",
+            strike_pcts,
+            expiry_days,
+            start_idx,
         )
 
         # Python reference
@@ -205,10 +214,12 @@ class TestSupplementary:
     def test_query_funding(self, tmp_path):
         # Write funding parquet
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(hours=8 * i) for i in range(30)]
-        df = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "rate": np.random.default_rng(42).normal(0.0001, 0.0003, 30),
-        })
+        df = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "rate": np.random.default_rng(42).normal(0.0001, 0.0003, 30),
+            }
+        )
         df.to_parquet(tmp_path / "BTC_funding.parquet", index=False)
 
         engine = DuckDBQueryEngine(tmp_path)
@@ -219,10 +230,12 @@ class TestSupplementary:
 
     def test_query_macro(self, tmp_path):
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(20)]
-        df = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "value": [13.5 + i * 0.1 for i in range(20)],
-        })
+        df = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "value": [13.5 + i * 0.1 for i in range(20)],
+            }
+        )
         df.to_parquet(tmp_path / "macro_VIXCLS.parquet", index=False)
 
         engine = DuckDBQueryEngine(tmp_path)

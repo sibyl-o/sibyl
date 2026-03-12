@@ -191,7 +191,9 @@ class FeaturePSIMonitor:
             if len(vals) < self.n_bins:
                 logger.debug(
                     "PSI: feature %r has only %d values (< n_bins=%d), skipping",
-                    feat, len(vals), self.n_bins,
+                    feat,
+                    len(vals),
+                    self.n_bins,
                 )
                 continue
 
@@ -205,7 +207,8 @@ class FeaturePSIMonitor:
 
         logger.info(
             "PSI reference set: %d features, %d bins each",
-            len(self._feature_names), self.n_bins,
+            len(self._feature_names),
+            self.n_bins,
         )
 
     def _compute_bin_edges(self, vals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -343,13 +346,18 @@ class FeaturePSIMonitor:
 
             if len(actual_arr) == 0:
                 feature_results.append(
-                    FeaturePSI(feature_name=feat, psi=0.0, status="stable",
-                               n_bins=len(self._expected_fractions[feat]))
+                    FeaturePSI(
+                        feature_name=feat,
+                        psi=0.0,
+                        status="stable",
+                        n_bins=len(self._expected_fractions[feat]),
+                    )
                 )
                 continue
 
             psi_val = self._compute_feature_psi(
-                feat, actual_arr,
+                feat,
+                actual_arr,
                 self._bin_edges[feat],
                 self._expected_fractions[feat],
             )
@@ -369,16 +377,16 @@ class FeaturePSIMonitor:
             elif status == "moderate":
                 n_moderate += 1
 
-        is_drifting = (
-            n_significant >= self.alert_threshold and self.alert_threshold > 0
-        )
+        is_drifting = n_significant >= self.alert_threshold and self.alert_threshold > 0
 
         if is_drifting:
             top = sorted(feature_results, key=lambda f: f.psi, reverse=True)[:5]
             logger.warning(
                 "PSI drift detected: %d/%d features significant (alert_threshold=%d). "
                 "Top features: %s",
-                n_significant, len(feature_results), self.alert_threshold,
+                n_significant,
+                len(feature_results),
+                self.alert_threshold,
                 ", ".join(f"{r.feature_name}={r.psi:.3f}" for r in top),
             )
         elif n_moderate > 0:
@@ -479,14 +487,16 @@ class FeaturePSIMonitor:
             fracs_padded=fracs_padded,
             edge_lens=edge_lens,
             frac_lens=frac_lens,
-            params=np.array([
-                self.n_bins,
-                self.stable_threshold,
-                self.significant_threshold,
-                float(self.alert_threshold),
-                float(self.min_samples),
-                float(self._buffer_maxlen),
-            ]),
+            params=np.array(
+                [
+                    self.n_bins,
+                    self.stable_threshold,
+                    self.significant_threshold,
+                    float(self.alert_threshold),
+                    float(self.min_samples),
+                    float(self._buffer_maxlen),
+                ]
+            ),
         )
         logger.info("PSI reference saved to %s (%d features)", path, len(self._feature_names))
 
@@ -524,9 +534,7 @@ class FeaturePSIMonitor:
             monitor._bin_edges[feat] = edges_padded[i, : edge_lens[i]].copy()
             monitor._expected_fractions[feat] = fracs_padded[i, : frac_lens[i]].copy()
 
-        monitor._buffer = {
-            f: deque(maxlen=monitor._buffer_maxlen) for f in feature_names
-        }
+        monitor._buffer = {f: deque(maxlen=monitor._buffer_maxlen) for f in feature_names}
 
         logger.info("PSI reference loaded from %s (%d features)", path, len(feature_names))
         return monitor

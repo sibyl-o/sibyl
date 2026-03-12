@@ -99,9 +99,7 @@ class TestPublicRequests:
             200,
             json={
                 "error": [],
-                "result": {
-                    "XXBTZUSD": {"base": "XXBT", "quote": "ZUSD"}
-                },
+                "result": {"XXBTZUSD": {"base": "XXBT", "quote": "ZUSD"}},
             },
         )
         client._http = AsyncMock()
@@ -279,10 +277,24 @@ class TestPrivateRequests:
                 "error": [],
                 "result": {
                     "trades": {
-                        "T1": {"ordertxid": "O1", "pair": "XXBTZUSD", "type": "buy",
-                               "price": "50000", "vol": "1", "fee": "0", "time": 0},
-                        "T2": {"ordertxid": "O2", "pair": "XETHZUSD", "type": "sell",
-                               "price": "3000", "vol": "2", "fee": "0", "time": 0},
+                        "T1": {
+                            "ordertxid": "O1",
+                            "pair": "XXBTZUSD",
+                            "type": "buy",
+                            "price": "50000",
+                            "vol": "1",
+                            "fee": "0",
+                            "time": 0,
+                        },
+                        "T2": {
+                            "ordertxid": "O2",
+                            "pair": "XETHZUSD",
+                            "type": "sell",
+                            "price": "3000",
+                            "vol": "2",
+                            "fee": "0",
+                            "time": 0,
+                        },
                     }
                 },
             },

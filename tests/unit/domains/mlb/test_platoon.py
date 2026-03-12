@@ -24,16 +24,18 @@ def sample_game() -> dict:
 @pytest.fixture()
 def rosters_df() -> pd.DataFrame:
     """Roster with starters + 4 active home batters (2L, 1R, 1S)."""
-    return pd.DataFrame({
-        "season": [2025] * 8,
-        "team": ["NYY", "NYY", "NYY", "NYY", "NYY", "BOS", "BOS", "BOS"],
-        "player_id": [100, 1, 2, 3, 4, 200, 5, 6],
-        "full_name": ["SP1", "B1", "B2", "B3", "B4", "SP2", "B5", "B6"],
-        "position": ["SP", "1B", "SS", "CF", "3B", "SP", "LF", "2B"],
-        "bats": ["R", "L", "R", "L", "S", "L", "R", "R"],
-        "throws": ["R", "R", "R", "L", "R", "L", "R", "R"],
-        "status": ["Active"] * 8,
-    })
+    return pd.DataFrame(
+        {
+            "season": [2025] * 8,
+            "team": ["NYY", "NYY", "NYY", "NYY", "NYY", "BOS", "BOS", "BOS"],
+            "player_id": [100, 1, 2, 3, 4, 200, 5, 6],
+            "full_name": ["SP1", "B1", "B2", "B3", "B4", "SP2", "B5", "B6"],
+            "position": ["SP", "1B", "SS", "CF", "3B", "SP", "LF", "2B"],
+            "bats": ["R", "L", "R", "L", "S", "L", "R", "R"],
+            "throws": ["R", "R", "R", "L", "R", "L", "R", "R"],
+            "status": ["Active"] * 8,
+        }
+    )
 
 
 class TestPlatoonFeatureExtractor:
@@ -83,16 +85,18 @@ class TestPlatoonFeatureExtractor:
 
     def test_switch_hitters_counted_in_lhb_pct(self):
         """Switch hitters (S) count as LHB for platoon purposes."""
-        rosters = pd.DataFrame({
-            "season": [2025] * 5,
-            "team": ["NYY"] * 4 + ["BOS"],
-            "player_id": [100, 1, 2, 3, 200],
-            "full_name": ["SP1", "B1", "B2", "B3", "SP2"],
-            "position": ["SP", "1B", "SS", "CF", "SP"],
-            "bats": ["R", "S", "S", "R", "L"],
-            "throws": ["R", "R", "R", "R", "L"],
-            "status": ["Active"] * 5,
-        })
+        rosters = pd.DataFrame(
+            {
+                "season": [2025] * 5,
+                "team": ["NYY"] * 4 + ["BOS"],
+                "player_id": [100, 1, 2, 3, 200],
+                "full_name": ["SP1", "B1", "B2", "B3", "SP2"],
+                "position": ["SP", "1B", "SS", "CF", "SP"],
+                "bats": ["R", "S", "S", "R", "L"],
+                "throws": ["R", "R", "R", "R", "L"],
+                "status": ["Active"] * 5,
+            }
+        )
         game = {
             "home_team": "NYY",
             "away_team": "BOS",
@@ -117,16 +121,18 @@ class TestPlatoonFeatureExtractor:
 
     def test_platoon_advantage_positive_vs_rhp(self):
         """Away starter is RHP. Home has many LHB -> positive advantage."""
-        rosters = pd.DataFrame({
-            "season": [2025] * 6,
-            "team": ["NYY"] * 5 + ["BOS"],
-            "player_id": [100, 1, 2, 3, 4, 200],
-            "full_name": ["SP1", "B1", "B2", "B3", "B4", "SP2"],
-            "position": ["SP", "1B", "SS", "CF", "3B", "SP"],
-            "bats": ["R", "L", "L", "L", "R", "R"],
-            "throws": ["R", "R", "R", "L", "R", "R"],
-            "status": ["Active"] * 6,
-        })
+        rosters = pd.DataFrame(
+            {
+                "season": [2025] * 6,
+                "team": ["NYY"] * 5 + ["BOS"],
+                "player_id": [100, 1, 2, 3, 4, 200],
+                "full_name": ["SP1", "B1", "B2", "B3", "B4", "SP2"],
+                "position": ["SP", "1B", "SS", "CF", "3B", "SP"],
+                "bats": ["R", "L", "L", "L", "R", "R"],
+                "throws": ["R", "R", "R", "L", "R", "R"],
+                "status": ["Active"] * 6,
+            }
+        )
         game = {
             "home_team": "NYY",
             "away_team": "BOS",
@@ -157,16 +163,18 @@ class TestPlatoonFeatureExtractor:
     def test_starter_from_different_team_found_by_player_id(self):
         """Starter traded mid-season: not on current team in season roster,
         but findable by player_id alone via the fallback."""
-        rosters = pd.DataFrame({
-            "season": [2025, 2025, 2025],
-            "team": ["NYY", "BOS", "LAD"],
-            "player_id": [1, 200, 100],
-            "full_name": ["B1", "SP2", "SP1"],
-            "position": ["1B", "SP", "SP"],
-            "bats": ["L", "L", "R"],
-            "throws": ["R", "L", "R"],
-            "status": ["Active", "Active", "Active"],
-        })
+        rosters = pd.DataFrame(
+            {
+                "season": [2025, 2025, 2025],
+                "team": ["NYY", "BOS", "LAD"],
+                "player_id": [1, 200, 100],
+                "full_name": ["B1", "SP2", "SP1"],
+                "position": ["1B", "SP", "SP"],
+                "bats": ["L", "L", "R"],
+                "throws": ["R", "L", "R"],
+                "status": ["Active", "Active", "Active"],
+            }
+        )
         game = {
             "home_team": "NYY",
             "away_team": "BOS",

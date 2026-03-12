@@ -67,9 +67,7 @@ class MockTransport(httpx.AsyncBaseTransport):
         return self._responses.get(key, self._default)
 
 
-def _mock_response(
-    status_code: int = 200, json_data: dict | list | None = None
-) -> httpx.Response:
+def _mock_response(status_code: int = 200, json_data: dict | list | None = None) -> httpx.Response:
     """Create a real httpx.Response for use with MockTransport."""
     return httpx.Response(
         status_code=status_code,
@@ -810,9 +808,7 @@ class TestErrorHandling:
     async def test_422_insufficient_balance(self):
         """422 with 'insufficient' message -> InsufficientBalanceError."""
         client, transport = _make_client()
-        transport._default = _mock_response(
-            422, {"message": "insufficient buying power"}
-        )
+        transport._default = _mock_response(422, {"message": "insufficient buying power"})
 
         order = Order(
             order_id="low-balance",

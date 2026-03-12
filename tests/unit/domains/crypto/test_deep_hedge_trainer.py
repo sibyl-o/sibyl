@@ -30,29 +30,51 @@ def trainer():
 
 # ── Path simulation ───────────────────────────
 
+
 class TestHestonPaths:
     def test_shape(self, trainer):
         spots, vols = trainer.simulate_heston_paths(
-            n_paths=100, n_steps=20, spot=100.0,
-            v0=0.04, kappa=2.0, theta=0.04, sigma=0.3,
-            rho=-0.7, rate=0.05, dt=1 / 365,
+            n_paths=100,
+            n_steps=20,
+            spot=100.0,
+            v0=0.04,
+            kappa=2.0,
+            theta=0.04,
+            sigma=0.3,
+            rho=-0.7,
+            rate=0.05,
+            dt=1 / 365,
         )
         assert spots.shape == (100, 21)
         assert vols.shape == (100, 21)
 
     def test_positivity(self, trainer):
         spots, _ = trainer.simulate_heston_paths(
-            n_paths=500, n_steps=50, spot=100.0,
-            v0=0.04, kappa=2.0, theta=0.04, sigma=0.3,
-            rho=-0.7, rate=0.05, dt=1 / 365,
+            n_paths=500,
+            n_steps=50,
+            spot=100.0,
+            v0=0.04,
+            kappa=2.0,
+            theta=0.04,
+            sigma=0.3,
+            rho=-0.7,
+            rate=0.05,
+            dt=1 / 365,
         )
         assert np.all(spots > 0), "Spot prices must be positive"
 
     def test_vol_mean_reversion(self, trainer):
         _, vols = trainer.simulate_heston_paths(
-            n_paths=10000, n_steps=500, spot=100.0,
-            v0=0.01, kappa=5.0, theta=0.04, sigma=0.1,
-            rho=-0.5, rate=0.0, dt=1 / 365,
+            n_paths=10000,
+            n_steps=500,
+            spot=100.0,
+            v0=0.01,
+            kappa=5.0,
+            theta=0.04,
+            sigma=0.1,
+            rho=-0.5,
+            rate=0.0,
+            dt=1 / 365,
         )
         # With strong mean reversion (kappa=5), terminal vol should
         # approach theta=0.04
@@ -64,6 +86,7 @@ class TestHestonPaths:
 
 # ── Feature building ─────────────────────────
 
+
 class TestFeatures:
     def test_shape(self, trainer):
         n_paths, n_steps = 50, 20
@@ -72,9 +95,14 @@ class TestFeatures:
         positions = np.zeros((n_paths, n_steps))
         window_size = 5
         features = trainer.build_features(
-            spots, vols, positions,
-            strike=100.0, tte_initial=30 / 365, max_lots=10,
-            window_size=window_size, dt=1 / 365,
+            spots,
+            vols,
+            positions,
+            strike=100.0,
+            tte_initial=30 / 365,
+            max_lots=10,
+            window_size=window_size,
+            dt=1 / 365,
         )
         assert features.shape == (n_paths, n_steps, 8 * window_size)
 
@@ -85,15 +113,21 @@ class TestFeatures:
         vols = np.ones((n_paths, n_steps + 1)) * 0.04
         positions = np.zeros((n_paths, n_steps))
         features = trainer.build_features(
-            spots, vols, positions,
-            strike=105.0, tte_initial=30 / 365, max_lots=10,
-            window_size=3, dt=1 / 365,
+            spots,
+            vols,
+            positions,
+            strike=105.0,
+            tte_initial=30 / 365,
+            max_lots=10,
+            window_size=3,
+            dt=1 / 365,
         )
         # At t=0, windows w=1 and w=2 should be zero-padded
         assert np.all(features[:, 0, 8:] == 0.0)
 
 
 # ── CVaR loss ─────────────────────────────────
+
 
 class TestCVaRLoss:
     @skip_no_torch
@@ -117,12 +151,16 @@ class TestCVaRLoss:
 
 # ── Training ──────────────────────────────────
 
+
 class TestTraining:
     @skip_no_torch
     def test_returns_result_dict(self, trainer, tmp_path):
         result = trainer.train(
-            n_paths=200, n_steps=10, n_epochs=2,
-            batch_size=64, output_dir=str(tmp_path),
+            n_paths=200,
+            n_steps=10,
+            n_epochs=2,
+            batch_size=64,
+            output_dir=str(tmp_path),
         )
         assert "weights_path" in result
         assert "normalizer_path" in result
@@ -132,7 +170,9 @@ class TestTraining:
     @skip_no_torch
     def test_weights_exported(self, trainer, tmp_path):
         result = trainer.train(
-            n_paths=200, n_steps=10, n_epochs=2,
+            n_paths=200,
+            n_steps=10,
+            n_epochs=2,
             output_dir=str(tmp_path),
         )
         weights_path = Path(result["weights_path"])
@@ -146,8 +186,11 @@ class TestTraining:
     def test_small_convergence(self, trainer, tmp_path):
         """Train for enough epochs to verify loss decreases."""
         result = trainer.train(
-            n_paths=1000, n_steps=20, n_epochs=20,
-            batch_size=128, output_dir=str(tmp_path),
+            n_paths=1000,
+            n_steps=20,
+            n_epochs=20,
+            batch_size=128,
+            output_dir=str(tmp_path),
         )
         # Just verify it ran without error and produced finite CVaR
         assert math.isfinite(result["final_cvar"])
@@ -155,13 +198,17 @@ class TestTraining:
 
 # ── Export ────────────────────────────────────
 
+
 class TestExport:
     @skip_no_torch
     def test_json_schema_matches_ocaml(self, trainer, tmp_path):
         """Verify exported JSON matches OCaml Nn_inference.load schema."""
         result = trainer.train(
-            n_paths=100, n_steps=5, n_epochs=1,
-            window_size=3, output_dir=str(tmp_path),
+            n_paths=100,
+            n_steps=5,
+            n_epochs=1,
+            window_size=3,
+            output_dir=str(tmp_path),
         )
         with open(result["weights_path"]) as f:
             data = json.load(f)
@@ -179,8 +226,11 @@ class TestExport:
     @skip_no_torch
     def test_normalizer_schema(self, trainer, tmp_path):
         result = trainer.train(
-            n_paths=100, n_steps=5, n_epochs=1,
-            window_size=3, output_dir=str(tmp_path),
+            n_paths=100,
+            n_steps=5,
+            n_epochs=1,
+            window_size=3,
+            output_dir=str(tmp_path),
         )
         with open(result["normalizer_path"]) as f:
             data = json.load(f)
@@ -193,8 +243,12 @@ class TestExport:
         """Verify dimension chain: input_dim → hidden1 → hidden2 → 1."""
         window_size = 5
         result = trainer.train(
-            n_paths=100, n_steps=5, n_epochs=1,
-            window_size=window_size, hidden1=32, hidden2=16,
+            n_paths=100,
+            n_steps=5,
+            n_epochs=1,
+            window_size=window_size,
+            hidden1=32,
+            hidden2=16,
             output_dir=str(tmp_path),
         )
         with open(result["weights_path"]) as f:
@@ -212,6 +266,7 @@ class TestExport:
 
 
 # ── Misc ──────────────────────────────────────
+
 
 class TestMisc:
     def test_hedge_pnl_no_cost(self, trainer):

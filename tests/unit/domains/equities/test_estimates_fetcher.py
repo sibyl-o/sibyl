@@ -131,10 +131,20 @@ class TestComputeEstimatesSignals:
 
     def test_downward_revision(self):
         estimates = [
-            {"estimated_eps_avg": 1.80, "estimated_revenue_avg": 85e9,
-             "number_of_analysts": 30, "estimated_eps_low": 1.6, "estimated_eps_high": 2.0},
-            {"estimated_eps_avg": 2.00, "estimated_revenue_avg": 90e9,
-             "number_of_analysts": 30, "estimated_eps_low": 1.8, "estimated_eps_high": 2.2},
+            {
+                "estimated_eps_avg": 1.80,
+                "estimated_revenue_avg": 85e9,
+                "number_of_analysts": 30,
+                "estimated_eps_low": 1.6,
+                "estimated_eps_high": 2.0,
+            },
+            {
+                "estimated_eps_avg": 2.00,
+                "estimated_revenue_avg": 90e9,
+                "number_of_analysts": 30,
+                "estimated_eps_low": 1.8,
+                "estimated_eps_high": 2.2,
+            },
         ]
         signals = EstimatesFetcher.compute_estimates_signals(estimates)
         assert signals["eps_revision_pct"] < 0

@@ -97,21 +97,13 @@ class CorrelationShockConfig:
         if self.n_sims < 100:
             raise ValueError(f"n_sims must be >= 100, got {self.n_sims}")
         if self.shock_multiplier < 1.0:
-            raise ValueError(
-                f"shock_multiplier must be >= 1.0, got {self.shock_multiplier}"
-            )
+            raise ValueError(f"shock_multiplier must be >= 1.0, got {self.shock_multiplier}")
         if not (0 < self.confidence_level < 1):
-            raise ValueError(
-                f"confidence_level must be in (0, 1), got {self.confidence_level}"
-            )
+            raise ValueError(f"confidence_level must be in (0, 1), got {self.confidence_level}")
         if self.elevated_var_threshold >= self.extreme_var_threshold:
-            raise ValueError(
-                "elevated_var_threshold must be < extreme_var_threshold"
-            )
+            raise ValueError("elevated_var_threshold must be < extreme_var_threshold")
         if self.min_observations < 2:
-            raise ValueError(
-                f"min_observations must be >= 2, got {self.min_observations}"
-            )
+            raise ValueError(f"min_observations must be >= 2, got {self.min_observations}")
 
 
 # ---------------------------------------------------------------------------

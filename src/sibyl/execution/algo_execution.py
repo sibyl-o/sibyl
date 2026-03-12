@@ -94,7 +94,9 @@ class TWAPExecutor:
         self._config = config or TWAPConfig()
 
     def schedule(
-        self, total_quantity: int, n_steps: int | None = None,
+        self,
+        total_quantity: int,
+        n_steps: int | None = None,
     ) -> list[TradeSlice]:
         """Compute a uniform execution schedule.
 
@@ -158,7 +160,9 @@ class VWAPExecutor:
         self._config = config or VWAPConfig()
 
     def schedule(
-        self, total_quantity: int, volume_profile: list[float],
+        self,
+        total_quantity: int,
+        volume_profile: list[float],
     ) -> list[TradeSlice]:
         """Compute a volume-weighted execution schedule.
 
@@ -314,9 +318,7 @@ class ISZeroExecutor:
         # Apply vol overlay
         if vol_profile is not None:
             valid_vols = [
-                vol_profile[k]
-                for k in range(min(N, len(vol_profile)))
-                if vol_profile[k] > 0
+                vol_profile[k] for k in range(min(N, len(vol_profile))) if vol_profile[k] > 0
             ]
             if valid_vols:
                 median_vol = float(np.median(valid_vols))

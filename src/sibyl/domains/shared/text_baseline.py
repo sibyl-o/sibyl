@@ -96,7 +96,7 @@ class TextBaselineExpert:
 
         Returns 0.5 if unfitted or no similar contracts found.
         """
-        if not self._fitted or self._vectorizer is None:
+        if not self._fitted or self._vectorizer is None or self._outcomes is None:
             return 0.5
 
         query_vec = self._vectorizer.transform([contract_title])
@@ -111,12 +111,13 @@ class TextBaselineExpert:
         valid_indices = np.where(mask)[0]
         if len(valid_indices) > self.config.k_neighbors:
             top_k_pos = np.argpartition(
-                sims[valid_indices], -self.config.k_neighbors,
-            )[-self.config.k_neighbors:]
+                sims[valid_indices],
+                -self.config.k_neighbors,
+            )[-self.config.k_neighbors :]
             valid_indices = valid_indices[top_k_pos]
 
         weights = sims[valid_indices]
-        outcomes = self._outcomes[valid_indices]
+        outcomes = self._outcomes[valid_indices]  # type: ignore[index]
 
         total_weight = weights.sum()
         if total_weight <= 0:

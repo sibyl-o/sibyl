@@ -73,7 +73,10 @@ class BetaCalibrator:
         self.a, self.b, self.c = float(result.x[0]), float(result.x[1]), float(result.x[2])
         logger.info(
             "Beta calibration fitted: a=%.4f, b=%.4f, c=%.4f (nll=%.4f)",
-            self.a, self.b, self.c, result.fun,
+            self.a,
+            self.b,
+            self.c,
+            result.fun,
         )
 
     # -- Transform -------------------------------------------------------------

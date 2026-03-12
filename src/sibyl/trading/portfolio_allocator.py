@@ -94,9 +94,7 @@ class BlackLittermanAllocator:
         self._views: dict[str, tuple[float, float]] = {}
 
         # Cached weights (updated on allocate())
-        self._weights: dict[str, float] = {
-            d: 1.0 / self._n for d in self._domains
-        }
+        self._weights: dict[str, float] = {d: 1.0 / self._n for d in self._domains}
 
         # Historical covariance (estimated or assumed)
         self._cov: np.ndarray = np.eye(self._n) * 0.01
@@ -141,10 +139,9 @@ class BlackLittermanAllocator:
             if len(domain_pnls) >= 2:
                 # Build covariance from realized P&L
                 min_len = min(len(v) for v in domain_pnls.values())
-                pnl_matrix = np.column_stack([
-                    domain_pnls.get(d, np.zeros(min_len))[:min_len]
-                    for d in self._domains
-                ])
+                pnl_matrix = np.column_stack(
+                    [domain_pnls.get(d, np.zeros(min_len))[:min_len] for d in self._domains]
+                )
                 raw_cov = np.cov(pnl_matrix, rowvar=False)
                 # Regularize
                 raw_cov += np.eye(self._n) * 1e-6
@@ -159,13 +156,15 @@ class BlackLittermanAllocator:
                     logger.info(
                         "Updated BL covariance from tracker "
                         "(%d domains, %d observations, denoised)",
-                        len(domain_pnls), min_len,
+                        len(domain_pnls),
+                        min_len,
                     )
                 else:
                     self._cov = raw_cov
                     logger.info(
                         "Updated BL covariance from tracker (%d domains, %d observations)",
-                        len(domain_pnls), min_len,
+                        len(domain_pnls),
+                        min_len,
                     )
         except Exception:
             logger.debug("Failed to update from tracker", exc_info=True)
@@ -188,8 +187,8 @@ class BlackLittermanAllocator:
         if self._views:
             n_views = len(self._views)
             P = np.zeros((n_views, self._n))  # Pick matrix
-            Q = np.zeros(n_views)              # View returns
-            omega_diag = np.zeros(n_views)     # View uncertainty
+            Q = np.zeros(n_views)  # View returns
+            omega_diag = np.zeros(n_views)  # View uncertainty
 
             for i, (domain, (edge, conf)) in enumerate(self._views.items()):
                 idx = self._domains.index(domain)
@@ -227,14 +226,10 @@ class BlackLittermanAllocator:
         else:
             constrained = np.full(self._n, 1.0 / self._n)
 
-        self._weights = {
-            d: float(constrained[i]) for i, d in enumerate(self._domains)
-        }
+        self._weights = {d: float(constrained[i]) for i, d in enumerate(self._domains)}
 
         eq_returns_dict = {d: float(pi[i]) for i, d in enumerate(self._domains)}
-        post_returns_dict = {
-            d: float(posterior_returns[i]) for i, d in enumerate(self._domains)
-        }
+        post_returns_dict = {d: float(posterior_returns[i]) for i, d in enumerate(self._domains)}
 
         logger.info(
             "BL allocation: %s (views=%d)",
@@ -262,10 +257,7 @@ class BlackLittermanAllocator:
         data = {
             "domains": self._domains,
             "weights": self._weights,
-            "views": {
-                d: {"edge": e, "confidence": c}
-                for d, (e, c) in self._views.items()
-            },
+            "views": {d: {"edge": e, "confidence": c} for d, (e, c) in self._views.items()},
             "cov": self._cov.tolist(),
             "config": {
                 "risk_aversion": self._config.risk_aversion,
@@ -316,7 +308,9 @@ class BlackLittermanAllocator:
                 total_accuracy = 0.0
                 for i, domain in enumerate(domains):
                     acc = getattr(
-                        tracker, "get_domain_accuracy", lambda d: None,
+                        tracker,
+                        "get_domain_accuracy",
+                        lambda d: None,
                     )(domain)
                     if acc is not None and acc > 0:
                         tracker_weights[i] = acc
@@ -341,7 +335,9 @@ class BlackLittermanAllocator:
                 total_accuracy = 0.0
                 for i, domain in enumerate(self._domains):
                     acc = getattr(
-                        self._tracker, "get_domain_accuracy", lambda d: None,
+                        self._tracker,
+                        "get_domain_accuracy",
+                        lambda d: None,
                     )(domain)
                     if acc is not None and acc > 0:
                         tracker_weights[i] = acc
@@ -474,9 +470,7 @@ class HRPAllocator:
         self._weights = w
 
         # Mean returns for reporting
-        mean_returns = {
-            d: float(np.mean(returns[d][:min_len])) for d in domains
-        }
+        mean_returns = {d: float(np.mean(returns[d][:min_len])) for d in domains}
 
         logger.info(
             "HRP allocation: %s",
@@ -530,7 +524,7 @@ class HRPAllocator:
 
             # Scale weights
             weights[start:mid] *= alpha
-            weights[mid:end] *= (1.0 - alpha)
+            weights[mid:end] *= 1.0 - alpha
 
             stack.append((start, mid))
             stack.append((mid, end))
@@ -688,8 +682,10 @@ class EntropyPoolingAllocator:
 
         if n_domains == 0:
             return AllocationResult(
-                weights={}, posterior_returns={},
-                equilibrium_returns={}, n_views=0,
+                weights={},
+                posterior_returns={},
+                equilibrium_returns={},
+                n_views=0,
             )
 
         if n_domains == 1:
@@ -704,9 +700,7 @@ class EntropyPoolingAllocator:
 
         # Build scenario matrix (T × N)
         min_len = min(len(returns[d]) for d in domains)
-        X = np.column_stack([
-            np.array(returns[d][:min_len]) for d in domains
-        ])
+        X = np.column_stack([np.array(returns[d][:min_len]) for d in domains])
         T, N = X.shape
 
         # Prior: equal weights (uniform distribution over scenarios)
@@ -776,8 +770,7 @@ class EntropyPoolingAllocator:
 
         K = len(H_rows)
         x0 = np.zeros(K)
-        result = sp_minimize(neg_dual, x0, method="L-BFGS-B",
-                             options={"maxiter": 200})
+        result = sp_minimize(neg_dual, x0, method="L-BFGS-B", options={"maxiter": 200})
 
         # Compute posterior weights
         scaled_lam = result.x * conf
@@ -824,7 +817,8 @@ class EntropyPoolingAllocator:
         )
 
     def _clip_and_renormalize(
-        self, weights: dict[str, float],
+        self,
+        weights: dict[str, float],
     ) -> dict[str, float]:
         """Clip weights to [min, max] and renormalize to 1.0.
 
@@ -833,16 +827,14 @@ class EntropyPoolingAllocator:
         """
         w = dict(weights)
         for _ in range(20):  # converges in 2-3 iterations typically
-            w = {d: max(self._min_weight, min(self._max_weight, v))
-                 for d, v in w.items()}
+            w = {d: max(self._min_weight, min(self._max_weight, v)) for d, v in w.items()}
             total = sum(w.values())
             if total <= 0:
                 n = len(w)
                 return {d: 1.0 / n for d in w}
             w = {d: v / total for d, v in w.items()}
             # Check convergence
-            if all(self._min_weight - 1e-9 <= v <= self._max_weight + 1e-9
-                   for v in w.values()):
+            if all(self._min_weight - 1e-9 <= v <= self._max_weight + 1e-9 for v in w.values()):
                 break
         return w
 

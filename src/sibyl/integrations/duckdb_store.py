@@ -78,9 +78,7 @@ class DuckDBQueryEngine:
         """
         path = self._parquet_path(asset, interval)
         if not Path(path).exists():
-            return pd.DataFrame(
-                columns=["timestamp", "open", "high", "low", "close", "volume"]
-            )
+            return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
 
         conditions = []
         params: list[Any] = []
@@ -116,9 +114,7 @@ class DuckDBQueryEngine:
         """
         path = self._parquet_path(asset, interval)
         if not Path(path).exists():
-            return pd.DataFrame(
-                columns=["timestamp", "open", "high", "low", "close", "volume"]
-            )
+            return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
 
         query = f"""
         SELECT * FROM (
@@ -164,9 +160,7 @@ class DuckDBQueryEngine:
         # Build UNION of all strike/expiry combos using LEAD()
         lead_cols = []
         for days in set(expiry_days):
-            lead_cols.append(
-                f"LEAD(close, {days}) OVER (ORDER BY timestamp) AS future_{days}d"
-            )
+            lead_cols.append(f"LEAD(close, {days}) OVER (ORDER BY timestamp) AS future_{days}d")
 
         leads = ", ".join(lead_cols)
         query = f"""
@@ -295,7 +289,5 @@ class DuckDBQueryEngine:
         path = self._parquet_path(asset, interval)
         if not Path(path).exists():
             return 0
-        result = self._conn.execute(
-            f"SELECT COUNT(*) FROM read_parquet('{path}')"
-        ).fetchone()
+        result = self._conn.execute(f"SELECT COUNT(*) FROM read_parquet('{path}')").fetchone()
         return result[0] if result else 0

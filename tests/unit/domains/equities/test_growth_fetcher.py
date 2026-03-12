@@ -75,22 +75,34 @@ class TestComputeGrowthSignals:
     def test_compounded_growth(self):
         """4 quarters of 10% growth = (1.1)^4 - 1 ≈ 46.4%."""
         growth_data = [
-            {"revenue_growth": 0.10, "eps_growth": 0.10, "fcf_growth": 0.10,
-             "operating_income_growth": 0.12}
+            {
+                "revenue_growth": 0.10,
+                "eps_growth": 0.10,
+                "fcf_growth": 0.10,
+                "operating_income_growth": 0.12,
+            }
             for _ in range(4)
         ]
         signals = GrowthFetcher.compute_growth_signals(growth_data)
-        expected = 1.1 ** 4 - 1  # ~0.4641
+        expected = 1.1**4 - 1  # ~0.4641
         assert abs(signals["revenue_growth_3y"] - expected) < 0.001
         assert abs(signals["eps_growth_3y"] - expected) < 0.001
 
     def test_margin_expansion(self):
         """Operating income growing faster than revenue = expanding margins."""
         growth_data = [
-            {"revenue_growth": 0.05, "operating_income_growth": 0.10,
-             "eps_growth": 0.08, "fcf_growth": 0.06},
-            {"revenue_growth": 0.04, "operating_income_growth": 0.08,
-             "eps_growth": 0.07, "fcf_growth": 0.05},
+            {
+                "revenue_growth": 0.05,
+                "operating_income_growth": 0.10,
+                "eps_growth": 0.08,
+                "fcf_growth": 0.06,
+            },
+            {
+                "revenue_growth": 0.04,
+                "operating_income_growth": 0.08,
+                "eps_growth": 0.07,
+                "fcf_growth": 0.05,
+            },
         ]
         signals = GrowthFetcher.compute_growth_signals(growth_data)
         # avg(0.10-0.05, 0.08-0.04) = avg(0.05, 0.04) = 0.045
@@ -98,9 +110,7 @@ class TestComputeGrowthSignals:
 
     def test_growth_stability(self):
         """Stable growth → high stability score."""
-        growth_data = [
-            {"revenue_growth": 0.10} for _ in range(8)
-        ]
+        growth_data = [{"revenue_growth": 0.10} for _ in range(8)]
         signals = GrowthFetcher.compute_growth_signals(growth_data)
         # std=0, so stability = 1 - 0/0.10 = 1.0
         assert signals["growth_stability"] == 1.0

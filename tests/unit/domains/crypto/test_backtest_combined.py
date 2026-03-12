@@ -26,23 +26,22 @@ def _generate_price_data(
 ) -> pd.DataFrame:
     """Generate synthetic OHLCV data for backtesting."""
     np.random.seed(42)
-    timestamps = [
-        datetime(2021, 6, 1, tzinfo=UTC) + timedelta(days=i)
-        for i in range(days)
-    ]
+    timestamps = [datetime(2021, 6, 1, tzinfo=UTC) + timedelta(days=i) for i in range(days)]
     prices = [start_price]
     for _ in range(days - 1):
         ret = np.random.normal(0.0005, 0.03)
         prices.append(prices[-1] * (1 + ret))
 
-    return pd.DataFrame({
-        "timestamp": pd.to_datetime(timestamps),
-        "open": prices,
-        "high": [p * 1.02 for p in prices],
-        "low": [p * 0.98 for p in prices],
-        "close": prices,
-        "volume": [1e9 + np.random.random() * 1e8 for _ in prices],
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(timestamps),
+            "open": prices,
+            "high": [p * 1.02 for p in prices],
+            "low": [p * 0.98 for p in prices],
+            "close": prices,
+            "volume": [1e9 + np.random.random() * 1e8 for _ in prices],
+        }
+    )
 
 
 def _run_mini_backtest() -> BacktestResult:

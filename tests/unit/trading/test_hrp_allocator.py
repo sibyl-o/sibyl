@@ -45,9 +45,7 @@ def three_domain_returns():
 
 
 class TestAllocate:
-    def test_allocate_returns_allocation_result(
-        self, allocator, three_domain_returns
-    ):
+    def test_allocate_returns_allocation_result(self, allocator, three_domain_returns):
         """allocate() returns an AllocationResult instance."""
         result = allocator.allocate(three_domain_returns)
         assert isinstance(result, AllocationResult)

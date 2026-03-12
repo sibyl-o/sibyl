@@ -163,66 +163,107 @@ class TestPluginContextSignals:
     def _mock_store(self):
         """Return a mock EquityDataStore with sample data."""
         mock = MagicMock()
-        mock.load_prices.return_value = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01", "2026-01-02"], utc=True),
-            "open": [150.0, 151.0], "high": [155.0, 156.0],
-            "low": [148.0, 149.0], "close": [153.0, 154.0],
-            "volume": [1e6, 1.2e6], "vwap": [152.0, 153.5],
-        })
-        mock.load_fundamentals.return_value = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "pe": [25.0],
-        })
-        mock.load_analyses.return_value = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "signal": [0.7], "confidence": [0.8],
-        })
-        mock.load_insider_txns.return_value = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "insider_name": ["Alice"], "title": ["CEO"],
-            "transaction_type": ["P-Purchase"],
-            "shares": [1000], "price": [150.0],
-            "value": [150_000.0], "shares_owned_after": [10_000],
-        })
+        mock.load_prices.return_value = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01", "2026-01-02"], utc=True),
+                "open": [150.0, 151.0],
+                "high": [155.0, 156.0],
+                "low": [148.0, 149.0],
+                "close": [153.0, 154.0],
+                "volume": [1e6, 1.2e6],
+                "vwap": [152.0, 153.5],
+            }
+        )
+        mock.load_fundamentals.return_value = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "pe": [25.0],
+            }
+        )
+        mock.load_analyses.return_value = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "signal": [0.7],
+                "confidence": [0.8],
+            }
+        )
+        mock.load_insider_txns.return_value = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "insider_name": ["Alice"],
+                "title": ["CEO"],
+                "transaction_type": ["P-Purchase"],
+                "shares": [1000],
+                "price": [150.0],
+                "value": [150_000.0],
+                "shares_owned_after": [10_000],
+            }
+        )
         mock.load_earnings.return_value = pd.DataFrame()
-        mock.load_news.return_value = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "title": ["Good news"], "source": ["Reuters"],
-            "description": ["desc"], "sentiment": [1.0], "keywords": ["tech"],
-        })
-        mock.load_institutional.return_value = pd.DataFrame({
-            "date": pd.to_datetime(["2025-12-31"], utc=True),
-            "institution_count": [120], "shares_held_total": [50_000_000],
-            "shares_change_pct": [5.0], "top10_concentration": [0.45],
-        })
-        mock.load_short_interest.return_value = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "short_interest": [10_000_000], "short_pct_float": [10.0],
-            "days_to_cover": [2.0], "short_change_pct": [5.0],
-        })
-        mock.load_estimates.return_value = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "estimated_eps_avg": [2.05], "estimated_revenue_avg": [1.1e11],
-            "number_of_analysts": [32], "eps_revision_pct": [3.5],
-        })
-        mock.load_options_flow.return_value = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "put_call_ratio": [0.8], "iv_percentile": [0.65],
-            "unusual_volume_flag": [1], "options_volume_ratio": [50000],
-        })
-        mock.load_congressional.return_value = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "representative": ["Pelosi"], "chamber": ["house"],
-            "transaction_type": ["purchase"],
-            "amount_range": ["$1,000,001 - $5,000,000"],
-        })
+        mock.load_news.return_value = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "title": ["Good news"],
+                "source": ["Reuters"],
+                "description": ["desc"],
+                "sentiment": [1.0],
+                "keywords": ["tech"],
+            }
+        )
+        mock.load_institutional.return_value = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2025-12-31"], utc=True),
+                "institution_count": [120],
+                "shares_held_total": [50_000_000],
+                "shares_change_pct": [5.0],
+                "top10_concentration": [0.45],
+            }
+        )
+        mock.load_short_interest.return_value = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "short_interest": [10_000_000],
+                "short_pct_float": [10.0],
+                "days_to_cover": [2.0],
+                "short_change_pct": [5.0],
+            }
+        )
+        mock.load_estimates.return_value = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "estimated_eps_avg": [2.05],
+                "estimated_revenue_avg": [1.1e11],
+                "number_of_analysts": [32],
+                "eps_revision_pct": [3.5],
+            }
+        )
+        mock.load_options_flow.return_value = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "put_call_ratio": [0.8],
+                "iv_percentile": [0.65],
+                "unusual_volume_flag": [1],
+                "options_volume_ratio": [50000],
+            }
+        )
+        mock.load_congressional.return_value = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "representative": ["Pelosi"],
+                "chamber": ["house"],
+                "transaction_type": ["purchase"],
+                "amount_range": ["$1,000,001 - $5,000,000"],
+            }
+        )
         return mock
 
     def test_insider_signals_is_dict_not_df(self, _mock_store) -> None:
         plugin = EquitiesDomainPlugin(config={"data_dir": "/tmp/eq_test"})
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
         with patch(
             "sibyl.domains.equities.data.store.EquityDataStore",
@@ -233,13 +274,19 @@ class TestPluginContextSignals:
         assert "insider_signals" in ctx
         assert isinstance(ctx["insider_signals"], dict)
         # Should have insider signal keys, not DataFrame columns
-        assert "net_insider_buys" in ctx["insider_signals"] or "n_transactions" in ctx["insider_signals"] or isinstance(ctx["insider_signals"], dict)
+        assert (
+            "net_insider_buys" in ctx["insider_signals"]
+            or "n_transactions" in ctx["insider_signals"]
+            or isinstance(ctx["insider_signals"], dict)
+        )
 
     def test_news_signals_computed(self, _mock_store) -> None:
         plugin = EquitiesDomainPlugin(config={"data_dir": "/tmp/eq_test"})
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
         with patch(
             "sibyl.domains.equities.data.store.EquityDataStore",
@@ -253,8 +300,10 @@ class TestPluginContextSignals:
     def test_institutional_signals_computed(self, _mock_store) -> None:
         plugin = EquitiesDomainPlugin(config={"data_dir": "/tmp/eq_test"})
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
         with patch(
             "sibyl.domains.equities.data.store.EquityDataStore",
@@ -268,8 +317,10 @@ class TestPluginContextSignals:
     def test_short_interest_signals_computed(self, _mock_store) -> None:
         plugin = EquitiesDomainPlugin(config={"data_dir": "/tmp/eq_test"})
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
         with patch(
             "sibyl.domains.equities.data.store.EquityDataStore",
@@ -283,8 +334,10 @@ class TestPluginContextSignals:
     def test_options_flow_computed(self, _mock_store) -> None:
         plugin = EquitiesDomainPlugin(config={"data_dir": "/tmp/eq_test"})
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
         with patch(
             "sibyl.domains.equities.data.store.EquityDataStore",
@@ -298,8 +351,10 @@ class TestPluginContextSignals:
     def test_congressional_signals_computed(self, _mock_store) -> None:
         plugin = EquitiesDomainPlugin(config={"data_dir": "/tmp/eq_test"})
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
         with patch(
             "sibyl.domains.equities.data.store.EquityDataStore",
@@ -313,8 +368,10 @@ class TestPluginContextSignals:
     def test_estimates_data_is_dict(self, _mock_store) -> None:
         plugin = EquitiesDomainPlugin(config={"data_dir": "/tmp/eq_test"})
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
         with patch(
             "sibyl.domains.equities.data.store.EquityDataStore",
@@ -330,8 +387,10 @@ class TestPluginContextSignals:
         """Context should have 'llm_analysis', not 'llm_analysis_raw'."""
         plugin = EquitiesDomainPlugin(config={"data_dir": "/tmp/eq_test"})
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
         with patch(
             "sibyl.domains.equities.data.store.EquityDataStore",
@@ -359,8 +418,10 @@ class TestPluginContextSignals:
 
         plugin = EquitiesDomainPlugin(config={"data_dir": "/tmp/eq_test"})
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
         with patch(
             "sibyl.domains.equities.data.store.EquityDataStore",
@@ -385,11 +446,16 @@ class TestPluginMacroDualKey:
     def test_context_has_separate_macro_keys(self) -> None:
         """get_prediction_context should produce 'macro' (DFs) and 'macro_bayesian' (flat)."""
         mock_store = MagicMock()
-        mock_store.load_prices.return_value = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01"], utc=True),
-            "open": [150.0], "high": [155.0], "low": [148.0],
-            "close": [153.0], "volume": [1e6],
-        })
+        mock_store.load_prices.return_value = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"], utc=True),
+                "open": [150.0],
+                "high": [155.0],
+                "low": [148.0],
+                "close": [153.0],
+                "volume": [1e6],
+            }
+        )
         mock_store.load_fundamentals.return_value = pd.DataFrame()
         mock_store.load_analyses.return_value = pd.DataFrame()
         mock_store.load_insider_txns.return_value = pd.DataFrame()
@@ -404,15 +470,21 @@ class TestPluginMacroDualKey:
         mock_store.load_financial_scores.return_value = pd.DataFrame()
 
         # Mock MacroDataProvider to return FRED DataFrames
-        mock_fred = {"VIXCLS": pd.DataFrame({
-            "timestamp": pd.to_datetime(["2026-01-01"], utc=True),
-            "value": [18.5],
-        })}
+        mock_fred = {
+            "VIXCLS": pd.DataFrame(
+                {
+                    "timestamp": pd.to_datetime(["2026-01-01"], utc=True),
+                    "value": [18.5],
+                }
+            )
+        }
 
         plugin = EquitiesDomainPlugin(config={"data_dir": "/tmp/eq_test"})
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
 
         with (
@@ -420,9 +492,7 @@ class TestPluginMacroDualKey:
                 "sibyl.domains.equities.data.store.EquityDataStore",
                 return_value=mock_store,
             ),
-            patch(
-                "sibyl.domains.shared.macro_provider.MacroDataProvider"
-            ) as MockProvider,
+            patch("sibyl.domains.shared.macro_provider.MacroDataProvider") as MockProvider,
         ):
             MockProvider.return_value.load.return_value = mock_fred
             MockProvider.latest_value.return_value = 18.5
@@ -454,23 +524,27 @@ class TestLoadMacroFeatures:
         """The 6 base features should be loaded from FRED."""
         mock_fred = {}
         for series_id in ["VIXCLS", "DGS10", "DGS2", "DTWEXBGS", "BAMLH0A0HYM2"]:
-            mock_fred[series_id] = pd.DataFrame({
+            mock_fred[series_id] = pd.DataFrame(
+                {
+                    "timestamp": pd.date_range("2025-01-01", periods=30, freq="B", tz="UTC"),
+                    "value": [20.0] * 30,
+                }
+            )
+        mock_fred["DBAA"] = pd.DataFrame(
+            {
                 "timestamp": pd.date_range("2025-01-01", periods=30, freq="B", tz="UTC"),
-                "value": [20.0] * 30,
-            })
-        mock_fred["DBAA"] = pd.DataFrame({
-            "timestamp": pd.date_range("2025-01-01", periods=30, freq="B", tz="UTC"),
-            "value": [5.5] * 30,
-        })
-        mock_fred["DAAA"] = pd.DataFrame({
-            "timestamp": pd.date_range("2025-01-01", periods=30, freq="B", tz="UTC"),
-            "value": [4.5] * 30,
-        })
+                "value": [5.5] * 30,
+            }
+        )
+        mock_fred["DAAA"] = pd.DataFrame(
+            {
+                "timestamp": pd.date_range("2025-01-01", periods=30, freq="B", tz="UTC"),
+                "value": [4.5] * 30,
+            }
+        )
 
         plugin = EquitiesDomainPlugin()
-        with patch(
-            "sibyl.domains.shared.macro_provider.MacroDataProvider"
-        ) as MockProvider:
+        with patch("sibyl.domains.shared.macro_provider.MacroDataProvider") as MockProvider:
             MockProvider.return_value.load.return_value = mock_fred
             MockProvider.latest_value.side_effect = lambda fred, sid, _: (
                 20.0 if sid in fred else None
@@ -486,17 +560,16 @@ class TestLoadMacroFeatures:
     def test_momentum_features_present(self) -> None:
         """Momentum features (vix_momentum, credit_momentum, yield_curve_momentum)."""
         mock_fred = {}
-        for sid in ["VIXCLS", "DGS10", "DGS2", "DTWEXBGS",
-                     "BAMLH0A0HYM2", "DBAA", "DAAA"]:
-            mock_fred[sid] = pd.DataFrame({
-                "timestamp": pd.date_range("2025-01-01", periods=30, freq="B", tz="UTC"),
-                "value": [10.0] * 30,
-            })
+        for sid in ["VIXCLS", "DGS10", "DGS2", "DTWEXBGS", "BAMLH0A0HYM2", "DBAA", "DAAA"]:
+            mock_fred[sid] = pd.DataFrame(
+                {
+                    "timestamp": pd.date_range("2025-01-01", periods=30, freq="B", tz="UTC"),
+                    "value": [10.0] * 30,
+                }
+            )
 
         plugin = EquitiesDomainPlugin()
-        with patch(
-            "sibyl.domains.shared.macro_provider.MacroDataProvider"
-        ) as MockProvider:
+        with patch("sibyl.domains.shared.macro_provider.MacroDataProvider") as MockProvider:
             MockProvider.return_value.load.return_value = mock_fred
             MockProvider.latest_value.side_effect = lambda fred, sid, _: (
                 10.0 if sid in fred else None
@@ -513,22 +586,25 @@ class TestLoadMacroFeatures:
         plugin = EquitiesDomainPlugin()
 
         mock_fred = {
-            "VIXCLS": pd.DataFrame({
-                "timestamp": pd.to_datetime(["2026-01-01"], utc=True),
-                "value": [15.0],
-            }),
-            "BAMLH0A0HYM2": pd.DataFrame({
-                "timestamp": pd.to_datetime(["2026-01-01"], utc=True),
-                "value": [4.2],
-            }),
+            "VIXCLS": pd.DataFrame(
+                {
+                    "timestamp": pd.to_datetime(["2026-01-01"], utc=True),
+                    "value": [15.0],
+                }
+            ),
+            "BAMLH0A0HYM2": pd.DataFrame(
+                {
+                    "timestamp": pd.to_datetime(["2026-01-01"], utc=True),
+                    "value": [4.2],
+                }
+            ),
         }
 
-        with patch(
-            "sibyl.domains.shared.macro_provider.MacroDataProvider"
-        ) as MockProvider:
+        with patch("sibyl.domains.shared.macro_provider.MacroDataProvider") as MockProvider:
             MockProvider.return_value.load.return_value = mock_fred
             MockProvider.latest_value.side_effect = lambda fred, sid, _: {
-                "VIXCLS": 15.0, "BAMLH0A0HYM2": 4.2,
+                "VIXCLS": 15.0,
+                "BAMLH0A0HYM2": 4.2,
             }.get(sid)
             MockProvider.change_value.return_value = None
             result = plugin._load_macro_features()

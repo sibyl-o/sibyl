@@ -83,8 +83,7 @@ class SettlementRiskConfig:
             )
         if self.observation_window_hours <= 0:
             raise ValueError(
-                f"observation_window_hours must be > 0, "
-                f"got {self.observation_window_hours}",
+                f"observation_window_hours must be > 0, got {self.observation_window_hours}",
             )
 
 
@@ -119,7 +118,8 @@ class SettlementRiskModel:
     """
 
     def __init__(
-        self, config: SettlementRiskConfig | None = None,
+        self,
+        config: SettlementRiskConfig | None = None,
     ) -> None:
         self._config = config or SettlementRiskConfig()
 
@@ -152,7 +152,9 @@ class SettlementRiskModel:
 
         # 2. Oracle basis risk: basis deviation relative to distance from strike
         oracle = self._oracle_basis_risk(
-            current_price, strike_price, volatility,
+            current_price,
+            strike_price,
+            volatility,
         )
 
         # 3. Timing risk: vol during observation window
@@ -160,16 +162,14 @@ class SettlementRiskModel:
 
         # 4. Convergence uncertainty: could the contract flip?
         convergence = self._convergence_uncertainty(
-            current_price, strike_price, volatility, hours_to_settlement,
+            current_price,
+            strike_price,
+            volatility,
+            hours_to_settlement,
         )
 
         # Composite: weighted average (proximity dominates)
-        composite = (
-            0.40 * proximity
-            + 0.15 * oracle
-            + 0.15 * timing
-            + 0.30 * convergence
-        )
+        composite = 0.40 * proximity + 0.15 * oracle + 0.15 * timing + 0.30 * convergence
         composite = max(0.0, min(1.0, composite))
 
         return SettlementRisk(
@@ -286,8 +286,12 @@ class SettlementRiskModel:
 
         # Expected price movement over remaining time
         # σ_remaining = vol_annual * sqrt(hours / 8760)
-        sigma_remaining = volatility * current_price * math.sqrt(
-            hours_to_settlement / 8760.0,
+        sigma_remaining = (
+            volatility
+            * current_price
+            * math.sqrt(
+                hours_to_settlement / 8760.0,
+            )
         )
 
         if sigma_remaining <= 0:

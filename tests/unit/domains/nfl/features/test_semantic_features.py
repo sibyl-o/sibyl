@@ -253,12 +253,8 @@ class TestHeuristicFallbacks:
         # 5 articles in last 24h, 10 total in 7 days → daily_avg = 10/7 ≈ 1.43
         # trend = 5 / 1.43 - 1 ≈ 2.5
         articles = [
-            (f"Article {i}", "body", 0.5, 0, now - timedelta(hours=i))
-            for i in range(5)
-        ] + [
-            (f"Old {i}", "body", 0.3, 0, now - timedelta(days=i + 1))
-            for i in range(5)
-        ]
+            (f"Article {i}", "body", 0.5, 0, now - timedelta(hours=i)) for i in range(5)
+        ] + [(f"Old {i}", "body", 0.3, 0, now - timedelta(days=i + 1)) for i in range(5)]
         mock_db.fetch_all.return_value = articles
 
         extractor = SemanticFeatureExtractor(db=mock_db, llm_backend="ollama")
@@ -348,16 +344,19 @@ class TestHeuristicFallbacks:
         now = datetime.now(UTC)
         mock_db.fetch_all.return_value = [
             ("Game preview", "QB is questionable with ankle injury", 0.3, 1, now),
-            ("Injury report", "Player is doubtful for Sunday", -0.2, 1,
-             now - timedelta(days=2)),
+            ("Injury report", "Player is doubtful for Sunday", -0.2, 1, now - timedelta(days=2)),
         ]
 
         extractor = SemanticFeatureExtractor(db=mock_db, llm_backend="ollama")
         features = extractor._extract_team_features("KC", 2025, 16)
 
         heuristic_keys = [
-            "media_buzz_trend", "injury_severity", "injury_ner_count",
-            "injury_ner_severity", "key_player_risk", "overreaction_indicator",
+            "media_buzz_trend",
+            "injury_severity",
+            "injury_ner_count",
+            "injury_ner_severity",
+            "key_player_risk",
+            "overreaction_indicator",
             "narrative_momentum",
         ]
         for key in heuristic_keys:

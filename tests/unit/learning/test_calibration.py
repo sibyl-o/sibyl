@@ -71,7 +71,9 @@ class TestAdjustedProb:
 
     def test_returns_posterior_mean_when_sufficient_observations(self):
         tracker = BayesianCalibrationTracker(
-            n_buckets=10, prior_strength=2.0, min_observations=10,
+            n_buckets=10,
+            prior_strength=2.0,
+            min_observations=10,
         )
         for _ in range(8):
             tracker.on_settlement(_event(predicted_prob=0.65, outcome=True))
@@ -82,7 +84,9 @@ class TestAdjustedProb:
 
     def test_well_calibrated_model_preserves_probs(self):
         tracker = BayesianCalibrationTracker(
-            n_buckets=10, prior_strength=2.0, min_observations=10,
+            n_buckets=10,
+            prior_strength=2.0,
+            min_observations=10,
         )
         for _ in range(65):
             tracker.on_settlement(_event(predicted_prob=0.65, outcome=True))

@@ -57,8 +57,7 @@ class GradesFetcher:
     def _require_key(self) -> str:
         if not self._api_key:
             raise ValueError(
-                "FMP_API_KEY is required. "
-                "Get a key at https://financialmodelingprep.com"
+                "FMP_API_KEY is required. Get a key at https://financialmodelingprep.com"
             )
         return self._api_key
 
@@ -96,13 +95,15 @@ class GradesFetcher:
 
         results = []
         for entry in data:
-            results.append({
-                "date": entry.get("date", ""),
-                "company": entry.get("symbol", ticker),
-                "grading_company": entry.get("gradingCompany", ""),
-                "previous_grade": entry.get("previousGrade", ""),
-                "new_grade": entry.get("newGrade", ""),
-            })
+            results.append(
+                {
+                    "date": entry.get("date", ""),
+                    "company": entry.get("symbol", ticker),
+                    "grading_company": entry.get("gradingCompany", ""),
+                    "previous_grade": entry.get("previousGrade", ""),
+                    "new_grade": entry.get("newGrade", ""),
+                }
+            )
 
         logger.info("Fetched %d grade records for %s", len(results), ticker)
         return results

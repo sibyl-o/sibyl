@@ -92,9 +92,7 @@ class BayesianExpert:
         self._random_effects = random_effects or {}
         self._diagnostics = diagnostics or {}
 
-    def predict_single(
-        self, features: dict[str, float], feature_names: list[str]
-    ) -> float:
+    def predict_single(self, features: dict[str, float], feature_names: list[str]) -> float:
         """Single prediction: sigmoid(X @ β_draws.T).mean().
 
         Parameters
@@ -179,9 +177,7 @@ class BayesianExpert:
     def is_fitted(self) -> bool:
         """True if posterior draws are loaded."""
         return (
-            self._intercept_draws is not None
-            and self._coef_draws is not None
-            and self._n_draws > 0
+            self._intercept_draws is not None and self._coef_draws is not None and self._n_draws > 0
         )
 
     @property
@@ -254,9 +250,7 @@ class BayesianExpert:
         # Build random effects dict
         random_effects: dict[str, dict[str, list[float]]] = {}
         for group_var, levels in self._random_effects.items():
-            random_effects[group_var] = {
-                level: draws.tolist() for level, draws in levels.items()
-            }
+            random_effects[group_var] = {level: draws.tolist() for level, draws in levels.items()}
 
         artifact: dict[str, Any] = {
             "model_type": self._model_type,
@@ -274,7 +268,9 @@ class BayesianExpert:
 
         logger.info(
             "BayesianExpert saved to %s (%d draws, %d features)",
-            p, self._n_draws, len(self._feature_names),
+            p,
+            self._n_draws,
+            len(self._feature_names),
         )
 
     @classmethod
@@ -299,16 +295,12 @@ class BayesianExpert:
             try:
                 artifact = json.load(f)
             except json.JSONDecodeError as exc:
-                raise ValueError(
-                    f"Invalid JSON in {artifact_path}: {exc}"
-                ) from exc
+                raise ValueError(f"Invalid JSON in {artifact_path}: {exc}") from exc
 
         # Schema validation
         missing = cls._REQUIRED_KEYS - set(artifact.keys())
         if missing:
-            raise ValueError(
-                f"posterior.json missing required keys: {missing}"
-            )
+            raise ValueError(f"posterior.json missing required keys: {missing}")
         if not isinstance(artifact["feature_names"], list):
             raise ValueError("feature_names must be a list")
         if not isinstance(artifact["fixed_effects"], dict):
@@ -323,12 +315,14 @@ class BayesianExpert:
         if max_rhat is not None and max_rhat > 1.05:
             logger.warning(
                 "Rhat > 1.05 (%s) in %s — MCMC may not have converged",
-                max_rhat, p,
+                max_rhat,
+                p,
             )
         if min_ess is not None and min_ess < 0.1:
             logger.warning(
                 "ESS ratio < 0.1 (%s) in %s — posterior draws may be unreliable",
-                min_ess, p,
+                min_ess,
+                p,
             )
 
         feature_names: list[str] = artifact["feature_names"]
@@ -344,8 +338,7 @@ class BayesianExpert:
         random_effects: dict[str, dict[str, np.ndarray]] = {}
         for group_var, levels in artifact.get("random_effects", {}).items():
             random_effects[group_var] = {
-                level: np.array(draws, dtype=np.float64)
-                for level, draws in levels.items()
+                level: np.array(draws, dtype=np.float64) for level, draws in levels.items()
             }
 
         expert = cls(
@@ -361,6 +354,9 @@ class BayesianExpert:
 
         logger.info(
             "BayesianExpert loaded from %s (%d draws, %d features, domain=%s)",
-            p, n_draws, len(feature_names), expert._domain,
+            p,
+            n_draws,
+            len(feature_names),
+            expert._domain,
         )
         return expert

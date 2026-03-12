@@ -81,7 +81,9 @@ class _MambaBlock(_BaseModule):  # type: ignore[valid-type, misc]
         # SSM parameters (input-dependent -- this is the "selective" part)
         # Project from d_inner to dt_rank + 2*d_state
         self.x_proj = nn.Linear(
-            d_inner, self.dt_rank + 2 * d_state, bias=False,
+            d_inner,
+            self.dt_rank + 2 * d_state,
+            bias=False,
         )
 
         # dt projection: dt_rank -> d_inner
@@ -89,9 +91,15 @@ class _MambaBlock(_BaseModule):  # type: ignore[valid-type, misc]
 
         # A parameter: (d_inner, d_state) -- initialized as log of negative values
         # A = -exp(A_log) ensures A is always negative (stable dynamics)
-        A = torch.arange(
-            1, d_state + 1, dtype=torch.float32,
-        ).unsqueeze(0).expand(d_inner, -1)
+        A = (
+            torch.arange(
+                1,
+                d_state + 1,
+                dtype=torch.float32,
+            )
+            .unsqueeze(0)
+            .expand(d_inner, -1)
+        )
         self.A_log = nn.Parameter(torch.log(A))
 
         # D parameter: skip connection (d_inner,)
@@ -117,7 +125,8 @@ class _MambaBlock(_BaseModule):  # type: ignore[valid-type, misc]
         # Compute input-dependent SSM parameters
         x_ssm = self.x_proj(x_branch)  # (B, L, dt_rank + 2*d_state)
         dt, B_param, C_param = x_ssm.split(
-            [self.dt_rank, self.d_state, self.d_state], dim=-1,
+            [self.dt_rank, self.d_state, self.d_state],
+            dim=-1,
         )
         dt = F.softplus(self.dt_proj(dt))  # (B, L, d_inner), positive
 
@@ -172,13 +181,15 @@ class _MambaBlock(_BaseModule):  # type: ignore[valid-type, misc]
 
         # B_bar = dt * B * x (input-dependent)
         # dt: (B,L,d_inner,1), B: (B,L,1,d_state), x: (B,L,d_inner,1)
-        B_bar = (
-            dt.unsqueeze(-1) * B.unsqueeze(2) * x.unsqueeze(-1)
-        )  # (B, L, d_inner, d_state)
+        B_bar = dt.unsqueeze(-1) * B.unsqueeze(2) * x.unsqueeze(-1)  # (B, L, d_inner, d_state)
 
         # Sequential scan
         h = torch.zeros(
-            batch, d_inner, d_state, device=x.device, dtype=x.dtype,
+            batch,
+            d_inner,
+            d_state,
+            device=x.device,
+            dtype=x.dtype,
         )
         ys = []
 
@@ -206,13 +217,10 @@ class _MambaNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         super().__init__()
         self.input_proj = nn.Linear(input_dim, d_model)
 
-        self.layers = nn.ModuleList([
-            _MambaBlock(d_model, d_inner, d_state, conv_kernel)
-            for _ in range(n_layers)
-        ])
-        self.norms = nn.ModuleList([
-            nn.LayerNorm(d_model) for _ in range(n_layers)
-        ])
+        self.layers = nn.ModuleList(
+            [_MambaBlock(d_model, d_inner, d_state, conv_kernel) for _ in range(n_layers)]
+        )
+        self.norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in range(n_layers)])
         self.dropout = nn.Dropout(dropout)
 
         self.output_head = nn.Sequential(
@@ -297,9 +305,7 @@ class MambaCryptoModel:
         _check_torch()
 
         if not self._fitted:
-            raise RuntimeError(
-                "MambaCryptoModel has not been trained. Call train() first."
-            )
+            raise RuntimeError("MambaCryptoModel has not been trained. Call train() first.")
 
         single = X_seq.ndim == 2
         if single:

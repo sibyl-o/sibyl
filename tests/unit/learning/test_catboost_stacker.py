@@ -62,7 +62,11 @@ class TestInit:
 
     def test_custom_params(self):
         s = CatBoostMetaStacker(
-            n_estimators=100, max_depth=3, lr=0.05, seed=99, l2_leaf_reg=5.0,
+            n_estimators=100,
+            max_depth=3,
+            lr=0.05,
+            seed=99,
+            l2_leaf_reg=5.0,
         )
         assert not s.fitted
 
@@ -73,7 +77,9 @@ class TestInit:
 class TestExtractMetaFeatures:
     def test_basic(self):
         feats = CatBoostMetaStacker.extract_meta_features(
-            ml_prob=0.7, bs_prob=0.65, options_prob=0.72,
+            ml_prob=0.7,
+            bs_prob=0.65,
+            options_prob=0.72,
             full_output={
                 "ensemble_std": 0.05,
                 "prob_lower": 0.6,
@@ -90,7 +96,9 @@ class TestExtractMetaFeatures:
 
     def test_none_options(self):
         feats = CatBoostMetaStacker.extract_meta_features(
-            ml_prob=0.5, bs_prob=0.5, options_prob=None,
+            ml_prob=0.5,
+            bs_prob=0.5,
+            options_prob=None,
             full_output={},
         )
         assert np.isnan(feats["options_prob"])
@@ -98,7 +106,9 @@ class TestExtractMetaFeatures:
     def test_conformal_preferred(self):
         """Conformal interval should be preferred over Venn-ABERS."""
         feats = CatBoostMetaStacker.extract_meta_features(
-            ml_prob=0.5, bs_prob=0.5, options_prob=None,
+            ml_prob=0.5,
+            bs_prob=0.5,
+            options_prob=None,
             full_output={
                 "conformal_lower": 0.3,
                 "conformal_upper": 0.7,
@@ -110,7 +120,9 @@ class TestExtractMetaFeatures:
 
     def test_all_features_present(self):
         feats = CatBoostMetaStacker.extract_meta_features(
-            ml_prob=0.5, bs_prob=0.5, options_prob=0.5,
+            ml_prob=0.5,
+            bs_prob=0.5,
+            options_prob=0.5,
             full_output={},
         )
         assert set(feats.keys()) == set(_STACKER_FEATURES)
@@ -131,7 +143,8 @@ class TestFit:
         train_n = int(n * 0.8)
         s = CatBoostMetaStacker(n_estimators=100, max_depth=3, seed=42)
         s.fit(
-            meta_df.iloc[:train_n], labels[:train_n],
+            meta_df.iloc[:train_n],
+            labels[:train_n],
             eval_set=(meta_df.iloc[train_n:], labels[train_n:]),
         )
         assert s.fitted
@@ -149,9 +162,14 @@ class TestFit:
 class TestPredict:
     def test_predict_basic(self, fitted_stacker):
         feats = {
-            "ml_prob": 0.7, "bs_prob": 0.65, "options_prob": float("nan"),
-            "ensemble_std": 0.05, "interval_width": 0.2,
-            "time_to_expiry": 0.02, "vol": 0.55, "hmm_regime": 1,
+            "ml_prob": 0.7,
+            "bs_prob": 0.65,
+            "options_prob": float("nan"),
+            "ensemble_std": 0.05,
+            "interval_width": 0.2,
+            "time_to_expiry": 0.02,
+            "vol": 0.55,
+            "hmm_regime": 1,
         }
         prob = fitted_stacker.predict(feats)
         assert 0.01 <= prob <= 0.99
@@ -185,9 +203,14 @@ class TestSettlement:
     def test_on_settlement_caches(self, fitted_stacker):
         event = MagicMock()
         event.meta_features = {
-            "ml_prob": 0.7, "bs_prob": 0.6, "options_prob": float("nan"),
-            "ensemble_std": 0.05, "interval_width": 0.2,
-            "time_to_expiry": 0.02, "vol": 0.55, "hmm_regime": 1,
+            "ml_prob": 0.7,
+            "bs_prob": 0.6,
+            "options_prob": float("nan"),
+            "ensemble_std": 0.05,
+            "interval_width": 0.2,
+            "time_to_expiry": 0.02,
+            "vol": 0.55,
+            "hmm_regime": 1,
         }
         event.outcome = 1
         fitted_stacker.on_settlement(event)
@@ -205,7 +228,8 @@ class TestSettlement:
         for i in range(5):
             event = MagicMock()
             event.meta_features = {
-                "ml_prob": 0.5 + i * 0.01, "bs_prob": 0.5,
+                "ml_prob": 0.5 + i * 0.01,
+                "bs_prob": 0.5,
             }
             event.outcome = i % 2
             fitted_stacker.on_settlement(event)
@@ -253,11 +277,13 @@ class TestCustomFeatureNames:
         custom = ["ml_prob", "bs_prob", "vol"]
         rng = np.random.RandomState(42)
         n = 100
-        df = pd.DataFrame({
-            "ml_prob": rng.rand(n),
-            "bs_prob": rng.rand(n),
-            "vol": rng.rand(n) * 0.5 + 0.3,
-        })
+        df = pd.DataFrame(
+            {
+                "ml_prob": rng.rand(n),
+                "bs_prob": rng.rand(n),
+                "vol": rng.rand(n) * 0.5 + 0.3,
+            }
+        )
         labels = rng.randint(0, 2, n)
         stacker = CatBoostMetaStacker(n_estimators=50, feature_names=custom)
         stacker.fit(df, labels)
@@ -271,11 +297,13 @@ class TestCustomFeatureNames:
         custom = ["ml_prob", "bs_prob", "vol"]
         rng = np.random.RandomState(42)
         n = 100
-        df = pd.DataFrame({
-            "ml_prob": rng.rand(n),
-            "bs_prob": rng.rand(n),
-            "vol": rng.rand(n) * 0.5 + 0.3,
-        })
+        df = pd.DataFrame(
+            {
+                "ml_prob": rng.rand(n),
+                "bs_prob": rng.rand(n),
+                "vol": rng.rand(n) * 0.5 + 0.3,
+            }
+        )
         labels = rng.randint(0, 2, n)
         stacker = CatBoostMetaStacker(n_estimators=50, feature_names=custom)
         stacker.fit(df, labels)
@@ -295,11 +323,13 @@ class TestCustomFeatureNames:
         custom = ["ml_prob", "bs_prob", "vol"]
         rng = np.random.RandomState(42)
         n = 100
-        df = pd.DataFrame({
-            "ml_prob": rng.rand(n),
-            "bs_prob": rng.rand(n),
-            "vol": rng.rand(n) * 0.5 + 0.3,
-        })
+        df = pd.DataFrame(
+            {
+                "ml_prob": rng.rand(n),
+                "bs_prob": rng.rand(n),
+                "vol": rng.rand(n) * 0.5 + 0.3,
+            }
+        )
         labels = rng.randint(0, 2, n)
         stacker = CatBoostMetaStacker(n_estimators=50, feature_names=custom)
         stacker.fit(df, labels)

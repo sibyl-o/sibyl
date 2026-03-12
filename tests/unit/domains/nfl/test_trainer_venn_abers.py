@@ -78,15 +78,17 @@ class TestVennAbersSavedInTrainFlow:
         game_ids = list(range(100, 100 + n_train + n_val))
         seasons = [2023] * n_train + [2024] * n_val
 
-        games_df = pd.DataFrame({
-            "game_id": game_ids,
-            "season": seasons,
-            "week": list(range(1, n_train + 1)) + list(range(1, n_val + 1)),
-            "home_team": ["KC"] * (n_train + n_val),
-            "away_team": ["DEN"] * (n_train + n_val),
-            "home_score": np.random.randint(14, 35, n_train + n_val),
-            "away_score": np.random.randint(10, 30, n_train + n_val),
-        })
+        games_df = pd.DataFrame(
+            {
+                "game_id": game_ids,
+                "season": seasons,
+                "week": list(range(1, n_train + 1)) + list(range(1, n_val + 1)),
+                "home_team": ["KC"] * (n_train + n_val),
+                "away_team": ["DEN"] * (n_train + n_val),
+                "home_score": np.random.randint(14, 35, n_train + n_val),
+                "away_score": np.random.randint(10, 30, n_train + n_val),
+            }
+        )
         mock_db.fetch_dataframe.return_value = games_df
 
         features_df = pd.DataFrame(
@@ -97,16 +99,21 @@ class TestVennAbersSavedInTrainFlow:
 
         # Mock feature extraction to return synthetic features
         with patch.object(
-            NFLModelTrainer, "_extract_features_batch", return_value=features_df,
+            NFLModelTrainer,
+            "_extract_features_batch",
+            return_value=features_df,
         ):
             # Mock XGBoost
             mock_xgb_module = MagicMock()
 
             # Create mock models
             mock_classifier = MagicMock()
-            mock_classifier.predict_proba.return_value = np.column_stack([
-                np.random.rand(n_val), np.random.rand(n_val),
-            ])
+            mock_classifier.predict_proba.return_value = np.column_stack(
+                [
+                    np.random.rand(n_val),
+                    np.random.rand(n_val),
+                ]
+            )
             mock_classifier.feature_importances_ = np.ones(n_feat) / n_feat
 
             mock_regressor = MagicMock()

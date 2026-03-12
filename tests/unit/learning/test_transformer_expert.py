@@ -145,7 +145,11 @@ class TestTransformerXLNetwork:
         )
 
         cfg = TransformerXLConfig(
-            lookback=10, d_model=16, n_heads=2, n_layers=2, d_ff=32,
+            lookback=10,
+            d_model=16,
+            n_heads=2,
+            n_layers=2,
+            d_ff=32,
         )
         net = _TransformerXLNetwork(input_dim=8, config=cfg)
         x = torch.randn(4, 10, 8)
@@ -160,7 +164,11 @@ class TestTransformerXLNetwork:
         )
 
         cfg = TransformerXLConfig(
-            lookback=10, d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            lookback=10,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         net = _TransformerXLNetwork(input_dim=5, config=cfg)
         x = torch.randn(8, 10, 5)
@@ -175,7 +183,11 @@ class TestTransformerXLNetwork:
         )
 
         cfg = TransformerXLConfig(
-            lookback=10, d_model=16, n_heads=2, n_layers=2, d_ff=32,
+            lookback=10,
+            d_model=16,
+            n_heads=2,
+            n_layers=2,
+            d_ff=32,
         )
         net = _TransformerXLNetwork(input_dim=5, config=cfg)
         net.eval()
@@ -205,8 +217,14 @@ class TestTransformerXLExpert:
         )
 
         cfg = TransformerXLConfig(
-            lookback=10, d_model=16, n_heads=2, n_layers=1,
-            d_ff=32, n_epochs=3, batch_size=8, lr=1e-3,
+            lookback=10,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
+            n_epochs=3,
+            batch_size=8,
+            lr=1e-3,
         )
         expert = TransformerXLExpert(input_dim=5, config=cfg)
         assert not expert.is_fitted
@@ -242,8 +260,13 @@ class TestTransformerXLExpert:
         )
 
         cfg = TransformerXLConfig(
-            lookback=8, d_model=16, n_heads=2, n_layers=1,
-            d_ff=32, n_epochs=2, batch_size=8,
+            lookback=8,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
+            n_epochs=2,
+            batch_size=8,
         )
         expert = TransformerXLExpert(input_dim=4, config=cfg)
         X = np.random.default_rng(0).standard_normal((16, 8, 4)).astype(np.float32)
@@ -271,8 +294,13 @@ class TestTransformerXLExpert:
         )
 
         cfg = TransformerXLConfig(
-            lookback=8, d_model=16, n_heads=2, n_layers=1,
-            d_ff=32, n_epochs=2, batch_size=8,
+            lookback=8,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
+            n_epochs=2,
+            batch_size=8,
         )
         expert = TransformerXLExpert(input_dim=4, config=cfg)
         expert._fitted = True
@@ -296,7 +324,11 @@ class TestTransformerXLExpert:
         )
 
         cfg = TransformerXLConfig(
-            lookback=8, d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            lookback=8,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         expert = TransformerXLExpert(input_dim=4, config=cfg)
         expert._fitted = True
@@ -318,15 +350,20 @@ class TestTransformerXLTrainer:
         from sibyl.learning.transformer_trainer import TransformerXLTrainer
 
         rng = np.random.default_rng(42)
-        df = pd.DataFrame({
-            "as_of": pd.date_range("2024-01-01", periods=50, freq="h"),
-            "f1": rng.standard_normal(50),
-            "f2": rng.standard_normal(50),
-            "label": rng.integers(0, 2, size=50),
-        })
+        df = pd.DataFrame(
+            {
+                "as_of": pd.date_range("2024-01-01", periods=50, freq="h"),
+                "f1": rng.standard_normal(50),
+                "f2": rng.standard_normal(50),
+                "label": rng.integers(0, 2, size=50),
+            }
+        )
 
         X, y = TransformerXLTrainer._build_sequences(
-            df, ["f1", "f2"], "label", lookback=10,
+            df,
+            ["f1", "f2"],
+            "label",
+            lookback=10,
         )
         assert X.shape == (40, 10, 2)
         assert y.shape == (40,)
@@ -335,12 +372,14 @@ class TestTransformerXLTrainer:
         from sibyl.learning.transformer_trainer import TransformerXLTrainer
 
         rng = np.random.default_rng(42)
-        df = pd.DataFrame({
-            "as_of": pd.date_range("2024-01-01", periods=60, freq="h"),
-            "f1": rng.standard_normal(60),
-            "f2": rng.standard_normal(60),
-            "label": rng.integers(0, 2, size=60).astype(float),
-        })
+        df = pd.DataFrame(
+            {
+                "as_of": pd.date_range("2024-01-01", periods=60, freq="h"),
+                "f1": rng.standard_normal(60),
+                "f2": rng.standard_normal(60),
+                "label": rng.integers(0, 2, size=60).astype(float),
+            }
+        )
 
         trainer = TransformerXLTrainer()
         expert = trainer.train(
@@ -357,7 +396,5 @@ class TestTransformerXLTrainer:
             verbose=False,
         )
         assert expert.is_fitted
-        prob = expert.predict_single(
-            rng.standard_normal((5, 2)).astype(np.float32)
-        )
+        prob = expert.predict_single(rng.standard_normal((5, 2)).astype(np.float32))
         assert 0 <= prob <= 1

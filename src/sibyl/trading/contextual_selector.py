@@ -223,7 +223,10 @@ class ContextualStrategySelector(ThompsonStrategySelector):
     # -- Update ---------------------------------------------------------------
 
     def update(  # type: ignore[override]
-        self, strategy_name: str, reward: bool, context: dict[str, float] | None = None,
+        self,
+        strategy_name: str,
+        reward: bool,
+        context: dict[str, float] | None = None,
     ) -> None:
         """Update both Thompson posterior and LinUCB arm.
 
@@ -258,8 +261,7 @@ class ContextualStrategySelector(ThompsonStrategySelector):
             regime_state, domain_id, recent_win_rate
         """
         features = [
-            context.get(feat, _FEATURE_DEFAULTS.get(feat, 0.0))
-            for feat in CONTEXT_FEATURES
+            context.get(feat, _FEATURE_DEFAULTS.get(feat, 0.0)) for feat in CONTEXT_FEATURES
         ]
         return np.array(features, dtype=np.float64).reshape(-1, 1)
 
@@ -297,7 +299,10 @@ class ContextualStrategySelector(ThompsonStrategySelector):
             logger.debug("Contextual selector settlement update failed", exc_info=True)
 
     def record_trade_with_context(
-        self, contract_id: str, strategy_name: str, context: dict[str, float],
+        self,
+        contract_id: str,
+        strategy_name: str,
+        context: dict[str, float],
     ) -> None:
         """Record trade with context for later LinUCB update on settlement.
 
@@ -326,7 +331,9 @@ class ContextualStrategySelector(ThompsonStrategySelector):
         path.write_text(json.dumps(data, indent=2))
         logger.info(
             "Saved contextual selector to %s (%d arms, %d LinUCB arms)",
-            path, len(self._arms), len(self._linucb_arms),
+            path,
+            len(self._arms),
+            len(self._linucb_arms),
         )
 
     @classmethod

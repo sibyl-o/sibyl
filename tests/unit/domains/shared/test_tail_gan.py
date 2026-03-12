@@ -9,6 +9,7 @@ import pytest
 
 try:
     import torch  # noqa: F401
+
     HAS_TORCH = True
 except ImportError:
     HAS_TORCH = False
@@ -35,6 +36,7 @@ class TestTailGAN:
     def test_init(self):
         """TailGAN should initialize with default parameters."""
         from sibyl.domains.shared.tail_gan import TailGAN
+
         gan = TailGAN()
         assert gan.noise_dim == 16
         assert gan.hidden_dim == 64
@@ -43,6 +45,7 @@ class TestTailGAN:
     def test_fit_returns_self(self, tail_data):
         """fit() should return self for chaining."""
         from sibyl.domains.shared.tail_gan import TailGAN
+
         X, y = tail_data
         gan = TailGAN(n_epochs=5)
         result = gan.fit(X, y)
@@ -51,6 +54,7 @@ class TestTailGAN:
     def test_fit_creates_networks(self, tail_data):
         """After fit, generator and discriminator should exist."""
         from sibyl.domains.shared.tail_gan import TailGAN
+
         X, y = tail_data
         gan = TailGAN(n_epochs=5)
         gan.fit(X, y)
@@ -61,6 +65,7 @@ class TestTailGAN:
     def test_generate_shapes(self, tail_data):
         """Generated samples should have correct shapes."""
         from sibyl.domains.shared.tail_gan import TailGAN
+
         X, y = tail_data
         gan = TailGAN(n_epochs=5)
         gan.fit(X, y)
@@ -73,6 +78,7 @@ class TestTailGAN:
     def test_generate_labels_binary(self, tail_data):
         """Generated labels should be 0 or 1."""
         from sibyl.domains.shared.tail_gan import TailGAN
+
         X, y = tail_data
         gan = TailGAN(n_epochs=5)
         gan.fit(X, y)
@@ -83,6 +89,7 @@ class TestTailGAN:
     def test_generate_finite(self, tail_data):
         """Generated features should be finite (no NaN/inf)."""
         from sibyl.domains.shared.tail_gan import TailGAN
+
         X, y = tail_data
         gan = TailGAN(n_epochs=10)
         gan.fit(X, y)
@@ -93,6 +100,7 @@ class TestTailGAN:
     def test_generate_without_fit_raises(self):
         """generate() before fit() should raise RuntimeError."""
         from sibyl.domains.shared.tail_gan import TailGAN
+
         gan = TailGAN()
         with pytest.raises(RuntimeError, match="not been fit"):
             gan.generate(10)
@@ -100,6 +108,7 @@ class TestTailGAN:
     def test_save_load_roundtrip(self, tail_data, tmp_path):
         """Save/load should preserve generation capability."""
         from sibyl.domains.shared.tail_gan import TailGAN
+
         X, y = tail_data
         gan = TailGAN(n_epochs=5, random_state=42)
         gan.fit(X, y)
@@ -117,6 +126,7 @@ class TestTailGAN:
     def test_save_creates_files(self, tail_data, tmp_path):
         """save() should create the expected files."""
         from sibyl.domains.shared.tail_gan import TailGAN
+
         X, y = tail_data
         gan = TailGAN(n_epochs=5)
         gan.fit(X, y)
@@ -135,6 +145,7 @@ class TestTailGAN:
     def test_small_tail_subset_warning(self, caplog):
         """With < 10 tail samples, fit() should warn and skip."""
         from sibyl.domains.shared.tail_gan import TailGAN
+
         rng = np.random.default_rng(42)
         # Only 20 samples, 5% tail = 1 sample per side → skip
         X = rng.standard_normal((20, 5)).astype(np.float32)
@@ -146,6 +157,7 @@ class TestTailGAN:
     def test_nan_handling(self, tail_data):
         """NaN features should be handled gracefully during training."""
         from sibyl.domains.shared.tail_gan import TailGAN
+
         X, y = tail_data
         # Inject some NaNs
         X[10:15, 3] = np.nan
@@ -158,6 +170,7 @@ class TestTailGAN:
     def test_custom_parameters(self, tail_data):
         """Custom GAN parameters should be respected."""
         from sibyl.domains.shared.tail_gan import TailGAN
+
         X, y = tail_data
         gan = TailGAN(noise_dim=8, hidden_dim=32, n_epochs=3, batch_size=16)
         gan.fit(X, y)
@@ -167,6 +180,7 @@ class TestTailGAN:
     def test_tail_quantile_selection(self, tail_data):
         """Different tail quantiles should produce different-sized tail subsets."""
         from sibyl.domains.shared.tail_gan import TailGAN
+
         X, y = tail_data
         # With quantile=0.5, almost all data is "tail" → should still work
         gan = TailGAN(n_epochs=3)
@@ -181,4 +195,5 @@ class TestTailGANImportGuard:
     def test_check_torch_succeeds(self):
         """_check_torch should not raise when torch is available."""
         from sibyl.domains.shared.tail_gan import _check_torch
+
         _check_torch()  # Should not raise

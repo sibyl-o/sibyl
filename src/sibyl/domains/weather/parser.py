@@ -26,8 +26,18 @@ from sibyl.domains.base import ContractMetadata, ContractParser
 
 # Month abbreviation -> integer mapping.
 _MONTH_MAP: dict[str, int] = {
-    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
-    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+    "JAN": 1,
+    "FEB": 2,
+    "MAR": 3,
+    "APR": 4,
+    "MAY": 5,
+    "JUN": 6,
+    "JUL": 7,
+    "AUG": 8,
+    "SEP": 9,
+    "OCT": 10,
+    "NOV": 11,
+    "DEC": 12,
 }
 
 # Prefixes
@@ -84,7 +94,7 @@ class WeatherContractParser(ContractParser):
         uid = contract_id.upper()
         # Strip ForecastEx prefix for checking
         if uid.startswith(_FX_PREFIX):
-            uid = uid[len(_FX_PREFIX):]
+            uid = uid[len(_FX_PREFIX) :]
         return (
             uid.startswith(_HIGH_PREFIX)
             or uid.startswith(_LOW_PREFIX)
@@ -102,7 +112,7 @@ class WeatherContractParser(ContractParser):
         raw_id = contract_id
         ticker = contract_id
         if ticker.upper().startswith(_FX_PREFIX):
-            ticker = ticker[len(_FX_PREFIX):]
+            ticker = ticker[len(_FX_PREFIX) :]
 
         result: ContractMetadata | None = None
 
@@ -139,10 +149,15 @@ class WeatherContractParser(ContractParser):
         return year, f"{year}-{month:02d}-{int(dd):02d}"
 
     def _parse_temp(
-        self, m: re.Match[str], raw_id: str, contract_type: str,
+        self,
+        m: re.Match[str],
+        raw_id: str,
+        contract_type: str,
     ) -> ContractMetadata:
         year, target_date = self._parse_date(
-            m.group(1), m.group(2), m.group(3),
+            m.group(1),
+            m.group(2),
+            m.group(3),
         )
         city = m.group(4).upper()
         threshold = int(m.group(5))
@@ -161,10 +176,14 @@ class WeatherContractParser(ContractParser):
         )
 
     def _parse_snow(
-        self, m: re.Match[str], raw_id: str,
+        self,
+        m: re.Match[str],
+        raw_id: str,
     ) -> ContractMetadata:
         year, target_date = self._parse_date(
-            m.group(1), m.group(2), m.group(3),
+            m.group(1),
+            m.group(2),
+            m.group(3),
         )
         city = m.group(4).upper()
         threshold = float(m.group(5))
@@ -183,10 +202,14 @@ class WeatherContractParser(ContractParser):
         )
 
     def _parse_rain(
-        self, m: re.Match[str], raw_id: str,
+        self,
+        m: re.Match[str],
+        raw_id: str,
     ) -> ContractMetadata:
         year, target_date = self._parse_date(
-            m.group(1), m.group(2), m.group(3),
+            m.group(1),
+            m.group(2),
+            m.group(3),
         )
         city = m.group(4).upper()
         threshold = float(m.group(5))
@@ -205,10 +228,14 @@ class WeatherContractParser(ContractParser):
         )
 
     def _parse_wind(
-        self, m: re.Match[str], raw_id: str,
+        self,
+        m: re.Match[str],
+        raw_id: str,
     ) -> ContractMetadata:
         year, target_date = self._parse_date(
-            m.group(1), m.group(2), m.group(3),
+            m.group(1),
+            m.group(2),
+            m.group(3),
         )
         city = m.group(4).upper()
         threshold = int(m.group(5))

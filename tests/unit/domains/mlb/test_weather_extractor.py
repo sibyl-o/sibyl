@@ -43,17 +43,19 @@ def sample_game() -> dict:
 @pytest.fixture()
 def weather_df() -> pd.DataFrame:
     """Weather data covering NYY on 2025-07-10."""
-    return pd.DataFrame([
-        {
-            "game_date": date(2025, 7, 10),
-            "team": "NYY",
-            "temperature_f": 85.0,
-            "wind_speed_mph": 12.0,
-            "wind_direction_deg": 200.0,
-            "humidity_pct": 65.0,
-            "precip_prob": 15.0,
-        },
-    ])
+    return pd.DataFrame(
+        [
+            {
+                "game_date": date(2025, 7, 10),
+                "team": "NYY",
+                "temperature_f": 85.0,
+                "wind_speed_mph": 12.0,
+                "wind_direction_deg": 200.0,
+                "humidity_pct": 65.0,
+                "precip_prob": 15.0,
+            },
+        ]
+    )
 
 
 @pytest.fixture()
@@ -70,9 +72,7 @@ def dome_game() -> dict:
 
 
 class TestWeatherFeatureExtractor:
-    def test_basic_extraction_returns_all_7_features(
-        self, extractor, sample_game, weather_df
-    ):
+    def test_basic_extraction_returns_all_7_features(self, extractor, sample_game, weather_df):
         """Basic extraction returns all 7 expected features."""
         features = extractor.extract(sample_game, weather_df)
         expected = {
@@ -146,10 +146,36 @@ class TestWeatherFeatureExtractor:
     def test_all_30_teams_have_coordinates(self):
         """All 30 MLB teams have stadium coordinates."""
         expected_teams = {
-            "ARI", "ATL", "BAL", "BOS", "CHC", "CHW", "CIN", "CLE", "COL",
-            "DET", "HOU", "KC", "LAA", "LAD", "MIA", "MIL", "MIN", "NYM",
-            "NYY", "OAK", "PHI", "PIT", "SD", "SEA", "SF", "STL", "TB",
-            "TEX", "TOR", "WAS",
+            "ARI",
+            "ATL",
+            "BAL",
+            "BOS",
+            "CHC",
+            "CHW",
+            "CIN",
+            "CLE",
+            "COL",
+            "DET",
+            "HOU",
+            "KC",
+            "LAA",
+            "LAD",
+            "MIA",
+            "MIL",
+            "MIN",
+            "NYM",
+            "NYY",
+            "OAK",
+            "PHI",
+            "PIT",
+            "SD",
+            "SEA",
+            "SF",
+            "STL",
+            "TB",
+            "TEX",
+            "TOR",
+            "WAS",
         }
         assert set(_STADIUMS.keys()) == expected_teams
 
@@ -177,15 +203,19 @@ class TestWeatherFeatureExtractor:
 
     def test_precip_prob_clamped(self, extractor):
         """precip_prob is clamped to [0, 100]."""
-        df = pd.DataFrame([{
-            "game_date": date(2025, 7, 10),
-            "team": "NYY",
-            "temperature_f": 80.0,
-            "wind_speed_mph": 5.0,
-            "wind_direction_deg": 180.0,
-            "humidity_pct": 50.0,
-            "precip_prob": 150.0,  # above 100
-        }])
+        df = pd.DataFrame(
+            [
+                {
+                    "game_date": date(2025, 7, 10),
+                    "team": "NYY",
+                    "temperature_f": 80.0,
+                    "wind_speed_mph": 5.0,
+                    "wind_direction_deg": 180.0,
+                    "humidity_pct": 50.0,
+                    "precip_prob": 150.0,  # above 100
+                }
+            ]
+        )
         game = {"home_team": "NYY", "game_date": date(2025, 7, 10)}
         features = extractor.extract(game, df)
         assert features["precip_prob"] == 100.0
@@ -246,9 +276,7 @@ class TestWeatherFeatureExtractor:
                 return mock_response
 
         with patch("sibyl.domains.mlb.features.weather.httpx.get", return_value=MockResponse()):
-            result = WeatherFeatureExtractor.fetch_historical_weather(
-                "NYY", date(2025, 7, 10)
-            )
+            result = WeatherFeatureExtractor.fetch_historical_weather("NYY", date(2025, 7, 10))
 
         expected_keys = {
             "temperature_f",
@@ -269,9 +297,7 @@ class TestWeatherFeatureExtractor:
 
     def test_fetch_historical_weather_unknown_team(self):
         """fetch_historical_weather with unknown team returns all None."""
-        result = WeatherFeatureExtractor.fetch_historical_weather(
-            "ZZZ", date(2025, 7, 10)
-        )
+        result = WeatherFeatureExtractor.fetch_historical_weather("ZZZ", date(2025, 7, 10))
         for val in result.values():
             assert val is None
 
@@ -281,9 +307,7 @@ class TestWeatherFeatureExtractor:
             "sibyl.domains.mlb.features.weather.httpx.get",
             side_effect=httpx.HTTPError("Connection failed"),
         ):
-            result = WeatherFeatureExtractor.fetch_historical_weather(
-                "NYY", date(2025, 7, 10)
-            )
+            result = WeatherFeatureExtractor.fetch_historical_weather("NYY", date(2025, 7, 10))
         for val in result.values():
             assert val is None
 
@@ -309,15 +333,19 @@ class TestWeatherFeatureExtractor:
     def test_weather_df_date_mismatch_returns_nan(self, extractor):
         """Weather data for wrong date returns NaN."""
         game = {"home_team": "NYY", "game_date": date(2025, 7, 10)}
-        df = pd.DataFrame([{
-            "game_date": date(2025, 7, 11),  # wrong date
-            "team": "NYY",
-            "temperature_f": 80.0,
-            "wind_speed_mph": 5.0,
-            "wind_direction_deg": 180.0,
-            "humidity_pct": 50.0,
-            "precip_prob": 10.0,
-        }])
+        df = pd.DataFrame(
+            [
+                {
+                    "game_date": date(2025, 7, 11),  # wrong date
+                    "team": "NYY",
+                    "temperature_f": 80.0,
+                    "wind_speed_mph": 5.0,
+                    "wind_direction_deg": 180.0,
+                    "humidity_pct": 50.0,
+                    "precip_prob": 10.0,
+                }
+            ]
+        )
         features = extractor.extract(game, df)
         assert features["is_dome"] == 0.0
         assert math.isnan(features["temperature_f"])
@@ -342,6 +370,7 @@ class TestFetchTodayWeather:
         class MockResp:
             def raise_for_status(self):
                 pass
+
             def json(self):
                 return mock_response_data
 
@@ -349,8 +378,13 @@ class TestFetchTodayWeather:
             df = extractor.fetch_today_weather(["NYY"])
 
         expected_cols = {
-            "game_date", "team", "temperature_f", "wind_speed_mph",
-            "wind_direction_deg", "humidity_pct", "precip_prob",
+            "game_date",
+            "team",
+            "temperature_f",
+            "wind_speed_mph",
+            "wind_direction_deg",
+            "humidity_pct",
+            "precip_prob",
         }
         assert set(df.columns) == expected_cols
         assert len(df) == 1

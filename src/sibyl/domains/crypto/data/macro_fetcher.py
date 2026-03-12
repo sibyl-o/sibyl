@@ -35,8 +35,15 @@ logger = logging.getLogger(__name__)
 FRED_BASE = "https://api.stlouisfed.org"
 
 MACRO_SERIES = [
-    "VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF",
-    "T10Y2Y", "WALCL", "M2SL", "BAMLH0A0HYM2",
+    "VIXCLS",
+    "DTWEXBGS",
+    "DGS10",
+    "DGS2",
+    "DFF",
+    "T10Y2Y",
+    "WALCL",
+    "M2SL",
+    "BAMLH0A0HYM2",
 ]
 
 
@@ -88,7 +95,8 @@ class MacroFetcher:
 
         try:
             resp = await self._client.get(
-                "/fred/series/observations", params=params,
+                "/fred/series/observations",
+                params=params,
             )
             resp.raise_for_status()
             observations = resp.json().get("observations", [])

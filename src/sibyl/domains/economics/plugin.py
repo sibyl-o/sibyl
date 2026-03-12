@@ -101,6 +101,7 @@ class EconomicsDomainPlugin(DomainPlugin):
     def get_model(self) -> PredictionModel:
         if self._model is None:
             from sibyl.domains.economics.model import EconomicsPredictionModel
+
             self._model = EconomicsPredictionModel(model_dir=self._model_dir)
         return self._model
 
@@ -150,10 +151,13 @@ class EconomicsDomainPlugin(DomainPlugin):
                     ctx["consensus_data"] = {
                         "estimate": consensus.estimate,
                         "surprise_z": self._consensus_fetcher.compute_surprise_z(
-                            indicator, consensus.prior_actual, consensus.estimate,
+                            indicator,
+                            consensus.prior_actual,
+                            consensus.estimate,
                         ),
                         "revision_direction": self._consensus_fetcher.compute_revision_direction(
-                            consensus.prior_actual, None,
+                            consensus.prior_actual,
+                            None,
                         ),
                         "actual_vs_prior": consensus.prior_actual - consensus.estimate
                         if consensus.prior_actual
@@ -245,7 +249,8 @@ class EconomicsDomainPlugin(DomainPlugin):
 
                 treasury = (
                     self._consensus_fetcher.fetch_treasury_rates()
-                    if self._consensus_fetcher else None
+                    if self._consensus_fetcher
+                    else None
                 )
                 if treasury:
                     fmp_data["treasury_rates"] = treasury
@@ -340,8 +345,12 @@ class EconomicsDomainPlugin(DomainPlugin):
             },
             "fed_llm": {
                 "prefixes": [
-                    "fed_hawkish_", "fed_confidence", "fed_dissent_",
-                    "fed_data_", "fed_stance_", "fed_risk_",
+                    "fed_hawkish_",
+                    "fed_confidence",
+                    "fed_dissent_",
+                    "fed_data_",
+                    "fed_stance_",
+                    "fed_risk_",
                 ],
                 "min_count": 1,
                 "critical": False,

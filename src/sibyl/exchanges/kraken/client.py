@@ -186,7 +186,8 @@ class KrakenClient(MarketClient):
                     backoff = self._backoff_ms(attempt)
                     logger.warning(
                         "Public request error (attempt %d): %s",
-                        attempt + 1, e,
+                        attempt + 1,
+                        e,
                     )
                     await asyncio.sleep(backoff / 1000)
                     continue
@@ -240,7 +241,8 @@ class KrakenClient(MarketClient):
                     backoff = self._backoff_ms(attempt)
                     logger.warning(
                         "Private request error (attempt %d): %s",
-                        attempt + 1, e,
+                        attempt + 1,
+                        e,
                     )
                     await asyncio.sleep(backoff / 1000)
                     continue
@@ -270,7 +272,7 @@ class KrakenClient(MarketClient):
         import random
 
         base = base_ms or self._config.initial_backoff_ms
-        delay = base * (2 ** attempt)
+        delay = base * (2**attempt)
         jitter = random.randint(0, delay // 2)
         return int(delay + jitter)
 
@@ -318,7 +320,8 @@ class KrakenClient(MarketClient):
     async def get_order(self, order_id: str) -> Order:
         """Get current state of an order."""
         result = await self._private_request(
-            "/QueryOrders", data={"txid": order_id},
+            "/QueryOrders",
+            data={"txid": order_id},
         )
         if order_id not in result:
             raise ContractNotFoundError(f"Order {order_id} not found")
@@ -333,10 +336,7 @@ class KrakenClient(MarketClient):
     async def get_positions(self) -> list[Position]:
         """Get all open positions (margin positions on Kraken)."""
         result = await self._private_request("/OpenPositions")
-        return [
-            parse_position(pos.get("pair", pid), pos)
-            for pid, pos in result.items()
-        ]
+        return [parse_position(pos.get("pair", pid), pos) for pid, pos in result.items()]
 
     async def get_balance_cents(self) -> int:
         """Get USD equivalent balance in cents.
@@ -356,7 +356,8 @@ class KrakenClient(MarketClient):
     async def get_orderbook(self, contract_id: str) -> OrderBook:
         """Get order book for a trading pair."""
         result = await self._public_request(
-            "/Depth", params={"pair": contract_id, "count": 25},
+            "/Depth",
+            params={"pair": contract_id, "count": 25},
         )
         # Result is keyed by the pair name (may differ from input)
         book_data = next(iter(result.values())) if result else {}
@@ -365,7 +366,8 @@ class KrakenClient(MarketClient):
     async def get_market_data(self, contract_id: str) -> MarketData:
         """Get ticker data for a trading pair."""
         result = await self._public_request(
-            "/Ticker", params={"pair": contract_id},
+            "/Ticker",
+            params={"pair": contract_id},
         )
         ticker_data = next(iter(result.values())) if result else {}
         return parse_market_data(contract_id, ticker_data)
@@ -373,7 +375,8 @@ class KrakenClient(MarketClient):
     async def get_contract(self, contract_id: str) -> Contract:
         """Get asset pair info."""
         result = await self._public_request(
-            "/AssetPairs", params={"pair": contract_id},
+            "/AssetPairs",
+            params={"pair": contract_id},
         )
         if not result:
             raise ContractNotFoundError(f"Pair {contract_id} not found")

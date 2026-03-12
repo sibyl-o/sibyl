@@ -62,9 +62,7 @@ class TestPolymarketAuth:
 
         # Manually compute expected signature
         message = f"{ts}GET/book"
-        expected = hmac.new(
-            TEST_SECRET_RAW, message.encode("utf-8"), hashlib.sha256
-        )
+        expected = hmac.new(TEST_SECRET_RAW, message.encode("utf-8"), hashlib.sha256)
         expected_sig = base64.urlsafe_b64encode(expected.digest()).decode("utf-8")
 
         assert headers["POLY_SIGNATURE"] == expected_sig
@@ -76,9 +74,7 @@ class TestPolymarketAuth:
         headers = auth.sign("POST", "/order", body=body, timestamp=ts)
 
         message = f"{ts}POST/order{body}"
-        expected = hmac.new(
-            TEST_SECRET_RAW, message.encode("utf-8"), hashlib.sha256
-        )
+        expected = hmac.new(TEST_SECRET_RAW, message.encode("utf-8"), hashlib.sha256)
         expected_sig = base64.urlsafe_b64encode(expected.digest()).decode("utf-8")
 
         assert headers["POLY_SIGNATURE"] == expected_sig
@@ -91,9 +87,7 @@ class TestPolymarketAuth:
 
         # The replacement should happen in the message
         message = f'{ts}POST/order{{"key": "value"}}'
-        expected = hmac.new(
-            TEST_SECRET_RAW, message.encode("utf-8"), hashlib.sha256
-        )
+        expected = hmac.new(TEST_SECRET_RAW, message.encode("utf-8"), hashlib.sha256)
         expected_sig = base64.urlsafe_b64encode(expected.digest()).decode("utf-8")
 
         assert headers["POLY_SIGNATURE"] == expected_sig

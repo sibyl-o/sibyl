@@ -129,8 +129,8 @@ class PaperMarketClient(MarketClient):
         fee_per_contract_cents: int = 0,
         ioc_mode: bool = True,
         conservative_fill: bool = False,  # Item 5.3: require trade-through
-        trade_through_ticks: int = 1,     # Price must move N ticks beyond limit
-        latency_ms: int = 0,              # Simulated latency (0 = instant)
+        trade_through_ticks: int = 1,  # Price must move N ticks beyond limit
+        latency_ms: int = 0,  # Simulated latency (0 = instant)
     ):
         self._balance_cents = initial_balance_cents
         self._initial_balance_cents = initial_balance_cents
@@ -245,9 +245,7 @@ class PaperMarketClient(MarketClient):
         required_cents = order.price_cents * order.quantity
         if required_cents > self._balance_cents:
             order.status = OrderStatus.REJECTED
-            raise InsufficientBalanceError(
-                f"Need {required_cents}¢, have {self._balance_cents}¢"
-            )
+            raise InsufficientBalanceError(f"Need {required_cents}¢, have {self._balance_cents}¢")
 
         # Reserve funds
         self._balance_cents -= required_cents

@@ -92,7 +92,7 @@ class ModelServingClient:
 
         if self._server is not None:
             try:
-                return self._server.predict(
+                return self._server.predict(  # type: ignore[no-any-return]
                     domain,
                     model_name,
                     features,
@@ -121,7 +121,7 @@ class ModelServingClient:
 
         if self._server is not None:
             try:
-                return self._server.ensemble_predict(expert_requests)
+                return self._server.ensemble_predict(expert_requests)  # type: ignore[no-any-return]
             except Exception:
                 logger.debug("In-process ensemble_predict failed", exc_info=True)
                 return {}
@@ -135,7 +135,7 @@ class ModelServingClient:
             return None
 
         if self._server is not None:
-            return self._server.health_check()
+            return self._server.health_check()  # type: ignore[no-any-return]
 
         return None
 
@@ -145,6 +145,6 @@ class ModelServingClient:
             return []
 
         if self._server is not None:
-            return self._server.list_models()
+            return self._server.list_models()  # type: ignore[no-any-return]
 
         return []

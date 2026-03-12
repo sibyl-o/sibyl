@@ -29,29 +29,50 @@ DEFAULT_MARKETS = ["spreads", "totals", "h2h"]
 
 # Odds API full team name → nflreadr abbreviation
 ODDS_API_TEAM_MAP: dict[str, str] = {
-    "Arizona Cardinals": "ARI", "Atlanta Falcons": "ATL",
-    "Baltimore Ravens": "BAL", "Buffalo Bills": "BUF",
-    "Carolina Panthers": "CAR", "Chicago Bears": "CHI",
-    "Cincinnati Bengals": "CIN", "Cleveland Browns": "CLE",
-    "Dallas Cowboys": "DAL", "Denver Broncos": "DEN",
-    "Detroit Lions": "DET", "Green Bay Packers": "GB",
-    "Houston Texans": "HOU", "Indianapolis Colts": "IND",
-    "Jacksonville Jaguars": "JAX", "Kansas City Chiefs": "KC",
-    "Las Vegas Raiders": "LV", "Los Angeles Chargers": "LAC",
-    "Los Angeles Rams": "LAR", "Miami Dolphins": "MIA",
-    "Minnesota Vikings": "MIN", "New England Patriots": "NE",
-    "New Orleans Saints": "NO", "New York Giants": "NYG",
-    "New York Jets": "NYJ", "Philadelphia Eagles": "PHI",
-    "Pittsburgh Steelers": "PIT", "San Francisco 49ers": "SF",
-    "Seattle Seahawks": "SEA", "Tampa Bay Buccaneers": "TB",
-    "Tennessee Titans": "TEN", "Washington Commanders": "WAS",
+    "Arizona Cardinals": "ARI",
+    "Atlanta Falcons": "ATL",
+    "Baltimore Ravens": "BAL",
+    "Buffalo Bills": "BUF",
+    "Carolina Panthers": "CAR",
+    "Chicago Bears": "CHI",
+    "Cincinnati Bengals": "CIN",
+    "Cleveland Browns": "CLE",
+    "Dallas Cowboys": "DAL",
+    "Denver Broncos": "DEN",
+    "Detroit Lions": "DET",
+    "Green Bay Packers": "GB",
+    "Houston Texans": "HOU",
+    "Indianapolis Colts": "IND",
+    "Jacksonville Jaguars": "JAX",
+    "Kansas City Chiefs": "KC",
+    "Las Vegas Raiders": "LV",
+    "Los Angeles Chargers": "LAC",
+    "Los Angeles Rams": "LAR",
+    "Miami Dolphins": "MIA",
+    "Minnesota Vikings": "MIN",
+    "New England Patriots": "NE",
+    "New Orleans Saints": "NO",
+    "New York Giants": "NYG",
+    "New York Jets": "NYJ",
+    "Philadelphia Eagles": "PHI",
+    "Pittsburgh Steelers": "PIT",
+    "San Francisco 49ers": "SF",
+    "Seattle Seahawks": "SEA",
+    "Tampa Bay Buccaneers": "TB",
+    "Tennessee Titans": "TEN",
+    "Washington Commanders": "WAS",
 }
 
 # NFL regular season approximate start dates (Week 1 Thursday)
 NFL_SEASON_START = {
-    2018: "2018-09-06", 2019: "2019-09-05", 2020: "2020-09-10",
-    2021: "2021-09-09", 2022: "2022-09-08", 2023: "2023-09-07",
-    2024: "2024-09-05", 2025: "2025-09-04",
+    2018: "2018-09-06",
+    2019: "2019-09-05",
+    2020: "2020-09-10",
+    2021: "2021-09-09",
+    2022: "2022-09-08",
+    2023: "2023-09-07",
+    2024: "2024-09-05",
+    2025: "2025-09-04",
 }
 
 
@@ -161,10 +182,7 @@ class OddsIngester:
         self._validate_api_key()
         client = await self._get_client()
 
-        url = (
-            f"{self.config.base_url}/sports/{self.config.sport}"
-            f"/events/{event_id}/odds"
-        )
+        url = f"{self.config.base_url}/sports/{self.config.sport}/events/{event_id}/odds"
         params: dict[str, str] = {
             "apiKey": self.config.api_key,
             "regions": "us",
@@ -214,9 +232,7 @@ class OddsIngester:
         away_abbr = ODDS_API_TEAM_MAP.get(away_full)
 
         if not home_abbr or not away_abbr:
-            logger.warning(
-                "Unknown team name(s): %r / %r", home_full, away_full
-            )
+            logger.warning("Unknown team name(s): %r / %r", home_full, away_full)
             return fallback
 
         commence = str(event.get("commence_time", ""))
@@ -232,17 +248,13 @@ class OddsIngester:
             LIMIT 1
         """
         try:
-            result = self.db.fetch_one(
-                query, (home_abbr, away_abbr, commence, commence)
-            )
+            result = self.db.fetch_one(query, (home_abbr, away_abbr, commence, commence))
             if result:
                 return str(result[0])
         except Exception:
             logger.debug("Game ID resolution query failed", exc_info=True)
 
-        logger.debug(
-            "No game_id match for %s @ %s on %s", away_abbr, home_abbr, commence
-        )
+        logger.debug("No game_id match for %s @ %s on %s", away_abbr, home_abbr, commence)
         return fallback
 
     def _parse_odds_rows(
@@ -406,9 +418,7 @@ class OddsIngester:
         self._validate_api_key()
         client = await self._get_client()
 
-        url = (
-            f"{self.config.base_url}/historical/sports/{self.config.sport}/odds"
-        )
+        url = f"{self.config.base_url}/historical/sports/{self.config.sport}/odds"
         params: dict[str, str] = {
             "apiKey": self.config.api_key,
             "regions": "us",
@@ -442,9 +452,7 @@ class OddsIngester:
             )
             return []
         except httpx.RequestError as exc:
-            logger.warning(
-                "Request error fetching historical odds for %s: %s", date, exc
-            )
+            logger.warning("Request error fetching historical odds for %s: %s", date, exc)
             return []
 
     def _parse_historical_rows(
@@ -497,9 +505,7 @@ class OddsIngester:
 
                 for market in book.get("markets", []):
                     market_key = market.get("key", "")
-                    outcomes = {
-                        o["name"]: o for o in market.get("outcomes", [])
-                    }
+                    outcomes = {o["name"]: o for o in market.get("outcomes", [])}
 
                     if market_key == "spreads":
                         home_out = outcomes.get(home_team, {})
@@ -573,26 +579,20 @@ class OddsIngester:
             kickoff = pd.Timestamp(game["gameday"])
 
             for label, delta_days in [("opening", 7), ("closing", 1)]:
-                snapshot_date = (kickoff - timedelta(days=delta_days)).strftime(
-                    "%Y-%m-%d"
-                )
+                snapshot_date = (kickoff - timedelta(days=delta_days)).strftime("%Y-%m-%d")
 
                 if snapshot_date in dates_fetched:
                     continue
                 dates_fetched.add(snapshot_date)
 
-                captured_at = datetime.fromisoformat(
-                    f"{snapshot_date}T12:00:00+00:00"
-                )
+                captured_at = datetime.fromisoformat(f"{snapshot_date}T12:00:00+00:00")
 
                 events = await self.fetch_historical_odds(snapshot_date)
                 if not events:
                     await asyncio.sleep(1.0)
                     continue
 
-                rows = self._parse_historical_rows(
-                    events, label, captured_at
-                )
+                rows = self._parse_historical_rows(events, label, captured_at)
                 total_rows += len(rows)
 
                 if self.db is not None and rows:

@@ -57,18 +57,30 @@ def _make_kalshi_scan(*markets) -> CryptoScanSummary:
             contract_type=f"price_{direction}",
             raw_id=ticker,
             extra={
-                "asset": asset, "strike": strike, "direction": direction,
-                "expiry_year": 2026, "expiry_month": 2, "expiry_day": 25,
+                "asset": asset,
+                "strike": strike,
+                "direction": direction,
+                "expiry_year": 2026,
+                "expiry_month": 2,
+                "expiry_day": 25,
             },
         )
-        results.append(CryptoScanResult(
-            ticker=ticker, title=f"{asset} {direction} {strike}",
-            asset=asset, yes_bid=yes_bid, yes_ask=yes_ask,
-            volume=100, parsed=meta,
-        ))
+        results.append(
+            CryptoScanResult(
+                ticker=ticker,
+                title=f"{asset} {direction} {strike}",
+                asset=asset,
+                yes_bid=yes_bid,
+                yes_ask=yes_ask,
+                volume=100,
+                parsed=meta,
+            )
+        )
     return CryptoScanSummary(
-        events_searched=1, markets_found=len(results),
-        markets_parsed=len(results), markets=results,
+        events_searched=1,
+        markets_found=len(results),
+        markets_parsed=len(results),
+        markets=results,
     )
 
 
@@ -76,19 +88,27 @@ def _make_poly_scan(*markets) -> PolymarketCryptoScanSummary:
     """Build a PolymarketCryptoScanSummary from market specs."""
     results = []
     for asset, strike, yes_price in markets:
-        results.append(PolymarketCryptoScanResult(
-            condition_id=f"0x{asset}_{strike}",
-            token_id_yes=f"tok_{asset}_{strike}_yes",
-            token_id_no=f"tok_{asset}_{strike}_no",
-            question=f"{asset} above {strike}",
-            slug=f"{asset.lower()}-above-{strike}",
-            asset=asset, strike=float(strike),
-            expiry_date="2026-02-25", direction="above",
-            yes_price_cents=yes_price, no_price_cents=100 - yes_price,
-            volume=500, active=True,
-        ))
+        results.append(
+            PolymarketCryptoScanResult(
+                condition_id=f"0x{asset}_{strike}",
+                token_id_yes=f"tok_{asset}_{strike}_yes",
+                token_id_no=f"tok_{asset}_{strike}_no",
+                question=f"{asset} above {strike}",
+                slug=f"{asset.lower()}-above-{strike}",
+                asset=asset,
+                strike=float(strike),
+                expiry_date="2026-02-25",
+                direction="above",
+                yes_price_cents=yes_price,
+                no_price_cents=100 - yes_price,
+                volume=500,
+                active=True,
+            )
+        )
     return PolymarketCryptoScanSummary(
-        events_searched=1, markets_found=len(results), markets=results,
+        events_searched=1,
+        markets_found=len(results),
+        markets=results,
     )
 
 
@@ -112,9 +132,11 @@ class TestUnifiedContractRegistry:
 
     def test_matched_after_both_exchanges(self):
         reg = UnifiedContractRegistry()
-        reg.update_from_kalshi(_make_kalshi_scan(
-            ("KXBTC-260225-T97000", "BTC", 97000, "above", 68, 72),
-        ))
+        reg.update_from_kalshi(
+            _make_kalshi_scan(
+                ("KXBTC-260225-T97000", "BTC", 97000, "above", 68, 72),
+            )
+        )
         reg.update_from_polymarket(_make_poly_scan(("BTC", 97000, 65)))
 
         matched = reg.get_matched()
@@ -126,9 +148,11 @@ class TestUnifiedContractRegistry:
 
     def test_kalshi_below_matches_poly_inverted(self):
         reg = UnifiedContractRegistry()
-        reg.update_from_kalshi(_make_kalshi_scan(
-            ("KXBTC-260225-B97000", "BTC", 97000, "below", 30, 35),
-        ))
+        reg.update_from_kalshi(
+            _make_kalshi_scan(
+                ("KXBTC-260225-B97000", "BTC", 97000, "below", 30, 35),
+            )
+        )
         reg.update_from_polymarket(_make_poly_scan(("BTC", 97000, 65)))
 
         matched = reg.get_matched()
@@ -140,9 +164,11 @@ class TestUnifiedContractRegistry:
 
     def test_get_by_exchange_id_kalshi(self):
         reg = UnifiedContractRegistry()
-        reg.update_from_kalshi(_make_kalshi_scan(
-            ("KXBTC-260225-T97000", "BTC", 97000, "above", 65, 70),
-        ))
+        reg.update_from_kalshi(
+            _make_kalshi_scan(
+                ("KXBTC-260225-T97000", "BTC", 97000, "above", 65, 70),
+            )
+        )
         entry = reg.get_by_exchange_id("KXBTC-260225-T97000")
         assert entry is not None
         assert entry.canonical.asset == "BTC"
@@ -160,14 +186,18 @@ class TestUnifiedContractRegistry:
 
     def test_matched_sorted_by_diff(self):
         reg = UnifiedContractRegistry()
-        reg.update_from_kalshi(_make_kalshi_scan(
-            ("KXBTC-260225-T97000", "BTC", 97000, "above", 68, 72),
-            ("KXETH-260225-T3200", "ETH", 3200, "above", 60, 65),
-        ))
-        reg.update_from_polymarket(_make_poly_scan(
-            ("BTC", 97000, 65),  # diff=3
-            ("ETH", 3200, 52),   # diff=8
-        ))
+        reg.update_from_kalshi(
+            _make_kalshi_scan(
+                ("KXBTC-260225-T97000", "BTC", 97000, "above", 68, 72),
+                ("KXETH-260225-T3200", "ETH", 3200, "above", 60, 65),
+            )
+        )
+        reg.update_from_polymarket(
+            _make_poly_scan(
+                ("BTC", 97000, 65),  # diff=3
+                ("ETH", 3200, 52),  # diff=8
+            )
+        )
 
         matched = reg.get_matched()
         diffs = [abs(m.price_diff_cents or 0) for m in matched]
@@ -176,30 +206,50 @@ class TestUnifiedContractRegistry:
     def test_unparsed_kalshi_markets_skipped(self):
         reg = UnifiedContractRegistry()
         scan = CryptoScanSummary(
-            events_searched=1, markets_found=1, markets_parsed=0,
-            markets=[CryptoScanResult(
-                ticker="KXBTC-foo", title="unknown", asset="BTC",
-                parsed=None,
-            )],
+            events_searched=1,
+            markets_found=1,
+            markets_parsed=0,
+            markets=[
+                CryptoScanResult(
+                    ticker="KXBTC-foo",
+                    title="unknown",
+                    asset="BTC",
+                    parsed=None,
+                )
+            ],
         )
         assert reg.update_from_kalshi(scan) == 0
 
     def test_inactive_poly_markets_skipped(self):
         reg = UnifiedContractRegistry()
         scan = PolymarketCryptoScanSummary(
-            events_searched=1, markets_found=1,
-            markets=[PolymarketCryptoScanResult(
-                condition_id="0x1", token_id_yes="t1", token_id_no="t2",
-                question="BTC above 97000", slug="btc-above", asset="BTC",
-                strike=97000.0, expiry_date="2026-02-25", direction="above",
-                yes_price_cents=65, no_price_cents=35, volume=100, active=False,
-            )],
+            events_searched=1,
+            markets_found=1,
+            markets=[
+                PolymarketCryptoScanResult(
+                    condition_id="0x1",
+                    token_id_yes="t1",
+                    token_id_no="t2",
+                    question="BTC above 97000",
+                    slug="btc-above",
+                    asset="BTC",
+                    strike=97000.0,
+                    expiry_date="2026-02-25",
+                    direction="above",
+                    yes_price_cents=65,
+                    no_price_cents=35,
+                    volume=100,
+                    active=False,
+                )
+            ],
         )
         assert reg.update_from_polymarket(scan) == 0
 
     def test_get_all(self):
         reg = UnifiedContractRegistry()
-        reg.update_from_kalshi(_make_kalshi_scan(
-            ("KXBTC-260225-T97000", "BTC", 97000, "above", 68, 72),
-        ))
+        reg.update_from_kalshi(
+            _make_kalshi_scan(
+                ("KXBTC-260225-T97000", "BTC", 97000, "above", 68, 72),
+            )
+        )
         assert len(reg.get_all()) == 1

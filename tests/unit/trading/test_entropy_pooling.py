@@ -20,7 +20,9 @@ class TestEntropyView:
 
     def test_inequality(self) -> None:
         v = EntropyView(
-            domain="nfl", expected_return=0.03, confidence=0.6,
+            domain="nfl",
+            expected_return=0.03,
+            confidence=0.6,
             view_type="inequality_gt",
         )
         assert v.view_type == "inequality_gt"

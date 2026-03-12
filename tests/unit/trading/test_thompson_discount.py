@@ -58,7 +58,8 @@ class TestThompsonDiscount:
     def test_selector_passes_gamma_to_arms(self):
         """ThompsonStrategySelector should pass gamma to new arms."""
         selector = ThompsonStrategySelector(
-            strategy_names=["a", "b"], gamma=0.99,
+            strategy_names=["a", "b"],
+            gamma=0.99,
         )
         for arm in selector.arms.values():
             assert arm.gamma == 0.99
@@ -66,7 +67,9 @@ class TestThompsonDiscount:
     def test_selector_save_load_with_gamma(self):
         """Full selector save/load preserves gamma per arm."""
         selector = ThompsonStrategySelector(
-            strategy_names=["a", "b"], gamma=0.98, seed=42,
+            strategy_names=["a", "b"],
+            gamma=0.98,
+            seed=42,
         )
         selector.update("a", reward=True)
         selector.update("b", reward=False)

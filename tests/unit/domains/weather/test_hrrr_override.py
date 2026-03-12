@@ -21,16 +21,20 @@ def _make_registry(
     metadata.domain = "weather"
     metadata.contract_type = "daily_high"
     metadata.extra = {
-        "city": "CHI", "target_date": "2026-01-15",
-        "threshold": 35, "year": 2026,
+        "city": "CHI",
+        "target_date": "2026-01-15",
+        "threshold": 35,
+        "year": 2026,
         "game_key": "2026-01-15-CHI-daily_high-35",
     }
     registry.parse_contract.return_value = metadata
 
     model = MagicMock()
     model.predict_full.return_value = {
-        "probability": prob, "confidence": 0.7,
-        "lead_days": lead_days, "nwp_disagreement_f": 3.0,
+        "probability": prob,
+        "confidence": 0.7,
+        "lead_days": lead_days,
+        "nwp_disagreement_f": 3.0,
     }
     registry.get_model_for_contract.return_value = model
 
@@ -84,7 +88,8 @@ class TestHRRROverrideStrategy:
         """Without HRRR data, no signal."""
         registry = _make_registry(hrrr_high=None)
         registry.get_plugin.return_value.get_prediction_context.return_value = {
-            "forecast_high_f": 35.0, "forecast_low_f": 20.0,
+            "forecast_high_f": 35.0,
+            "forecast_low_f": 20.0,
         }
         strategy = HRRROverrideStrategy(registry=registry)
         md = _make_market_data()
@@ -153,7 +158,9 @@ class TestHRRROverrideStrategy:
         hrrr_data.forecast_high_f = 42.0
         hrrr_data.forecast_low_f = 15.0
         registry.get_plugin.return_value.get_prediction_context.return_value = {
-            "forecast_high_f": 35.0, "forecast_low_f": 22.0, "hrrr": hrrr_data,
+            "forecast_high_f": 35.0,
+            "forecast_low_f": 22.0,
+            "hrrr": hrrr_data,
         }
         strategy = HRRROverrideStrategy(
             config=HRRROverrideConfig(bankroll_cents=100_000),

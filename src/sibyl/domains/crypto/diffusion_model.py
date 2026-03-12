@@ -179,15 +179,16 @@ class _DenoisingNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         """
         half_dim = self.time_dim // 2
         emb_scale = math.log(10000.0) / max(half_dim - 1, 1)
-        emb = torch.exp(
-            torch.arange(half_dim, device=t.device, dtype=torch.float32) * -emb_scale
-        )
+        emb = torch.exp(torch.arange(half_dim, device=t.device, dtype=torch.float32) * -emb_scale)
         emb = t.float().unsqueeze(1) * emb.unsqueeze(0)  # (B, half_dim)
         emb = torch.cat([torch.sin(emb), torch.cos(emb)], dim=1)  # (B, time_dim)
         return emb
 
     def forward(
-        self, x_t: torch.Tensor, t: torch.Tensor, h: torch.Tensor,
+        self,
+        x_t: torch.Tensor,
+        t: torch.Tensor,
+        h: torch.Tensor,
     ) -> torch.Tensor:
         """Predict noise from noisy sample, timestep, and condition.
 
@@ -208,7 +209,7 @@ class _DenoisingNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         t_emb = self._sinusoidal_embedding(t)  # (B, time_dim)
         t_emb = self.time_mlp(t_emb)  # (B, H)
         inp = torch.cat([x_t, t_emb, h], dim=1)  # (B, 1 + H + H)
-        return self.net(inp)  # (B, 1)
+        return self.net(inp)  # type: ignore[no-any-return]  # (B, 1)
 
 
 class _GRUEncoder(_BaseModule):  # type: ignore[valid-type, misc]
@@ -259,7 +260,7 @@ class _GRUEncoder(_BaseModule):  # type: ignore[valid-type, misc]
             Context vector from last GRU hidden state, shape (B, H).
         """
         _, h_n = self.gru(x)  # h_n: (n_layers, B, H)
-        return h_n[-1]  # Last layer's hidden state: (B, H)
+        return h_n[-1]  # type: ignore[no-any-return]  # Last layer's hidden state: (B, H)
 
 
 class _DiffusionNetwork(_BaseModule):  # type: ignore[valid-type, misc]
@@ -302,10 +303,12 @@ class _DiffusionNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         """Override to move schedule tensors alongside parameters."""
         result = super().to(device)
         self.schedule.to(device)
-        return result
+        return result  # type: ignore[no-any-return]
 
     def forward(
-        self, x_seq: torch.Tensor, x_target: torch.Tensor,
+        self,
+        x_seq: torch.Tensor,
+        x_target: torch.Tensor,
     ) -> torch.Tensor:
         """Training forward: add noise to target, predict it, return MSE loss.
 
@@ -348,7 +351,9 @@ class _DiffusionNetwork(_BaseModule):  # type: ignore[valid-type, misc]
 
     @torch.no_grad()
     def sample(
-        self, x_seq: torch.Tensor, n_samples: int,
+        self,
+        x_seq: torch.Tensor,
+        n_samples: int,
     ) -> torch.Tensor:
         """DDIM reverse sampling conditioned on encoded sequence.
 
@@ -474,7 +479,8 @@ class DiffusionForecaster:
         self._net.to(device)
 
         X_t = torch.nan_to_num(
-            torch.from_numpy(X.astype(np.float32)), nan=0.0,
+            torch.from_numpy(X.astype(np.float32)),
+            nan=0.0,
         ).to(device)
         y_t = torch.from_numpy(y.astype(np.float32)).to(device)
 
@@ -542,9 +548,7 @@ class DiffusionForecaster:
         _check_torch()
 
         if not self._fitted:
-            raise RuntimeError(
-                "DiffusionForecaster has not been trained. Call fit() first."
-            )
+            raise RuntimeError("DiffusionForecaster has not been trained. Call fit() first.")
 
         single = X_seq.ndim == 2
         if single:

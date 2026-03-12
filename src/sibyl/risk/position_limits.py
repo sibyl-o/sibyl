@@ -184,16 +184,13 @@ class PositionLimitChecker:
         """Layer 4: Max exposure per GICS sector (equities only)."""
         sector = self.sector_map.get(signal.contract_id)
         if not sector:
-            return LimitCheckResult(
-                approved=True, signal=signal, original_quantity=signal.quantity
-            )
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
         max_sector_cents = int(self.bankroll_cents * self.config.max_sector_pct)
 
         # Sum net exposure in same sector
         sector_positions = [
-            pos for pos in positions
-            if self.sector_map.get(pos.contract_id) == sector
+            pos for pos in positions if self.sector_map.get(pos.contract_id) == sector
         ]
         sector_exposure = self._net_exposure(sector_positions)
 
@@ -201,9 +198,7 @@ class PositionLimitChecker:
         total_sector = sector_exposure + signal_cost
 
         if total_sector <= max_sector_cents:
-            return LimitCheckResult(
-                approved=True, signal=signal, original_quantity=signal.quantity
-            )
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
         available = max(0, max_sector_cents - sector_exposure)
         max_qty = available // signal.price_cents if signal.price_cents > 0 else 0
@@ -231,9 +226,7 @@ class PositionLimitChecker:
             layer="sector_concentration",
         )
 
-    def _check_single_position(
-        self, signal: Signal, positions: list[Position]
-    ) -> LimitCheckResult:
+    def _check_single_position(self, signal: Signal, positions: list[Position]) -> LimitCheckResult:
         """Layer 1: Max position size as % of bankroll."""
         max_cost_cents = int(self.bankroll_cents * self.config.max_position_pct)
 
@@ -248,9 +241,7 @@ class PositionLimitChecker:
         total_cost = total_qty * signal.price_cents
 
         if total_cost <= max_cost_cents:
-            return LimitCheckResult(
-                approved=True, signal=signal, original_quantity=signal.quantity
-            )
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
         # Try to reduce quantity
         max_new_qty = max(0, (max_cost_cents // signal.price_cents) - existing_qty)
@@ -310,9 +301,7 @@ class PositionLimitChecker:
             net_total += abs(costs["yes"] - costs["no"])
         return net_total
 
-    def _check_total_exposure(
-        self, signal: Signal, positions: list[Position]
-    ) -> LimitCheckResult:
+    def _check_total_exposure(self, signal: Signal, positions: list[Position]) -> LimitCheckResult:
         """Layer 2: Max total exposure across all positions.
 
         Uses net exposure: opposing YES/NO positions on the same
@@ -327,9 +316,7 @@ class PositionLimitChecker:
         total_exposure = current_exposure + signal_cost
 
         if total_exposure <= max_exposure_cents:
-            return LimitCheckResult(
-                approved=True, signal=signal, original_quantity=signal.quantity
-            )
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
         # Try to reduce
         available = max(0, max_exposure_cents - current_exposure)
@@ -369,16 +356,13 @@ class PositionLimitChecker:
                 "Correlation check: no group for %s, skipping",
                 signal.contract_id,
             )
-            return LimitCheckResult(
-                approved=True, signal=signal, original_quantity=signal.quantity
-            )
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
         max_group_cents = int(self.bankroll_cents * self.config.max_correlation_pct)
 
         # Sum net exposure in same group (net YES vs NO per contract)
         group_positions = [
-            pos for pos in positions
-            if self._resolve_group(pos.contract_id) == group
+            pos for pos in positions if self._resolve_group(pos.contract_id) == group
         ]
         group_exposure = self._net_exposure(group_positions)
 
@@ -386,9 +370,7 @@ class PositionLimitChecker:
         total_group = group_exposure + signal_cost
 
         if total_group <= max_group_cents:
-            return LimitCheckResult(
-                approved=True, signal=signal, original_quantity=signal.quantity
-            )
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
         available = max(0, max_group_cents - group_exposure)
         max_qty = available // signal.price_cents if signal.price_cents > 0 else 0
@@ -416,18 +398,14 @@ class PositionLimitChecker:
             layer="correlation",
         )
 
-    def _check_cash_reserve(
-        self, signal: Signal, positions: list[Position]
-    ) -> LimitCheckResult:
+    def _check_cash_reserve(self, signal: Signal, positions: list[Position]) -> LimitCheckResult:
         """Ensure minimum cash reserve is maintained."""
         min_reserve = int(self.bankroll_cents * self.config.min_bankroll_reserve_pct)
         current_exposure = self._net_exposure(positions)
         cash_after = self.bankroll_cents - current_exposure - (signal.price_cents * signal.quantity)
 
         if cash_after >= min_reserve:
-            return LimitCheckResult(
-                approved=True, signal=signal, original_quantity=signal.quantity
-            )
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
 
         # Try to reduce
         available_cash = self.bankroll_cents - current_exposure - min_reserve

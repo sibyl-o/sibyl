@@ -180,11 +180,7 @@ class LiveTrader:
         if not self._config.checkpoint_path:
             return
         ks_state = self._risk_manager.kill_switch.snapshot_state()
-        dd_state = (
-            self._drawdown_monitor.snapshot_state()
-            if self._drawdown_monitor
-            else None
-        )
+        dd_state = self._drawdown_monitor.snapshot_state() if self._drawdown_monitor else None
         tracked = self._executor.snapshot_tracked_orders()
         self._pnl_tracker.save_checkpoint(
             self._config.checkpoint_path,
@@ -278,8 +274,9 @@ class LiveTrader:
             reg_path = Path(self._config.checkpoint_path).parent / "signal_registry.json"
             try:
                 reg_path.write_text(json.dumps(self._signal_registry, default=str))
-                logger.info("Saved signal registry (%d entries) to %s",
-                            len(self._signal_registry), reg_path)
+                logger.info(
+                    "Saved signal registry (%d entries) to %s", len(self._signal_registry), reg_path
+                )
             except Exception:
                 logger.warning("Failed to save signal registry on shutdown", exc_info=True)
 
@@ -382,7 +379,9 @@ class LiveTrader:
                 # Record price in shared tracker (for VPIN, streaming, etc.)
                 if self._price_history is not None:
                     self._price_history.record(
-                        contract_id, md.last_price_cents, md.volume_24h,
+                        contract_id,
+                        md.last_price_cents,
+                        md.volume_24h,
                     )
                 # Feed VPIN estimator from price feed (not just fills)
                 # so it accumulates data even in paper mode with sparse fills
@@ -478,13 +477,14 @@ class LiveTrader:
         # Per-cycle execution quality summary
         cycle_approved = sum(1 for s in self._cycle_signals if s.get("approved"))
         cycle_blocked = sum(1 for s in self._cycle_signals if not s.get("approved"))
-        cycle_edges = [
-            s.get("edge_cents", 0) for s in self._cycle_signals if s.get("approved")
-        ]
+        cycle_edges = [s.get("edge_cents", 0) for s in self._cycle_signals if s.get("approved")]
         cycle_avg_edge = sum(cycle_edges) / len(cycle_edges) if cycle_edges else 0.0
         logger.info(
             "cycle_summary: signals=%d approved=%d blocked=%d avg_edge=%.1f",
-            len(self._cycle_signals), cycle_approved, cycle_blocked, cycle_avg_edge,
+            len(self._cycle_signals),
+            cycle_approved,
+            cycle_blocked,
+            cycle_avg_edge,
         )
 
         # Notify observer
@@ -504,12 +504,17 @@ class LiveTrader:
         # Bind trace context for this contract's pipeline
         trace_id = uuid.uuid4().hex[:12]
         structlog.contextvars.bind_contextvars(
-            trace_id=trace_id, contract_id=contract_id, cycle=self._cycles,
+            trace_id=trace_id,
+            contract_id=contract_id,
+            cycle=self._cycles,
         )
 
         positions = await self._client.get_positions()
         signals = await self._strategy.on_market_data(
-            contract_id, md, ob, positions=positions,
+            contract_id,
+            md,
+            ob,
+            positions=positions,
         )
 
         for signal in signals:
@@ -538,7 +543,8 @@ class LiveTrader:
                     if delay > 0:
                         logger.debug(
                             "Timing deferral: %s deferred %dh",
-                            signal.contract_id, delay,
+                            signal.contract_id,
+                            delay,
                         )
                         continue  # defer, re-evaluate next cycle
                 except Exception:
@@ -593,33 +599,22 @@ class LiveTrader:
                             edge_half_life_hours=2.0,
                         )
                         signal.metadata["maker_taker_style"] = decision.style
-                        if (
-                            decision.style == "maker"
-                            and "execution_style" not in signal.metadata
-                        ):
+                        if decision.style == "maker" and "execution_style" not in signal.metadata:
                             signal.metadata["execution_style"] = "maker"
                             signal.metadata.setdefault(
-                                "maker_max_wait_seconds", 60.0,
+                                "maker_max_wait_seconds",
+                                60.0,
                             )
                     except Exception:
                         logger.debug("Maker/taker optimizer error", exc_info=True)
 
                 # Execution ML selector: learned order type prediction
-                if (
-                    self._execution_ml is not None
-                    and self._execution_ml.is_fitted
-                ):
+                if self._execution_ml is not None and self._execution_ml.is_fitted:
                     try:
                         ml_features = {
-                            "spread_bps": (
-                                float(ob.spread_cents or 0) if ob else 0.0
-                            ),
+                            "spread_bps": (float(ob.spread_cents or 0) if ob else 0.0),
                             "hawkes_intensity": self.hawkes_intensity,
-                            "vpin": (
-                                self._vpin_estimator.vpin
-                                if self._vpin_estimator
-                                else 0.0
-                            ),
+                            "vpin": (self._vpin_estimator.vpin if self._vpin_estimator else 0.0),
                             "edge_cents": float(signal.edge_cents),
                             "hour_of_day": float(
                                 datetime.now(UTC).hour,
@@ -627,26 +622,26 @@ class LiveTrader:
                         }
                         predicted = self._execution_ml.predict(ml_features)
                         signal.metadata["execution_ml_style"] = predicted
-                        if (
-                            "execution_style" not in signal.metadata
-                            and predicted == "passive"
-                        ):
+                        if "execution_style" not in signal.metadata and predicted == "passive":
                             signal.metadata["execution_style"] = "maker"
                     except Exception:
                         logger.debug(
-                            "Execution ML selector error", exc_info=True,
+                            "Execution ML selector error",
+                            exc_info=True,
                         )
 
                 order = await self._executor.submit_signal(result.signal)
-                self._cycle_signals.append({
-                    "contract_id": signal.contract_id,
-                    "side": signal.side.value,
-                    "quantity": signal.quantity,
-                    "price_cents": signal.price_cents,
-                    "edge_cents": getattr(signal, "edge_cents", 0),
-                    "model_prob": getattr(signal, "model_prob", None),
-                    "approved": True,
-                })
+                self._cycle_signals.append(
+                    {
+                        "contract_id": signal.contract_id,
+                        "side": signal.side.value,
+                        "quantity": signal.quantity,
+                        "price_cents": signal.price_cents,
+                        "edge_cents": getattr(signal, "edge_cents", 0),
+                        "model_prob": getattr(signal, "model_prob", None),
+                        "approved": True,
+                    }
+                )
                 if self._trade_logger:
                     self._trade_logger.log_order(
                         order.order_id,
@@ -658,14 +653,16 @@ class LiveTrader:
                     )
             else:
                 self._signals_blocked += 1
-                self._cycle_signals.append({
-                    "contract_id": signal.contract_id,
-                    "side": signal.side.value,
-                    "quantity": signal.quantity,
-                    "price_cents": signal.price_cents,
-                    "approved": False,
-                    "reason": result.reason,
-                })
+                self._cycle_signals.append(
+                    {
+                        "contract_id": signal.contract_id,
+                        "side": signal.side.value,
+                        "quantity": signal.quantity,
+                        "price_cents": signal.price_cents,
+                        "approved": False,
+                        "reason": result.reason,
+                    }
+                )
                 if self._trade_logger:
                     self._trade_logger.log_risk_breach(result)
                 if self._alert_manager:
@@ -686,7 +683,8 @@ class LiveTrader:
         fill_trace_id = (signal.metadata or {}).get("trace_id", "")
         if fill_trace_id:
             structlog.contextvars.bind_contextvars(
-                trace_id=fill_trace_id, contract_id=order.contract_id,
+                trace_id=fill_trace_id,
+                contract_id=order.contract_id,
             )
 
         # Update PnL
@@ -844,13 +842,18 @@ class LiveTrader:
 
                 if self._reconciler is not None:
                     auto_fix = getattr(
-                        self._config, "reconciliation_auto_fix", False,
+                        self._config,
+                        "reconciliation_auto_fix",
+                        False,
                     )
                     max_fix_qty = getattr(
-                        self._config, "reconciliation_auto_fix_max_qty", 1,
+                        self._config,
+                        "reconciliation_auto_fix_max_qty",
+                        1,
                     )
                     report = await self._reconciler.run(
-                        auto_fix=auto_fix, max_fix_quantity=max_fix_qty,
+                        auto_fix=auto_fix,
+                        max_fix_quantity=max_fix_qty,
                     )
                     logger.info(
                         "Reconciliation: %s (%d discrepancies)",
@@ -861,7 +864,9 @@ class LiveTrader:
                     if report.critical_count > 0:
                         self._consecutive_recon_critical += 1
                         threshold = getattr(
-                            self._config, "reconciliation_escalation_threshold", 3,
+                            self._config,
+                            "reconciliation_escalation_threshold",
+                            3,
                         )
                         if self._consecutive_recon_critical >= threshold:
                             logger.error(
@@ -1062,9 +1067,7 @@ class LiveTrader:
         if self._trade_logger:
             self._trade_logger.log_kill_switch(event)
         if self._alert_manager:
-            self._alert_manager.alert_kill_switch(
-                event.reason, event.equity_at_trigger_cents
-            )
+            self._alert_manager.alert_kill_switch(event.reason, event.equity_at_trigger_cents)
         try:
             await self._executor.cancel_all()
         except Exception:
@@ -1085,11 +1088,7 @@ class LiveTrader:
 
     def _get_avg_edge_cents(self) -> float:
         """Compute average edge (cents) from approved signals this cycle."""
-        edges = [
-            s.get("edge_cents", 0)
-            for s in self._cycle_signals
-            if s.get("approved")
-        ]
+        edges = [s.get("edge_cents", 0) for s in self._cycle_signals if s.get("approved")]
         return sum(edges) / len(edges) if edges else 0.0
 
     # ------------------------------------------------------------------

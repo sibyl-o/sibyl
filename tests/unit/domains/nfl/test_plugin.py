@@ -44,16 +44,20 @@ class TestNFLPlugin:
 
     def test_configure_with_database(self):
         """configure() with database config creates NFLDatabase."""
-        with patch("sibyl.domains.nfl.db.NFLDatabase") as mock_db_cls, \
-             patch("sibyl.domains.nfl.db.NFLDatabaseConfig") as mock_cfg_cls:
+        with (
+            patch("sibyl.domains.nfl.db.NFLDatabase") as mock_db_cls,
+            patch("sibyl.domains.nfl.db.NFLDatabaseConfig") as mock_cfg_cls,
+        ):
             mock_cfg_instance = MagicMock()
             mock_cfg_cls.from_dict.return_value = mock_cfg_instance
             mock_db_cls.return_value = MagicMock()
 
             plugin = NFLDomainPlugin()
-            plugin.configure({
-                "database": {"host": "localhost", "port": 5544, "dbname": "testdb"},
-            })
+            plugin.configure(
+                {
+                    "database": {"host": "localhost", "port": 5544, "dbname": "testdb"},
+                }
+            )
 
             mock_cfg_cls.from_dict.assert_called_once_with(
                 {"host": "localhost", "port": 5544, "dbname": "testdb"}
@@ -63,8 +67,10 @@ class TestNFLPlugin:
 
     def test_configure_db_passed_to_model(self):
         """After configure(database=...), get_model() passes db to model."""
-        with patch("sibyl.domains.nfl.db.NFLDatabase") as mock_db_cls, \
-             patch("sibyl.domains.nfl.db.NFLDatabaseConfig") as mock_cfg_cls:
+        with (
+            patch("sibyl.domains.nfl.db.NFLDatabase") as mock_db_cls,
+            patch("sibyl.domains.nfl.db.NFLDatabaseConfig") as mock_cfg_cls,
+        ):
             mock_db = MagicMock()
             mock_cfg_cls.from_dict.return_value = MagicMock()
             mock_db_cls.return_value = mock_db
@@ -89,12 +95,14 @@ class TestNFLPredictionContext:
     def test_empty_when_no_config(self):
         """Returns empty dict when no season/week configured."""
         from sibyl.domains.base import ContractMetadata
+
         plugin = NFLDomainPlugin()
         metadata = ContractMetadata(domain="nfl", contract_type="win", raw_id="KXNFL-26-WIN-KC")
         assert plugin.get_prediction_context(metadata) == {}
 
     def test_returns_season_week_from_config(self):
         from sibyl.domains.base import ContractMetadata
+
         plugin = NFLDomainPlugin()
         plugin.configure({"model_dir": "", "season": 2026, "week": 5})
         metadata = ContractMetadata(domain="nfl", contract_type="win", raw_id="KXNFL-26-WIN-KC")
@@ -104,6 +112,7 @@ class TestNFLPredictionContext:
 
     def test_partial_config_only_season(self):
         from sibyl.domains.base import ContractMetadata
+
         plugin = NFLDomainPlugin()
         plugin.configure({"season": 2026})
         metadata = ContractMetadata(domain="nfl", contract_type="win", raw_id="KXNFL-26-WIN-KC")

@@ -215,7 +215,8 @@ class NowcastFetcher:
     # locally-available FRED parquet data.
 
     def get_gdpnow_from_fred(
-        self, macro: dict | None,
+        self,
+        macro: dict | None,
     ) -> NowcastData | None:
         """Derive a GDP momentum proxy from FRED data.
 
@@ -231,7 +232,6 @@ class NowcastFetcher:
             return None
 
         try:
-
             components: list[float] = []
             weights: list[float] = []
 
@@ -291,7 +291,8 @@ class NowcastFetcher:
             return None
 
     def get_cpinow_from_fred(
-        self, macro: dict | None,
+        self,
+        macro: dict | None,
     ) -> NowcastData | None:
         """Derive a CPI nowcast from FRED CPIAUCSL data.
 
@@ -346,7 +347,8 @@ class NowcastFetcher:
             return None
 
     def get_all_with_fallback(
-        self, macro: dict | None = None,
+        self,
+        macro: dict | None = None,
     ) -> dict[str, NowcastData]:
         """Fetch all nowcasts, falling back to FRED proxies if APIs fail."""
         results = self.get_all()

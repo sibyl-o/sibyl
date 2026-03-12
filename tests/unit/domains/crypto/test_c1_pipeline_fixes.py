@@ -28,8 +28,10 @@ from sibyl.domains.crypto.trainer import _DECAY_HALFLIFE_DAYS, CryptoModelTraine
 
 # ── Fixtures ─────────────────────────────────────────────────────
 
+
 def _generate_price_data(
-    n: int = 500, start_price: float = 50000.0,
+    n: int = 500,
+    start_price: float = 50000.0,
 ) -> list[PriceBar]:
     """Generate synthetic daily BTC price bars."""
     rng = np.random.default_rng(42)
@@ -38,14 +40,16 @@ def _generate_price_data(
     for i in range(n):
         ret = rng.normal(0.001, 0.02)
         price *= 1 + ret
-        bars.append(PriceBar(
-            timestamp=datetime(2023, 1, 1, tzinfo=UTC) + timedelta(days=i),
-            open=price * (1 + rng.normal(0, 0.003)),
-            high=price * (1 + abs(rng.normal(0, 0.01))),
-            low=price * (1 - abs(rng.normal(0, 0.01))),
-            close=price,
-            volume=float(rng.uniform(100, 1000)),
-        ))
+        bars.append(
+            PriceBar(
+                timestamp=datetime(2023, 1, 1, tzinfo=UTC) + timedelta(days=i),
+                open=price * (1 + rng.normal(0, 0.003)),
+                high=price * (1 + abs(rng.normal(0, 0.01))),
+                low=price * (1 - abs(rng.normal(0, 0.01))),
+                close=price,
+                volume=float(rng.uniform(100, 1000)),
+            )
+        )
     return bars
 
 
@@ -59,14 +63,16 @@ def _make_prices(n: int = 100, start_price: float = 50000.0) -> pd.DataFrame:
         closes.append(closes[-1] * (1 + ret))
 
     closes_arr = np.array(closes)
-    return pd.DataFrame({
-        "timestamp": dates,
-        "open": closes_arr * (1 + rng.normal(0, 0.003, n)),
-        "high": closes_arr * (1 + np.abs(rng.normal(0, 0.01, n))),
-        "low": closes_arr * (1 - np.abs(rng.normal(0, 0.01, n))),
-        "close": closes_arr,
-        "volume": rng.uniform(100, 1000, n),
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": dates,
+            "open": closes_arr * (1 + rng.normal(0, 0.003, n)),
+            "high": closes_arr * (1 + np.abs(rng.normal(0, 0.01, n))),
+            "low": closes_arr * (1 - np.abs(rng.normal(0, 0.01, n))),
+            "close": closes_arr,
+            "volume": rng.uniform(100, 1000, n),
+        }
+    )
 
 
 def _make_metadata(strike: int = 55000, days: int = 7) -> ContractMetadata:
@@ -87,6 +93,7 @@ def _make_metadata(strike: int = 55000, days: int = 7) -> ContractMetadata:
 
 # ── Phase 0A: val_cal double-dipping fix ─────────────────────────
 
+
 @pytest.mark.slow
 class TestValCalSplit:
     """Test the 4-way validation split (ES / prune / calibrate)."""
@@ -104,8 +111,10 @@ class TestValCalSplit:
 
         trainer = CryptoModelTrainer(str(data_dir), str(output_dir))
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[3, 7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[3, 7],
         )
 
         assert "n_val_cal_prune" in metrics
@@ -122,8 +131,10 @@ class TestValCalSplit:
 
         trainer = CryptoModelTrainer(str(data_dir), str(output_dir))
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[3, 7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[3, 7],
         )
 
         n_val = metrics["n_val"]
@@ -147,14 +158,17 @@ class TestValCalSplit:
 
         trainer = CryptoModelTrainer(str(data_dir), str(output_dir))
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[3, 7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[3, 7],
         )
 
         assert "n_val_cal" not in metrics
 
 
 # ── Phase 0B: Decay halflife ─────────────────────────────────────
+
 
 @pytest.mark.slow
 class TestDecayHalflife:
@@ -172,8 +186,10 @@ class TestDecayHalflife:
 
         trainer = CryptoModelTrainer(str(data_dir), str(output_dir))
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[3, 7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[3, 7],
             decay_halflife_days=30.0,
         )
 
@@ -188,8 +204,10 @@ class TestDecayHalflife:
 
         trainer = CryptoModelTrainer(str(data_dir), str(output_dir))
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[3, 7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[3, 7],
         )
 
         assert metrics["decay_halflife_days"] == 60
@@ -210,18 +228,21 @@ class TestDecayHalflife:
 
 # ── Phase 0C: Baker-McHale shrinkage ─────────────────────────────
 
+
 class TestShrinkageFix:
     """Test the corrected shrinkage parameters."""
 
     def test_default_n_effective_2000(self):
         """DirectionalConfig default_n_effective should be 2000."""
         from sibyl.trading.directional import DirectionalConfig
+
         config = DirectionalConfig()
         assert config.default_n_effective == 2000.0
 
     def test_hybrid_n_effective_2000(self):
         """HybridConfig default_n_effective should be 2000."""
         from sibyl.trading.hybrid import HybridConfig
+
         config = HybridConfig()
         assert config.default_n_effective == 2000.0
 
@@ -252,6 +273,7 @@ class TestShrinkageFix:
 
 
 # ── Phase 0D: Dynamic BS volatility ─────────────────────────────
+
 
 class TestDynamicBSVol:
     """Test dynamic realized vol in BS baseline predictions."""
@@ -295,16 +317,12 @@ class TestDynamicBSVol:
 
     def test_realized_vol_from_context_short_history(self):
         """With < 31 bars, realized vol should return None."""
-        result = CryptoPredictionModel._realized_vol_from_context(
-            {"prices": _make_prices(20)}
-        )
+        result = CryptoPredictionModel._realized_vol_from_context({"prices": _make_prices(20)})
         assert result is None
 
     def test_realized_vol_from_context_sufficient_history(self):
         """With >= 31 bars, should compute valid annualized vol."""
-        result = CryptoPredictionModel._realized_vol_from_context(
-            {"prices": _make_prices(100)}
-        )
+        result = CryptoPredictionModel._realized_vol_from_context({"prices": _make_prices(100)})
         assert result is not None
         assert result > 0
         # Annualized vol for crypto should be in reasonable range
@@ -327,6 +345,7 @@ class TestDynamicBSVol:
 
 
 # ── Phase 0E: Venn-ABERS width monitoring ────────────────────────
+
 
 @pytest.mark.slow
 class TestVAWidthMonitoring:
@@ -391,8 +410,10 @@ class TestVAWidthMonitoring:
 
         trainer = CryptoModelTrainer(str(data_dir), str(output_dir))
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[3, 7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[3, 7],
         )
 
         # VA metrics should be present (either computed or empty dict spread)
@@ -403,6 +424,7 @@ class TestVAWidthMonitoring:
 
 
 # ── Phase 1A-B: On-chain + DeFi fetchers ────────────────────────
+
 
 class TestOnChainFetcher:
     """Test on-chain data fetcher."""
@@ -462,6 +484,7 @@ class TestDeFiFetcher:
 
 # ── Phase 1C: Funding term structure features ────────────────────
 
+
 class TestFundingTermStructure:
     """Test new funding rate term structure features."""
 
@@ -472,13 +495,14 @@ class TestFundingTermStructure:
     def test_funding_term_premium(self, extractor):
         """Funding term premium = 7d avg - current rate."""
         # Create funding rates: recent rates are high
-        rates = pd.DataFrame({
-            "timestamp": [
-                datetime(2024, 1, 1, tzinfo=UTC) + timedelta(hours=8 * i)
-                for i in range(30)
-            ],
-            "rate": [0.0001] * 20 + [0.0005] * 10,  # Recent rates higher
-        })
+        rates = pd.DataFrame(
+            {
+                "timestamp": [
+                    datetime(2024, 1, 1, tzinfo=UTC) + timedelta(hours=8 * i) for i in range(30)
+                ],
+                "rate": [0.0001] * 20 + [0.0005] * 10,  # Recent rates higher
+            }
+        )
 
         as_of = datetime(2024, 1, 11, tzinfo=UTC)
         features = extractor._derivatives_features(rates, None, as_of)
@@ -488,43 +512,56 @@ class TestFundingTermStructure:
 
     def test_funding_extreme_high(self, extractor):
         """Funding extreme should fire when |rate| > 0.1%."""
-        rates = pd.DataFrame({
-            "timestamp": [datetime(2024, 1, 1, tzinfo=UTC)],
-            "rate": [0.002],  # 0.2% > 0.1% threshold
-        })
+        rates = pd.DataFrame(
+            {
+                "timestamp": [datetime(2024, 1, 1, tzinfo=UTC)],
+                "rate": [0.002],  # 0.2% > 0.1% threshold
+            }
+        )
 
         features = extractor._derivatives_features(
-            rates, None, datetime(2024, 1, 1, tzinfo=UTC),
+            rates,
+            None,
+            datetime(2024, 1, 1, tzinfo=UTC),
         )
         assert features["funding_extreme"] == 1.0
 
     def test_funding_extreme_normal(self, extractor):
         """Funding extreme should NOT fire for normal rates."""
-        rates = pd.DataFrame({
-            "timestamp": [datetime(2024, 1, 1, tzinfo=UTC)],
-            "rate": [0.0005],  # 0.05% < 0.1% threshold
-        })
+        rates = pd.DataFrame(
+            {
+                "timestamp": [datetime(2024, 1, 1, tzinfo=UTC)],
+                "rate": [0.0005],  # 0.05% < 0.1% threshold
+            }
+        )
 
         features = extractor._derivatives_features(
-            rates, None, datetime(2024, 1, 1, tzinfo=UTC),
+            rates,
+            None,
+            datetime(2024, 1, 1, tzinfo=UTC),
         )
         assert features["funding_extreme"] == 0.0
 
     def test_funding_annualized_basis(self, extractor):
         """Annualized basis = rate * 3 * 365."""
-        rates = pd.DataFrame({
-            "timestamp": [datetime(2024, 1, 1, tzinfo=UTC)],
-            "rate": [0.0001],  # 0.01% per 8h
-        })
+        rates = pd.DataFrame(
+            {
+                "timestamp": [datetime(2024, 1, 1, tzinfo=UTC)],
+                "rate": [0.0001],  # 0.01% per 8h
+            }
+        )
 
         features = extractor._derivatives_features(
-            rates, None, datetime(2024, 1, 1, tzinfo=UTC),
+            rates,
+            None,
+            datetime(2024, 1, 1, tzinfo=UTC),
         )
         expected = 0.0001 * 3 * 365  # ≈ 10.95%
         assert features["funding_annualized_basis"] == pytest.approx(expected, abs=0.01)
 
 
 # ── Phase 1D: Liquidation features ───────────────────────────────
+
 
 class TestLiquidationFeatures:
     """Test liquidation cascade indicator features."""
@@ -581,6 +618,7 @@ class TestLiquidationFeatures:
 
 # ── Phase 1E: Expanded FRED macro features ───────────────────────
 
+
 class TestExpandedMacro:
     """Test expanded FRED macro features in extractor."""
 
@@ -591,6 +629,7 @@ class TestExpandedMacro:
     def test_macro_series_expanded(self):
         """Macro fetcher should have 9 series."""
         from sibyl.domains.crypto.data.macro_fetcher import MACRO_SERIES
+
         assert len(MACRO_SERIES) == 9
         assert "T10Y2Y" in MACRO_SERIES
         assert "WALCL" in MACRO_SERIES
@@ -600,10 +639,12 @@ class TestExpandedMacro:
     def test_yield_curve_spread_feature(self, extractor):
         """yield_curve_spread should come from T10Y2Y FRED series."""
         macro = {
-            "T10Y2Y": pd.DataFrame({
-                "timestamp": [datetime(2024, 1, 1, tzinfo=UTC)],
-                "value": [-0.25],  # Inverted yield curve
-            }),
+            "T10Y2Y": pd.DataFrame(
+                {
+                    "timestamp": [datetime(2024, 1, 1, tzinfo=UTC)],
+                    "value": [-0.25],  # Inverted yield curve
+                }
+            ),
         }
         features = extractor._macro_features(macro, datetime(2024, 1, 1, tzinfo=UTC))
         assert features["yield_curve_spread"] == -0.25
@@ -628,7 +669,8 @@ class TestExpandedMacro:
             "M2SL": pd.DataFrame({"timestamp": dates, "value": values}),
         }
         features = extractor._macro_features(
-            macro, datetime(2024, 3, 1, tzinfo=UTC),
+            macro,
+            datetime(2024, 3, 1, tzinfo=UTC),
         )
         assert not math.isnan(features["m2_growth_rate"])
         # (21000 - 20000) / 20000 = 0.05
@@ -637,12 +679,17 @@ class TestExpandedMacro:
     def test_new_macro_features_in_feature_names(self, extractor):
         """All 4 new macro features should be in feature_names()."""
         names = extractor.feature_names()
-        for f in ["yield_curve_spread", "fed_balance_sheet_change_4w",
-                   "m2_growth_rate", "hy_spread_change_4w"]:
+        for f in [
+            "yield_curve_spread",
+            "fed_balance_sheet_change_4w",
+            "m2_growth_rate",
+            "hy_spread_change_4w",
+        ]:
             assert f in names, f"Missing macro feature: {f}"
 
 
 # ── Phase 1F: FOMC intraday features ─────────────────────────────
+
 
 class TestFOMCFeatures:
     """Test FOMC intraday effect features."""
@@ -681,6 +728,7 @@ class TestFOMCFeatures:
 
 # ── Phase 1: Feature count ───────────────────────────────────────
 
+
 class TestFeatureCount:
     """Test total feature count after Phase 0+1 changes."""
 
@@ -705,8 +753,12 @@ class TestFeatureCount:
             assert f in supplementary, f"{f} should be supplementary"
 
         # New macro features should be supplementary
-        for f in ["yield_curve_spread", "fed_balance_sheet_change_4w",
-                   "m2_growth_rate", "hy_spread_change_4w"]:
+        for f in [
+            "yield_curve_spread",
+            "fed_balance_sheet_change_4w",
+            "m2_growth_rate",
+            "hy_spread_change_4w",
+        ]:
             assert f in supplementary, f"{f} should be supplementary"
 
     def test_fomc_features_are_core(self):

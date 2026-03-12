@@ -17,7 +17,8 @@ from sibyl.learning.dirichlet_stacker import DirichletStacker
 
 
 def _generate_price_data(
-    n: int = 500, start_price: float = 50000.0,
+    n: int = 500,
+    start_price: float = 50000.0,
 ) -> list[PriceBar]:
     """Generate synthetic daily BTC price bars."""
     rng = np.random.default_rng(42)
@@ -26,14 +27,16 @@ def _generate_price_data(
     for i in range(n):
         ret = rng.normal(0.001, 0.02)
         price *= 1 + ret
-        bars.append(PriceBar(
-            timestamp=datetime(2023, 1, 1, tzinfo=UTC) + timedelta(days=i),
-            open=price * (1 + rng.normal(0, 0.003)),
-            high=price * (1 + abs(rng.normal(0, 0.01))),
-            low=price * (1 - abs(rng.normal(0, 0.01))),
-            close=price,
-            volume=float(rng.uniform(100, 1000)),
-        ))
+        bars.append(
+            PriceBar(
+                timestamp=datetime(2023, 1, 1, tzinfo=UTC) + timedelta(days=i),
+                open=price * (1 + rng.normal(0, 0.003)),
+                high=price * (1 + abs(rng.normal(0, 0.01))),
+                low=price * (1 - abs(rng.normal(0, 0.01))),
+                close=price,
+                volume=float(rng.uniform(100, 1000)),
+            )
+        )
     return bars
 
 
@@ -47,11 +50,13 @@ class TestComputeBSValidationProbs:
         )
         import pandas as pd
 
-        val_df = pd.DataFrame({
-            "spot": [50000.0, 60000.0, 40000.0],
-            "strike": [55000, 55000, 45000],
-            "expiry_days": [7, 7, 3],
-        })
+        val_df = pd.DataFrame(
+            {
+                "spot": [50000.0, 60000.0, 40000.0],
+                "strike": [55000, 55000, 45000],
+                "expiry_days": [7, 7, 3],
+            }
+        )
         result = trainer._compute_bs_validation_probs(val_df)
         assert isinstance(result, np.ndarray)
         assert len(result) == 3
@@ -63,11 +68,13 @@ class TestComputeBSValidationProbs:
         )
         import pandas as pd
 
-        val_df = pd.DataFrame({
-            "spot": [50000.0, 100000.0, 30000.0, 50000.0],
-            "strike": [55000, 90000, 35000, 50000],
-            "expiry_days": [7, 14, 1, 30],
-        })
+        val_df = pd.DataFrame(
+            {
+                "spot": [50000.0, 100000.0, 30000.0, 50000.0],
+                "strike": [55000, 90000, 35000, 50000],
+                "expiry_days": [7, 14, 1, 30],
+            }
+        )
         result = trainer._compute_bs_validation_probs(val_df)
         assert all(0.01 <= p <= 0.99 for p in result)
 
@@ -78,11 +85,13 @@ class TestComputeBSValidationProbs:
         )
         import pandas as pd
 
-        val_df = pd.DataFrame({
-            "spot": [0.0, -100.0],
-            "strike": [50000, 50000],
-            "expiry_days": [7, 7],
-        })
+        val_df = pd.DataFrame(
+            {
+                "spot": [0.0, -100.0],
+                "strike": [50000, 50000],
+                "expiry_days": [7, 7],
+            }
+        )
         result = trainer._compute_bs_validation_probs(val_df)
         assert all(p == 0.5 for p in result)
 
@@ -111,7 +120,9 @@ class TestFitDirichletStacker:
         )
         # Empty arrays trigger ValueError in fit
         stacker = trainer._fit_dirichlet_stacker(
-            np.array([]), np.array([]), np.array([]),
+            np.array([]),
+            np.array([]),
+            np.array([]),
         )
         assert stacker is None
 

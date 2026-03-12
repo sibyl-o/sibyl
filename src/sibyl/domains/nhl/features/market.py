@@ -110,9 +110,7 @@ class MarketFeatureExtractor:
 
         return features
 
-    def _find_game_row(
-        self, game: dict, odds_df: pd.DataFrame
-    ) -> pd.DataFrame | None:
+    def _find_game_row(self, game: dict, odds_df: pd.DataFrame) -> pd.DataFrame | None:
         """Locate the odds row for a game.
 
         Tries game_id first, then falls back to home_team + away_team + season

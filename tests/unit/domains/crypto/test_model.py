@@ -179,9 +179,16 @@ class TestSpotPriceFromContext:
         """ETH spot injection doesn't affect BTC."""
         meta_btc = _btc_metadata(100_000)
         meta_eth = ContractMetadata(
-            domain="crypto", contract_type="price_above", raw_id="KXETH-test",
-            extra={"asset": "ETH", "strike": 3_000,
-                   "expiry_year": 2027, "expiry_month": 1, "expiry_day": 1},
+            domain="crypto",
+            contract_type="price_above",
+            raw_id="KXETH-test",
+            extra={
+                "asset": "ETH",
+                "strike": 3_000,
+                "expiry_year": 2027,
+                "expiry_month": 1,
+                "expiry_day": 1,
+            },
         )
         # Inject ETH spot, not BTC
         model.predict_full("KXETH-test", meta_eth, spot_price=5_000.0)
@@ -196,9 +203,16 @@ class TestExpiredContracts:
     def test_expired_itm_above(self, model):
         """Expired above-strike with spot > strike → 0.99."""
         meta = ContractMetadata(
-            domain="crypto", contract_type="price_above", raw_id="KXBTC-expired",
-            extra={"asset": "BTC", "strike": 90_000,
-                   "expiry_year": 2020, "expiry_month": 1, "expiry_day": 1},
+            domain="crypto",
+            contract_type="price_above",
+            raw_id="KXBTC-expired",
+            extra={
+                "asset": "BTC",
+                "strike": 90_000,
+                "expiry_year": 2020,
+                "expiry_month": 1,
+                "expiry_day": 1,
+            },
         )
         result = model.predict_full("KXBTC-expired", meta)
         assert result["probability"] == 0.99
@@ -208,9 +222,16 @@ class TestExpiredContracts:
     def test_expired_otm_above(self, model):
         """Expired above-strike with spot < strike → 0.01."""
         meta = ContractMetadata(
-            domain="crypto", contract_type="price_above", raw_id="KXBTC-expired",
-            extra={"asset": "BTC", "strike": 200_000,
-                   "expiry_year": 2020, "expiry_month": 1, "expiry_day": 1},
+            domain="crypto",
+            contract_type="price_above",
+            raw_id="KXBTC-expired",
+            extra={
+                "asset": "BTC",
+                "strike": 200_000,
+                "expiry_year": 2020,
+                "expiry_month": 1,
+                "expiry_day": 1,
+            },
         )
         result = model.predict_full("KXBTC-expired", meta)
         assert result["probability"] == 0.01
@@ -218,9 +239,16 @@ class TestExpiredContracts:
     def test_expired_itm_below(self, model):
         """Expired below-strike with spot < strike → 0.99."""
         meta = ContractMetadata(
-            domain="crypto", contract_type="price_below", raw_id="KXBTC-expired",
-            extra={"asset": "BTC", "strike": 200_000,
-                   "expiry_year": 2020, "expiry_month": 1, "expiry_day": 1},
+            domain="crypto",
+            contract_type="price_below",
+            raw_id="KXBTC-expired",
+            extra={
+                "asset": "BTC",
+                "strike": 200_000,
+                "expiry_year": 2020,
+                "expiry_month": 1,
+                "expiry_day": 1,
+            },
         )
         result = model.predict_full("KXBTC-expired", meta)
         assert result["probability"] == 0.99
@@ -228,9 +256,16 @@ class TestExpiredContracts:
     def test_expired_otm_below(self, model):
         """Expired below-strike with spot > strike → 0.01."""
         meta = ContractMetadata(
-            domain="crypto", contract_type="price_below", raw_id="KXBTC-expired",
-            extra={"asset": "BTC", "strike": 90_000,
-                   "expiry_year": 2020, "expiry_month": 1, "expiry_day": 1},
+            domain="crypto",
+            contract_type="price_below",
+            raw_id="KXBTC-expired",
+            extra={
+                "asset": "BTC",
+                "strike": 90_000,
+                "expiry_year": 2020,
+                "expiry_month": 1,
+                "expiry_day": 1,
+            },
         )
         result = model.predict_full("KXBTC-expired", meta)
         assert result["probability"] == 0.01
@@ -238,9 +273,16 @@ class TestExpiredContracts:
     def test_expired_with_injected_spot(self, model):
         """Injected spot is used for intrinsic value calculation."""
         meta = ContractMetadata(
-            domain="crypto", contract_type="price_above", raw_id="KXBTC-expired",
-            extra={"asset": "BTC", "strike": 100_000,
-                   "expiry_year": 2020, "expiry_month": 1, "expiry_day": 1},
+            domain="crypto",
+            contract_type="price_above",
+            raw_id="KXBTC-expired",
+            extra={
+                "asset": "BTC",
+                "strike": 100_000,
+                "expiry_year": 2020,
+                "expiry_month": 1,
+                "expiry_day": 1,
+            },
         )
         # Inject spot above strike
         result = model.predict_full("KXBTC-expired", meta, spot_price=120_000.0)
@@ -262,8 +304,13 @@ class TestEdgeCases:
             domain="crypto",
             contract_type="generic",
             raw_id="KXBTC-UNKNOWN",
-            extra={"asset": "BTC", "strike": 100_000,
-                   "expiry_year": 2027, "expiry_month": 1, "expiry_day": 1},
+            extra={
+                "asset": "BTC",
+                "strike": 100_000,
+                "expiry_year": 2027,
+                "expiry_month": 1,
+                "expiry_day": 1,
+            },
         )
         result = model.predict_full("KXBTC-test", meta)
         assert result["probability"] == 0.5
@@ -283,14 +330,16 @@ def _make_price_df(n_bars: int = 100, base_price: float = 100_000.0) -> pd.DataF
     rng = np.random.default_rng(42)
     timestamps = pd.date_range("2024-01-01", periods=n_bars, freq="1D", tz="UTC")
     closes = base_price + np.cumsum(rng.normal(0, 1000, n_bars))
-    return pd.DataFrame({
-        "timestamp": timestamps,
-        "open": closes - rng.uniform(0, 500, n_bars),
-        "high": closes + rng.uniform(0, 1000, n_bars),
-        "low": closes - rng.uniform(0, 1000, n_bars),
-        "close": closes,
-        "volume": rng.uniform(1e6, 1e8, n_bars),
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": timestamps,
+            "open": closes - rng.uniform(0, 500, n_bars),
+            "high": closes + rng.uniform(0, 1000, n_bars),
+            "low": closes - rng.uniform(0, 1000, n_bars),
+            "close": closes,
+            "volume": rng.uniform(1e6, 1e8, n_bars),
+        }
+    )
 
 
 class TestMLModel:
@@ -314,6 +363,7 @@ class TestMLModel:
         clf.save_model(str(tmp_path / "model.json"))
 
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+
         feature_names = CryptoFeatureExtractor().feature_names()
         (tmp_path / "features.json").write_text(json.dumps(feature_names))
 
@@ -335,6 +385,7 @@ class TestMLModel:
         clf.save_model(str(tmp_path / "model.json"))
 
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+
         feature_names = CryptoFeatureExtractor().feature_names()
         (tmp_path / "features.json").write_text(json.dumps(feature_names))
 
@@ -344,8 +395,10 @@ class TestMLModel:
         meta = _btc_metadata(100_000)
         prices = _make_price_df(100, 100_000.0)
         result = model.predict_full(
-            "KXBTC-test", meta,
-            prices=prices, as_of=datetime(2024, 3, 15, tzinfo=UTC),
+            "KXBTC-test",
+            meta,
+            prices=prices,
+            as_of=datetime(2024, 3, 15, tzinfo=UTC),
         )
 
         assert result["model_type"] == "crypto_ml"
@@ -365,6 +418,7 @@ class TestMLModel:
         clf.save_model(str(tmp_path / "model.json"))
 
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+
         feature_names = CryptoFeatureExtractor().feature_names()
         (tmp_path / "features.json").write_text(json.dumps(feature_names))
 
@@ -389,6 +443,7 @@ class TestMLModel:
         clf.save_model(str(tmp_path / "model.json"))
 
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+
         feature_names = CryptoFeatureExtractor().feature_names()
         (tmp_path / "features.json").write_text(json.dumps(feature_names))
 
@@ -399,8 +454,10 @@ class TestMLModel:
         # Only 1 bar — not enough for feature extraction
         prices = _make_price_df(1, 100_000.0)
         result = model.predict_full(
-            "KXBTC-test", meta,
-            prices=prices, as_of=datetime(2024, 1, 1, tzinfo=UTC),
+            "KXBTC-test",
+            meta,
+            prices=prices,
+            as_of=datetime(2024, 1, 1, tzinfo=UTC),
         )
         # Should fall back to baseline
         assert result["model_type"] == "crypto_baseline"
@@ -417,6 +474,7 @@ class TestMLModel:
         clf.save_model(str(tmp_path / "model.json"))
 
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+
         (tmp_path / "features.json").write_text(
             json.dumps(CryptoFeatureExtractor().feature_names())
         )
@@ -442,6 +500,7 @@ class TestMLModel:
         clf.save_model(str(tmp_path / "model.json"))
 
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+
         feature_names = CryptoFeatureExtractor().feature_names()
         (tmp_path / "features.json").write_text(json.dumps(feature_names))
 
@@ -455,10 +514,16 @@ class TestMLModel:
         meta_below = _btc_metadata(100_000, direction="below")
 
         result_above = model.predict_full(
-            "KXBTC-test", meta_above, prices=prices, as_of=as_of,
+            "KXBTC-test",
+            meta_above,
+            prices=prices,
+            as_of=as_of,
         )
         result_below = model.predict_full(
-            "KXBTC-test", meta_below, prices=prices, as_of=as_of,
+            "KXBTC-test",
+            meta_below,
+            prices=prices,
+            as_of=as_of,
         )
 
         assert result_above["model_type"] == "crypto_ml"
@@ -523,6 +588,7 @@ class TestPlattCalibration:
         clf.save_model(str(tmp_path / "model.json"))
 
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+
         feature_names = CryptoFeatureExtractor().feature_names()
         (tmp_path / "features.json").write_text(json.dumps(feature_names))
 
@@ -538,8 +604,10 @@ class TestPlattCalibration:
         meta = _btc_metadata(100_000)
         prices = _make_price_df(100, 100_000.0)
         result = model.predict_full(
-            "KXBTC-test", meta,
-            prices=prices, as_of=datetime(2024, 3, 15, tzinfo=UTC),
+            "KXBTC-test",
+            meta,
+            prices=prices,
+            as_of=datetime(2024, 3, 15, tzinfo=UTC),
         )
         assert result["model_type"] == "crypto_ml"
         assert 0.01 <= result["probability"] <= 0.99
@@ -556,6 +624,7 @@ class TestPlattCalibration:
         clf.save_model(str(tmp_path / "model.json"))
 
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+
         (tmp_path / "features.json").write_text(
             json.dumps(CryptoFeatureExtractor().feature_names())
         )
@@ -596,7 +665,9 @@ class TestCrossAssetCorrelationPropagation:
         """Baseline path ignores cross_asset_correlation (no ML model loaded)."""
         meta = _btc_metadata(100_000)
         result = model.predict_full(
-            "KXBTC-test", meta, cross_asset_correlation=0.85,
+            "KXBTC-test",
+            meta,
+            cross_asset_correlation=0.85,
         )
         # Baseline path falls through to _predict_baseline which doesn't propagate
         assert result["model_type"] == "crypto_baseline"
@@ -615,7 +686,9 @@ class TestCrossAssetCorrelationPropagation:
         model._predict_ml = lambda m, **c: dict(ml_result)
 
         result = model.predict_full(
-            "KXBTC-test", meta, cross_asset_correlation=0.85,
+            "KXBTC-test",
+            meta,
+            cross_asset_correlation=0.85,
         )
         assert result["cross_asset_correlation"] == 0.85
 
@@ -661,7 +734,9 @@ class TestCorrelationRegimeWiring:
         model._xgb_model = True
         model._predict_ml = lambda m, **c: dict(self._ml_result())
         result = model.predict_full(
-            "KXBTC-test", meta, cross_asset_correlation=0.85,
+            "KXBTC-test",
+            meta,
+            cross_asset_correlation=0.85,
         )
         assert "correlation_regime" not in result
         assert result["cross_asset_correlation"] == 0.85
@@ -678,7 +753,9 @@ class TestCorrelationRegimeWiring:
         model._correlation_regime = mock_detector
 
         result = model.predict_full(
-            "KXBTC-test", meta, cross_asset_correlation=0.92,
+            "KXBTC-test",
+            meta,
+            cross_asset_correlation=0.92,
         )
         mock_detector.update.assert_called_once_with(0.92)
         assert result["correlation_regime"] == 2

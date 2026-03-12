@@ -24,62 +24,125 @@ logger = logging.getLogger(__name__)
 
 _PRICE_COLS = ["date", "open", "high", "low", "close", "volume", "vwap"]
 _FUNDAMENTAL_COLS = [
-    "date", "pe", "pb", "ps", "ev_ebitda", "roe", "roa",
-    "debt_to_equity", "current_ratio", "gross_margin", "operating_margin",
-    "net_margin", "dividend_yield", "payout_ratio",
+    "date",
+    "pe",
+    "pb",
+    "ps",
+    "ev_ebitda",
+    "roe",
+    "roa",
+    "debt_to_equity",
+    "current_ratio",
+    "gross_margin",
+    "operating_margin",
+    "net_margin",
+    "dividend_yield",
+    "payout_ratio",
     # Phase 2 additions:
-    "forward_pe", "roic", "revenue_growth_yoy", "earnings_growth_yoy",
-    "fcf_yield", "revenue_per_share", "book_value_per_share", "margin_expansion",
+    "forward_pe",
+    "roic",
+    "revenue_growth_yoy",
+    "earnings_growth_yoy",
+    "fcf_yield",
+    "revenue_per_share",
+    "book_value_per_share",
+    "margin_expansion",
     # FMP Premium additions:
-    "tangible_book_per_share", "working_capital_per_share", "ev_to_revenue",
+    "tangible_book_per_share",
+    "working_capital_per_share",
+    "ev_to_revenue",
 ]
 _PRICE_TARGET_COLS = [
-    "date", "avg_target", "high_target", "low_target", "analyst_count",
+    "date",
+    "avg_target",
+    "high_target",
+    "low_target",
+    "analyst_count",
 ]
 _ANALYSIS_COLS = ["date", "ticker", "analysis_type", "signal", "confidence", "text"]
 _INSIDER_COLS = [
-    "date", "insider_name", "title", "transaction_type",
-    "shares", "price", "value", "shares_owned_after",
+    "date",
+    "insider_name",
+    "title",
+    "transaction_type",
+    "shares",
+    "price",
+    "value",
+    "shares_owned_after",
 ]
 _EARNINGS_COLS = [
-    "date", "eps_estimated", "eps_actual", "surprise_pct",
-    "revenue_estimated", "revenue_actual",
+    "date",
+    "eps_estimated",
+    "eps_actual",
+    "surprise_pct",
+    "revenue_estimated",
+    "revenue_actual",
 ]
 _NEWS_COLS = ["date", "title", "source", "description", "sentiment", "keywords"]
 _INSTITUTIONAL_COLS = [
-    "date", "institution_count", "shares_held_total",
-    "shares_change_pct", "top10_concentration",
+    "date",
+    "institution_count",
+    "shares_held_total",
+    "shares_change_pct",
+    "top10_concentration",
 ]
 _SHORT_INTEREST_COLS = [
-    "date", "short_interest", "short_pct_float",
-    "days_to_cover", "short_change_pct",
+    "date",
+    "short_interest",
+    "short_pct_float",
+    "days_to_cover",
+    "short_change_pct",
 ]
 _ESTIMATES_COLS = [
-    "date", "estimated_eps_avg", "estimated_revenue_avg",
-    "number_of_analysts", "eps_revision_pct",
+    "date",
+    "estimated_eps_avg",
+    "estimated_revenue_avg",
+    "number_of_analysts",
+    "eps_revision_pct",
 ]
 _FILING_META_COLS = [
-    "date", "form_type", "accession_number", "primary_document_url",
+    "date",
+    "form_type",
+    "accession_number",
+    "primary_document_url",
 ]
 _TRANSCRIPT_COLS = ["date", "quarter", "year", "text"]
 _OPTIONS_FLOW_COLS = [
-    "date", "put_call_ratio", "iv_percentile",
-    "unusual_volume_flag", "options_volume_ratio",
+    "date",
+    "put_call_ratio",
+    "iv_percentile",
+    "unusual_volume_flag",
+    "options_volume_ratio",
 ]
 _CONGRESSIONAL_COLS = [
-    "date", "representative", "chamber",
-    "transaction_type", "amount_range",
+    "date",
+    "representative",
+    "chamber",
+    "transaction_type",
+    "amount_range",
 ]
 _GRADES_COLS = [
-    "date", "grading_company", "previous_grade", "new_grade",
+    "date",
+    "grading_company",
+    "previous_grade",
+    "new_grade",
 ]
 _GROWTH_COLS = [
-    "date", "revenue_growth", "eps_growth", "net_income_growth",
-    "gross_profit_growth", "operating_income_growth", "fcf_growth",
-    "rd_expense_growth", "sga_growth",
+    "date",
+    "revenue_growth",
+    "eps_growth",
+    "net_income_growth",
+    "gross_profit_growth",
+    "operating_income_growth",
+    "fcf_growth",
+    "rd_expense_growth",
+    "sga_growth",
 ]
 _FINANCIAL_SCORE_COLS = [
-    "date", "altman_z", "piotroski_f", "interest_coverage",
+    "date",
+    "altman_z",
+    "piotroski_f",
+    "interest_coverage",
 ]
 
 
@@ -98,7 +161,10 @@ class EquityDataStore:
     # ── Generic parquet helpers ────────────────────────────
 
     def _save_df(
-        self, path: Path, new_df: pd.DataFrame, dedup_col: str = "date",
+        self,
+        path: Path,
+        new_df: pd.DataFrame,
+        dedup_col: str = "date",
     ) -> int:
         """Merge-save a DataFrame to parquet, deduplicating by dedup_col."""
         if new_df.empty:
@@ -184,7 +250,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load fundamental data. Columns: date, pe, pb, ps, ev_ebitda, roe, roa, ..."""
         return self._load_df(
-            self._fundamental_path(ticker), _FUNDAMENTAL_COLS, start, end,
+            self._fundamental_path(ticker),
+            _FUNDAMENTAL_COLS,
+            start,
+            end,
         )
 
     # ── Analyses (LLM / Claude) ────────────────────────────
@@ -204,7 +273,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load analyses. Columns: date, ticker, analysis_type, signal, confidence, text."""
         return self._load_df(
-            self._analysis_path(ticker), _ANALYSIS_COLS, start, end,
+            self._analysis_path(ticker),
+            _ANALYSIS_COLS,
+            start,
+            end,
         )
 
     # ── Insider transactions ───────────────────────────────
@@ -224,7 +296,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load insider transactions. Columns: date, insider_name, title, ..."""
         return self._load_df(
-            self._insider_path(ticker), _INSIDER_COLS, start, end,
+            self._insider_path(ticker),
+            _INSIDER_COLS,
+            start,
+            end,
         )
 
     # ── Earnings ───────────────────────────────────────────
@@ -244,7 +319,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load earnings. Columns: date, eps_estimated, eps_actual, surprise_pct, ..."""
         return self._load_df(
-            self._earnings_path(ticker), _EARNINGS_COLS, start, end,
+            self._earnings_path(ticker),
+            _EARNINGS_COLS,
+            start,
+            end,
         )
 
     # ── News ──────────────────────────────────────────────
@@ -282,7 +360,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load institutional. Columns: date, institution_count, shares_held_total, ..."""
         return self._load_df(
-            self._institutional_path(ticker), _INSTITUTIONAL_COLS, start, end,
+            self._institutional_path(ticker),
+            _INSTITUTIONAL_COLS,
+            start,
+            end,
         )
 
     # ── Short Interest ────────────────────────────────────
@@ -302,7 +383,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load short interest. Columns: date, short_interest, short_pct_float, ..."""
         return self._load_df(
-            self._short_interest_path(ticker), _SHORT_INTEREST_COLS, start, end,
+            self._short_interest_path(ticker),
+            _SHORT_INTEREST_COLS,
+            start,
+            end,
         )
 
     # ── Estimates ─────────────────────────────────────────
@@ -322,7 +406,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load estimates. Columns: date, estimated_eps_avg, ..."""
         return self._load_df(
-            self._estimates_path(ticker), _ESTIMATES_COLS, start, end,
+            self._estimates_path(ticker),
+            _ESTIMATES_COLS,
+            start,
+            end,
         )
 
     # ── Filing Metadata ───────────────────────────────────
@@ -342,7 +429,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load filing metadata. Columns: date, form_type, accession_number, ..."""
         return self._load_df(
-            self._filing_meta_path(ticker), _FILING_META_COLS, start, end,
+            self._filing_meta_path(ticker),
+            _FILING_META_COLS,
+            start,
+            end,
         )
 
     # ── Transcripts ───────────────────────────────────────
@@ -362,7 +452,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load transcripts. Columns: date, quarter, year, text."""
         return self._load_df(
-            self._transcript_path(ticker), _TRANSCRIPT_COLS, start, end,
+            self._transcript_path(ticker),
+            _TRANSCRIPT_COLS,
+            start,
+            end,
         )
 
     # ── Options Flow ──────────────────────────────────────
@@ -382,7 +475,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load options flow. Columns: date, put_call_ratio, iv_percentile, ..."""
         return self._load_df(
-            self._options_flow_path(ticker), _OPTIONS_FLOW_COLS, start, end,
+            self._options_flow_path(ticker),
+            _OPTIONS_FLOW_COLS,
+            start,
+            end,
         )
 
     # ── Congressional Trading ─────────────────────────────
@@ -402,7 +498,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load congressional. Columns: date, representative, chamber, ..."""
         return self._load_df(
-            self._congressional_path(ticker), _CONGRESSIONAL_COLS, start, end,
+            self._congressional_path(ticker),
+            _CONGRESSIONAL_COLS,
+            start,
+            end,
         )
 
     # ── Price Targets ─────────────────────────────────────
@@ -422,7 +521,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load price targets. Columns: date, avg_target, high_target, low_target, analyst_count."""
         return self._load_df(
-            self._price_target_path(ticker), _PRICE_TARGET_COLS, start, end,
+            self._price_target_path(ticker),
+            _PRICE_TARGET_COLS,
+            start,
+            end,
         )
 
     # ── Financial Scores ────────────────────────────────────
@@ -442,7 +544,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load financial scores. Columns: date, altman_z, piotroski_f, interest_coverage."""
         return self._load_df(
-            self._financial_score_path(ticker), _FINANCIAL_SCORE_COLS, start, end,
+            self._financial_score_path(ticker),
+            _FINANCIAL_SCORE_COLS,
+            start,
+            end,
         )
 
     # ── Grades ─────────────────────────────────────────────
@@ -462,7 +567,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load grades. Columns: date, grading_company, previous_grade, new_grade."""
         return self._load_df(
-            self._grades_path(ticker), _GRADES_COLS, start, end,
+            self._grades_path(ticker),
+            _GRADES_COLS,
+            start,
+            end,
         )
 
     # ── Growth ─────────────────────────────────────────────
@@ -482,7 +590,10 @@ class EquityDataStore:
     ) -> pd.DataFrame:
         """Load growth. Columns: date, revenue_growth, eps_growth, ..."""
         return self._load_df(
-            self._growth_path(ticker), _GROWTH_COLS, start, end,
+            self._growth_path(ticker),
+            _GROWTH_COLS,
+            start,
+            end,
         )
 
     # ── Peers ─────────────────────────────────────────────
@@ -498,7 +609,10 @@ class EquityDataStore:
     def load_peers(self, ticker: str) -> pd.DataFrame:
         """Load peer list. Columns: peer."""
         return self._load_df(
-            self._peers_path(ticker), ["peer"], date_col="peer", convert_date=False,
+            self._peers_path(ticker),
+            ["peer"],
+            date_col="peer",
+            convert_date=False,
         )
 
     # ── Utility ────────────────────────────────────────────
@@ -537,8 +651,5 @@ class EquityDataStore:
         }
         path_fn = path_map.get(data_type)
         if path_fn is None:
-            raise ValueError(
-                f"Unknown data_type: {data_type!r}. "
-                f"Valid: {list(path_map)}"
-            )
+            raise ValueError(f"Unknown data_type: {data_type!r}. Valid: {list(path_map)}")
         return path_fn(ticker).exists()

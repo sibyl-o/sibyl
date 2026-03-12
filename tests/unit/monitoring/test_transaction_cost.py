@@ -66,7 +66,8 @@ class TestBasicDecomposition:
     """Core 3-way decomposition: spread + timing + impact."""
 
     def test_basic_buy_decomposition(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Buy: spread, timing drift, and impact all computed correctly."""
         # mid=50, spread=4 => half-spread=2 => spread_bps = 2/50*10000 = 400
@@ -85,7 +86,8 @@ class TestBasicDecomposition:
         assert result.total_bps == pytest.approx(1200.0)
 
     def test_basic_sell_decomposition(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Sell: impact uses inverted sign convention."""
         # mid=50, spread=4 => spread_bps = 400
@@ -150,7 +152,8 @@ class TestSpreadComponent:
         assert result.spread_bps == pytest.approx(1000.0)
 
     def test_spread_scales_with_mid(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Same spread, different mid => different bps."""
         r1 = _record(
@@ -194,7 +197,8 @@ class TestTimingComponent:
         assert result.timing_bps == pytest.approx(0.0)
 
     def test_timing_adverse_drift(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Mid moved against us (buy, mid up)."""
         result = _record(
@@ -208,7 +212,8 @@ class TestTimingComponent:
         assert result.timing_bps == pytest.approx(600.0)
 
     def test_timing_favorable_drift(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Mid moved in our favor (buy, mid down) => still positive (abs)."""
         result = _record(
@@ -231,7 +236,8 @@ class TestImpactComponent:
     """Verify impact_bps calculation for buys and sells."""
 
     def test_impact_buy_above_mid(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Buy: filled above fill mid => positive impact (cost)."""
         result = _record(
@@ -246,7 +252,8 @@ class TestImpactComponent:
         assert result.impact_bps == pytest.approx(600.0)
 
     def test_impact_buy_below_mid(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Buy: filled below fill mid => negative impact (price improvement)."""
         result = _record(
@@ -261,7 +268,8 @@ class TestImpactComponent:
         assert result.impact_bps == pytest.approx(-400.0)
 
     def test_impact_sell_below_mid(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Sell: filled below fill mid => positive impact (cost)."""
         result = _record(
@@ -276,7 +284,8 @@ class TestImpactComponent:
         assert result.impact_bps == pytest.approx(600.0)
 
     def test_impact_sell_above_mid(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Sell: filled above fill mid => negative impact (price improvement)."""
         result = _record(
@@ -291,7 +300,8 @@ class TestImpactComponent:
         assert result.impact_bps == pytest.approx(-600.0)
 
     def test_impact_fill_at_mid(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Fill at exactly fill_mid => zero impact."""
         result = _record(
@@ -359,7 +369,8 @@ class TestReport:
         assert analyzer.get_report() is None
 
     def test_report_single_trade(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Single trade: median = mean = that trade."""
         _record(
@@ -403,7 +414,8 @@ class TestReport:
         assert report.mean_total_bps == pytest.approx(800.0)  # (1200+400)/2
 
     def test_report_median_odd(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Median with odd count picks the middle value."""
         # Three trades with total_bps: 200, 400, 600
@@ -445,7 +457,8 @@ class TestReport:
         assert report.p95_total_bps == pytest.approx(4000.0)
 
     def test_report_cost_per_contract(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """cost_per_contract_cents = mean_total_bps * avg_mid / 10000."""
         # Two trades, mid=50 and mid=50 => avg_mid=50
@@ -471,7 +484,8 @@ class TestReport:
         assert report.cost_per_contract_cents == pytest.approx(expected)
 
     def test_report_period_label(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Report carries the period label."""
         _record(analyzer)
@@ -489,7 +503,8 @@ class TestByExchange:
     """Per-exchange TCA reports."""
 
     def test_separate_reports(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Kalshi and Polymarket trades get separate reports."""
         _record(analyzer, contract_id="K1", exchange="kalshi")
@@ -502,7 +517,8 @@ class TestByExchange:
         assert by_ex["polymarket"].trade_count == 1
 
     def test_missing_exchange_absent(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Only kalshi trades => no polymarket key."""
         _record(analyzer, exchange="kalshi")
@@ -511,7 +527,8 @@ class TestByExchange:
         assert "polymarket" not in by_ex
 
     def test_empty_analyzer(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """No trades => empty dict."""
         assert analyzer.get_report_by_exchange() == {}
@@ -526,7 +543,8 @@ class TestOutliers:
     """Outlier detection by total_bps threshold."""
 
     def test_threshold_filtering(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Only trades above threshold are returned."""
         # total_bps ~ 200
@@ -552,7 +570,8 @@ class TestOutliers:
         assert outliers[0].contract_id == "HIGH"
 
     def test_sorted_descending(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Outliers sorted by total_bps descending."""
         for i, fp in enumerate([53, 56, 54]):
@@ -571,7 +590,8 @@ class TestOutliers:
         assert outliers[0].total_bps >= outliers[1].total_bps >= outliers[2].total_bps
 
     def test_empty_when_all_below(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """All below threshold => empty list."""
         _record(
@@ -585,7 +605,8 @@ class TestOutliers:
         assert outliers == []
 
     def test_empty_analyzer(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """No trades => empty outlier list."""
         assert analyzer.get_outliers() == []
@@ -600,7 +621,9 @@ class TestPersistence:
     """Save/load round-trip tests."""
 
     def test_save_load_roundtrip(
-        self, analyzer: TransactionCostAnalyzer, tmp_path: Path,
+        self,
+        analyzer: TransactionCostAnalyzer,
+        tmp_path: Path,
     ) -> None:
         """History and mids survive JSON save + load."""
         _record(analyzer, contract_id="A", signal_mid=50)
@@ -624,7 +647,9 @@ class TestPersistence:
         )
 
     def test_save_load_empty(
-        self, analyzer: TransactionCostAnalyzer, tmp_path: Path,
+        self,
+        analyzer: TransactionCostAnalyzer,
+        tmp_path: Path,
     ) -> None:
         """Empty analyzer round-trips cleanly."""
         path = tmp_path / "empty.json"
@@ -638,7 +663,9 @@ class TestPersistence:
         assert loaded.get_report() is None
 
     def test_save_creates_parent_dirs(
-        self, analyzer: TransactionCostAnalyzer, tmp_path: Path,
+        self,
+        analyzer: TransactionCostAnalyzer,
+        tmp_path: Path,
     ) -> None:
         """Save creates parent directories if needed."""
         _record(analyzer)
@@ -647,7 +674,9 @@ class TestPersistence:
         assert path.is_file()
 
     def test_load_preserves_exchange(
-        self, analyzer: TransactionCostAnalyzer, tmp_path: Path,
+        self,
+        analyzer: TransactionCostAnalyzer,
+        tmp_path: Path,
     ) -> None:
         """Exchange field survives save/load for by-exchange reports."""
         _record(analyzer, contract_id="K1", exchange="kalshi")
@@ -677,7 +706,8 @@ class TestEdgeCases:
     """Guard rails and boundary conditions."""
 
     def test_zero_mid_returns_zero_decomposition(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Zero mid => zero-valued SlippageDecomposition (not None)."""
         result = _record(
@@ -693,7 +723,8 @@ class TestEdgeCases:
         assert result.total_bps == 0.0
 
     def test_negative_delay_seconds(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Fill time before signal time => negative delay (clock skew)."""
         result = _record(
@@ -704,7 +735,8 @@ class TestEdgeCases:
         assert result.delay_seconds == pytest.approx(-1.0)
 
     def test_fill_at_mid_zero_impact(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Fill at exactly fill_mid => zero impact."""
         result = _record(
@@ -717,7 +749,8 @@ class TestEdgeCases:
         assert result.impact_bps == pytest.approx(0.0)
 
     def test_price_improvement_negative_impact(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Buy below fill mid => negative impact (price improvement)."""
         result = _record(
@@ -731,7 +764,8 @@ class TestEdgeCases:
         assert result.impact_bps < 0.0
 
     def test_negative_total_bps_possible(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Price improvement can exceed spread + timing => negative total."""
         result = _record(
@@ -775,14 +809,16 @@ class TestEdgeCases:
         assert result.spread_bps == pytest.approx(1 / 99 * 10_000)
 
     def test_exchange_field_stored(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Exchange field is stored on the decomposition."""
         result = _record(analyzer, exchange="polymarket")
         assert result.exchange == "polymarket"
 
     def test_contract_id_stored(
-        self, analyzer: TransactionCostAnalyzer,
+        self,
+        analyzer: TransactionCostAnalyzer,
     ) -> None:
         """Contract ID is stored on the decomposition."""
         result = _record(analyzer, contract_id="MY-CONTRACT")

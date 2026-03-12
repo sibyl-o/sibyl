@@ -77,7 +77,9 @@ class TestBasicDecomposition:
         """timing_cost = |mid_at_fill - market_price|."""
         # mid_at_fill=53, market=50 => timing_cost=3
         t = _attr(
-            attributor, market_price_cents=50, mid_at_fill_cents=53,
+            attributor,
+            market_price_cents=50,
+            mid_at_fill_cents=53,
         )
         assert t.timing_cost_cents == 3
 
@@ -85,7 +87,9 @@ class TestBasicDecomposition:
         """timing_cost is always positive regardless of direction."""
         # mid moved down from 50 to 47
         t = _attr(
-            attributor, market_price_cents=50, mid_at_fill_cents=47,
+            attributor,
+            market_price_cents=50,
+            mid_at_fill_cents=47,
         )
         assert t.timing_cost_cents == 3
         assert t.timing_cost_cents > 0
@@ -94,7 +98,9 @@ class TestBasicDecomposition:
         """execution_cost = |fill_price - mid_at_fill|."""
         # fill=54, mid_at_fill=51 => execution_cost=3
         t = _attr(
-            attributor, fill_price_cents=54, mid_at_fill_cents=51,
+            attributor,
+            fill_price_cents=54,
+            mid_at_fill_cents=51,
         )
         assert t.execution_cost_cents == 3
 
@@ -102,13 +108,16 @@ class TestBasicDecomposition:
         """execution_cost positive even if filled below mid (price improvement)."""
         # fill=49, mid_at_fill=51 => execution_cost=2
         t = _attr(
-            attributor, fill_price_cents=49, mid_at_fill_cents=51,
+            attributor,
+            fill_price_cents=49,
+            mid_at_fill_cents=51,
         )
         assert t.execution_cost_cents == 2
         assert t.execution_cost_cents > 0
 
     def test_net_edge_equals_gross_minus_costs(
-        self, attributor: PnLAttributor,
+        self,
+        attributor: PnLAttributor,
     ) -> None:
         """net_edge = gross_edge - execution_cost - timing_cost."""
         t = _attr(
@@ -146,20 +155,26 @@ class TestZeroCosts:
     """Cases where specific cost components are zero."""
 
     def test_zero_timing_cost_when_mid_unchanged(
-        self, attributor: PnLAttributor,
+        self,
+        attributor: PnLAttributor,
     ) -> None:
         """timing_cost=0 when mid_at_fill == market_price (market didn't move)."""
         t = _attr(
-            attributor, market_price_cents=50, mid_at_fill_cents=50,
+            attributor,
+            market_price_cents=50,
+            mid_at_fill_cents=50,
         )
         assert t.timing_cost_cents == 0
 
     def test_zero_execution_cost_when_filled_at_mid(
-        self, attributor: PnLAttributor,
+        self,
+        attributor: PnLAttributor,
     ) -> None:
         """execution_cost=0 when fill_price == mid_at_fill."""
         t = _attr(
-            attributor, fill_price_cents=51, mid_at_fill_cents=51,
+            attributor,
+            fill_price_cents=51,
+            mid_at_fill_cents=51,
         )
         assert t.execution_cost_cents == 0
 
@@ -167,7 +182,9 @@ class TestZeroCosts:
         """gross_edge=0 when model agrees with market."""
         # predicted_prob=0.50, market=50 => gross_edge=0
         t = _attr(
-            attributor, predicted_prob=0.50, market_price_cents=50,
+            attributor,
+            predicted_prob=0.50,
+            market_price_cents=50,
         )
         assert t.gross_edge_cents == 0
 
@@ -238,7 +255,8 @@ class TestSettlement:
     """Settlement tracking and edge capture percentage."""
 
     def test_unsettled_trade_has_none_pnl(
-        self, attributor: PnLAttributor,
+        self,
+        attributor: PnLAttributor,
     ) -> None:
         """Before settlement, realized_pnl_cents and edge_captured_pct are None."""
         t = _attr(attributor)
@@ -267,12 +285,18 @@ class TestSettlement:
     def test_multiple_trades_same_contract(self, attributor: PnLAttributor) -> None:
         """Multiple trades on same contract share the settlement."""
         _attr(
-            attributor, contract_id="C1", predicted_prob=0.60,
-            market_price_cents=50, signal_time=1000.0,
+            attributor,
+            contract_id="C1",
+            predicted_prob=0.60,
+            market_price_cents=50,
+            signal_time=1000.0,
         )
         _attr(
-            attributor, contract_id="C1", predicted_prob=0.65,
-            market_price_cents=55, signal_time=2000.0,
+            attributor,
+            contract_id="C1",
+            predicted_prob=0.65,
+            market_price_cents=55,
+            signal_time=2000.0,
         )
         attributor.add_settlement("C1", realized_pnl_cents=12)
 
@@ -282,14 +306,16 @@ class TestSettlement:
         assert summaries[0].realized_pnl_total == 12
 
     def test_settlement_for_unknown_contract(
-        self, attributor: PnLAttributor,
+        self,
+        attributor: PnLAttributor,
     ) -> None:
         """add_settlement for an unknown contract does not crash."""
         # Should not raise
         attributor.add_settlement("UNKNOWN", realized_pnl_cents=99)
 
     def test_unsettled_trades_zero_realized_in_summary(
-        self, attributor: PnLAttributor,
+        self,
+        attributor: PnLAttributor,
     ) -> None:
         """Unsettled trades contribute 0 to realized_pnl_total."""
         _attr(attributor, contract_id="C1")
@@ -355,7 +381,8 @@ class TestSummarize:
         assert s.execution_cost_total == 2
 
     def test_summarize_empty_returns_empty_list(
-        self, attributor: PnLAttributor,
+        self,
+        attributor: PnLAttributor,
     ) -> None:
         """No trades => empty list."""
         summaries = attributor.summarize(period="all")
@@ -403,7 +430,8 @@ class TestSummarize:
         assert summaries[0].period < summaries[1].period
 
     def test_summarize_unsettled_none_capture_rate(
-        self, attributor: PnLAttributor,
+        self,
+        attributor: PnLAttributor,
     ) -> None:
         """All unsettled trades => edge_capture_rate is None."""
         _attr(attributor)
@@ -466,7 +494,8 @@ class TestCostAsPctOfEdge:
         assert summaries[0].cost_as_pct_of_edge == pytest.approx(1.0)
 
     def test_edge_capture_rate_zero_gross_edge(
-        self, attributor: PnLAttributor,
+        self,
+        attributor: PnLAttributor,
     ) -> None:
         """Zero gross edge => edge_capture_rate is None."""
         _attr(
@@ -489,7 +518,9 @@ class TestPersistence:
     """Save/load round-trip tests."""
 
     def test_save_load_roundtrip(
-        self, attributor: PnLAttributor, tmp_path: Path,
+        self,
+        attributor: PnLAttributor,
+        tmp_path: Path,
     ) -> None:
         """Trades survive JSON save + load."""
         _attr(
@@ -520,7 +551,9 @@ class TestPersistence:
         assert summaries[0].gross_edge_total == 20
 
     def test_save_load_with_settlements(
-        self, attributor: PnLAttributor, tmp_path: Path,
+        self,
+        attributor: PnLAttributor,
+        tmp_path: Path,
     ) -> None:
         """Settlements survive save + load."""
         _attr(attributor, contract_id="C1", predicted_prob=0.60, market_price_cents=50)
@@ -534,7 +567,9 @@ class TestPersistence:
         assert summaries[0].realized_pnl_total == 8
 
     def test_save_load_empty(
-        self, attributor: PnLAttributor, tmp_path: Path,
+        self,
+        attributor: PnLAttributor,
+        tmp_path: Path,
     ) -> None:
         """Empty attributor round-trips cleanly."""
         path = tmp_path / "attribution.json"
@@ -544,7 +579,9 @@ class TestPersistence:
         assert loaded.summarize(period="all") == []
 
     def test_save_creates_parent_dirs(
-        self, attributor: PnLAttributor, tmp_path: Path,
+        self,
+        attributor: PnLAttributor,
+        tmp_path: Path,
     ) -> None:
         """Save creates parent directories if needed."""
         _attr(attributor, contract_id="C1")
@@ -553,7 +590,9 @@ class TestPersistence:
         assert path.is_file()
 
     def test_save_produces_valid_json(
-        self, attributor: PnLAttributor, tmp_path: Path,
+        self,
+        attributor: PnLAttributor,
+        tmp_path: Path,
     ) -> None:
         """Saved file contains valid JSON with expected keys."""
         _attr(attributor, contract_id="C1")
@@ -581,7 +620,9 @@ class TestEdgeCases:
         """predicted_prob=0.0 => model says 0 cents."""
         # gross_edge = |0 - 50| = 50
         t = _attr(
-            attributor, predicted_prob=0.0, market_price_cents=50,
+            attributor,
+            predicted_prob=0.0,
+            market_price_cents=50,
         )
         assert t.gross_edge_cents == 50
 
@@ -589,7 +630,9 @@ class TestEdgeCases:
         """predicted_prob=1.0 => model says 100 cents."""
         # gross_edge = |100 - 50| = 50
         t = _attr(
-            attributor, predicted_prob=1.0, market_price_cents=50,
+            attributor,
+            predicted_prob=1.0,
+            market_price_cents=50,
         )
         assert t.gross_edge_cents == 50
 
@@ -597,7 +640,9 @@ class TestEdgeCases:
         """market_price=0 with nonzero prediction."""
         # gross_edge = |round(0.50*100) - 0| = 50
         t = _attr(
-            attributor, predicted_prob=0.50, market_price_cents=0,
+            attributor,
+            predicted_prob=0.50,
+            market_price_cents=0,
         )
         assert t.gross_edge_cents == 50
 
@@ -615,17 +660,22 @@ class TestEdgeCases:
         """predicted_prob=0.555 => round(55.5) = 56 cents."""
         # gross_edge = |56 - 50| = 6
         t = _attr(
-            attributor, predicted_prob=0.555, market_price_cents=50,
+            attributor,
+            predicted_prob=0.555,
+            market_price_cents=50,
         )
         assert t.gross_edge_cents == 6
 
     def test_predicted_prob_half_cent_rounding(
-        self, attributor: PnLAttributor,
+        self,
+        attributor: PnLAttributor,
     ) -> None:
         """predicted_prob=0.505 => round(50.5) = 50 (banker's rounding) or 51."""
         # Python round(50.5) = 50 (banker's rounding)
         t = _attr(
-            attributor, predicted_prob=0.505, market_price_cents=50,
+            attributor,
+            predicted_prob=0.505,
+            market_price_cents=50,
         )
         # round(50.5) = 50 in Python, so gross_edge = |50-50| = 0
         assert t.gross_edge_cents == abs(round(0.505 * 100) - 50)

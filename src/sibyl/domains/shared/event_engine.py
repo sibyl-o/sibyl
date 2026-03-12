@@ -130,9 +130,7 @@ class EventCalendar:
 
     def __init__(self, events: list[Event] | None = None) -> None:
         if events is not None:
-            self._events: list[Event] = sorted(
-                events, key=lambda e: e.scheduled_at
-            )
+            self._events: list[Event] = sorted(events, key=lambda e: e.scheduled_at)
         else:
             self._events = self._load_default_events()
 
@@ -151,30 +149,18 @@ class EventCalendar:
         idx = bisect.bisect_left(keys, event.scheduled_at)
         self._events.insert(idx, event)
 
-    def get_upcoming_events(
-        self, now: datetime, hours_ahead: float = 24.0
-    ) -> list[Event]:
+    def get_upcoming_events(self, now: datetime, hours_ahead: float = 24.0) -> list[Event]:
         """Events whose ``scheduled_at`` falls within *hours_ahead* from *now*.
 
         Only returns future events (scheduled_at > now).
         """
         cutoff = now + timedelta(hours=hours_ahead)
-        return [
-            e
-            for e in self._events
-            if now < e.scheduled_at <= cutoff
-        ]
+        return [e for e in self._events if now < e.scheduled_at <= cutoff]
 
-    def get_recent_events(
-        self, now: datetime, hours_behind: float = 4.0
-    ) -> list[Event]:
+    def get_recent_events(self, now: datetime, hours_behind: float = 4.0) -> list[Event]:
         """Events that occurred within *hours_behind* before *now*."""
         cutoff = now - timedelta(hours=hours_behind)
-        return [
-            e
-            for e in self._events
-            if cutoff <= e.scheduled_at <= now
-        ]
+        return [e for e in self._events if cutoff <= e.scheduled_at <= now]
 
     def is_in_event_window(
         self,
@@ -237,9 +223,7 @@ class EventCalendar:
 
         for event_type, date_list in mapping:
             for dt in date_list:
-                events.append(
-                    Event(event_type=event_type, scheduled_at=dt)
-                )
+                events.append(Event(event_type=event_type, scheduled_at=dt))
 
         events.sort(key=lambda e: e.scheduled_at)
         return events
@@ -322,10 +306,7 @@ class MacroSurpriseDetector:
             )
             return None
 
-        history = [
-            obs for obs in self._tracker.get_history(contract_id)
-            if obs.timestamp <= now
-        ]
+        history = [obs for obs in self._tracker.get_history(contract_id) if obs.timestamp <= now]
         if not history:
             return None
 
@@ -341,8 +322,7 @@ class MacroSurpriseDetector:
 
         if pre_price is None or post_price is None:
             logger.debug(
-                "Cannot detect surprise for %s: missing pre/post prices "
-                "around event at %s",
+                "Cannot detect surprise for %s: missing pre/post prices around event at %s",
                 contract_id,
                 event.scheduled_at,
             )

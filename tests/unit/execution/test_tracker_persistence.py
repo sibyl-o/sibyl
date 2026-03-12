@@ -32,6 +32,7 @@ def _signal(contract_id: str = "TEST-01") -> Signal:
 
 def _make_executor() -> TradeExecutor:
     from unittest.mock import AsyncMock
+
     return TradeExecutor(AsyncMock(), config=ExecutorConfig())
 
 
@@ -48,8 +49,11 @@ class TestSnapshotTrackedOrders:
         # Active order
         sig1 = _signal("ACTIVE-01")
         order1 = Order(
-            order_id="o1", contract_id="ACTIVE-01",
-            side=Side.YES, price_cents=55, quantity=10,
+            order_id="o1",
+            contract_id="ACTIVE-01",
+            side=Side.YES,
+            price_cents=55,
+            quantity=10,
             status=OrderStatus.OPEN,
         )
         executor._tracked["o1"] = TrackedOrder(signal=sig1, order=order1)
@@ -57,8 +61,11 @@ class TestSnapshotTrackedOrders:
         # Filled order (should NOT be in snapshot)
         sig2 = _signal("FILLED-01")
         order2 = Order(
-            order_id="o2", contract_id="FILLED-01",
-            side=Side.YES, price_cents=55, quantity=10,
+            order_id="o2",
+            contract_id="FILLED-01",
+            side=Side.YES,
+            price_cents=55,
+            quantity=10,
             status=OrderStatus.FILLED,
         )
         executor._tracked["o2"] = TrackedOrder(signal=sig2, order=order2)
@@ -74,12 +81,17 @@ class TestSnapshotTrackedOrders:
         executor = _make_executor()
         sig = _signal()
         order = Order(
-            order_id="o-snap", contract_id="TEST-01",
-            side=Side.YES, price_cents=55, quantity=10,
+            order_id="o-snap",
+            contract_id="TEST-01",
+            side=Side.YES,
+            price_cents=55,
+            quantity=10,
             status=OrderStatus.OPEN,
         )
         executor._tracked["o-snap"] = TrackedOrder(
-            signal=sig, order=order, attempts=3,
+            signal=sig,
+            order=order,
+            attempts=3,
         )
 
         snapshot = executor.snapshot_tracked_orders()
@@ -97,8 +109,11 @@ class TestRestoreTrackedOrders:
 
         sig = _signal("ROUND-TRIP")
         order = Order(
-            order_id="o-rt", contract_id="ROUND-TRIP",
-            side=Side.YES, price_cents=55, quantity=10,
+            order_id="o-rt",
+            contract_id="ROUND-TRIP",
+            side=Side.YES,
+            price_cents=55,
+            quantity=10,
             status=OrderStatus.OPEN,
         )
         executor._tracked["o-rt"] = TrackedOrder(signal=sig, order=order, attempts=2)
@@ -119,8 +134,14 @@ class TestRestoreTrackedOrders:
         executor = _make_executor()
 
         data = [
-            {"order_id": "dup", "contract_id": "T", "side": "yes",
-             "price_cents": 50, "quantity": 5, "status": "open"},
+            {
+                "order_id": "dup",
+                "contract_id": "T",
+                "side": "yes",
+                "price_cents": 50,
+                "quantity": 5,
+                "status": "open",
+            },
         ]
         assert executor.restore_tracked_orders(data) == 1
         assert executor.restore_tracked_orders(data) == 0  # Already exists
@@ -136,8 +157,14 @@ class TestCheckpointIntegration:
     def test_checkpoint_includes_tracked_orders(self, tmp_path: Path):
         tracker = PnLTracker(initial_equity_cents=10000)
         orders = [
-            {"order_id": "cp-1", "contract_id": "T-1", "side": "yes",
-             "price_cents": 60, "quantity": 5, "status": "open"},
+            {
+                "order_id": "cp-1",
+                "contract_id": "T-1",
+                "side": "yes",
+                "price_cents": 60,
+                "quantity": 5,
+                "status": "open",
+            },
         ]
 
         cp_path = tmp_path / "checkpoint.json"

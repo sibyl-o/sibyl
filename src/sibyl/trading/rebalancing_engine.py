@@ -70,29 +70,17 @@ class RebalancingConfig:
 
     def __post_init__(self) -> None:
         if self.frequency_trades < 1:
-            raise ValueError(
-                f"frequency_trades must be >= 1, got {self.frequency_trades}"
-            )
+            raise ValueError(f"frequency_trades must be >= 1, got {self.frequency_trades}")
         if not (0 < self.sharpe_threshold <= 1.0):
-            raise ValueError(
-                f"sharpe_threshold must be in (0, 1.0], got {self.sharpe_threshold}"
-            )
+            raise ValueError(f"sharpe_threshold must be in (0, 1.0], got {self.sharpe_threshold}")
         if not (0 < self.corr_threshold <= 1.0):
-            raise ValueError(
-                f"corr_threshold must be in (0, 1.0], got {self.corr_threshold}"
-            )
+            raise ValueError(f"corr_threshold must be in (0, 1.0], got {self.corr_threshold}")
         if self.phase_in_trades < 1:
-            raise ValueError(
-                f"phase_in_trades must be >= 1, got {self.phase_in_trades}"
-            )
+            raise ValueError(f"phase_in_trades must be >= 1, got {self.phase_in_trades}")
         if not (0 < self.max_weight <= 1.0):
-            raise ValueError(
-                f"max_weight must be in (0, 1.0], got {self.max_weight}"
-            )
+            raise ValueError(f"max_weight must be in (0, 1.0], got {self.max_weight}")
         if not (0 <= self.min_weight < self.max_weight):
-            raise ValueError(
-                f"min_weight must be in [0, max_weight), got {self.min_weight}"
-            )
+            raise ValueError(f"min_weight must be in [0, max_weight), got {self.min_weight}")
 
 
 # ---------------------------------------------------------------------------
@@ -110,9 +98,7 @@ class RollingMetrics:
     def __init__(self, domains: list[str], window: int = 100) -> None:
         self._domains = list(domains)
         self._window = window
-        self._returns: dict[str, deque[float]] = {
-            d: deque(maxlen=window) for d in domains
-        }
+        self._returns: dict[str, deque[float]] = {d: deque(maxlen=window) for d in domains}
 
     def record(self, domain: str, return_pct: float) -> None:
         """Record a return observation for a domain."""
@@ -154,10 +140,7 @@ class RollingMetrics:
         if min_len < 5:
             return None
 
-        data = np.column_stack([
-            np.array(list(self._returns[d]))[-min_len:]
-            for d in self._domains
-        ])
+        data = np.column_stack([np.array(list(self._returns[d]))[-min_len:] for d in self._domains])
         return np.corrcoef(data, rowvar=False)  # type: ignore[no-any-return]
 
     def mean_abs_correlation(self) -> float | None:
@@ -240,9 +223,7 @@ class RebalancingEngine:
 
         # Current weights (equal-weight default)
         n = max(len(self._domains), 1)
-        self._weights: dict[str, float] = {
-            d: 1.0 / n for d in self._domains
-        }
+        self._weights: dict[str, float] = {d: 1.0 / n for d in self._domains}
 
         # Tracking
         self._trades_since_rebalance = 0
@@ -478,10 +459,7 @@ class RebalancingEngine:
             Estimated cost as a fraction of portfolio.
         """
         domains = sorted(set(old_weights) | set(new_weights))
-        turnover = sum(
-            abs(new_weights.get(d, 0.0) - old_weights.get(d, 0.0))
-            for d in domains
-        )
+        turnover = sum(abs(new_weights.get(d, 0.0) - old_weights.get(d, 0.0)) for d in domains)
         return turnover * cost_per_unit
 
     # ------------------------------------------------------------------

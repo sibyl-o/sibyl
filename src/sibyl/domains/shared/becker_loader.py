@@ -30,8 +30,12 @@ logger = logging.getLogger(__name__)
 
 # Columns we need from the Becker parquet
 _REQUIRED_COLS = [
-    "ticker", "yes_price", "settled_yes", "trade_date",
-    "event_ticker", "category",
+    "ticker",
+    "yes_price",
+    "settled_yes",
+    "trade_date",
+    "event_ticker",
+    "category",
 ]
 
 
@@ -44,8 +48,8 @@ class BucketResult:
     n_trades: int
     yes_win_rate: float
     implied_prob: float  # Mid-point of bucket / 100
-    roi_yes: float       # ROI from always buying YES at this price
-    roi_no: float        # ROI from always buying NO at this price
+    roi_yes: float  # ROI from always buying YES at this price
+    roi_no: float  # ROI from always buying NO at this price
 
 
 @dataclass
@@ -111,11 +115,17 @@ def bucket_analysis(
 
         n = len(bucket_df)
         if n == 0:
-            results.append(BucketResult(
-                bucket_lo=lo, bucket_hi=hi, n_trades=0,
-                yes_win_rate=0.0, implied_prob=(lo + hi) / 200.0,
-                roi_yes=0.0, roi_no=0.0,
-            ))
+            results.append(
+                BucketResult(
+                    bucket_lo=lo,
+                    bucket_hi=hi,
+                    n_trades=0,
+                    yes_win_rate=0.0,
+                    implied_prob=(lo + hi) / 200.0,
+                    roi_yes=0.0,
+                    roi_no=0.0,
+                )
+            )
             continue
 
         win_rate = bucket_df["settled_yes"].mean()
@@ -131,11 +141,17 @@ def bucket_analysis(
         roi_no = (1 - win_rate) * (100 - avg_no_price) - win_rate * avg_no_price
         roi_no_pct = roi_no / avg_no_price if avg_no_price > 0 else 0
 
-        results.append(BucketResult(
-            bucket_lo=lo, bucket_hi=hi, n_trades=n,
-            yes_win_rate=float(win_rate), implied_prob=implied,
-            roi_yes=float(roi_yes_pct), roi_no=float(roi_no_pct),
-        ))
+        results.append(
+            BucketResult(
+                bucket_lo=lo,
+                bucket_hi=hi,
+                n_trades=n,
+                yes_win_rate=float(win_rate),
+                implied_prob=implied,
+                roi_yes=float(roi_yes_pct),
+                roi_no=float(roi_no_pct),
+            )
+        )
 
     return results
 

@@ -22,8 +22,14 @@ from sibyl.learning.multi_task import MultiTaskConfig
 # Two fake domains: "alpha" (5 features), "beta" (8 features)
 DOMAIN_DIMS = {"alpha": 5, "beta": 8}
 TINY_CONFIG = MultiTaskConfig(
-    shared_dim=16, n_layers=1, n_heads=2, d_ff=32,
-    dropout=0.0, n_epochs=3, batch_size=16, lr=1e-3,
+    shared_dim=16,
+    n_layers=1,
+    n_heads=2,
+    d_ff=32,
+    dropout=0.0,
+    n_epochs=3,
+    batch_size=16,
+    lr=1e-3,
 )
 
 
@@ -249,9 +255,7 @@ class TestMultiTaskModel:
 
         model = MultiTaskModel(DOMAIN_DIMS, TINY_CONFIG)
         with pytest.raises(RuntimeError, match="not fitted"):
-            model.get_shared_representation(
-                "alpha", np.zeros((1, 5), dtype=np.float32)
-            )
+            model.get_shared_representation("alpha", np.zeros((1, 5), dtype=np.float32))
 
     def test_model_handles_nan_input(self) -> None:
         from sibyl.learning.multi_task import MultiTaskModel
@@ -268,8 +272,13 @@ class TestMultiTaskModel:
         from sibyl.learning.multi_task import MultiTaskModel
 
         cfg = MultiTaskConfig(
-            shared_dim=16, n_layers=1, n_heads=2, d_ff=32,
-            dropout=0.0, n_epochs=2, batch_size=16,
+            shared_dim=16,
+            n_layers=1,
+            n_heads=2,
+            d_ff=32,
+            dropout=0.0,
+            n_epochs=2,
+            batch_size=16,
             domain_weights={"alpha": 0.8, "beta": 0.2},
         )
         model = MultiTaskModel(DOMAIN_DIMS, cfg)
@@ -291,11 +300,13 @@ class TestMultiTaskTrainer:
 
         from sibyl.learning.multi_task_trainer import MultiTaskTrainer
 
-        df = pd.DataFrame({
-            "f1": [1.0, 2.0, 3.0, np.nan],
-            "f2": [4.0, 5.0, 6.0, 7.0],
-            "label": [0.0, 1.0, 1.0, 0.0],
-        })
+        df = pd.DataFrame(
+            {
+                "f1": [1.0, 2.0, 3.0, np.nan],
+                "f2": [4.0, 5.0, 6.0, 7.0],
+                "label": [0.0, 1.0, 1.0, 0.0],
+            }
+        )
         X, y = MultiTaskTrainer._extract_features(df, ["f1", "f2"], "label")
         assert X.shape == (4, 2)
         assert y.shape == (4,)
@@ -311,14 +322,18 @@ class TestMultiTaskTrainer:
         rng = np.random.default_rng(42)
         n = 60
 
-        df_a = pd.DataFrame({
-            **{f"f{i}": rng.standard_normal(n) for i in range(5)},
-            "label": rng.integers(0, 2, size=n).astype(float),
-        })
-        df_b = pd.DataFrame({
-            **{f"g{i}": rng.standard_normal(n) for i in range(8)},
-            "label": rng.integers(0, 2, size=n).astype(float),
-        })
+        df_a = pd.DataFrame(
+            {
+                **{f"f{i}": rng.standard_normal(n) for i in range(5)},
+                "label": rng.integers(0, 2, size=n).astype(float),
+            }
+        )
+        df_b = pd.DataFrame(
+            {
+                **{f"g{i}": rng.standard_normal(n) for i in range(8)},
+                "label": rng.integers(0, 2, size=n).astype(float),
+            }
+        )
 
         trainer = MultiTaskTrainer()
         model, losses = trainer.train(
@@ -343,14 +358,18 @@ class TestMultiTaskTrainer:
         rng = np.random.default_rng(42)
 
         # alpha has enough data, beta is too small after split
-        df_a = pd.DataFrame({
-            **{f"f{i}": rng.standard_normal(60) for i in range(5)},
-            "label": rng.integers(0, 2, size=60).astype(float),
-        })
-        df_b = pd.DataFrame({
-            **{f"g{i}": rng.standard_normal(5) for i in range(3)},
-            "label": rng.integers(0, 2, size=5).astype(float),
-        })
+        df_a = pd.DataFrame(
+            {
+                **{f"f{i}": rng.standard_normal(60) for i in range(5)},
+                "label": rng.integers(0, 2, size=60).astype(float),
+            }
+        )
+        df_b = pd.DataFrame(
+            {
+                **{f"g{i}": rng.standard_normal(5) for i in range(3)},
+                "label": rng.integers(0, 2, size=5).astype(float),
+            }
+        )
 
         trainer = MultiTaskTrainer(min_samples=10)
         model, losses = trainer.train(
@@ -373,10 +392,12 @@ class TestMultiTaskTrainer:
         from sibyl.learning.multi_task_trainer import MultiTaskTrainer
 
         rng = np.random.default_rng(42)
-        df = pd.DataFrame({
-            "f0": rng.standard_normal(3),
-            "label": [0.0, 1.0, 0.0],
-        })
+        df = pd.DataFrame(
+            {
+                "f0": rng.standard_normal(3),
+                "label": [0.0, 1.0, 0.0],
+            }
+        )
 
         trainer = MultiTaskTrainer(min_samples=10)
         with pytest.raises(ValueError, match="No domains"):
@@ -392,7 +413,9 @@ class TestMultiTaskTrainer:
         trainer = MultiTaskTrainer()
         data = _make_all_domain_data()
         model, losses = trainer.train_from_arrays(
-            data, config=TINY_CONFIG, verbose=False,
+            data,
+            config=TINY_CONFIG,
+            verbose=False,
         )
         assert model.is_fitted
         assert "alpha" in losses

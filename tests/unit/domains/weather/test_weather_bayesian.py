@@ -14,6 +14,7 @@ from sibyl.learning.bayesian_expert import BayesianExpert
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 def _make_weather_expert(
     n_draws: int = 100,
     seed: int = 42,
@@ -53,6 +54,7 @@ def _make_weather_expert(
 # ---------------------------------------------------------------------------
 # Tests: Weather-specific Bayesian patterns
 # ---------------------------------------------------------------------------
+
 
 class TestWeatherBayesianPredict:
     def test_predict_returns_probability(self):

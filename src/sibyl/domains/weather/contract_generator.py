@@ -20,14 +20,37 @@ if TYPE_CHECKING:
     from sibyl.domains.weather.data.forecast_service import WeatherForecastService
 
 _MONTH_ABBR = [
-    "", "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-    "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+    "",
+    "JAN",
+    "FEB",
+    "MAR",
+    "APR",
+    "MAY",
+    "JUN",
+    "JUL",
+    "AUG",
+    "SEP",
+    "OCT",
+    "NOV",
+    "DEC",
 ]
 
 # Cities to generate contracts for (excludes SFO — unreliable)
 _ACTIVE_CITIES = [
-    "NYC", "CHI", "LAX", "DFW", "DEN", "MIA", "PHX", "SEA",
-    "ATL", "BOS", "MSP", "DTW", "STL", "DCA",
+    "NYC",
+    "CHI",
+    "LAX",
+    "DFW",
+    "DEN",
+    "MIA",
+    "PHX",
+    "SEA",
+    "ATL",
+    "BOS",
+    "MSP",
+    "DTW",
+    "STL",
+    "DCA",
 ]
 
 # Seasonal fallback thresholds when no forecast data available
@@ -111,17 +134,13 @@ def generate_paper_contracts(
                 base_high = round(fc.forecast_high_f)
                 high_thresholds = [base_high - 5, base_high, base_high + 5]
             else:
-                high_thresholds = (
-                    _SUMMER_HIGH_THRESHOLDS if summer else _WINTER_HIGH_THRESHOLDS
-                )
+                high_thresholds = _SUMMER_HIGH_THRESHOLDS if summer else _WINTER_HIGH_THRESHOLDS
 
             if fc is not None and fc.forecast_low_f is not None:
                 base_low = round(fc.forecast_low_f)
                 low_thresholds = [base_low - 5, base_low, base_low + 5]
             else:
-                low_thresholds = (
-                    _SUMMER_LOW_THRESHOLDS if summer else _WINTER_LOW_THRESHOLDS
-                )
+                low_thresholds = _SUMMER_LOW_THRESHOLDS if summer else _WINTER_LOW_THRESHOLDS
 
             for t in high_thresholds:
                 contracts.append(_make_contract_id("KXHIGH", date_str, city, t))
@@ -130,8 +149,7 @@ def generate_paper_contracts(
 
             # Snowfall: winter only, forecast high < 40°F (or fallback winter)
             forecast_high = (
-                fc.forecast_high_f if fc is not None and fc.forecast_high_f is not None
-                else None
+                fc.forecast_high_f if fc is not None and fc.forecast_high_f is not None else None
             )
             if not summer and (forecast_high is None or forecast_high < 40.0):
                 for st in _SNOW_THRESHOLDS:

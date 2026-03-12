@@ -58,9 +58,7 @@ class ModelHandle:
             return float(self.model.predict_single(arr))
         raise AttributeError(f"Model {self.model_name} has no predict method")
 
-    def _predict_sequence(
-        self, flat_values: list[float], lookback: int, n_features: int
-    ) -> float:
+    def _predict_sequence(self, flat_values: list[float], lookback: int, n_features: int) -> float:
         """PyTorch sequence prediction."""
         import numpy as np
 

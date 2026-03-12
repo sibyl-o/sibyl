@@ -41,23 +41,63 @@ class NarrativeRegime:
 
 
 # Keywords that indicate specific regimes
-_RISK_ON_KEYWORDS = frozenset({
-    "etf", "approval", "institutional", "adoption", "partnership",
-    "record", "ath", "rally", "surge", "breakthrough", "upgrade",
-    "bullish", "momentum", "inflow", "accumulation",
-})
+_RISK_ON_KEYWORDS = frozenset(
+    {
+        "etf",
+        "approval",
+        "institutional",
+        "adoption",
+        "partnership",
+        "record",
+        "ath",
+        "rally",
+        "surge",
+        "breakthrough",
+        "upgrade",
+        "bullish",
+        "momentum",
+        "inflow",
+        "accumulation",
+    }
+)
 
-_RISK_OFF_KEYWORDS = frozenset({
-    "crash", "liquidation", "sell-off", "selloff", "fear", "panic",
-    "outflow", "dump", "collapse", "recession", "downturn",
-    "contagion", "insolvency", "bankrupt",
-})
+_RISK_OFF_KEYWORDS = frozenset(
+    {
+        "crash",
+        "liquidation",
+        "sell-off",
+        "selloff",
+        "fear",
+        "panic",
+        "outflow",
+        "dump",
+        "collapse",
+        "recession",
+        "downturn",
+        "contagion",
+        "insolvency",
+        "bankrupt",
+    }
+)
 
-_REGULATORY_KEYWORDS = frozenset({
-    "sec", "regulatory", "ban", "lawsuit", "enforcement", "fine",
-    "penalty", "investigation", "compliance", "subpoena",
-    "crackdown", "sanctions", "cftc", "doj",
-})
+_REGULATORY_KEYWORDS = frozenset(
+    {
+        "sec",
+        "regulatory",
+        "ban",
+        "lawsuit",
+        "enforcement",
+        "fine",
+        "penalty",
+        "investigation",
+        "compliance",
+        "subpoena",
+        "crackdown",
+        "sanctions",
+        "cftc",
+        "doj",
+    }
+)
 
 
 class NarrativeRegimeDetector:

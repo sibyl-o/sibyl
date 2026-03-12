@@ -42,8 +42,11 @@ def _make_market_data(mid: int = 50) -> MarketData:
 class TestVRPState:
     def test_update_vrp_state(self, strategy: VRPHarvestStrategy) -> None:
         strategy.update_vrp_state(
-            vrp=5.0, vix=18.0, realized_vol=13.0,
-            vrp_percentile=0.7, is_premium_fat=True,
+            vrp=5.0,
+            vix=18.0,
+            realized_vol=13.0,
+            vrp_percentile=0.7,
+            is_premium_fat=True,
         )
         assert strategy._vrp == 5.0
         assert strategy._vix == 18.0
@@ -64,11 +67,15 @@ class TestSignalGeneration:
     @pytest.mark.asyncio
     async def test_fat_premium_generates_signal(self, strategy: VRPHarvestStrategy) -> None:
         strategy.update_vrp_state(
-            vrp=5.0, vix=18.0, realized_vol=13.0,
-            vrp_percentile=0.7, is_premium_fat=True,
+            vrp=5.0,
+            vix=18.0,
+            realized_vol=13.0,
+            vrp_percentile=0.7,
+            is_premium_fat=True,
         )
         signals = await strategy.on_market_data(
-            "SPY-PUT-TEST", _make_market_data(50),
+            "SPY-PUT-TEST",
+            _make_market_data(50),
         )
         assert len(signals) == 1
         assert signals[0].strategy == "vrp_harvest"
@@ -77,11 +84,15 @@ class TestSignalGeneration:
     @pytest.mark.asyncio
     async def test_spread_signal_at_high_vrp(self, strategy: VRPHarvestStrategy) -> None:
         strategy.update_vrp_state(
-            vrp=7.0, vix=16.0, realized_vol=9.0,
-            vrp_percentile=0.85, is_premium_fat=True,
+            vrp=7.0,
+            vix=16.0,
+            realized_vol=9.0,
+            vrp_percentile=0.85,
+            is_premium_fat=True,
         )
         signals = await strategy.on_market_data(
-            "SPY-PUT-TEST", _make_market_data(50),
+            "SPY-PUT-TEST",
+            _make_market_data(50),
         )
         assert len(signals) == 1
         assert signals[0].metadata["signal_type"] == "sell_spread"
@@ -89,33 +100,45 @@ class TestSignalGeneration:
     @pytest.mark.asyncio
     async def test_no_signal_below_threshold(self, strategy: VRPHarvestStrategy) -> None:
         strategy.update_vrp_state(
-            vrp=2.0, vix=15.0, realized_vol=13.0,
-            vrp_percentile=0.3, is_premium_fat=False,
+            vrp=2.0,
+            vix=15.0,
+            realized_vol=13.0,
+            vrp_percentile=0.3,
+            is_premium_fat=False,
         )
         signals = await strategy.on_market_data(
-            "SPY-PUT-TEST", _make_market_data(50),
+            "SPY-PUT-TEST",
+            _make_market_data(50),
         )
         assert len(signals) == 0
 
     @pytest.mark.asyncio
     async def test_no_signal_negative_vrp(self, strategy: VRPHarvestStrategy) -> None:
         strategy.update_vrp_state(
-            vrp=-2.0, vix=30.0, realized_vol=32.0,
-            vrp_percentile=0.1, is_premium_fat=False,
+            vrp=-2.0,
+            vix=30.0,
+            realized_vol=32.0,
+            vrp_percentile=0.1,
+            is_premium_fat=False,
         )
         signals = await strategy.on_market_data(
-            "SPY-PUT-TEST", _make_market_data(50),
+            "SPY-PUT-TEST",
+            _make_market_data(50),
         )
         assert len(signals) == 0
 
     @pytest.mark.asyncio
     async def test_no_signal_panic_vix(self, strategy: VRPHarvestStrategy) -> None:
         strategy.update_vrp_state(
-            vrp=8.0, vix=40.0, realized_vol=32.0,
-            vrp_percentile=0.9, is_premium_fat=True,
+            vrp=8.0,
+            vix=40.0,
+            realized_vol=32.0,
+            vrp_percentile=0.9,
+            is_premium_fat=True,
         )
         signals = await strategy.on_market_data(
-            "SPY-PUT-TEST", _make_market_data(50),
+            "SPY-PUT-TEST",
+            _make_market_data(50),
         )
         assert len(signals) == 0
 
@@ -191,19 +214,24 @@ class TestCooldown:
         config = VRPHarvestConfig(signal_cooldown_seconds=3600)
         strategy = VRPHarvestStrategy(config=config)
         strategy.update_vrp_state(
-            vrp=5.0, vix=18.0, realized_vol=13.0,
-            vrp_percentile=0.7, is_premium_fat=True,
+            vrp=5.0,
+            vix=18.0,
+            realized_vol=13.0,
+            vrp_percentile=0.7,
+            is_premium_fat=True,
         )
 
         # First signal should work
         signals1 = await strategy.on_market_data(
-            "SPY-PUT-TEST", _make_market_data(50),
+            "SPY-PUT-TEST",
+            _make_market_data(50),
         )
         assert len(signals1) == 1
 
         # Second signal blocked by cooldown
         signals2 = await strategy.on_market_data(
-            "SPY-PUT-TEST", _make_market_data(50),
+            "SPY-PUT-TEST",
+            _make_market_data(50),
         )
         assert len(signals2) == 0
 
@@ -212,11 +240,15 @@ class TestSignalFields:
     @pytest.mark.asyncio
     async def test_signal_metadata(self, strategy: VRPHarvestStrategy) -> None:
         strategy.update_vrp_state(
-            vrp=5.0, vix=18.0, realized_vol=13.0,
-            vrp_percentile=0.7, is_premium_fat=True,
+            vrp=5.0,
+            vix=18.0,
+            realized_vol=13.0,
+            vrp_percentile=0.7,
+            is_premium_fat=True,
         )
         signals = await strategy.on_market_data(
-            "SPY-PUT-TEST", _make_market_data(50),
+            "SPY-PUT-TEST",
+            _make_market_data(50),
         )
         assert len(signals) == 1
         s = signals[0]
@@ -234,6 +266,7 @@ class TestSignalFields:
 
 
 # ---- VIX Tier Sizing (Item 1.1) ----
+
 
 class TestVIXTierSizing:
     def test_calm_vix_full_sizing(self) -> None:
@@ -264,6 +297,7 @@ class TestVIXTierSizing:
 
 # ---- IVTS Gate (Item 1.1) ----
 
+
 class TestIVTSGate:
     @pytest.mark.asyncio
     async def test_ivts_blocks_entry(self) -> None:
@@ -274,8 +308,11 @@ class TestIVTSGate:
         )
         strategy = VRPHarvestStrategy(config=config)
         strategy.update_vrp_state(
-            vrp=6.0, vix=25.0, realized_vol=19.0,
-            vrp_percentile=0.8, is_premium_fat=True,
+            vrp=6.0,
+            vix=25.0,
+            realized_vol=19.0,
+            vrp_percentile=0.8,
+            is_premium_fat=True,
         )
         # IVTS > 1.0: backwardation
         strategy.update_ivts(25.0, 23.0)  # 25/23 ≈ 1.087
@@ -291,8 +328,11 @@ class TestIVTSGate:
         )
         strategy = VRPHarvestStrategy(config=config)
         strategy.update_vrp_state(
-            vrp=6.0, vix=18.0, realized_vol=12.0,
-            vrp_percentile=0.8, is_premium_fat=True,
+            vrp=6.0,
+            vix=18.0,
+            realized_vol=12.0,
+            vrp_percentile=0.8,
+            is_premium_fat=True,
         )
         # IVTS < 1.0: contango (normal)
         strategy.update_ivts(18.0, 20.0)  # 18/20 = 0.9
@@ -307,8 +347,11 @@ class TestIVTSGate:
         )
         strategy = VRPHarvestStrategy(config=config)
         strategy.update_vrp_state(
-            vrp=6.0, vix=25.0, realized_vol=19.0,
-            vrp_percentile=0.8, is_premium_fat=True,
+            vrp=6.0,
+            vix=25.0,
+            realized_vol=19.0,
+            vrp_percentile=0.8,
+            is_premium_fat=True,
         )
         strategy.update_ivts(25.0, 23.0)  # Would block if enabled
         signals = await strategy.on_market_data("TEST", _make_market_data(50))
@@ -316,6 +359,7 @@ class TestIVTSGate:
 
 
 # ---- Calibrated Kelly (Item 1.2) ----
+
 
 class TestCalibratedKelly:
     def test_kelly_uses_historical_blend(self) -> None:
@@ -358,6 +402,7 @@ class TestCalibratedKelly:
 
 # ---- GARCH Vol Gate (Item 1.6) ----
 
+
 class TestGARCHGate:
     @pytest.mark.asyncio
     async def test_garch_gate_blocks_when_enabled(self) -> None:
@@ -367,8 +412,11 @@ class TestGARCHGate:
         )
         strategy = VRPHarvestStrategy(config=config)
         strategy.update_vrp_state(
-            vrp=6.0, vix=18.0, realized_vol=12.0,
-            vrp_percentile=0.8, is_premium_fat=True,
+            vrp=6.0,
+            vix=18.0,
+            realized_vol=12.0,
+            vrp_percentile=0.8,
+            is_premium_fat=True,
         )
         strategy.update_garch_forecast(vol_increasing=True)
         signals = await strategy.on_market_data("TEST", _make_market_data(50))
@@ -382,8 +430,11 @@ class TestGARCHGate:
         )
         strategy = VRPHarvestStrategy(config=config)
         strategy.update_vrp_state(
-            vrp=6.0, vix=18.0, realized_vol=12.0,
-            vrp_percentile=0.8, is_premium_fat=True,
+            vrp=6.0,
+            vix=18.0,
+            realized_vol=12.0,
+            vrp_percentile=0.8,
+            is_premium_fat=True,
         )
         strategy.update_garch_forecast(vol_increasing=False)
         signals = await strategy.on_market_data("TEST", _make_market_data(50))
@@ -397,8 +448,11 @@ class TestGARCHGate:
         )
         strategy = VRPHarvestStrategy(config=config)
         strategy.update_vrp_state(
-            vrp=6.0, vix=18.0, realized_vol=12.0,
-            vrp_percentile=0.8, is_premium_fat=True,
+            vrp=6.0,
+            vix=18.0,
+            realized_vol=12.0,
+            vrp_percentile=0.8,
+            is_premium_fat=True,
         )
         strategy.update_garch_forecast(vol_increasing=True)
         signals = await strategy.on_market_data("TEST", _make_market_data(50))
@@ -406,6 +460,7 @@ class TestGARCHGate:
 
 
 # ---- Term Structure Carry (Item 1.9) ----
+
 
 class TestTermStructureCarry:
     def test_carry_boost_applied(self) -> None:
@@ -473,6 +528,7 @@ class TestTermStructureCarry:
 
 # ---- Gap Slippage Config (Item 1.8) ----
 
+
 class TestGapSlippageConfig:
     def test_defaults(self) -> None:
         config = VRPHarvestConfig()
@@ -482,14 +538,18 @@ class TestGapSlippageConfig:
 
 # ---- VIX > 50 Hard Block ----
 
+
 class TestVIX50Block:
     @pytest.mark.asyncio
     async def test_vix_above_50_blocks(self) -> None:
         config = VRPHarvestConfig(panic_vix=60.0, signal_cooldown_seconds=0)
         strategy = VRPHarvestStrategy(config=config)
         strategy.update_vrp_state(
-            vrp=10.0, vix=55.0, realized_vol=45.0,
-            vrp_percentile=0.9, is_premium_fat=True,
+            vrp=10.0,
+            vix=55.0,
+            realized_vol=45.0,
+            vrp_percentile=0.9,
+            is_premium_fat=True,
         )
         signals = await strategy.on_market_data("TEST", _make_market_data(50))
         assert len(signals) == 0
@@ -507,8 +567,11 @@ class TestRegimeStateGating:
         config = VRPHarvestConfig(signal_cooldown_seconds=0)
         strategy = VRPHarvestStrategy(config=config)
         strategy.update_vrp_state(
-            vrp=5.0, vix=18.0, realized_vol=13.0,
-            vrp_percentile=0.7, is_premium_fat=True,
+            vrp=5.0,
+            vix=18.0,
+            realized_vol=13.0,
+            vrp_percentile=0.7,
+            is_premium_fat=True,
         )
         strategy.update_regime_state(RegimeState(macro_regime=3))
         signals = await strategy.on_market_data("TEST", _make_market_data(50))
@@ -519,8 +582,11 @@ class TestRegimeStateGating:
         config = VRPHarvestConfig(signal_cooldown_seconds=0)
         strategy = VRPHarvestStrategy(config=config)
         strategy.update_vrp_state(
-            vrp=5.0, vix=18.0, realized_vol=13.0,
-            vrp_percentile=0.7, is_premium_fat=True,
+            vrp=5.0,
+            vix=18.0,
+            realized_vol=13.0,
+            vrp_percentile=0.7,
+            is_premium_fat=True,
         )
         strategy.update_regime_state(RegimeState(credit_regime=2))
         signals = await strategy.on_market_data("TEST", _make_market_data(50))
@@ -531,8 +597,11 @@ class TestRegimeStateGating:
         config = VRPHarvestConfig(signal_cooldown_seconds=0)
         strategy = VRPHarvestStrategy(config=config)
         strategy.update_vrp_state(
-            vrp=5.0, vix=18.0, realized_vol=13.0,
-            vrp_percentile=0.7, is_premium_fat=True,
+            vrp=5.0,
+            vix=18.0,
+            realized_vol=13.0,
+            vrp_percentile=0.7,
+            is_premium_fat=True,
         )
         strategy.update_regime_state(RegimeState(macro_regime=0, credit_regime=0))
         signals = await strategy.on_market_data("TEST", _make_market_data(50))

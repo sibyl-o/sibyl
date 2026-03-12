@@ -17,6 +17,7 @@ from sibyl.learning.neural_calibration import (
 
 try:
     import torch
+
     HAS_TORCH = True
 except ImportError:
     HAS_TORCH = False
@@ -25,6 +26,7 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # Helper utilities
 # ---------------------------------------------------------------------------
+
 
 class TestHelpers:
     """Tests for internal helper functions."""
@@ -47,6 +49,7 @@ class TestHelpers:
 # ---------------------------------------------------------------------------
 # TemperatureScaler — pure-math tests (no torch required)
 # ---------------------------------------------------------------------------
+
 
 class TestTemperatureScalerTransform:
     """Tests for TemperatureScaler.transform() — pure math, no torch."""
@@ -108,9 +111,7 @@ class TestTemperatureScalerTransform:
             scaler = TemperatureScaler(initial_temperature=T)
             for p in [0.001, 0.01, 0.1, 0.5, 0.9, 0.99, 0.999]:
                 result = scaler.transform(p)
-                assert 0.0 <= result <= 1.0, (
-                    f"Out of bounds: T={T}, p={p}, result={result}"
-                )
+                assert 0.0 <= result <= 1.0, f"Out of bounds: T={T}, p={p}, result={result}"
                 assert math.isfinite(result)
 
     def test_numerical_stability_near_zero(self) -> None:
@@ -161,6 +162,7 @@ class TestTemperatureScalerTransform:
 # TemperatureScaler — torch-dependent tests
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.skipif(not HAS_TORCH, reason="torch not installed")
 class TestTemperatureScalerFit:
     """Tests for TemperatureScaler.fit() — requires torch."""
@@ -208,8 +210,9 @@ class TestTemperatureScalerFit:
             logits = np.log(clamped / (1.0 - clamped))
             scaled = logits / T
             # sigmoid
-            sig = np.where(scaled >= 0, 1.0 / (1.0 + np.exp(-scaled)),
-                           np.exp(scaled) / (1.0 + np.exp(scaled)))
+            sig = np.where(
+                scaled >= 0, 1.0 / (1.0 + np.exp(-scaled)), np.exp(scaled) / (1.0 + np.exp(scaled))
+            )
             sig = np.clip(sig, eps, 1.0 - eps)
             return -np.mean(labels_arr * np.log(sig) + (1 - labels_arr) * np.log(1 - sig))
 
@@ -219,9 +222,7 @@ class TestTemperatureScalerFit:
         scaler.fit(model_probs, labels)
 
         nll_after = nll(model_probs, labels, scaler.temperature)
-        assert nll_after <= nll_before + 0.001, (
-            f"NLL worsened: {nll_before:.4f} -> {nll_after:.4f}"
-        )
+        assert nll_after <= nll_before + 0.001, f"NLL worsened: {nll_before:.4f} -> {nll_after:.4f}"
 
     def test_fit_empty_raises(self) -> None:
         """Empty input raises ValueError."""
@@ -259,6 +260,7 @@ class TestTemperatureScalerFit:
 # FocalLoss — pure-numpy tests (no torch required)
 # ---------------------------------------------------------------------------
 
+
 class TestFocalLossNumpy:
     """Tests for FocalLoss.compute_numpy() — no torch required."""
 
@@ -278,9 +280,7 @@ class TestFocalLossNumpy:
         alpha_t = np.where(labels == 1, alpha, 1 - alpha)
         bce = float(-np.mean(alpha_t * np.log(p_t)))
 
-        assert abs(focal_val - bce) < 1e-6, (
-            f"gamma=0 focal ({focal_val}) != weighted BCE ({bce})"
-        )
+        assert abs(focal_val - bce) < 1e-6, f"gamma=0 focal ({focal_val}) != weighted BCE ({bce})"
 
     def test_easy_examples_downweighted(self) -> None:
         """With gamma > 0, easy examples (high p_t) should contribute less."""
@@ -380,6 +380,7 @@ class TestFocalLossNumpy:
 # FocalLoss — torch-dependent tests
 # ---------------------------------------------------------------------------
 
+
 @pytest.mark.skipif(not HAS_TORCH, reason="torch not installed")
 class TestFocalLossTorch:
     """Tests for FocalLoss.__call__() — requires torch."""
@@ -406,9 +407,7 @@ class TestFocalLossTorch:
             torch.tensor(labels_np, dtype=torch.float64),
         ).item()
 
-        assert abs(numpy_loss - torch_loss) < 1e-6, (
-            f"numpy ({numpy_loss}) != torch ({torch_loss})"
-        )
+        assert abs(numpy_loss - torch_loss) < 1e-6, f"numpy ({numpy_loss}) != torch ({torch_loss})"
 
     def test_torch_gamma0_matches_numpy_gamma0(self) -> None:
         """Both backends agree at gamma=0 (plain BCE case)."""

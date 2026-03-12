@@ -107,12 +107,14 @@ class TradingEnv(gymnasium.Env if _HAS_SB3 else object):  # type: ignore[misc]
     def __init__(self, replay_data: list[dict], config: PPOTunerConfig | None = None):
         if not _HAS_SB3:
             raise ImportError(
-                "stable-baselines3 and gymnasium required. "
-                "Install with: pip install 'sibyl[rl]'"
+                "stable-baselines3 and gymnasium required. Install with: pip install 'sibyl[rl]'"
             )
 
         self.observation_space = spaces.Box(
-            low=-1.0, high=1.0, shape=(7,), dtype=np.float32,
+            low=-1.0,
+            high=1.0,
+            shape=(7,),
+            dtype=np.float32,
         )
         self.action_space: spaces.Discrete = spaces.Discrete(5)
         self.render_mode = None
@@ -183,15 +185,18 @@ class TradingEnv(gymnasium.Env if _HAS_SB3 else object):  # type: ignore[misc]
             return np.zeros(7, dtype=np.float32)
 
         d = self._replay[self._step_idx]
-        obs = np.array([
-            np.clip(d.get("win_rate_7d", 0.5), 0.0, 1.0),
-            np.clip(d.get("daily_pnl_pct", 0.0), -1.0, 1.0),
-            np.clip(d.get("drawdown_pct", 0.0), 0.0, 1.0),
-            np.clip(d.get("position_count", 0) / 20.0, 0.0, 1.0),
-            np.clip(d.get("regime_state", 1) / 2.0, 0.0, 1.0),
-            np.clip(d.get("avg_edge_cents", 5) / 20.0, 0.0, 1.0),
-            np.clip(d.get("consecutive_losses", 0) / 10.0, 0.0, 1.0),
-        ], dtype=np.float32)
+        obs = np.array(
+            [
+                np.clip(d.get("win_rate_7d", 0.5), 0.0, 1.0),
+                np.clip(d.get("daily_pnl_pct", 0.0), -1.0, 1.0),
+                np.clip(d.get("drawdown_pct", 0.0), 0.0, 1.0),
+                np.clip(d.get("position_count", 0) / 20.0, 0.0, 1.0),
+                np.clip(d.get("regime_state", 1) / 2.0, 0.0, 1.0),
+                np.clip(d.get("avg_edge_cents", 5) / 20.0, 0.0, 1.0),
+                np.clip(d.get("consecutive_losses", 0) / 10.0, 0.0, 1.0),
+            ],
+            dtype=np.float32,
+        )
         return obs
 
     def _apply_virtual_action(self, action: int) -> None:
@@ -293,15 +298,18 @@ class PPOStrategyTuner:
         # Consecutive losses (approximate from tracker)
         consec = getattr(pnl_tracker, "_consecutive_losses", 0)
 
-        obs = np.array([
-            np.clip(win_rate, 0.0, 1.0),
-            np.clip(daily_pnl_pct, -1.0, 1.0),
-            np.clip(dd_pct, 0.0, 1.0),
-            np.clip(pos_count / 20.0, 0.0, 1.0),
-            np.clip(regime_state / 2.0, 0.0, 1.0),
-            np.clip(avg_edge_cents / 20.0, 0.0, 1.0),
-            np.clip(consec / 10.0, 0.0, 1.0),
-        ], dtype=np.float32)
+        obs = np.array(
+            [
+                np.clip(win_rate, 0.0, 1.0),
+                np.clip(daily_pnl_pct, -1.0, 1.0),
+                np.clip(dd_pct, 0.0, 1.0),
+                np.clip(pos_count / 20.0, 0.0, 1.0),
+                np.clip(regime_state / 2.0, 0.0, 1.0),
+                np.clip(avg_edge_cents / 20.0, 0.0, 1.0),
+                np.clip(consec / 10.0, 0.0, 1.0),
+            ],
+            dtype=np.float32,
+        )
         return obs
 
     def update(
@@ -322,7 +330,10 @@ class PPOStrategyTuner:
         self._last_update_cycle = cycle
 
         obs = self.build_observation(
-            pnl_tracker, drawdown_monitor, regime_state, avg_edge_cents,
+            pnl_tracker,
+            drawdown_monitor,
+            regime_state,
+            avg_edge_cents,
         )
 
         # Inference (deterministic=True for exploitation)
@@ -410,8 +421,7 @@ class PPOStrategyTuner:
         """
         if not _HAS_SB3:
             raise ImportError(
-                "stable-baselines3 and gymnasium required. "
-                "Install with: pip install 'sibyl[rl]'"
+                "stable-baselines3 and gymnasium required. Install with: pip install 'sibyl[rl]'"
             )
 
         log_dir = log_dir or self._config.offline_log_dir
@@ -482,16 +492,18 @@ class PPOStrategyTuner:
             total = wins + losses
             win_rate = wins / total if total > 0 else 0.5
 
-            snapshots.append({
-                "win_rate_7d": win_rate,
-                "daily_pnl_pct": np.clip(cumulative_pnl / 10000.0, -1.0, 1.0),
-                "drawdown_pct": max(0.0, -cumulative_pnl / 10000.0),
-                "position_count": entry.get("position_count", 0),
-                "regime_state": entry.get("regime", 1),
-                "avg_edge_cents": entry.get("edge_cents", 5),
-                "consecutive_losses": consec_losses,
-                "pnl_cents": pnl,
-            })
+            snapshots.append(
+                {
+                    "win_rate_7d": win_rate,
+                    "daily_pnl_pct": np.clip(cumulative_pnl / 10000.0, -1.0, 1.0),
+                    "drawdown_pct": max(0.0, -cumulative_pnl / 10000.0),
+                    "position_count": entry.get("position_count", 0),
+                    "regime_state": entry.get("regime", 1),
+                    "avg_edge_cents": entry.get("edge_cents", 5),
+                    "consecutive_losses": consec_losses,
+                    "pnl_cents": pnl,
+                }
+            )
 
         return snapshots
 
@@ -514,9 +526,7 @@ class PPOStrategyTuner:
             ImportError: If stable-baselines3 is not installed.
         """
         if not _HAS_SB3:
-            raise ImportError(
-                "stable-baselines3 required. Install with: pip install 'sibyl[rl]'"
-            )
+            raise ImportError("stable-baselines3 required. Install with: pip install 'sibyl[rl]'")
         path = Path(path)
         # SB3 adds .zip automatically if not present
         if not path.exists() and not path.with_suffix(".zip").exists():

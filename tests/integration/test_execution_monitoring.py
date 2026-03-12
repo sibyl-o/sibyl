@@ -164,7 +164,10 @@ class TestPnLTrackerWithRealFills:
 
         # Opening: buy YES at 60¢
         buy_signal = make_signal(
-            contract_id=cid, side=Side.YES, quantity=10, price_cents=60,
+            contract_id=cid,
+            side=Side.YES,
+            quantity=10,
+            price_cents=60,
         )
         buy_orders = await executor.submit_signals([buy_signal])
         assert len(buy_orders) == 1
@@ -178,7 +181,10 @@ class TestPnLTrackerWithRealFills:
 
         # Closing: buy NO at 30¢ (equivalent to selling YES at 70¢)
         sell_signal = make_signal(
-            contract_id=cid, side=Side.NO, quantity=10, price_cents=30,
+            contract_id=cid,
+            side=Side.NO,
+            quantity=10,
+            price_cents=30,
         )
         sell_orders = await executor.submit_signals([sell_signal])
         assert len(sell_orders) == 1

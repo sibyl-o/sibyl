@@ -41,8 +41,7 @@ class EarningsFetcher:
     def _require_key(self) -> str:
         if not self._api_key:
             raise ValueError(
-                "FMP_API_KEY is required. "
-                "Get a key at https://financialmodelingprep.com"
+                "FMP_API_KEY is required. Get a key at https://financialmodelingprep.com"
             )
         return self._api_key
 
@@ -94,14 +93,16 @@ class EarningsFetcher:
                 except (TypeError, ZeroDivisionError):
                     surprise_pct = 0.0
 
-            results.append({
-                "date": entry.get("date", ""),
-                "eps_estimated": eps_est,
-                "eps_actual": eps_act,
-                "surprise_pct": surprise_pct,
-                "revenue_estimated": rev_est,
-                "revenue_actual": rev_act,
-            })
+            results.append(
+                {
+                    "date": entry.get("date", ""),
+                    "eps_estimated": eps_est,
+                    "eps_actual": eps_act,
+                    "surprise_pct": surprise_pct,
+                    "revenue_estimated": rev_est,
+                    "revenue_actual": rev_act,
+                }
+            )
 
         logger.info("Fetched %d earnings records for %s", len(results), ticker)
         return results
@@ -143,16 +144,20 @@ class EarningsFetcher:
 
         results = []
         for entry in data:
-            results.append({
-                "date": entry.get("date", ""),
-                "symbol": entry.get("symbol", ""),
-                "eps_estimated": entry.get("epsEstimated"),
-                "revenue_estimated": entry.get("revenueEstimated"),
-            })
+            results.append(
+                {
+                    "date": entry.get("date", ""),
+                    "symbol": entry.get("symbol", ""),
+                    "eps_estimated": entry.get("epsEstimated"),
+                    "revenue_estimated": entry.get("revenueEstimated"),
+                }
+            )
 
         logger.info(
             "Fetched %d upcoming earnings events (%s to %s)",
-            len(results), today, end,
+            len(results),
+            today,
+            end,
         )
         return results
 

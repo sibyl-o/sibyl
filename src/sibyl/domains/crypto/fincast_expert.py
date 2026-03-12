@@ -37,10 +37,7 @@ _BaseModule = nn.Module if nn is not None else object
 
 def _check_torch() -> None:
     if torch is None:
-        raise ImportError(
-            "FinCastExpert requires PyTorch. "
-            "Install with: pip install 'sibyl[deep]'"
-        )
+        raise ImportError("FinCastExpert requires PyTorch. Install with: pip install 'sibyl[deep]'")
 
 
 def _get_device() -> Any:
@@ -121,9 +118,7 @@ class _LocalDecoderTransformer(_BaseModule):  # type: ignore[valid-type, misc]
             batch_first=True,
             norm_first=True,  # Pre-LayerNorm
         )
-        self.decoder = nn.TransformerEncoder(
-            decoder_layer, num_layers=config.n_layers
-        )
+        self.decoder = nn.TransformerEncoder(decoder_layer, num_layers=config.n_layers)
 
         self.output_head = nn.Sequential(
             nn.LayerNorm(d),
@@ -160,9 +155,7 @@ class _LocalDecoderTransformer(_BaseModule):  # type: ignore[valid-type, misc]
             h = h + self.pos_embed[:, :L, :]
         else:
             # Extend if needed (rare)
-            h = h + F.pad(
-                self.pos_embed, (0, 0, 0, L - self.config.lookback)
-            )
+            h = h + F.pad(self.pos_embed, (0, 0, 0, L - self.config.lookback))
 
         # Causal attention mask
         causal_mask = self._make_causal_mask(L)
@@ -171,7 +164,7 @@ class _LocalDecoderTransformer(_BaseModule):  # type: ignore[valid-type, misc]
 
         # Use last timestep for classification
         out = self.output_head(h[:, -1, :])  # (B, 1)
-        return out
+        return out  # type: ignore[no-any-return]
 
 
 # ---------------------------------------------------------------------------
@@ -226,8 +219,7 @@ class FinCastExpert:
             # Default: local decoder-only transformer
             self._net = _LocalDecoderTransformer(self.input_dim, self.config)
             logger.info(
-                "FinCast using local decoder transformer (d_model=%d, "
-                "n_layers=%d)",
+                "FinCast using local decoder transformer (d_model=%d, n_layers=%d)",
                 self.config.d_model,
                 self.config.n_layers,
             )
@@ -241,15 +233,12 @@ class FinCastExpert:
             from transformers import AutoModel
 
             hf_model = AutoModel.from_pretrained(self.config.hf_model_name)
-            logger.info(
-                "Loaded HuggingFace model: %s", self.config.hf_model_name
-            )
+            logger.info("Loaded HuggingFace model: %s", self.config.hf_model_name)
             # Wrap HF model with an output head for binary classification
             self._net = _HFModelWrapper(hf_model, self.config)
         except Exception as exc:
             logger.warning(
-                "Failed to load HuggingFace model '%s': %s. "
-                "Falling back to local decoder.",
+                "Failed to load HuggingFace model '%s': %s. Falling back to local decoder.",
                 self.config.hf_model_name,
                 exc,
             )
@@ -271,9 +260,7 @@ class FinCastExpert:
 
         try:
             self._net = _LocalDecoderTransformer(self.input_dim, self.config)
-            state_dict = torch.load(
-                ckpt_path, weights_only=True, map_location="cpu"
-            )
+            state_dict = torch.load(ckpt_path, weights_only=True, map_location="cpu")
             self._net.load_state_dict(state_dict)
             logger.info("Loaded checkpoint from %s", ckpt_path)
         except Exception as exc:
@@ -318,15 +305,11 @@ class FinCastExpert:
         device = self._device
         self._net.to(device)
 
-        X_t = torch.nan_to_num(
-            torch.from_numpy(X.astype(np.float32)), nan=0.0
-        ).to(device)
+        X_t = torch.nan_to_num(torch.from_numpy(X.astype(np.float32)), nan=0.0).to(device)
         y_t = torch.from_numpy(y.astype(np.float32)).to(device)
 
         dataset = TensorDataset(X_t, y_t)
-        loader = DataLoader(
-            dataset, batch_size=self.config.batch_size, shuffle=True
-        )
+        loader = DataLoader(dataset, batch_size=self.config.batch_size, shuffle=True)
 
         optimizer = torch.optim.Adam(self._net.parameters(), lr=self.config.lr)
         criterion = nn.BCELoss()
@@ -380,9 +363,7 @@ class FinCastExpert:
         """
         _check_torch()
         if not self._fitted:
-            raise RuntimeError(
-                "FinCastExpert has not been trained. Call fit() first."
-            )
+            raise RuntimeError("FinCastExpert has not been trained. Call fit() first.")
 
         single = X_seq.ndim == 2
         if single:
@@ -390,9 +371,7 @@ class FinCastExpert:
 
         self._net.eval()
         with torch.no_grad():
-            x = torch.nan_to_num(
-                torch.from_numpy(X_seq.astype(np.float32)), nan=0.0
-            )
+            x = torch.nan_to_num(torch.from_numpy(X_seq.astype(np.float32)), nan=0.0)
             probs = self._net(x).squeeze(-1).cpu().numpy()
 
         return float(probs[0]) if single else probs
@@ -482,9 +461,7 @@ class _HFModelWrapper(_BaseModule):  # type: ignore[valid-type, misc]
         self.hf_model = hf_model
 
         # Infer hidden size from the HF model config
-        hidden_size = getattr(
-            getattr(hf_model, "config", None), "hidden_size", config.d_model
-        )
+        hidden_size = getattr(getattr(hf_model, "config", None), "hidden_size", config.d_model)
 
         self.output_head = nn.Sequential(
             nn.LayerNorm(hidden_size),
@@ -517,4 +494,4 @@ class _HFModelWrapper(_BaseModule):  # type: ignore[valid-type, misc]
             # Fallback: just use input projection
             hidden = x[:, -1, :]
 
-        return self.output_head(hidden)
+        return self.output_head(hidden)  # type: ignore[no-any-return]

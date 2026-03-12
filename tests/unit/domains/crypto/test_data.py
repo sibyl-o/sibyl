@@ -21,7 +21,11 @@ class TestPriceBar:
     def test_frozen(self):
         bar = PriceBar(
             timestamp=datetime(2024, 1, 1, tzinfo=UTC),
-            open=42000, high=43000, low=41000, close=42500, volume=1000,
+            open=42000,
+            high=43000,
+            low=41000,
+            close=42500,
+            volume=1000,
         )
         with pytest.raises(AttributeError):
             bar.close = 99999  # type: ignore[misc]
@@ -29,7 +33,12 @@ class TestPriceBar:
     def test_fields(self):
         ts = datetime(2024, 6, 15, 12, 0, tzinfo=UTC)
         bar = PriceBar(
-            timestamp=ts, open=100, high=110, low=90, close=105, volume=500,
+            timestamp=ts,
+            open=100,
+            high=110,
+            low=90,
+            close=105,
+            volume=500,
         )
         assert bar.timestamp == ts
         assert bar.open == 100
@@ -101,7 +110,8 @@ class TestCryptoDataStore:
         store.save("BTC", "1d", bars)
 
         df = store.load(
-            "BTC", "1d",
+            "BTC",
+            "1d",
             start=datetime(2024, 3, 1, tzinfo=UTC),
             end=datetime(2024, 9, 1, tzinfo=UTC),
         )

@@ -101,13 +101,9 @@ class TailDependenceConfig:
         if self.window_size < 10:
             raise ValueError(f"window_size must be >= 10, got {self.window_size}")
         if not (0.0 < self.alert_threshold <= 1.0):
-            raise ValueError(
-                f"alert_threshold must be in (0.0, 1.0], got {self.alert_threshold}"
-            )
+            raise ValueError(f"alert_threshold must be in (0.0, 1.0], got {self.alert_threshold}")
         if self.min_observations < 2:
-            raise ValueError(
-                f"min_observations must be >= 2, got {self.min_observations}"
-            )
+            raise ValueError(f"min_observations must be >= 2, got {self.min_observations}")
 
 
 # ---------------------------------------------------------------------------

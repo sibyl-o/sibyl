@@ -99,9 +99,7 @@ class PlatoonFeatureExtractor:
             # Base pool: active non-pitchers on the team
             team_df = df[(df["team"] == team)]
             if "status" in team_df.columns:
-                team_df = team_df[
-                    team_df["status"].str.upper().fillna("") == "ACTIVE"
-                ]
+                team_df = team_df[team_df["status"].str.upper().fillna("") == "ACTIVE"]
             if "position" in team_df.columns:
                 team_df = team_df[
                     ~team_df["position"].str.upper().fillna("").isin(_PITCHER_POSITIONS)

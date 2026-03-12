@@ -17,6 +17,7 @@ from sibyl.domains.mlb.data.fetcher import TEAM_MAP, MLBFetcher
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture
 def fetcher() -> MLBFetcher:
     return MLBFetcher()
@@ -25,6 +26,7 @@ def fetcher() -> MLBFetcher:
 # ---------------------------------------------------------------------------
 # TEAM_MAP
 # ---------------------------------------------------------------------------
+
 
 class TestTeamMap:
     def test_has_30_teams(self) -> None:
@@ -53,10 +55,11 @@ class TestTeamMap:
 # Schedule parsing
 # ---------------------------------------------------------------------------
 
+
 def _make_schedule_response(
     game_pk: int = 745304,
-    home_id: int = 147,   # NYY
-    away_id: int = 111,   # BOS
+    home_id: int = 147,  # NYY
+    away_id: int = 111,  # BOS
     home_score: int | None = 5,
     away_score: int | None = 3,
     home_pitcher_id: int | None = 592789,
@@ -184,6 +187,7 @@ class TestParseSchedule:
 # Standings parsing
 # ---------------------------------------------------------------------------
 
+
 def _make_standings_response(
     team_id: int = 147,
     wins: int = 50,
@@ -263,12 +267,18 @@ class TestParseStandings:
                     "division": {"nameShort": "AL East"},
                     "teamRecords": [
                         {
-                            "team": {"id": 147}, "wins": 50, "losses": 30,
-                            "runDifferential": 75, "gamesBack": "-",
+                            "team": {"id": 147},
+                            "wins": 50,
+                            "losses": 30,
+                            "runDifferential": 75,
+                            "gamesBack": "-",
                         },
                         {
-                            "team": {"id": 111}, "wins": 45, "losses": 35,
-                            "runDifferential": 30, "gamesBack": "5",
+                            "team": {"id": 111},
+                            "wins": 45,
+                            "losses": 35,
+                            "runDifferential": 30,
+                            "gamesBack": "5",
                         },
                     ],
                 }
@@ -285,6 +295,7 @@ class TestParseStandings:
 # HTTP integration (mocked _get)
 # ---------------------------------------------------------------------------
 
+
 class TestFetchScheduleHTTP:
     def test_fetch_schedule_calls_correct_endpoint(self, fetcher: MLBFetcher) -> None:
         with patch.object(fetcher, "_get", return_value={"dates": []}) as mock_get:
@@ -293,8 +304,7 @@ class TestFetchScheduleHTTP:
         call_args = mock_get.call_args
         assert "/schedule" in call_args.args[0]
         params = (
-            call_args.args[1] if len(call_args.args) > 1
-            else call_args.kwargs.get("params", {})
+            call_args.args[1] if len(call_args.args) > 1 else call_args.kwargs.get("params", {})
         )
         assert params.get("season") == 2025
         assert result == []

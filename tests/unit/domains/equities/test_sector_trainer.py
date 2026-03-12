@@ -113,7 +113,8 @@ class TestWalkForwardSplit:
         df = pd.DataFrame(rows)
         feature_df = df[["f1", "f2"]].copy()
         feature_df.index = pd.MultiIndex.from_arrays(
-            [df["etf"], df["date"]], names=["etf", "date"],
+            [df["etf"], df["date"]],
+            names=["etf", "date"],
         )
         target = pd.Series(targets, index=feature_df.index)
         return feature_df, target
@@ -191,8 +192,10 @@ class TestEvaluate:
         X_test = pd.DataFrame(
             {"a": [1, 2, 3, 4]},
             index=pd.MultiIndex.from_arrays(
-                [["XLK", "XLK", "XLF", "XLF"],
-                 pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-01", "2026-01-02"])],
+                [
+                    ["XLK", "XLK", "XLF", "XLF"],
+                    pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-01", "2026-01-02"]),
+                ],
                 names=["etf", "date"],
             ),
         )
@@ -230,7 +233,8 @@ class TestEvaluate:
             index=pd.MultiIndex.from_arrays([etfs, dates], names=["etf", "date"]),
         )
         y_test = pd.Series(
-            rng.integers(0, 2, total), index=X_test.index,
+            rng.integers(0, 2, total),
+            index=X_test.index,
         )
 
         metrics = SectorETFTrainer._evaluate(mock_clf, X_test, y_test)
@@ -256,7 +260,11 @@ class TestFitWithEarlyStopping:
         y_v = pd.Series([1, 0])
 
         SectorETFTrainer._fit_with_early_stopping(
-            mock_model, X_tr, y_tr, X_v, y_v,
+            mock_model,
+            X_tr,
+            y_tr,
+            X_v,
+            y_v,
         )
 
         assert mock_model.fit.call_count == 2
@@ -281,20 +289,28 @@ class TestBuildFeatureMatrix:
         for etf in SECTOR_ETFS:
             close = 100.0 + np.cumsum(rng.standard_normal(n) * 0.5)
             close = np.maximum(close, 1.0)
-            etf_prices[etf] = pd.DataFrame({
-                "date": dates,
-                "open": close, "high": close * 1.01,
-                "low": close * 0.99, "close": close,
-                "volume": rng.uniform(1e6, 5e6, n),
-            })
+            etf_prices[etf] = pd.DataFrame(
+                {
+                    "date": dates,
+                    "open": close,
+                    "high": close * 1.01,
+                    "low": close * 0.99,
+                    "close": close,
+                    "volume": rng.uniform(1e6, 5e6, n),
+                }
+            )
 
         spy_close = 450.0 + np.cumsum(rng.standard_normal(n) * 0.3)
-        spy_prices = pd.DataFrame({
-            "date": dates,
-            "open": spy_close, "high": spy_close * 1.01,
-            "low": spy_close * 0.99, "close": spy_close,
-            "volume": rng.uniform(1e7, 5e7, n),
-        })
+        spy_prices = pd.DataFrame(
+            {
+                "date": dates,
+                "open": spy_close,
+                "high": spy_close * 1.01,
+                "low": spy_close * 0.99,
+                "close": spy_close,
+                "volume": rng.uniform(1e7, 5e7, n),
+            }
+        )
 
         trainer = SectorETFTrainer()
 
@@ -304,7 +320,8 @@ class TestBuildFeatureMatrix:
             return_value=(etf_prices, spy_prices),
         ):
             feature_df, target = trainer._build_feature_matrix(
-                etf_prices, spy_prices,
+                etf_prices,
+                spy_prices,
             )
 
         assert isinstance(feature_df.index, pd.MultiIndex)
@@ -326,24 +343,33 @@ class TestBuildFeatureMatrix:
         for etf in SECTOR_ETFS:
             close = 100.0 + np.cumsum(rng.standard_normal(n) * 0.5)
             close = np.maximum(close, 1.0)
-            etf_prices[etf] = pd.DataFrame({
-                "date": dates,
-                "open": close, "high": close * 1.01,
-                "low": close * 0.99, "close": close,
-                "volume": rng.uniform(1e6, 5e6, n),
-            })
+            etf_prices[etf] = pd.DataFrame(
+                {
+                    "date": dates,
+                    "open": close,
+                    "high": close * 1.01,
+                    "low": close * 0.99,
+                    "close": close,
+                    "volume": rng.uniform(1e6, 5e6, n),
+                }
+            )
 
         spy_close = 450.0 + np.cumsum(rng.standard_normal(n) * 0.3)
-        spy_prices = pd.DataFrame({
-            "date": dates,
-            "open": spy_close, "high": spy_close * 1.01,
-            "low": spy_close * 0.99, "close": spy_close,
-            "volume": rng.uniform(1e7, 5e7, n),
-        })
+        spy_prices = pd.DataFrame(
+            {
+                "date": dates,
+                "open": spy_close,
+                "high": spy_close * 1.01,
+                "low": spy_close * 0.99,
+                "close": spy_close,
+                "volume": rng.uniform(1e7, 5e7, n),
+            }
+        )
 
         trainer = SectorETFTrainer()
         feature_df, target = trainer._build_feature_matrix(
-            etf_prices, spy_prices,
+            etf_prices,
+            spy_prices,
         )
 
         # With random walks, target should be roughly 50/50

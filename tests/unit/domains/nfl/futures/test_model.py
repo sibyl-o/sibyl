@@ -17,7 +17,7 @@ def _make_schedule_rows() -> list[tuple]:
     week = 1
     for div_teams in NFL_DIVISIONS.values():
         for i, home in enumerate(div_teams):
-            for away in div_teams[i + 1:]:
+            for away in div_teams[i + 1 :]:
                 rows.append((home, away, week, "REG"))
                 rows.append((away, home, week + 1, "REG"))
                 week += 2
@@ -32,7 +32,7 @@ def _make_game_rows(season: int) -> list[tuple]:
     rows = []
     for div_teams in NFL_DIVISIONS.values():
         for i, home in enumerate(div_teams):
-            for away in div_teams[i + 1:]:
+            for away in div_teams[i + 1 :]:
                 hs = rng.randint(10, 35)
                 as_ = rng.randint(10, 35)
                 rows.append((home, away, hs, as_, "REG"))
@@ -121,7 +121,9 @@ class TestPredictions:
             contract_type="afc_championship",
             raw_id="KXAFC-26-BUF",
             extra={
-                "team": "BUF", "season": 2026, "conference": "AFC",
+                "team": "BUF",
+                "season": 2026,
+                "conference": "AFC",
             },
         )
         result = model.predict_full("KXAFC-26-BUF", meta)
@@ -133,7 +135,9 @@ class TestPredictions:
             contract_type="division",
             raw_id="KXNFLDIV-26-AFCW-KC",
             extra={
-                "team": "KC", "season": 2026, "division": "AFCW",
+                "team": "KC",
+                "season": 2026,
+                "division": "AFCW",
             },
         )
         result = model.predict_full("KXNFLDIV-26-AFCW-KC", meta)
@@ -145,8 +149,10 @@ class TestPredictions:
             contract_type="win_total",
             raw_id="KXNFL-26-WINTOTAL-KC-O3.5",
             extra={
-                "team": "KC", "season": 2026,
-                "direction": "over", "line": 3.5,
+                "team": "KC",
+                "season": 2026,
+                "direction": "over",
+                "line": 3.5,
             },
         )
         result = model.predict_full("KXNFL-26-WINTOTAL-KC-O3.5", meta)
@@ -160,8 +166,10 @@ class TestPredictions:
             contract_type="win_total",
             raw_id="KXNFL-26-WINTOTAL-KC-U3.5",
             extra={
-                "team": "KC", "season": 2026,
-                "direction": "under", "line": 3.5,
+                "team": "KC",
+                "season": 2026,
+                "direction": "under",
+                "line": 3.5,
             },
         )
         result = model.predict_full("KXNFL-26-WINTOTAL-KC-U3.5", meta)
@@ -224,7 +232,8 @@ class TestCaching:
 
 class TestCoachingChanges:
     def test_coaching_detection_graceful_on_missing_table(
-        self, model: NFLFuturesModel,
+        self,
+        model: NFLFuturesModel,
     ):
         """If coaching_staff table doesn't exist, no crash."""
         model._db.fetch_all = MagicMock(side_effect=Exception("no table"))

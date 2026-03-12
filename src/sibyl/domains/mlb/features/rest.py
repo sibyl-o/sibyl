@@ -72,20 +72,14 @@ class RestExtractor:
 
         # Only completed games before this date
         if "status" in df.columns:
-            completed = df[
-                (df["status"].str.upper() == "FINAL")
-                & (df["game_date"] < game_date)
-            ]
+            completed = df[(df["status"].str.upper() == "FINAL") & (df["game_date"] < game_date)]
         else:
             completed = df[df["game_date"] < game_date]
 
         completed = completed.sort_values("game_date")
 
         def _team_games(team: str) -> pd.DataFrame:
-            return completed[
-                (completed["home_team"] == team)
-                | (completed["away_team"] == team)
-            ]
+            return completed[(completed["home_team"] == team) | (completed["away_team"] == team)]
 
         def _days_rest(team: str) -> float:
             """Days since team's last game, capped at _REST_CAP."""

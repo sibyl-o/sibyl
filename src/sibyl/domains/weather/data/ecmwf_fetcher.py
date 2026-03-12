@@ -32,16 +32,23 @@ ECMWF_BASE = "https://api.open-meteo.com/v1/ecmwf"
 ECMWF_HISTORICAL_BASE = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 
 # ECMWF daily variables — subset of what's available (no precip_probability)
-_ECMWF_DAILY_VARS = ",".join([
-    "temperature_2m_max", "temperature_2m_min",
-    "wind_speed_10m_max", "wind_gusts_10m_max",
-    "wind_direction_10m_dominant",
-    "precipitation_sum", "snowfall_sum",
-    "apparent_temperature_max", "apparent_temperature_min",
-    "sunshine_duration", "daylight_duration",
-    "shortwave_radiation_sum",
-    "et0_fao_evapotranspiration",
-])
+_ECMWF_DAILY_VARS = ",".join(
+    [
+        "temperature_2m_max",
+        "temperature_2m_min",
+        "wind_speed_10m_max",
+        "wind_gusts_10m_max",
+        "wind_direction_10m_dominant",
+        "precipitation_sum",
+        "snowfall_sum",
+        "apparent_temperature_max",
+        "apparent_temperature_min",
+        "sunshine_duration",
+        "daylight_duration",
+        "shortwave_radiation_sum",
+        "et0_fao_evapotranspiration",
+    ]
+)
 
 
 class ECMWFFetcher:
@@ -96,17 +103,20 @@ class ECMWFFetcher:
         lat, lon = coords
 
         try:
-            resp = await self._client.get(ECMWF_BASE, params={
-                "latitude": lat,
-                "longitude": lon,
-                "daily": _ECMWF_DAILY_VARS,
-                "temperature_unit": "fahrenheit",
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "start_date": target_date,
-                "end_date": target_date,
-                "timezone": "America/New_York",
-            })
+            resp = await self._client.get(
+                ECMWF_BASE,
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "daily": _ECMWF_DAILY_VARS,
+                    "temperature_unit": "fahrenheit",
+                    "wind_speed_unit": "mph",
+                    "precipitation_unit": "inch",
+                    "start_date": target_date,
+                    "end_date": target_date,
+                    "timezone": "America/New_York",
+                },
+            )
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
@@ -137,18 +147,21 @@ class ECMWFFetcher:
         lat, lon = coords
 
         try:
-            resp = await self._client.get(ECMWF_HISTORICAL_BASE, params={
-                "latitude": lat,
-                "longitude": lon,
-                "daily": _ECMWF_DAILY_VARS,
-                "temperature_unit": "fahrenheit",
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "start_date": target_date,
-                "end_date": target_date,
-                "timezone": "America/New_York",
-                "models": "ecmwf_ifs",
-            })
+            resp = await self._client.get(
+                ECMWF_HISTORICAL_BASE,
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "daily": _ECMWF_DAILY_VARS,
+                    "temperature_unit": "fahrenheit",
+                    "wind_speed_unit": "mph",
+                    "precipitation_unit": "inch",
+                    "start_date": target_date,
+                    "end_date": target_date,
+                    "timezone": "America/New_York",
+                    "models": "ecmwf_ifs",
+                },
+            )
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:

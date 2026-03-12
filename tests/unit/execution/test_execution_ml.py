@@ -8,18 +8,31 @@ import pytest
 from sibyl.execution.execution_ml import ExecutionMLSelector, ExecutionMLTrainer
 
 FEATURE_NAMES = [
-    "spread_bps", "depth_ratio", "mid_volatility", "hawkes_intensity",
-    "fill_probability", "vpin", "edge_cents", "kelly_fraction",
-    "hour_of_day", "regime_state",
+    "spread_bps",
+    "depth_ratio",
+    "mid_volatility",
+    "hawkes_intensity",
+    "fill_probability",
+    "vpin",
+    "edge_cents",
+    "kelly_fraction",
+    "hour_of_day",
+    "regime_state",
 ]
 
 
 def _full_features(**overrides: float) -> dict[str, float]:
     """Return a complete feature dict with defaults."""
     base = {
-        "spread_bps": 10.0, "depth_ratio": 1.5, "mid_volatility": 0.02,
-        "hawkes_intensity": 1.0, "fill_probability": 0.7, "vpin": 0.3,
-        "edge_cents": 5.0, "kelly_fraction": 0.1, "hour_of_day": 14.0,
+        "spread_bps": 10.0,
+        "depth_ratio": 1.5,
+        "mid_volatility": 0.02,
+        "hawkes_intensity": 1.0,
+        "fill_probability": 0.7,
+        "vpin": 0.3,
+        "edge_cents": 5.0,
+        "kelly_fraction": 0.1,
+        "hour_of_day": 14.0,
         "regime_state": 1.0,
     }
     base.update(overrides)

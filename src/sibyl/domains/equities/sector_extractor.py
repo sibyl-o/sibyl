@@ -42,8 +42,17 @@ NAN = float("nan")
 
 # 11 GICS sector ETFs
 SECTOR_ETFS = [
-    "XLK", "XLF", "XLE", "XLV", "XLI",
-    "XLY", "XLP", "XLU", "XLRE", "XLC", "XLB",
+    "XLK",
+    "XLF",
+    "XLE",
+    "XLV",
+    "XLI",
+    "XLY",
+    "XLP",
+    "XLU",
+    "XLRE",
+    "XLC",
+    "XLB",
 ]
 
 
@@ -59,15 +68,28 @@ class SectorETFFeatureExtractor:
         """Ordered list of all feature names."""
         return [
             # Group A: Multi-window momentum (12)
-            "ret_21d", "ret_63d", "ret_126d", "ret_252d",
-            "ret_21d_rank", "ret_63d_rank", "ret_126d_rank", "ret_252d_rank",
-            "composite_momentum", "composite_momentum_rank",
-            "momentum_breadth", "momentum_acceleration",
+            "ret_21d",
+            "ret_63d",
+            "ret_126d",
+            "ret_252d",
+            "ret_21d_rank",
+            "ret_63d_rank",
+            "ret_126d_rank",
+            "ret_252d_rank",
+            "composite_momentum",
+            "composite_momentum_rank",
+            "momentum_breadth",
+            "momentum_acceleration",
             # Group B: Trend/technical (10)
-            "sma_50_ratio", "sma_200_ratio", "sma_50_200_cross",
-            "rsi_14", "macd_signal",
-            "bb_pct_b", "atr_ratio",
-            "vol_21d", "vol_ratio",
+            "sma_50_ratio",
+            "sma_200_ratio",
+            "sma_50_200_cross",
+            "rsi_14",
+            "macd_signal",
+            "bb_pct_b",
+            "atr_ratio",
+            "vol_21d",
+            "vol_ratio",
             "drawdown_from_high",
             # Group C: Relative strength (5)
             "relative_strength_vs_spy_21d",
@@ -76,12 +98,16 @@ class SectorETFFeatureExtractor:
             "spy_absolute_momentum_252d",
             "spy_absolute_momentum_63d",
             # Group D: Macro regime (10)
-            "macro_vix", "macro_vix_zscore",
-            "macro_yield_curve", "macro_fed_funds",
+            "macro_vix",
+            "macro_vix_zscore",
+            "macro_yield_curve",
+            "macro_fed_funds",
             "macro_rate_momentum",
-            "macro_hy_spread", "macro_real_rate",
+            "macro_hy_spread",
+            "macro_real_rate",
             "macro_breakeven_10y",
-            "macro_days_to_fomc", "macro_icsa_4wk_avg",
+            "macro_days_to_fomc",
+            "macro_icsa_4wk_avg",
             # Group E: Cross-domain (5)
             "econ_regime_hawkish_prob",
             "vix_term_structure",
@@ -135,9 +161,14 @@ class SectorETFFeatureExtractor:
             all_returns[etf] = self._compute_returns(close)
 
         # Group A: Multi-window momentum
-        features.update(self._momentum_features(
-            target_etf, target_close, all_returns, spy_close,
-        ))
+        features.update(
+            self._momentum_features(
+                target_etf,
+                target_close,
+                all_returns,
+                spy_close,
+            )
+        )
 
         # Group B: Trend/technical
         target_df = etf_prices.get(target_etf)
@@ -146,17 +177,25 @@ class SectorETFFeatureExtractor:
         features.update(self._technical_features(target_close, target_df))
 
         # Group C: Relative strength
-        features.update(self._relative_strength_features(
-            target_etf, all_returns, spy_close,
-        ))
+        features.update(
+            self._relative_strength_features(
+                target_etf,
+                all_returns,
+                spy_close,
+            )
+        )
 
         # Group D: Macro regime
         features.update(self._macro_features(macro, as_of))
 
         # Group E: Cross-domain signals
-        features.update(self._cross_domain_features(
-            macro, as_of, cross_domain_signals,
-        ))
+        features.update(
+            self._cross_domain_features(
+                macro,
+                as_of,
+                cross_domain_signals,
+            )
+        )
 
         return features
 
@@ -244,12 +283,10 @@ class SectorETFFeatureExtractor:
 
         # Cross-sectional ranks
         for window_key in ["21d", "63d", "126d", "252d"]:
-            window_vals = {
-                etf: rets.get(window_key, NAN)
-                for etf, rets in all_returns.items()
-            }
+            window_vals = {etf: rets.get(window_key, NAN) for etf, rets in all_returns.items()}
             features[f"ret_{window_key}_rank"] = self._rank_across(
-                window_vals, target_etf,
+                window_vals,
+                target_etf,
             )
 
         # Composite momentum (Asness 2013): 0.5×12m + 0.3×6m + 0.2×3m
@@ -272,7 +309,8 @@ class SectorETFFeatureExtractor:
             else:
                 comp_vals[etf] = NAN
         features["composite_momentum_rank"] = self._rank_across(
-            comp_vals, target_etf,
+            comp_vals,
+            target_etf,
         )
 
         # Momentum breadth: fraction of windows where ETF > SPY
@@ -345,9 +383,7 @@ class SectorETFFeatureExtractor:
             if std20 > 0:
                 upper = sma20 + 2 * std20
                 lower = sma20 - 2 * std20
-                features["bb_pct_b"] = float(
-                    (close.iloc[-1] - lower) / (upper - lower)
-                )
+                features["bb_pct_b"] = float((close.iloc[-1] - lower) / (upper - lower))
             else:
                 features["bb_pct_b"] = NAN
         else:
@@ -377,9 +413,9 @@ class SectorETFFeatureExtractor:
         # Drawdown from 52-week high
         if n >= 252:
             high_252 = float(close.iloc[-252:].max())
-            features["drawdown_from_high"] = float(
-                close.iloc[-1] / high_252 - 1.0
-            ) if high_252 > 0 else NAN
+            features["drawdown_from_high"] = (
+                float(close.iloc[-1] / high_252 - 1.0) if high_252 > 0 else NAN
+            )
         else:
             features["drawdown_from_high"] = NAN
 
@@ -400,21 +436,17 @@ class SectorETFFeatureExtractor:
         etf_21 = target_rets.get("21d", NAN)
         spy_21 = spy_rets.get("21d", NAN)
         features["relative_strength_vs_spy_21d"] = (
-            etf_21 - spy_21 if not np.isnan(etf_21) and not np.isnan(spy_21)
-            else NAN
+            etf_21 - spy_21 if not np.isnan(etf_21) and not np.isnan(spy_21) else NAN
         )
 
         etf_63 = target_rets.get("63d", NAN)
         spy_63 = spy_rets.get("63d", NAN)
         features["relative_strength_vs_spy_63d"] = (
-            etf_63 - spy_63 if not np.isnan(etf_63) and not np.isnan(spy_63)
-            else NAN
+            etf_63 - spy_63 if not np.isnan(etf_63) and not np.isnan(spy_63) else NAN
         )
 
         # ETF vs median sector ETF (21d)
-        all_21d = [
-            rets.get("21d", NAN) for rets in all_returns.values()
-        ]
+        all_21d = [rets.get("21d", NAN) for rets in all_returns.values()]
         valid_21d = [v for v in all_21d if not np.isnan(v)]
         if valid_21d and not np.isnan(etf_21):
             median_21 = float(np.median(valid_21d))
@@ -451,9 +483,7 @@ class SectorETFFeatureExtractor:
         if vix is not None and vix_arr is not None and len(vix_arr) >= 20:
             mean_v = float(np.nanmean(vix_arr))
             std_v = float(np.nanstd(vix_arr))
-            features["macro_vix_zscore"] = (
-                (vix - mean_v) / std_v if std_v > 0 else NAN
-            )
+            features["macro_vix_zscore"] = (vix - mean_v) / std_v if std_v > 0 else NAN
         else:
             features["macro_vix_zscore"] = NAN
 
@@ -511,9 +541,7 @@ class SectorETFFeatureExtractor:
 
         # Economics regime hawkish probability
         if cross_domain_signals and "hawkish_prob" in cross_domain_signals:
-            features["econ_regime_hawkish_prob"] = float(
-                cross_domain_signals["hawkish_prob"]
-            )
+            features["econ_regime_hawkish_prob"] = float(cross_domain_signals["hawkish_prob"])
         else:
             features["econ_regime_hawkish_prob"] = NAN
 
@@ -535,17 +563,13 @@ class SectorETFFeatureExtractor:
         # FedWatch cut probability — rate-sensitive sectors (XLU, XLRE, XLE, XLF)
         # are directly driven by rate expectations
         if cross_domain_signals and "fedwatch_cut_prob" in cross_domain_signals:
-            features["fedwatch_cut_prob"] = float(
-                cross_domain_signals["fedwatch_cut_prob"]
-            )
+            features["fedwatch_cut_prob"] = float(cross_domain_signals["fedwatch_cut_prob"])
         else:
             features["fedwatch_cut_prob"] = NAN
 
         # Fed hawkish score from LLM statement analysis
         if cross_domain_signals and "fed_hawkish_score" in cross_domain_signals:
-            features["fed_hawkish_score"] = float(
-                cross_domain_signals["fed_hawkish_score"]
-            )
+            features["fed_hawkish_score"] = float(cross_domain_signals["fed_hawkish_score"])
         else:
             features["fed_hawkish_score"] = NAN
 
@@ -558,7 +582,7 @@ class SectorETFFeatureExtractor:
     @staticmethod
     def _rsi(close: pd.Series, period: int = 14) -> float:
         """Compute RSI from close prices."""
-        delta = close.diff().iloc[-period - 1:]
+        delta = close.diff().iloc[-period - 1 :]
         gain = delta.where(delta > 0, 0.0)
         loss = -delta.where(delta < 0, 0.0)
         avg_gain = float(gain.iloc[1:].mean())
@@ -616,6 +640,7 @@ class SectorETFFeatureExtractor:
             from sibyl.domains.shared.fomc_calendar import (
                 get_next_fomc_date,
             )
+
             next_fomc = get_next_fomc_date(as_of)
             if next_fomc is None:
                 return NAN

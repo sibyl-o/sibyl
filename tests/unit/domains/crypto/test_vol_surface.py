@@ -52,12 +52,14 @@ def _generate_vol_points(
         w = float(_svi_total_variance(k, params))
         iv = math.sqrt(max(w / tte, 1e-12))
         strike = spot * math.exp(k)
-        points.append(VolPoint(
-            strike=strike,
-            tte_years=tte,
-            iv=iv,
-            log_moneyness=k,
-        ))
+        points.append(
+            VolPoint(
+                strike=strike,
+                tte_years=tte,
+                iv=iv,
+                log_moneyness=k,
+            )
+        )
     return points
 
 
@@ -71,9 +73,7 @@ class TestSVIFormula:
         """k=0 evaluates to a + b*(-rho*m + sqrt(m**2 + sigma**2))."""
         w = float(_svi_total_variance(0.0, known_params))
         p = known_params
-        expected = p.a + p.b * (
-            -p.rho * p.m + math.sqrt(p.m**2 + p.sigma**2)
-        )
+        expected = p.a + p.b * (-p.rho * p.m + math.sqrt(p.m**2 + p.sigma**2))
         assert abs(w - expected) < 1e-12
 
     def test_svi_formula_symmetry_when_rho_zero(self) -> None:
@@ -101,7 +101,9 @@ class TestSVIFormula:
 
 class TestFit:
     def test_fit_synthetic_smile(
-        self, fitter: VolSurfaceFitter, known_params: SVIParams,
+        self,
+        fitter: VolSurfaceFitter,
+        known_params: SVIParams,
     ) -> None:
         """Generate VolPoints from known SVIParams, fit recovers params within 1e-3."""
         points = _generate_vol_points(known_params)
@@ -141,8 +143,7 @@ class TestFit:
         """Pathological data (all same strike) -> returns None, no exception."""
         # All points at the same log-moneyness -> degenerate
         points = [
-            VolPoint(strike=60000.0, tte_years=0.1, iv=0.5, log_moneyness=0.0)
-            for _ in range(10)
+            VolPoint(strike=60000.0, tte_years=0.1, iv=0.5, log_moneyness=0.0) for _ in range(10)
         ]
         result = fitter.fit(points, spot=60000.0)
         assert result is None
@@ -161,12 +162,14 @@ class TestFit:
         spot = 60000.0
         points = []
         for k in np.linspace(-0.2, 0.2, 10):
-            points.append(VolPoint(
-                strike=spot * math.exp(k),
-                tte_years=tte,
-                iv=0.5,
-                log_moneyness=k,
-            ))
+            points.append(
+                VolPoint(
+                    strike=spot * math.exp(k),
+                    tte_years=tte,
+                    iv=0.5,
+                    log_moneyness=k,
+                )
+            )
         result = fitter.fit(points, spot=spot)
         assert result is not None
         # b should be very small for flat smile
@@ -181,7 +184,9 @@ class TestFit:
 
 class TestExtractFeatures:
     def test_extract_features_from_params(
-        self, fitter: VolSurfaceFitter, known_params: SVIParams,
+        self,
+        fitter: VolSurfaceFitter,
+        known_params: SVIParams,
     ) -> None:
         """5 features returned, all float, correct keys."""
         features = fitter.extract_features(known_params)
@@ -192,7 +197,8 @@ class TestExtractFeatures:
             assert math.isfinite(val), f"{name} is not finite"
 
     def test_extract_features_nan_on_none(
-        self, fitter: VolSurfaceFitter,
+        self,
+        fitter: VolSurfaceFitter,
     ) -> None:
         """None params -> dict with 5 NaN values."""
         features = fitter.extract_features(None)
@@ -201,7 +207,8 @@ class TestExtractFeatures:
             assert math.isnan(val), f"{name} should be NaN"
 
     def test_atm_level_increases_with_a(
-        self, fitter: VolSurfaceFitter,
+        self,
+        fitter: VolSurfaceFitter,
     ) -> None:
         """Higher 'a' -> higher vol_surface_atm_level."""
         params_low = SVIParams(a=0.02, b=0.15, rho=-0.3, m=0.0, sigma=0.10)
@@ -213,7 +220,8 @@ class TestExtractFeatures:
         assert feat_high["vol_surface_atm_level"] > feat_low["vol_surface_atm_level"]
 
     def test_skew_sign_matches_rho(
-        self, fitter: VolSurfaceFitter,
+        self,
+        fitter: VolSurfaceFitter,
     ) -> None:
         """rho < 0 -> vol_surface_skew < 0."""
         params_neg = SVIParams(a=0.04, b=0.15, rho=-0.5, m=0.0, sigma=0.10)
@@ -226,7 +234,8 @@ class TestExtractFeatures:
         assert feat_pos["vol_surface_skew"] > 0
 
     def test_curvature_positive(
-        self, fitter: VolSurfaceFitter,
+        self,
+        fitter: VolSurfaceFitter,
     ) -> None:
         """Curvature b*sqrt(1-rho^2) always >= 0."""
         for rho in [-0.9, -0.5, 0.0, 0.5, 0.9]:
@@ -235,7 +244,8 @@ class TestExtractFeatures:
             assert features["vol_surface_curvature"] >= 0
 
     def test_feature_names_stable(
-        self, fitter: VolSurfaceFitter,
+        self,
+        fitter: VolSurfaceFitter,
     ) -> None:
         """Feature names match expected list for downstream column consistency."""
         expected = [
@@ -255,7 +265,9 @@ class TestExtractFeatures:
 
 class TestInterpolateVol:
     def test_interpolate_vol_at_data_points(
-        self, fitter: VolSurfaceFitter, known_params: SVIParams,
+        self,
+        fitter: VolSurfaceFitter,
+        known_params: SVIParams,
     ) -> None:
         """Fit -> interpolate at original strikes, error < 0.5% of IV."""
         tte = 30.0 / 365.25
@@ -269,7 +281,9 @@ class TestInterpolateVol:
             assert rel_err < 0.005, f"Error {rel_err:.4f} at k={p.log_moneyness:.3f}"
 
     def test_interpolate_vol_extrapolation(
-        self, fitter: VolSurfaceFitter, known_params: SVIParams,
+        self,
+        fitter: VolSurfaceFitter,
+        known_params: SVIParams,
     ) -> None:
         """Extrapolate beyond data range, returns finite positive value."""
         tte = 30.0 / 365.25
@@ -283,7 +297,9 @@ class TestInterpolateVol:
         assert vol > 0
 
     def test_interpolate_vol_zero_tte_raises(
-        self, fitter: VolSurfaceFitter, known_params: SVIParams,
+        self,
+        fitter: VolSurfaceFitter,
+        known_params: SVIParams,
     ) -> None:
         """tte=0 raises ValueError."""
         with pytest.raises(ValueError, match="tte must be positive"):
@@ -338,7 +354,9 @@ class TestEdgeCases:
         assert result is not None
 
     def test_extreme_moneyness(
-        self, fitter: VolSurfaceFitter, known_params: SVIParams,
+        self,
+        fitter: VolSurfaceFitter,
+        known_params: SVIParams,
     ) -> None:
         """Deep OTM/ITM strikes (k > 2) still produce finite SVI values."""
         for k in [-3.0, -2.0, 2.0, 3.0]:
@@ -361,14 +379,16 @@ class TestExtractorIntegration:
         rng = np.random.RandomState(42)
         close = base + np.cumsum(rng.randn(n) * 100)
         close = np.maximum(close, 1000.0)  # keep positive
-        return pd.DataFrame({
-            "timestamp": pd.date_range("2025-01-01", periods=n, freq="D"),
-            "open": close * 0.999,
-            "high": close * 1.01,
-            "low": close * 0.99,
-            "close": close,
-            "volume": rng.uniform(1e6, 1e8, n),
-        })
+        return pd.DataFrame(
+            {
+                "timestamp": pd.date_range("2025-01-01", periods=n, freq="D"),
+                "open": close * 0.999,
+                "high": close * 1.01,
+                "low": close * 0.99,
+                "close": close,
+                "volume": rng.uniform(1e6, 1e8, n),
+            }
+        )
 
     def _make_metadata(self) -> object:
         """Create minimal ContractMetadata."""
@@ -391,16 +411,18 @@ class TestExtractorIntegration:
             iv = 0.5 + 0.3 * k**2  # quadratic smile
             ivs.append(iv)
 
-        return pd.DataFrame({
-            "timestamp": [pd.Timestamp("2025-04-01")] * len(strikes),
-            "strike": strikes,
-            "iv": ivs,
-            "nearest_expiry": [pd.Timestamp("2025-04-25")] * len(strikes),
-            "total_oi": [100000.0] * len(strikes),
-            "max_pain_strike": [60000.0] * len(strikes),
-            "net_gamma": [1000.0] * len(strikes),
-            "put_call_oi_ratio": [0.8] * len(strikes),
-        })
+        return pd.DataFrame(
+            {
+                "timestamp": [pd.Timestamp("2025-04-01")] * len(strikes),
+                "strike": strikes,
+                "iv": ivs,
+                "nearest_expiry": [pd.Timestamp("2025-04-25")] * len(strikes),
+                "total_oi": [100000.0] * len(strikes),
+                "max_pain_strike": [60000.0] * len(strikes),
+                "net_gamma": [1000.0] * len(strikes),
+                "put_call_oi_ratio": [0.8] * len(strikes),
+            }
+        )
 
     def test_extractor_includes_vol_surface_features(self) -> None:
         """Full extractor with mock options chain includes 5 vol_surface_* keys."""
@@ -412,7 +434,8 @@ class TestExtractorIntegration:
         options_chain = self._make_options_chain()
 
         features = extractor.extract(
-            prices, metadata,
+            prices,
+            metadata,
             datetime(2025, 4, 1, tzinfo=UTC),
             options_chain=options_chain,
         )
@@ -420,9 +443,7 @@ class TestExtractorIntegration:
         for name in VOL_SURFACE_FEATURE_NAMES:
             assert name in features, f"Missing feature: {name}"
             # With valid options data, at least some should be finite
-        finite_count = sum(
-            1 for n in VOL_SURFACE_FEATURE_NAMES if math.isfinite(features[n])
-        )
+        finite_count = sum(1 for n in VOL_SURFACE_FEATURE_NAMES if math.isfinite(features[n]))
         assert finite_count == 5, f"Expected 5 finite features, got {finite_count}"
 
     def test_extractor_nan_without_options(self) -> None:
@@ -434,7 +455,8 @@ class TestExtractorIntegration:
         metadata = self._make_metadata()
 
         features = extractor.extract(
-            prices, metadata,
+            prices,
+            metadata,
             datetime(2025, 4, 1, tzinfo=UTC),
         )
 
@@ -460,17 +482,20 @@ class TestExtractorIntegration:
         metadata = self._make_metadata()
 
         # Options chain without per-strike data (aggregated format)
-        chain = pd.DataFrame({
-            "timestamp": [pd.Timestamp("2025-04-01")],
-            "total_oi": [100000.0],
-            "max_pain_strike": [60000.0],
-            "net_gamma": [1000.0],
-            "nearest_expiry": [pd.Timestamp("2025-04-25")],
-            "put_call_oi_ratio": [0.8],
-        })
+        chain = pd.DataFrame(
+            {
+                "timestamp": [pd.Timestamp("2025-04-01")],
+                "total_oi": [100000.0],
+                "max_pain_strike": [60000.0],
+                "net_gamma": [1000.0],
+                "nearest_expiry": [pd.Timestamp("2025-04-25")],
+                "put_call_oi_ratio": [0.8],
+            }
+        )
 
         features = extractor.extract(
-            prices, metadata,
+            prices,
+            metadata,
             datetime(2025, 4, 1, tzinfo=UTC),
             options_chain=chain,
         )
@@ -502,12 +527,14 @@ def _generate_essvi_points(
             w = float(_essvi_total_variance(k, theta, params))
             iv = math.sqrt(max(w / tte, 1e-12))
             strike = spot * math.exp(k)
-            points.append(VolPoint(
-                strike=strike,
-                tte_years=tte,
-                iv=iv,
-                log_moneyness=k,
-            ))
+            points.append(
+                VolPoint(
+                    strike=strike,
+                    tte_years=tte,
+                    iv=iv,
+                    log_moneyness=k,
+                )
+            )
     return points
 
 

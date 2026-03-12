@@ -308,9 +308,9 @@ class CrossExchangeArbStrategy(TradingStrategy):
         # Skip if we already have an active pair for this contract
         canonical_key = matched.canonical.match_key
         for pair in self._active_pairs.values():
-            if (
-                pair.matched.canonical.match_key == canonical_key
-                and pair.status in ("pending", "partial")
+            if pair.matched.canonical.match_key == canonical_key and pair.status in (
+                "pending",
+                "partial",
             ):
                 return []
 
@@ -392,8 +392,7 @@ class CrossExchangeArbStrategy(TradingStrategy):
         )
 
         logger.info(
-            "Arb opportunity: %s — %s %s@%d¢ (Kalshi) + %s %s@%d¢ (Poly) — "
-            "raw=%d¢ net=%d¢ qty=%d",
+            "Arb opportunity: %s — %s %s@%d¢ (Kalshi) + %s %s@%d¢ (Poly) — raw=%d¢ net=%d¢ qty=%d",
             canonical_key,
             kalshi_side.value,
             matched.kalshi_ticker,
@@ -471,14 +470,9 @@ class CrossExchangeArbStrategy(TradingStrategy):
                 )
 
             # Check if both legs are now filled
-            if (
-                pair.kalshi_leg.status == "filled"
-                and pair.polymarket_leg.status == "filled"
-            ):
+            if pair.kalshi_leg.status == "filled" and pair.polymarket_leg.status == "filled":
                 actual_profit = (
-                    100
-                    - pair.kalshi_leg.fill_price_cents
-                    - pair.polymarket_leg.fill_price_cents
+                    100 - pair.kalshi_leg.fill_price_cents - pair.polymarket_leg.fill_price_cents
                 )
                 fill_qty = min(
                     pair.kalshi_leg.quantity,
@@ -488,8 +482,7 @@ class CrossExchangeArbStrategy(TradingStrategy):
                 self._total_profit_cents += actual_profit * fill_qty
                 pair.status = "filled"
                 logger.info(
-                    "Arb pair COMPLETE: %s — profit=%d¢/contract × %d = %d¢ total "
-                    "(expected=%d¢)",
+                    "Arb pair COMPLETE: %s — profit=%d¢/contract × %d = %d¢ total (expected=%d¢)",
                     pair.matched.canonical.match_key,
                     actual_profit,
                     fill_qty,
@@ -564,18 +557,10 @@ class CrossExchangeArbStrategy(TradingStrategy):
         Returns:
             Dict with completed arbs, profit, active/partial/cancelled counts.
         """
-        active = sum(
-            1 for p in self._active_pairs.values() if p.status == "pending"
-        )
-        partial = sum(
-            1 for p in self._active_pairs.values() if p.status == "partial"
-        )
-        cancelled = sum(
-            1 for p in self._active_pairs.values() if p.status == "aborted"
-        )
-        filled = sum(
-            1 for p in self._active_pairs.values() if p.status == "filled"
-        )
+        active = sum(1 for p in self._active_pairs.values() if p.status == "pending")
+        partial = sum(1 for p in self._active_pairs.values() if p.status == "partial")
+        cancelled = sum(1 for p in self._active_pairs.values() if p.status == "aborted")
+        filled = sum(1 for p in self._active_pairs.values() if p.status == "filled")
 
         return {
             "completed_arbs": self._completed_arbs,

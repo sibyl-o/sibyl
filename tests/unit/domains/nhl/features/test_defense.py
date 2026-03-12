@@ -27,66 +27,76 @@ def games_df() -> pd.DataFrame:
     TOR home: allows 1 goal/22 shots; TOR away: allows 3 goals/30 shots."""
     rows = []
     for i in range(5):
-        rows.append({
-            "season": 2025,
-            "game_date": date(2025, 3, i + 1),
-            "home_team": "BOS",
-            "away_team": "MTL",
-            "home_score": 3,
-            "away_score": 2,
-            "home_shots": 30,
-            "away_shots": 28,
-            "game_state": "FINAL",
-        })
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 3, i + 1),
+                "home_team": "BOS",
+                "away_team": "MTL",
+                "home_score": 3,
+                "away_score": 2,
+                "home_shots": 30,
+                "away_shots": 28,
+                "game_state": "FINAL",
+            }
+        )
     for i in range(5):
-        rows.append({
-            "season": 2025,
-            "game_date": date(2025, 3, i + 1),
-            "home_team": "MTL",
-            "away_team": "BOS",
-            "home_score": 3,
-            "away_score": 2,
-            "home_shots": 30,
-            "away_shots": 32,
-            "game_state": "FINAL",
-        })
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 3, i + 1),
+                "home_team": "MTL",
+                "away_team": "BOS",
+                "home_score": 3,
+                "away_score": 2,
+                "home_shots": 30,
+                "away_shots": 32,
+                "game_state": "FINAL",
+            }
+        )
     for i in range(5):
-        rows.append({
-            "season": 2025,
-            "game_date": date(2025, 3, i + 1),
-            "home_team": "TOR",
-            "away_team": "OTT",
-            "home_score": 4,
-            "away_score": 1,
-            "home_shots": 35,
-            "away_shots": 22,
-            "game_state": "FINAL",
-        })
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 3, i + 1),
+                "home_team": "TOR",
+                "away_team": "OTT",
+                "home_score": 4,
+                "away_score": 1,
+                "home_shots": 35,
+                "away_shots": 22,
+                "game_state": "FINAL",
+            }
+        )
     for i in range(5):
-        rows.append({
-            "season": 2025,
-            "game_date": date(2025, 3, i + 1),
-            "home_team": "OTT",
-            "away_team": "TOR",
-            "home_score": 3,
-            "away_score": 3,
-            "home_shots": 30,
-            "away_shots": 30,
-            "game_state": "FINAL",
-        })
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 3, i + 1),
+                "home_team": "OTT",
+                "away_team": "TOR",
+                "home_score": 3,
+                "away_score": 3,
+                "home_shots": 30,
+                "away_shots": 30,
+                "game_state": "FINAL",
+            }
+        )
     return pd.DataFrame(rows)
 
 
 @pytest.fixture()
 def skater_df() -> pd.DataFrame:
-    return pd.DataFrame({
-        "player_id": [10, 20, 30, 40],
-        "team": ["BOS", "BOS", "TOR", "TOR"],
-        "season": [2025, 2025, 2025, 2025],
-        "plus_minus": [15, 10, 20, -5],
-        "pp_goals": [8, 5, 10, 4],
-        "games_played": [60, 58, 62, 55],
-    })
+    return pd.DataFrame(
+        {
+            "player_id": [10, 20, 30, 40],
+            "team": ["BOS", "BOS", "TOR", "TOR"],
+            "season": [2025, 2025, 2025, 2025],
+            "plus_minus": [15, 10, 20, -5],
+            "pp_goals": [8, 5, 10, 4],
+            "games_played": [60, 58, 62, 55],
+        }
+    )
 
 
 class TestDefenseFeatureExtractor:
@@ -94,11 +104,16 @@ class TestDefenseFeatureExtractor:
         ext = DefenseFeatureExtractor()
         features = ext.extract(sample_game, games_df, skater_df)
         expected = {
-            "home_ga_per_game", "away_ga_per_game",
-            "home_sa_per_game", "away_sa_per_game",
-            "home_pk_pct", "away_pk_pct",
-            "home_team_plus_minus", "away_team_plus_minus",
-            "ga_per_game_diff", "sa_per_game_diff",
+            "home_ga_per_game",
+            "away_ga_per_game",
+            "home_sa_per_game",
+            "away_sa_per_game",
+            "home_pk_pct",
+            "away_pk_pct",
+            "home_team_plus_minus",
+            "away_team_plus_minus",
+            "ga_per_game_diff",
+            "sa_per_game_diff",
         }
         assert set(features.keys()) == expected
 
@@ -195,17 +210,19 @@ class TestDefenseFeatureExtractor:
             "season": 2025,
             "game_date": date(2025, 3, 15),
         }
-        df = pd.DataFrame({
-            "season": [2025],
-            "game_date": [date(2025, 3, 1)],
-            "home_team": ["BOS"],
-            "away_team": ["TOR"],
-            "home_score": [3],
-            "away_score": [2],
-            "home_shots": [30],
-            "away_shots": [25],
-            "game_state": ["FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025],
+                "game_date": [date(2025, 3, 1)],
+                "home_team": ["BOS"],
+                "away_team": ["TOR"],
+                "home_score": [3],
+                "away_score": [2],
+                "home_shots": [30],
+                "away_shots": [25],
+                "game_state": ["FINAL"],
+            }
+        )
         ext = DefenseFeatureExtractor()
         features = ext.extract(game, df, skater_df)
         assert math.isnan(features["home_ga_per_game"])
@@ -213,17 +230,19 @@ class TestDefenseFeatureExtractor:
 
     def test_season_filtering(self, sample_game, skater_df):
         """Only games from the matching season are used."""
-        df = pd.DataFrame({
-            "season": [2025, 2024],
-            "game_date": [date(2025, 3, 1), date(2024, 3, 1)],
-            "home_team": ["BOS", "BOS"],
-            "away_team": ["TOR", "TOR"],
-            "home_score": [3, 10],
-            "away_score": [2, 0],
-            "home_shots": [30, 50],
-            "away_shots": [25, 15],
-            "game_state": ["FINAL", "FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025, 2024],
+                "game_date": [date(2025, 3, 1), date(2024, 3, 1)],
+                "home_team": ["BOS", "BOS"],
+                "away_team": ["TOR", "TOR"],
+                "home_score": [3, 10],
+                "away_score": [2, 0],
+                "home_shots": [30, 50],
+                "away_shots": [25, 15],
+                "game_state": ["FINAL", "FINAL"],
+            }
+        )
         ext = DefenseFeatureExtractor()
         features = ext.extract(sample_game, df, skater_df)
         # BOS GA from 2025 only: opponent scored 2 in 1 game
@@ -231,30 +250,34 @@ class TestDefenseFeatureExtractor:
 
     def test_excludes_future_games(self, sample_game, skater_df):
         """Games on or after game_date are excluded."""
-        df = pd.DataFrame({
-            "season": [2025, 2025],
-            "game_date": [date(2025, 3, 1), date(2025, 3, 20)],
-            "home_team": ["BOS", "BOS"],
-            "away_team": ["MTL", "MTL"],
-            "home_score": [3, 10],
-            "away_score": [2, 0],
-            "home_shots": [30, 50],
-            "away_shots": [25, 15],
-            "game_state": ["FINAL", "FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025, 2025],
+                "game_date": [date(2025, 3, 1), date(2025, 3, 20)],
+                "home_team": ["BOS", "BOS"],
+                "away_team": ["MTL", "MTL"],
+                "home_score": [3, 10],
+                "away_score": [2, 0],
+                "home_shots": [30, 50],
+                "away_shots": [25, 15],
+                "game_state": ["FINAL", "FINAL"],
+            }
+        )
         ext = DefenseFeatureExtractor()
         features = ext.extract(sample_game, df, skater_df)
         assert features["home_ga_per_game"] == pytest.approx(2.0)
 
     def test_missing_plus_minus_column(self, sample_game, games_df):
         """Skater df without plus_minus returns NaN for that feature."""
-        sk = pd.DataFrame({
-            "player_id": [10, 20],
-            "team": ["BOS", "BOS"],
-            "season": [2025, 2025],
-            "pp_goals": [8, 5],
-            "games_played": [60, 58],
-        })
+        sk = pd.DataFrame(
+            {
+                "player_id": [10, 20],
+                "team": ["BOS", "BOS"],
+                "season": [2025, 2025],
+                "pp_goals": [8, 5],
+                "games_played": [60, 58],
+            }
+        )
         ext = DefenseFeatureExtractor()
         features = ext.extract(sample_game, games_df, sk)
         assert math.isnan(features["home_team_plus_minus"])

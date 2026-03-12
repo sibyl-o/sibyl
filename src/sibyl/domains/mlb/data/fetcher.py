@@ -147,9 +147,7 @@ class MLBFetcher:
         )
         return self._parse_schedule(raw, season)
 
-    def _parse_schedule(
-        self, raw: dict[str, Any], season: int
-    ) -> list[dict[str, Any]]:
+    def _parse_schedule(self, raw: dict[str, Any], season: int) -> list[dict[str, Any]]:
         """Parse a raw /schedule API response into flat game dicts.
 
         Args:
@@ -178,12 +176,8 @@ class MLBFetcher:
                 home_node = teams_node.get("home", {})
                 away_node = teams_node.get("away", {})
 
-                home_id: int = int(
-                    home_node.get("team", {}).get("id", 0)
-                )
-                away_id: int = int(
-                    away_node.get("team", {}).get("id", 0)
-                )
+                home_id: int = int(home_node.get("team", {}).get("id", 0))
+                away_id: int = int(away_node.get("team", {}).get("id", 0))
                 home_team: str = TEAM_MAP.get(home_id, "UNK")
                 away_team: str = TEAM_MAP.get(away_id, "UNK")
 
@@ -299,11 +293,7 @@ class MLBFetcher:
             division_node = record.get("division", {})
             division_name: str = division_node.get("nameShort", "")
             # nameShort is e.g. "AL East", "NL West" — abbreviate to 4 chars.
-            division: str = (
-                division_name.replace(" ", "")[:4].upper()
-                if division_name
-                else "UNK"
-            )
+            division: str = division_name.replace(" ", "")[:4].upper() if division_name else "UNK"
             league: str = division[:2]  # "AL" or "NL"
 
             for team_rec in record.get("teamRecords", []):

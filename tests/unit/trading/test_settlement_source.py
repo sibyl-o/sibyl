@@ -30,7 +30,10 @@ def _make_matched(
 ) -> MatchedContract:
     return MatchedContract(
         canonical=CanonicalContract(
-            asset="BTC", strike=100000, expiry_date="2026-03-01", direction="above",
+            asset="BTC",
+            strike=100000,
+            expiry_date="2026-03-01",
+            direction="above",
         ),
         kalshi_ticker="KXBTC-100K",
         kalshi_yes_cents=kalshi_yes,
@@ -77,15 +80,19 @@ class TestMatchedContractSettlementSource:
 class TestExchangeContractInfo:
     def test_settlement_source_default_empty(self):
         info = ExchangeContractInfo(
-            exchange="kalshi", contract_id="K1",
-            price_yes_cents=50, price_no_cents=50,
+            exchange="kalshi",
+            contract_id="K1",
+            price_yes_cents=50,
+            price_no_cents=50,
         )
         assert info.settlement_source == ""
 
     def test_settlement_source_set(self):
         info = ExchangeContractInfo(
-            exchange="kalshi", contract_id="K1",
-            price_yes_cents=50, price_no_cents=50,
+            exchange="kalshi",
+            contract_id="K1",
+            price_yes_cents=50,
+            price_no_cents=50,
             settlement_source="AP",
         )
         assert info.settlement_source == "AP"
@@ -102,13 +109,17 @@ class TestUnifiedEntrySettlement:
             canonical=CanonicalContract("BTC", 100000, "2026-03-01", "above"),
         )
         entry.exchanges["kalshi"] = ExchangeContractInfo(
-            exchange="kalshi", contract_id="K1",
-            price_yes_cents=40, price_no_cents=60,
+            exchange="kalshi",
+            contract_id="K1",
+            price_yes_cents=40,
+            price_no_cents=60,
             settlement_source="AP",
         )
         entry.exchanges["polymarket"] = ExchangeContractInfo(
-            exchange="polymarket", contract_id="P1",
-            price_yes_cents=55, price_no_cents=45,
+            exchange="polymarket",
+            contract_id="P1",
+            price_yes_cents=55,
+            price_no_cents=45,
             settlement_source="blockchain",
         )
         assert entry.settlement_sources_differ is True
@@ -118,13 +129,17 @@ class TestUnifiedEntrySettlement:
             canonical=CanonicalContract("BTC", 100000, "2026-03-01", "above"),
         )
         entry.exchanges["kalshi"] = ExchangeContractInfo(
-            exchange="kalshi", contract_id="K1",
-            price_yes_cents=40, price_no_cents=60,
+            exchange="kalshi",
+            contract_id="K1",
+            price_yes_cents=40,
+            price_no_cents=60,
             settlement_source="AP",
         )
         entry.exchanges["polymarket"] = ExchangeContractInfo(
-            exchange="polymarket", contract_id="P1",
-            price_yes_cents=55, price_no_cents=45,
+            exchange="polymarket",
+            contract_id="P1",
+            price_yes_cents=55,
+            price_no_cents=45,
             settlement_source="AP",
         )
         assert entry.settlement_sources_differ is False
@@ -134,12 +149,16 @@ class TestUnifiedEntrySettlement:
             canonical=CanonicalContract("BTC", 100000, "2026-03-01", "above"),
         )
         entry.exchanges["kalshi"] = ExchangeContractInfo(
-            exchange="kalshi", contract_id="K1",
-            price_yes_cents=40, price_no_cents=60,
+            exchange="kalshi",
+            contract_id="K1",
+            price_yes_cents=40,
+            price_no_cents=60,
         )
         entry.exchanges["polymarket"] = ExchangeContractInfo(
-            exchange="polymarket", contract_id="P1",
-            price_yes_cents=55, price_no_cents=45,
+            exchange="polymarket",
+            contract_id="P1",
+            price_yes_cents=55,
+            price_no_cents=45,
         )
         assert entry.settlement_sources_differ is False
 
@@ -163,8 +182,10 @@ class TestBasisRiskHaircut:
 
         # 15¢ raw edge, 3¢ haircut → 12¢ net edge (still above min)
         matched = _make_matched(
-            kalshi_yes=40, poly_yes=55,
-            kalshi_source="AP", poly_source="blockchain",
+            kalshi_yes=40,
+            poly_yes=55,
+            kalshi_source="AP",
+            poly_source="blockchain",
         )
         signals = strategy.scan_opportunities([matched])
         assert len(signals) == 2
@@ -185,8 +206,10 @@ class TestBasisRiskHaircut:
 
         # 15¢ raw edge - 12¢ haircut = 3¢ net → below min_edge_cents=5
         matched = _make_matched(
-            kalshi_yes=40, poly_yes=55,
-            kalshi_source="AP", poly_source="blockchain",
+            kalshi_yes=40,
+            poly_yes=55,
+            kalshi_source="AP",
+            poly_source="blockchain",
         )
         signals = strategy.scan_opportunities([matched])
         assert len(signals) == 0
@@ -204,8 +227,10 @@ class TestBasisRiskHaircut:
 
         # Same settlement source → no haircut → 15¢ edge passes
         matched = _make_matched(
-            kalshi_yes=40, poly_yes=55,
-            kalshi_source="AP", poly_source="AP",
+            kalshi_yes=40,
+            poly_yes=55,
+            kalshi_source="AP",
+            poly_source="AP",
         )
         signals = strategy.scan_opportunities([matched])
         assert len(signals) == 2

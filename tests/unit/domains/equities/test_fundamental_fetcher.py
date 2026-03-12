@@ -130,8 +130,12 @@ class TestFetchProfile:
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
         mock_response.json.return_value = [
-            {"symbol": "AAPL", "companyName": "Apple Inc.", "sector": "Technology",
-             "mktCap": 3_000_000_000_000},
+            {
+                "symbol": "AAPL",
+                "companyName": "Apple Inc.",
+                "sector": "Technology",
+                "mktCap": 3_000_000_000_000,
+            },
         ]
         fetcher._client.get = AsyncMock(return_value=mock_response)
 
@@ -171,8 +175,7 @@ class TestFetchEarningsEstimates:
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()
         mock_response.json.return_value = [
-            {"date": "2026-03-31", "estimatedEpsAvg": 2.10,
-             "estimatedRevenueAvg": 1.1e11},
+            {"date": "2026-03-31", "estimatedEpsAvg": 2.10, "estimatedRevenueAvg": 1.1e11},
         ]
         fetcher._client.get = AsyncMock(return_value=mock_response)
 

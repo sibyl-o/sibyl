@@ -32,16 +32,20 @@ class TestFetchOptionsFlow:
         mock_client.get_options_chain = AsyncMock(
             side_effect=[
                 [call_contract],  # calls
-                [put_contract],   # puts
+                [put_contract],  # puts
             ]
         )
 
         call_snap = SimpleNamespace(
-            volume=1000, open_interest=500, implied_volatility=0.3,
+            volume=1000,
+            open_interest=500,
+            implied_volatility=0.3,
             option_type="call",
         )
         put_snap = SimpleNamespace(
-            volume=800, open_interest=200, implied_volatility=0.35,
+            volume=800,
+            open_interest=200,
+            implied_volatility=0.35,
             option_type="put",
         )
         mock_client.get_options_snapshot = AsyncMock(

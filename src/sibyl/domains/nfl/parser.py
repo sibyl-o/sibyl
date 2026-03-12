@@ -38,9 +38,7 @@ NFL_PREFIXES = ("KXNFL", "KXSB", "KXAFC", "KXNFC")
 # ---------------------------------------------------------------------------
 # Game-level patterns (KXNFL-*)
 # ---------------------------------------------------------------------------
-_WIN_PATTERN = re.compile(
-    r"KXNFL-(\d{2})-WIN-([A-Z]{2,3})$", re.IGNORECASE
-)
+_WIN_PATTERN = re.compile(r"KXNFL-(\d{2})-WIN-([A-Z]{2,3})$", re.IGNORECASE)
 _SPREAD_PATTERN = re.compile(
     r"KXNFL-(\d{2})-SPREAD-([A-Z]{2,3})-([A-Z]{2,3})-([\d.+-]+)$",
     re.IGNORECASE,
@@ -57,21 +55,11 @@ _WINTOTAL_PATTERN = re.compile(
 # ---------------------------------------------------------------------------
 # Futures patterns (KXSB-*, KXAFC-*, KXNFC-*, KXNFLDIV-*, KXNFLMVP-*)
 # ---------------------------------------------------------------------------
-_SB_PATTERN = re.compile(
-    r"KXSB-(\d{2})-([A-Z]{2,3})$", re.IGNORECASE
-)
-_AFC_PATTERN = re.compile(
-    r"KXAFC-(\d{2})-([A-Z]{2,3})$", re.IGNORECASE
-)
-_NFC_PATTERN = re.compile(
-    r"KXNFC-(\d{2})-([A-Z]{2,3})$", re.IGNORECASE
-)
-_DIV_PATTERN = re.compile(
-    r"KXNFLDIV-(\d{2})-([A-Z]+)-([A-Z]{2,3})$", re.IGNORECASE
-)
-_MVP_PATTERN = re.compile(
-    r"KXNFLMVP-(\d{2})-(.+)$", re.IGNORECASE
-)
+_SB_PATTERN = re.compile(r"KXSB-(\d{2})-([A-Z]{2,3})$", re.IGNORECASE)
+_AFC_PATTERN = re.compile(r"KXAFC-(\d{2})-([A-Z]{2,3})$", re.IGNORECASE)
+_NFC_PATTERN = re.compile(r"KXNFC-(\d{2})-([A-Z]{2,3})$", re.IGNORECASE)
+_DIV_PATTERN = re.compile(r"KXNFLDIV-(\d{2})-([A-Z]+)-([A-Z]{2,3})$", re.IGNORECASE)
+_MVP_PATTERN = re.compile(r"KXNFLMVP-(\d{2})-(.+)$", re.IGNORECASE)
 
 
 class NFLContractParser(ContractParser):

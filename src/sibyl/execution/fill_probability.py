@@ -151,9 +151,7 @@ class FillProbabilityModel:
             ValueError: If fewer than 2 records are provided.
         """
         if len(records) < 2:
-            raise ValueError(
-                f"Need >= 2 records to fit, got {len(records)}"
-            )
+            raise ValueError(f"Need >= 2 records to fit, got {len(records)}")
 
         n = len(records)
 
@@ -230,8 +228,15 @@ class FillProbabilityModel:
             raise RuntimeError("Model not fitted — call fit() first")
 
         x = np.array(
-            [spread_bps, depth_ratio, mid_vol, size_pct, horizon_s,
-             queue_depth_ratio, hawkes_intensity],
+            [
+                spread_bps,
+                depth_ratio,
+                mid_vol,
+                size_pct,
+                horizon_s,
+                queue_depth_ratio,
+                hawkes_intensity,
+            ],
             dtype=np.float64,
         )
         x_norm = (x - self._mean) / self._std  # type: ignore[operator]

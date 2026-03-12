@@ -31,11 +31,16 @@ class TestTrainerIntegration:
         assert df["away_score"].notna().all(), "away_score has nulls"
 
         # Required columns present
-        required = {"game_id", "season", "week", "home_team", "away_team",
-                     "home_score", "away_score"}
-        assert required.issubset(set(df.columns)), (
-            f"Missing columns: {required - set(df.columns)}"
-        )
+        required = {
+            "game_id",
+            "season",
+            "week",
+            "home_team",
+            "away_team",
+            "home_score",
+            "away_score",
+        }
+        assert required.issubset(set(df.columns)), f"Missing columns: {required - set(df.columns)}"
 
     def test_feature_extraction_batch_small(self, db: NFLDatabase) -> None:
         """Extract features for 5 games — verify all return >100 features."""
@@ -53,9 +58,7 @@ class TestTrainerIntegration:
         assert len(features_df) == len(small_df), (
             f"Expected {len(small_df)} rows, got {len(features_df)}"
         )
-        assert features_df.shape[1] > 100, (
-            f"Expected >100 features, got {features_df.shape[1]}"
-        )
+        assert features_df.shape[1] > 100, f"Expected >100 features, got {features_df.shape[1]}"
 
         # No row should be all-NaN (indicates total extraction failure)
         all_nan_rows = features_df.isna().all(axis=1).sum()
@@ -77,8 +80,7 @@ class TestTrainerIntegration:
         features_df = trainer._extract_features_batch(test_df)
 
         assert len(features_df) == len(test_df), (
-            f"Thread-safety issue: expected {len(test_df)} rows, "
-            f"got {len(features_df)}"
+            f"Thread-safety issue: expected {len(test_df)} rows, got {len(features_df)}"
         )
 
         # Verify the pool still works after parallel extraction
@@ -112,15 +114,21 @@ class TestBacktestIntegration:
         assert len(df) > 200, f"Expected >200 games for 2024, got {len(df)}"
 
         # Required columns
-        required = {"game_id", "season", "week", "home_team", "away_team",
-                     "home_score", "away_score", "spread_close", "total_close"}
-        assert required.issubset(set(df.columns)), (
-            f"Missing columns: {required - set(df.columns)}"
-        )
+        required = {
+            "game_id",
+            "season",
+            "week",
+            "home_team",
+            "away_team",
+            "home_score",
+            "away_score",
+            "spread_close",
+            "total_close",
+        }
+        assert required.issubset(set(df.columns)), f"Missing columns: {required - set(df.columns)}"
 
         # At least some games should have closing lines (odds_history populated)
         has_spread = df["spread_close"].notna().sum()
         assert has_spread > 100, (
-            f"Only {has_spread} games have spread_close — "
-            "odds_history may not be joined properly"
+            f"Only {has_spread} games have spread_close — odds_history may not be joined properly"
         )

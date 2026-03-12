@@ -9,6 +9,7 @@ import pytest
 
 try:
     import torch
+
     HAS_TORCH = True
 except ImportError:
     HAS_TORCH = False
@@ -21,6 +22,7 @@ class TestTFTCryptoModel:
 
     def test_init(self):
         from sibyl.domains.crypto.tft_model import TFTCryptoModel
+
         model = TFTCryptoModel(input_dim=10, lookback=30)
         assert model.input_dim == 10
         assert model.lookback == 30
@@ -29,6 +31,7 @@ class TestTFTCryptoModel:
     def test_forward_pass_shape(self):
         """Forward pass should produce (batch,) probabilities."""
         from sibyl.domains.crypto.tft_model import TFTCryptoModel
+
         model = TFTCryptoModel(input_dim=10, lookback=20)
         model._fitted = True
 
@@ -40,6 +43,7 @@ class TestTFTCryptoModel:
     def test_single_sample_prediction(self):
         """Single sample (2D array) should return a scalar."""
         from sibyl.domains.crypto.tft_model import TFTCryptoModel
+
         model = TFTCryptoModel(input_dim=10, lookback=20)
         model._fitted = True
 
@@ -51,6 +55,7 @@ class TestTFTCryptoModel:
     def test_predict_single_method(self):
         """predict_single() should return a float."""
         from sibyl.domains.crypto.tft_model import TFTCryptoModel
+
         model = TFTCryptoModel(input_dim=10, lookback=20)
         model._fitted = True
 
@@ -62,6 +67,7 @@ class TestTFTCryptoModel:
     def test_predict_without_fit_raises(self):
         """predict_proba() before training should raise RuntimeError."""
         from sibyl.domains.crypto.tft_model import TFTCryptoModel
+
         model = TFTCryptoModel(input_dim=10)
         X = np.random.randn(5, 30, 10).astype(np.float32)
         with pytest.raises(RuntimeError, match="not been trained"):
@@ -70,6 +76,7 @@ class TestTFTCryptoModel:
     def test_nan_handling(self):
         """NaN input features should be handled (replaced with 0)."""
         from sibyl.domains.crypto.tft_model import TFTCryptoModel
+
         model = TFTCryptoModel(input_dim=10, lookback=20)
         model._fitted = True
 
@@ -82,6 +89,7 @@ class TestTFTCryptoModel:
     def test_save_load_roundtrip(self, tmp_path):
         """Save and load should preserve model capability."""
         from sibyl.domains.crypto.tft_model import TFTCryptoModel
+
         model = TFTCryptoModel(input_dim=10, lookback=20, hidden_dim=32)
         model._fitted = True
 
@@ -100,6 +108,7 @@ class TestTFTCryptoModel:
     def test_save_creates_config(self, tmp_path):
         """save() should create config.json and model file."""
         from sibyl.domains.crypto.tft_model import TFTCryptoModel
+
         model = TFTCryptoModel(input_dim=10, lookback=20)
 
         save_path = tmp_path / "tft"
@@ -115,10 +124,13 @@ class TestTFTCryptoModel:
     def test_different_architectures(self):
         """Model should work with different hidden dims and heads."""
         from sibyl.domains.crypto.tft_model import TFTCryptoModel
+
         for hidden, heads in [(32, 2), (64, 4), (128, 8)]:
             model = TFTCryptoModel(
-                input_dim=10, lookback=20,
-                hidden_dim=hidden, n_heads=heads,
+                input_dim=10,
+                lookback=20,
+                hidden_dim=hidden,
+                n_heads=heads,
             )
             model._fitted = True
             X = np.random.randn(2, 20, 10).astype(np.float32)
@@ -131,6 +143,7 @@ class TestTFTNetwork:
 
     def test_network_output_shape(self):
         from sibyl.domains.crypto.tft_model import _TFTNetwork
+
         net = _TFTNetwork(input_dim=10, hidden_dim=32, n_heads=2)
         x = torch.randn(4, 20, 10)
         out = net(x)
@@ -139,6 +152,7 @@ class TestTFTNetwork:
     def test_network_output_range(self):
         """Output should be in [0, 1] due to sigmoid."""
         from sibyl.domains.crypto.tft_model import _TFTNetwork
+
         net = _TFTNetwork(input_dim=10)
         x = torch.randn(8, 30, 10)
         out = net(x)
@@ -150,6 +164,7 @@ class TestGRN:
 
     def test_output_shape(self):
         from sibyl.domains.crypto.tft_model import _GRN
+
         grn = _GRN(10, 32, 16)
         x = torch.randn(4, 20, 10)
         out = grn(x)
@@ -157,6 +172,7 @@ class TestGRN:
 
     def test_with_context(self):
         from sibyl.domains.crypto.tft_model import _GRN
+
         grn = _GRN(10, 32, 16, context_dim=8)
         x = torch.randn(4, 20, 10)
         ctx = torch.randn(4, 20, 8)
@@ -166,6 +182,7 @@ class TestGRN:
     def test_skip_connection_same_dim(self):
         """When input_dim == output_dim, skip is identity (no learned projection)."""
         from sibyl.domains.crypto.tft_model import _GRN
+
         grn = _GRN(16, 32, 16)
         assert grn.skip is None
         x = torch.randn(2, 5, 16)
@@ -178,6 +195,7 @@ class TestVariableSelectionNetwork:
 
     def test_output_shape(self):
         from sibyl.domains.crypto.tft_model import _VariableSelectionNetwork
+
         vsn = _VariableSelectionNetwork(n_features=10, hidden_dim=16)
         x = torch.randn(4, 20, 10)
         selected, weights = vsn(x)
@@ -186,6 +204,7 @@ class TestVariableSelectionNetwork:
 
     def test_weights_sum_to_one(self):
         from sibyl.domains.crypto.tft_model import _VariableSelectionNetwork
+
         vsn = _VariableSelectionNetwork(n_features=5, hidden_dim=8)
         x = torch.randn(2, 10, 5)
         _, weights = vsn(x)
@@ -194,6 +213,7 @@ class TestVariableSelectionNetwork:
 
     def test_with_context(self):
         from sibyl.domains.crypto.tft_model import _VariableSelectionNetwork
+
         vsn = _VariableSelectionNetwork(n_features=5, hidden_dim=8, context_dim=4)
         x = torch.randn(2, 10, 5)
         ctx = torch.randn(2, 10, 4)
@@ -208,6 +228,7 @@ class TestTFTV2:
     def test_backward_compatible(self):
         """Default TFT (no V2 flags) works identically to V1."""
         from sibyl.domains.crypto.tft_model import _TFTNetwork
+
         net = _TFTNetwork(input_dim=10, hidden_dim=16, n_heads=2, n_layers=1)
         net.eval()
         x = torch.randn(4, 20, 10)
@@ -218,8 +239,12 @@ class TestTFTV2:
     def test_with_variable_selection_eval(self):
         """VSN model in eval mode returns (B, 1) tensor."""
         from sibyl.domains.crypto.tft_model import _TFTNetwork
+
         net = _TFTNetwork(
-            input_dim=10, hidden_dim=16, n_heads=2, n_layers=1,
+            input_dim=10,
+            hidden_dim=16,
+            n_heads=2,
+            n_layers=1,
             use_variable_selection=True,
         )
         net.eval()
@@ -231,8 +256,12 @@ class TestTFTV2:
     def test_with_variable_selection_train(self):
         """VSN model in train mode returns dict with var_weights."""
         from sibyl.domains.crypto.tft_model import _TFTNetwork
+
         net = _TFTNetwork(
-            input_dim=10, hidden_dim=16, n_heads=2, n_layers=1,
+            input_dim=10,
+            hidden_dim=16,
+            n_heads=2,
+            n_layers=1,
             use_variable_selection=True,
         )
         net.train()
@@ -247,8 +276,12 @@ class TestTFTV2:
     def test_with_multi_horizon_train(self):
         """Multi-horizon model in train mode returns horizon heads."""
         from sibyl.domains.crypto.tft_model import _TFTNetwork
+
         net = _TFTNetwork(
-            input_dim=10, hidden_dim=16, n_heads=2, n_layers=1,
+            input_dim=10,
+            hidden_dim=16,
+            n_heads=2,
+            n_layers=1,
             multi_horizon=True,
         )
         net.train()
@@ -265,8 +298,12 @@ class TestTFTV2:
     def test_with_quantiles(self):
         """Quantile model in eval mode returns (B, 1) tensor."""
         from sibyl.domains.crypto.tft_model import _TFTNetwork
+
         net = _TFTNetwork(
-            input_dim=10, hidden_dim=16, n_heads=2, n_layers=1,
+            input_dim=10,
+            hidden_dim=16,
+            n_heads=2,
+            n_layers=1,
             use_quantiles=True,
         )
         net.eval()
@@ -279,8 +316,12 @@ class TestTFTV2:
     def test_with_quantiles_train(self):
         """Quantile model in train mode returns dict with quantiles."""
         from sibyl.domains.crypto.tft_model import _TFTNetwork
+
         net = _TFTNetwork(
-            input_dim=10, hidden_dim=16, n_heads=2, n_layers=1,
+            input_dim=10,
+            hidden_dim=16,
+            n_heads=2,
+            n_layers=1,
             use_quantiles=True,
         )
         net.train()
@@ -292,6 +333,7 @@ class TestTFTV2:
 
     def test_quantile_loss(self):
         from sibyl.domains.crypto.tft_trainer import _quantile_loss
+
         pred = torch.randn(4, 3)
         target = torch.randn(4)
         loss = _quantile_loss(pred, target)
@@ -301,8 +343,12 @@ class TestTFTV2:
     def test_variable_importance_property(self):
         """TFTCryptoModel.variable_importance returns weights after predict."""
         from sibyl.domains.crypto.tft_model import TFTCryptoModel
+
         model = TFTCryptoModel(
-            input_dim=5, lookback=10, hidden_dim=16, n_heads=2,
+            input_dim=5,
+            lookback=10,
+            hidden_dim=16,
+            n_heads=2,
             use_variable_selection=True,
         )
         model._fitted = True
@@ -321,9 +367,15 @@ class TestTFTV2:
     def test_save_load_v2_roundtrip(self, tmp_path):
         """Save/load preserves V2 flags."""
         from sibyl.domains.crypto.tft_model import TFTCryptoModel
+
         model = TFTCryptoModel(
-            input_dim=10, lookback=20, hidden_dim=16, n_heads=2,
-            use_variable_selection=True, multi_horizon=True, use_quantiles=True,
+            input_dim=10,
+            lookback=20,
+            hidden_dim=16,
+            n_heads=2,
+            use_variable_selection=True,
+            multi_horizon=True,
+            use_quantiles=True,
         )
         model._fitted = True
 
@@ -343,9 +395,15 @@ class TestTFTV2:
     def test_all_v2_combined(self):
         """All V2 features enabled together work correctly."""
         from sibyl.domains.crypto.tft_model import _TFTNetwork
+
         net = _TFTNetwork(
-            input_dim=8, hidden_dim=16, n_heads=2, n_layers=1,
-            use_variable_selection=True, multi_horizon=True, use_quantiles=True,
+            input_dim=8,
+            hidden_dim=16,
+            n_heads=2,
+            n_layers=1,
+            use_variable_selection=True,
+            multi_horizon=True,
+            use_quantiles=True,
         )
         net.train()
         x = torch.randn(4, 15, 8)

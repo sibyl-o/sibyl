@@ -14,6 +14,7 @@ def has_mlflow() -> bool:
     """Check if MLflow is installed."""
     try:
         import mlflow  # noqa: F401
+
         return True
     except ImportError:
         return False
@@ -23,6 +24,7 @@ def has_duckdb() -> bool:
     """Check if DuckDB is installed."""
     try:
         import duckdb  # noqa: F401
+
         return True
     except ImportError:
         return False
@@ -32,6 +34,7 @@ def has_prefect() -> bool:
     """Check if Prefect is installed."""
     try:
         import prefect  # noqa: F401
+
         return True
     except ImportError:
         return False

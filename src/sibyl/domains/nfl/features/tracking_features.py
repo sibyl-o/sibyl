@@ -121,9 +121,7 @@ class TrackingFeatureExtractor:
             "ngs_team_wr_count": nan,
         }
 
-    def _get_team_player_ids(
-        self, team: str, season: int, week: int
-    ) -> list[str]:
+    def _get_team_player_ids(self, team: str, season: int, week: int) -> list[str]:
         """Get player IDs for a team from the nearest roster snapshot.
 
         rosters_weekly has sparse snapshots (4-6 per season), so we find
@@ -151,9 +149,7 @@ class TrackingFeatureExtractor:
         results = self.db.fetch_all(query, (team, season, week, season))
         return [row[0] for row in results if row[0]]
 
-    def _build_lookback(
-        self, season: int, week: int
-    ) -> list[tuple[int, int]]:
+    def _build_lookback(self, season: int, week: int) -> list[tuple[int, int]]:
         """Build lookback window of (season, week) tuples before target game.
 
         Returns recent weeks from NGS data directly (not from rosters).
@@ -166,9 +162,7 @@ class TrackingFeatureExtractor:
         ORDER BY season DESC, week DESC
         LIMIT %s
         """
-        results = self.db.fetch_all(
-            query, (season, season, week, self.lookback_window)
-        )
+        results = self.db.fetch_all(query, (season, season, week, self.lookback_window))
         return [(row[0], row[1]) for row in results]
 
     def _get_passing_features(
@@ -263,9 +257,7 @@ class TrackingFeatureExtractor:
         return {
             "ngs_rb_efficiency": float(efficiency or self.DEFAULT_RB_EFFICIENCY),
             "ngs_ryoe": float(ryoe or self.DEFAULT_RYOE),
-            "ngs_stacked_box_rate": float(
-                stacked_box_rate or self.DEFAULT_STACKED_BOX_RATE
-            ),
+            "ngs_stacked_box_rate": float(stacked_box_rate or self.DEFAULT_STACKED_BOX_RATE),
             "ngs_team_rb_count": float(rb_count or self.DEFAULT_RB_COUNT),
         }
 
@@ -348,9 +340,7 @@ class TrackingFeatureExtractor:
           AND g.game_type = 'REG'
         """
 
-        opponent_weeks = self.db.fetch_all(
-            opponent_query, (team, team, team, lookback)
-        )
+        opponent_weeks = self.db.fetch_all(opponent_query, (team, team, team, lookback))
 
         if not opponent_weeks:
             return self._get_default_defensive_features()
@@ -366,9 +356,7 @@ class TrackingFeatureExtractor:
             **receiving_allowed,
         }
 
-    def _get_opponent_player_ids(
-        self, opponent: str, season: int
-    ) -> list[str]:
+    def _get_opponent_player_ids(self, opponent: str, season: int) -> list[str]:
         """Get player IDs for an opponent team from roster snapshots."""
         results = self.db.fetch_all(
             """
@@ -379,9 +367,7 @@ class TrackingFeatureExtractor:
         )
         return [r[0] for r in results if r[0]]
 
-    def _get_passing_allowed(
-        self, opponent_weeks: list[tuple[Any, ...]]
-    ) -> dict[str, float]:
+    def _get_passing_allowed(self, opponent_weeks: list[tuple[Any, ...]]) -> dict[str, float]:
         """Get passing stats allowed to opponents."""
         totals = {
             "time_to_throw": 0.0,
@@ -427,17 +413,13 @@ class TrackingFeatureExtractor:
             }
 
         return {
-            "def_ngs_time_to_throw_allowed": totals["time_to_throw"]
-            / totals["attempts"],
+            "def_ngs_time_to_throw_allowed": totals["time_to_throw"] / totals["attempts"],
             "def_ngs_cpoe_allowed": totals["cpoe"] / totals["attempts"],
-            "def_ngs_aggressiveness_allowed": totals["aggressiveness"]
-            / totals["attempts"],
+            "def_ngs_aggressiveness_allowed": totals["aggressiveness"] / totals["attempts"],
             "def_ngs_adot_allowed": totals["adot"] / totals["attempts"],
         }
 
-    def _get_rushing_allowed(
-        self, opponent_weeks: list[tuple[Any, ...]]
-    ) -> dict[str, float]:
+    def _get_rushing_allowed(self, opponent_weeks: list[tuple[Any, ...]]) -> dict[str, float]:
         """Get rushing stats allowed to opponents."""
         totals = {
             "efficiency": 0.0,
@@ -481,13 +463,10 @@ class TrackingFeatureExtractor:
         return {
             "def_ngs_efficiency_allowed": totals["efficiency"] / totals["carries"],
             "def_ngs_ryoe_allowed": totals["ryoe"] / totals["carries"],
-            "def_ngs_stacked_box_rate_against": totals["stacked_box"]
-            / totals["carries"],
+            "def_ngs_stacked_box_rate_against": totals["stacked_box"] / totals["carries"],
         }
 
-    def _get_receiving_allowed(
-        self, opponent_weeks: list[tuple[Any, ...]]
-    ) -> dict[str, float]:
+    def _get_receiving_allowed(self, opponent_weeks: list[tuple[Any, ...]]) -> dict[str, float]:
         """Get receiving stats allowed to opponents."""
         totals = {
             "separation": 0.0,
@@ -530,8 +509,7 @@ class TrackingFeatureExtractor:
 
         return {
             "def_ngs_separation_allowed": totals["separation"] / totals["targets"],
-            "def_ngs_yac_above_exp_allowed": totals["yac_above_exp"]
-            / totals["targets"],
+            "def_ngs_yac_above_exp_allowed": totals["yac_above_exp"] / totals["targets"],
             "def_ngs_cushion_allowed": totals["cushion"] / totals["targets"],
         }
 

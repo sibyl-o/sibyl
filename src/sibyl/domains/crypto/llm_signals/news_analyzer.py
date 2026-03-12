@@ -36,20 +36,63 @@ except ImportError:
     _HAS_ANTHROPIC = False
 
 # Keyword fallback dictionaries (from existing news_sentiment.py)
-_BULLISH = frozenset({
-    "surge", "rally", "soar", "bullish", "breakout", "gain",
-    "recovery", "uptick", "moon", "pump", "approval", "adopt",
-    "etf", "institutional", "partnership", "record", "ath",
-})
-_BEARISH = frozenset({
-    "crash", "plunge", "dump", "bearish", "sell-off", "selloff",
-    "hack", "exploit", "fraud", "ban", "regulatory", "sec",
-    "lawsuit", "investigation", "fine", "penalty", "collapse",
-    "insolvency", "bankrupt", "default", "vulnerability",
-})
+_BULLISH = frozenset(
+    {
+        "surge",
+        "rally",
+        "soar",
+        "bullish",
+        "breakout",
+        "gain",
+        "recovery",
+        "uptick",
+        "moon",
+        "pump",
+        "approval",
+        "adopt",
+        "etf",
+        "institutional",
+        "partnership",
+        "record",
+        "ath",
+    }
+)
+_BEARISH = frozenset(
+    {
+        "crash",
+        "plunge",
+        "dump",
+        "bearish",
+        "sell-off",
+        "selloff",
+        "hack",
+        "exploit",
+        "fraud",
+        "ban",
+        "regulatory",
+        "sec",
+        "lawsuit",
+        "investigation",
+        "fine",
+        "penalty",
+        "collapse",
+        "insolvency",
+        "bankrupt",
+        "default",
+        "vulnerability",
+    }
+)
 
-EVENT_TYPES = ("hack", "regulatory_action", "listing", "partnership",
-               "macro_shift", "technical_breakout", "liquidation", "other")
+EVENT_TYPES = (
+    "hack",
+    "regulatory_action",
+    "listing",
+    "partnership",
+    "macro_shift",
+    "technical_breakout",
+    "liquidation",
+    "other",
+)
 
 _EVENT_TYPE_ORD = {t: i for i, t in enumerate(EVENT_TYPES)}
 
@@ -59,7 +102,7 @@ class StructuredEvent:
     """A typed event extracted from news headlines."""
 
     event_type: str = "other"
-    magnitude: float = 0.0             # 0-1 severity
+    magnitude: float = 0.0  # 0-1 severity
     affected_assets: list[str] = field(default_factory=list)
     description: str = ""
 
@@ -78,8 +121,8 @@ def _parse_optional_float(val: Any) -> float | None:
 class NewsAnalysis:
     """Structured output from headline analysis."""
 
-    sentiment_score: float = 0.0   # -1 (bearish) to 1 (bullish)
-    confidence: float = 0.0        # 0 to 1
+    sentiment_score: float = 0.0  # -1 (bearish) to 1 (bullish)
+    confidence: float = 0.0  # 0 to 1
     key_events: list[str] = field(default_factory=list)
     n_headlines: int = 0
     used_llm: bool = False
@@ -124,18 +167,16 @@ class ClaudeNewsAnalyzer:
     ) -> None:
         self._config = config or NewsAnalyzerConfig()
         self._budget = budget
-        self._use_llm = (
-            self._config.enabled
-            and _HAS_ANTHROPIC
-            and bool(self._config.api_key)
-        )
+        self._use_llm = self._config.enabled and _HAS_ANTHROPIC and bool(self._config.api_key)
         self._client = None
         if self._use_llm:
             self._client = anthropic.Anthropic(api_key=self._config.api_key)
         self._cache: TTLCache[str, NewsAnalysis] = TTLCache(ttl_seconds=3600.0)
 
     def analyze(
-        self, headlines: list[str], asset: str = "BTC",
+        self,
+        headlines: list[str],
+        asset: str = "BTC",
         social_context: str | None = None,
     ) -> NewsAnalysis:
         """Analyze a batch of headlines.
@@ -188,7 +229,9 @@ class ClaudeNewsAnalyzer:
     # -- LLM analysis -----------------------------------------------------
 
     def _analyze_llm(
-        self, headlines: list[str], asset: str,
+        self,
+        headlines: list[str],
+        asset: str,
         social_context: str | None = None,
     ) -> NewsAnalysis:
         """Structured analysis via Claude."""
@@ -245,7 +288,9 @@ class ClaudeNewsAnalyzer:
                 response.usage.output_tokens,
             )
             self._budget.record_spend(
-                cost, module="news_analyzer", model=self._config.model,
+                cost,
+                module="news_analyzer",
+                model=self._config.model,
                 tokens_in=response.usage.input_tokens,
                 tokens_out=response.usage.output_tokens,
             )
@@ -262,12 +307,16 @@ class ClaudeNewsAnalyzer:
         raw_events = data.get("structured_events", [])
         structured: list[StructuredEvent] = []
         for ev in raw_events[:5]:
-            structured.append(StructuredEvent(
-                event_type=ev.get("type", "other") if ev.get("type") in EVENT_TYPES else "other",
-                magnitude=max(0.0, min(1.0, float(ev.get("magnitude", 0.0)))),
-                affected_assets=list(ev.get("affected_assets", [])),
-                description=str(ev.get("description", ""))[:200],
-            ))
+            structured.append(
+                StructuredEvent(
+                    event_type=ev.get("type", "other")
+                    if ev.get("type") in EVENT_TYPES
+                    else "other",
+                    magnitude=max(0.0, min(1.0, float(ev.get("magnitude", 0.0)))),
+                    affected_assets=list(ev.get("affected_assets", [])),
+                    description=str(ev.get("description", ""))[:200],
+                )
+            )
 
         return NewsAnalysis(
             sentiment_score=max(-1.0, min(1.0, float(data.get("sentiment_score", 0.0)))),
@@ -283,7 +332,8 @@ class ClaudeNewsAnalyzer:
     # -- Keyword fallback -------------------------------------------------
 
     def _analyze_keywords(
-        self, headlines: list[str],
+        self,
+        headlines: list[str],
         social_context: str | None = None,
     ) -> NewsAnalysis:
         """Simple keyword-based sentiment scoring."""

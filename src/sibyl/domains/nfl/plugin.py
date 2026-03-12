@@ -145,6 +145,7 @@ class NFLDomainPlugin(DomainPlugin):
         db_config = config.get("database")
         if db_config:
             from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+
             self._db = NFLDatabase(NFLDatabaseConfig.from_dict(db_config))
 
         # Reset model so it's re-created with new config + db

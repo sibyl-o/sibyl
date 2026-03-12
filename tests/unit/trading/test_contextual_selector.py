@@ -20,6 +20,7 @@ from sibyl.trading.thompson_selector import StrategyArm
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_context(**kwargs: float) -> dict[str, float]:
     """Convenience helper: returns a context dict with sensible defaults."""
     ctx: dict[str, float] = {
@@ -38,6 +39,7 @@ def _make_context(**kwargs: float) -> dict[str, float]:
 @dataclass
 class _FakeSettlementEvent:
     """Minimal stand-in for SettlementEvent."""
+
     contract_id: str
     realized_pnl_cents: int
 
@@ -45,6 +47,7 @@ class _FakeSettlementEvent:
 # ---------------------------------------------------------------------------
 # Initialization
 # ---------------------------------------------------------------------------
+
 
 class TestContextualSelectorInit:
     """Initialization from names, arms, and config."""
@@ -65,7 +68,8 @@ class TestContextualSelectorInit:
             LinUCBArm.create("y", 7),
         ]
         sel = ContextualStrategySelector(
-            arms=thompson_arms, linucb_arms=linucb_arms,
+            arms=thompson_arms,
+            linucb_arms=linucb_arms,
         )
         assert sel.arms["x"].alpha == 3.0
         assert sel._linucb_arms["x"].n_updates == 0
@@ -96,6 +100,7 @@ class TestContextualSelectorInit:
 # ---------------------------------------------------------------------------
 # Selection
 # ---------------------------------------------------------------------------
+
 
 class TestContextualSelectorSelect:
     """LinUCB selection vs Thompson fallback."""
@@ -143,6 +148,7 @@ class TestContextualSelectorSelect:
 # ---------------------------------------------------------------------------
 # Update
 # ---------------------------------------------------------------------------
+
 
 class TestContextualSelectorUpdate:
     """update() modifies both Thompson and LinUCB state."""
@@ -193,6 +199,7 @@ class TestContextualSelectorUpdate:
 # ---------------------------------------------------------------------------
 # LinUCBArm
 # ---------------------------------------------------------------------------
+
 
 class TestLinUCBArm:
     """Per-arm LinUCB mechanics."""
@@ -264,6 +271,7 @@ class TestLinUCBArm:
 # Context vector
 # ---------------------------------------------------------------------------
 
+
 class TestBuildContextVector:
     """_build_context_vector correctness."""
 
@@ -315,6 +323,7 @@ class TestBuildContextVector:
 # add_strategy
 # ---------------------------------------------------------------------------
 
+
 class TestAddStrategy:
     """add_strategy creates both Thompson and LinUCB arms."""
 
@@ -343,6 +352,7 @@ class TestAddStrategy:
 # ---------------------------------------------------------------------------
 # Persistence
 # ---------------------------------------------------------------------------
+
 
 class TestContextualSelectorPersistence:
     """save/load roundtrip."""
@@ -379,17 +389,21 @@ class TestContextualSelectorPersistence:
         loaded = ContextualStrategySelector.load(path, seed=0)
 
         np.testing.assert_array_almost_equal(
-            loaded._linucb_arms["x"].A, sel._linucb_arms["x"].A,
+            loaded._linucb_arms["x"].A,
+            sel._linucb_arms["x"].A,
         )
         np.testing.assert_array_almost_equal(
-            loaded._linucb_arms["x"].b, sel._linucb_arms["x"].b,
+            loaded._linucb_arms["x"].b,
+            sel._linucb_arms["x"].b,
         )
         assert loaded._linucb_arms["x"].n_updates == 5
 
     def test_load_preserves_config(self, tmp_path: Path):
         cfg = ContextualBanditConfig(
-            alpha=3.0, context_dim=7,
-            fallback_to_thompson=False, min_context_updates=20,
+            alpha=3.0,
+            context_dim=7,
+            fallback_to_thompson=False,
+            min_context_updates=20,
         )
         sel = ContextualStrategySelector(["a"], config=cfg)
         path = tmp_path / "cfg_test.json"
@@ -405,12 +419,14 @@ class TestContextualSelectorPersistence:
 # Settlement integration
 # ---------------------------------------------------------------------------
 
+
 class TestContextualSettlement:
     """on_settlement + record_trade_with_context."""
 
     def test_settlement_updates_linucb(self):
         sel = ContextualStrategySelector(
-            ["dir"], config=ContextualBanditConfig(min_context_updates=0),
+            ["dir"],
+            config=ContextualBanditConfig(min_context_updates=0),
         )
         ctx = _make_context(vol=0.05)
         sel.record_trade_with_context("C-1", "dir", ctx)
@@ -437,7 +453,8 @@ class TestContextualSettlement:
 
     def test_settlement_negative_pnl(self):
         sel = ContextualStrategySelector(
-            ["dir"], config=ContextualBanditConfig(min_context_updates=0),
+            ["dir"],
+            config=ContextualBanditConfig(min_context_updates=0),
         )
         ctx = _make_context()
         sel.record_trade_with_context("C-2", "dir", ctx)
@@ -472,6 +489,7 @@ class TestContextualSettlement:
 # Summary
 # ---------------------------------------------------------------------------
 
+
 class TestContextualSummary:
     """summary() includes LinUCB update counts."""
 
@@ -495,6 +513,7 @@ class TestContextualSummary:
 # Config defaults
 # ---------------------------------------------------------------------------
 
+
 class TestContextualBanditConfig:
     """ContextualBanditConfig default values."""
 
@@ -509,6 +528,7 @@ class TestContextualBanditConfig:
 # ---------------------------------------------------------------------------
 # Context features constant
 # ---------------------------------------------------------------------------
+
 
 class TestContextFeatures:
     """CONTEXT_FEATURES has correct entries."""
@@ -531,6 +551,7 @@ class TestContextFeatures:
 # ---------------------------------------------------------------------------
 # Exploration vs Exploitation
 # ---------------------------------------------------------------------------
+
 
 class TestExplorationVsExploitation:
     """High alpha encourages broader exploration."""
@@ -570,6 +591,7 @@ class TestExplorationVsExploitation:
 # LinUCB convergence
 # ---------------------------------------------------------------------------
 
+
 class TestLinUCBConvergence:
     """LinUCB learns context-dependent strategy preferences."""
 
@@ -605,6 +627,7 @@ class TestLinUCBConvergence:
 # Lazy import from trading package
 # ---------------------------------------------------------------------------
 
+
 class TestLazyImport:
     """Contextual selector available via trading.__init__ lazy import."""
 
@@ -620,6 +643,7 @@ class TestLazyImport:
 # ---------------------------------------------------------------------------
 # Config schema integration
 # ---------------------------------------------------------------------------
+
 
 class TestConfigSchemaIntegration:
     """ContextualBanditStrategyConfig in schema.py."""

@@ -172,13 +172,25 @@ class TestAllMonths:
     @pytest.mark.parametrize(
         "month,expected",
         [
-            ("JAN", 1), ("FEB", 2), ("MAR", 3), ("APR", 4),
-            ("MAY", 5), ("JUN", 6), ("JUL", 7), ("AUG", 8),
-            ("SEP", 9), ("OCT", 10), ("NOV", 11), ("DEC", 12),
+            ("JAN", 1),
+            ("FEB", 2),
+            ("MAR", 3),
+            ("APR", 4),
+            ("MAY", 5),
+            ("JUN", 6),
+            ("JUL", 7),
+            ("AUG", 8),
+            ("SEP", 9),
+            ("OCT", 10),
+            ("NOV", 11),
+            ("DEC", 12),
         ],
     )
     def test_month_parsing(
-        self, parser: WeatherContractParser, month: str, expected: int,
+        self,
+        parser: WeatherContractParser,
+        month: str,
+        expected: int,
     ) -> None:
         meta = parser.parse(f"KXHIGH-26{month}15-NYC-T50")
         assert meta is not None

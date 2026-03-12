@@ -117,11 +117,7 @@ class TestSchemaValidation:
         missing = set(PLAYS_BOOLEAN_COLUMNS) - set(columns.keys())
         assert not missing, f"Missing boolean columns in plays: {missing}"
 
-        non_boolean = {
-            col: dtype
-            for col, dtype in columns.items()
-            if dtype != "boolean"
-        }
+        non_boolean = {col: dtype for col, dtype in columns.items() if dtype != "boolean"}
         assert not non_boolean, (
             f"Plays columns should be BOOLEAN but are: {non_boolean}. "
             "R logical → integer drift detected."
@@ -187,6 +183,5 @@ class TestSchemaValidation:
         assert total > 0, "No NextGen passing data for 2024"
         match_rate = matched / total
         assert match_rate > 0.8, (
-            f"Only {match_rate:.0%} of NGS player_ids found in rosters_weekly. "
-            "Join key mismatch."
+            f"Only {match_rate:.0%} of NGS player_ids found in rosters_weekly. Join key mismatch."
         )

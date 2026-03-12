@@ -129,12 +129,17 @@ class InsiderFetcher:
 
         logger.info(
             "Fetched %d insider transactions for %s (last %d days)",
-            len(transactions), ticker, days,
+            len(transactions),
+            ticker,
+            days,
         )
         return transactions
 
     async def _parse_form4(
-        self, cik: str, accession: str, filing_date: str,
+        self,
+        cik: str,
+        accession: str,
+        filing_date: str,
     ) -> list[dict]:
         """Parse a Form 4 filing for transaction details.
 
@@ -144,8 +149,7 @@ class InsiderFetcher:
         accession_clean = accession.replace("-", "")
         cik_num = cik.lstrip("0") or "0"
         index_url = (
-            f"https://www.sec.gov/Archives/edgar/data/"
-            f"{cik_num}/{accession_clean}/index.json"
+            f"https://www.sec.gov/Archives/edgar/data/{cik_num}/{accession_clean}/index.json"
         )
 
         try:
@@ -161,8 +165,7 @@ class InsiderFetcher:
             name = item.get("name", "")
             if name.endswith(".xml") and "primary_doc" not in name.lower():
                 xml_url = (
-                    f"https://www.sec.gov/Archives/edgar/data/"
-                    f"{cik_num}/{accession_clean}/{name}"
+                    f"https://www.sec.gov/Archives/edgar/data/{cik_num}/{accession_clean}/{name}"
                 )
                 break
 
@@ -191,13 +194,17 @@ class InsiderFetcher:
 
         # Extract reporting owner name.
         name_match = re.search(
-            r"<rptOwnerName>(.*?)</rptOwnerName>", xml_text, re.DOTALL,
+            r"<rptOwnerName>(.*?)</rptOwnerName>",
+            xml_text,
+            re.DOTALL,
         )
         insider_name = name_match.group(1).strip() if name_match else "Unknown"
 
         # Extract title.
         title_match = re.search(
-            r"<officerTitle>(.*?)</officerTitle>", xml_text, re.DOTALL,
+            r"<officerTitle>(.*?)</officerTitle>",
+            xml_text,
+            re.DOTALL,
         )
         title = title_match.group(1).strip() if title_match else ""
 
@@ -216,7 +223,8 @@ class InsiderFetcher:
         for block in tx_blocks:
             # Transaction code: P=purchase, S=sale
             code_match = re.search(
-                r"<transactionCode>(.*?)</transactionCode>", block,
+                r"<transactionCode>(.*?)</transactionCode>",
+                block,
             )
             code = code_match.group(1).strip() if code_match else ""
             if code == "P":
@@ -228,15 +236,18 @@ class InsiderFetcher:
 
             shares_match = re.search(
                 r"<transactionShares>.*?<value>(.*?)</value>.*?</transactionShares>",
-                block, re.DOTALL,
+                block,
+                re.DOTALL,
             )
             price_match = re.search(
                 r"<transactionPricePerShare>.*?<value>(.*?)</value>.*?</transactionPricePerShare>",
-                block, re.DOTALL,
+                block,
+                re.DOTALL,
             )
             owned_match = re.search(
                 r"<sharesOwnedFollowingTransaction>.*?<value>(.*?)</value>.*?</sharesOwnedFollowingTransaction>",
-                block, re.DOTALL,
+                block,
+                re.DOTALL,
             )
 
             try:
@@ -246,16 +257,18 @@ class InsiderFetcher:
             except (ValueError, AttributeError):
                 continue
 
-            transactions.append({
-                "date": filing_date,
-                "insider_name": insider_name,
-                "title": title,
-                "transaction_type": txn_type,
-                "shares": shares,
-                "price": price,
-                "value": shares * price,
-                "shares_owned_after": owned_after,
-            })
+            transactions.append(
+                {
+                    "date": filing_date,
+                    "insider_name": insider_name,
+                    "title": title,
+                    "transaction_type": txn_type,
+                    "shares": shares,
+                    "price": price,
+                    "value": shares * price,
+                    "shares_owned_after": owned_after,
+                }
+            )
 
         return transactions
 
@@ -286,14 +299,8 @@ class InsiderFetcher:
         buys = [t for t in txns if t.get("transaction_type") == "buy"]
         sells = [t for t in txns if t.get("transaction_type") == "sell"]
 
-        officer_buys = sum(
-            1 for t in buys
-            if t.get("title", "").lower() not in ("director", "")
-        )
-        director_buys = sum(
-            1 for t in buys
-            if "director" in t.get("title", "").lower()
-        )
+        officer_buys = sum(1 for t in buys if t.get("title", "").lower() not in ("director", ""))
+        director_buys = sum(1 for t in buys if "director" in t.get("title", "").lower())
 
         # Cluster buy detection: 3+ unique insiders buying within 14 days.
         cluster_buy = False
@@ -303,10 +310,12 @@ class InsiderFetcher:
             buy_dates = []
             for b in buys:
                 try:
-                    buy_dates.append((
-                        dt.strptime(b["date"], "%Y-%m-%d"),
-                        b.get("insider_name", ""),
-                    ))
+                    buy_dates.append(
+                        (
+                            dt.strptime(b["date"], "%Y-%m-%d"),
+                            b.get("insider_name", ""),
+                        )
+                    )
                 except (ValueError, KeyError):
                     continue
 

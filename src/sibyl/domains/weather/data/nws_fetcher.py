@@ -88,9 +88,12 @@ class NWSFetcher:
         if station is None:
             logger.warning("Unknown city for NWS: %s", city)
             return ObservationData(
-                city=city, target_date=target_date,
-                observed_high_f=None, observed_low_f=None,
-                precipitation_in=None, snowfall_in=None,
+                city=city,
+                target_date=target_date,
+                observed_high_f=None,
+                observed_low_f=None,
+                precipitation_in=None,
+                snowfall_in=None,
             )
 
         try:
@@ -107,24 +110,32 @@ class NWSFetcher:
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
             logger.warning("NWS fetch failed for %s/%s: %s", city, target_date, exc)
             return ObservationData(
-                city=city, target_date=target_date,
-                observed_high_f=None, observed_low_f=None,
-                precipitation_in=None, snowfall_in=None,
+                city=city,
+                target_date=target_date,
+                observed_high_f=None,
+                observed_low_f=None,
+                precipitation_in=None,
+                snowfall_in=None,
             )
 
         return self._parse_observations(city, target_date, data)
 
     @staticmethod
     def _parse_observations(
-        city: str, target_date: str, data: dict[str, Any],
+        city: str,
+        target_date: str,
+        data: dict[str, Any],
     ) -> ObservationData:
         """Extract high/low temperatures from NWS observation features."""
         features = data.get("features", [])
         if not features:
             return ObservationData(
-                city=city, target_date=target_date,
-                observed_high_f=None, observed_low_f=None,
-                precipitation_in=None, snowfall_in=None,
+                city=city,
+                target_date=target_date,
+                observed_high_f=None,
+                observed_low_f=None,
+                precipitation_in=None,
+                snowfall_in=None,
             )
 
         temps_c: list[float] = []
@@ -138,9 +149,12 @@ class NWSFetcher:
 
         if not temps_c:
             return ObservationData(
-                city=city, target_date=target_date,
-                observed_high_f=None, observed_low_f=None,
-                precipitation_in=None, snowfall_in=None,
+                city=city,
+                target_date=target_date,
+                observed_high_f=None,
+                observed_low_f=None,
+                precipitation_in=None,
+                snowfall_in=None,
             )
 
         high_c = max(temps_c)

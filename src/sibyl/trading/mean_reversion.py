@@ -47,8 +47,8 @@ class MeanReversionConfig(StrategyConfig):
     """Configuration for the Bollinger-band mean-reversion strategy."""
 
     # Bollinger band thresholds
-    entry_z_threshold: float = 2.0      # |z| must exceed this to enter
-    exit_z_threshold: float = 0.5       # |z| must fall below this to exit
+    entry_z_threshold: float = 2.0  # |z| must exceed this to enter
+    exit_z_threshold: float = 0.5  # |z| must fall below this to exit
 
     # IBS confirmation filter (Item 6.1: IBS<0.3 AND price<lower band)
     # When enabled, BUY entries require IBS < ibs_threshold (oversold bar).
@@ -57,25 +57,25 @@ class MeanReversionConfig(StrategyConfig):
     ibs_threshold: float = 0.3
 
     # Ring buffer
-    lookback_window: int = 50           # Max price observations per contract
+    lookback_window: int = 50  # Max price observations per contract
 
     # Velocity filter
-    velocity_lookback: int = 5          # Periods for rate-of-change calculation
+    velocity_lookback: int = 5  # Periods for rate-of-change calculation
 
     # Cold start
-    min_observations: int = 20          # Minimum data points before trading
+    min_observations: int = 20  # Minimum data points before trading
 
     # Time decay
-    min_days_to_expiry: float = 1.0     # Skip trade if fewer days remain
+    min_days_to_expiry: float = 1.0  # Skip trade if fewer days remain
 
     # Sizing
-    reversion_confidence: float = 0.6   # Base confidence for mean-reversion trades
-    kelly_fraction_cap: float = 0.10    # Maximum Kelly fraction
-    bankroll_cents: int = 100_000       # Default bankroll ($1,000)
+    reversion_confidence: float = 0.6  # Base confidence for mean-reversion trades
+    kelly_fraction_cap: float = 0.10  # Maximum Kelly fraction
+    bankroll_cents: int = 100_000  # Default bankroll ($1,000)
     max_contracts_per_signal: int = 50  # Cap per signal
 
     # Cooldown
-    cooldown_seconds: int = 120         # 2 min between signals on same contract
+    cooldown_seconds: int = 120  # 2 min between signals on same contract
 
     # 13.2: Intraday stop-loss
     intraday_stop_multiplier: float = 0.0  # 0 = disabled, typical: 3.0
@@ -156,13 +156,13 @@ class MeanReversionStrategy(TradingStrategy):
         mean_price = self._mean(history)
 
         # 13.2: Intraday stop-loss — exit if |z| exceeds stop multiplier
-        if (
-            self._config.intraday_stop_multiplier > 0
-            and z_score is not None
-            and positions
-        ):
+        if self._config.intraday_stop_multiplier > 0 and z_score is not None and positions:
             stop_signal = self._check_intraday_stop(
-                contract_id, z_score, yes_price, mean_price, positions,
+                contract_id,
+                z_score,
+                yes_price,
+                mean_price,
+                positions,
             )
             if stop_signal is not None:
                 return [stop_signal]
@@ -171,7 +171,11 @@ class MeanReversionStrategy(TradingStrategy):
         # Zero std (z_score=None) means price is stable → treat as z=0 for exits.
         exit_z = z_score if z_score is not None else 0.0
         exit_signal = self._check_exit(
-            contract_id, exit_z, yes_price, mean_price, positions,
+            contract_id,
+            exit_z,
+            yes_price,
+            mean_price,
+            positions,
         )
         if exit_signal is not None:
             return [exit_signal]
@@ -190,10 +194,7 @@ class MeanReversionStrategy(TradingStrategy):
             return []
 
         # IBS confirmation filter (Item 6.1): require oversold bar for buys
-        if (
-            self._config.use_ibs_filter
-            and z_score < -self._config.entry_z_threshold
-        ):
+        if self._config.use_ibs_filter and z_score < -self._config.entry_z_threshold:
             ibs = self._compute_ibs(market_data)
             if ibs is not None and ibs >= self._config.ibs_threshold:
                 self._stats["skipped_ibs"] = self._stats.get("skipped_ibs", 0) + 1
@@ -227,7 +228,9 @@ class MeanReversionStrategy(TradingStrategy):
 
         # Sizing
         quantity = self._compute_quantity(
-            z_score, time_decay_factor, price_cents,
+            z_score,
+            time_decay_factor,
+            price_cents,
         )
         if quantity <= 0:
             return []
@@ -267,8 +270,13 @@ class MeanReversionStrategy(TradingStrategy):
 
         logger.info(
             "MEAN_REV: %s %s %dx @%d¢ z=%.2f edge=%d¢ decay=%.2f",
-            side.value.upper(), contract_id, quantity, price_cents,
-            z_score, edge_cents, time_decay_factor,
+            side.value.upper(),
+            contract_id,
+            quantity,
+            price_cents,
+            z_score,
+            edge_cents,
+            time_decay_factor,
         )
 
         return [signal]
@@ -293,7 +301,8 @@ class MeanReversionStrategy(TradingStrategy):
 
     @staticmethod
     def _get_yes_price(
-        market_data: MarketData, orderbook: OrderBook | None,
+        market_data: MarketData,
+        orderbook: OrderBook | None,
     ) -> int | None:
         """Extract the best YES price estimate."""
         if orderbook is not None and orderbook.mid_price_cents is not None:
@@ -322,7 +331,9 @@ class MeanReversionStrategy(TradingStrategy):
         return math.sqrt(variance)
 
     def _compute_z_score(
-        self, history: deque[int], current_price: int,
+        self,
+        history: deque[int],
+        current_price: int,
     ) -> float | None:
         """Compute Bollinger-band Z-score. Returns None if std ~= 0."""
         std = self._std(history)
@@ -473,8 +484,11 @@ class MeanReversionStrategy(TradingStrategy):
 
         logger.info(
             "MEAN_REV EXIT: %s %s %dx @%d¢ z=%.2f",
-            exit_side.value.upper(), contract_id, position.quantity,
-            price_cents, z_score,
+            exit_side.value.upper(),
+            contract_id,
+            position.quantity,
+            price_cents,
+            z_score,
         )
 
         return signal
@@ -541,8 +555,12 @@ class MeanReversionStrategy(TradingStrategy):
 
         logger.info(
             "MEAN_REV INTRADAY STOP: %s %s %dx @%d¢ z=%.2f (stop=%.1f)",
-            exit_side.value.upper(), contract_id, position.quantity,
-            price_cents, z_score, self._config.intraday_stop_multiplier,
+            exit_side.value.upper(),
+            contract_id,
+            position.quantity,
+            price_cents,
+            z_score,
+            self._config.intraday_stop_multiplier,
         )
 
         return signal
@@ -568,8 +586,5 @@ class MeanReversionStrategy(TradingStrategy):
         kelly = abs(z_score) * self._config.reversion_confidence / 100.0
         kelly = min(kelly, self._config.kelly_fraction_cap)
 
-        quantity = int(
-            self._config.bankroll_cents * kelly * time_decay_factor
-            / cost_per_contract
-        )
+        quantity = int(self._config.bankroll_cents * kelly * time_decay_factor / cost_per_contract)
         return min(max(quantity, 0), self._config.max_contracts_per_signal)

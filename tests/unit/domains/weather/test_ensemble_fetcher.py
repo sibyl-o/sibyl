@@ -32,15 +32,24 @@ class TestEnsembleForecastDataclass:
 
     def test_all_fields(self) -> None:
         ef = EnsembleForecast(
-            city="CHI", target_date="2026-01-15", n_members=31,
-            temp_high_mean=35.0, temp_high_std=2.0,
-            temp_high_p10=31.0, temp_high_p25=33.0,
-            temp_high_p50=35.0, temp_high_p75=37.0,
-            temp_high_p90=39.0, temp_high_skew=-0.2,
-            temp_low_mean=20.0, temp_low_std=1.5,
-            precip_mean=0.3, precip_std=0.1,
+            city="CHI",
+            target_date="2026-01-15",
+            n_members=31,
+            temp_high_mean=35.0,
+            temp_high_std=2.0,
+            temp_high_p10=31.0,
+            temp_high_p25=33.0,
+            temp_high_p50=35.0,
+            temp_high_p75=37.0,
+            temp_high_p90=39.0,
+            temp_high_skew=-0.2,
+            temp_low_mean=20.0,
+            temp_low_std=1.5,
+            precip_mean=0.3,
+            precip_std=0.1,
             precip_frac_nonzero=0.6,
-            snow_mean=0.5, snow_std=0.3,
+            snow_mean=0.5,
+            snow_std=0.3,
         )
         assert ef.n_members == 31
         assert ef.temp_high_p50 == 35.0
@@ -49,8 +58,11 @@ class TestEnsembleForecastDataclass:
         from dataclasses import asdict
 
         ef = EnsembleForecast(
-            city="CHI", target_date="2026-01-15", n_members=31,
-            temp_high_mean=35.0, temp_high_std=2.0,
+            city="CHI",
+            target_date="2026-01-15",
+            n_members=31,
+            temp_high_mean=35.0,
+            temp_high_std=2.0,
         )
         data = asdict(ef)
         restored = EnsembleForecast(**data)
@@ -141,7 +153,9 @@ class TestEnsembleCaching:
         with tempfile.TemporaryDirectory() as td:
             fetcher = EnsembleFetcher(cache_dir=td, cache_ttl_hours=0)
             ef = EnsembleForecast(
-                city="CHI", target_date="2026-01-15", n_members=31,
+                city="CHI",
+                target_date="2026-01-15",
+                n_members=31,
                 temp_high_mean=35.0,
             )
             fetcher._save_cache(ef)

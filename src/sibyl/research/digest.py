@@ -17,6 +17,7 @@ from typing import Any
 # Data structures
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class DigestItem:
     """Parsed item from a digest markdown file."""
@@ -105,6 +106,7 @@ _FILE_PREFIX_TO_CATEGORY: dict[str, str] = {
 # ---------------------------------------------------------------------------
 # Slugify
 # ---------------------------------------------------------------------------
+
 
 def slugify(title: str) -> str:
     """Generate kebab-case item_id from title.
@@ -212,11 +214,7 @@ def parse_digest_markdown(path: str | Path) -> list[DigestItem]:
                     action = bline.split(":", 1)[1].strip()
                 elif bline.startswith("**Files**:"):
                     raw_files = bline.split(":", 1)[1].strip()
-                    files = [
-                        f.strip().strip("`")
-                        for f in raw_files.split(",")
-                        if f.strip()
-                    ]
+                    files = [f.strip().strip("`") for f in raw_files.split(",") if f.strip()]
                 elif bline.startswith("**Effort**:"):
                     effort = bline.split(":", 1)[1].strip()
                 elif bline.startswith("**Domains**:"):
@@ -224,18 +222,20 @@ def parse_digest_markdown(path: str | Path) -> list[DigestItem]:
                     domains = [d.strip() for d in raw_domains.split(",") if d.strip()]
                 i += 1
 
-            items.append(DigestItem(
-                number=number,
-                title=title,
-                tier=tier,
-                sources=sources,
-                finding=finding,
-                action=action,
-                files=files,
-                effort=effort,
-                section=current_section,
-                domains=domains,
-            ))
+            items.append(
+                DigestItem(
+                    number=number,
+                    title=title,
+                    tier=tier,
+                    sources=sources,
+                    finding=finding,
+                    action=action,
+                    files=files,
+                    effort=effort,
+                    section=current_section,
+                    domains=domains,
+                )
+            )
             continue
 
         i += 1
@@ -246,6 +246,7 @@ def parse_digest_markdown(path: str | Path) -> list[DigestItem]:
 # ---------------------------------------------------------------------------
 # Category inference
 # ---------------------------------------------------------------------------
+
 
 def infer_category(item: DigestItem) -> str:
     """Map digest section heading + code targets → registry category.
@@ -295,6 +296,7 @@ def _infer_domains(item: DigestItem) -> list[str]:
 # Effort / tier conversions
 # ---------------------------------------------------------------------------
 
+
 def effort_to_enum(effort_str: str) -> str:
     """Convert human effort string to registry enum.
 
@@ -338,6 +340,7 @@ def tier_to_ev_impact(tier: int) -> str:
 # Conversion to registry entry
 # ---------------------------------------------------------------------------
 
+
 def digest_to_registry_entry(
     item: DigestItem,
     category: str | None = None,
@@ -349,10 +352,7 @@ def digest_to_registry_entry(
     cat = category or infer_category(item)
     item_id = slugify(item.title)
 
-    code_targets = [
-        {"file": f, "symbol": "", "action": "modify", "notes": ""}
-        for f in item.files
-    ]
+    code_targets = [{"file": f, "symbol": "", "action": "modify", "notes": ""} for f in item.files]
 
     return {
         "item_id": item_id,
@@ -380,6 +380,7 @@ def digest_to_registry_entry(
 # ---------------------------------------------------------------------------
 # Duplicate checking
 # ---------------------------------------------------------------------------
+
 
 def _jaccard(a: set[str], b: set[str]) -> float:
     """Jaccard similarity between two sets."""
@@ -480,8 +481,7 @@ def check_duplicates(
                 score = _file_specificity_score(overlap, file_freq)
                 if score >= 1.0:
                     file_details = ", ".join(
-                        f"{f} (freq={file_freq.get(f, 1)})"
-                        for f in sorted(overlap)
+                        f"{f} (freq={file_freq.get(f, 1)})" for f in sorted(overlap)
                     )
                     reasons.append(
                         f"code_target overlap with '{eid}' — "
@@ -496,8 +496,7 @@ def check_duplicates(
             if sim > 0.4:
                 existing_title = existing_raw_titles.get(eid, eid)
                 reasons.append(
-                    f"title similar to '{eid}' (Jaccard={sim:.2f}) "
-                    f"— existing: \"{existing_title}\""
+                    f"title similar to '{eid}' (Jaccard={sim:.2f}) — existing: \"{existing_title}\""
                 )
                 break
 
@@ -510,6 +509,7 @@ def check_duplicates(
 # ---------------------------------------------------------------------------
 # Formatting (for ingest output)
 # ---------------------------------------------------------------------------
+
 
 def format_digest_item(
     title: str,

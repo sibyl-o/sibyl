@@ -31,8 +31,7 @@ class BayesianCalibrationTracker:
         self._prior_strength = prior_strength
         self._min_observations = min_observations
         self.buckets: dict[int, dict[str, float]] = {
-            i: {"alpha": prior_strength, "beta": prior_strength}
-            for i in range(n_buckets)
+            i: {"alpha": prior_strength, "beta": prior_strength} for i in range(n_buckets)
         }
         self.n_updates: int = 0
 

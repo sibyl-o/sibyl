@@ -24,14 +24,8 @@ def _make_expert(
     rng = np.random.default_rng(42)
     fnames = feature_names or FEATURE_NAMES[:n_features]
 
-    regime_coef_draws = [
-        rng.standard_normal((n_draws, n_features)) * 0.5
-        for _ in range(2)
-    ]
-    regime_intercept_draws = [
-        rng.standard_normal(n_draws) * 0.3
-        for _ in range(2)
-    ]
+    regime_coef_draws = [rng.standard_normal((n_draws, n_features)) * 0.5 for _ in range(2)]
+    regime_intercept_draws = [rng.standard_normal(n_draws) * 0.3 for _ in range(2)]
     transition_matrix = np.array([[0.95, 0.05], [0.08, 0.92]])
 
     return EquitiesBayesianExpert(

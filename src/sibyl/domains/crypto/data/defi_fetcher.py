@@ -37,10 +37,12 @@ class DeFiFetcher:
 
     def __init__(self, *, timeout: float = 30.0) -> None:
         self._stablecoins_client = httpx.AsyncClient(
-            base_url=STABLECOINS_BASE, timeout=timeout,
+            base_url=STABLECOINS_BASE,
+            timeout=timeout,
         )
         self._llama_client = httpx.AsyncClient(
-            base_url=LLAMA_BASE, timeout=timeout,
+            base_url=LLAMA_BASE,
+            timeout=timeout,
         )
 
     async def close(self) -> None:
@@ -65,7 +67,8 @@ class DeFiFetcher:
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
             logger.warning(
                 "DeFi Llama stablecoin fetch failed for id=%d: %s",
-                stablecoin_id, exc,
+                stablecoin_id,
+                exc,
             )
             return {}
 
@@ -105,7 +108,8 @@ class DeFiFetcher:
 
         points.sort(key=lambda p: p.timestamp)
         logger.info(
-            "DeFi Llama: fetched %d stablecoin supply points (USDT+USDC)", len(points),
+            "DeFi Llama: fetched %d stablecoin supply points (USDT+USDC)",
+            len(points),
         )
         return points
 

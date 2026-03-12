@@ -90,7 +90,8 @@ class TestAuditBasics:
 
 class TestBrierDecomposition:
     def test_perfectly_calibrated_has_zero_reliability(
-        self, auditor: CalibrationAuditor,
+        self,
+        auditor: CalibrationAuditor,
     ) -> None:
         """For perfectly calibrated model, reliability should be near zero."""
         # Create predictions where each bucket's mean matches its observed rate
@@ -108,7 +109,8 @@ class TestBrierDecomposition:
         assert result.brier.reliability < 0.005
 
     def test_brier_decomposition_identity(
-        self, auditor: CalibrationAuditor,
+        self,
+        auditor: CalibrationAuditor,
     ) -> None:
         """Check that reliability - resolution + uncertainty ≈ brier_score."""
         preds = [0.2, 0.3, 0.7, 0.8, 0.5, 0.6, 0.1, 0.9, 0.4, 0.85]
@@ -130,7 +132,8 @@ class TestBrierDecomposition:
         assert 0.0 <= result.brier.brier_score <= 1.0
 
     def test_uncertainty_is_base_rate_entropy(
-        self, auditor: CalibrationAuditor,
+        self,
+        auditor: CalibrationAuditor,
     ) -> None:
         """Uncertainty should equal o_bar * (1 - o_bar)."""
         preds = [0.5] * 100
@@ -140,7 +143,8 @@ class TestBrierDecomposition:
         assert abs(result.brier.uncertainty - expected) < 1e-4
 
     def test_perfect_predictions_brier(
-        self, auditor: CalibrationAuditor,
+        self,
+        auditor: CalibrationAuditor,
     ) -> None:
         """Perfect predictions (1 when yes, 0 when no) → Brier = 0."""
         preds = [1.0, 0.0, 1.0, 0.0, 1.0]
@@ -159,18 +163,14 @@ class TestRegimeIdentification:
         preds, outs = _make_overconfident_preds()
         result = auditor.audit(preds, outs, bins=10, domain="test")
         # The 0.8-0.9 bucket should be overconfident
-        overconfident_buckets = [
-            b for b in result.buckets if b.regime == "overconfident"
-        ]
+        overconfident_buckets = [b for b in result.buckets if b.regime == "overconfident"]
         assert len(overconfident_buckets) > 0
 
     def test_underconfident_regime(self, auditor: CalibrationAuditor) -> None:
         preds, outs = _make_underconfident_preds()
         result = auditor.audit(preds, outs, bins=10, domain="test")
         # The 0.1-0.2 bucket should be underconfident
-        underconfident_buckets = [
-            b for b in result.buckets if b.regime == "underconfident"
-        ]
+        underconfident_buckets = [b for b in result.buckets if b.regime == "underconfident"]
         assert len(underconfident_buckets) > 0
 
     def test_well_calibrated_regime(self, auditor: CalibrationAuditor) -> None:
@@ -178,13 +178,12 @@ class TestRegimeIdentification:
         preds = [0.50] * 100
         outs = [1] * 50 + [0] * 50
         result = auditor.audit(preds, outs, bins=10, domain="test")
-        bucket_50 = next(
-            b for b in result.buckets if b.bin_lo <= 0.5 < b.bin_hi
-        )
+        bucket_50 = next(b for b in result.buckets if b.bin_lo <= 0.5 < b.bin_hi)
         assert bucket_50.regime == "well_calibrated"
 
     def test_empty_bucket_is_well_calibrated(
-        self, auditor: CalibrationAuditor,
+        self,
+        auditor: CalibrationAuditor,
     ) -> None:
         """Empty buckets should be classified as well_calibrated."""
         preds = [0.50] * 10
@@ -197,19 +196,21 @@ class TestRegimeIdentification:
         """Higher tolerance → more buckets classified as well_calibrated."""
         preds, outs = _make_overconfident_preds()
         strict = auditor.audit(
-            preds, outs, bins=10, domain="test", regime_tolerance=0.05,
+            preds,
+            outs,
+            bins=10,
+            domain="test",
+            regime_tolerance=0.05,
         )
         loose = auditor.audit(
-            preds, outs, bins=10, domain="test", regime_tolerance=0.90,
+            preds,
+            outs,
+            bins=10,
+            domain="test",
+            regime_tolerance=0.90,
         )
-        strict_bad = sum(
-            1 for b in strict.buckets
-            if b.regime != "well_calibrated" and b.count > 0
-        )
-        loose_bad = sum(
-            1 for b in loose.buckets
-            if b.regime != "well_calibrated" and b.count > 0
-        )
+        strict_bad = sum(1 for b in strict.buckets if b.regime != "well_calibrated" and b.count > 0)
+        loose_bad = sum(1 for b in loose.buckets if b.regime != "well_calibrated" and b.count > 0)
         assert loose_bad <= strict_bad
 
 
@@ -220,7 +221,8 @@ class TestRegimeIdentification:
 
 class TestECE:
     def test_perfect_calibration_low_ece(
-        self, auditor: CalibrationAuditor,
+        self,
+        auditor: CalibrationAuditor,
     ) -> None:
         """Perfectly calibrated → ECE close to 0."""
         preds = []
@@ -235,7 +237,8 @@ class TestECE:
         assert result.ece < 0.02
 
     def test_bad_calibration_high_ece(
-        self, auditor: CalibrationAuditor,
+        self,
+        auditor: CalibrationAuditor,
     ) -> None:
         """Model always says 0.9 but events only happen 10% → high ECE."""
         preds = [0.90] * 100
@@ -274,7 +277,8 @@ class TestSaveLoad:
             assert loaded.brier.brier_score == result.brier.brier_score
 
     def test_save_creates_parent_dirs(
-        self, auditor: CalibrationAuditor,
+        self,
+        auditor: CalibrationAuditor,
     ) -> None:
         result = auditor.audit([0.5], [1], domain="test")
         with tempfile.TemporaryDirectory() as td:

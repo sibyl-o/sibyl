@@ -46,9 +46,7 @@ class DirichletStacker:
         cache_size: int = 10_000,
     ) -> None:
         self._expert_names = list(expert_names or _DEFAULT_EXPERTS)
-        self._alphas: dict[str, float] = {
-            name: prior_alpha for name in self._expert_names
-        }
+        self._alphas: dict[str, float] = {name: prior_alpha for name in self._expert_names}
         self._eta = eta
         self._cache_size = cache_size
         self._cache: OrderedDict[str, dict[str, float]] = OrderedDict()
@@ -160,8 +158,7 @@ class DirichletStacker:
         for name, preds in expert_predictions.items():
             if len(preds) != len(labels):
                 raise ValueError(
-                    f"Expert '{name}' has {len(preds)} predictions "
-                    f"but {len(labels)} labels"
+                    f"Expert '{name}' has {len(preds)} predictions but {len(labels)} labels"
                 )
 
         n = len(labels)

@@ -88,11 +88,15 @@ class GARCHVolPredictor:
         if len(r) < self._min_obs:
             logger.debug(
                 "Insufficient data for GARCH fit: %d < %d",
-                len(r), self._min_obs,
+                len(r),
+                self._min_obs,
             )
             self._params = GARCHParams(
-                omega=0.0, alpha=0.0, beta=0.0,
-                log_likelihood=float("-inf"), converged=False,
+                omega=0.0,
+                alpha=0.0,
+                beta=0.0,
+                log_likelihood=float("-inf"),
+                converged=False,
             )
             return self._params
 
@@ -137,14 +141,20 @@ class GARCHVolPredictor:
 
             # Compute conditional variance series for prediction
             self._conditional_var = self._compute_cond_var(
-                r, omega, alpha, beta,
+                r,
+                omega,
+                alpha,
+                beta,
             )
 
         except Exception:
             logger.debug("GARCH optimization failed, using fallback", exc_info=True)
             self._params = GARCHParams(
-                omega=var_r * 0.05, alpha=0.10, beta=0.85,
-                log_likelihood=float("-inf"), converged=False,
+                omega=var_r * 0.05,
+                alpha=0.10,
+                beta=0.85,
+                log_likelihood=float("-inf"),
+                converged=False,
             )
             self._conditional_var = None
 
@@ -168,7 +178,7 @@ class GARCHVolPredictor:
         last_return = self._returns[-1] if self._returns is not None else 0.0
 
         # One-step forecast: σ²_{t+1} = ω + α × r²_t + β × σ²_t
-        next_var = p.omega + p.alpha * last_return ** 2 + p.beta * current_var
+        next_var = p.omega + p.alpha * last_return**2 + p.beta * current_var
         return bool(next_var > current_var)
 
     def forecast_vol(self) -> float:
@@ -185,7 +195,7 @@ class GARCHVolPredictor:
         current_var = self._conditional_var[-1]
         last_return = self._returns[-1] if self._returns is not None else 0.0
 
-        next_var = p.omega + p.alpha * last_return ** 2 + p.beta * current_var
+        next_var = p.omega + p.alpha * last_return**2 + p.beta * current_var
         return float(np.sqrt(max(next_var, 0.0)) * np.sqrt(252))
 
     @staticmethod
@@ -205,17 +215,20 @@ class GARCHVolPredictor:
 
         len(returns)
         sigma2 = GARCHVolPredictor._compute_cond_var(
-            returns, omega, alpha, beta,
+            returns,
+            omega,
+            alpha,
+            beta,
         )
 
         # Avoid log(0) and division by zero
         sigma2 = np.maximum(sigma2, 1e-12)
 
-        ll = -0.5 * np.sum(np.log(sigma2) + returns ** 2 / sigma2)
+        ll = -0.5 * np.sum(np.log(sigma2) + returns**2 / sigma2)
 
         if not np.isfinite(ll):
             return 1e10
-        return -ll  # Minimize negative log-likelihood
+        return -ll  # type: ignore[no-any-return]  # Minimize negative log-likelihood
 
     @staticmethod
     def _compute_cond_var(

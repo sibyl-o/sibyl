@@ -19,6 +19,7 @@ from sibyl.learning.causal_selector import (
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_causal_data(
     n: int = 500,
     seed: int = 42,
@@ -57,6 +58,7 @@ def _make_simple_data(
 # ===========================================================================
 # Config validation
 # ===========================================================================
+
 
 class TestCausalSelectorConfig:
     def test_default_config(self) -> None:
@@ -103,6 +105,7 @@ class TestCausalSelectorConfig:
 # ===========================================================================
 # Partial correlation
 # ===========================================================================
+
 
 class TestConditionalIndependence:
     def test_uncorrelated_variables(self) -> None:
@@ -175,6 +178,7 @@ class TestConditionalIndependence:
 # Fisher z-test
 # ===========================================================================
 
+
 class TestFisherZTest:
     def test_zero_correlation_high_p(self) -> None:
         """Zero correlation should give high p-value (fail to reject)."""
@@ -208,13 +212,12 @@ class TestFisherZTest:
 # PC Algorithm
 # ===========================================================================
 
+
 class TestPCAlgorithm:
     def test_skeleton_removes_spurious_edge(self) -> None:
         """Noise feature should lose its edge to the target."""
         X, y = _make_simple_data(n=500)
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(alpha=0.05, max_cond_set_size=2)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(alpha=0.05, max_cond_set_size=2))
         result = selector.select(X, y)
 
         # Noise should be spurious
@@ -223,9 +226,7 @@ class TestPCAlgorithm:
     def test_skeleton_keeps_causal_edge(self) -> None:
         """Direct cause should keep its edge to the target."""
         X, y = _make_simple_data(n=500)
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(alpha=0.05, max_cond_set_size=2)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(alpha=0.05, max_cond_set_size=2))
         result = selector.select(X, y)
 
         assert "cause" in result.causal_features
@@ -240,9 +241,7 @@ class TestPCAlgorithm:
         X = pd.DataFrame({"X1": x1, "X2": x2})
         y_s = pd.Series(y, name="Y")
 
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(alpha=0.05, max_cond_set_size=2)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(alpha=0.05, max_cond_set_size=2))
         result = selector.select(X, y_s)
 
         # Both X1 and X2 should be causal
@@ -287,6 +286,7 @@ class TestPCAlgorithm:
 # ===========================================================================
 # Full selector integration
 # ===========================================================================
+
 
 class TestCausalFeatureSelector:
     def test_importable(self) -> None:
@@ -352,9 +352,7 @@ class TestCausalFeatureSelector:
     def test_custom_alpha(self) -> None:
         """More conservative alpha should not crash."""
         X, y = _make_causal_data()
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(alpha=0.01)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(alpha=0.01))
         result = selector.select(X, y)
         assert isinstance(result, CausalResult)
 
@@ -373,22 +371,19 @@ class TestCausalFeatureSelector:
 # Edge cases
 # ===========================================================================
 
+
 class TestEdgeCases:
     def test_too_few_samples_raises(self) -> None:
         X = pd.DataFrame({"a": [1.0, 2.0], "b": [3.0, 4.0]})
         y = pd.Series([0.0, 1.0], name="y")
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(min_samples=50)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(min_samples=50))
         with pytest.raises(ValueError, match="at least 50 samples"):
             selector.select(X, y)
 
     def test_shape_mismatch_raises(self) -> None:
         X = pd.DataFrame({"a": [1.0, 2.0, 3.0]})
         y = pd.Series([0.0, 1.0], name="y")
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(min_samples=2)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(min_samples=2))
         with pytest.raises(ValueError, match="rows"):
             selector.select(X, y)
 
@@ -412,9 +407,7 @@ class TestEdgeCases:
 
         X = pd.DataFrame({"good": x_good, "constant": x_const})
         y_s = pd.Series(y, name="y")
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(min_samples=50)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(min_samples=50))
         result = selector.select(X, y_s)
 
         assert "constant" in result.spurious_features
@@ -428,9 +421,7 @@ class TestEdgeCases:
 
         X = pd.DataFrame({"x": x, "x_copy": x})
         y_s = pd.Series(y, name="y")
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(min_samples=50)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(min_samples=50))
         result = selector.select(X, y_s)
         # Should not crash; at least one should be causal
         assert isinstance(result, CausalResult)
@@ -444,9 +435,7 @@ class TestEdgeCases:
 
         X = pd.DataFrame({"only_feat": x})
         y_s = pd.Series(y, name="y")
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(min_samples=50)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(min_samples=50))
         result = selector.select(X, y_s)
 
         assert "only_feat" in result.causal_features
@@ -454,9 +443,7 @@ class TestEdgeCases:
     def test_max_cond_set_zero(self) -> None:
         """With max_cond_set_size=0, only marginal tests are run."""
         X, y = _make_causal_data()
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(max_cond_set_size=0)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(max_cond_set_size=0))
         result = selector.select(X, y)
         assert isinstance(result, CausalResult)
         # Should still classify features
@@ -470,8 +457,6 @@ class TestEdgeCases:
         y = pd.Series(2.0 * x + rng.standard_normal(n) * 0.1)  # No name
 
         X = pd.DataFrame({"x": x})
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(min_samples=50)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(min_samples=50))
         result = selector.select(X, y)
         assert isinstance(result, CausalResult)

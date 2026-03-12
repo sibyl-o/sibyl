@@ -191,8 +191,10 @@ class MLBDomainPlugin(DomainPlugin):
             },
             "momentum": {
                 "prefixes": [
-                    "home_win_streak", "away_win_streak",
-                    "home_run_diff_", "away_run_diff_",
+                    "home_win_streak",
+                    "away_win_streak",
+                    "home_run_diff_",
+                    "away_run_diff_",
                 ],
                 "min_count": 4,
                 "critical": False,

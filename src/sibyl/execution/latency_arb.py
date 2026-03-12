@@ -33,15 +33,11 @@ class LatencyArbConfig:
 
     def __post_init__(self) -> None:
         if self.min_divergence_bps < 0:
-            raise ValueError(
-                f"min_divergence_bps must be >= 0, got {self.min_divergence_bps}"
-            )
+            raise ValueError(f"min_divergence_bps must be >= 0, got {self.min_divergence_bps}")
         if self.max_latency_ms <= 0:
             raise ValueError(f"max_latency_ms must be > 0, got {self.max_latency_ms}")
         if self.cooldown_seconds < 0:
-            raise ValueError(
-                f"cooldown_seconds must be >= 0, got {self.cooldown_seconds}"
-            )
+            raise ValueError(f"cooldown_seconds must be >= 0, got {self.cooldown_seconds}")
 
 
 # ---------------------------------------------------------------------------

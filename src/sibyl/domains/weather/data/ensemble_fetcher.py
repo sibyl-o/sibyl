@@ -113,18 +113,21 @@ class EnsembleFetcher:
         lat, lon = coords
 
         try:
-            resp = await self._client.get(ENSEMBLE_BASE, params={
-                "latitude": lat,
-                "longitude": lon,
-                "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum",
-                "temperature_unit": "fahrenheit",
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "start_date": target_date,
-                "end_date": target_date,
-                "timezone": "America/New_York",
-                "models": "gfs_seamless",
-            })
+            resp = await self._client.get(
+                ENSEMBLE_BASE,
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum",
+                    "temperature_unit": "fahrenheit",
+                    "wind_speed_unit": "mph",
+                    "precipitation_unit": "inch",
+                    "start_date": target_date,
+                    "end_date": target_date,
+                    "timezone": "America/New_York",
+                    "models": "gfs_seamless",
+                },
+            )
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
@@ -137,7 +140,9 @@ class EnsembleFetcher:
 
     @staticmethod
     def _parse_response(
-        city: str, target_date: str, data: dict,
+        city: str,
+        target_date: str,
+        data: dict,
     ) -> EnsembleForecast:
         """Parse ensemble API response into statistics."""
         daily = data.get("daily", {})
@@ -260,4 +265,4 @@ def _skewness(values: list[float]) -> float:
     if s < 1e-10:
         return 0.0
     m3 = sum((v - mu) ** 3 for v in values) / n
-    return m3 / (s ** 3)
+    return m3 / (s**3)

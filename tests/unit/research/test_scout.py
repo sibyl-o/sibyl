@@ -103,6 +103,7 @@ def scout(scout_dir: Path) -> ResearchScout:
 # Config loading tests
 # ---------------------------------------------------------------------------
 
+
 class TestLoadConfig:
     def test_loads_all_sources(self, scout: ResearchScout):
         assert len(scout.sources) == 5
@@ -150,6 +151,7 @@ class TestLoadConfig:
 # Sources due tests
 # ---------------------------------------------------------------------------
 
+
 class TestSourcesDue:
     def test_all_due_on_first_run(self, scout: ResearchScout):
         """All sources are due when state file doesn't exist."""
@@ -176,6 +178,7 @@ class TestSourcesDue:
 # ---------------------------------------------------------------------------
 # Scanning tests
 # ---------------------------------------------------------------------------
+
 
 class TestScanArxiv:
     def test_arxiv_url_format(self, scout: ResearchScout):
@@ -240,7 +243,9 @@ class TestScanHackernews:
 
     def test_hackernews_invalid_feed(self, scout: ResearchScout):
         bad = SourceConfig(
-            name="bad-hn", type="hackernews", access_method="hn_api",
+            name="bad-hn",
+            type="hackernews",
+            access_method="hn_api",
             hn_feed="invalidfeed",
         )
         result = scout.scan_hackernews(bad)
@@ -250,7 +255,9 @@ class TestScanHackernews:
     def test_hackernews_no_filter_no_score(self):
         """HN source with no query and no min_score should have simple title."""
         src = SourceConfig(
-            name="hn-plain", type="hackernews", access_method="hn_api",
+            name="hn-plain",
+            type="hackernews",
+            access_method="hn_api",
             hn_feed="topstories",
         )
         scout = ResearchScout.__new__(ResearchScout)
@@ -278,6 +285,7 @@ class TestScanSource:
 # State persistence tests
 # ---------------------------------------------------------------------------
 
+
 class TestStatePersistence:
     def test_save_load_roundtrip(self, scout: ResearchScout):
         scout._state["test-source"] = "2026-03-01T00:00:00+00:00"
@@ -302,6 +310,7 @@ class TestStatePersistence:
 # ---------------------------------------------------------------------------
 # Output formatting tests
 # ---------------------------------------------------------------------------
+
 
 class TestFormatPending:
     def test_format_structure(self, scout: ResearchScout):
@@ -431,11 +440,19 @@ class TestBuildArxivUrls:
 # Fallback chain tests
 # ---------------------------------------------------------------------------
 
+
 class TestAccessFallbacks:
     def test_all_methods_have_entry(self):
         """Every access_method in the TOML should have a fallback chain."""
-        methods = {"webfetch_api", "reddit_mcp", "webfetch", "tavily_advanced",
-                   "firecrawl", "github_mcp", "hn_api"}
+        methods = {
+            "webfetch_api",
+            "reddit_mcp",
+            "webfetch",
+            "tavily_advanced",
+            "firecrawl",
+            "github_mcp",
+            "hn_api",
+        }
         for m in methods:
             assert m in ACCESS_FALLBACKS
 

@@ -112,13 +112,18 @@ class ImplementationShortfallTracker:
     # ---- recording ---------------------------------------------------------
 
     def record_benchmark(
-        self, contract_id: str, side: str, benchmark: Benchmark,
+        self,
+        contract_id: str,
+        side: str,
+        benchmark: Benchmark,
     ) -> None:
         """Store a benchmark snapshot for *contract_id* at signal time."""
         self._pending[contract_id] = (side, benchmark)
 
     def record_fill(
-        self, contract_id: str, fill: FillRecord,
+        self,
+        contract_id: str,
+        fill: FillRecord,
     ) -> ShortfallResult | None:
         """Compute shortfall for *fill* against the stored benchmark.
 
@@ -187,7 +192,11 @@ class ImplementationShortfallTracker:
             slippage = decision_price_cents - fill_price_cents
         _logger.info(
             "Decision-fill gap: %+d¢/contract (%s %d @ %d, decided @ %d)",
-            slippage, side, quantity, fill_price_cents, decision_price_cents,
+            slippage,
+            side,
+            quantity,
+            fill_price_cents,
+            decision_price_cents,
         )
         return float(slippage)
 
@@ -239,10 +248,7 @@ class ImplementationShortfallTracker:
 
         raw = json.loads(p.read_text())
 
-        self._history = [
-            ShortfallResult(**entry)
-            for entry in raw.get("history", [])
-        ]
+        self._history = [ShortfallResult(**entry) for entry in raw.get("history", [])]
 
         self._pending = {}
         for cid, pdata in raw.get("pending", {}).items():

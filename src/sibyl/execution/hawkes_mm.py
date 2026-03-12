@@ -149,7 +149,7 @@ class HawkesMarketMaker:
         vol = self._realised_vol()
 
         # 5. Reservation price adjustment: gamma * inventory * vol^2
-        reservation_adj = cfg.gamma * inventory * (vol ** 2)
+        reservation_adj = cfg.gamma * inventory * (vol**2)
 
         # 6. Bid / ask
         bid = mid_price - reservation_adj - half_spread

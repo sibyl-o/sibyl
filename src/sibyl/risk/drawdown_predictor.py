@@ -48,23 +48,17 @@ class DrawdownPredictorConfig:
 
     def __post_init__(self) -> None:
         if self.target_drawdown_pct <= 0:
-            raise ValueError(
-                f"target_drawdown_pct must be > 0, got {self.target_drawdown_pct}"
-            )
+            raise ValueError(f"target_drawdown_pct must be > 0, got {self.target_drawdown_pct}")
         if self.forecast_horizon_days < 1:
             raise ValueError(
                 f"forecast_horizon_days must be >= 1, got {self.forecast_horizon_days}"
             )
         if self.min_training_days < 1:
-            raise ValueError(
-                f"min_training_days must be >= 1, got {self.min_training_days}"
-            )
+            raise ValueError(f"min_training_days must be >= 1, got {self.min_training_days}")
         if not (0 < self.threshold <= 1):
             raise ValueError(f"threshold must be in (0, 1], got {self.threshold}")
         if self.min_kelly_scale < 0:
-            raise ValueError(
-                f"min_kelly_scale must be >= 0, got {self.min_kelly_scale}"
-            )
+            raise ValueError(f"min_kelly_scale must be >= 0, got {self.min_kelly_scale}")
         if self.max_kelly_scale < self.min_kelly_scale:
             raise ValueError(
                 f"max_kelly_scale ({self.max_kelly_scale}) must be "
@@ -193,7 +187,9 @@ class DrawdownPredictor:
 
         if n <= H:
             logger.debug(
-                "Not enough history for training: %d days, need > %d", n, H,
+                "Not enough history for training: %d days, need > %d",
+                n,
+                H,
             )
             return
 
@@ -202,9 +198,7 @@ class DrawdownPredictor:
 
         for t in range(n - H):
             # Look-ahead window: [t+1 .. t+H]
-            window_pnls = [
-                self._history[t + 1 + i].daily_pnl_pct for i in range(H)
-            ]
+            window_pnls = [self._history[t + 1 + i].daily_pnl_pct for i in range(H)]
             # Cumulative returns
             cum = np.cumsum(window_pnls)
             # Running max (peak) of cumulative returns
@@ -246,8 +240,11 @@ class DrawdownPredictor:
             logger.info(
                 "DrawdownPredictor trained: %d samples, %d positive (%.1f%%), "
                 "horizon=%dd, target=%.1f%%",
-                len(y), n_pos, 100 * n_pos / len(y) if len(y) > 0 else 0,
-                H, self._config.target_drawdown_pct * 100,
+                len(y),
+                n_pos,
+                100 * n_pos / len(y) if len(y) > 0 else 0,
+                H,
+                self._config.target_drawdown_pct * 100,
             )
         except Exception:
             logger.error("DrawdownPredictor training failed", exc_info=True)
@@ -331,15 +328,17 @@ class DrawdownPredictor:
         Returns shape ``(1, 9)`` — one sample with 9 features.
         """
         return np.array(
-            [[
-                m.win_rate_30d,
-                m.realized_vol_30d,
-                m.consecutive_losses,
-                m.vpin_toxicity,
-                m.hmm_regime,
-                m.max_dd_7d,
-                m.sharpe_7d,
-                m.sortino_7d,
-                m.daily_pnl_pct,
-            ]]
+            [
+                [
+                    m.win_rate_30d,
+                    m.realized_vol_30d,
+                    m.consecutive_losses,
+                    m.vpin_toxicity,
+                    m.hmm_regime,
+                    m.max_dd_7d,
+                    m.sharpe_7d,
+                    m.sortino_7d,
+                    m.daily_pnl_pct,
+                ]
+            ]
         )

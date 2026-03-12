@@ -86,9 +86,7 @@ model_path = ""
 class TestExecutionModulesConfig:
     """Verify TOML values are parsed into typed config correctly."""
 
-    def test_all_execution_configs_parsed(
-        self, execution_config: SibylConfig
-    ) -> None:
+    def test_all_execution_configs_parsed(self, execution_config: SibylConfig) -> None:
         """All execution module configs are present and have correct values."""
         cfg = execution_config
 
@@ -145,9 +143,7 @@ class TestExecutionModulesConfig:
 class TestExecutionModulesWiring:
     """Verify factory wires all execution modules into LiveTrader."""
 
-    def test_all_modules_attached_to_trader(
-        self, execution_config: SibylConfig
-    ) -> None:
+    def test_all_modules_attached_to_trader(self, execution_config: SibylConfig) -> None:
         """create_live_trader attaches all enabled execution modules."""
         from sibyl.cli.factory import create_live_trader
 
@@ -212,9 +208,7 @@ class TestExecutionModulesWiring:
         assert trader._maker_taker_optimizer is None
         assert trader._execution_ml is None
 
-    def test_hawkes_intensity_after_update(
-        self, execution_config: SibylConfig
-    ) -> None:
+    def test_hawkes_intensity_after_update(self, execution_config: SibylConfig) -> None:
         """HawkesEstimator returns nonzero intensity after fill events."""
         import time
 

@@ -34,8 +34,18 @@ NHL_FUTURES_PREFIX = "KXNHL-"
 
 # Month abbreviation -> integer mapping for date parsing in tickers.
 _MONTH_MAP: dict[str, int] = {
-    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
-    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+    "JAN": 1,
+    "FEB": 2,
+    "MAR": 3,
+    "APR": 4,
+    "MAY": 5,
+    "JUN": 6,
+    "JUL": 7,
+    "AUG": 8,
+    "SEP": 9,
+    "OCT": 10,
+    "NOV": 11,
+    "DEC": 12,
 }
 
 # ---------------------------------------------------------------------------
@@ -63,17 +73,11 @@ _GAME_TOTAL_PATTERN = re.compile(
 # Futures patterns (check conf/div before cup — more specific first)
 # ---------------------------------------------------------------------------
 # Conference: KXNHL-26-CONF-E-BOS
-_CONF_PATTERN = re.compile(
-    r"KXNHL-(\d{2})-CONF-([EW])-([A-Z]{2,3})$", re.IGNORECASE
-)
+_CONF_PATTERN = re.compile(r"KXNHL-(\d{2})-CONF-([EW])-([A-Z]{2,3})$", re.IGNORECASE)
 # Division: KXNHL-26-DIV-ATL-BOS
-_DIV_PATTERN = re.compile(
-    r"KXNHL-(\d{2})-DIV-([A-Z]{2,4})-([A-Z]{2,3})$", re.IGNORECASE
-)
+_DIV_PATTERN = re.compile(r"KXNHL-(\d{2})-DIV-([A-Z]{2,4})-([A-Z]{2,3})$", re.IGNORECASE)
 # Stanley Cup: KXNHL-26-BOS (must come after conf/div to avoid false match)
-_CUP_PATTERN = re.compile(
-    r"KXNHL-(\d{2})-([A-Z]{2,3})$", re.IGNORECASE
-)
+_CUP_PATTERN = re.compile(r"KXNHL-(\d{2})-([A-Z]{2,3})$", re.IGNORECASE)
 
 
 class NHLContractParser(ContractParser):
@@ -139,12 +143,8 @@ class NHLContractParser(ContractParser):
         month = _MONTH_MAP.get(mon_str.upper(), 1)
         return year, f"{year}-{month:02d}-{int(dd):02d}"
 
-    def _parse_game_moneyline(
-        self, m: re.Match[str], raw_id: str
-    ) -> ContractMetadata:
-        year, game_date = self._parse_game_date(
-            m.group(1), m.group(2), m.group(3)
-        )
+    def _parse_game_moneyline(self, m: re.Match[str], raw_id: str) -> ContractMetadata:
+        year, game_date = self._parse_game_date(m.group(1), m.group(2), m.group(3))
         away = m.group(4).upper()
         home = m.group(5).upper()
         team = m.group(6).upper()
@@ -163,12 +163,8 @@ class NHLContractParser(ContractParser):
             },
         )
 
-    def _parse_game_puck_line(
-        self, m: re.Match[str], raw_id: str
-    ) -> ContractMetadata:
-        year, game_date = self._parse_game_date(
-            m.group(1), m.group(2), m.group(3)
-        )
+    def _parse_game_puck_line(self, m: re.Match[str], raw_id: str) -> ContractMetadata:
+        year, game_date = self._parse_game_date(m.group(1), m.group(2), m.group(3))
         away = m.group(4).upper()
         home = m.group(5).upper()
         team = m.group(6).upper()
@@ -189,12 +185,8 @@ class NHLContractParser(ContractParser):
             },
         )
 
-    def _parse_game_total(
-        self, m: re.Match[str], raw_id: str
-    ) -> ContractMetadata:
-        year, game_date = self._parse_game_date(
-            m.group(1), m.group(2), m.group(3)
-        )
+    def _parse_game_total(self, m: re.Match[str], raw_id: str) -> ContractMetadata:
+        year, game_date = self._parse_game_date(m.group(1), m.group(2), m.group(3))
         away = m.group(4).upper()
         home = m.group(5).upper()
         direction_char = m.group(6).upper()
@@ -219,9 +211,7 @@ class NHLContractParser(ContractParser):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _parse_stanley_cup(
-        m: re.Match[str], raw_id: str
-    ) -> ContractMetadata:
+    def _parse_stanley_cup(m: re.Match[str], raw_id: str) -> ContractMetadata:
         year = 2000 + int(m.group(1))
         team = m.group(2).upper()
         return ContractMetadata(
@@ -236,9 +226,7 @@ class NHLContractParser(ContractParser):
         )
 
     @staticmethod
-    def _parse_conference(
-        m: re.Match[str], raw_id: str
-    ) -> ContractMetadata:
+    def _parse_conference(m: re.Match[str], raw_id: str) -> ContractMetadata:
         year = 2000 + int(m.group(1))
         conf = m.group(2).upper()
         team = m.group(3).upper()
@@ -255,9 +243,7 @@ class NHLContractParser(ContractParser):
         )
 
     @staticmethod
-    def _parse_division(
-        m: re.Match[str], raw_id: str
-    ) -> ContractMetadata:
+    def _parse_division(m: re.Match[str], raw_id: str) -> ContractMetadata:
         year = 2000 + int(m.group(1))
         div = m.group(2).upper()
         team = m.group(3).upper()

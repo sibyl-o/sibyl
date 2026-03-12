@@ -12,6 +12,7 @@ from sibyl.domains.nfl.model import NFLPredictionModel, _normal_cdf
 
 # --- Helper ---
 
+
 def _make_metadata(contract_type: str = "win", **extra) -> ContractMetadata:
     return ContractMetadata(
         domain="nfl",
@@ -22,6 +23,7 @@ def _make_metadata(contract_type: str = "win", **extra) -> ContractMetadata:
 
 
 # --- Normal CDF tests (math.erfc replacement for scipy) ---
+
 
 class TestNormalCDF:
     def test_at_zero(self):
@@ -50,6 +52,7 @@ class TestNormalCDF:
 
 
 # --- Model loading ---
+
 
 class TestModelInit:
     def test_default_init(self):
@@ -92,9 +95,7 @@ class TestModelWithMocks:
 
         # Mock feature extractor to avoid DB access
         model._feature_extractor = MagicMock()
-        model._feature_extractor.extract.return_value = {
-            f"feat_{i}": 0.0 for i in range(382)
-        }
+        model._feature_extractor.extract.return_value = {f"feat_{i}": 0.0 for i in range(382)}
 
         return model
 

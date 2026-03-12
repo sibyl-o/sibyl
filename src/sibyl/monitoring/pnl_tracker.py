@@ -168,10 +168,12 @@ class PnLTracker:
         # If we still have remaining, we flipped sides
         if remaining > 0:
             logger.warning(
-                "Position flip on %s: closing %d but had %d, "
-                "flipping to %s with %d residual",
-                contract_id, quantity, quantity - remaining,
-                side.value, remaining,
+                "Position flip on %s: closing %d but had %d, flipping to %s with %d residual",
+                contract_id,
+                quantity,
+                quantity - remaining,
+                side.value,
+                remaining,
             )
             self._cash_cents -= price_cents * remaining
             pos.side = side
@@ -216,7 +218,9 @@ class PnLTracker:
             if price is None:
                 logger.warning(
                     "Mark-to-market: no price for %s (%s %d qty), skipping",
-                    cid, pos.side.value, pos.quantity,
+                    cid,
+                    pos.side.value,
+                    pos.quantity,
                 )
                 continue
             for entry_price, lot_qty in pos.fills_fifo:
@@ -273,11 +277,7 @@ class PnLTracker:
         produces correct equity even when unrealized hasn't been
         refreshed (defaults to 0 = break-even on open positions).
         """
-        return (
-            self._initial_equity_cents
-            + self._realized_pnl_cents
-            + self._unrealized_pnl_cents
-        )
+        return self._initial_equity_cents + self._realized_pnl_cents + self._unrealized_pnl_cents
 
     @property
     def realized_pnl_cents(self) -> int:
@@ -316,7 +316,9 @@ class PnLTracker:
         return {cid for cid, pos in self._positions.items() if pos.quantity > 0}
 
     def settle_contract(
-        self, contract_id: str, market_outcome_yes: bool,
+        self,
+        contract_id: str,
+        market_outcome_yes: bool,
     ) -> int | None:
         """Settle an expired contract and realize P&L.
 
@@ -367,9 +369,7 @@ class PnLTracker:
             "trade_count": self._trade_count,
             "winning_trades": self._winning_trades,
             "win_rate": round(self.win_rate, 4),
-            "open_positions": sum(
-                1 for p in self._positions.values() if p.quantity > 0
-            ),
+            "open_positions": sum(1 for p in self._positions.values() if p.quantity > 0),
         }
 
     # ------------------------------------------------------------------
@@ -405,10 +405,12 @@ class PnLTracker:
 
         # Append equity snapshot for Sharpe/Sortino calculation
         equity = self.total_equity_cents
-        self._pnl_history.append({
-            "ts": datetime.now(UTC).isoformat(),
-            "equity_cents": equity,
-        })
+        self._pnl_history.append(
+            {
+                "ts": datetime.now(UTC).isoformat(),
+                "equity_cents": equity,
+            }
+        )
         # Keep last 10000 snapshots to bound checkpoint size
         if len(self._pnl_history) > 10000:
             self._pnl_history = self._pnl_history[-10000:]
@@ -458,9 +460,13 @@ class PnLTracker:
             raise ValueError(f"Checkpoint corrupt: {p}") from exc
 
         _required = {
-            "initial_equity_cents", "cash_cents", "realized_pnl_cents",
-            "unrealized_pnl_cents", "day_start_equity_cents",
-            "trade_count", "winning_trades",
+            "initial_equity_cents",
+            "cash_cents",
+            "realized_pnl_cents",
+            "unrealized_pnl_cents",
+            "day_start_equity_cents",
+            "trade_count",
+            "winning_trades",
         }
         missing = _required - set(state.keys())
         if missing:
@@ -478,15 +484,14 @@ class PnLTracker:
             tracker._positions[cid] = _PositionState(
                 side=Side(pos_data["side"]),
                 quantity=pos_data["quantity"],
-                fills_fifo=deque(
-                    tuple(fill) for fill in pos_data["fills_fifo"]
-                ),
+                fills_fifo=deque(tuple(fill) for fill in pos_data["fills_fifo"]),
             )
 
         # Restore PnL history and start time
         tracker._pnl_history = state.get("pnl_history", [])
         tracker._start_time = state.get(
-            "start_time", datetime.now(UTC).isoformat(),
+            "start_time",
+            datetime.now(UTC).isoformat(),
         )
 
         # Stash auxiliary state for factory to read via auxiliary_state()
@@ -507,6 +512,12 @@ class PnLTracker:
         checkpoint predates the extension or if the tracker was not
         loaded from a checkpoint.
         """
-        return getattr(self, "_auxiliary", {
-            "kill_switch": None, "drawdown": None, "tracked_orders": None,
-        })
+        return getattr(
+            self,
+            "_auxiliary",
+            {
+                "kill_switch": None,
+                "drawdown": None,
+                "tracked_orders": None,
+            },
+        )

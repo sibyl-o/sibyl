@@ -47,7 +47,10 @@ class TestDirectionalCostAwareEdge:
     """Test that DirectionalStrategy gates on net edge when cost_model is set."""
 
     def _make_strategy(
-        self, *, cost_model: CostModel | None = None, min_edge: int = 5,
+        self,
+        *,
+        cost_model: CostModel | None = None,
+        min_edge: int = 5,
     ) -> DirectionalStrategy:
         """Create a strategy with a mock model returning fixed probability."""
         cfg = DirectionalConfig(
@@ -179,10 +182,18 @@ class TestBacktestKellyROI:
         market = np.array([0.60, 0.60, 0.60, 0.60])
 
         roi_no_cost = bt._kelly_roi(
-            probs, labels, 0.10, market_probs=market, cost_per_round_trip_cents=0,
+            probs,
+            labels,
+            0.10,
+            market_probs=market,
+            cost_per_round_trip_cents=0,
         )
         roi_with_cost = bt._kelly_roi(
-            probs, labels, 0.10, market_probs=market, cost_per_round_trip_cents=4,
+            probs,
+            labels,
+            0.10,
+            market_probs=market,
+            cost_per_round_trip_cents=4,
         )
 
         assert roi_with_cost < roi_no_cost

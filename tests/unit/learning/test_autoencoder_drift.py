@@ -40,7 +40,9 @@ def drifted_features():
 def fitted_detector(train_features):
     """Pre-fitted detector for tests that don't test fit itself."""
     detector = AutoencoderDriftDetector(
-        n_epochs=50, threshold_k=3.0, seed=42,
+        n_epochs=50,
+        threshold_k=3.0,
+        seed=42,
     )
     detector.fit(train_features)
     return detector
@@ -56,8 +58,13 @@ class TestInit:
 
     def test_custom_params(self):
         d = AutoencoderDriftDetector(
-            latent_dim=8, hidden_dim=16, threshold_k=2.0,
-            n_epochs=50, batch_size=32, lr=0.01, seed=99,
+            latent_dim=8,
+            hidden_dim=16,
+            threshold_k=2.0,
+            n_epochs=50,
+            batch_size=32,
+            lr=0.01,
+            seed=99,
         )
         assert not d.fitted
 
@@ -91,11 +98,14 @@ class TestFit:
         d = AutoencoderDriftDetector(n_epochs=20, seed=42)
         d.fit(train_features)
         assert d._hidden_dim == 10  # 20 // 2
-        assert d._latent_dim == 5   # 20 // 4
+        assert d._latent_dim == 5  # 20 // 4
 
     def test_fit_custom_dims(self, train_features):
         d = AutoencoderDriftDetector(
-            latent_dim=3, hidden_dim=8, n_epochs=20, seed=42,
+            latent_dim=3,
+            hidden_dim=8,
+            n_epochs=20,
+            seed=42,
         )
         d.fit(train_features)
         assert d._hidden_dim == 8

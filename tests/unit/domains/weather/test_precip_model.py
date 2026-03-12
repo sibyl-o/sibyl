@@ -23,8 +23,11 @@ from sibyl.domains.weather.model import (
 def bias() -> BiasCorrector:
     corrector = BiasCorrector()
     corrector._biases["CHI"]["winter"] = CityBias(
-        city="CHI", season="winter",
-        bias_mean=2.0, bias_std=3.0, n_observations=50,
+        city="CHI",
+        season="winter",
+        bias_mean=2.0,
+        bias_std=3.0,
+        n_observations=50,
     )
     return corrector
 
@@ -77,6 +80,7 @@ class TestLognormalExceedance:
     def test_median_threshold_near_half(self) -> None:
         # P(X > median) should be ~0.5
         import math
+
         median = math.exp(1.0)  # mu_ln=1.0 → median=e
         prob = _lognormal_exceedance(median, 1.0, 0.5)
         assert 0.45 <= prob <= 0.55
@@ -126,11 +130,13 @@ class TestPrecipProbability:
 
 class TestSnowfallPrediction:
     def test_snowfall_with_data(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         meta = _meta(city="CHI", threshold=6.0, contract_type="snowfall")
         result = model.predict_full(
-            "KXSNOW-26JAN15-CHI-S6", meta,
+            "KXSNOW-26JAN15-CHI-S6",
+            meta,
             snowfall_sum_in=4.0,
             forecast_high_f=30.0,
         )
@@ -138,7 +144,8 @@ class TestSnowfallPrediction:
         assert 0.01 <= result["probability"] <= 0.99
 
     def test_snowfall_no_data(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         meta = _meta(city="CHI", threshold=6.0, contract_type="snowfall")
         result = model.predict_full("KXSNOW-26JAN15-CHI-S6", meta)
@@ -146,12 +153,14 @@ class TestSnowfallPrediction:
         assert result["skip_reason"] == "no_snowfall_forecast"
 
     def test_snowfall_warm_temp_gate(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """Warm forecast → high p_zero via logistic gate → low snowfall probability."""
         meta = _meta(city="CHI", threshold=1.0, contract_type="snowfall")
         result = model.predict_full(
-            "KXSNOW-26JAN15-CHI-S1", meta,
+            "KXSNOW-26JAN15-CHI-S1",
+            meta,
             snowfall_sum_in=2.0,
             forecast_high_f=50.0,  # Well above midpoint (35°F for CHI)
         )
@@ -160,7 +169,8 @@ class TestSnowfallPrediction:
         assert result["probability"] < 0.1
 
     def test_snowfall_cold_temp(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """Cold forecast → low p_zero via logistic gate → snow very likely.
 
@@ -169,7 +179,8 @@ class TestSnowfallPrediction:
         """
         meta = _meta(city="CHI", threshold=1.0, contract_type="snowfall")
         result = model.predict_full(
-            "KXSNOW-26JAN15-CHI-S1", meta,
+            "KXSNOW-26JAN15-CHI-S1",
+            meta,
             snowfall_sum_in=3.0,
             forecast_high_f=25.0,  # Well below midpoint (35°F for CHI)
             precip_probability_max=80.0,
@@ -178,12 +189,14 @@ class TestSnowfallPrediction:
         assert result["p_zero"] < 0.05
 
     def test_snowfall_no_temp_uses_precip_prob(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """Without forecast_high, falls back to precip_probability_max for p_zero."""
         meta = _meta(city="CHI", threshold=1.0, contract_type="snowfall")
         result = model.predict_full(
-            "KXSNOW-26JAN15-CHI-S1", meta,
+            "KXSNOW-26JAN15-CHI-S1",
+            meta,
             snowfall_sum_in=3.0,
             # No forecast_high_f → uses precip_probability_max
             precip_probability_max=80.0,
@@ -191,31 +204,36 @@ class TestSnowfallPrediction:
         assert result["p_zero"] == pytest.approx(0.2)  # 1 - 80/100
 
     def test_snowfall_confidence(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """Snowfall predictions always have lower confidence (0.4)."""
         meta = _meta(city="CHI", threshold=6.0, contract_type="snowfall")
         result = model.predict_full(
-            "KXSNOW-26JAN15-CHI-S6", meta,
+            "KXSNOW-26JAN15-CHI-S6",
+            meta,
             snowfall_sum_in=4.0,
             forecast_high_f=30.0,
         )
         assert result["confidence"] == 0.4
 
     def test_heavy_snow_forecast(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """Heavy snowfall forecast → higher probability of exceeding threshold."""
         meta_low = _meta(city="CHI", threshold=2.0, contract_type="snowfall")
         result_low = model.predict_full(
-            "KXSNOW-26JAN15-CHI-S2", meta_low,
+            "KXSNOW-26JAN15-CHI-S2",
+            meta_low,
             snowfall_sum_in=8.0,
             forecast_high_f=25.0,
         )
 
         meta_high = _meta(city="CHI", threshold=12.0, contract_type="snowfall")
         result_high = model.predict_full(
-            "KXSNOW-26JAN15-CHI-S12", meta_high,
+            "KXSNOW-26JAN15-CHI-S12",
+            meta_high,
             snowfall_sum_in=8.0,
             forecast_high_f=25.0,
         )
@@ -231,18 +249,21 @@ class TestSnowfallPrediction:
 
 class TestPrecipitationPrediction:
     def test_precipitation_with_data(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         meta = _meta(city="CHI", threshold=1.0, contract_type="precipitation")
         result = model.predict_full(
-            "KXRAIN-26JAN15-CHI-R1", meta,
+            "KXRAIN-26JAN15-CHI-R1",
+            meta,
             precip_sum_in=0.5,
         )
         assert result["model_type"] == "weather_precip_lognormal"
         assert 0.01 <= result["probability"] <= 0.99
 
     def test_precipitation_no_data(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         meta = _meta(city="CHI", threshold=1.0, contract_type="precipitation")
         result = model.predict_full("KXRAIN-26JAN15-CHI-R1", meta)
@@ -250,35 +271,41 @@ class TestPrecipitationPrediction:
         assert result["skip_reason"] == "no_precip_forecast"
 
     def test_precipitation_with_prob(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """Uses precip_probability_max to set p_zero."""
         meta = _meta(city="CHI", threshold=0.5, contract_type="precipitation")
         result = model.predict_full(
-            "KXRAIN-26JAN15-CHI-R05", meta,
+            "KXRAIN-26JAN15-CHI-R05",
+            meta,
             precip_sum_in=1.0,
             precip_probability_max=90.0,
         )
         assert result["p_zero"] == pytest.approx(0.1)  # 1 - 90/100
 
     def test_dry_forecast(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """Zero precip forecast → low probability."""
         meta = _meta(city="CHI", threshold=0.5, contract_type="precipitation")
         result = model.predict_full(
-            "KXRAIN-26JAN15-CHI-R05", meta,
+            "KXRAIN-26JAN15-CHI-R05",
+            meta,
             precip_sum_in=0.0,
         )
         assert result["probability"] == 0.01
 
     def test_precipitation_confidence(
-        self, model: WeatherPredictionModel,
+        self,
+        model: WeatherPredictionModel,
     ) -> None:
         """Precipitation predictions always have lower confidence (0.4)."""
         meta = _meta(city="CHI", threshold=1.0, contract_type="precipitation")
         result = model.predict_full(
-            "KXRAIN-26JAN15-CHI-R1", meta,
+            "KXRAIN-26JAN15-CHI-R1",
+            meta,
             precip_sum_in=0.5,
         )
         assert result["confidence"] == 0.4

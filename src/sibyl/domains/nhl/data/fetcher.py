@@ -80,11 +80,43 @@ for _t in ("ANA", "CGY", "EDM", "LAK", "SJS", "SEA", "VAN", "VGK"):
 
 # Conference membership for each team.
 TEAM_CONFERENCE: dict[str, str] = {}
-for _t in ("BOS", "BUF", "DET", "FLA", "MTL", "OTT", "TBL", "TOR",
-           "CAR", "CBJ", "NJD", "NYI", "NYR", "PHI", "PIT", "WSH"):
+for _t in (
+    "BOS",
+    "BUF",
+    "DET",
+    "FLA",
+    "MTL",
+    "OTT",
+    "TBL",
+    "TOR",
+    "CAR",
+    "CBJ",
+    "NJD",
+    "NYI",
+    "NYR",
+    "PHI",
+    "PIT",
+    "WSH",
+):
     TEAM_CONFERENCE[_t] = "E"
-for _t in ("UTA", "CHI", "COL", "DAL", "MIN", "NSH", "STL", "WPG",
-           "ANA", "CGY", "EDM", "LAK", "SJS", "SEA", "VAN", "VGK"):
+for _t in (
+    "UTA",
+    "CHI",
+    "COL",
+    "DAL",
+    "MIN",
+    "NSH",
+    "STL",
+    "WPG",
+    "ANA",
+    "CGY",
+    "EDM",
+    "LAK",
+    "SJS",
+    "SEA",
+    "VAN",
+    "VGK",
+):
     TEAM_CONFERENCE[_t] = "W"
 
 
@@ -158,9 +190,7 @@ class NHLFetcher:
         raw = self._get(f"/v1/score/{date_str}")
         return self._parse_score_response(raw, date_str)
 
-    def _parse_score_response(
-        self, raw: dict[str, Any], date_str: str
-    ) -> list[dict[str, Any]]:
+    def _parse_score_response(self, raw: dict[str, Any], date_str: str) -> list[dict[str, Any]]:
         """Parse ``/v1/score/{date}`` response into flat game dicts."""
         games: list[dict[str, Any]] = []
         try:

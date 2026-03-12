@@ -89,8 +89,7 @@ class HRPAllocator:
         """
         if len(returns) < self._config.min_history_days:
             raise ValueError(
-                f"Need >= {self._config.min_history_days} days of history, "
-                f"got {len(returns)}"
+                f"Need >= {self._config.min_history_days} days of history, got {len(returns)}"
             )
 
         # Use only domains present in both config and data
@@ -110,6 +109,7 @@ class HRPAllocator:
         # 7.4: Marchenko-Pastur denoising
         if self._config.use_mp_denoising:
             from sibyl.trading.covariance_denoising import denoise_covariance
+
             cov_arr = denoise_covariance(cov.values, n_observations=len(ret))
             cov = pd.DataFrame(cov_arr, index=available, columns=available)
 
@@ -227,7 +227,8 @@ class HRPAllocator:
 
     @staticmethod
     def _iv_enhanced_covariance(
-        hist_cov: np.ndarray, implied_vols: dict[str, float],
+        hist_cov: np.ndarray,
+        implied_vols: dict[str, float],
         asset_names: list[str],
     ) -> np.ndarray:
         """Replace covariance diagonal with implied vol estimates."""
@@ -238,26 +239,26 @@ class HRPAllocator:
         corr = hist_cov / np.outer(std, std)
         np.fill_diagonal(corr, 1.0)
         # Build IV diagonal
-        iv_std = np.array([
-            implied_vols.get(name, std[i]) for i, name in enumerate(asset_names)
-        ])
+        iv_std = np.array([implied_vols.get(name, std[i]) for i, name in enumerate(asset_names)])
         # Reconstruct: D @ C @ D
-        return np.outer(iv_std, iv_std) * corr
+        return np.outer(iv_std, iv_std) * corr  # type: ignore[no-any-return]
 
     # -- 7.3: Ledoit-Wolf shrinkage + HERC -----------------------------------
 
     def _ledoit_wolf_shrinkage(self, returns: np.ndarray) -> np.ndarray:
         """Apply Ledoit-Wolf shrinkage to covariance matrix."""
         from sklearn.covariance import LedoitWolf
+
         lw = LedoitWolf().fit(returns)
-        return lw.covariance_
+        return lw.covariance_  # type: ignore[no-any-return]
 
     def _herc_allocate(self, cov: np.ndarray, link: np.ndarray) -> np.ndarray:
         """HERC: recurse into actual clusters instead of bisection."""
         from scipy.cluster.hierarchy import fcluster
+
         n = cov.shape[0]
         # Use fcluster to get actual cluster assignments
-        labels = fcluster(link, t=2, criterion='maxclust')
+        labels = fcluster(link, t=2, criterion="maxclust")
         weights = np.ones(n) / n
 
         # Get inverse variance per asset within each cluster
@@ -280,7 +281,7 @@ class HRPAllocator:
             within /= within.sum()
             weights[mask] = cluster_weights[i] * within
 
-        return weights
+        return weights  # type: ignore[no-any-return]
 
     def _clip_weights(self, weights: dict[str, float]) -> dict[str, float]:
         """Clip weights to [min_weight, max_weight] and renormalize to 1.0."""

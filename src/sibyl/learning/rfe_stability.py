@@ -94,16 +94,14 @@ class RFEStabilitySelector:
             from sklearn.feature_selection import RFE
         except ImportError as e:
             raise ImportError(
-                "RFEStabilitySelector requires scikit-learn. "
-                "Install with: pip install scikit-learn"
+                "RFEStabilitySelector requires scikit-learn. Install with: pip install scikit-learn"
             ) from e
 
         try:
             from xgboost import XGBClassifier
         except ImportError as e:
             raise ImportError(
-                "RFEStabilitySelector requires xgboost. "
-                "Install with: pip install xgboost"
+                "RFEStabilitySelector requires xgboost. Install with: pip install xgboost"
             ) from e
 
         rng = np.random.RandomState(self._random_state)
@@ -142,7 +140,8 @@ class RFEStabilitySelector:
             except Exception:
                 logger.debug(
                     "RFE bootstrap %d/%d failed, skipping",
-                    i + 1, self._n_bootstrap,
+                    i + 1,
+                    self._n_bootstrap,
                     exc_info=True,
                 )
 
@@ -154,15 +153,15 @@ class RFEStabilitySelector:
 
         # Select features above threshold
         selected = [
-            name for name, score in stability_scores.items()
-            if score >= self._stability_threshold
+            name for name, score in stability_scores.items() if score >= self._stability_threshold
         ]
 
         logger.info(
-            "RFE stability: %d/%d features selected (threshold=%.2f, "
-            "n_bootstrap=%d)",
-            len(selected), n_features,
-            self._stability_threshold, self._n_bootstrap,
+            "RFE stability: %d/%d features selected (threshold=%.2f, n_bootstrap=%d)",
+            len(selected),
+            n_features,
+            self._stability_threshold,
+            self._n_bootstrap,
         )
 
         return RFEStabilityResult(

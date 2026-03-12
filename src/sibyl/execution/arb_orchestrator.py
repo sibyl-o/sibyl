@@ -167,7 +167,8 @@ class ArbOrchestrator:
             self._signals_submitted += len(approved)
             logger.info(
                 "arb_cycle_submitted: %d signals → %d orders",
-                len(approved), len(orders),
+                len(approved),
+                len(orders),
                 extra={
                     "signals_submitted": len(approved),
                     "orders_created": len(orders),
@@ -195,15 +196,16 @@ class ArbOrchestrator:
             if self._consecutive_failures["kalshi"] >= self._max_consecutive_failures:
                 max_f = self._max_consecutive_failures
                 logger.error(
-                    "Kalshi scanner paused — %d consecutive failures", max_f,
+                    "Kalshi scanner paused — %d consecutive failures",
+                    max_f,
                 )
                 if self._alert_manager is not None:
                     from sibyl.monitoring.alert_manager import AlertLevel
+
                     self._alert_manager.alert(
                         AlertLevel.CRITICAL,
                         "Exchange Down: Kalshi",
-                        f"Kalshi scanner failed {max_f} times "
-                        "consecutively, arb scanning paused",
+                        f"Kalshi scanner failed {max_f} times consecutively, arb scanning paused",
                     )
             return None
 
@@ -231,6 +233,7 @@ class ArbOrchestrator:
                 )
                 if self._alert_manager is not None:
                     from sibyl.monitoring.alert_manager import AlertLevel
+
                     self._alert_manager.alert(
                         AlertLevel.CRITICAL,
                         "Exchange Down: Polymarket",
@@ -330,7 +333,8 @@ class ArbOrchestrator:
             else:
                 logger.debug(
                     "Solo signal blocked by %s: %s",
-                    result.layer, result.reason,
+                    result.layer,
+                    result.reason,
                 )
 
         return approved
@@ -354,12 +358,15 @@ class ArbOrchestrator:
                         await self._executor.cancel_all(contract_id=leg.contract_id)
                         logger.info(
                             "Cancelled resting order for %s leg %s (pair %s)",
-                            leg.exchange, leg.contract_id, pair.pair_id[:8],
+                            leg.exchange,
+                            leg.contract_id,
+                            pair.pair_id[:8],
                         )
                     except Exception:
                         logger.exception(
                             "Failed to cancel %s order for pair %s",
-                            leg.exchange, pair.pair_id[:8],
+                            leg.exchange,
+                            pair.pair_id[:8],
                         )
 
             # Submit unwind signals for filled legs (exit directional exposure)
@@ -426,7 +433,8 @@ class ArbOrchestrator:
             except Exception:
                 logger.exception(
                     "Failed to unwind %s leg for pair %s",
-                    leg.exchange, pair.pair_id[:8],
+                    leg.exchange,
+                    pair.pair_id[:8],
                 )
 
     # ------------------------------------------------------------------

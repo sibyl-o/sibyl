@@ -39,9 +39,7 @@ _BaseModule = nn.Module if nn is not None else object
 
 def _check_torch() -> None:
     if torch is None:
-        raise ImportError(
-            "KANModel requires PyTorch. Install with: pip install 'sibyl[deep]'"
-        )
+        raise ImportError("KANModel requires PyTorch. Install with: pip install 'sibyl[deep]'")
 
 
 @dataclass
@@ -93,8 +91,9 @@ class _KANLinear(_BaseModule):  # type: ignore[valid-type, misc]
 
         # Uniform knot vector on [-1, 1], extended by spline_order on each side
         h = 2.0 / grid_size  # grid spacing
-        grid = torch.linspace(-1.0 - spline_order * h, 1.0 + spline_order * h,
-                              grid_size + 2 * spline_order + 1)
+        grid = torch.linspace(
+            -1.0 - spline_order * h, 1.0 + spline_order * h, grid_size + 2 * spline_order + 1
+        )
         self.register_buffer("grid", grid)
 
         # Learnable spline coefficients: (out_features, in_features, n_bases)
@@ -104,7 +103,7 @@ class _KANLinear(_BaseModule):  # type: ignore[valid-type, misc]
 
         # Residual SiLU linear path for stability
         self.residual_weight = nn.Parameter(
-            torch.randn(out_features, in_features) * (1.0 / in_features ** 0.5),
+            torch.randn(out_features, in_features) * (1.0 / in_features**0.5),
         )
 
     def _b_spline_basis(self, x: torch.Tensor) -> torch.Tensor:
@@ -135,13 +134,13 @@ class _KANLinear(_BaseModule):  # type: ignore[valid-type, misc]
         for k in range(1, self.spline_order + 1):
             # Left term: (x - grid[i]) / (grid[i+k] - grid[i]) * B_{i,k-1}
             left_num = x - grid[: n_intervals - k]
-            left_den = grid[k: n_intervals] - grid[: n_intervals - k]
+            left_den = grid[k:n_intervals] - grid[: n_intervals - k]
             left_den = left_den.clamp(min=1e-8)
             left = left_num / left_den * bases[..., :-1]
 
             # Right term: (grid[i+k+1] - x) / (grid[i+k+1] - grid[i+1]) * B_{i+1,k-1}
-            right_num = grid[k + 1: n_intervals + 1] - x
-            right_den = grid[k + 1: n_intervals + 1] - grid[1: n_intervals - k + 1]
+            right_num = grid[k + 1 : n_intervals + 1] - x
+            right_den = grid[k + 1 : n_intervals + 1] - grid[1 : n_intervals - k + 1]
             right_den = right_den.clamp(min=1e-8)
             right = right_num / right_den * bases[..., 1:]
 
@@ -195,8 +194,7 @@ class _KANNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         prev_dim = flat_dim
         for h_dim in hidden_dims:
             layers.append(
-                _KANLinear(prev_dim, h_dim, grid_size=grid_size,
-                           spline_order=spline_order),
+                _KANLinear(prev_dim, h_dim, grid_size=grid_size, spline_order=spline_order),
             )
             layers.append(nn.LayerNorm(h_dim))
             layers.append(nn.Dropout(dropout))
@@ -278,9 +276,7 @@ class KANModel:
         _check_torch()
 
         if not self._fitted:
-            raise RuntimeError(
-                "KANModel has not been trained. Call train() first."
-            )
+            raise RuntimeError("KANModel has not been trained. Call train() first.")
 
         single = X_seq.ndim == 2
         if single:

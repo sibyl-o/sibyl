@@ -46,9 +46,7 @@ except ImportError:
 def _check_torch() -> None:
     """Raise ImportError if torch is not available."""
     if torch is None:
-        raise ImportError(
-            "VAEAugmentor requires PyTorch. Install with: pip install 'sibyl[deep]'"
-        )
+        raise ImportError("VAEAugmentor requires PyTorch. Install with: pip install 'sibyl[deep]'")
 
 
 # Allow _VAENetwork to inherit from nn.Module when torch is available,
@@ -68,7 +66,7 @@ class VAEConfig:
     tail_quantile: float = 0.05
 
 
-class _VAENetwork(_BaseModule):  # type: ignore[misc]
+class _VAENetwork(_BaseModule):  # type: ignore[valid-type, misc]
     """Variational Autoencoder network.
 
     Encoder maps features to (mu, logvar) in latent space;
@@ -102,7 +100,9 @@ class _VAENetwork(_BaseModule):  # type: ignore[misc]
         return self.fc_mu(h), self.fc_logvar(h)
 
     def reparameterize(
-        self, mu: torch.Tensor, logvar: torch.Tensor,
+        self,
+        mu: torch.Tensor,
+        logvar: torch.Tensor,
     ) -> torch.Tensor:
         """Reparameterization trick: mu + eps * exp(0.5 * logvar)."""
         std = torch.exp(0.5 * logvar)
@@ -111,10 +111,11 @@ class _VAENetwork(_BaseModule):  # type: ignore[misc]
 
     def decode(self, z: torch.Tensor) -> torch.Tensor:
         """Decode latent vector to reconstructed features."""
-        return self.dec(z)
+        return self.dec(z)  # type: ignore[no-any-return]
 
     def forward(
-        self, x: torch.Tensor,
+        self,
+        x: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Forward pass returning (reconstructed, mu, logvar)."""
         mu, logvar = self.encode(x)
@@ -190,7 +191,9 @@ class VAEAugmentor:
 
         # Build network
         self._vae = _VAENetwork(
-            self._feature_dim, self.config.latent_dim, self.config.hidden_dim,
+            self._feature_dim,
+            self.config.latent_dim,
+            self.config.hidden_dim,
         )
 
         # Prepare data tensor
@@ -254,7 +257,7 @@ class VAEAugmentor:
 
         # Assign labels by sampling from the original tail label distribution
         rng = np.random.default_rng()
-        y_syn = rng.choice(self._tail_labels, size=n_samples, replace=True).astype(int)
+        y_syn = rng.choice(self._tail_labels, size=n_samples, replace=True).astype(int)  # type: ignore[arg-type]
 
         return X_syn, y_syn
 
@@ -276,9 +279,7 @@ class VAEAugmentor:
             "lr": self.config.lr,
             "beta": self.config.beta,
             "tail_quantile": self.config.tail_quantile,
-            "tail_labels": (
-                self._tail_labels.tolist() if self._tail_labels is not None else None
-            ),
+            "tail_labels": (self._tail_labels.tolist() if self._tail_labels is not None else None),
         }
         (save_dir / "vae_meta.json").write_text(json.dumps(meta))
 
@@ -305,7 +306,9 @@ class VAEAugmentor:
             aug._tail_labels = np.array(meta["tail_labels"])
 
         aug._vae = _VAENetwork(
-            aug._feature_dim, config.latent_dim, config.hidden_dim,
+            aug._feature_dim,
+            config.latent_dim,
+            config.hidden_dim,
         )
         aug._vae.load_state_dict(
             torch.load(load_dir / "vae.pt", weights_only=True),

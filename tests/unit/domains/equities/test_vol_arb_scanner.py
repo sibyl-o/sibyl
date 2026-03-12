@@ -18,53 +18,69 @@ def iv_cache(tmp_path: Path) -> Path:
     cache_dir.mkdir()
 
     # Ticker A: high VRP
-    pd.DataFrame([{
-        "date": pd.Timestamp("2026-03-05", tz="UTC"),
-        "iv_atm_30d": 0.35,
-        "iv_skew_25d": 0.10,
-        "iv_term_slope": 0.05,
-        "iv_percentile_252d": 0.85,
-        "iv_realized_spread": 0.15,  # High VRP
-        "pc_ratio_volume": 0.8,
-        "pc_ratio_oi": 0.9,
-    }]).to_parquet(cache_dir / "HIGH_VRP.parquet", index=False)
+    pd.DataFrame(
+        [
+            {
+                "date": pd.Timestamp("2026-03-05", tz="UTC"),
+                "iv_atm_30d": 0.35,
+                "iv_skew_25d": 0.10,
+                "iv_term_slope": 0.05,
+                "iv_percentile_252d": 0.85,
+                "iv_realized_spread": 0.15,  # High VRP
+                "pc_ratio_volume": 0.8,
+                "pc_ratio_oi": 0.9,
+            }
+        ]
+    ).to_parquet(cache_dir / "HIGH_VRP.parquet", index=False)
 
     # Ticker B: extreme skew
-    pd.DataFrame([{
-        "date": pd.Timestamp("2026-03-05", tz="UTC"),
-        "iv_atm_30d": 0.25,
-        "iv_skew_25d": 0.50,  # Extreme put skew
-        "iv_term_slope": 0.02,
-        "iv_percentile_252d": 0.50,
-        "iv_realized_spread": 0.05,
-        "pc_ratio_volume": 1.5,
-        "pc_ratio_oi": 1.2,
-    }]).to_parquet(cache_dir / "SKEW.parquet", index=False)
+    pd.DataFrame(
+        [
+            {
+                "date": pd.Timestamp("2026-03-05", tz="UTC"),
+                "iv_atm_30d": 0.25,
+                "iv_skew_25d": 0.50,  # Extreme put skew
+                "iv_term_slope": 0.02,
+                "iv_percentile_252d": 0.50,
+                "iv_realized_spread": 0.05,
+                "pc_ratio_volume": 1.5,
+                "pc_ratio_oi": 1.2,
+            }
+        ]
+    ).to_parquet(cache_dir / "SKEW.parquet", index=False)
 
     # Ticker C: inverted term structure
-    pd.DataFrame([{
-        "date": pd.Timestamp("2026-03-05", tz="UTC"),
-        "iv_atm_30d": 0.30,
-        "iv_skew_25d": 0.08,
-        "iv_term_slope": -0.20,  # Inverted
-        "iv_percentile_252d": 0.70,
-        "iv_realized_spread": 0.08,
-        "pc_ratio_volume": 1.0,
-        "pc_ratio_oi": 1.0,
-    }]).to_parquet(cache_dir / "INVERTED.parquet", index=False)
+    pd.DataFrame(
+        [
+            {
+                "date": pd.Timestamp("2026-03-05", tz="UTC"),
+                "iv_atm_30d": 0.30,
+                "iv_skew_25d": 0.08,
+                "iv_term_slope": -0.20,  # Inverted
+                "iv_percentile_252d": 0.70,
+                "iv_realized_spread": 0.08,
+                "pc_ratio_volume": 1.0,
+                "pc_ratio_oi": 1.0,
+            }
+        ]
+    ).to_parquet(cache_dir / "INVERTED.parquet", index=False)
 
     # Tickers D-H: normal (for z-score baseline)
     for i, name in enumerate(["NORM1", "NORM2", "NORM3", "NORM4", "NORM5"]):
-        pd.DataFrame([{
-            "date": pd.Timestamp("2026-03-05", tz="UTC"),
-            "iv_atm_30d": 0.22 + i * 0.01,
-            "iv_skew_25d": 0.05 + i * 0.01,
-            "iv_term_slope": 0.03,
-            "iv_percentile_252d": 0.40 + i * 0.05,
-            "iv_realized_spread": 0.03,
-            "pc_ratio_volume": 0.9,
-            "pc_ratio_oi": 0.95,
-        }]).to_parquet(cache_dir / f"{name}.parquet", index=False)
+        pd.DataFrame(
+            [
+                {
+                    "date": pd.Timestamp("2026-03-05", tz="UTC"),
+                    "iv_atm_30d": 0.22 + i * 0.01,
+                    "iv_skew_25d": 0.05 + i * 0.01,
+                    "iv_term_slope": 0.03,
+                    "iv_percentile_252d": 0.40 + i * 0.05,
+                    "iv_realized_spread": 0.03,
+                    "pc_ratio_volume": 0.9,
+                    "pc_ratio_oi": 0.95,
+                }
+            ]
+        ).to_parquet(cache_dir / f"{name}.parquet", index=False)
 
     return cache_dir
 

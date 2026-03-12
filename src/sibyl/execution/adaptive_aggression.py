@@ -117,7 +117,8 @@ class AdaptiveAggressionController:
     """
 
     def __init__(
-        self, config: AdaptiveAggressionConfig | None = None,
+        self,
+        config: AdaptiveAggressionConfig | None = None,
     ) -> None:
         self._config = config or AdaptiveAggressionConfig()
 
@@ -175,7 +176,9 @@ class AdaptiveAggressionController:
         return ExecutionStyle.LIMIT_BEST
 
     def _select_relative(
-        self, edge_cents: float, spread_cents: float,
+        self,
+        edge_cents: float,
+        spread_cents: float,
     ) -> ExecutionStyle:
         """Select style using edge/spread ratio thresholds."""
         if spread_cents <= 0:

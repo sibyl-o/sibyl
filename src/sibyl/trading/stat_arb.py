@@ -238,7 +238,8 @@ class StatArbStrategy(TradingStrategy):
                             "StatArb auto-locked %s to %s mode (price_var=%.4f, log_var=%.4f)",
                             pair.definition.contract_a,
                             pair._auto_locked,
-                            price_var, log_var,
+                            price_var,
+                            log_var,
                         )
 
             # Check for signal
@@ -280,53 +281,61 @@ class StatArbStrategy(TradingStrategy):
             # Buy A (expect it to rise relative to B)
             # Sell B (expect it to fall relative to A)
             if pair.price_a is not None and 1 <= pair.price_a <= 99:
-                signals.append(Signal(
-                    contract_id=pair.definition.contract_a,
-                    side=Side.YES,
-                    quantity=self._config.max_contracts_per_signal,
-                    price_cents=pair.price_a,
-                    edge_cents=abs(spread),
-                    model_prob=0.5,  # No directional view, just spread
-                    confidence=min(1.0, abs(z) / 4.0),
-                    strategy=self.name,
-                ))
+                signals.append(
+                    Signal(
+                        contract_id=pair.definition.contract_a,
+                        side=Side.YES,
+                        quantity=self._config.max_contracts_per_signal,
+                        price_cents=pair.price_a,
+                        edge_cents=int(round(abs(spread))),
+                        model_prob=0.5,  # No directional view, just spread
+                        confidence=min(1.0, abs(z) / 4.0),
+                        strategy=self.name,
+                    )
+                )
             if pair.price_b is not None and 1 <= pair.price_b <= 99:
-                signals.append(Signal(
-                    contract_id=pair.definition.contract_b,
-                    side=Side.NO,
-                    quantity=self._config.max_contracts_per_signal,
-                    price_cents=100 - pair.price_b,
-                    edge_cents=abs(spread),
-                    model_prob=0.5,
-                    confidence=min(1.0, abs(z) / 4.0),
-                    strategy=self.name,
-                ))
+                signals.append(
+                    Signal(
+                        contract_id=pair.definition.contract_b,
+                        side=Side.NO,
+                        quantity=self._config.max_contracts_per_signal,
+                        price_cents=100 - pair.price_b,
+                        edge_cents=int(round(abs(spread))),
+                        model_prob=0.5,
+                        confidence=min(1.0, abs(z) / 4.0),
+                        strategy=self.name,
+                    )
+                )
 
         elif z > self._config.z_score_threshold:
             # Spread is abnormally positive (A is expensive relative to B)
             # Sell A, Buy B
             if pair.price_a is not None and 1 <= pair.price_a <= 99:
-                signals.append(Signal(
-                    contract_id=pair.definition.contract_a,
-                    side=Side.NO,
-                    quantity=self._config.max_contracts_per_signal,
-                    price_cents=100 - pair.price_a,
-                    edge_cents=abs(spread),
-                    model_prob=0.5,
-                    confidence=min(1.0, abs(z) / 4.0),
-                    strategy=self.name,
-                ))
+                signals.append(
+                    Signal(
+                        contract_id=pair.definition.contract_a,
+                        side=Side.NO,
+                        quantity=self._config.max_contracts_per_signal,
+                        price_cents=100 - pair.price_a,
+                        edge_cents=int(round(abs(spread))),
+                        model_prob=0.5,
+                        confidence=min(1.0, abs(z) / 4.0),
+                        strategy=self.name,
+                    )
+                )
             if pair.price_b is not None and 1 <= pair.price_b <= 99:
-                signals.append(Signal(
-                    contract_id=pair.definition.contract_b,
-                    side=Side.YES,
-                    quantity=self._config.max_contracts_per_signal,
-                    price_cents=pair.price_b,
-                    edge_cents=abs(spread),
-                    model_prob=0.5,
-                    confidence=min(1.0, abs(z) / 4.0),
-                    strategy=self.name,
-                ))
+                signals.append(
+                    Signal(
+                        contract_id=pair.definition.contract_b,
+                        side=Side.YES,
+                        quantity=self._config.max_contracts_per_signal,
+                        price_cents=pair.price_b,
+                        edge_cents=int(round(abs(spread))),
+                        model_prob=0.5,
+                        confidence=min(1.0, abs(z) / 4.0),
+                        strategy=self.name,
+                    )
+                )
 
         if signals:
             self._stats["signals_generated"] += len(signals)
@@ -349,11 +358,9 @@ class StatArbStrategy(TradingStrategy):
             return None
         arr = list(d)
         mean = sum(arr) / len(arr)
-        return sum((x - mean) ** 2 for x in arr) / (len(arr) - 1)
+        return sum((x - mean) ** 2 for x in arr) / (len(arr) - 1)  # type: ignore[no-any-return]
 
-    def _extract_price(
-        self, market_data: MarketData, orderbook: OrderBook | None
-    ) -> int | None:
+    def _extract_price(self, market_data: MarketData, orderbook: OrderBook | None) -> int | None:
         """Extract best price from market data."""
         if orderbook is not None and orderbook.mid_price_cents is not None:
             return int(orderbook.mid_price_cents)

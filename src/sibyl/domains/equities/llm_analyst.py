@@ -45,68 +45,167 @@ except ImportError:
 # Keyword dictionaries for heuristic fallback
 # ---------------------------------------------------------------------------
 
-_MOAT_KEYWORDS = frozenset({
-    "competitive advantage", "switching costs", "network effect",
-    "network effects", "economies of scale", "barrier to entry",
-    "barriers to entry", "brand loyalty", "patent", "patents",
-    "proprietary", "intangible", "pricing power", "cost advantage",
-    "efficient scale", "toll bridge", "dominant", "market leader",
-})
+_MOAT_KEYWORDS = frozenset(
+    {
+        "competitive advantage",
+        "switching costs",
+        "network effect",
+        "network effects",
+        "economies of scale",
+        "barrier to entry",
+        "barriers to entry",
+        "brand loyalty",
+        "patent",
+        "patents",
+        "proprietary",
+        "intangible",
+        "pricing power",
+        "cost advantage",
+        "efficient scale",
+        "toll bridge",
+        "dominant",
+        "market leader",
+    }
+)
 
-_RISK_KEYWORDS = frozenset({
-    "litigation", "lawsuit", "regulatory", "investigation",
-    "subpoena", "material weakness", "going concern", "default",
-    "covenant", "impairment", "restructuring", "downgrade",
-    "concentration risk", "cybersecurity", "data breach",
-    "product recall", "class action", "sec inquiry",
-})
+_RISK_KEYWORDS = frozenset(
+    {
+        "litigation",
+        "lawsuit",
+        "regulatory",
+        "investigation",
+        "subpoena",
+        "material weakness",
+        "going concern",
+        "default",
+        "covenant",
+        "impairment",
+        "restructuring",
+        "downgrade",
+        "concentration risk",
+        "cybersecurity",
+        "data breach",
+        "product recall",
+        "class action",
+        "sec inquiry",
+    }
+)
 
-_GROWTH_KEYWORDS = frozenset({
-    "revenue growth", "expanding", "new market", "new product",
-    "strong demand", "backlog", "pipeline", "tam", "total addressable",
-    "accelerating", "outperform", "beat", "exceeded expectations",
-    "raised guidance", "upgraded", "momentum",
-})
+_GROWTH_KEYWORDS = frozenset(
+    {
+        "revenue growth",
+        "expanding",
+        "new market",
+        "new product",
+        "strong demand",
+        "backlog",
+        "pipeline",
+        "tam",
+        "total addressable",
+        "accelerating",
+        "outperform",
+        "beat",
+        "exceeded expectations",
+        "raised guidance",
+        "upgraded",
+        "momentum",
+    }
+)
 
-_DECLINE_KEYWORDS = frozenset({
-    "revenue decline", "declining", "headwind", "contraction",
-    "missed", "below expectations", "lowered guidance", "downgraded",
-    "market share loss", "customer churn", "pricing pressure",
-})
+_DECLINE_KEYWORDS = frozenset(
+    {
+        "revenue decline",
+        "declining",
+        "headwind",
+        "contraction",
+        "missed",
+        "below expectations",
+        "lowered guidance",
+        "downgraded",
+        "market share loss",
+        "customer churn",
+        "pricing pressure",
+    }
+)
 
 _CATALYST_KEYWORDS = {
-    "product_launch": frozenset({
-        "launch", "release", "new product", "fda approval",
-        "rollout", "unveil", "introduce",
-    }),
-    "M_and_A": frozenset({
-        "acquisition", "merger", "acquire", "takeover", "buyout",
-        "deal", "transaction",
-    }),
-    "restructuring": frozenset({
-        "restructuring", "layoff", "cost cutting", "spinoff",
-        "spin-off", "divestiture", "reorganization",
-    }),
-    "regulatory": frozenset({
-        "regulatory", "regulation", "compliance", "antitrust",
-        "fda", "sec", "ftc", "doj",
-    }),
-    "earnings": frozenset({
-        "earnings", "quarterly results", "guidance", "outlook",
-        "profit", "revenue surprise",
-    }),
+    "product_launch": frozenset(
+        {
+            "launch",
+            "release",
+            "new product",
+            "fda approval",
+            "rollout",
+            "unveil",
+            "introduce",
+        }
+    ),
+    "M_and_A": frozenset(
+        {
+            "acquisition",
+            "merger",
+            "acquire",
+            "takeover",
+            "buyout",
+            "deal",
+            "transaction",
+        }
+    ),
+    "restructuring": frozenset(
+        {
+            "restructuring",
+            "layoff",
+            "cost cutting",
+            "spinoff",
+            "spin-off",
+            "divestiture",
+            "reorganization",
+        }
+    ),
+    "regulatory": frozenset(
+        {
+            "regulatory",
+            "regulation",
+            "compliance",
+            "antitrust",
+            "fda",
+            "sec",
+            "ftc",
+            "doj",
+        }
+    ),
+    "earnings": frozenset(
+        {
+            "earnings",
+            "quarterly results",
+            "guidance",
+            "outlook",
+            "profit",
+            "revenue surprise",
+        }
+    ),
 }
 
-_RECURRING_KEYWORDS = frozenset({
-    "subscription", "recurring", "saas", "arr", "mrr",
-    "contract revenue", "recurring revenue", "retention rate",
-    "net dollar retention", "nrr",
-})
+_RECURRING_KEYWORDS = frozenset(
+    {
+        "subscription",
+        "recurring",
+        "saas",
+        "arr",
+        "mrr",
+        "contract revenue",
+        "recurring revenue",
+        "retention rate",
+        "net dollar retention",
+        "nrr",
+    }
+)
 
 
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
+
 
 @dataclass
 class ClaudeEquityAnalystConfig:
@@ -123,6 +222,7 @@ class ClaudeEquityAnalystConfig:
 # ---------------------------------------------------------------------------
 # Analyst
 # ---------------------------------------------------------------------------
+
 
 class ClaudeEquityAnalyst:
     """Analyze SEC filings + news using Claude to produce investment signals.
@@ -146,11 +246,7 @@ class ClaudeEquityAnalyst:
         # Resolve API key from config or environment
         api_key = self._config.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
 
-        self._use_llm = (
-            self._config.enabled
-            and _HAS_ANTHROPIC
-            and bool(api_key)
-        )
+        self._use_llm = self._config.enabled and _HAS_ANTHROPIC and bool(api_key)
         self._client = None
         if self._use_llm:
             self._client = anthropic.Anthropic(api_key=api_key)
@@ -198,25 +294,19 @@ class ClaudeEquityAnalyst:
         if self._use_llm and self._client is not None:
             if self._budget and not self._budget.can_spend(self.estimated_cost_usd):
                 logger.warning("LLM budget exhausted, heuristic fallback for %s", ticker)
-                analysis = self._analyze_heuristic(
-                    ticker, filing_text, news_text, fundamentals
-                )
+                analysis = self._analyze_heuristic(ticker, filing_text, news_text, fundamentals)
             elif not self._cache.record_cost(self.estimated_cost_usd):
                 logger.warning(
                     "Daily cost budget exceeded, falling back to heuristic for %s",
                     ticker,
                 )
-                analysis = self._analyze_heuristic(
-                    ticker, filing_text, news_text, fundamentals
-                )
+                analysis = self._analyze_heuristic(ticker, filing_text, news_text, fundamentals)
             else:
                 analysis = self._analyze_with_claude(
                     ticker, filing_text, news_text, fundamentals, company_name
                 )
         else:
-            analysis = self._analyze_heuristic(
-                ticker, filing_text, news_text, fundamentals
-            )
+            analysis = self._analyze_heuristic(ticker, filing_text, news_text, fundamentals)
 
         # 4. Cache and return
         self._cache.set(ticker, analysis)
@@ -289,9 +379,7 @@ class ClaudeEquityAnalyst:
                 ticker,
                 exc_info=True,
             )
-            return self._analyze_heuristic(
-                ticker, filing_text, news_text, fundamentals
-            )
+            return self._analyze_heuristic(ticker, filing_text, news_text, fundamentals)
 
     def _run_claude_analysis(
         self,
@@ -348,12 +436,8 @@ class ClaudeEquityAnalyst:
             revenue_quality=_clamp01(data.get("revenue_quality", 0.5)),
             growth_trajectory=_clamp01(data.get("growth_trajectory", 0.5)),
             risk_severity=_clamp01(data.get("risk_severity", 0.5)),
-            accounting_red_flags=_clamp01(
-                data.get("accounting_red_flags", 0.3)
-            ),
-            forward_guidance_confidence=_clamp01(
-                data.get("forward_guidance_confidence", 0.5)
-            ),
+            accounting_red_flags=_clamp01(data.get("accounting_red_flags", 0.3)),
+            forward_guidance_confidence=_clamp01(data.get("forward_guidance_confidence", 0.5)),
             competitive_position_delta=max(
                 -1.0, min(1.0, float(data.get("competitive_position_delta", 0.0)))
             ),
@@ -364,12 +448,8 @@ class ClaudeEquityAnalyst:
                 else "other"
             ),
             sector_tailwind=_clamp01(data.get("sector_tailwind", 0.5)),
-            valuation_attractiveness=_clamp01(
-                data.get("valuation_attractiveness", 0.5)
-            ),
-            overall_conviction=_clamp01(
-                data.get("overall_conviction", 0.5)
-            ),
+            valuation_attractiveness=_clamp01(data.get("valuation_attractiveness", 0.5)),
+            overall_conviction=_clamp01(data.get("overall_conviction", 0.5)),
             reasoning=str(data.get("reasoning", ""))[:500],
             analyzed_at=now,
             prompt_version=PROMPT_VERSION,
@@ -395,7 +475,9 @@ class ClaudeEquityAnalyst:
                 response.usage.output_tokens,
             )
             self._budget.record_spend(
-                cost, module="equity_analyst", model=self._config.model,
+                cost,
+                module="equity_analyst",
+                model=self._config.model,
                 tokens_in=response.usage.input_tokens,
                 tokens_out=response.usage.output_tokens,
             )
@@ -435,9 +517,7 @@ class ClaudeEquityAnalyst:
         # Revenue quality: check fundamentals for recurring revenue
         recurring_pct = fundamentals.get("recurring_pct", 0.0)
         recurring_hits = sum(1 for kw in _RECURRING_KEYWORDS if kw in combined)
-        revenue_quality = _clamp01(
-            0.3 + float(recurring_pct) * 0.005 + recurring_hits * 0.06
-        )
+        revenue_quality = _clamp01(0.3 + float(recurring_pct) * 0.005 + recurring_hits * 0.06)
 
         # Growth trajectory: fundamentals revenue_growth + keyword signals
         revenue_growth = fundamentals.get("revenue_growth", 0.0)
@@ -458,9 +538,7 @@ class ClaudeEquityAnalyst:
         forward_guidance_confidence = 0.5
 
         # Competitive position delta: growth vs decline keyword balance
-        competitive_position_delta = max(
-            -1.0, min(1.0, (growth_hits - decline_hits) * 0.1)
-        )
+        competitive_position_delta = max(-1.0, min(1.0, (growth_hits - decline_hits) * 0.1))
 
         # Catalyst detection
         catalyst_present = False
@@ -501,7 +579,7 @@ class ClaudeEquityAnalyst:
             moat_durability,
             revenue_quality,
             growth_trajectory,
-            1.0 - risk_severity,       # Invert: low risk -> high conviction
+            1.0 - risk_severity,  # Invert: low risk -> high conviction
             1.0 - accounting_red_flags,
             forward_guidance_confidence,
             sector_tailwind,
@@ -535,6 +613,7 @@ class ClaudeEquityAnalyst:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _clamp01(value: float) -> float:
     """Clamp a float to [0.0, 1.0]."""

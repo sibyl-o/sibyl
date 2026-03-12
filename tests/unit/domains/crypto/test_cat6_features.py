@@ -30,14 +30,16 @@ def _make_prices(n: int = 100, base: float = 50.0) -> pd.DataFrame:
     dates = pd.date_range("2024-01-01", periods=n, freq="D", tz="UTC")
     close = base + np.cumsum(rng.normal(0, 0.5, n))
     close = np.clip(close, 1, 99)
-    return pd.DataFrame({
-        "timestamp": dates,
-        "open": close - 0.3,
-        "high": close + 1.0,
-        "low": close - 1.0,
-        "close": close,
-        "volume": rng.uniform(100, 1000, n),
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": dates,
+            "open": close - 0.3,
+            "high": close + 1.0,
+            "low": close - 1.0,
+            "close": close,
+            "volume": rng.uniform(100, 1000, n),
+        }
+    )
 
 
 def _make_meta() -> ContractMetadata:
@@ -62,10 +64,13 @@ class TestCat6FeatureNames:
     def test_new_features_in_feature_names(self, extractor):
         names = extractor.feature_names()
         expected = [
-            "hour_utc_22_to_24", "hour_of_week",
-            "logit_price", "logit_return",
+            "hour_utc_22_to_24",
+            "hour_of_week",
+            "logit_price",
+            "logit_return",
             "days_to_month_end",
-            "days_to_us_holiday", "btc_at_5d_high",
+            "days_to_us_holiday",
+            "btc_at_5d_high",
             "days_to_btc_futures_expiry",
             "cross_asset_stress_flag",
         ]

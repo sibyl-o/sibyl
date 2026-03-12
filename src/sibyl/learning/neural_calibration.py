@@ -36,8 +36,7 @@ def _check_torch() -> None:
     """Raise ImportError if torch is not available."""
     if torch is None:
         raise ImportError(
-            "Neural calibration fit() requires PyTorch. "
-            "Install with: pip install 'sibyl[deep]'"
+            "Neural calibration fit() requires PyTorch. Install with: pip install 'sibyl[deep]'"
         )
 
 
@@ -73,7 +72,8 @@ class TemperatureScaler:
 
     def __init__(self, initial_temperature: float = 1.0) -> None:
         self.temperature: float = max(
-            self.T_MIN, min(self.T_MAX, initial_temperature),
+            self.T_MIN,
+            min(self.T_MAX, initial_temperature),
         )
 
     def fit(
@@ -115,7 +115,9 @@ class TemperatureScaler:
 
         # Temperature as a learnable parameter (in log-space for positivity)
         log_T = torch.tensor(
-            math.log(self.temperature), dtype=torch.float64, requires_grad=True,
+            math.log(self.temperature),
+            dtype=torch.float64,
+            requires_grad=True,
         )
 
         optimizer = torch.optim.LBFGS([log_T], lr=lr, max_iter=max_iter)
@@ -125,7 +127,8 @@ class TemperatureScaler:
             T = torch.exp(log_T)
             scaled_logits = logits_t / T
             loss = torch.nn.functional.binary_cross_entropy_with_logits(
-                scaled_logits, labels_t,
+                scaled_logits,
+                labels_t,
             )
             loss.backward()
             return loss

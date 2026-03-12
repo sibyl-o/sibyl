@@ -39,7 +39,8 @@ class TestPCAInDistribution:
         rng = np.random.RandomState(99)
         features = {f"f{i}": float(rng.randn()) for i in range(5)}
         checker = FeatureHealthChecker(
-            pca_detector=detector, pca_feature_names=FEATURE_NAMES,
+            pca_detector=detector,
+            pca_feature_names=FEATURE_NAMES,
         )
         result = checker.check_features(features)
         assert result.pca_drift_detected is False
@@ -50,7 +51,8 @@ class TestPCAOutOfDistribution:
         detector = _make_detector()
         features = {f"f{i}": 1000.0 for i in range(5)}
         checker = FeatureHealthChecker(
-            pca_detector=detector, pca_feature_names=FEATURE_NAMES,
+            pca_detector=detector,
+            pca_feature_names=FEATURE_NAMES,
         )
         result = checker.check_features(features)
         assert result.pca_drift_detected is True
@@ -77,7 +79,8 @@ class TestPCAFeatureOrdering:
         names = ["a", "b", "c"]
         features = {"a": 0.1, "b": 0.2, "c": 0.3}
         checker = FeatureHealthChecker(
-            pca_detector=detector, pca_feature_names=names,
+            pca_detector=detector,
+            pca_feature_names=names,
         )
         result = checker.check_features(features)
         # In distribution, should not drift
@@ -88,7 +91,8 @@ class TestPCAFeatureOrdering:
         names = ["a", "b", "c"]
         features = {"a": 0.1}  # b, c missing → default to 0.0
         checker = FeatureHealthChecker(
-            pca_detector=detector, pca_feature_names=names,
+            pca_detector=detector,
+            pca_feature_names=names,
         )
         result = checker.check_features(features)
         assert isinstance(result.pca_drift_detected, bool)
@@ -97,6 +101,7 @@ class TestPCAFeatureOrdering:
 class TestPCACheckFailsGracefully:
     def test_exception_in_detector_does_not_raise(self):
         """If PCA check fails, it should be silently ignored."""
+
         class BrokenDetector:
             def check(self, X):
                 raise RuntimeError("boom")
@@ -112,7 +117,8 @@ class TestPCACheckFailsGracefully:
     def test_empty_feature_names_skips_check(self):
         detector = _make_detector()
         checker = FeatureHealthChecker(
-            pca_detector=detector, pca_feature_names=[],
+            pca_detector=detector,
+            pca_feature_names=[],
         )
         result = checker.check_features({"a": 1.0})
         assert result.pca_drift_detected is False

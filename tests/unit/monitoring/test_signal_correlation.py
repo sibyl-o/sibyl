@@ -144,7 +144,9 @@ class TestSignalCorrelationMonitor:
 
     def test_strong_signal_not_degraded(self) -> None:
         cfg = SignalCorrelationConfig(
-            window=50, min_observations=10, pearson_threshold=0.15,
+            window=50,
+            min_observations=10,
+            pearson_threshold=0.15,
         )
         mon = SignalCorrelationMonitor(config=cfg)
         # High prob → True, low prob → False = strong signal
@@ -160,11 +162,14 @@ class TestSignalCorrelationMonitor:
 
     def test_random_signal_is_degraded(self) -> None:
         cfg = SignalCorrelationConfig(
-            window=100, min_observations=10, pearson_threshold=0.15,
+            window=100,
+            min_observations=10,
+            pearson_threshold=0.15,
         )
         mon = SignalCorrelationMonitor(config=cfg)
         # Random predictions — correlation ≈ 0
         import random
+
         random.seed(42)
         for _ in range(50):
             mon.on_settlement(_event(random.random(), random.random() > 0.5))
@@ -176,11 +181,14 @@ class TestSignalCorrelationMonitor:
     def test_alert_manager_called_on_degradation(self) -> None:
         mock_am = MagicMock()
         cfg = SignalCorrelationConfig(
-            window=50, min_observations=5, pearson_threshold=0.90,
+            window=50,
+            min_observations=5,
+            pearson_threshold=0.90,
         )
         mon = SignalCorrelationMonitor(config=cfg, alert_manager=mock_am)
         # Mediocre signal with varying predictions — pearson will be below 0.90
         import random
+
         random.seed(99)
         for i in range(20):
             # Predictions weakly correlated with outcomes
@@ -191,7 +199,8 @@ class TestSignalCorrelationMonitor:
 
     def test_no_alert_without_alert_manager(self) -> None:
         cfg = SignalCorrelationConfig(
-            min_observations=5, pearson_threshold=0.99,
+            min_observations=5,
+            pearson_threshold=0.99,
         )
         mon = SignalCorrelationMonitor(config=cfg)
         for i in range(10):
@@ -224,7 +233,7 @@ class TestSignalCorrelationMonitor:
         cfg = SignalCorrelationConfig(
             min_observations=5,
             pearson_threshold=0.0,  # don't trigger on pearson
-            brier_threshold=0.10,   # very strict brier
+            brier_threshold=0.10,  # very strict brier
         )
         mon = SignalCorrelationMonitor(config=cfg)
         # Bad calibration: predict 0.8 but outcome is always False

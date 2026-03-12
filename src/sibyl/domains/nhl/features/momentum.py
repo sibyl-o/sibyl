@@ -89,8 +89,7 @@ class MomentumFeatureExtractor:
         # Completed games before this game
         if "game_state" in df.columns:
             completed = df[
-                df["game_state"].str.upper().isin(["FINAL", "OFF"])
-                & (df[gd_col] < game_date)
+                df["game_state"].str.upper().isin(["FINAL", "OFF"]) & (df[gd_col] < game_date)
             ]
         else:
             completed = df[df[gd_col] < game_date]
@@ -149,8 +148,8 @@ class MomentumFeatureExtractor:
             ga = float(tg["ga"].sum())
             if gf <= 0 and ga <= 0:
                 return nan
-            gf_p = gf ** _PYTH_EXP
-            ga_p = ga ** _PYTH_EXP
+            gf_p = gf**_PYTH_EXP
+            ga_p = ga**_PYTH_EXP
             denom = gf_p + ga_p
             if denom <= 0:
                 return nan

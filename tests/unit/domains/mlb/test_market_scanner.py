@@ -100,19 +100,22 @@ class TestClassifyGroup:
 
     def test_title_fallback_futures(self):
         group = MLBMarketScanner._classify_group(
-            "UNKNOWN-TICKER", "World Series winner 2026",
+            "UNKNOWN-TICKER",
+            "World Series winner 2026",
         )
         assert group == "futures"
 
     def test_title_fallback_game(self):
         group = MLBMarketScanner._classify_group(
-            "UNKNOWN-TICKER", "NYY -1.5 spread vs BOS",
+            "UNKNOWN-TICKER",
+            "NYY -1.5 spread vs BOS",
         )
         assert group == "game"
 
     def test_unknown_fallback(self):
         group = MLBMarketScanner._classify_group(
-            "UNKNOWN-TICKER", "Something else entirely",
+            "UNKNOWN-TICKER",
+            "Something else entirely",
         )
         assert group == "unknown"
 
@@ -125,16 +128,16 @@ class TestClassifyGroup:
 class TestScan:
     @pytest.mark.asyncio
     async def test_scan_aggregates_across_series(
-        self, mock_client, scanner,
+        self,
+        mock_client,
+        scanner,
     ):
         """Scan searches the KXMLB series ticker."""
         event = _make_event("KXMLB-26", "KXMLB")
         market = _make_market("KXMLB-26-WIN-NYY", "KXMLB-26")
 
         mock_client.get_events = AsyncMock(
-            side_effect=lambda **kw: (
-                [event] if kw.get("series_ticker") == "KXMLB" else []
-            ),
+            side_effect=lambda **kw: [event] if kw.get("series_ticker") == "KXMLB" else [],
         )
         mock_client.get_markets = AsyncMock(return_value=[market])
 

@@ -17,8 +17,10 @@ def _make_registry(prob: float = 0.65, lead_days: int = 2) -> MagicMock:
     metadata.domain = "weather"
     metadata.contract_type = "daily_high"
     metadata.extra = {
-        "city": "CHI", "target_date": "2026-01-15",
-        "threshold": 35, "year": 2026,
+        "city": "CHI",
+        "target_date": "2026-01-15",
+        "threshold": 35,
+        "year": 2026,
         "game_key": "2026-01-15-CHI-daily_high-35",
     }
     registry.parse_contract.return_value = metadata

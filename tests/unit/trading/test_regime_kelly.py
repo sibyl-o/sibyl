@@ -39,17 +39,25 @@ class TestRegimeKellyDirectional:
         """Regime 0 (bull) uses higher cap → more aggressive sizing."""
         # Small bankroll + high max to avoid max_contracts ceiling masking regime diff
         strat = self._make_strategy(
-            caps=self.REGIME_CAPS, bankroll_cents=5_000, max_contracts_per_signal=1000,
+            caps=self.REGIME_CAPS,
+            bankroll_cents=5_000,
+            max_contracts_per_signal=1000,
         )
         qty = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 0.0},
         )
         strat_bear = self._make_strategy(
-            caps=self.REGIME_CAPS, bankroll_cents=5_000, max_contracts_per_signal=1000,
+            caps=self.REGIME_CAPS,
+            bankroll_cents=5_000,
+            max_contracts_per_signal=1000,
         )
         qty_bear = strat_bear._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 2.0},
         )
         assert qty > qty_bear > 0
@@ -58,15 +66,21 @@ class TestRegimeKellyDirectional:
         """Regime 1 (neutral) uses mid-range cap."""
         strat = self._make_strategy(caps=self.REGIME_CAPS)
         qty_neutral = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 1.0},
         )
         qty_bull = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 0.0},
         )
         qty_bear = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 2.0},
         )
         # Bull > neutral > bear
@@ -76,7 +90,9 @@ class TestRegimeKellyDirectional:
         """Regime 2 (bear) should produce smallest position."""
         strat = self._make_strategy(caps=self.REGIME_CAPS)
         qty = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 2.0},
         )
         assert qty > 0  # Still trades, just smaller
@@ -85,13 +101,17 @@ class TestRegimeKellyDirectional:
         """When hmm_regime is NaN, use static kelly_fraction_cap."""
         strat = self._make_strategy(caps=self.REGIME_CAPS)
         qty_nan = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": float("nan")},
         )
         # Compare with no regime caps (static cap)
         strat_static = self._make_strategy(caps=None)
         qty_static = strat_static._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": float("nan")},
         )
         assert qty_nan == qty_static
@@ -100,12 +120,16 @@ class TestRegimeKellyDirectional:
         """When hmm_regime not in full_output, use static cap."""
         strat = self._make_strategy(caps=self.REGIME_CAPS)
         qty = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={},
         )
         strat_static = self._make_strategy(caps=None)
         qty_static = strat_static._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={},
         )
         assert qty == qty_static
@@ -114,7 +138,9 @@ class TestRegimeKellyDirectional:
         """When full_output is None, regime caps not applied."""
         strat = self._make_strategy(caps=self.REGIME_CAPS)
         qty = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output=None,
         )
         assert qty > 0
@@ -123,7 +149,9 @@ class TestRegimeKellyDirectional:
         """When regime_kelly_caps=None, use static kelly_fraction_cap (backwards compat)."""
         strat = self._make_strategy(caps=None, kelly_fraction_cap=0.25)
         qty = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 0.0},
         )
         assert qty > 0
@@ -133,13 +161,17 @@ class TestRegimeKellyDirectional:
         caps = {0: 0.30, 1: 0.20}  # Missing regime 2
         strat = self._make_strategy(caps=caps, kelly_fraction_cap=0.25)
         qty = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 2.0},
         )
         # Should use static kelly_fraction_cap=0.25 (not fail)
         strat_static = self._make_strategy(caps=None, kelly_fraction_cap=0.25)
         qty_static = strat_static._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 2.0},
         )
         assert qty == qty_static
@@ -148,7 +180,9 @@ class TestRegimeKellyDirectional:
         """Regime as int (not float) also works."""
         strat = self._make_strategy(caps=self.REGIME_CAPS)
         qty = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 0},  # int, not float
         )
         assert qty > 0
@@ -160,7 +194,9 @@ class TestRegimeKellyDirectional:
             max_contracts_per_signal=1000,
         )
         qty_bull = strat._compute_quantity(
-            model_prob=0.90, price_cents=50, meta_prob=1.0,
+            model_prob=0.90,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 0.0},
         )
         strat2 = self._make_strategy(
@@ -168,7 +204,9 @@ class TestRegimeKellyDirectional:
             max_contracts_per_signal=1000,
         )
         qty_bear = strat2._compute_quantity(
-            model_prob=0.90, price_cents=50, meta_prob=1.0,
+            model_prob=0.90,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 2.0},
         )
         # Bull cap (0.50) should allow ~5x more than bear cap (0.10)
@@ -198,17 +236,25 @@ class TestRegimeKellyHybrid:
     def test_bull_vs_bear_regime(self):
         """Bull regime allows larger positions than bear regime."""
         strat = self._make_strategy(
-            caps=self.REGIME_CAPS, bankroll_cents=5_000, max_directional_contracts=1000,
+            caps=self.REGIME_CAPS,
+            bankroll_cents=5_000,
+            max_directional_contracts=1000,
         )
         qty_bull = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 0.0},
         )
         strat2 = self._make_strategy(
-            caps=self.REGIME_CAPS, bankroll_cents=5_000, max_directional_contracts=1000,
+            caps=self.REGIME_CAPS,
+            bankroll_cents=5_000,
+            max_directional_contracts=1000,
         )
         qty_bear = strat2._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 2.0},
         )
         assert qty_bull > qty_bear
@@ -217,12 +263,16 @@ class TestRegimeKellyHybrid:
         """NaN regime falls back to static cap."""
         strat = self._make_strategy(caps=self.REGIME_CAPS)
         qty = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": float("nan")},
         )
         strat_static = self._make_strategy(caps=None)
         qty_static = strat_static._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": float("nan")},
         )
         assert qty == qty_static
@@ -231,7 +281,9 @@ class TestRegimeKellyHybrid:
         """No regime caps → static kelly_fraction_cap used."""
         strat = self._make_strategy(caps=None, kelly_fraction_cap=0.25)
         qty = strat._compute_quantity(
-            model_prob=0.80, price_cents=50, meta_prob=1.0,
+            model_prob=0.80,
+            price_cents=50,
+            meta_prob=1.0,
             full_output={"hmm_regime": 1.0},
         )
         assert qty > 0
@@ -251,7 +303,9 @@ class TestRegimeRadiusScaling:
         """Bull regime (0) scales radius down → more aggressive."""
         r_base = estimate_radius(default_radius=0.05)
         r_bull = estimate_radius(
-            default_radius=0.05, hmm_regime=0, regime_multipliers=self.REGIME_MULTS,
+            default_radius=0.05,
+            hmm_regime=0,
+            regime_multipliers=self.REGIME_MULTS,
         )
         assert r_bull < r_base
 
@@ -259,7 +313,9 @@ class TestRegimeRadiusScaling:
         """Bear regime (2) scales radius up → more conservative."""
         r_base = estimate_radius(default_radius=0.05)
         r_bear = estimate_radius(
-            default_radius=0.05, hmm_regime=2, regime_multipliers=self.REGIME_MULTS,
+            default_radius=0.05,
+            hmm_regime=2,
+            regime_multipliers=self.REGIME_MULTS,
         )
         assert r_bear > r_base
 
@@ -267,7 +323,9 @@ class TestRegimeRadiusScaling:
         """Neutral regime (1) with multiplier=1.0 → no change."""
         r_base = estimate_radius(default_radius=0.05)
         r_neutral = estimate_radius(
-            default_radius=0.05, hmm_regime=1, regime_multipliers=self.REGIME_MULTS,
+            default_radius=0.05,
+            hmm_regime=1,
+            regime_multipliers=self.REGIME_MULTS,
         )
         assert abs(r_neutral - r_base) < 1e-9
 
@@ -285,7 +343,9 @@ class TestRegimeRadiusScaling:
         """None regime → no scaling applied."""
         r_base = estimate_radius(default_radius=0.05)
         r_none = estimate_radius(
-            default_radius=0.05, hmm_regime=None, regime_multipliers=self.REGIME_MULTS,
+            default_radius=0.05,
+            hmm_regime=None,
+            regime_multipliers=self.REGIME_MULTS,
         )
         assert abs(r_none - r_base) < 1e-9
 
@@ -293,7 +353,9 @@ class TestRegimeRadiusScaling:
         """None multipliers dict → no scaling applied."""
         r_base = estimate_radius(default_radius=0.05)
         r = estimate_radius(
-            default_radius=0.05, hmm_regime=0, regime_multipliers=None,
+            default_radius=0.05,
+            hmm_regime=0,
+            regime_multipliers=None,
         )
         assert abs(r - r_base) < 1e-9
 
@@ -311,8 +373,10 @@ class TestRegimeRadiusScaling:
         """Regime scaling applies on top of Venn-ABERS-derived radius."""
         estimate_radius(prob_lower=0.55, prob_upper=0.65)  # 0.05
         r_bear = estimate_radius(
-            prob_lower=0.55, prob_upper=0.65,
-            hmm_regime=2, regime_multipliers=self.REGIME_MULTS,
+            prob_lower=0.55,
+            prob_upper=0.65,
+            hmm_regime=2,
+            regime_multipliers=self.REGIME_MULTS,
         )
         assert abs(r_bear - 0.05 * 1.5) < 1e-9
 

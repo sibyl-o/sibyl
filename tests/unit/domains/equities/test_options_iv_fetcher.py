@@ -63,14 +63,10 @@ def _make_chain(spot: float = 100.0) -> tuple[list, list, dict]:
     snapshots = {}
     for c in calls:
         iv = 0.25 if c.strike_price == 100.0 else 0.28
-        snapshots[c.symbol] = MockSnapshot(
-            c.symbol, iv, volume=1000, open_interest=5000
-        )
+        snapshots[c.symbol] = MockSnapshot(c.symbol, iv, volume=1000, open_interest=5000)
     for p in puts:
         iv = 0.30 if p.strike_price == 95.0 else 0.26
-        snapshots[p.symbol] = MockSnapshot(
-            p.symbol, iv, volume=800, open_interest=4000
-        )
+        snapshots[p.symbol] = MockSnapshot(p.symbol, iv, volume=800, open_interest=4000)
 
     return calls, puts, snapshots
 
@@ -84,18 +80,14 @@ class TestOptionsIVFetcher:
     def test_empty_when_no_client(self) -> None:
         fetcher = OptionsIVFetcher()
         # Can't fetch without client, but compute_features_from_prices works
-        prices = pd.DataFrame({
-            "close": np.random.default_rng(42).uniform(90, 110, 30)
-        })
+        prices = pd.DataFrame({"close": np.random.default_rng(42).uniform(90, 110, 30)})
         result = OptionsIVFetcher.compute_features_from_prices(prices)
         assert "realized_vol_21d" in result
         assert not np.isnan(result["realized_vol_21d"])
 
     def test_realized_vol_from_prices(self) -> None:
         rng = np.random.default_rng(42)
-        prices = pd.DataFrame({
-            "close": 100.0 + np.cumsum(rng.standard_normal(60) * 0.5)
-        })
+        prices = pd.DataFrame({"close": 100.0 + np.cumsum(rng.standard_normal(60) * 0.5)})
         result = OptionsIVFetcher.compute_features_from_prices(prices)
         vol = result["realized_vol_21d"]
         # Annualized vol should be reasonable (5-50%)
@@ -116,9 +108,7 @@ class TestOptionsIVFetcher:
         mock_client.get_options_snapshot = AsyncMock(return_value=snapshots)
         fetcher._client = mock_client
 
-        result = await fetcher.fetch_iv_features(
-            "X", spot_price=100.0, realized_vol_21d=0.20
-        )
+        result = await fetcher.fetch_iv_features("X", spot_price=100.0, realized_vol_21d=0.20)
 
         # ATM IV should be ~0.25 (the 100-strike call IV)
         assert not np.isnan(result["iv_atm_30d"])
@@ -154,9 +144,7 @@ class TestOptionsIVFetcher:
 
         # Provide IV history where current IV is above most
         iv_history = [0.15, 0.18, 0.20, 0.22, 0.24]
-        result = await fetcher.fetch_iv_features(
-            "X", spot_price=100.0, iv_history=iv_history
-        )
+        result = await fetcher.fetch_iv_features("X", spot_price=100.0, iv_history=iv_history)
         # Current ATM IV ~0.25 is above all 5 history values
         assert result["iv_percentile_252d"] >= 0.8
 

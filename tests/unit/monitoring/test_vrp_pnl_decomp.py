@@ -67,12 +67,16 @@ class TestVRPPnLDecomposer:
         """Higher gamma should amplify P&L."""
         d = VRPPnLDecomposer()
         r1 = d.decompose(
-            implied_vols=np.array([0.25]), realized_vols=np.array([0.15]),
-            spot_prices=np.array([400.0]), gamma=0.01,
+            implied_vols=np.array([0.25]),
+            realized_vols=np.array([0.15]),
+            spot_prices=np.array([400.0]),
+            gamma=0.01,
         )
         r2 = d.decompose(
-            implied_vols=np.array([0.25]), realized_vols=np.array([0.15]),
-            spot_prices=np.array([400.0]), gamma=0.04,
+            implied_vols=np.array([0.25]),
+            realized_vols=np.array([0.15]),
+            spot_prices=np.array([400.0]),
+            gamma=0.04,
         )
         assert abs(r2.total_pnl_cents) > abs(r1.total_pnl_cents)
 
@@ -80,11 +84,13 @@ class TestVRPPnLDecomposer:
         """Higher spot → larger notional → larger P&L."""
         d = VRPPnLDecomposer()
         r1 = d.decompose(
-            implied_vols=np.array([0.25]), realized_vols=np.array([0.15]),
+            implied_vols=np.array([0.25]),
+            realized_vols=np.array([0.15]),
             spot_prices=np.array([200.0]),
         )
         r2 = d.decompose(
-            implied_vols=np.array([0.25]), realized_vols=np.array([0.15]),
+            implied_vols=np.array([0.25]),
+            realized_vols=np.array([0.15]),
             spot_prices=np.array([800.0]),
         )
         assert abs(r2.gamma_pnl_cents) > abs(r1.gamma_pnl_cents)
@@ -101,7 +107,8 @@ class TestVRPPnLDecomposer:
     def test_decomposition_is_frozen(self) -> None:
         d = VRPPnLDecomposer()
         result = d.decompose(
-            implied_vols=np.array([0.25]), realized_vols=np.array([0.15]),
+            implied_vols=np.array([0.25]),
+            realized_vols=np.array([0.15]),
             spot_prices=np.array([400.0]),
         )
         with pytest.raises(AttributeError):
@@ -136,6 +143,7 @@ class TestMinEdge:
 
     def test_custom_ratio(self) -> None:
         edge = VRPPnLDecomposer.compute_min_edge(
-            transaction_cost_bps=2.0, effective_vol_ratio=10.0,
+            transaction_cost_bps=2.0,
+            effective_vol_ratio=10.0,
         )
         assert edge == pytest.approx(0.40, abs=0.01)

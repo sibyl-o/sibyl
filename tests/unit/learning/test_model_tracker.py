@@ -253,8 +253,6 @@ class TestMultipleDomains:
         for _ in range(10):
             tracker.on_settlement(_event(domain="nfl", predicted_prob=0.7, outcome=True))
         for _ in range(10):
-            tracker.on_settlement(
-                _event(domain="crypto", predicted_prob=0.7, outcome=False)
-            )
+            tracker.on_settlement(_event(domain="crypto", predicted_prob=0.7, outcome=False))
         assert tracker.accuracy("nfl") == 1.0
         assert tracker.accuracy("crypto") == 0.0

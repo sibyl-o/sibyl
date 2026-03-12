@@ -32,10 +32,12 @@ def _make_filings(
     if days_ago is None:
         days_ago = [200, 110, 50, 20]
     dates = [as_of - timedelta(days=d) for d in days_ago]
-    return pd.DataFrame({
-        "date": pd.to_datetime(dates, utc=True),
-        "form_type": form_types,
-    })
+    return pd.DataFrame(
+        {
+            "date": pd.to_datetime(dates, utc=True),
+            "form_type": form_types,
+        }
+    )
 
 
 # ------------------------------------------------------------------ #
@@ -56,8 +58,11 @@ class TestMetadataFeatures:
         df = _make_filings(as_of)
         features = analyzer.extract_metadata_features(df, as_of)
         expected_keys = {
-            "filing_count_90d", "filing_recency_days",
-            "has_recent_10k", "has_recent_10q", "filing_frequency",
+            "filing_count_90d",
+            "filing_recency_days",
+            "has_recent_10k",
+            "has_recent_10q",
+            "filing_frequency",
         }
         assert set(features.keys()) == expected_keys
 
@@ -117,7 +122,10 @@ class TestTextFeatures:
 
     def test_severity_from_acquisition(self, analyzer: FilingAnalyzer) -> None:
         texts = [
-            {"text": "Item 2.01 Completion of Acquisition or Disposition of Assets", "form_type": "8-K"},
+            {
+                "text": "Item 2.01 Completion of Acquisition or Disposition of Assets",
+                "form_type": "8-K",
+            },
         ]
         features = analyzer.extract_text_features(texts)
         assert features["filing_event_severity_max"] == 5.0
@@ -131,7 +139,10 @@ class TestTextFeatures:
 
     def test_sentiment_positive(self, analyzer: FilingAnalyzer) -> None:
         texts = [
-            {"text": "gain growth improvement benefit profit increase recovery", "form_type": "8-K"},
+            {
+                "text": "gain growth improvement benefit profit increase recovery",
+                "form_type": "8-K",
+            },
         ]
         features = analyzer.extract_text_features(texts)
         assert features["filing_sentiment_avg"] > 0

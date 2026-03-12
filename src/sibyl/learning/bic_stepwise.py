@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class BICStepwiseConfig:
     """Configuration for BIC stepwise selection."""
+
     max_features: int = 10
     direction: str = "forward"  # only forward implemented
 
@@ -80,7 +81,9 @@ class BICStepwiseSelector:
 
     @staticmethod
     def _compute_bic(
-        X: np.ndarray, y: np.ndarray, feature_idx: list[int],
+        X: np.ndarray,
+        y: np.ndarray,
+        feature_idx: list[int],
     ) -> float:
         """Compute BIC for logistic regression with selected features.
 
@@ -91,7 +94,7 @@ class BICStepwiseSelector:
             # Null model: predict with intercept only (mean)
             p_hat = np.clip(y.mean(), 1e-10, 1 - 1e-10)
             ll = np.sum(y * np.log(p_hat) + (1 - y) * np.log(1 - p_hat))
-            return -2 * ll + np.log(n)
+            return float(-2 * ll + np.log(n))
 
         from sklearn.linear_model import LogisticRegression
 

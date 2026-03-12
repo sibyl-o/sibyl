@@ -99,7 +99,10 @@ class TestKANNetwork:
 
     def test_parameter_count(self) -> None:
         net = _KANNetwork(
-            input_dim=32, lookback=30, grid_size=5, hidden_dims=[64, 32],
+            input_dim=32,
+            lookback=30,
+            grid_size=5,
+            hidden_dims=[64, 32],
         )
         n_params = sum(p.numel() for p in net.parameters())
         # KAN has more params than MLP due to spline coefficients

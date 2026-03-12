@@ -155,9 +155,7 @@ class ExecutionMLTrainer:
             ValueError: If fewer than 5 records provided.
         """
         if len(records) < 5:
-            raise ValueError(
-                f"Need >= 5 records to train, got {len(records)}"
-            )
+            raise ValueError(f"Need >= 5 records to train, got {len(records)}")
 
         import xgboost as xgb
 

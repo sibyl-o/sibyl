@@ -32,8 +32,13 @@ class CPOConfig:
 
     macro_features: list[str] = field(
         default_factory=lambda: [
-            "vix", "vix_change_7d", "dxy", "yield_10y", "yield_2y",
-            "hy_spread", "move_index",
+            "vix",
+            "vix_change_7d",
+            "dxy",
+            "yield_10y",
+            "yield_2y",
+            "hy_spread",
+            "move_index",
         ]
     )
     target_horizon_days: int = 7
@@ -78,10 +83,16 @@ class CPO:
             raise ImportError("xgboost required for CPO.fit()")
 
         self._edge_model = XGBRegressor(
-            n_estimators=50, max_depth=3, learning_rate=0.1, random_state=42,
+            n_estimators=50,
+            max_depth=3,
+            learning_rate=0.1,
+            random_state=42,
         )
         self._kelly_model = XGBRegressor(
-            n_estimators=50, max_depth=3, learning_rate=0.1, random_state=42,
+            n_estimators=50,
+            max_depth=3,
+            learning_rate=0.1,
+            random_state=42,
         )
         self._edge_model.fit(macro_features, realized_min_edge)
         self._kelly_model.fit(macro_features, realized_kelly)
@@ -108,8 +119,8 @@ class CPO:
         X = np.array([row], dtype=np.float32)
         confidence = valid / max(len(self.config.macro_features), 1)
 
-        raw_edge = float(self._edge_model.predict(X)[0])
-        raw_kelly = float(self._kelly_model.predict(X)[0])
+        raw_edge = float(self._edge_model.predict(X)[0])  # type: ignore[union-attr]
+        raw_kelly = float(self._kelly_model.predict(X)[0])  # type: ignore[union-attr]
 
         lo_e, hi_e = self.config.min_edge_bounds
         lo_k, hi_k = self.config.kelly_cap_bounds

@@ -51,10 +51,7 @@ def _make_macro(
     **overrides: float,
 ) -> dict[str, pd.DataFrame]:
     """Create macro data with specified levels."""
-    dates = [
-        datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i)
-        for i in range(n)
-    ]
+    dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
     ts = pd.to_datetime(dates, utc=True)
     result = {
         "DFF": pd.DataFrame({"timestamp": ts, "value": [ff_rate] * n}),
@@ -267,7 +264,8 @@ class TestHistoricalSurprises:
         fetcher = ConsensusFetcher()
         # Mock 3 consecutive upside surprises
         with patch.object(
-            fetcher, "fetch_historical_surprises",
+            fetcher,
+            "fetch_historical_surprises",
             return_value=[
                 {"actual": 3.2, "estimate": 3.0, "surprise": 0.2, "date": "2024-03"},
                 {"actual": 3.1, "estimate": 3.0, "surprise": 0.1, "date": "2024-02"},
@@ -300,17 +298,21 @@ class TestPayrollsWithLeadingIndicators:
         """ICSA > 300K → weaker payrolls expectation."""
         # Low claims
         macro_low = _make_macro()
-        macro_low["ICSA"] = pd.DataFrame({
-            "timestamp": macro_low["DFF"]["timestamp"],
-            "value": [180.0] * 60,
-        })
+        macro_low["ICSA"] = pd.DataFrame(
+            {
+                "timestamp": macro_low["DFF"]["timestamp"],
+                "value": [180.0] * 60,
+            }
+        )
 
         # High claims
         macro_high = _make_macro()
-        macro_high["ICSA"] = pd.DataFrame({
-            "timestamp": macro_high["DFF"]["timestamp"],
-            "value": [360.0] * 60,
-        })
+        macro_high["ICSA"] = pd.DataFrame(
+            {
+                "timestamp": macro_high["DFF"]["timestamp"],
+                "value": [360.0] * 60,
+            }
+        )
 
         meta = _make_meta("PAYROLLS")
 
@@ -324,9 +326,7 @@ class TestPayrollsWithLeadingIndicators:
         macro = _make_macro()
         # Add PAYEMS with strong monthly change
         n = 60
-        dates = [
-            datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)
-        ]
+        dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
         ts = pd.to_datetime(dates, utc=True)
         payems_vals = [155000 + i * 250 for i in range(n)]  # ~250K monthly change
         macro["PAYEMS"] = pd.DataFrame({"timestamp": ts, "value": payems_vals})
@@ -338,16 +338,20 @@ class TestPayrollsWithLeadingIndicators:
     def test_wide_hy_spread_negative(self, model):
         """HY spread > 5% → weaker payrolls."""
         macro_tight = _make_macro()
-        macro_tight["BAMLH0A0HYM2"] = pd.DataFrame({
-            "timestamp": macro_tight["DFF"]["timestamp"],
-            "value": [3.0] * 60,
-        })
+        macro_tight["BAMLH0A0HYM2"] = pd.DataFrame(
+            {
+                "timestamp": macro_tight["DFF"]["timestamp"],
+                "value": [3.0] * 60,
+            }
+        )
 
         macro_wide = _make_macro()
-        macro_wide["BAMLH0A0HYM2"] = pd.DataFrame({
-            "timestamp": macro_wide["DFF"]["timestamp"],
-            "value": [5.5] * 60,
-        })
+        macro_wide["BAMLH0A0HYM2"] = pd.DataFrame(
+            {
+                "timestamp": macro_wide["DFF"]["timestamp"],
+                "value": [5.5] * 60,
+            }
+        )
 
         meta = _make_meta("PAYROLLS")
 
@@ -367,10 +371,12 @@ class TestGDPWithLeadingIndicators:
         n = 60
         ts = macro["DFF"]["timestamp"]
         # IPMAN with ism_change > 1.0 (change over 1 observation)
-        macro["IPMAN"] = pd.DataFrame({
-            "timestamp": ts,
-            "value": [100.0 + i * 2.0 for i in range(n)],
-        })
+        macro["IPMAN"] = pd.DataFrame(
+            {
+                "timestamp": ts,
+                "value": [100.0 + i * 2.0 for i in range(n)],
+            }
+        )
 
         meta = _make_meta("GDP", direction="above")
         prob = model.predict("KXTEST", meta, macro=macro, as_of=_AS_OF)
@@ -379,16 +385,20 @@ class TestGDPWithLeadingIndicators:
     def test_wide_hy_lowers_gdp(self, model):
         """HY spread > 6% → recession signal → lower GDP."""
         macro_normal = _make_macro()
-        macro_normal["BAMLH0A0HYM2"] = pd.DataFrame({
-            "timestamp": macro_normal["DFF"]["timestamp"],
-            "value": [3.5] * 60,
-        })
+        macro_normal["BAMLH0A0HYM2"] = pd.DataFrame(
+            {
+                "timestamp": macro_normal["DFF"]["timestamp"],
+                "value": [3.5] * 60,
+            }
+        )
 
         macro_wide = _make_macro()
-        macro_wide["BAMLH0A0HYM2"] = pd.DataFrame({
-            "timestamp": macro_wide["DFF"]["timestamp"],
-            "value": [6.5] * 60,
-        })
+        macro_wide["BAMLH0A0HYM2"] = pd.DataFrame(
+            {
+                "timestamp": macro_wide["DFF"]["timestamp"],
+                "value": [6.5] * 60,
+            }
+        )
 
         meta = _make_meta("GDP", direction="above")
 
@@ -403,11 +413,17 @@ class TestGDPWithLeadingIndicators:
         meta = _make_meta("GDP", direction="above")
 
         prob_low = model.predict(
-            "KXTEST", meta, macro=macro, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=macro,
+            as_of=_AS_OF,
             nowcast_data={"gdpnow": MagicMock(estimate=-0.5, previous=-0.3)},
         )
         prob_high = model.predict(
-            "KXTEST", meta, macro=macro, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=macro,
+            as_of=_AS_OF,
             nowcast_data={"gdpnow": MagicMock(estimate=3.5, previous=3.2)},
         )
 
@@ -421,16 +437,20 @@ class TestCPIWithInflationExpectations:
     def test_high_breakeven_raises_cpi(self, model):
         """High breakeven 10Y → higher CPI expectation."""
         macro_low = _make_macro()
-        macro_low["T10YIE"] = pd.DataFrame({
-            "timestamp": macro_low["DFF"]["timestamp"],
-            "value": [1.5] * 60,
-        })
+        macro_low["T10YIE"] = pd.DataFrame(
+            {
+                "timestamp": macro_low["DFF"]["timestamp"],
+                "value": [1.5] * 60,
+            }
+        )
 
         macro_high = _make_macro()
-        macro_high["T10YIE"] = pd.DataFrame({
-            "timestamp": macro_high["DFF"]["timestamp"],
-            "value": [3.0] * 60,
-        })
+        macro_high["T10YIE"] = pd.DataFrame(
+            {
+                "timestamp": macro_high["DFF"]["timestamp"],
+                "value": [3.0] * 60,
+            }
+        )
 
         meta = _make_meta("CPI")
 
@@ -445,11 +465,17 @@ class TestCPIWithInflationExpectations:
         meta = _make_meta("CPI")
 
         prob_low = model.predict(
-            "KXTEST", meta, macro=macro, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=macro,
+            as_of=_AS_OF,
             nowcast_data={"cpinow": MagicMock(estimate=1.5, previous=1.6)},
         )
         prob_high = model.predict(
-            "KXTEST", meta, macro=macro, as_of=_AS_OF,
+            "KXTEST",
+            meta,
+            macro=macro,
+            as_of=_AS_OF,
             nowcast_data={"cpinow": MagicMock(estimate=4.0, previous=3.8)},
         )
 
@@ -490,11 +516,13 @@ class TestAggregateEarningsSurprise:
         for i in range(15):
             estimated = 1.0
             actual = 1.2 if i < 10 else 0.8
-            df = pd.DataFrame({
-                "date": [pd.Timestamp("2024-01-15", tz="UTC")],
-                "eps_estimated": [estimated],
-                "eps_actual": [actual],
-            })
+            df = pd.DataFrame(
+                {
+                    "date": [pd.Timestamp("2024-01-15", tz="UTC")],
+                    "eps_estimated": [estimated],
+                    "eps_actual": [actual],
+                }
+            )
             df.to_parquet(earnings_dir / f"TICK{i}.parquet")
 
         provider = CrossDomainSignalProvider(
@@ -637,8 +665,17 @@ class TestMarketBreadth:
         prices_dir.mkdir()
 
         etfs = [
-            "XLK", "XLF", "XLE", "XLV", "XLI",
-            "XLY", "XLP", "XLU", "XLRE", "XLC", "XLB",
+            "XLK",
+            "XLF",
+            "XLE",
+            "XLV",
+            "XLI",
+            "XLY",
+            "XLP",
+            "XLU",
+            "XLRE",
+            "XLC",
+            "XLB",
         ]
 
         dates = pd.date_range("2024-01-01", periods=30, freq="B", tz="UTC")
@@ -648,10 +685,12 @@ class TestMarketBreadth:
                 close = [100.0 + j * 0.5 for j in range(30)]
             else:
                 close = [100.0 - j * 0.5 for j in range(30)]
-            df = pd.DataFrame({
-                "date": dates,
-                "close": close,
-            })
+            df = pd.DataFrame(
+                {
+                    "date": dates,
+                    "close": close,
+                }
+            )
             df.to_parquet(prices_dir / f"{etf}.parquet")
 
         provider = CrossDomainSignalProvider(
@@ -723,6 +762,7 @@ class TestCryptoVolFeatures:
     def test_none_crypto_signals_returns_nan(self, extractor):
         """None crypto_signals → NaN features."""
         import math
+
         features = extractor.extract(macro=None, as_of=_AS_OF)
         assert math.isnan(features["crypto_btc_vol_zscore"])
         assert math.isnan(features["crypto_fear_greed"])

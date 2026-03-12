@@ -129,13 +129,15 @@ class DirectionalStrategyConfig:
     favorite_edge_multiplier: float = 0.6
 
     # 5-bucket price regime edge multipliers (Burgi et al. 2025)
-    price_bucket_edges: dict[str, float] = field(default_factory=lambda: {
-        "0-10": 3.0,
-        "10-25": 1.6,
-        "25-75": 1.0,
-        "75-90": 0.6,
-        "90-100": 1.2,
-    })
+    price_bucket_edges: dict[str, float] = field(
+        default_factory=lambda: {
+            "0-10": 3.0,
+            "10-25": 1.6,
+            "25-75": 1.0,
+            "75-90": 0.6,
+            "90-100": 1.2,
+        }
+    )
 
     # YES/NO asymmetry correction
     yes_lowprice_threshold_cents: int = 10
@@ -445,11 +447,11 @@ class MonitorConfig:
     overrides_path: str = "data/monitor_overrides.json"
     experiment_log_path: str = "data/monitor_experiment.jsonl"
     # Safety bounds for auto-adjustments
-    min_edge_floor: int = 3       # Never set min_edge_cents below this
-    min_edge_ceiling: int = 15    # Never set min_edge_cents above this
+    min_edge_floor: int = 3  # Never set min_edge_cents below this
+    min_edge_ceiling: int = 15  # Never set min_edge_cents above this
     kelly_cap_floor: float = 0.02
     kelly_cap_ceiling: float = 0.25
-    cooldown_cycles: int = 2      # Min cycles between adjustments
+    cooldown_cycles: int = 2  # Min cycles between adjustments
 
 
 @dataclass

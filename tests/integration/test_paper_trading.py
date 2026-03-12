@@ -36,14 +36,16 @@ pytestmark = [pytest.mark.anyio, pytest.mark.integration]
 def _make_ohlcv(n: int = 120, base_price: float = 95000.0) -> pd.DataFrame:
     """Create realistic BTC OHLCV DataFrame."""
     dates = pd.date_range("2025-09-01", periods=n, freq="D", tz=UTC)
-    return pd.DataFrame({
-        "timestamp": dates,
-        "open": [base_price + i * 50 for i in range(n)],
-        "high": [base_price + i * 50 + 500 for i in range(n)],
-        "low": [base_price + i * 50 - 500 for i in range(n)],
-        "close": [base_price + i * 50 + 100 for i in range(n)],
-        "volume": [5000.0 + i * 10 for i in range(n)],
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": dates,
+            "open": [base_price + i * 50 for i in range(n)],
+            "high": [base_price + i * 50 + 500 for i in range(n)],
+            "low": [base_price + i * 50 - 500 for i in range(n)],
+            "close": [base_price + i * 50 + 100 for i in range(n)],
+            "volume": [5000.0 + i * 10 for i in range(n)],
+        }
+    )
 
 
 def _make_crypto_registry(price_df: pd.DataFrame | None = None) -> DomainRegistry:
@@ -156,7 +158,9 @@ class TestCryptoPaperLoop:
         contract_ids = ["KXBTC-270615-T100000"]
         registry = _make_crypto_registry()
         trader, client = _make_paper_trader(
-            registry, contract_ids, min_edge_cents=1,
+            registry,
+            contract_ids,
+            min_edge_cents=1,
         )
 
         await trader.start()
@@ -177,7 +181,9 @@ class TestCryptoPaperLoop:
         contract_ids = ["KXBTC-270615-T50000"]  # Deep ITM — high prob
         registry = _make_crypto_registry()
         trader, client = _make_paper_trader(
-            registry, contract_ids, min_edge_cents=1,
+            registry,
+            contract_ids,
+            min_edge_cents=1,
         )
 
         # Set price to something where model will likely find edge
@@ -236,11 +242,13 @@ class TestMultiDomainPaperLoop:
         registry.register(CryptoDomainPlugin(price_service=price_service))
 
         contract_ids = [
-            "KXNFL-26-WIN-KC",       # NFL — no model loaded, should skip
-            "KXBTC-270615-T100000",   # Crypto
+            "KXNFL-26-WIN-KC",  # NFL — no model loaded, should skip
+            "KXBTC-270615-T100000",  # Crypto
         ]
         trader, client = _make_paper_trader(
-            registry, contract_ids, min_edge_cents=1,
+            registry,
+            contract_ids,
+            min_edge_cents=1,
         )
 
         await trader.start()
@@ -261,9 +269,10 @@ class TestKillSwitchTrigger:
         contract_ids = ["KXBTC-270615-T100000"]
         registry = _make_crypto_registry()
         trader, client = _make_paper_trader(
-            registry, contract_ids,
-            bankroll_cents=1_000,       # Small bankroll
-            max_drawdown_pct=0.001,     # Very tight drawdown = instant trigger
+            registry,
+            contract_ids,
+            bankroll_cents=1_000,  # Small bankroll
+            max_drawdown_pct=0.001,  # Very tight drawdown = instant trigger
             min_edge_cents=1,
         )
 

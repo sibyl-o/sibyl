@@ -118,22 +118,34 @@ class EquitiesFeatureExtractor:
         features = self._empty_features()
 
         features.update(self._technical_features(prices, as_of))
-        features.update(self._cross_sectional_alpha_features(
-            prices, fundamentals, spy_prices,
-        ))
+        features.update(
+            self._cross_sectional_alpha_features(
+                prices,
+                fundamentals,
+                spy_prices,
+            )
+        )
         features.update(self._fundamental_features(fundamentals))
         features.update(self._llm_features(llm_analysis, as_of))
         features.update(self._insider_features(insider_signals))
         features.update(
             self._macro_features(
-                macro, as_of, sector_etf_prices, spy_prices,
+                macro,
+                as_of,
+                sector_etf_prices,
+                spy_prices,
                 cross_domain_signals,
             )
         )
-        features.update(self._alternative_features(
-            news_signals, institutional_signals, short_interest_signals,
-            estimates_data, congressional_signals,
-        ))
+        features.update(
+            self._alternative_features(
+                news_signals,
+                institutional_signals,
+                short_interest_signals,
+                estimates_data,
+                congressional_signals,
+            )
+        )
         features.update(self._options_features(options_flow))
         features.update(self._price_target_features(price_target_data, prices))
         features.update(self._financial_score_features(financial_scores))
@@ -152,8 +164,11 @@ class EquitiesFeatureExtractor:
         # Regime features (v7) — injected from provider, not computed here
         if regime_features is not None:
             for key in (
-                "regime_state", "regime_prob_bull", "regime_prob_bear",
-                "regime_duration_days", "correlation_regime",
+                "regime_state",
+                "regime_prob_bull",
+                "regime_prob_bear",
+                "regime_duration_days",
+                "correlation_regime",
             ):
                 if key in regime_features:
                     features[key] = regime_features[key]
@@ -173,9 +188,13 @@ class EquitiesFeatureExtractor:
         # Options IV features (v7) — injected from fetcher/cache
         if options_iv_features is not None:
             for key in (
-                "iv_atm_30d", "iv_skew_25d", "iv_term_slope",
-                "iv_percentile_252d", "iv_realized_spread",
-                "pc_ratio_volume", "pc_ratio_oi",
+                "iv_atm_30d",
+                "iv_skew_25d",
+                "iv_term_slope",
+                "iv_percentile_252d",
+                "iv_realized_spread",
+                "pc_ratio_volume",
+                "pc_ratio_oi",
             ):
                 if key in options_iv_features:
                     features[key] = options_iv_features[key]
@@ -194,25 +213,48 @@ class EquitiesFeatureExtractor:
         """Return dict of all features initialised to NaN."""
         names = [
             # --- Technical (35) ---
-            "sma_20_ratio", "sma_50_ratio", "sma_200_ratio",
-            "sma_20_50_cross", "sma_50_200_cross",
-            "rsi_14", "rsi_7",
-            "macd_signal", "macd_histogram",
-            "bb_pct_b", "bb_width",
-            "atr_14", "atr_ratio",
-            "volume_zscore_20", "volume_ratio",
-            "ret_1d", "ret_5d", "ret_21d", "ret_63d", "ret_126d", "ret_252d",
-            "vol_21d", "vol_63d", "vol_ratio",
-            "high_52w_pct", "drawdown_from_high",
+            "sma_20_ratio",
+            "sma_50_ratio",
+            "sma_200_ratio",
+            "sma_20_50_cross",
+            "sma_50_200_cross",
+            "rsi_14",
+            "rsi_7",
+            "macd_signal",
+            "macd_histogram",
+            "bb_pct_b",
+            "bb_width",
+            "atr_14",
+            "atr_ratio",
+            "volume_zscore_20",
+            "volume_ratio",
+            "ret_1d",
+            "ret_5d",
+            "ret_21d",
+            "ret_63d",
+            "ret_126d",
+            "ret_252d",
+            "vol_21d",
+            "vol_63d",
+            "vol_ratio",
+            "high_52w_pct",
+            "drawdown_from_high",
             "adv_20",
-            "price_gap", "intraday_range",
-            "up_days_ratio_20", "consecutive_up",
+            "price_gap",
+            "intraday_range",
+            "up_days_ratio_20",
+            "consecutive_up",
             "obv_slope_20",
             "williams_r_14",
-            "stochastic_k", "stochastic_d",
+            "stochastic_k",
+            "stochastic_d",
             # --- Cross-Sectional Alpha (14) ---
             # Momentum at multiple horizons (Gu, Kelly & Xiu 2020)
-            "ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_12m",
+            "ret_1w",
+            "ret_1m",
+            "ret_3m",
+            "ret_6m",
+            "ret_12m",
             "ret_1m_rev",  # Short-term reversal (1-week return)
             # Idiosyncratic volatility (residual after SPY beta removal)
             "idio_vol_1m",
@@ -230,38 +272,66 @@ class EquitiesFeatureExtractor:
             "buyback_yield",
             "total_shareholder_yield",
             # --- Fundamental (25) ---
-            "pe_ratio", "pe_forward", "pb_ratio", "ps_ratio", "ev_ebitda",
-            "roe", "roa", "roic",
-            "gross_margin", "operating_margin", "net_margin",
-            "revenue_growth_yoy", "revenue_growth_qoq", "earnings_growth_yoy",
-            "debt_to_equity", "current_ratio",
-            "fcf_yield", "dividend_yield", "payout_ratio",
-            "revenue_per_share", "book_value_per_share",
-            "earnings_surprise_avg", "earnings_surprise_streak",
-            "revenue_beat_rate", "margin_expansion",
-            "tangible_book_per_share", "working_capital_per_share",
+            "pe_ratio",
+            "pe_forward",
+            "pb_ratio",
+            "ps_ratio",
+            "ev_ebitda",
+            "roe",
+            "roa",
+            "roic",
+            "gross_margin",
+            "operating_margin",
+            "net_margin",
+            "revenue_growth_yoy",
+            "revenue_growth_qoq",
+            "earnings_growth_yoy",
+            "debt_to_equity",
+            "current_ratio",
+            "fcf_yield",
+            "dividend_yield",
+            "payout_ratio",
+            "revenue_per_share",
+            "book_value_per_share",
+            "earnings_surprise_avg",
+            "earnings_surprise_streak",
+            "revenue_beat_rate",
+            "margin_expansion",
+            "tangible_book_per_share",
+            "working_capital_per_share",
             "ev_to_revenue",
             # --- LLM-derived (15) ---
-            "llm_management_quality", "llm_moat_durability",
-            "llm_revenue_quality", "llm_growth_trajectory",
-            "llm_risk_severity", "llm_accounting_red_flags",
+            "llm_management_quality",
+            "llm_moat_durability",
+            "llm_revenue_quality",
+            "llm_growth_trajectory",
+            "llm_risk_severity",
+            "llm_accounting_red_flags",
             "llm_forward_guidance_confidence",
             "llm_competitive_position_delta",
-            "llm_catalyst_present", "llm_catalyst_type_encoded",
-            "llm_sector_tailwind", "llm_valuation_attractiveness",
+            "llm_catalyst_present",
+            "llm_catalyst_type_encoded",
+            "llm_sector_tailwind",
+            "llm_valuation_attractiveness",
             "llm_overall_conviction",
-            "llm_used_llm", "llm_analysis_age_days",
+            "llm_used_llm",
+            "llm_analysis_age_days",
             # --- Insider (7) ---
-            "insider_net_buys_90d", "insider_buy_ratio",
-            "insider_officer_buys", "insider_director_buys",
+            "insider_net_buys_90d",
+            "insider_buy_ratio",
+            "insider_officer_buys",
+            "insider_director_buys",
             "insider_cluster_buy",
-            "insider_total_value", "insider_recency_days",
+            "insider_total_value",
+            "insider_recency_days",
             # --- Macro/Sector (22) ---
-            "macro_vix", "macro_vix_zscore",
+            "macro_vix",
+            "macro_vix_zscore",
             "macro_yield_curve",
             "macro_dxy_ret_21d",
             "macro_credit_spread",
-            "macro_days_to_fomc", "macro_is_fomc_week",
+            "macro_days_to_fomc",
+            "macro_is_fomc_week",
             "sector_relative_strength_21d",
             # Cross-domain (economics regime → equities)
             "macro_hawkish_prob",
@@ -325,13 +395,24 @@ class EquitiesFeatureExtractor:
             "cci_20d",
             "sector_perf_relative",
             # --- Qlib Alpha158 (18) ---
-            "rsqr_5", "rsqr_10", "rsqr_20",
-            "corr_close_vol_5", "corr_close_vol_10", "corr_close_vol_20",
-            "wvma_5", "wvma_10", "wvma_20",
-            "kbar_upper_shadow", "kbar_lower_shadow", "kbar_body_ratio",
-            "kbar_open_close_range", "kbar_high_low_range",
-            "std_turn_20", "std_turn_60",
-            "max_ret_5d", "min_ret_5d",
+            "rsqr_5",
+            "rsqr_10",
+            "rsqr_20",
+            "corr_close_vol_5",
+            "corr_close_vol_10",
+            "corr_close_vol_20",
+            "wvma_5",
+            "wvma_10",
+            "wvma_20",
+            "kbar_upper_shadow",
+            "kbar_lower_shadow",
+            "kbar_body_ratio",
+            "kbar_open_close_range",
+            "kbar_high_low_range",
+            "std_turn_20",
+            "std_turn_60",
+            "max_ret_5d",
+            "min_ret_5d",
             # --- Quality Factor (8) ---
             "accruals_ratio",
             "asset_growth_yoy",
@@ -365,11 +446,16 @@ class EquitiesFeatureExtractor:
             "peer_avg_momentum_3m",
             "peer_relative_valuation",
             # --- Sector-Relative (10) ---
-            "sr_pe_ratio", "sr_pb_ratio", "sr_ev_ebitda",
-            "sr_roic", "sr_roe",
-            "sr_gross_margin", "sr_operating_margin",
+            "sr_pe_ratio",
+            "sr_pb_ratio",
+            "sr_ev_ebitda",
+            "sr_roic",
+            "sr_roe",
+            "sr_gross_margin",
+            "sr_operating_margin",
             "sr_debt_to_equity",
-            "sr_revenue_growth_yoy", "sr_ret_3m",
+            "sr_revenue_growth_yoy",
+            "sr_ret_3m",
             # --- Interaction Signals (6) ---
             "quality_momentum_interaction",
             "growth_momentum_interaction",
@@ -398,23 +484,23 @@ class EquitiesFeatureExtractor:
             "has_recent_10q",
             "filing_frequency",
             # --- Cat 6: Calendar & Seasonality (4) ---
-            "ibs",                    # Internal Bar Strength (6.1)
-            "days_to_month_end",      # Turn-of-month effect (6.6)
-            "is_nov_apr_window",      # Sell-in-May seasonal (6.11)
+            "ibs",  # Internal Bar Strength (6.1)
+            "days_to_month_end",  # Turn-of-month effect (6.6)
+            "is_nov_apr_window",  # Sell-in-May seasonal (6.11)
             "month_seasonal_return",  # Historical monthly return avg (6.11)
             # --- Cat 14: Quality-Value & Composite (6) ---
-            "gross_profit_to_assets",          # 14.1 Novy-Marx GPA
-            "gpoa_change_1y",                  # 14.1 GPA trend
-            "ebit_to_tev",                     # 14.1 Greenblatt EBIT/TEV
-            "ebitda_to_ev",                    # 14.1 EBITDA/EV
-            "value_momentum_intersectional",   # 14.2 value * momentum
-            "near_52w_high",                   # 14.3 proximity to 52-week high
+            "gross_profit_to_assets",  # 14.1 Novy-Marx GPA
+            "gpoa_change_1y",  # 14.1 GPA trend
+            "ebit_to_tev",  # 14.1 Greenblatt EBIT/TEV
+            "ebitda_to_ev",  # 14.1 EBITDA/EV
+            "value_momentum_intersectional",  # 14.2 value * momentum
+            "near_52w_high",  # 14.3 proximity to 52-week high
             # --- Cat 13: Alt-ETF Reversal (2) ---
-            "alt_etf_at_5d_high",              # 13.4 close at 5-day max
-            "alt_etf_at_5d_low",               # 13.4 close at 5-day min
+            "alt_etf_at_5d_high",  # 13.4 close at 5-day max
+            "alt_etf_at_5d_low",  # 13.4 close at 5-day min
             # --- Cat 14.4: Momentum Speed Mixing (2) ---
-            "momentum_blend_3m_12m",           # 14.4 weighted 3M+12M momentum
-            "momentum_speed_regime",           # 14.4 0=slow(12M), 1=mixed, 2=fast(3M)
+            "momentum_blend_3m_12m",  # 14.4 weighted 3M+12M momentum
+            "momentum_speed_regime",  # 14.4 0=slow(12M), 1=mixed, 2=fast(3M)
         ]
         return {n: NAN for n in names}
 
@@ -429,22 +515,41 @@ class EquitiesFeatureExtractor:
     ) -> dict[str, float]:
         """Compute technical indicators from OHLCV data."""
         keys = [
-            "sma_20_ratio", "sma_50_ratio", "sma_200_ratio",
-            "sma_20_50_cross", "sma_50_200_cross",
-            "rsi_14", "rsi_7",
-            "macd_signal", "macd_histogram",
-            "bb_pct_b", "bb_width",
-            "atr_14", "atr_ratio",
-            "volume_zscore_20", "volume_ratio",
-            "ret_1d", "ret_5d", "ret_21d", "ret_63d", "ret_126d", "ret_252d",
-            "vol_21d", "vol_63d", "vol_ratio",
-            "high_52w_pct", "drawdown_from_high",
+            "sma_20_ratio",
+            "sma_50_ratio",
+            "sma_200_ratio",
+            "sma_20_50_cross",
+            "sma_50_200_cross",
+            "rsi_14",
+            "rsi_7",
+            "macd_signal",
+            "macd_histogram",
+            "bb_pct_b",
+            "bb_width",
+            "atr_14",
+            "atr_ratio",
+            "volume_zscore_20",
+            "volume_ratio",
+            "ret_1d",
+            "ret_5d",
+            "ret_21d",
+            "ret_63d",
+            "ret_126d",
+            "ret_252d",
+            "vol_21d",
+            "vol_63d",
+            "vol_ratio",
+            "high_52w_pct",
+            "drawdown_from_high",
             "adv_20",
-            "price_gap", "intraday_range",
-            "up_days_ratio_20", "consecutive_up",
+            "price_gap",
+            "intraday_range",
+            "up_days_ratio_20",
+            "consecutive_up",
             "obv_slope_20",
             "williams_r_14",
-            "stochastic_k", "stochastic_d",
+            "stochastic_k",
+            "stochastic_d",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -531,8 +636,12 @@ class EquitiesFeatureExtractor:
 
             # --- Returns ---
             for label, lag in [
-                ("ret_1d", 1), ("ret_5d", 5), ("ret_21d", 21),
-                ("ret_63d", 63), ("ret_126d", 126), ("ret_252d", 252),
+                ("ret_1d", 1),
+                ("ret_5d", 5),
+                ("ret_21d", 21),
+                ("ret_63d", 63),
+                ("ret_126d", 126),
+                ("ret_252d", 252),
             ]:
                 if n > lag and close[-1 - lag] != 0:
                     out[label] = (c - close[-1 - lag]) / close[-1 - lag]
@@ -618,10 +727,20 @@ class EquitiesFeatureExtractor:
         prediction: momentum, liquidity, volatility, and shareholder yield.
         """
         keys = [
-            "ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_12m",
-            "ret_1m_rev", "idio_vol_1m", "illiquidity_amihud",
-            "turnover_1m", "max_ret_1m", "dollar_volume_1m",
-            "high_52w_ratio", "buyback_yield", "total_shareholder_yield",
+            "ret_1w",
+            "ret_1m",
+            "ret_3m",
+            "ret_6m",
+            "ret_12m",
+            "ret_1m_rev",
+            "idio_vol_1m",
+            "illiquidity_amihud",
+            "turnover_1m",
+            "max_ret_1m",
+            "dollar_volume_1m",
+            "high_52w_ratio",
+            "buyback_yield",
+            "total_shareholder_yield",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -640,8 +759,11 @@ class EquitiesFeatureExtractor:
 
             # --- Momentum at multiple horizons ---
             for label, lag in [
-                ("ret_1w", 5), ("ret_1m", 21), ("ret_3m", 63),
-                ("ret_6m", 126), ("ret_12m", 252),
+                ("ret_1w", 5),
+                ("ret_1m", 21),
+                ("ret_3m", 63),
+                ("ret_6m", 126),
+                ("ret_12m", 252),
             ]:
                 if n > lag and close[-1 - lag] != 0:
                     out[label] = (c - close[-1 - lag]) / close[-1 - lag]
@@ -666,14 +788,10 @@ class EquitiesFeatureExtractor:
                             if mkt_var > 0:
                                 beta = cov[0, 1] / mkt_var
                                 residuals = stock_rets - beta * market_rets
-                                out["idio_vol_1m"] = float(
-                                    np.std(residuals, ddof=1) * np.sqrt(252)
-                                )
+                                out["idio_vol_1m"] = float(np.std(residuals, ddof=1) * np.sqrt(252))
                 if np.isnan(out["idio_vol_1m"]):
                     # Fallback: total vol if no SPY data
-                    out["idio_vol_1m"] = float(
-                        np.std(stock_rets, ddof=1) * np.sqrt(252)
-                    )
+                    out["idio_vol_1m"] = float(np.std(stock_rets, ddof=1) * np.sqrt(252))
 
             # --- Amihud (2002) illiquidity ratio ---
             # Average of |daily return| / dollar volume over past 21 days
@@ -707,9 +825,7 @@ class EquitiesFeatureExtractor:
             # --- Price / 52-week high ratio (George & Hwang 2004) ---
             if n >= 252:
                 high_vals = (
-                    prices["high"].values.astype(float)
-                    if "high" in prices.columns
-                    else close
+                    prices["high"].values.astype(float) if "high" in prices.columns else close
                 )
                 high_52w = np.nanmax(high_vals[-252:])
                 if high_52w > 0:
@@ -747,21 +863,36 @@ class EquitiesFeatureExtractor:
     #  Category 2: Fundamental Features (25)                              #
     # ================================================================== #
 
-    def _fundamental_features(
-        self, fundamentals: dict | None
-    ) -> dict[str, float]:
+    def _fundamental_features(self, fundamentals: dict | None) -> dict[str, float]:
         """Extract fundamental ratios from FMP data."""
         keys = [
-            "pe_ratio", "pe_forward", "pb_ratio", "ps_ratio", "ev_ebitda",
-            "roe", "roa", "roic",
-            "gross_margin", "operating_margin", "net_margin",
-            "revenue_growth_yoy", "revenue_growth_qoq", "earnings_growth_yoy",
-            "debt_to_equity", "current_ratio",
-            "fcf_yield", "dividend_yield", "payout_ratio",
-            "revenue_per_share", "book_value_per_share",
-            "earnings_surprise_avg", "earnings_surprise_streak",
-            "revenue_beat_rate", "margin_expansion",
-            "tangible_book_per_share", "working_capital_per_share",
+            "pe_ratio",
+            "pe_forward",
+            "pb_ratio",
+            "ps_ratio",
+            "ev_ebitda",
+            "roe",
+            "roa",
+            "roic",
+            "gross_margin",
+            "operating_margin",
+            "net_margin",
+            "revenue_growth_yoy",
+            "revenue_growth_qoq",
+            "earnings_growth_yoy",
+            "debt_to_equity",
+            "current_ratio",
+            "fcf_yield",
+            "dividend_yield",
+            "payout_ratio",
+            "revenue_per_share",
+            "book_value_per_share",
+            "earnings_surprise_avg",
+            "earnings_surprise_streak",
+            "revenue_beat_rate",
+            "margin_expansion",
+            "tangible_book_per_share",
+            "working_capital_per_share",
             "ev_to_revenue",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
@@ -896,15 +1027,21 @@ class EquitiesFeatureExtractor:
     ) -> dict[str, float]:
         """Extract features from Claude EquityAnalysis dataclass."""
         keys = [
-            "llm_management_quality", "llm_moat_durability",
-            "llm_revenue_quality", "llm_growth_trajectory",
-            "llm_risk_severity", "llm_accounting_red_flags",
+            "llm_management_quality",
+            "llm_moat_durability",
+            "llm_revenue_quality",
+            "llm_growth_trajectory",
+            "llm_risk_severity",
+            "llm_accounting_red_flags",
             "llm_forward_guidance_confidence",
             "llm_competitive_position_delta",
-            "llm_catalyst_present", "llm_catalyst_type_encoded",
-            "llm_sector_tailwind", "llm_valuation_attractiveness",
+            "llm_catalyst_present",
+            "llm_catalyst_type_encoded",
+            "llm_sector_tailwind",
+            "llm_valuation_attractiveness",
             "llm_overall_conviction",
-            "llm_used_llm", "llm_analysis_age_days",
+            "llm_used_llm",
+            "llm_analysis_age_days",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -947,9 +1084,7 @@ class EquitiesFeatureExtractor:
             }
             ct = getattr(llm_analysis, "catalyst_type", None)
             if ct is not None:
-                out["llm_catalyst_type_encoded"] = _catalyst_encoding.get(
-                    ct, 5.0
-                )
+                out["llm_catalyst_type_encoded"] = _catalyst_encoding.get(ct, 5.0)
 
             # LLM usage flag
             used = getattr(llm_analysis, "used_llm", None)
@@ -960,7 +1095,6 @@ class EquitiesFeatureExtractor:
             analyzed_at = getattr(llm_analysis, "analyzed_at", None)
             if analyzed_at and as_of is not None:
                 try:
-
                     at_dt = datetime.fromisoformat(str(analyzed_at))
                     ref = as_of
                     # Align timezone awareness
@@ -982,15 +1116,16 @@ class EquitiesFeatureExtractor:
     #  Category 4: Insider Features (7)                                   #
     # ================================================================== #
 
-    def _insider_features(
-        self, insider_signals: dict | None
-    ) -> dict[str, float]:
+    def _insider_features(self, insider_signals: dict | None) -> dict[str, float]:
         """Extract insider trading signal features."""
         keys = [
-            "insider_net_buys_90d", "insider_buy_ratio",
-            "insider_officer_buys", "insider_director_buys",
+            "insider_net_buys_90d",
+            "insider_buy_ratio",
+            "insider_officer_buys",
+            "insider_director_buys",
             "insider_cluster_buy",
-            "insider_total_value", "insider_recency_days",
+            "insider_total_value",
+            "insider_recency_days",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -1048,11 +1183,13 @@ class EquitiesFeatureExtractor:
     ) -> dict[str, float]:
         """Extract macro environment, sector, and cross-domain features."""
         keys = [
-            "macro_vix", "macro_vix_zscore",
+            "macro_vix",
+            "macro_vix_zscore",
             "macro_yield_curve",
             "macro_dxy_ret_21d",
             "macro_credit_spread",
-            "macro_days_to_fomc", "macro_is_fomc_week",
+            "macro_days_to_fomc",
+            "macro_is_fomc_week",
             "sector_relative_strength_21d",
             # Cross-domain
             "macro_hawkish_prob",
@@ -1111,9 +1248,7 @@ class EquitiesFeatureExtractor:
         try:
             dxy_arr = self._series_array(macro, "DTWEXBGS", as_of, 22)
             if dxy_arr is not None and len(dxy_arr) >= 22 and dxy_arr[-22] != 0:
-                out["macro_dxy_ret_21d"] = (
-                    (dxy_arr[-1] - dxy_arr[-22]) / dxy_arr[-22]
-                )
+                out["macro_dxy_ret_21d"] = (dxy_arr[-1] - dxy_arr[-22]) / dxy_arr[-22]
         except Exception:
             logger.debug("DXY feature extraction failed", exc_info=True)
 
@@ -1155,9 +1290,7 @@ class EquitiesFeatureExtractor:
                     spy_ret = (spy_close[-1] - spy_close[-22]) / spy_close[-22]
                     out["sector_relative_strength_21d"] = sec_ret - spy_ret
         except Exception:
-            logger.debug(
-                "Sector relative strength extraction failed", exc_info=True
-            )
+            logger.debug("Sector relative strength extraction failed", exc_info=True)
 
         # --- Cross-domain signals (economics regime → equities) ---
         xd = cross_domain_signals or {}
@@ -1278,21 +1411,30 @@ class EquitiesFeatureExtractor:
     ) -> dict[str, float]:
         """Extract alternative data features."""
         keys = [
-            "news_sentiment_avg_30d", "news_volume_zscore_30d",
+            "news_sentiment_avg_30d",
+            "news_volume_zscore_30d",
             "news_sentiment_momentum",
-            "institutional_holders_change", "institutional_shares_change",
-            "institutional_concentration", "institutional_ownership_pct",
-            "short_pct_float", "short_change_30d", "days_to_cover",
+            "institutional_holders_change",
+            "institutional_shares_change",
+            "institutional_concentration",
+            "institutional_ownership_pct",
+            "short_pct_float",
+            "short_change_30d",
+            "days_to_cover",
             "eps_revision_pct",
-            "congress_net_buys_90d", "congress_buyer_count",
+            "congress_net_buys_90d",
+            "congress_buyer_count",
             "congress_bipartisan_flag",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
         # News signals
         if news_signals:
-            for k in ("news_sentiment_avg_30d", "news_volume_zscore_30d",
-                       "news_sentiment_momentum"):
+            for k in (
+                "news_sentiment_avg_30d",
+                "news_volume_zscore_30d",
+                "news_sentiment_momentum",
+            ):
                 val = news_signals.get(k)
                 if val is not None:
                     out[k] = float(val)
@@ -1347,12 +1489,15 @@ class EquitiesFeatureExtractor:
     # ================================================================== #
 
     def _options_features(
-        self, options_flow: dict | None,
+        self,
+        options_flow: dict | None,
     ) -> dict[str, float]:
         """Extract options flow features."""
         keys = [
-            "options_put_call_ratio", "options_iv_percentile",
-            "options_unusual_volume", "options_volume_ratio",
+            "options_put_call_ratio",
+            "options_iv_percentile",
+            "options_unusual_volume",
+            "options_volume_ratio",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -1415,8 +1560,10 @@ class EquitiesFeatureExtractor:
     ) -> dict[str, float]:
         """Extract financial health score features (Altman Z, Piotroski F)."""
         keys = [
-            "altman_z_score", "piotroski_f_score",
-            "interest_coverage", "financial_health_composite",
+            "altman_z_score",
+            "piotroski_f_score",
+            "interest_coverage",
+            "financial_health_composite",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -1501,13 +1648,24 @@ class EquitiesFeatureExtractor:
         relationships, candlestick patterns, and turnover stability.
         """
         keys = [
-            "rsqr_5", "rsqr_10", "rsqr_20",
-            "corr_close_vol_5", "corr_close_vol_10", "corr_close_vol_20",
-            "wvma_5", "wvma_10", "wvma_20",
-            "kbar_upper_shadow", "kbar_lower_shadow", "kbar_body_ratio",
-            "kbar_open_close_range", "kbar_high_low_range",
-            "std_turn_20", "std_turn_60",
-            "max_ret_5d", "min_ret_5d",
+            "rsqr_5",
+            "rsqr_10",
+            "rsqr_20",
+            "corr_close_vol_5",
+            "corr_close_vol_10",
+            "corr_close_vol_20",
+            "wvma_5",
+            "wvma_10",
+            "wvma_20",
+            "kbar_upper_shadow",
+            "kbar_lower_shadow",
+            "kbar_body_ratio",
+            "kbar_open_close_range",
+            "kbar_high_low_range",
+            "std_turn_20",
+            "std_turn_60",
+            "max_ret_5d",
+            "min_ret_5d",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -1529,11 +1687,14 @@ class EquitiesFeatureExtractor:
                     # R² = corr(x, y)²
                     if np.std(y) > 0:
                         corr = np.corrcoef(x, y)[0, 1]
-                        out[k] = float(corr ** 2)
+                        out[k] = float(corr**2)
 
             # CORR_d: Correlation between close and volume
-            for d, k in [(5, "corr_close_vol_5"), (10, "corr_close_vol_10"),
-                         (20, "corr_close_vol_20")]:
+            for d, k in [
+                (5, "corr_close_vol_5"),
+                (10, "corr_close_vol_10"),
+                (20, "corr_close_vol_20"),
+            ]:
                 if len(close) >= d:
                     c_slice = close[-d:]
                     v_slice = volume[-d:]
@@ -1601,9 +1762,14 @@ class EquitiesFeatureExtractor:
         Novy-Marx (2013) gross profitability.
         """
         keys = [
-            "accruals_ratio", "asset_growth_yoy", "gross_profitability",
-            "investment_rate", "net_debt_to_ebitda", "operating_leverage",
-            "cash_flow_quality", "capex_to_depreciation",
+            "accruals_ratio",
+            "asset_growth_yoy",
+            "gross_profitability",
+            "investment_rate",
+            "net_debt_to_ebitda",
+            "operating_leverage",
+            "cash_flow_quality",
+            "capex_to_depreciation",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -1676,8 +1842,12 @@ class EquitiesFeatureExtractor:
         estimate dispersion — the strongest cross-sectional alpha signals.
         """
         keys = [
-            "sue_score", "earnings_revision_ratio", "estimate_dispersion",
-            "earnings_acceleration", "revision_breadth", "revision_magnitude",
+            "sue_score",
+            "earnings_revision_ratio",
+            "estimate_dispersion",
+            "earnings_acceleration",
+            "revision_breadth",
+            "revision_magnitude",
             "eps_revision_trend",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
@@ -1691,6 +1861,7 @@ class EquitiesFeatureExtractor:
             eps_rev = estimates_data.get("eps_revision_pct")
             if eps_rev is not None:
                 import math
+
                 eps_rev_f = float(eps_rev)
                 if not math.isnan(eps_rev_f):
                     out["sue_score"] = eps_rev_f
@@ -1705,6 +1876,7 @@ class EquitiesFeatureExtractor:
             disp = estimates_data.get("estimate_dispersion")
             if disp is not None:
                 import math
+
                 disp_f = float(disp)
                 if not math.isnan(disp_f):
                     out["estimate_dispersion"] = disp_f
@@ -1713,6 +1885,7 @@ class EquitiesFeatureExtractor:
             rev_mag = estimates_data.get("revision_magnitude")
             if rev_mag is not None:
                 import math
+
                 mag_f = float(rev_mag)
                 if not math.isnan(mag_f):
                     out["revision_magnitude"] = mag_f
@@ -1721,6 +1894,7 @@ class EquitiesFeatureExtractor:
             rev_rev = estimates_data.get("revenue_revision_pct")
             if rev_rev is not None:
                 import math
+
                 rr_f = float(rev_rev)
                 if not math.isnan(rr_f):
                     out["earnings_acceleration"] = rr_f
@@ -1729,6 +1903,7 @@ class EquitiesFeatureExtractor:
             eps_trend = estimates_data.get("eps_revision_trend")
             if eps_trend is not None:
                 import math
+
                 trend_f = float(eps_trend)
                 if not math.isnan(trend_f):
                     out["eps_revision_trend"] = trend_f
@@ -1773,8 +1948,12 @@ class EquitiesFeatureExtractor:
     ) -> dict[str, float]:
         """Financial growth trajectory features."""
         keys = [
-            "revenue_growth_3y", "eps_growth_3y", "fcf_growth_3y",
-            "margin_expansion_rate", "growth_stability", "growth_acceleration",
+            "revenue_growth_3y",
+            "eps_growth_3y",
+            "fcf_growth_3y",
+            "margin_expansion_rate",
+            "growth_stability",
+            "growth_acceleration",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -1934,9 +2113,7 @@ class EquitiesFeatureExtractor:
         return count
 
     @staticmethod
-    def _obv_slope(
-        close: np.ndarray, volume: np.ndarray, period: int
-    ) -> float | None:
+    def _obv_slope(close: np.ndarray, volume: np.ndarray, period: int) -> float | None:
         """On-Balance Volume slope over *period* days (normalised)."""
         n = len(close)
         if n < period + 1:
@@ -2032,6 +2209,7 @@ class EquitiesFeatureExtractor:
     ) -> float | None:
         """Get the latest value for a FRED series at or before as_of."""
         from sibyl.domains.shared.macro_provider import MacroDataProvider
+
         return MacroDataProvider.latest_value(macro, series_id, as_of)
 
     @staticmethod
@@ -2043,6 +2221,7 @@ class EquitiesFeatureExtractor:
     ) -> np.ndarray | None:
         """Get the last *lookback* values for a FRED series up to as_of."""
         from sibyl.domains.shared.macro_provider import MacroDataProvider
+
         return MacroDataProvider.series_array(macro, series_id, as_of, lookback)
 
     @staticmethod
@@ -2054,6 +2233,7 @@ class EquitiesFeatureExtractor:
     ) -> float | None:
         """Get the change in a FRED series over *lookback* observations."""
         from sibyl.domains.shared.macro_provider import MacroDataProvider
+
         return MacroDataProvider.change_value(macro, series_id, as_of, lookback)
 
     @staticmethod
@@ -2065,6 +2245,7 @@ class EquitiesFeatureExtractor:
     ) -> float | None:
         """Compute rolling mean over the last *window* observations."""
         from sibyl.domains.shared.macro_provider import MacroDataProvider
+
         return MacroDataProvider.rolling_mean(macro, series_id, as_of, window)
 
     # ================================================================== #
@@ -2090,7 +2271,9 @@ class EquitiesFeatureExtractor:
     # ================================================================== #
 
     def _filing_features(
-        self, filings_df: pd.DataFrame | None, as_of: datetime | None,
+        self,
+        filings_df: pd.DataFrame | None,
+        as_of: datetime | None,
     ) -> dict[str, float]:
         """Return SEC filing metadata features."""
         try:
@@ -2178,9 +2361,18 @@ class EquitiesFeatureExtractor:
 
     # Historical average monthly returns for S&P 500 (1928-2023)
     _MONTHLY_AVG_RETURNS = {
-        1: 0.0107, 2: 0.0003, 3: 0.0058, 4: 0.0134,
-        5: 0.0010, 6: 0.0063, 7: 0.0150, 8: -0.0005,
-        9: -0.0099, 10: 0.0063, 11: 0.0117, 12: 0.0146,
+        1: 0.0107,
+        2: 0.0003,
+        3: 0.0058,
+        4: 0.0134,
+        5: 0.0010,
+        6: 0.0063,
+        7: 0.0150,
+        8: -0.0005,
+        9: -0.0099,
+        10: 0.0063,
+        11: 0.0117,
+        12: 0.0146,
     }
 
     def _cat6_calendar_features(
@@ -2217,13 +2409,13 @@ class EquitiesFeatureExtractor:
 
         if as_of is not None:
             import calendar as cal_mod
+
             _, last_day = cal_mod.monthrange(as_of.year, as_of.month)
             features["days_to_month_end"] = float(last_day - as_of.day)
-            features["is_nov_apr_window"] = (
-                1.0 if as_of.month in (11, 12, 1, 2, 3, 4) else 0.0
-            )
+            features["is_nov_apr_window"] = 1.0 if as_of.month in (11, 12, 1, 2, 3, 4) else 0.0
             features["month_seasonal_return"] = self._MONTHLY_AVG_RETURNS.get(
-                as_of.month, 0.0,
+                as_of.month,
+                0.0,
             )
 
         return features
@@ -2303,9 +2495,7 @@ class EquitiesFeatureExtractor:
                 # Near 52-week high
                 if n >= 252:
                     high_vals = (
-                        prices["high"].values.astype(float)
-                        if "high" in prices.columns
-                        else close
+                        prices["high"].values.astype(float) if "high" in prices.columns else close
                     )
                     high_52w = float(np.nanmax(high_vals[-252:]))
                     if high_52w > 0:
@@ -2319,9 +2509,7 @@ class EquitiesFeatureExtractor:
                         pe_f = float(pe)
                         if pe_f > 0 and close[-64] != 0:
                             ret_3m = (close[-1] - close[-64]) / close[-64]
-                            features["value_momentum_intersectional"] = (
-                                (1.0 / pe_f) * ret_3m
-                            )
+                            features["value_momentum_intersectional"] = (1.0 / pe_f) * ret_3m
             except (ValueError, TypeError):
                 pass
 

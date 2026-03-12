@@ -44,16 +44,20 @@ class TestModelInit:
     def test_predict_returns_half_when_unloaded(self) -> None:
         model = EquitiesPredictionModel()
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
         assert model.predict("AAPL", meta) == 0.5
 
     def test_predict_full_returns_zero_confidence_when_unloaded(self) -> None:
         model = EquitiesPredictionModel()
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
         result = model.predict_full("AAPL", meta)
         assert result["probability"] == 0.5
@@ -237,8 +241,10 @@ class TestBayesianBlending:
         model._bayesian_expert = mock_bayesian
 
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
 
         result = model.predict_full("AAPL", meta, macro_bayesian={"vix": 20.0})
@@ -253,8 +259,10 @@ class TestBayesianBlending:
         assert model._bayesian_expert is None
 
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
 
         result = model.predict_full("AAPL", meta)
@@ -273,8 +281,10 @@ class TestBayesianBlending:
         model._bayesian_expert = mock_bayesian
 
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
 
         result = model.predict_full("AAPL", meta)
@@ -293,15 +303,18 @@ class TestBayesianBlending:
         model._bayesian_expert = mock_bayesian
 
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
 
         # Pass macro as DataFrames (XGBoost format) and macro_bayesian as flat dict
         model.predict_full(
-            "AAPL", meta,
+            "AAPL",
+            meta,
             macro={"DGS10": "some_dataframe"},  # Should NOT be used by Bayesian
-            macro_bayesian={"vix": 25.0},         # Should be used by Bayesian
+            macro_bayesian={"vix": 25.0},  # Should be used by Bayesian
         )
 
         # Bayesian expert should have been called with the flat dict
@@ -317,8 +330,10 @@ class TestBayesianBlending:
         model._bayesian_expert = mock_bayesian
 
         meta = ContractMetadata(
-            domain="equities", contract_type="outperformance",
-            raw_id="AAPL", extra={"ticker": "AAPL"},
+            domain="equities",
+            contract_type="outperformance",
+            raw_id="AAPL",
+            extra={"ticker": "AAPL"},
         )
 
         result = model.predict_full("AAPL", meta)

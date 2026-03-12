@@ -123,7 +123,9 @@ class GatewayConnection:
                 if attempt < self._max_reconnect:
                     logger.warning(
                         "IB Gateway connection failed (attempt %d/%d): %s",
-                        attempt + 1, self._max_reconnect + 1, e,
+                        attempt + 1,
+                        self._max_reconnect + 1,
+                        e,
                     )
                     await asyncio.sleep(self._reconnect_delay)
                 else:

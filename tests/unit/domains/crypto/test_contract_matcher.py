@@ -21,15 +21,19 @@ from sibyl.domains.crypto.polymarket_scanner import PolymarketCryptoScanResult
 class TestCanonicalContract:
     def test_match_key(self):
         c = CanonicalContract(
-            asset="BTC", strike=97000,
-            expiry_date="2026-02-25", direction="above",
+            asset="BTC",
+            strike=97000,
+            expiry_date="2026-02-25",
+            direction="above",
         )
         assert c.match_key == "BTC:97000:2026-02-25:above"
 
     def test_frozen(self):
         c = CanonicalContract(
-            asset="BTC", strike=97000,
-            expiry_date="2026-02-25", direction="above",
+            asset="BTC",
+            strike=97000,
+            expiry_date="2026-02-25",
+            direction="above",
         )
         with pytest.raises(AttributeError):
             c.asset = "ETH"  # type: ignore[misc]
@@ -41,12 +45,16 @@ class TestCanonicalContract:
 
     def test_hash(self):
         a = CanonicalContract(
-            asset="BTC", strike=100000,
-            expiry_date="2026-01-01", direction="above",
+            asset="BTC",
+            strike=100000,
+            expiry_date="2026-01-01",
+            direction="above",
         )
         b = CanonicalContract(
-            asset="BTC", strike=100000,
-            expiry_date="2026-01-01", direction="above",
+            asset="BTC",
+            strike=100000,
+            expiry_date="2026-01-01",
+            direction="above",
         )
         assert hash(a) == hash(b)
         assert len({a, b}) == 1
@@ -60,9 +68,17 @@ class TestCanonicalContract:
 class TestKalshiToCanonical:
     def test_above_contract(self):
         meta = ContractMetadata(
-            domain="crypto", contract_type="price_above", raw_id="KXBTC-260225-T97000",
-            extra={"asset": "BTC", "strike": 97000, "direction": "above",
-                   "expiry_year": 2026, "expiry_month": 2, "expiry_day": 25},
+            domain="crypto",
+            contract_type="price_above",
+            raw_id="KXBTC-260225-T97000",
+            extra={
+                "asset": "BTC",
+                "strike": 97000,
+                "direction": "above",
+                "expiry_year": 2026,
+                "expiry_month": 2,
+                "expiry_day": 25,
+            },
         )
         c = kalshi_to_canonical(meta)
         assert c is not None
@@ -73,9 +89,17 @@ class TestKalshiToCanonical:
 
     def test_below_contract(self):
         meta = ContractMetadata(
-            domain="crypto", contract_type="price_below", raw_id="KXBTC-260225-B90000",
-            extra={"asset": "BTC", "strike": 90000, "direction": "below",
-                   "expiry_year": 2026, "expiry_month": 2, "expiry_day": 25},
+            domain="crypto",
+            contract_type="price_below",
+            raw_id="KXBTC-260225-B90000",
+            extra={
+                "asset": "BTC",
+                "strike": 90000,
+                "direction": "below",
+                "expiry_year": 2026,
+                "expiry_month": 2,
+                "expiry_day": 25,
+            },
         )
         c = kalshi_to_canonical(meta)
         assert c is not None
@@ -83,9 +107,17 @@ class TestKalshiToCanonical:
 
     def test_eth_contract(self):
         meta = ContractMetadata(
-            domain="crypto", contract_type="price_above", raw_id="KXETH-260301-T3200",
-            extra={"asset": "ETH", "strike": 3200, "direction": "above",
-                   "expiry_year": 2026, "expiry_month": 3, "expiry_day": 1},
+            domain="crypto",
+            contract_type="price_above",
+            raw_id="KXETH-260301-T3200",
+            extra={
+                "asset": "ETH",
+                "strike": 3200,
+                "direction": "above",
+                "expiry_year": 2026,
+                "expiry_month": 3,
+                "expiry_day": 1,
+            },
         )
         c = kalshi_to_canonical(meta)
         assert c is not None
@@ -93,16 +125,26 @@ class TestKalshiToCanonical:
 
     def test_missing_fields_returns_none(self):
         meta = ContractMetadata(
-            domain="crypto", contract_type="generic", raw_id="KXBTC-foo",
+            domain="crypto",
+            contract_type="generic",
+            raw_id="KXBTC-foo",
             extra={"asset": "BTC"},
         )
         assert kalshi_to_canonical(meta) is None
 
     def test_float_strike_truncated(self):
         meta = ContractMetadata(
-            domain="crypto", contract_type="price_above", raw_id="KXBTC-260225-T97500.5",
-            extra={"asset": "BTC", "strike": 97500.5, "direction": "above",
-                   "expiry_year": 2026, "expiry_month": 2, "expiry_day": 25},
+            domain="crypto",
+            contract_type="price_above",
+            raw_id="KXBTC-260225-T97500.5",
+            extra={
+                "asset": "BTC",
+                "strike": 97500.5,
+                "direction": "above",
+                "expiry_year": 2026,
+                "expiry_month": 2,
+                "expiry_day": 25,
+            },
         )
         c = kalshi_to_canonical(meta)
         assert c is not None
@@ -164,8 +206,12 @@ class TestContractMatcher:
             contract_type=f"price_{direction}",
             raw_id=ticker,
             extra={
-                "asset": asset, "strike": strike, "direction": direction,
-                "expiry_year": year, "expiry_month": month, "expiry_day": day,
+                "asset": asset,
+                "strike": strike,
+                "direction": direction,
+                "expiry_year": year,
+                "expiry_month": month,
+                "expiry_day": day,
             },
         )
         return (ticker, meta, price)
@@ -240,7 +286,9 @@ class TestContractMatcher:
 
     def test_unparseable_kalshi_skipped(self):
         meta = ContractMetadata(
-            domain="crypto", contract_type="generic", raw_id="KXBTC-foo",
+            domain="crypto",
+            contract_type="generic",
+            raw_id="KXBTC-foo",
             extra={"asset": "BTC"},
         )
         kalshi = [("KXBTC-foo", meta, 50)]

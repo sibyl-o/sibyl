@@ -165,7 +165,9 @@ class TestColdStart:
         # Feed only 10 prices — should never signal
         for p in [50] * 9 + [30]:
             signals = await strategy.on_market_data(
-                "KXBTC-26JAN15-B60000", _md(p), _ob(p),
+                "KXBTC-26JAN15-B60000",
+                _md(p),
+                _ob(p),
             )
             assert len(signals) == 0
         assert strategy.stats["skipped_cold_start"] == 10
@@ -289,7 +291,8 @@ class TestSizing:
     async def test_quantity_respects_max_cap(self) -> None:
         """Quantity should never exceed max_contracts_per_signal."""
         strategy = _make_strategy(
-            max_contracts_per_signal=3, bankroll_cents=10_000_000,
+            max_contracts_per_signal=3,
+            bankroll_cents=10_000_000,
         )
         signals = await _feed_prices(strategy, BUY_PRICES)
         assert len(signals) == 1
@@ -312,10 +315,14 @@ class TestSizing:
     async def test_quantity_scales_with_z_score(self) -> None:
         """Larger |z| → larger position (higher Kelly fraction)."""
         moderate = _make_strategy(
-            bankroll_cents=1_000_000, cooldown_seconds=0, entry_z_threshold=1.5,
+            bankroll_cents=1_000_000,
+            cooldown_seconds=0,
+            entry_z_threshold=1.5,
         )
         extreme = _make_strategy(
-            bankroll_cents=1_000_000, cooldown_seconds=0, entry_z_threshold=1.5,
+            bankroll_cents=1_000_000,
+            cooldown_seconds=0,
+            entry_z_threshold=1.5,
         )
         # Moderate decelerating deviation
         mod_prices = [50] * 15 + [42, 40, 39, 38]
@@ -488,7 +495,9 @@ class TestCooldown:
         assert len(signals1) == 1
         # Second call — should be blocked by cooldown
         signals2 = await strategy.on_market_data(
-            "KXBTC-26JAN15-B60000", _md(24), _ob(24),
+            "KXBTC-26JAN15-B60000",
+            _md(24),
+            _ob(24),
         )
         assert len(signals2) == 0
 
@@ -621,7 +630,9 @@ class TestPriceTrackerIntegration:
         tracker = PriceHistoryTracker(min_observations=2)
         strategy = MeanReversionStrategy(
             config=MeanReversionConfig(
-                min_observations=5, velocity_lookback=3, lookback_window=30,
+                min_observations=5,
+                velocity_lookback=3,
+                lookback_window=30,
             ),
             price_tracker=tracker,
         )
@@ -647,7 +658,9 @@ class TestPriceTrackerIntegration:
         tracker = PriceHistoryTracker(min_observations=2)
         strategy = MeanReversionStrategy(
             config=MeanReversionConfig(
-                min_observations=5, velocity_lookback=3, lookback_window=30,
+                min_observations=5,
+                velocity_lookback=3,
+                lookback_window=30,
             ),
             price_tracker=tracker,
         )
@@ -664,14 +677,18 @@ class TestPriceTrackerIntegration:
         # Strategy with tracker
         strategy_with = MeanReversionStrategy(
             config=MeanReversionConfig(
-                min_observations=5, velocity_lookback=3, lookback_window=30,
+                min_observations=5,
+                velocity_lookback=3,
+                lookback_window=30,
             ),
             price_tracker=tracker,
         )
         # Strategy without tracker
         strategy_without = MeanReversionStrategy(
             config=MeanReversionConfig(
-                min_observations=5, velocity_lookback=3, lookback_window=30,
+                min_observations=5,
+                velocity_lookback=3,
+                lookback_window=30,
             ),
         )
         signals_with = await _feed_prices(strategy_with, BUY_PRICES)

@@ -25,6 +25,7 @@ from sibyl.trading.directional import DirectionalConfig, DirectionalStrategy
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_metadata(
     contract_type: str = "price_above",
     asset: str = "BTC",
@@ -105,7 +106,9 @@ class TestOptionsDivergenceEdgeMethod:
         model._loaded = True
         metadata = _make_metadata()
         result = model.options_divergence_edge(
-            metadata, context={}, market_price_cents=50,
+            metadata,
+            context={},
+            market_price_cents=50,
         )
         assert result is None
 
@@ -117,7 +120,9 @@ class TestOptionsDivergenceEdgeMethod:
 
         metadata = _make_metadata()
         result = model.options_divergence_edge(
-            metadata, context={}, market_price_cents=50,
+            metadata,
+            context={},
+            market_price_cents=50,
         )
         assert result is not None
         assert abs(result["options_prob"] - 0.70) < 1e-9
@@ -133,7 +138,9 @@ class TestOptionsDivergenceEdgeMethod:
 
         metadata = _make_metadata()
         result = model.options_divergence_edge(
-            metadata, context={}, market_price_cents=50,
+            metadata,
+            context={},
+            market_price_cents=50,
         )
         assert result is not None
         assert abs(result["divergence_pct"] - 5.0) < 0.01
@@ -147,7 +154,10 @@ class TestOptionsDivergenceEdgeMethod:
         metadata = _make_metadata()
         # With threshold=3pp, 5pp divergence should trigger
         result = model.options_divergence_edge(
-            metadata, context={}, market_price_cents=50, threshold_pct=3.0,
+            metadata,
+            context={},
+            market_price_cents=50,
+            threshold_pct=3.0,
         )
         assert result is not None
         assert result["has_signal"] is True
@@ -161,7 +171,9 @@ class TestOptionsDivergenceEdgeMethod:
 
         metadata = _make_metadata(contract_type="price_below")
         result = model.options_divergence_edge(
-            metadata, context={}, market_price_cents=50,
+            metadata,
+            context={},
+            market_price_cents=50,
         )
         assert result is not None
         # |0.30 - 0.50| * 100 = 20pp
@@ -207,7 +219,9 @@ class TestPredictFullOptionsDivergence:
 
         metadata = _make_metadata()
         result = model.predict_full(
-            "KXBTC-260215-T95000", metadata, prices=prices,
+            "KXBTC-260215-T95000",
+            metadata,
+            prices=prices,
         )
 
         assert "options_implied_prob" in result
@@ -251,7 +265,8 @@ class TestDirectionalOptionsDisabledByDefault:
         _inject_prediction(strategy, full_output)
 
         signals = await strategy.on_market_data(
-            "KXBTC-260215-T95000", _make_market_data(last_price_cents=50),
+            "KXBTC-260215-T95000",
+            _make_market_data(last_price_cents=50),
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -284,7 +299,8 @@ class TestDirectionalOptionsAgreementBoost:
         _inject_prediction(strategy, full_output)
 
         signals = await strategy.on_market_data(
-            "KXBTC-260215-T95000", _make_market_data(last_price_cents=50),
+            "KXBTC-260215-T95000",
+            _make_market_data(last_price_cents=50),
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -317,10 +333,12 @@ class TestDirectionalOptionsAgreementBoost:
         _inject_prediction(strategy_high, full_output)
 
         sigs_low = await strategy_low.on_market_data(
-            "KXBTC-260215-T95000", _make_market_data(50),
+            "KXBTC-260215-T95000",
+            _make_market_data(50),
         )
         sigs_high = await strategy_high.on_market_data(
-            "KXBTC-260215-T95000", _make_market_data(50),
+            "KXBTC-260215-T95000",
+            _make_market_data(50),
         )
 
         assert len(sigs_low) == 1
@@ -350,7 +368,8 @@ class TestDirectionalOptionsDisagreementReduction:
         _inject_prediction(strategy, full_output)
 
         signals = await strategy.on_market_data(
-            "KXBTC-260215-T95000", _make_market_data(last_price_cents=50),
+            "KXBTC-260215-T95000",
+            _make_market_data(last_price_cents=50),
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -364,7 +383,7 @@ class TestDirectionalOptionsDisagreementReduction:
         strategy = _make_strategy(
             use_options_divergence=True,
             min_options_divergence_pct=1.0,  # very low threshold
-            options_divergence_weight=0.9,   # aggressive reduction
+            options_divergence_weight=0.9,  # aggressive reduction
         )
 
         full_output = {
@@ -376,7 +395,8 @@ class TestDirectionalOptionsDisagreementReduction:
         _inject_prediction(strategy, full_output)
 
         signals = await strategy.on_market_data(
-            "KXBTC-260215-T95000", _make_market_data(50),
+            "KXBTC-260215-T95000",
+            _make_market_data(50),
         )
         if signals:
             # Edge should be ≥ 0 (never goes negative)
@@ -403,7 +423,8 @@ class TestDirectionalOptionsThresholdFiltering:
         _inject_prediction(strategy, full_output)
 
         signals = await strategy.on_market_data(
-            "KXBTC-260215-T95000", _make_market_data(50),
+            "KXBTC-260215-T95000",
+            _make_market_data(50),
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -432,7 +453,8 @@ class TestDirectionalOptionsMissingData:
         _inject_prediction(strategy, full_output)
 
         signals = await strategy.on_market_data(
-            "KXBTC-260215-T95000", _make_market_data(50),
+            "KXBTC-260215-T95000",
+            _make_market_data(50),
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -456,7 +478,8 @@ class TestDirectionalOptionsMissingData:
         _inject_prediction(strategy, full_output)
 
         signals = await strategy.on_market_data(
-            "KXBTC-260215-T95000", _make_market_data(50),
+            "KXBTC-260215-T95000",
+            _make_market_data(50),
         )
         assert len(signals) == 1
         assert signals[0].edge_cents == 15
@@ -529,7 +552,8 @@ class TestDirectionalOptionsNOSide:
         _inject_prediction(strategy, full_output)
 
         signals = await strategy.on_market_data(
-            "KXBTC-260215-T95000", _make_market_data(50),
+            "KXBTC-260215-T95000",
+            _make_market_data(50),
         )
         assert len(signals) == 1
         sig = signals[0]
@@ -560,7 +584,8 @@ class TestDirectionalOptionsNOSide:
         _inject_prediction(strategy, full_output)
 
         signals = await strategy.on_market_data(
-            "KXBTC-260215-T95000", _make_market_data(50),
+            "KXBTC-260215-T95000",
+            _make_market_data(50),
         )
         assert len(signals) == 1
         sig = signals[0]

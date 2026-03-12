@@ -39,11 +39,11 @@ class MacroRegimeConfig:
 # Feature indices for build_features_from_macro
 _FEATURE_SERIES = [
     "BAMLH0A0HYM2",  # HY OAS
-    "T10YIE",         # 10Y breakeven
-    "DGS10",          # 10Y yield (for yield curve)
-    "DGS2",           # 2Y yield (for yield curve)
-    "VIXCLS",         # VIX
-    "GDPC1",          # Real GDP
+    "T10YIE",  # 10Y breakeven
+    "DGS10",  # 10Y yield (for yield curve)
+    "DGS2",  # 2Y yield (for yield curve)
+    "VIXCLS",  # VIX
+    "GDPC1",  # Real GDP
 ]
 
 
@@ -94,7 +94,8 @@ class MacroRegimeDetector:
         if len(X) < self._config.min_observations:
             logger.warning(
                 "Insufficient data for GMM fit: %d < %d",
-                len(X), self._config.min_observations,
+                len(X),
+                self._config.min_observations,
             )
             return self
 
@@ -111,9 +112,9 @@ class MacroRegimeDetector:
 
         self._fitted = True
         logger.info(
-            "MacroRegimeDetector fitted: %d components, %d observations, "
-            "mean HY OAS per state=%s",
-            self._config.n_components, len(X),
+            "MacroRegimeDetector fitted: %d components, %d observations, mean HY OAS per state=%s",
+            self._config.n_components,
+            len(X),
             [f"{self._model.means_[s, 0]:.1f}" for s in self._state_order],
         )
         return self
@@ -217,9 +218,7 @@ class MacroRegimeDetector:
         model.covariances_ = np.array(data["covariances"])
         model.weights_ = np.array(data["weights"])
         # Required for predict_proba
-        model.precisions_cholesky_ = np.linalg.cholesky(
-            np.linalg.inv(model.covariances_)
-        )
+        model.precisions_cholesky_ = np.linalg.cholesky(np.linalg.inv(model.covariances_))
 
         detector._model = model
         detector._state_order = data["state_order"]

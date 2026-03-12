@@ -23,10 +23,18 @@ def sample_game() -> dict:
 
 def _make_games_df(rows: list[dict]) -> pd.DataFrame:
     """Helper to build a games DataFrame with the standard columns."""
-    return pd.DataFrame(rows, columns=[
-        "season", "game_date", "home_team", "away_team",
-        "home_score", "away_score", "game_state",
-    ])
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "season",
+            "game_date",
+            "home_team",
+            "away_team",
+            "home_score",
+            "away_score",
+            "game_state",
+        ],
+    )
 
 
 class TestFatigueFeatureExtractor:
@@ -70,15 +78,19 @@ class TestFatigueFeatureExtractor:
             "season": 2025,
             "game_date": date(2025, 3, 1),
         }
-        df = _make_games_df([{
-            "season": 2025,
-            "game_date": date(2025, 3, 1),
-            "home_team": "BOS",
-            "away_team": "TOR",
-            "home_score": 3,
-            "away_score": 2,
-            "game_state": "FINAL",
-        }])
+        df = _make_games_df(
+            [
+                {
+                    "season": 2025,
+                    "game_date": date(2025, 3, 1),
+                    "home_team": "BOS",
+                    "away_team": "TOR",
+                    "home_score": 3,
+                    "away_score": 2,
+                    "game_state": "FINAL",
+                }
+            ]
+        )
         ext = FatigueFeatureExtractor()
         features = ext.extract(game, df)
         assert features["home_games_last_7d"] == 0.0
@@ -96,15 +108,19 @@ class TestFatigueFeatureExtractor:
             "season": 2025,
             "game_date": date(2025, 3, 10),
         }
-        df = _make_games_df([{
-            "season": 2025,
-            "game_date": date(2025, 3, 9),
-            "home_team": "BOS",
-            "away_team": "MTL",
-            "home_score": 4,
-            "away_score": 1,
-            "game_state": "FINAL",
-        }])
+        df = _make_games_df(
+            [
+                {
+                    "season": 2025,
+                    "game_date": date(2025, 3, 9),
+                    "home_team": "BOS",
+                    "away_team": "MTL",
+                    "home_score": 4,
+                    "away_score": 1,
+                    "game_state": "FINAL",
+                }
+            ]
+        )
         ext = FatigueFeatureExtractor()
         features = ext.extract(game, df)
         assert features["home_games_last_7d"] >= 1.0
@@ -123,15 +139,17 @@ class TestFatigueFeatureExtractor:
         rows = []
         # BOS played on Mar 6, 7, 8, 9 (4 games in last 4 days)
         for offset in [4, 3, 2, 1]:
-            rows.append({
-                "season": 2025,
-                "game_date": gd - timedelta(days=offset),
-                "home_team": "BOS",
-                "away_team": "MTL",
-                "home_score": 3,
-                "away_score": 2,
-                "game_state": "FINAL",
-            })
+            rows.append(
+                {
+                    "season": 2025,
+                    "game_date": gd - timedelta(days=offset),
+                    "home_team": "BOS",
+                    "away_team": "MTL",
+                    "home_score": 3,
+                    "away_score": 2,
+                    "game_state": "FINAL",
+                }
+            )
         df = _make_games_df(rows)
         ext = FatigueFeatureExtractor()
         features = ext.extract(game, df)
@@ -152,15 +170,19 @@ class TestFatigueFeatureExtractor:
             "season": 2025,
             "game_date": gd,
         }
-        df = _make_games_df([{
-            "season": 2025,
-            "game_date": gd - timedelta(days=5),
-            "home_team": "BOS",
-            "away_team": "MTL",
-            "home_score": 3,
-            "away_score": 2,
-            "game_state": "FINAL",
-        }])
+        df = _make_games_df(
+            [
+                {
+                    "season": 2025,
+                    "game_date": gd - timedelta(days=5),
+                    "home_team": "BOS",
+                    "away_team": "MTL",
+                    "home_score": 3,
+                    "away_score": 2,
+                    "game_state": "FINAL",
+                }
+            ]
+        )
         ext = FatigueFeatureExtractor()
         features = ext.extract(game, df)
         # fatigue_score = 1/5 = 0.2
@@ -228,26 +250,30 @@ class TestFatigueFeatureExtractor:
         rows = []
         # 3 games within 7 days (Mar 13, 15, 17)
         for d in [date(2025, 3, 13), date(2025, 3, 15), date(2025, 3, 17)]:
-            rows.append({
-                "season": 2025,
-                "game_date": d,
-                "home_team": "BOS",
-                "away_team": "MTL",
-                "home_score": 3,
-                "away_score": 2,
-                "game_state": "FINAL",
-            })
+            rows.append(
+                {
+                    "season": 2025,
+                    "game_date": d,
+                    "home_team": "BOS",
+                    "away_team": "MTL",
+                    "home_score": 3,
+                    "away_score": 2,
+                    "game_state": "FINAL",
+                }
+            )
         # 2 more games within 14 days but outside 7 (Mar 7, 9)
         for d in [date(2025, 3, 7), date(2025, 3, 9)]:
-            rows.append({
-                "season": 2025,
-                "game_date": d,
-                "home_team": "MTL",
-                "away_team": "BOS",
-                "home_score": 2,
-                "away_score": 3,
-                "game_state": "FINAL",
-            })
+            rows.append(
+                {
+                    "season": 2025,
+                    "game_date": d,
+                    "home_team": "MTL",
+                    "away_team": "BOS",
+                    "home_score": 2,
+                    "away_score": 3,
+                    "game_state": "FINAL",
+                }
+            )
         df = _make_games_df(rows)
         ext = FatigueFeatureExtractor()
         features = ext.extract(game, df)
@@ -257,15 +283,19 @@ class TestFatigueFeatureExtractor:
     def test_missing_game_date(self):
         """Returns all NaN when game has no game_date."""
         game = {"home_team": "BOS", "away_team": "TOR", "season": 2025}
-        df = _make_games_df([{
-            "season": 2025,
-            "game_date": date(2025, 3, 1),
-            "home_team": "BOS",
-            "away_team": "TOR",
-            "home_score": 3,
-            "away_score": 2,
-            "game_state": "FINAL",
-        }])
+        df = _make_games_df(
+            [
+                {
+                    "season": 2025,
+                    "game_date": date(2025, 3, 1),
+                    "home_team": "BOS",
+                    "away_team": "TOR",
+                    "home_score": 3,
+                    "away_score": 2,
+                    "game_state": "FINAL",
+                }
+            ]
+        )
         ext = FatigueFeatureExtractor()
         features = ext.extract(game, df)
         for key, val in features.items():

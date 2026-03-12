@@ -175,8 +175,7 @@ class TailRiskEstimator:
             )
 
         logger.debug(
-            "GPD fit: shape=%.4f, scale=%.4f, threshold=%.6f, "
-            "exceedances=%d/%d",
+            "GPD fit: shape=%.4f, scale=%.4f, threshold=%.6f, exceedances=%d/%d",
             self._c,
             self._sigma,
             self._u,
@@ -330,9 +329,7 @@ class TailRiskEstimator:
             # Exponential tail (shape ~ 0)
             return self._u + self._sigma * math.log(max(tail_prob, 1e-15))
         else:
-            return float(self._u + (self._sigma / self._c) * (
-                tail_prob ** (-self._c) - 1.0
-            ))
+            return float(self._u + (self._sigma / self._c) * (tail_prob ** (-self._c) - 1.0))
 
     def cvar(self, confidence: float = 0.95) -> float:
         """Conditional Value at Risk (Expected Shortfall) in return units.
@@ -359,13 +356,9 @@ class TailRiskEstimator:
             )
 
         var_val = self.var(confidence)
-        return var_val / (1.0 - self._c) + (self._sigma - self._c * self._u) / (
-            1.0 - self._c
-        )
+        return var_val / (1.0 - self._c) + (self._sigma - self._c * self._u) / (1.0 - self._c)
 
-    def cvar_cents(
-        self, confidence: float = 0.95, equity_cents: int = 100_000
-    ) -> int:
+    def cvar_cents(self, confidence: float = 0.95, equity_cents: int = 100_000) -> int:
         """CVaR converted to cents given portfolio equity.
 
         Args:
@@ -491,13 +484,15 @@ class CVaRGate:
 
         try:
             cvar_cents = self._estimator.cvar_cents(
-                self.config.cvar_confidence, self.config.equity_cents,
+                self.config.cvar_confidence,
+                self.config.equity_cents,
             )
         except ValueError:
             # shape >= 1.0 → infinite mean → extreme tail risk, block
             logger.warning("CVaR undefined (shape >= 1.0), blocking signal")
             return CVaRCheckResult(
-                approved=False, scale=0.0,
+                approved=False,
+                scale=0.0,
                 reason="infinite_mean_tail_risk (GPD shape >= 1.0)",
                 is_extreme=True,
             )
@@ -510,8 +505,7 @@ class CVaRGate:
                 approved=False,
                 scale=0.0,
                 reason=(
-                    f"extreme_tail_risk: CVaR={cvar_cents} >= "
-                    f"{self.config.extreme_cvar_cents}"
+                    f"extreme_tail_risk: CVaR={cvar_cents} >= {self.config.extreme_cvar_cents}"
                 ),
                 cvar_cents=cvar_cents,
                 is_extreme=True,
@@ -522,8 +516,7 @@ class CVaRGate:
                 approved=True,
                 scale=0.5,
                 reason=(
-                    f"elevated_tail_risk: CVaR={cvar_cents} >= "
-                    f"{self.config.elevated_cvar_cents}"
+                    f"elevated_tail_risk: CVaR={cvar_cents} >= {self.config.elevated_cvar_cents}"
                 ),
                 cvar_cents=cvar_cents,
                 is_elevated=True,

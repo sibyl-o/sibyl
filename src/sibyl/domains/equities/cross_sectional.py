@@ -66,7 +66,9 @@ def build_quintile_targets(
         if n < n_quantiles:
             # Too few stocks — assign middle quintile
             return pd.Series(
-                n_quantiles // 2, index=group.index, dtype=int,
+                n_quantiles // 2,
+                index=group.index,
+                dtype=int,
             )
         # Rank within date, then assign to quantile bins
         ranks = group["fwd_return"].rank(method="first", ascending=True)
@@ -75,7 +77,8 @@ def build_quintile_targets(
         return labels.astype(int)
 
     quintiles = returns_df.groupby("date", group_keys=False).apply(
-        _rank_date, include_groups=False,
+        _rank_date,
+        include_groups=False,
     )
     return quintiles
 
@@ -134,6 +137,7 @@ def build_regression_target(
 
     # Step 3: Per-date winsorization to limit outlier label noise
     if winsor_pct > 0:
+
         def _winsor(s: pd.Series) -> pd.Series:
             lo = s.quantile(winsor_pct)
             hi = s.quantile(1 - winsor_pct)
@@ -175,11 +179,13 @@ def compute_rank_ic(
     """
     from scipy.stats import spearmanr
 
-    df = pd.DataFrame({
-        "pred": predicted,
-        "actual": actual_returns,
-        "date": dates,
-    })
+    df = pd.DataFrame(
+        {
+            "pred": predicted,
+            "actual": actual_returns,
+            "date": dates,
+        }
+    )
 
     ic_per_period: list[float] = []
     ls_returns: list[float] = []
@@ -218,9 +224,14 @@ def compute_rank_ic(
 
     if not ic_per_period:
         return RankICResult(
-            rank_ic=0.0, rank_ic_std=0.0, rank_ic_ir=0.0,
-            n_periods=0, hit_rate=0.0,
-            long_short_return=0.0, long_return=0.0, short_return=0.0,
+            rank_ic=0.0,
+            rank_ic_std=0.0,
+            rank_ic_ir=0.0,
+            n_periods=0,
+            hit_rate=0.0,
+            long_short_return=0.0,
+            long_return=0.0,
+            short_return=0.0,
             monotonicity=0.0,
         )
 
@@ -231,10 +242,7 @@ def compute_rank_ic(
     hit = float(np.mean(ic_arr > 0))
 
     # Monotonicity: do quintile returns increase monotonically?
-    mean_by_q = [
-        np.mean(quintile_means[q]) if quintile_means[q] else 0.0
-        for q in range(5)
-    ]
+    mean_by_q = [np.mean(quintile_means[q]) if quintile_means[q] else 0.0 for q in range(5)]
     mono_corr, _ = spearmanr(list(range(5)), mean_by_q)
     mono = float(mono_corr) if not np.isnan(mono_corr) else 0.0
 

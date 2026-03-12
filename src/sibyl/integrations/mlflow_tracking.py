@@ -89,11 +89,13 @@ class SibylMLflowTracker:
         data_hash: str | None = None,
     ) -> None:
         """Log dataset metadata."""
-        self._mlflow.log_params({
-            "n_train": n_train,
-            "n_val": n_val,
-            "assets": ",".join(assets) if assets else "",
-        })
+        self._mlflow.log_params(
+            {
+                "n_train": n_train,
+                "n_val": n_val,
+                "assets": ",".join(assets) if assets else "",
+            }
+        )
         if data_hash:
             self._mlflow.log_param("data_hash", data_hash)
 
@@ -110,7 +112,8 @@ class SibylMLflowTracker:
             result = self._mlflow.register_model(model_uri, name)
             logger.info(
                 "Registered model '%s' version %s",
-                name, result.version,
+                name,
+                result.version,
             )
         except Exception:
             logger.warning("Model registration failed", exc_info=True)

@@ -61,11 +61,11 @@ _KAPPA_SMALL = 1e-12
 class AlmgrenChrissConfig:
     """Parameters for the Almgren-Chriss optimal execution scheduler."""
 
-    risk_aversion: float = 1e-6       # lambda: risk penalty weight
-    temporary_impact: float = 0.01    # eta: temporary impact coefficient
-    permanent_impact: float = 0.001   # gamma: permanent impact coefficient
-    volatility: float = 0.02          # sigma: asset volatility
-    n_steps: int = 10                 # default number of execution slices
+    risk_aversion: float = 1e-6  # lambda: risk penalty weight
+    temporary_impact: float = 0.01  # eta: temporary impact coefficient
+    permanent_impact: float = 0.001  # gamma: permanent impact coefficient
+    volatility: float = 0.02  # sigma: asset volatility
+    n_steps: int = 10  # default number of execution slices
 
 
 # ---------------------------------------------------------------------------
@@ -77,11 +77,11 @@ class AlmgrenChrissConfig:
 class TradeSlice:
     """A single step in the optimal execution schedule."""
 
-    step: int              # 0-indexed step number
-    time_fraction: float   # elapsed time fraction at the *end* of this step
-    quantity: float        # contracts to trade at this step
-    cumulative: float      # total traded so far (including this step)
-    remaining: float       # remaining after this step
+    step: int  # 0-indexed step number
+    time_fraction: float  # elapsed time fraction at the *end* of this step
+    quantity: float  # contracts to trade at this step
+    cumulative: float  # total traded so far (including this step)
+    remaining: float  # remaining after this step
 
 
 # ---------------------------------------------------------------------------
@@ -102,7 +102,9 @@ class AlmgrenChrissScheduler:
     # ---- public interface --------------------------------------------------
 
     def schedule(
-        self, total_quantity: int, n_steps: int | None = None,
+        self,
+        total_quantity: int,
+        n_steps: int | None = None,
     ) -> list[TradeSlice]:
         """Compute the optimal execution schedule.
 
@@ -185,7 +187,7 @@ class AlmgrenChrissScheduler:
         trades = np.diff(-holdings)  # n_k = x_{k-1} - x_k
 
         permanent = 0.5 * gamma * Q * Q
-        temporary = eta * float(np.sum(trades ** 2)) / tau
+        temporary = eta * float(np.sum(trades**2)) / tau
 
         return permanent + temporary
 
@@ -209,13 +211,12 @@ class AlmgrenChrissScheduler:
         # x_k for k=1..N (exclude x_0 = Q; we sum the post-trade holdings)
         x_post = holdings[1:]
 
-        return sigma * sigma * tau * float(np.sum(x_post ** 2))
+        return sigma * sigma * tau * float(np.sum(x_post**2))
 
     def objective(self, total_quantity: int) -> float:
         """Objective value: E[cost] + lambda * Var[cost]."""
-        return (
-            self.expected_cost(total_quantity)
-            + self._config.risk_aversion * self.cost_variance(total_quantity)
+        return self.expected_cost(total_quantity) + self._config.risk_aversion * self.cost_variance(
+            total_quantity
         )
 
     # ---- persistence -------------------------------------------------------

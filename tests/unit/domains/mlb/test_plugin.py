@@ -14,6 +14,7 @@ from sibyl.domains.mlb.plugin import MLBDomainPlugin
 def _has_psycopg2() -> bool:
     try:
         import psycopg2  # noqa: F401
+
         return True
     except ImportError:
         return False
@@ -115,7 +116,8 @@ class TestConfigure:
         assert plugin._model_dir == original_dir
 
     @pytest.mark.skipif(
-        not _has_psycopg2(), reason="psycopg2 not installed",
+        not _has_psycopg2(),
+        reason="psycopg2 not installed",
     )
     def test_configure_database_creates_db(self, plugin: MLBDomainPlugin) -> None:
         """database key in config should create an MLBDatabase instance."""
@@ -126,7 +128,8 @@ class TestConfigure:
         assert isinstance(plugin._db, MLBDatabase)
 
     @pytest.mark.skipif(
-        not _has_psycopg2(), reason="psycopg2 not installed",
+        not _has_psycopg2(),
+        reason="psycopg2 not installed",
     )
     def test_configure_database_passed_to_model(self, plugin: MLBDomainPlugin) -> None:
         """Model created after configure should receive the DB instance."""
@@ -140,7 +143,9 @@ class TestConfigure:
         assert plugin._db is None
 
     def test_configure_database_graceful_without_psycopg2(
-        self, plugin: MLBDomainPlugin, monkeypatch: pytest.MonkeyPatch,
+        self,
+        plugin: MLBDomainPlugin,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """When psycopg2 is unavailable, configure logs warning and _db stays None."""
         import builtins
@@ -194,8 +199,14 @@ class TestPredictionContextWithDB:
         ctx = plugin.get_prediction_context(meta)
 
         expected_keys = {
-            "games_df", "pitching_df", "batting_df", "rosters_df",
-            "standings_df", "statcast_df", "game_pitching_df", "game_batting_df",
+            "games_df",
+            "pitching_df",
+            "batting_df",
+            "rosters_df",
+            "standings_df",
+            "statcast_df",
+            "game_pitching_df",
+            "game_batting_df",
             "weather_df",
         }
         for key in expected_keys:

@@ -61,9 +61,7 @@ class EquitiesBayesianExpert(BayesianExpert):
         self._regime_intercept_draws = regime_intercept_draws or []
         self._transition_matrix = transition_matrix
         self._regime_probs = (
-            regime_probs
-            if regime_probs is not None
-            else np.ones(_N_REGIMES) / _N_REGIMES
+            regime_probs if regime_probs is not None else np.ones(_N_REGIMES) / _N_REGIMES
         )
         self._observation_count = 0
 
@@ -84,9 +82,7 @@ class EquitiesBayesianExpert(BayesianExpert):
     def regime_names(self) -> list[str]:
         return ["risk_on", "risk_off"]
 
-    def predict_single(
-        self, features: dict[str, float], feature_names: list[str]
-    ) -> float:
+    def predict_single(self, features: dict[str, float], feature_names: list[str]) -> float:
         """Regime-marginalized prediction.
 
         P(Y=1) = Σ_k P(regime=k) * E[sigmoid(X @ β_k)]
@@ -186,7 +182,9 @@ class EquitiesBayesianExpert(BayesianExpert):
 
         logger.debug(
             "Equities regime update #%d: obs=%.1f pred=%.3f → probs=%s",
-            self._observation_count, observed, predicted,
+            self._observation_count,
+            observed,
+            predicted,
             np.round(self._regime_probs, 3).tolist(),
         )
 
@@ -218,9 +216,7 @@ class EquitiesBayesianExpert(BayesianExpert):
             "feature_names": self._feature_names,
             "regimes": regime_data,
             "transition_matrix": (
-                self._transition_matrix.tolist()
-                if self._transition_matrix is not None
-                else None
+                self._transition_matrix.tolist() if self._transition_matrix is not None else None
             ),
             "regime_probs": self._regime_probs.tolist(),
             "diagnostics": self._diagnostics,
@@ -231,7 +227,9 @@ class EquitiesBayesianExpert(BayesianExpert):
 
         logger.info(
             "EquitiesBayesianExpert saved to %s (%d draws, %d regimes)",
-            p, self._n_draws, _N_REGIMES,
+            p,
+            self._n_draws,
+            _N_REGIMES,
         )
 
     @classmethod
@@ -262,11 +260,13 @@ class EquitiesBayesianExpert(BayesianExpert):
         transition_matrix = None
         if artifact.get("transition_matrix") is not None:
             transition_matrix = np.array(
-                artifact["transition_matrix"], dtype=np.float64,
+                artifact["transition_matrix"],
+                dtype=np.float64,
             )
 
         regime_probs = np.array(
-            artifact.get("regime_probs", [0.5, 0.5]), dtype=np.float64,
+            artifact.get("regime_probs", [0.5, 0.5]),
+            dtype=np.float64,
         )
 
         expert = cls(
@@ -283,6 +283,8 @@ class EquitiesBayesianExpert(BayesianExpert):
 
         logger.info(
             "EquitiesBayesianExpert loaded from %s (%d draws, %d regimes)",
-            p, n_draws, _N_REGIMES,
+            p,
+            n_draws,
+            _N_REGIMES,
         )
         return expert

@@ -17,6 +17,7 @@ from sibyl.domains.crypto.data.bar_aggregators import (
 
 # ── Helpers ──────────────────────────────────────────────
 
+
 def _trade(ts: float, price: float, amount: float, direction: str = "buy") -> Trade:
     return Trade(timestamp=ts, price=price, amount=amount, direction=direction)
 
@@ -49,15 +50,15 @@ def _bar(
 
 # ── Dollar bar aggregation ───────────────────────────────
 
-class TestDollarBarAggregator:
 
+class TestDollarBarAggregator:
     def test_threshold_basic(self):
         """3 trades totaling $2M with $1M threshold -> 2 bars."""
         agg = DollarBarAggregator(threshold_usd=1_000_000)
         trades = [
-            _trade(1.0, 50000.0, 10.0),   # $500K
-            _trade(2.0, 50000.0, 10.0),   # $500K -> cumulative $1M -> bar 1
-            _trade(3.0, 50000.0, 20.0),   # $1M -> bar 2
+            _trade(1.0, 50000.0, 10.0),  # $500K
+            _trade(2.0, 50000.0, 10.0),  # $500K -> cumulative $1M -> bar 1
+            _trade(3.0, 50000.0, 20.0),  # $1M -> bar 2
         ]
         bars = agg.process_trades(trades)
         assert len(bars) == 2
@@ -104,9 +105,9 @@ class TestDollarBarAggregator:
         """Verify O=first.price, H=max, L=min, C=last.price, V=sum(amount)."""
         agg = DollarBarAggregator(threshold_usd=100.0)
         trades = [
-            _trade(1.0, 10.0, 5.0),   # $50
-            _trade(2.0, 15.0, 2.0),   # $30  (high)
-            _trade(3.0, 8.0, 3.0),    # $24  (low) -> cumulative $104 -> emit
+            _trade(1.0, 10.0, 5.0),  # $50
+            _trade(2.0, 15.0, 2.0),  # $30  (high)
+            _trade(3.0, 8.0, 3.0),  # $24  (low) -> cumulative $104 -> emit
         ]
         bars = agg.process_trades(trades)
         assert len(bars) == 1
@@ -139,8 +140,8 @@ class TestDollarBarAggregator:
         """dollar_volume = sum(price * amount) for trades in bar."""
         agg = DollarBarAggregator(threshold_usd=100.0)
         trades = [
-            _trade(1.0, 10.0, 5.0),   # $50
-            _trade(2.0, 20.0, 4.0),   # $80 -> cumulative $130 -> emit
+            _trade(1.0, 10.0, 5.0),  # $50
+            _trade(2.0, 20.0, 4.0),  # $80 -> cumulative $130 -> emit
         ]
         bars = agg.process_trades(trades)
         assert len(bars) == 1
@@ -150,8 +151,8 @@ class TestDollarBarAggregator:
         """n_trades counts trades in each bar."""
         agg = DollarBarAggregator(threshold_usd=100.0)
         trades = [
-            _trade(1.0, 50.0, 1.0),   # $50
-            _trade(2.0, 50.0, 1.0),   # $50 -> cumulative $100 -> emit (2 trades)
+            _trade(1.0, 50.0, 1.0),  # $50
+            _trade(2.0, 50.0, 1.0),  # $50 -> cumulative $100 -> emit (2 trades)
             _trade(3.0, 100.0, 1.0),  # $100 -> emit (1 trade)
         ]
         bars = agg.process_trades(trades)
@@ -180,16 +181,16 @@ class TestDollarBarAggregator:
 
 # ── Volume bar aggregation ───────────────────────────────
 
-class TestVolumeBarAggregator:
 
+class TestVolumeBarAggregator:
     def test_volume_threshold(self):
         """Trades totaling 250 contracts with 100 threshold -> 2 bars."""
         agg = VolumeBarAggregator(threshold_contracts=100.0)
         trades = [
             _trade(1.0, 10.0, 60.0),
-            _trade(2.0, 11.0, 50.0),   # cumulative 110 -> bar 1
+            _trade(2.0, 11.0, 50.0),  # cumulative 110 -> bar 1
             _trade(3.0, 12.0, 80.0),
-            _trade(4.0, 13.0, 60.0),   # cumulative 140 -> bar 2
+            _trade(4.0, 13.0, 60.0),  # cumulative 140 -> bar 2
         ]
         bars = agg.process_trades(trades)
         assert len(bars) == 2
@@ -232,14 +233,14 @@ class TestVolumeBarAggregator:
 
 # ── Feature derivation ───────────────────────────────────
 
-class TestComputeDollarBarFeatures:
 
+class TestComputeDollarBarFeatures:
     def test_duration_var(self):
         """Known bar durations [10, 20, 10] -> var = 22.22..."""
         bars = [
-            _bar(start_ts=0, end_ts=10),    # duration = 10
-            _bar(start_ts=10, end_ts=30),   # duration = 20
-            _bar(start_ts=30, end_ts=40),   # duration = 10
+            _bar(start_ts=0, end_ts=10),  # duration = 10
+            _bar(start_ts=10, end_ts=30),  # duration = 20
+            _bar(start_ts=30, end_ts=40),  # duration = 10
         ]
         f = compute_dollar_bar_features(bars)
         # Variance of [10, 20, 10] = mean((0, 10, 0)^2 - ...) = 200/9
@@ -249,8 +250,8 @@ class TestComputeDollarBarFeatures:
     def test_volume_clock(self):
         """Known n_trades and durations -> correct ratio."""
         bars = [
-            _bar(start_ts=0, end_ts=10, n_trades=20),   # 2 trades/sec
-            _bar(start_ts=10, end_ts=30, n_trades=40),   # 2 trades/sec
+            _bar(start_ts=0, end_ts=10, n_trades=20),  # 2 trades/sec
+            _bar(start_ts=10, end_ts=30, n_trades=40),  # 2 trades/sec
         ]
         f = compute_dollar_bar_features(bars)
         # mean_n_trades = 30, mean_duration = 15
@@ -260,8 +261,7 @@ class TestComputeDollarBarFeatures:
         """Trending prices -> positive autocorrelation."""
         # Create bars with monotonically increasing close prices
         bars = [
-            _bar(start_ts=i * 10, end_ts=(i + 1) * 10, close=100.0 + i * 5.0)
-            for i in range(10)
+            _bar(start_ts=i * 10, end_ts=(i + 1) * 10, close=100.0 + i * 5.0) for i in range(10)
         ]
         f = compute_dollar_bar_features(bars)
         # All positive returns -> autocorr should be positive (or near 0 if constant)
@@ -331,8 +331,8 @@ class TestComputeDollarBarFeatures:
 
 # ── Store round-trip ─────────────────────────────────────
 
-class TestStoreRoundTrip:
 
+class TestStoreRoundTrip:
     def test_save_load_trades(self, tmp_path):
         """Save trades to parquet, load back, verify equality."""
         from sibyl.domains.crypto.data.store import CryptoDataStore
@@ -361,15 +361,27 @@ class TestStoreRoundTrip:
         store = CryptoDataStore(str(tmp_path))
         bars = [
             AggregatedBar(
-                start_ts=1000.0, end_ts=1100.0,
-                open=50000.0, high=51000.0, low=49500.0, close=50500.0,
-                volume=10.0, dollar_volume=505000.0, n_trades=5,
+                start_ts=1000.0,
+                end_ts=1100.0,
+                open=50000.0,
+                high=51000.0,
+                low=49500.0,
+                close=50500.0,
+                volume=10.0,
+                dollar_volume=505000.0,
+                n_trades=5,
                 buy_volume_pct=0.6,
             ),
             AggregatedBar(
-                start_ts=1100.0, end_ts=1200.0,
-                open=50500.0, high=50800.0, low=50200.0, close=50300.0,
-                volume=8.0, dollar_volume=402400.0, n_trades=3,
+                start_ts=1100.0,
+                end_ts=1200.0,
+                open=50500.0,
+                high=50800.0,
+                low=50200.0,
+                close=50300.0,
+                volume=8.0,
+                dollar_volume=402400.0,
+                n_trades=3,
                 buy_volume_pct=0.375,
             ),
         ]
@@ -409,8 +421,8 @@ class TestStoreRoundTrip:
 
 # ── Edge cases ───────────────────────────────────────────
 
-class TestEdgeCases:
 
+class TestEdgeCases:
     def test_zero_price_trade(self):
         """price=0 -> dollar_val=0, doesn't count toward threshold."""
         agg = DollarBarAggregator(threshold_usd=100.0)
@@ -475,9 +487,9 @@ class TestEdgeCases:
         """Interleaved buy/sell trades -> correct buy_volume_pct per bar."""
         agg = DollarBarAggregator(threshold_usd=100.0)
         trades = [
-            _trade(1.0, 50.0, 1.0, "buy"),    # $50
-            _trade(2.0, 50.0, 1.0, "sell"),    # $50 -> emit: buy_pct = 0.5
-            _trade(3.0, 100.0, 1.0, "buy"),    # $100 -> emit: buy_pct = 1.0
+            _trade(1.0, 50.0, 1.0, "buy"),  # $50
+            _trade(2.0, 50.0, 1.0, "sell"),  # $50 -> emit: buy_pct = 0.5
+            _trade(3.0, 100.0, 1.0, "buy"),  # $100 -> emit: buy_pct = 1.0
         ]
         bars = agg.process_trades(trades)
         assert len(bars) == 2
@@ -498,10 +510,7 @@ class TestEdgeCases:
 
     def test_constant_close_autocorr(self):
         """All bars with same close -> returns are 0, autocorr is NaN (constant series)."""
-        bars = [
-            _bar(start_ts=i * 10, end_ts=(i + 1) * 10, close=100.0)
-            for i in range(5)
-        ]
+        bars = [_bar(start_ts=i * 10, end_ts=(i + 1) * 10, close=100.0) for i in range(5)]
         f = compute_dollar_bar_features(bars)
         # log(100/100) = 0 for all returns, std = 0 -> NaN autocorr
         assert math.isnan(f["dollar_bar_return_autocorr"])

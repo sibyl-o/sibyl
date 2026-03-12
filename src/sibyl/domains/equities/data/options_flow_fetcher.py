@@ -43,6 +43,7 @@ class OptionsFlowFetcher:
         """Lazy-init Alpaca client."""
         if self._client is None:
             from sibyl.exchanges.alpaca.client import AlpacaClient
+
             self._client = AlpacaClient(
                 api_key=self._api_key,
                 secret_key=self._secret_key,
@@ -113,7 +114,7 @@ class OptionsFlowFetcher:
             try:
                 # Alpaca limits snapshot requests, batch in chunks.
                 for i in range(0, len(all_symbols), 20):
-                    batch = all_symbols[i:i + 20]
+                    batch = all_symbols[i : i + 20]
                     batch_snaps = await self._client.get_options_snapshot(batch)
                     snapshots.update(batch_snaps)
             except Exception:
@@ -134,7 +135,7 @@ class OptionsFlowFetcher:
             is_put = False
             if hasattr(snap, "option_type"):
                 is_put = snap.option_type == "put"
-            elif "P" in sym[len(ticker):]:
+            elif "P" in sym[len(ticker) :]:
                 is_put = True
 
             if is_put:

@@ -36,12 +36,12 @@ class SentimentSnapshot:
     snapshot rather than crashing the strategy.
     """
 
-    social_volume: float = 0.0          # Normalized social mentions [0, 1]
+    social_volume: float = 0.0  # Normalized social mentions [0, 1]
     social_volume_change_pct: float = 0.0  # 24h change in social volume
     reddit_subscribers: int = 0
     reddit_active_users: int = 0
     twitter_followers: int = 0
-    overall_sentiment: float = 0.0      # Normalized [-1, 1]
+    overall_sentiment: float = 0.0  # Normalized [-1, 1]
 
     @property
     def is_default(self) -> bool:
@@ -102,7 +102,9 @@ class CryptoSentimentFetcher:
 
                 with httpx.Client(timeout=self._timeout) as client:
                     resp = client.get(
-                        CRYPTOCOMPARE_SOCIAL_URL, params=params, headers=headers,
+                        CRYPTOCOMPARE_SOCIAL_URL,
+                        params=params,
+                        headers=headers,
                     )
                     resp.raise_for_status()
                     data = resp.json()

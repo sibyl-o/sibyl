@@ -239,7 +239,9 @@ class DXBridge:
     def write_edges(self, edges: list[ContractEdge], scan_cycle: int) -> None:
         """Write contract edges for OCaml EdgeHarvester to consume."""
         queue = EdgeQueue(
-            edges=edges, updated_at=_now_iso(), scan_cycle=scan_cycle,
+            edges=edges,
+            updated_at=_now_iso(),
+            scan_cycle=scan_cycle,
         )
         self._atomic_write("contract_edges.json", to_json(queue) + "\n")
         logger.debug("wrote %d edges to IPC (cycle %d)", len(edges), scan_cycle)
@@ -261,11 +263,15 @@ class DXBridge:
     # ── Arb opportunities (Python writes, OCaml reads) ─
 
     def write_arb_opportunities(
-        self, opps: list[ArbOpportunity], scan_cycle: int,
+        self,
+        opps: list[ArbOpportunity],
+        scan_cycle: int,
     ) -> None:
         """Write cross-exchange arb opportunities for OCaml."""
         queue = ArbQueue(
-            opportunities=opps, updated_at=_now_iso(), scan_cycle=scan_cycle,
+            opportunities=opps,
+            updated_at=_now_iso(),
+            scan_cycle=scan_cycle,
         )
         self._atomic_write("arb_opportunities.json", to_json(queue) + "\n")
         logger.debug("wrote %d arb opps to IPC (cycle %d)", len(opps), scan_cycle)

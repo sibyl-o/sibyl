@@ -17,6 +17,7 @@ from sibyl.learning.dirichlet_stacker import DirichletStacker
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture
 def trainer(tmp_path):
     """CryptoModelTrainer with tmp output dir."""
@@ -31,19 +32,21 @@ def val_df():
     """Synthetic validation DataFrame with features and labels (200 rows)."""
     rng = np.random.default_rng(42)
     n = 200
-    df = pd.DataFrame({
-        "feat_0": rng.standard_normal(n),
-        "feat_1": rng.standard_normal(n),
-        "feat_2": rng.standard_normal(n),
-        "feat_3": rng.standard_normal(n),
-        "label": rng.integers(0, 2, size=n),
-        # OHLCV for ChronosLite alignment
-        "open": 50000 + rng.standard_normal(n) * 1000,
-        "high": 51000 + rng.standard_normal(n) * 1000,
-        "low": 49000 + rng.standard_normal(n) * 1000,
-        "close": 50000 + rng.standard_normal(n) * 1000,
-        "volume": rng.uniform(100, 1000, n),
-    })
+    df = pd.DataFrame(
+        {
+            "feat_0": rng.standard_normal(n),
+            "feat_1": rng.standard_normal(n),
+            "feat_2": rng.standard_normal(n),
+            "feat_3": rng.standard_normal(n),
+            "label": rng.integers(0, 2, size=n),
+            # OHLCV for ChronosLite alignment
+            "open": 50000 + rng.standard_normal(n) * 1000,
+            "high": 51000 + rng.standard_normal(n) * 1000,
+            "low": 49000 + rng.standard_normal(n) * 1000,
+            "close": 50000 + rng.standard_normal(n) * 1000,
+            "volume": rng.uniform(100, 1000, n),
+        }
+    )
     return df
 
 
@@ -80,9 +83,14 @@ def _save_mock_dl_model(model_dir: Path, expert_name: str):
     """Save minimal DL model artifacts so load() can be mocked."""
     subdir = model_dir / expert_name
     subdir.mkdir(parents=True, exist_ok=True)
-    (subdir / "config.json").write_text(json.dumps({
-        "input_dim": 4, "lookback": 30,
-    }))
+    (subdir / "config.json").write_text(
+        json.dumps(
+            {
+                "input_dim": 4,
+                "lookback": 30,
+            }
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -91,7 +99,6 @@ def _save_mock_dl_model(model_dir: Path, expert_name: str):
 
 
 class TestRetrainProducesMultiExpert:
-
     def test_retrain_with_tft_adds_expert(self, trainer, val_df, pruned_features, base_probs):
         """After retraining with TFT, stacker has ml+bs+tft."""
         ml_probs, bs_probs = base_probs
@@ -168,7 +175,6 @@ class TestRetrainProducesMultiExpert:
 
 
 class TestWeightsAfterRetrain:
-
     def test_weights_non_uniform(self, trainer, val_df, pruned_features, base_probs):
         """After retraining, not all alphas are equal (experts differ in accuracy)."""
         ml_probs, bs_probs = base_probs
@@ -195,8 +201,9 @@ class TestWeightsAfterRetrain:
         assert result is not None
         # With actual data, different experts get different weights
         alpha_values = list(result._alphas.values())
-        assert not all(a == alpha_values[0] for a in alpha_values), \
+        assert not all(a == alpha_values[0] for a in alpha_values), (
             "All alphas should not be identical after fitting"
+        )
 
     def test_all_experts_have_nonzero_alpha(self, trainer, val_df, pruned_features, base_probs):
         """Every expert in the retrained stacker has alpha > 0."""
@@ -233,7 +240,6 @@ class TestWeightsAfterRetrain:
 
 
 class TestSequenceAlignment:
-
     def test_different_lookbacks_aligned(self, trainer, val_df, pruned_features, base_probs):
         """Experts with different lookbacks (24 vs 30) produce same-length output."""
         ml_probs, bs_probs = base_probs
@@ -270,13 +276,15 @@ class TestSequenceAlignment:
         """With lookback=30 and n=50, effective_len = 50 - 30 = 20."""
         rng = np.random.default_rng(42)
         n = 50
-        df = pd.DataFrame({
-            "feat_0": rng.standard_normal(n),
-            "feat_1": rng.standard_normal(n),
-            "feat_2": rng.standard_normal(n),
-            "feat_3": rng.standard_normal(n),
-            "label": rng.integers(0, 2, size=n),
-        })
+        df = pd.DataFrame(
+            {
+                "feat_0": rng.standard_normal(n),
+                "feat_1": rng.standard_normal(n),
+                "feat_2": rng.standard_normal(n),
+                "feat_3": rng.standard_normal(n),
+                "label": rng.integers(0, 2, size=n),
+            }
+        )
 
         (Path(trainer._output_dir) / "tft").mkdir(parents=True, exist_ok=True)
         mock = _make_mock_dl_model(lookback=30)
@@ -298,13 +306,15 @@ class TestSequenceAlignment:
         """If val set <= max lookback, returns None."""
         rng = np.random.default_rng(42)
         n = 30  # exactly = lookback, so effective_len = 0
-        df = pd.DataFrame({
-            "feat_0": rng.standard_normal(n),
-            "feat_1": rng.standard_normal(n),
-            "feat_2": rng.standard_normal(n),
-            "feat_3": rng.standard_normal(n),
-            "label": rng.integers(0, 2, size=n),
-        })
+        df = pd.DataFrame(
+            {
+                "feat_0": rng.standard_normal(n),
+                "feat_1": rng.standard_normal(n),
+                "feat_2": rng.standard_normal(n),
+                "feat_3": rng.standard_normal(n),
+                "label": rng.integers(0, 2, size=n),
+            }
+        )
 
         (Path(trainer._output_dir) / "tft").mkdir(parents=True, exist_ok=True)
         mock = _make_mock_dl_model(lookback=30)
@@ -328,7 +338,6 @@ class TestSequenceAlignment:
 
 
 class TestGracefulDegradation:
-
     def test_dl_load_failure_returns_none(self, trainer, val_df, pruned_features, base_probs):
         """If DL model fails to load, returns None (keeps 2-expert stacker)."""
         ml_probs, bs_probs = base_probs
@@ -421,7 +430,6 @@ class TestGracefulDegradation:
 
 
 class TestNoDLExperts:
-
     def test_no_flags_returns_none(self, trainer, val_df, pruned_features, base_probs):
         """When no DL flags enabled, returns None."""
         ml_probs, bs_probs = base_probs
@@ -461,7 +469,6 @@ class TestNoDLExperts:
 
 
 class TestSaveLoadRoundtrip:
-
     def test_retrained_saves_all_experts(self, trainer, val_df, pruned_features, base_probs):
         """Retrained stacker JSON has full expert list."""
         ml_probs, bs_probs = base_probs
@@ -523,7 +530,6 @@ class TestSaveLoadRoundtrip:
 
 
 class TestCombineUsesAllExperts:
-
     def test_combine_includes_dl_expert(self, trainer, val_df, pruned_features, base_probs):
         """After retrain, combine() uses TFT predictions when provided."""
         ml_probs, bs_probs = base_probs
@@ -546,11 +552,13 @@ class TestCombineUsesAllExperts:
 
         # combine with all 3 experts
         prob_all = stacker.combine(
-            {"ml": 0.6, "bs": 0.4, "tft": 0.8}, "test-contract",
+            {"ml": 0.6, "bs": 0.4, "tft": 0.8},
+            "test-contract",
         )
         # combine with only ml+bs
         prob_2 = stacker.combine(
-            {"ml": 0.6, "bs": 0.4}, "test-contract-2",
+            {"ml": 0.6, "bs": 0.4},
+            "test-contract-2",
         )
         # If TFT has any weight, including it with a high prob should shift result up
         # (TFT=0.8 pulls the average higher than just ml=0.6 + bs=0.4)
@@ -592,7 +600,6 @@ class TestCombineUsesAllExperts:
 
 
 class TestNUpdates:
-
     def test_n_updates_equals_effective_len(self, trainer, val_df, pruned_features, base_probs):
         """n_updates == len(val) - max_lookback."""
         ml_probs, bs_probs = base_probs
@@ -622,7 +629,6 @@ class TestNUpdates:
 
 
 class TestChronosLiteRetrain:
-
     def test_chronos_skipped_when_no_ohlcv_data(self, trainer, val_df, pruned_features, base_probs):
         """ChronosLite skipped when store has no OHLCV data."""
         ml_probs, bs_probs = base_probs
@@ -680,7 +686,6 @@ class TestChronosLiteRetrain:
 
 
 class TestPartialDLExperts:
-
     def test_some_succeed_some_fail(self, trainer, val_df, pruned_features, base_probs):
         """If 2/4 DL experts fail, stacker uses the 2 that succeeded."""
         ml_probs, bs_probs = base_probs
@@ -735,7 +740,6 @@ class TestPartialDLExperts:
 
 
 class TestStackerFitted:
-
     def test_retrained_stacker_is_fitted(self, trainer, val_df, pruned_features, base_probs):
         """Retrained stacker has fitted=True."""
         ml_probs, bs_probs = base_probs

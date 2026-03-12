@@ -117,77 +117,93 @@ class MLBFeatureExtractor:
             self._safe_merge(
                 "pitching",
                 self._pitching.extract,
-                game, pitching_df, statcast_df,
+                game,
+                pitching_df,
+                statcast_df,
             )
         )
         features.update(
             self._safe_merge(
                 "batting",
                 self._batting.extract,
-                game, batting_df, statcast_df,
+                game,
+                batting_df,
+                statcast_df,
             )
         )
         features.update(
             self._safe_merge(
                 "rolling",
                 self._rolling.extract,
-                game, game_pitching_df, game_batting_df,
+                game,
+                game_pitching_df,
+                game_batting_df,
             )
         )
         features.update(
             self._safe_merge(
                 "glicko",
                 self._glicko.extract,
-                game, games_df,
+                game,
+                games_df,
             )
         )
         features.update(
             self._safe_merge(
                 "weather",
                 self._weather.extract,
-                game, weather_df,
+                game,
+                weather_df,
             )
         )
         features.update(
             self._safe_merge(
                 "platoon",
                 self._platoon.extract,
-                game, rosters_df, game_batting_df,
+                game,
+                rosters_df,
+                game_batting_df,
             )
         )
         features.update(
             self._safe_merge(
                 "situational",
                 self._situational.extract,
-                game, games_df, standings_df,
+                game,
+                games_df,
+                standings_df,
             )
         )
         features.update(
             self._safe_merge(
                 "momentum",
                 self._momentum.extract,
-                game, games_df,
+                game,
+                games_df,
             )
         )
         features.update(
             self._safe_merge(
                 "injuries",
                 self._injuries.extract,
-                game, rosters_df,
+                game,
+                rosters_df,
             )
         )
         features.update(
             self._safe_merge(
                 "market",
                 self._market.extract,
-                game, odds_df,
+                game,
+                odds_df,
             )
         )
         features.update(
             self._safe_merge(
                 "rest",
                 self._rest.extract,
-                game, games_df,
+                game,
+                games_df,
             )
         )
         features.update(
@@ -214,20 +230,37 @@ class MLBFeatureExtractor:
         """
         supplementary = {
             # Market features (require odds API)
-            "opening_line", "current_line", "line_movement", "line_movement_pct",
-            "opening_total", "current_total", "total_movement", "implied_home_prob",
+            "opening_line",
+            "current_line",
+            "line_movement",
+            "line_movement_pct",
+            "opening_total",
+            "current_total",
+            "total_movement",
+            "implied_home_prob",
             # Statcast (optional)
-            "home_starter_whiff_pct", "away_starter_whiff_pct",
-            "home_team_xwoba", "away_team_xwoba",
-            "home_barrel_pct", "away_barrel_pct",
-            "home_hard_hit_pct", "away_hard_hit_pct",
-            "home_avg_exit_velo", "away_avg_exit_velo",
-            "home_xwoba_diff", "away_xwoba_diff",
+            "home_starter_whiff_pct",
+            "away_starter_whiff_pct",
+            "home_team_xwoba",
+            "away_team_xwoba",
+            "home_barrel_pct",
+            "away_barrel_pct",
+            "home_hard_hit_pct",
+            "away_hard_hit_pct",
+            "home_avg_exit_velo",
+            "away_avg_exit_velo",
+            "home_xwoba_diff",
+            "away_xwoba_diff",
             # Standings (optional)
-            "home_games_back", "away_games_back",
+            "home_games_back",
+            "away_games_back",
             # Weather (require Open-Meteo API or pre-fetch)
-            "temperature_f", "wind_speed_mph", "wind_hr_component",
-            "humidity_pct", "precip_prob", "temp_wind_interaction",
+            "temperature_f",
+            "wind_speed_mph",
+            "wind_hr_component",
+            "humidity_pct",
+            "precip_prob",
+            "temp_wind_interaction",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 

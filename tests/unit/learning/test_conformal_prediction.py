@@ -217,7 +217,10 @@ class TestACPInit:
 
     def test_custom_params(self):
         acp = AdaptiveConformalPredictor(
-            alpha_target=0.05, gamma=0.02, alpha_min=0.02, alpha_max=0.3,
+            alpha_target=0.05,
+            gamma=0.02,
+            alpha_min=0.02,
+            alpha_max=0.3,
         )
         assert acp.alpha_target == 0.05
         assert acp.alpha == 0.05
@@ -271,8 +274,10 @@ class TestACPUpdate:
 
     def test_update_bounded(self, cal_scores, cal_labels):
         acp = AdaptiveConformalPredictor(
-            alpha_target=0.1, gamma=0.1,
-            alpha_min=0.02, alpha_max=0.4,
+            alpha_target=0.1,
+            gamma=0.1,
+            alpha_min=0.02,
+            alpha_max=0.4,
         )
         acp.fit(cal_scores, cal_labels)
 
@@ -335,7 +340,10 @@ class TestACPSettlement:
 class TestACPPersistence:
     def test_save_load_roundtrip(self, cal_scores, cal_labels, tmp_path):
         acp = AdaptiveConformalPredictor(
-            alpha_target=0.1, gamma=0.02, alpha_min=0.02, alpha_max=0.3,
+            alpha_target=0.1,
+            gamma=0.02,
+            alpha_min=0.02,
+            alpha_max=0.3,
         )
         acp.fit(cal_scores, cal_labels)
 

@@ -49,13 +49,21 @@ class TestExecutionTimingAnalyzer:
         ana = ExecutionTimingAnalyzer()
         for _ in range(100):
             ana.record_fill(
-                contract_type="crypto", hour=14, day_of_week=1,
-                fill_rate=0.95, spread_bps=5.0, volume=1000.0,
+                contract_type="crypto",
+                hour=14,
+                day_of_week=1,
+                fill_rate=0.95,
+                spread_bps=5.0,
+                volume=1000.0,
             )
         for _ in range(10):
             ana.record_fill(
-                contract_type="crypto", hour=3, day_of_week=1,
-                fill_rate=0.4, spread_bps=30.0, volume=50.0,
+                contract_type="crypto",
+                hour=3,
+                day_of_week=1,
+                fill_rate=0.4,
+                spread_bps=30.0,
+                volume=50.0,
             )
         profile = ana.get_profile("crypto")
         assert profile.hourly_volume[14] > profile.hourly_volume[3]
@@ -64,11 +72,17 @@ class TestExecutionTimingAnalyzer:
         ana = ExecutionTimingAnalyzer(max_deferral_hours=6)
         for _ in range(100):
             ana.record_fill(
-                contract_type="crypto", hour=8, day_of_week=1,
-                fill_rate=0.95, spread_bps=5.0, volume=1000.0,
+                contract_type="crypto",
+                hour=8,
+                day_of_week=1,
+                fill_rate=0.95,
+                spread_bps=5.0,
+                volume=1000.0,
             )
         delay = ana.optimal_delay_hours(
-            contract_type="crypto", current_hour=3, current_dow=1,
+            contract_type="crypto",
+            current_hour=3,
+            current_dow=1,
             is_time_critical=False,
         )
         assert delay > 0  # should defer from hour 3 to hour 8 (5h away)
@@ -76,7 +90,9 @@ class TestExecutionTimingAnalyzer:
     def test_time_critical_no_defer(self):
         ana = ExecutionTimingAnalyzer(max_deferral_hours=6)
         delay = ana.optimal_delay_hours(
-            contract_type="crypto", current_hour=3, current_dow=1,
+            contract_type="crypto",
+            current_hour=3,
+            current_dow=1,
             is_time_critical=True,
         )
         assert delay == 0
@@ -85,11 +101,17 @@ class TestExecutionTimingAnalyzer:
         ana = ExecutionTimingAnalyzer()
         for _ in range(100):
             ana.record_fill(
-                contract_type="crypto", hour=14, day_of_week=1,
-                fill_rate=0.95, spread_bps=5.0, volume=1000.0,
+                contract_type="crypto",
+                hour=14,
+                day_of_week=1,
+                fill_rate=0.95,
+                spread_bps=5.0,
+                volume=1000.0,
             )
         delay = ana.optimal_delay_hours(
-            contract_type="crypto", current_hour=14, current_dow=1,
+            contract_type="crypto",
+            current_hour=14,
+            current_dow=1,
             is_time_critical=False,
         )
         assert delay == 0
@@ -97,7 +119,9 @@ class TestExecutionTimingAnalyzer:
     def test_unknown_contract_type_returns_zero(self):
         ana = ExecutionTimingAnalyzer()
         delay = ana.optimal_delay_hours(
-            contract_type="unknown", current_hour=3, current_dow=1,
+            contract_type="unknown",
+            current_hour=3,
+            current_dow=1,
             is_time_critical=False,
         )
         assert delay == 0
@@ -111,8 +135,12 @@ class TestExecutionTimingAnalyzer:
         ana = ExecutionTimingAnalyzer()
         for h in range(24):
             ana.record_fill(
-                contract_type="crypto", hour=h, day_of_week=1,
-                fill_rate=0.5 + h * 0.01, spread_bps=10.0, volume=float(h + 1) * 100,
+                contract_type="crypto",
+                hour=h,
+                day_of_week=1,
+                fill_rate=0.5 + h * 0.01,
+                spread_bps=10.0,
+                volume=float(h + 1) * 100,
             )
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "timing.json"
@@ -123,7 +151,9 @@ class TestExecutionTimingAnalyzer:
 
     def test_multiple_contract_types(self):
         ana = ExecutionTimingAnalyzer()
-        ana.record_fill("crypto", hour=14, day_of_week=1, fill_rate=0.9, spread_bps=5.0, volume=1000.0)
+        ana.record_fill(
+            "crypto", hour=14, day_of_week=1, fill_rate=0.9, spread_bps=5.0, volume=1000.0
+        )
         ana.record_fill("nfl", hour=20, day_of_week=0, fill_rate=0.8, spread_bps=8.0, volume=500.0)
         crypto_prof = ana.get_profile("crypto")
         nfl_prof = ana.get_profile("nfl")

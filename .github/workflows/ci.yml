@@ -19,11 +19,11 @@ jobs:
           enable-cache: true
       - run: uv sync --extra dev
       - run: uv run ruff check src/
+      - run: uv run ruff format --check src/ tests/
 
   typecheck:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true  # TODO: fix 48 pre-existing mypy errors then remove
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

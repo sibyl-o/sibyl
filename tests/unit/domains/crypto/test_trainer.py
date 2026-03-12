@@ -19,13 +19,15 @@ from sibyl.domains.crypto.trainer import CryptoModelTrainer
 def _has_torch() -> bool:
     try:
         import torch  # noqa: F401
+
         return True
     except ImportError:
         return False
 
 
 def _generate_price_data(
-    n: int = 500, start_price: float = 50000.0,
+    n: int = 500,
+    start_price: float = 50000.0,
 ) -> list[PriceBar]:
     """Generate synthetic daily BTC price bars."""
     rng = np.random.default_rng(42)
@@ -34,14 +36,16 @@ def _generate_price_data(
     for i in range(n):
         ret = rng.normal(0.001, 0.02)
         price *= 1 + ret
-        bars.append(PriceBar(
-            timestamp=datetime(2023, 1, 1, tzinfo=UTC) + timedelta(days=i),
-            open=price * (1 + rng.normal(0, 0.003)),
-            high=price * (1 + abs(rng.normal(0, 0.01))),
-            low=price * (1 - abs(rng.normal(0, 0.01))),
-            close=price,
-            volume=float(rng.uniform(100, 1000)),
-        ))
+        bars.append(
+            PriceBar(
+                timestamp=datetime(2023, 1, 1, tzinfo=UTC) + timedelta(days=i),
+                open=price * (1 + rng.normal(0, 0.003)),
+                high=price * (1 + abs(rng.normal(0, 0.01))),
+                low=price * (1 - abs(rng.normal(0, 0.01))),
+                close=price,
+                volume=float(rng.uniform(100, 1000)),
+            )
+        )
     return bars
 
 
@@ -159,11 +163,14 @@ class TestTrainer:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
         )
 
         assert (output_dir / "model.json").exists()
@@ -192,11 +199,14 @@ class TestTrainer:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[3, 7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[3, 7],
         )
 
         # best_iteration is 0-indexed, should be less than max n_estimators
@@ -216,11 +226,14 @@ class TestTrainer:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[3, 7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[3, 7],
             min_feature_importance=0.005,
         )
 
@@ -241,11 +254,14 @@ class TestTrainer:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             min_feature_importance=0,
         )
 
@@ -262,11 +278,14 @@ class TestTrainer:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             tune=True,
             min_feature_importance=0,  # Skip pruning for speed
         )
@@ -292,22 +311,27 @@ class TestTrainer:
 
         # Save some F&G data that should NOT be used
         from sibyl.domains.crypto.data.schema import FearGreedPoint
+
         fg_points = [
             FearGreedPoint(
                 timestamp=datetime(2023, 1, 1, tzinfo=UTC) + timedelta(days=i),
-                value=50, classification="Neutral",
+                value=50,
+                classification="Neutral",
             )
             for i in range(500)
         ]
         store.save_fear_greed(fg_points)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         # Default: include_fear_greed=False
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             min_feature_importance=0,  # No pruning to keep all 53 features
         )
         assert metrics["accuracy"] > 0  # Training succeeded
@@ -338,11 +362,14 @@ class TestMLPipelineE2E:
 
         # Train
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(model_dir),
+            data_dir=str(data_dir),
+            output_dir=str(model_dir),
         )
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[3, 7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[3, 7],
         )
         assert metrics["n_train"] > 0
 
@@ -360,14 +387,19 @@ class TestMLPipelineE2E:
         assert model.is_ml
 
         # Build price DataFrame from the same bars
-        prices = pd.DataFrame([
-            {
-                "timestamp": pd.Timestamp(b.timestamp),
-                "open": b.open, "high": b.high,
-                "low": b.low, "close": b.close, "volume": b.volume,
-            }
-            for b in bars
-        ])
+        prices = pd.DataFrame(
+            [
+                {
+                    "timestamp": pd.Timestamp(b.timestamp),
+                    "open": b.open,
+                    "high": b.high,
+                    "low": b.low,
+                    "close": b.close,
+                    "volume": b.volume,
+                }
+                for b in bars
+            ]
+        )
 
         # Predict — should use ML path
         meta = ContractMetadata(
@@ -384,11 +416,16 @@ class TestMLPipelineE2E:
         )
         as_of = datetime(2024, 5, 1, tzinfo=UTC)
         result = model.predict_full(
-            "KXBTC-240601-T55000", meta, prices=prices, as_of=as_of,
+            "KXBTC-240601-T55000",
+            meta,
+            prices=prices,
+            as_of=as_of,
         )
 
         assert result["model_type"] in (
-            "crypto_ml", "crypto_ml_stacked", "crypto_ml_catboost_stacked",
+            "crypto_ml",
+            "crypto_ml_stacked",
+            "crypto_ml_catboost_stacked",
         )
         assert 0.01 <= result["probability"] <= 0.99
         assert result["n_features"] == len(feature_names)
@@ -403,15 +440,19 @@ class TestMLPipelineE2E:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(model_dir),
+            data_dir=str(data_dir),
+            output_dir=str(model_dir),
         )
         trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
         )
 
         # Use the plugin interface
         from sibyl.domains.crypto.plugin import CryptoDomainPlugin
+
         plugin = CryptoDomainPlugin(model_dir=str(model_dir))
         model = plugin.get_model()
         model.load()
@@ -434,7 +475,8 @@ class TestDuckDBFastPath:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(tmp_path / "model"),
+            data_dir=str(data_dir),
+            output_dir=str(tmp_path / "model"),
         )
 
         strike_pcts = [0.95, 1.05]
@@ -448,8 +490,10 @@ class TestDuckDBFastPath:
         # Monkey-patch to force pandas
         class _FakeStore:
             """Minimal wrapper that disables query_engine."""
+
             def __init__(self, real):
                 self._real = real
+
             def __getattr__(self, name):
                 if name == "query_engine":
                     return None
@@ -458,14 +502,18 @@ class TestDuckDBFastPath:
         real_store = trainer._store
         trainer._store = _FakeStore(real_store)
         pandas_samples = trainer._generate_samples(
-            ["BTC"], strike_pcts, expiry_days_list,
+            ["BTC"],
+            strike_pcts,
+            expiry_days_list,
         )
         trainer._store = real_store  # Restore real store (with DuckDB)
 
         # Force DuckDB path
         assert real_store.query_engine is not None
         duckdb_samples = trainer._generate_samples(
-            ["BTC"], strike_pcts, expiry_days_list,
+            ["BTC"],
+            strike_pcts,
+            expiry_days_list,
         )
 
         # Same number of samples
@@ -514,11 +562,14 @@ class TestTrainerDenoising:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             denoise=True,
             min_feature_importance=0,
         )
@@ -536,12 +587,15 @@ class TestTrainerDenoising:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         # Run with default (no denoise) — should work the same as before
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             min_feature_importance=0,
         )
         assert metrics["accuracy"] > 0
@@ -561,11 +615,14 @@ class TestTrainerBoruta:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             use_boruta=True,
         )
         # Training should complete (either Boruta ran or fell back)
@@ -584,14 +641,17 @@ class TestTrainerBoruta:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
 
         # Simulate ImportError for BorutaSHAPSelector
         with _patch.dict("sys.modules", {"sibyl.learning.boruta_shap": None}):
             metrics = trainer.train(
-                assets=["BTC"], val_year=2024,
-                strike_pcts=[0.95, 1.05], expiry_days=[7],
+                assets=["BTC"],
+                val_year=2024,
+                strike_pcts=[0.95, 1.05],
+                expiry_days=[7],
                 use_boruta=True,
                 min_feature_importance=0.005,
             )
@@ -612,11 +672,14 @@ class TestTrainerPBO:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             compute_pbo=True,
             min_feature_importance=0,
         )
@@ -633,11 +696,14 @@ class TestTrainerPBO:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             min_feature_importance=0,
         )
         assert "pbo" not in metrics
@@ -673,11 +739,14 @@ class TestValYearAutoDetection:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             min_feature_importance=0,
         )
         assert metrics["val_year"] == 2024
@@ -697,21 +766,30 @@ class TestCUSUMFeatureFlag:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             min_feature_importance=0,
         )
         # Load the saved feature names
         features_file = output_dir / "features.json"
         assert features_file.exists()
         saved_features = json.loads(features_file.read_text())
-        cusum_names = {"cusum_pos", "cusum_neg", "cusum_break_count",
-                       "cusum_time_since_break_pct", "cusum_max_stat"}
-        assert not cusum_names.intersection(saved_features), \
+        cusum_names = {
+            "cusum_pos",
+            "cusum_neg",
+            "cusum_break_count",
+            "cusum_time_since_break_pct",
+            "cusum_max_stat",
+        }
+        assert not cusum_names.intersection(saved_features), (
             "CUSUM features should be excluded when flag is off"
+        )
 
     def test_cusum_features_included_with_flag(self, tmp_path):
         """With use_cusum_features=True, CUSUM features should be in the model."""
@@ -723,21 +801,30 @@ class TestCUSUMFeatureFlag:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             min_feature_importance=0,
             use_cusum_features=True,
         )
         features_file = output_dir / "features.json"
         assert features_file.exists()
         saved_features = json.loads(features_file.read_text())
-        cusum_names = {"cusum_pos", "cusum_neg", "cusum_break_count",
-                       "cusum_time_since_break_pct", "cusum_max_stat"}
-        assert cusum_names.issubset(set(saved_features)), \
+        cusum_names = {
+            "cusum_pos",
+            "cusum_neg",
+            "cusum_break_count",
+            "cusum_time_since_break_pct",
+            "cusum_max_stat",
+        }
+        assert cusum_names.issubset(set(saved_features)), (
             "CUSUM features should be included when flag is on"
+        )
 
 
 @pytest.mark.slow
@@ -745,7 +832,8 @@ class TestTailAugmentationFlag:
     """Tests for use_tail_augmentation trainer flag."""
 
     @pytest.mark.skipif(
-        not _has_torch(), reason="torch not installed",
+        not _has_torch(),
+        reason="torch not installed",
     )
     def test_tail_augmentation_runs(self, tmp_path):
         """With flag on and torch available, training should succeed."""
@@ -757,11 +845,14 @@ class TestTailAugmentationFlag:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         metrics = trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             min_feature_importance=0,
             use_tail_augmentation=True,
         )
@@ -777,11 +868,14 @@ class TestTailAugmentationFlag:
         store.save("BTC", "1d", bars)
 
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             min_feature_importance=0,
         )
         # No tail_gan directory should be created

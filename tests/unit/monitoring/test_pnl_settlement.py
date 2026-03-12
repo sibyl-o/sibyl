@@ -19,14 +19,16 @@ BANKROLL = 100_000
 def _make_ohlcv(n: int = 120, base_price: float = 95000.0) -> pd.DataFrame:
     """Create realistic BTC OHLCV DataFrame."""
     dates = pd.date_range("2025-09-01", periods=n, freq="D", tz=UTC)
-    return pd.DataFrame({
-        "timestamp": dates,
-        "open": [base_price + i * 50 for i in range(n)],
-        "high": [base_price + i * 50 + 500 for i in range(n)],
-        "low": [base_price + i * 50 - 500 for i in range(n)],
-        "close": [base_price + i * 50 + 100 for i in range(n)],
-        "volume": [5000.0 + i * 10 for i in range(n)],
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": dates,
+            "open": [base_price + i * 50 for i in range(n)],
+            "high": [base_price + i * 50 + 500 for i in range(n)],
+            "low": [base_price + i * 50 - 500 for i in range(n)],
+            "close": [base_price + i * 50 + 100 for i in range(n)],
+            "volume": [5000.0 + i * 10 for i in range(n)],
+        }
+    )
 
 
 class TestFullLifecycle:
@@ -83,13 +85,13 @@ class TestFullLifecycle:
         assert len(tracker.open_position_ids) == 3
 
         # Settle all
-        pnl1 = tracker.settle_contract("C1", market_outcome_yes=True)   # Win
+        pnl1 = tracker.settle_contract("C1", market_outcome_yes=True)  # Win
         pnl2 = tracker.settle_contract("C2", market_outcome_yes=False)  # Win
         pnl3 = tracker.settle_contract("C3", market_outcome_yes=False)  # Loss
 
         assert pnl1 == (100 - 60) * 10  # +400
-        assert pnl2 == (100 - 40) * 5   # +300
-        assert pnl3 == (0 - 70) * 8     # -560
+        assert pnl2 == (100 - 40) * 5  # +300
+        assert pnl3 == (0 - 70) * 8  # -560
 
         assert tracker.realized_pnl_cents == 400 + 300 + (-560)  # +140
         assert len(tracker.open_position_ids) == 0

@@ -80,9 +80,7 @@ class TestDivergenceDetection:
         assert signal is not None
         assert isinstance(signal, DivergenceSignal)
         assert signal.contract_id == "BTC-UP"
-        assert signal.divergence_bps == pytest.approx(
-            abs(50.0 - 55.0) / 52.5 * 10_000, rel=1e-6
-        )
+        assert signal.divergence_bps == pytest.approx(abs(50.0 - 55.0) / 52.5 * 10_000, rel=1e-6)
         assert signal.actionable is True
         assert detector.signal_count == 1
 

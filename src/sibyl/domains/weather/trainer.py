@@ -109,10 +109,7 @@ class WeatherModelTrainer:
         today = datetime.now(UTC).date()
 
         # Generate date range (skip most recent 2 days — NWS obs may be incomplete)
-        dates = [
-            (today - timedelta(days=d)).isoformat()
-            for d in range(3, n_days + 3)
-        ]
+        dates = [(today - timedelta(days=d)).isoformat() for d in range(3, n_days + 3)]
 
         if progress_cb:
             progress_cb("Fetching historical data", 0.0)
@@ -129,14 +126,18 @@ class WeatherModelTrainer:
                 for target_date in dates:
                     try:
                         forecast = await gfs_fetcher.fetch_historical_forecast(
-                            city, target_date,
+                            city,
+                            target_date,
                         )
                         obs = await nws_fetcher.fetch_observation(
-                            city, target_date,
+                            city,
+                            target_date,
                         )
                     except Exception:
                         logger.debug(
-                            "Skipping %s/%s — fetch error", city, target_date,
+                            "Skipping %s/%s — fetch error",
+                            city,
+                            target_date,
                         )
                         fetched += 1
                         continue
@@ -147,31 +148,33 @@ class WeatherModelTrainer:
                         and forecast.forecast_low_f is not None
                         and obs.observed_low_f is not None
                     ):
-                        observations.append({
-                            "city": city,
-                            "target_date": target_date,
-                            "forecast_date": forecast.forecast_date or target_date,
-                            "forecast_high_f": forecast.forecast_high_f,
-                            "forecast_low_f": forecast.forecast_low_f,
-                            "observed_high_f": obs.observed_high_f,
-                            "observed_low_f": obs.observed_low_f,
-                            "observed_precip_in": obs.precipitation_in,
-                            "observed_snowfall_in": obs.snowfall_in,
-                            "wind_speed_max_mph": forecast.wind_speed_max_mph,
-                            "wind_gusts_max_mph": forecast.wind_gusts_max_mph,
-                            "wind_direction_dominant_deg": forecast.wind_direction_dominant_deg,
-                            "precip_probability_max": forecast.precip_probability_max,
-                            "precip_probability_mean": forecast.precip_probability_mean,
-                            "precip_sum_in": forecast.precip_sum_in,
-                            "snowfall_sum_in": forecast.snowfall_sum_in,
-                            "precip_hours": forecast.precip_hours,
-                            "apparent_temp_max_f": forecast.apparent_temp_max_f,
-                            "apparent_temp_min_f": forecast.apparent_temp_min_f,
-                            "sunshine_duration_s": forecast.sunshine_duration_s,
-                            "daylight_duration_s": forecast.daylight_duration_s,
-                            "shortwave_radiation_sum_mj": forecast.shortwave_radiation_sum_mj,
-                            "et0_evapotranspiration_mm": forecast.et0_evapotranspiration_mm,
-                        })
+                        observations.append(
+                            {
+                                "city": city,
+                                "target_date": target_date,
+                                "forecast_date": forecast.forecast_date or target_date,
+                                "forecast_high_f": forecast.forecast_high_f,
+                                "forecast_low_f": forecast.forecast_low_f,
+                                "observed_high_f": obs.observed_high_f,
+                                "observed_low_f": obs.observed_low_f,
+                                "observed_precip_in": obs.precipitation_in,
+                                "observed_snowfall_in": obs.snowfall_in,
+                                "wind_speed_max_mph": forecast.wind_speed_max_mph,
+                                "wind_gusts_max_mph": forecast.wind_gusts_max_mph,
+                                "wind_direction_dominant_deg": forecast.wind_direction_dominant_deg,
+                                "precip_probability_max": forecast.precip_probability_max,
+                                "precip_probability_mean": forecast.precip_probability_mean,
+                                "precip_sum_in": forecast.precip_sum_in,
+                                "snowfall_sum_in": forecast.snowfall_sum_in,
+                                "precip_hours": forecast.precip_hours,
+                                "apparent_temp_max_f": forecast.apparent_temp_max_f,
+                                "apparent_temp_min_f": forecast.apparent_temp_min_f,
+                                "sunshine_duration_s": forecast.sunshine_duration_s,
+                                "daylight_duration_s": forecast.daylight_duration_s,
+                                "shortwave_radiation_sum_mj": forecast.shortwave_radiation_sum_mj,
+                                "et0_evapotranspiration_mm": forecast.et0_evapotranspiration_mm,
+                            }
+                        )
 
                     fetched += 1
                     if progress_cb and fetched % 50 == 0:
@@ -185,7 +188,8 @@ class WeatherModelTrainer:
 
         logger.info(
             "Fetched %d valid observations from %d city-date pairs",
-            len(observations), total,
+            len(observations),
+            total,
         )
 
         if len(observations) < 20:
@@ -417,8 +421,12 @@ class WeatherModelTrainer:
         *,
         groups: pd.Series | None = None,
     ) -> tuple[
-        pd.DataFrame, pd.Series, pd.Series,
-        pd.DataFrame, pd.Series, pd.Series,
+        pd.DataFrame,
+        pd.Series,
+        pd.Series,
+        pd.DataFrame,
+        pd.Series,
+        pd.Series,
     ]:
         """Group-aware temporal split — prevents train/val leakage.
 
@@ -537,22 +545,22 @@ class WeatherModelTrainer:
         # Step 1: Generate samples
         features_df, labels, dates, groups = self._generate_samples(observations)
         if len(features_df) < 20:
-            raise ValueError(
-                f"Too few samples ({len(features_df)}). Need ≥20."
-            )
+            raise ValueError(f"Too few samples ({len(features_df)}). Need ≥20.")
 
         if progress_cb:
             progress_cb("Generated samples", 0.1)
 
         # Step 2: Group-aware temporal split (prevents leakage across offsets)
         X_train, y_train, d_train, X_val, y_val, d_val = self._temporal_split(
-            features_df, labels, dates, val_fraction, groups=groups,
+            features_df,
+            labels,
+            dates,
+            val_fraction,
+            groups=groups,
         )
 
         if len(X_val) < 10:
-            raise ValueError(
-                f"Too few validation samples ({len(X_val)}). Need ≥10."
-            )
+            raise ValueError(f"Too few validation samples ({len(X_val)}). Need ≥10.")
 
         # Step 3: Three-way val split
         n_es = int(len(X_val) * 0.6)
@@ -576,7 +584,10 @@ class WeatherModelTrainer:
 
         if tune:
             params = self._tune_hyperparams(
-                X_train, y_train, X_val_es, y_val_es,
+                X_train,
+                y_train,
+                X_val_es,
+                y_val_es,
                 base_params=params,
                 sample_weight=sample_weight,
             )
@@ -584,8 +595,13 @@ class WeatherModelTrainer:
         model = xgb.XGBClassifier(**params)
 
         self._fit_with_early_stopping(
-            model, X_train, y_train, X_val_es, y_val_es,
-            "weather_xgb", sample_weight=sample_weight,
+            model,
+            X_train,
+            y_train,
+            X_val_es,
+            y_val_es,
+            "weather_xgb",
+            sample_weight=sample_weight,
         )
 
         if progress_cb:
@@ -600,7 +616,8 @@ class WeatherModelTrainer:
         if len(kept_features) < len(feature_names):
             logger.info(
                 "Pruned %d → %d features",
-                len(feature_names), len(kept_features),
+                len(feature_names),
+                len(kept_features),
             )
             # Retrain on pruned features
             model = xgb.XGBClassifier(**params)
@@ -737,14 +754,16 @@ class WeatherModelTrainer:
             m = xgb.XGBClassifier(**trial_params)
             try:
                 m.fit(
-                    X_train.values, y_train.values,
+                    X_train.values,
+                    y_train.values,
                     eval_set=[(X_val.values, y_val.values)],
                     verbose=False,
                     sample_weight=sample_weight,
                 )
             except Exception:
                 m.fit(
-                    X_train.values, y_train.values,
+                    X_train.values,
+                    y_train.values,
                     verbose=False,
                     sample_weight=sample_weight,
                 )
@@ -757,7 +776,8 @@ class WeatherModelTrainer:
         best = {**base_params, **study.best_params}
         logger.info(
             "Tuning complete: best Brier=%.4f after %d trials",
-            study.best_value, n_trials,
+            study.best_value,
+            n_trials,
         )
         return best
 
@@ -814,7 +834,9 @@ class WeatherModelTrainer:
         metrics["brier"] = float(brier_score_loss(y_val, y_proba))
 
     def _fit_venn_abers(
-        self, y_pred_proba: np.ndarray, y_val: pd.Series,
+        self,
+        y_pred_proba: np.ndarray,
+        y_val: pd.Series,
     ) -> dict | None:
         """Fit Venn-ABERS calibrator, return serializable dict."""
         try:
@@ -851,9 +873,7 @@ class WeatherModelTrainer:
                 and forecast_precip > 0.01
                 and observed_precip > 0.01
             ):
-                rain_log_resid.append(
-                    math.log(observed_precip) - math.log(forecast_precip)
-                )
+                rain_log_resid.append(math.log(observed_precip) - math.log(forecast_precip))
 
             # Snow
             forecast_snow = obs.get("snowfall_sum_in")
@@ -864,9 +884,7 @@ class WeatherModelTrainer:
                 and forecast_snow > 0.01
                 and observed_snow > 0.01
             ):
-                snow_log_resid.append(
-                    math.log(observed_snow) - math.log(forecast_snow)
-                )
+                snow_log_resid.append(math.log(observed_snow) - math.log(forecast_snow))
 
         result: dict[str, float] = {}
 
@@ -886,13 +904,17 @@ class WeatherModelTrainer:
 
         logger.info(
             "Precip sigma: rain=%.3f (%d pairs), snow=%.3f (%d pairs)",
-            result["rain_sigma_ln"], len(rain_log_resid),
-            result["snow_sigma_ln"], len(snow_log_resid),
+            result["rain_sigma_ln"],
+            len(rain_log_resid),
+            result["snow_sigma_ln"],
+            len(snow_log_resid),
         )
         return result
 
     def _fit_beta_calibration(
-        self, y_pred_proba: np.ndarray, y_val: pd.Series,
+        self,
+        y_pred_proba: np.ndarray,
+        y_val: pd.Series,
     ) -> dict | None:
         """Fit BetaCalibrator, return serializable dict."""
         try:

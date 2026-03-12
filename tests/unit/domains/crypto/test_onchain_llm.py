@@ -156,18 +156,23 @@ class TestCache:
 class TestAnalyzeWhaleMovements:
     def test_returns_signal(self, monkeypatch: pytest.MonkeyPatch) -> None:
         analyzer = OnChainLLMAnalyzer()
-        _patch_anthropic(monkeypatch, {
-            "sentiment": 0.7,
-            "confidence": 0.85,
-            "classification": "accumulation",
-            "reasoning": "Large whale buys",
-        })
+        _patch_anthropic(
+            monkeypatch,
+            {
+                "sentiment": 0.7,
+                "confidence": 0.85,
+                "classification": "accumulation",
+                "reasoning": "Large whale buys",
+            },
+        )
 
-        sig = analyzer.analyze_whale_movements({
-            "large_tx_count": 200,
-            "whale_balance_change": 1000,
-            "exchange_deposits": 500,
-        })
+        sig = analyzer.analyze_whale_movements(
+            {
+                "large_tx_count": 200,
+                "whale_balance_change": 1000,
+                "exchange_deposits": 500,
+            }
+        )
         assert sig.sentiment == 0.7
         assert sig.confidence == 0.85
         assert sig.classification == "accumulation"
@@ -181,16 +186,21 @@ class TestAnalyzeWhaleMovements:
 class TestAnalyzeExchangeFlows:
     def test_returns_classification(self, monkeypatch: pytest.MonkeyPatch) -> None:
         analyzer = OnChainLLMAnalyzer()
-        _patch_anthropic(monkeypatch, {
-            "sentiment": -0.6,
-            "confidence": 0.7,
-            "classification": "distribution",
-            "reasoning": "Heavy exchange inflows",
-        })
+        _patch_anthropic(
+            monkeypatch,
+            {
+                "sentiment": -0.6,
+                "confidence": 0.7,
+                "classification": "distribution",
+                "reasoning": "Heavy exchange inflows",
+            },
+        )
 
         sig = analyzer.analyze_exchange_flows(
-            inflow=5_000_000, outflow=2_000_000,
-            net_flow=3_000_000, reserve_change=0.05,
+            inflow=5_000_000,
+            outflow=2_000_000,
+            net_flow=3_000_000,
+            reserve_change=0.05,
         )
         assert sig.classification == "distribution"
         assert sig.sentiment == -0.6
@@ -204,16 +214,21 @@ class TestAnalyzeExchangeFlows:
 class TestAnalyzeNetworkHealth:
     def test_returns_signal(self, monkeypatch: pytest.MonkeyPatch) -> None:
         analyzer = OnChainLLMAnalyzer()
-        _patch_anthropic(monkeypatch, {
-            "sentiment": 0.4,
-            "confidence": 0.5,
-            "classification": "neutral",
-            "reasoning": "Healthy network",
-        })
+        _patch_anthropic(
+            monkeypatch,
+            {
+                "sentiment": 0.4,
+                "confidence": 0.5,
+                "classification": "neutral",
+                "reasoning": "Healthy network",
+            },
+        )
 
         sig = analyzer.analyze_network_health(
-            hashrate=600.0, active_addresses=1_000_000,
-            mempool_size=50_000, avg_fee=5.0,
+            hashrate=600.0,
+            active_addresses=1_000_000,
+            mempool_size=50_000,
+            avg_fee=5.0,
         )
         assert sig.sentiment == 0.4
         assert sig.classification == "neutral"
@@ -231,29 +246,33 @@ class TestExtractFeatures:
 
         # Mock all three analysis methods
         monkeypatch.setattr(
-            analyzer, "analyze_whale_movements",
-            lambda m: OnChainSignal(sentiment=0.5, confidence=0.8,
-                                    classification="accumulation"),
+            analyzer,
+            "analyze_whale_movements",
+            lambda m: OnChainSignal(sentiment=0.5, confidence=0.8, classification="accumulation"),
         )
         monkeypatch.setattr(
-            analyzer, "analyze_exchange_flows",
-            lambda **kw: OnChainSignal(sentiment=-0.3, confidence=0.6,
-                                       classification="distribution"),
+            analyzer,
+            "analyze_exchange_flows",
+            lambda **kw: OnChainSignal(
+                sentiment=-0.3, confidence=0.6, classification="distribution"
+            ),
         )
         monkeypatch.setattr(
-            analyzer, "analyze_network_health",
-            lambda **kw: OnChainSignal(sentiment=0.2, confidence=0.5,
-                                       classification="neutral"),
+            analyzer,
+            "analyze_network_health",
+            lambda **kw: OnChainSignal(sentiment=0.2, confidence=0.5, classification="neutral"),
         )
 
-        features = analyzer.extract_features({
-            "whale_metrics": {"large_tx_count": 100},
-            "exchange_inflow": 1_000_000,
-            "exchange_outflow": 800_000,
-            "net_flow": 200_000,
-            "hashrate": 500,
-            "active_addresses": 900_000,
-        })
+        features = analyzer.extract_features(
+            {
+                "whale_metrics": {"large_tx_count": 100},
+                "exchange_inflow": 1_000_000,
+                "exchange_outflow": 800_000,
+                "net_flow": 200_000,
+                "hashrate": 500,
+                "active_addresses": 900_000,
+            }
+        )
 
         assert set(features.keys()) == {
             "onchain_sentiment",
@@ -267,19 +286,21 @@ class TestExtractFeatures:
         analyzer = OnChainLLMAnalyzer()
 
         monkeypatch.setattr(
-            analyzer, "analyze_whale_movements",
-            lambda m: OnChainSignal(sentiment=0.8, confidence=0.9,
-                                    classification="accumulation"),
+            analyzer,
+            "analyze_whale_movements",
+            lambda m: OnChainSignal(sentiment=0.8, confidence=0.9, classification="accumulation"),
         )
         monkeypatch.setattr(
-            analyzer, "analyze_exchange_flows",
-            lambda **kw: OnChainSignal(sentiment=0.6, confidence=0.7,
-                                       classification="accumulation"),
+            analyzer,
+            "analyze_exchange_flows",
+            lambda **kw: OnChainSignal(
+                sentiment=0.6, confidence=0.7, classification="accumulation"
+            ),
         )
         monkeypatch.setattr(
-            analyzer, "analyze_network_health",
-            lambda **kw: OnChainSignal(sentiment=0.4, confidence=0.6,
-                                       classification="neutral"),
+            analyzer,
+            "analyze_network_health",
+            lambda **kw: OnChainSignal(sentiment=0.4, confidence=0.6, classification="neutral"),
         )
 
         features = analyzer.extract_features({})

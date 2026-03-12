@@ -14,6 +14,7 @@ from sibyl.domains.economics.bayesian_expert import EconomicsBayesianExpert
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 def _make_economics_expert(
     n_draws: int = 100,
     seed: int = 42,
@@ -23,11 +24,23 @@ def _make_economics_expert(
 
     # 17 economics features
     feature_names = [
-        "fed_funds_rate", "yield_10y", "yield_2y", "yield_curve",
-        "rate_momentum", "vix", "vix_change_7d", "vix_level",
-        "days_to_fomc", "is_fomc_week", "days_to_cpi", "post_fomc_hours",
-        "dxy", "dxy_change_30d", "rate_trend_90d",
-        "prior_value", "surprise_direction",
+        "fed_funds_rate",
+        "yield_10y",
+        "yield_2y",
+        "yield_curve",
+        "rate_momentum",
+        "vix",
+        "vix_change_7d",
+        "vix_level",
+        "days_to_fomc",
+        "is_fomc_week",
+        "days_to_cpi",
+        "post_fomc_hours",
+        "dxy",
+        "dxy_change_30d",
+        "rate_trend_90d",
+        "prior_value",
+        "surprise_direction",
     ]
     n_features = len(feature_names)
 
@@ -82,6 +95,7 @@ def _make_features() -> dict[str, float]:
 # Tests: Regime-switching prediction
 # ---------------------------------------------------------------------------
 
+
 class TestEconomicsBayesianPredict:
     def test_predict_single_returns_probability(self):
         expert = _make_economics_expert()
@@ -130,6 +144,7 @@ class TestEconomicsRegimeProperties:
 # ---------------------------------------------------------------------------
 # Tests: Online updating
 # ---------------------------------------------------------------------------
+
 
 class TestEconomicsOnObservation:
     def test_on_observation_updates_regime_probs(self):
@@ -181,6 +196,7 @@ class TestEconomicsOnObservation:
 # Tests: Credible interval
 # ---------------------------------------------------------------------------
 
+
 class TestEconomicsCredibleInterval:
     def test_credible_interval_bounds(self):
         expert = _make_economics_expert()
@@ -200,6 +216,7 @@ class TestEconomicsCredibleInterval:
 # ---------------------------------------------------------------------------
 # Tests: Persistence
 # ---------------------------------------------------------------------------
+
 
 class TestEconomicsBayesianPersistence:
     def test_save_load_roundtrip(self, tmp_path: Path):
@@ -235,13 +252,15 @@ class TestEconomicsBayesianPersistence:
         loaded = EconomicsBayesianExpert.load(tmp_path / "model")
         assert loaded._transition_matrix is not None
         np.testing.assert_almost_equal(
-            loaded._transition_matrix, expert._transition_matrix,
+            loaded._transition_matrix,
+            expert._transition_matrix,
         )
 
 
 # ---------------------------------------------------------------------------
 # Tests: Model integration
 # ---------------------------------------------------------------------------
+
 
 class TestEconomicsModelIntegration:
     def test_model_predict_without_bayesian(self):

@@ -10,6 +10,7 @@ from sibyl.trading.garch_vol import GARCHParams, GARCHVolPredictor
 
 # ---- Helpers ----
 
+
 def _random_returns(n: int = 200, vol: float = 0.01, seed: int = 42) -> np.ndarray:
     """Generate synthetic returns with controlled volatility."""
     rng = np.random.default_rng(seed)
@@ -31,6 +32,7 @@ def _garch_returns(n: int = 300, seed: int = 42) -> np.ndarray:
 
 # ---- Construction ----
 
+
 class TestGARCHConstruction:
     def test_default_min_observations(self) -> None:
         pred = GARCHVolPredictor()
@@ -47,6 +49,7 @@ class TestGARCHConstruction:
 
 
 # ---- Fitting ----
+
 
 class TestGARCHFit:
     def test_fit_with_sufficient_data(self) -> None:
@@ -95,12 +98,14 @@ class TestGARCHFit:
         """Very noisy data may not converge — should use fallback params."""
         pred = GARCHVolPredictor()
         # Extreme values that may cause optimization issues
-        r = np.concatenate([
-            np.full(25, 0.0),
-            np.full(25, 100.0),
-            np.full(25, -100.0),
-            np.full(25, 0.0),
-        ])
+        r = np.concatenate(
+            [
+                np.full(25, 0.0),
+                np.full(25, 100.0),
+                np.full(25, -100.0),
+                np.full(25, 0.0),
+            ]
+        )
         params = pred.fit(r)
         assert isinstance(params, GARCHParams)
         # Even on failure, should have some values
@@ -108,6 +113,7 @@ class TestGARCHFit:
 
 
 # ---- Prediction ----
+
 
 class TestGARCHPrediction:
     def test_predict_before_fit(self) -> None:
@@ -136,10 +142,12 @@ class TestGARCHPrediction:
 
     def test_vol_increase_after_shock(self) -> None:
         """After a large return, GARCH should predict higher vol."""
-        r = np.concatenate([
-            _random_returns(200, vol=0.005),
-            np.array([0.05]),  # 5% shock
-        ])
+        r = np.concatenate(
+            [
+                _random_returns(200, vol=0.005),
+                np.array([0.05]),  # 5% shock
+            ]
+        )
         pred = GARCHVolPredictor()
         pred.fit(r)
         if pred.is_fitted:
@@ -149,32 +157,37 @@ class TestGARCHPrediction:
 
 # ---- Negative log-likelihood ----
 
+
 class TestLogLikelihood:
     def test_invalid_params_high_penalty(self) -> None:
         r = _random_returns(100)
         # omega = 0 should return penalty
         nll = GARCHVolPredictor._neg_log_likelihood(
-            np.array([0.0, 0.1, 0.8]), r,
+            np.array([0.0, 0.1, 0.8]),
+            r,
         )
         assert nll == 1e10
 
     def test_alpha_plus_beta_ge_1_penalty(self) -> None:
         r = _random_returns(100)
         nll = GARCHVolPredictor._neg_log_likelihood(
-            np.array([0.00001, 0.5, 0.6]), r,
+            np.array([0.00001, 0.5, 0.6]),
+            r,
         )
         assert nll == 1e10
 
     def test_valid_params_finite_nll(self) -> None:
         r = _random_returns(100, vol=0.01)
         nll = GARCHVolPredictor._neg_log_likelihood(
-            np.array([1e-6, 0.1, 0.85]), r,
+            np.array([1e-6, 0.1, 0.85]),
+            r,
         )
         assert np.isfinite(nll)
         assert nll < 1e10  # Not the penalty value
 
 
 # ---- Conditional variance ----
+
 
 class TestConditionalVariance:
     def test_length_matches_returns(self) -> None:

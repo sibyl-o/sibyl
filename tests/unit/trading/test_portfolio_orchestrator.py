@@ -42,6 +42,7 @@ def _make_returns(domains: list[str], days: int = 60) -> pd.DataFrame:
 
 # ---- Config ----
 
+
 class TestConfig:
     def test_defaults(self) -> None:
         c = OrchestratorConfig()
@@ -56,6 +57,7 @@ class TestConfig:
 
 
 # ---- Core allocation ----
+
 
 class TestAllocate:
     def test_returns_allocation_result(self, config: OrchestratorConfig) -> None:
@@ -97,6 +99,7 @@ class TestAllocate:
 
 
 # ---- Correlation regime ----
+
 
 class TestCorrelationRegime:
     def test_high_corr_scales_down(self) -> None:
@@ -140,6 +143,7 @@ class TestCorrelationRegime:
 
 # ---- Persistence ----
 
+
 class TestPersistence:
     def test_save_creates_json(self, config: OrchestratorConfig, tmp_output: Path) -> None:
         orch = PortfolioOrchestrator(config)
@@ -178,6 +182,7 @@ class TestPersistence:
 
 # ---- Return extraction ----
 
+
 class TestReturnExtraction:
     def test_from_trade_logs(self, tmp_path: Path) -> None:
         log_dir = tmp_path / "logs"
@@ -212,6 +217,7 @@ class TestReturnExtraction:
 
 
 # ---- Volatility targeting (Item 1.7) ----
+
 
 class TestVolTargeting:
     def test_vol_targeting_disabled_by_default(self) -> None:
@@ -298,6 +304,7 @@ class TestVolTargeting:
 
 
 # ---- RegimeState integration (Item 2) ----
+
 
 class TestRegimeState:
     def test_regime_state_populated(self) -> None:

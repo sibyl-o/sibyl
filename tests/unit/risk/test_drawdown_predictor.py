@@ -50,23 +50,28 @@ def _feed_days(predictor: DrawdownPredictor, n: int, **kwargs) -> None:
 
 
 def _feed_varied_days(
-    predictor: DrawdownPredictor, n: int, *, seed: int = 42,
+    predictor: DrawdownPredictor,
+    n: int,
+    *,
+    seed: int = 42,
 ) -> None:
     """Feed *n* days of varied metrics for more realistic training data."""
     rng = np.random.RandomState(seed)
     for i in range(n):
         pnl = float(rng.normal(0.002, 0.03))
-        predictor.update(DrawdownMetrics(
-            win_rate_30d=0.45 + 0.1 * rng.random(),
-            realized_vol_30d=0.08 + 0.1 * rng.random(),
-            consecutive_losses=int(rng.randint(0, 10)),
-            vpin_toxicity=float(rng.random() * 0.5),
-            hmm_regime=int(rng.choice([0, 1, 2])),
-            max_dd_7d=float(rng.random() * 0.1),
-            sharpe_7d=float(rng.normal(0.5, 1.0)),
-            sortino_7d=float(rng.normal(0.6, 1.5)),
-            daily_pnl_pct=pnl,
-        ))
+        predictor.update(
+            DrawdownMetrics(
+                win_rate_30d=0.45 + 0.1 * rng.random(),
+                realized_vol_30d=0.08 + 0.1 * rng.random(),
+                consecutive_losses=int(rng.randint(0, 10)),
+                vpin_toxicity=float(rng.random() * 0.5),
+                hmm_regime=int(rng.choice([0, 1, 2])),
+                max_dd_7d=float(rng.random() * 0.1),
+                sharpe_7d=float(rng.normal(0.5, 1.0)),
+                sortino_7d=float(rng.normal(0.6, 1.5)),
+                daily_pnl_pct=pnl,
+            )
+        )
 
 
 # ===========================================================================
@@ -128,7 +133,9 @@ class TestPrediction:
         """Feed 50 days of varied data, predict() returns float in [0, 1]."""
         pred = DrawdownPredictor(
             DrawdownPredictorConfig(
-                enabled=True, min_training_days=30, forecast_horizon_days=7,
+                enabled=True,
+                min_training_days=30,
+                forecast_horizon_days=7,
             ),
         )
         _feed_varied_days(pred, 50)
@@ -194,7 +201,9 @@ class TestKellyScale:
         """P exactly at threshold -> scale = max_kelly_scale."""
         pred = DrawdownPredictor(
             DrawdownPredictorConfig(
-                enabled=True, threshold=0.5, max_kelly_scale=1.0,
+                enabled=True,
+                threshold=0.5,
+                max_kelly_scale=1.0,
             ),
         )
         # Mock predict to return exactly threshold
@@ -205,8 +214,10 @@ class TestKellyScale:
         """P=1.0 -> scale = min_kelly_scale = 0.3."""
         pred = DrawdownPredictor(
             DrawdownPredictorConfig(
-                enabled=True, threshold=0.5,
-                max_kelly_scale=1.0, min_kelly_scale=0.3,
+                enabled=True,
+                threshold=0.5,
+                max_kelly_scale=1.0,
+                min_kelly_scale=0.3,
             ),
         )
         pred.predict = lambda: 1.0  # type: ignore[assignment]
@@ -216,8 +227,10 @@ class TestKellyScale:
         """P=0.75, threshold=0.5 -> scale = 0.65 (midpoint between 1.0 and 0.3)."""
         pred = DrawdownPredictor(
             DrawdownPredictorConfig(
-                enabled=True, threshold=0.5,
-                max_kelly_scale=1.0, min_kelly_scale=0.3,
+                enabled=True,
+                threshold=0.5,
+                max_kelly_scale=1.0,
+                min_kelly_scale=0.3,
             ),
         )
         pred.predict = lambda: 0.75  # type: ignore[assignment]
@@ -229,8 +242,10 @@ class TestKellyScale:
         """P just above threshold gives near-max scale."""
         pred = DrawdownPredictor(
             DrawdownPredictorConfig(
-                enabled=True, threshold=0.5,
-                max_kelly_scale=1.0, min_kelly_scale=0.3,
+                enabled=True,
+                threshold=0.5,
+                max_kelly_scale=1.0,
+                min_kelly_scale=0.3,
             ),
         )
         pred.predict = lambda: 0.51  # type: ignore[assignment]
@@ -361,7 +376,9 @@ class TestPersistence:
         """Train, save, load -> predict() returns same value."""
         pred = DrawdownPredictor(
             DrawdownPredictorConfig(
-                enabled=True, min_training_days=10, forecast_horizon_days=3,
+                enabled=True,
+                min_training_days=10,
+                forecast_horizon_days=3,
             ),
         )
         _feed_varied_days(pred, 20)
@@ -485,23 +502,26 @@ class TestEdgeCases:
         """DrawdownMetrics with NaN fields -> XGBoost handles natively."""
         pred = DrawdownPredictor(
             DrawdownPredictorConfig(
-                min_training_days=10, forecast_horizon_days=3,
+                min_training_days=10,
+                forecast_horizon_days=3,
             ),
         )
         # Mix normal and NaN metrics
         for i in range(15):
             if i % 5 == 0:
-                pred.update(DrawdownMetrics(
-                    win_rate_30d=float("nan"),
-                    realized_vol_30d=0.1,
-                    consecutive_losses=0,
-                    vpin_toxicity=0.0,
-                    hmm_regime=1,
-                    max_dd_7d=float("nan"),
-                    sharpe_7d=0.5,
-                    sortino_7d=0.6,
-                    daily_pnl_pct=0.01,
-                ))
+                pred.update(
+                    DrawdownMetrics(
+                        win_rate_30d=float("nan"),
+                        realized_vol_30d=0.1,
+                        consecutive_losses=0,
+                        vpin_toxicity=0.0,
+                        hmm_regime=1,
+                        max_dd_7d=float("nan"),
+                        sharpe_7d=0.5,
+                        sortino_7d=0.6,
+                        daily_pnl_pct=0.01,
+                    )
+                )
             else:
                 pred.update(_make_metrics(pnl_pct=0.01))
         assert pred.is_trained
@@ -513,7 +533,8 @@ class TestEdgeCases:
         """All-zero feature snapshot -> predict returns valid float."""
         pred = DrawdownPredictor(
             DrawdownPredictorConfig(
-                min_training_days=10, forecast_horizon_days=3,
+                min_training_days=10,
+                forecast_horizon_days=3,
             ),
         )
         _feed_varied_days(pred, 20)
@@ -537,7 +558,8 @@ class TestEdgeCases:
         """consecutive_losses=50 -> model can handle large int."""
         pred = DrawdownPredictor(
             DrawdownPredictorConfig(
-                min_training_days=10, forecast_horizon_days=3,
+                min_training_days=10,
+                forecast_horizon_days=3,
             ),
         )
         _feed_varied_days(pred, 19)
@@ -550,7 +572,8 @@ class TestEdgeCases:
         """Regime values 0, 1, 2 all accepted."""
         pred = DrawdownPredictor(
             DrawdownPredictorConfig(
-                min_training_days=10, forecast_horizon_days=3,
+                min_training_days=10,
+                forecast_horizon_days=3,
             ),
         )
         _feed_varied_days(pred, 18)
@@ -586,7 +609,9 @@ class TestEdgeCases:
         """predict_proba[:, 1] is the positive class."""
         pred = DrawdownPredictor(
             DrawdownPredictorConfig(
-                enabled=True, min_training_days=10, forecast_horizon_days=3,
+                enabled=True,
+                min_training_days=10,
+                forecast_horizon_days=3,
             ),
         )
         _feed_varied_days(pred, 20)
@@ -617,8 +642,15 @@ class TestEdgeCases:
         """FEATURE_NAMES list matches the order of _metrics_to_array."""
         assert len(FEATURE_NAMES) == 9
         m = _make_metrics(
-            win_rate=0.6, vol=0.15, losses=3, vpin=0.2,
-            regime=2, dd_7d=0.04, sharpe=0.8, sortino=1.1, pnl_pct=-0.01,
+            win_rate=0.6,
+            vol=0.15,
+            losses=3,
+            vpin=0.2,
+            regime=2,
+            dd_7d=0.04,
+            sharpe=0.8,
+            sortino=1.1,
+            pnl_pct=-0.01,
         )
         arr = DrawdownPredictor._metrics_to_array(m).ravel()
         expected = [0.6, 0.15, 3, 0.2, 2, 0.04, 0.8, 1.1, -0.01]

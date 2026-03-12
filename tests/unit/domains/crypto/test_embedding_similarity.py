@@ -115,18 +115,14 @@ class TestContractUseCases:
     def sim(self) -> EmbeddingSimilarity:
         return EmbeddingSimilarity()
 
-    def test_same_contract_different_phrasing_with_shared_tokens(
-        self, sim: EmbeddingSimilarity
-    ):
+    def test_same_contract_different_phrasing_with_shared_tokens(self, sim: EmbeddingSimilarity):
         """Contracts sharing 'Bitcoin', '$70,000', 'December' score well."""
         a = "Will Bitcoin be above $70,000 on December 31?"
         b = "Bitcoin above $70,000 at year-end settlement"
         score = sim.similarity(a, b)
         assert score > 0.2
 
-    def test_same_asset_same_strike_higher_than_different(
-        self, sim: EmbeddingSimilarity
-    ):
+    def test_same_asset_same_strike_higher_than_different(self, sim: EmbeddingSimilarity):
         """Same-asset contracts with matching tokens beat different-asset ones."""
         # Same asset + same strike tokens
         same = sim.similarity(

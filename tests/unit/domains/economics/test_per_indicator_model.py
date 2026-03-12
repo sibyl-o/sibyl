@@ -87,10 +87,7 @@ def _make_single_regime_artifact(
 
     # Single regime: intercept draws around mu_intercept, beta draws near 0
     alpha_draws = rng.normal(mu_intercept, 0.1, size=n_draws).tolist()
-    beta_draws = {
-        name: rng.normal(0.0, 0.05, size=n_draws).tolist()
-        for name in feature_names
-    }
+    beta_draws = {name: rng.normal(0.0, 0.05, size=n_draws).tolist() for name in feature_names}
     log_sigma_draws = rng.normal(math.log(sigma), 0.05, size=n_draws).tolist()
 
     regime_data = {"intercept": alpha_draws, **beta_draws}
@@ -136,10 +133,7 @@ def _make_global_artifact(
     sigma_regimes = []
     for k in range(2):
         alpha = rng.normal(0.5 * (1 - 2 * k), 0.1, size=n_draws).tolist()
-        betas = {
-            name: rng.normal(0.0, 0.05, size=n_draws).tolist()
-            for name in feature_names
-        }
+        betas = {name: rng.normal(0.0, 0.05, size=n_draws).tolist() for name in feature_names}
         regimes.append({"intercept": alpha, **betas})
         log_sig = rng.normal(-0.5, 0.05, size=n_draws).tolist()
         sigma_regimes.append({"intercept": log_sig})
@@ -188,8 +182,11 @@ def model_dir(tmp_path: Path) -> Path:
     payrolls_dir = bayesian_dir / "per_indicator" / "payrolls"
     payrolls_dir.mkdir(parents=True)
     payrolls_artifact = _make_single_regime_artifact(
-        PAYROLLS_FEATURE_NAMES, mu_intercept=200.0, sigma=100.0,
-        indicator="PAYROLLS", model_type="stan_single_regime_payrolls",
+        PAYROLLS_FEATURE_NAMES,
+        mu_intercept=200.0,
+        sigma=100.0,
+        indicator="PAYROLLS",
+        model_type="stan_single_regime_payrolls",
     )
     (payrolls_dir / "posterior.json").write_text(json.dumps(payrolls_artifact))
 
@@ -197,8 +194,11 @@ def model_dir(tmp_path: Path) -> Path:
     gdp_dir = bayesian_dir / "per_indicator" / "gdp"
     gdp_dir.mkdir(parents=True)
     gdp_artifact = _make_single_regime_artifact(
-        GDP_FEATURE_NAMES, mu_intercept=2.0, sigma=2.0,
-        indicator="GDP", model_type="stan_single_regime_gdp",
+        GDP_FEATURE_NAMES,
+        mu_intercept=2.0,
+        sigma=2.0,
+        indicator="GDP",
+        model_type="stan_single_regime_gdp",
     )
     (gdp_dir / "posterior.json").write_text(json.dumps(gdp_artifact))
 
@@ -237,7 +237,9 @@ class TestSingleRegimeArtifactLoading:
         cpi_dir = tmp_path / "cpi"
         cpi_dir.mkdir()
         artifact = _make_single_regime_artifact(
-            CPI_FEATURE_NAMES, mu_intercept=3.0, sigma=0.5,
+            CPI_FEATURE_NAMES,
+            mu_intercept=3.0,
+            sigma=0.5,
         )
         (cpi_dir / "posterior.json").write_text(json.dumps(artifact))
 
@@ -254,7 +256,9 @@ class TestSingleRegimeArtifactLoading:
         cpi_dir = tmp_path / "cpi"
         cpi_dir.mkdir()
         artifact = _make_single_regime_artifact(
-            CPI_FEATURE_NAMES, mu_intercept=3.0, sigma=0.5,
+            CPI_FEATURE_NAMES,
+            mu_intercept=3.0,
+            sigma=0.5,
         )
         (cpi_dir / "posterior.json").write_text(json.dumps(artifact))
 
@@ -263,13 +267,17 @@ class TestSingleRegimeArtifactLoading:
 
         # P(CPI > 2.5) should be high when mu ≈ 3.0
         p_above = expert.predict_bracket(
-            features, CPI_FEATURE_NAMES, lower=2.5,
+            features,
+            CPI_FEATURE_NAMES,
+            lower=2.5,
         )
         assert p_above > 0.7, f"Expected P(CPI > 2.5) > 0.7, got {p_above}"
 
         # P(CPI > 4.0) should be low
         p_above_4 = expert.predict_bracket(
-            features, CPI_FEATURE_NAMES, lower=4.0,
+            features,
+            CPI_FEATURE_NAMES,
+            lower=4.0,
         )
         assert p_above_4 < 0.1, f"Expected P(CPI > 4.0) < 0.1, got {p_above_4}"
 
@@ -293,8 +301,11 @@ class TestPayrollsArtifactLoading:
         d = tmp_path / "payrolls"
         d.mkdir()
         artifact = _make_single_regime_artifact(
-            PAYROLLS_FEATURE_NAMES, mu_intercept=200.0, sigma=100.0,
-            indicator="PAYROLLS", model_type="stan_single_regime_payrolls",
+            PAYROLLS_FEATURE_NAMES,
+            mu_intercept=200.0,
+            sigma=100.0,
+            indicator="PAYROLLS",
+            model_type="stan_single_regime_payrolls",
         )
         (d / "posterior.json").write_text(json.dumps(artifact))
 
@@ -307,8 +318,11 @@ class TestPayrollsArtifactLoading:
         d = tmp_path / "payrolls"
         d.mkdir()
         artifact = _make_single_regime_artifact(
-            PAYROLLS_FEATURE_NAMES, mu_intercept=200.0, sigma=100.0,
-            indicator="PAYROLLS", model_type="stan_single_regime_payrolls",
+            PAYROLLS_FEATURE_NAMES,
+            mu_intercept=200.0,
+            sigma=100.0,
+            indicator="PAYROLLS",
+            model_type="stan_single_regime_payrolls",
         )
         (d / "posterior.json").write_text(json.dumps(artifact))
 
@@ -324,8 +338,11 @@ class TestPayrollsArtifactLoading:
         d = tmp_path / "payrolls"
         d.mkdir()
         artifact = _make_single_regime_artifact(
-            PAYROLLS_FEATURE_NAMES, mu_intercept=200.0, sigma=100.0,
-            indicator="PAYROLLS", model_type="stan_single_regime_payrolls",
+            PAYROLLS_FEATURE_NAMES,
+            mu_intercept=200.0,
+            sigma=100.0,
+            indicator="PAYROLLS",
+            model_type="stan_single_regime_payrolls",
         )
         (d / "posterior.json").write_text(json.dumps(artifact))
 
@@ -348,8 +365,11 @@ class TestGDPArtifactLoading:
         d = tmp_path / "gdp"
         d.mkdir()
         artifact = _make_single_regime_artifact(
-            GDP_FEATURE_NAMES, mu_intercept=2.0, sigma=2.0,
-            indicator="GDP", model_type="stan_single_regime_gdp",
+            GDP_FEATURE_NAMES,
+            mu_intercept=2.0,
+            sigma=2.0,
+            indicator="GDP",
+            model_type="stan_single_regime_gdp",
         )
         (d / "posterior.json").write_text(json.dumps(artifact))
 
@@ -362,8 +382,11 @@ class TestGDPArtifactLoading:
         d = tmp_path / "gdp"
         d.mkdir()
         artifact = _make_single_regime_artifact(
-            GDP_FEATURE_NAMES, mu_intercept=2.0, sigma=2.0,
-            indicator="GDP", model_type="stan_single_regime_gdp",
+            GDP_FEATURE_NAMES,
+            mu_intercept=2.0,
+            sigma=2.0,
+            indicator="GDP",
+            model_type="stan_single_regime_gdp",
         )
         (d / "posterior.json").write_text(json.dumps(artifact))
 
@@ -379,8 +402,11 @@ class TestGDPArtifactLoading:
         d = tmp_path / "gdp"
         d.mkdir()
         artifact = _make_single_regime_artifact(
-            GDP_FEATURE_NAMES, mu_intercept=2.0, sigma=2.0,
-            indicator="GDP", model_type="stan_single_regime_gdp",
+            GDP_FEATURE_NAMES,
+            mu_intercept=2.0,
+            sigma=2.0,
+            indicator="GDP",
+            model_type="stan_single_regime_gdp",
         )
         (d / "posterior.json").write_text(json.dumps(artifact))
 
@@ -470,9 +496,9 @@ class TestPerIndicatorRouting:
             "fed_llm_data": None,
         }
 
-        with patch.object(model._extractor, "extract", return_value={
-            name: 0.0 for name in CPI_FEATURE_NAMES
-        }):
+        with patch.object(
+            model._extractor, "extract", return_value={name: 0.0 for name in CPI_FEATURE_NAMES}
+        ):
             result = model.predict_full("KXCPI-26MAR-T3.3", metadata, context=context)
 
         assert result is not None
@@ -499,9 +525,9 @@ class TestPerIndicatorRouting:
             "fed_llm_data": None,
         }
 
-        with patch.object(model._extractor, "extract", return_value={
-            name: 0.0 for name in PAYROLLS_FEATURE_NAMES
-        }):
+        with patch.object(
+            model._extractor, "extract", return_value={name: 0.0 for name in PAYROLLS_FEATURE_NAMES}
+        ):
             result = model.predict_full("KXPAYROLLS-26APR-T150", metadata, context=context)
 
         assert result is not None
@@ -528,9 +554,9 @@ class TestPerIndicatorRouting:
             "fed_llm_data": None,
         }
 
-        with patch.object(model._extractor, "extract", return_value={
-            name: 0.0 for name in GDP_FEATURE_NAMES
-        }):
+        with patch.object(
+            model._extractor, "extract", return_value={name: 0.0 for name in GDP_FEATURE_NAMES}
+        ):
             result = model.predict_full("KXGDP-26Q1-T2.0", metadata, context=context)
 
         assert result is not None
@@ -557,9 +583,9 @@ class TestPerIndicatorRouting:
             "fed_llm_data": None,
         }
 
-        with patch.object(model._extractor, "extract", return_value={
-            name: 0.0 for name in GLOBAL_FEATURE_NAMES
-        }):
+        with patch.object(
+            model._extractor, "extract", return_value={name: 0.0 for name in GLOBAL_FEATURE_NAMES}
+        ):
             result = model.predict_full("KXUNKNOWN-26Q1-T5.0", metadata, context=context)
 
         model_type = result.get("model_type", "")

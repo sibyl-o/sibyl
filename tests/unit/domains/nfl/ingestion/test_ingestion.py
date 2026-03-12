@@ -261,9 +261,7 @@ class TestOddsIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response(SAMPLE_EVENTS_RESPONSE)
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response(SAMPLE_EVENTS_RESPONSE))
         ingester._client = mock_client
 
         events = await ingester.fetch_events()
@@ -281,9 +279,7 @@ class TestOddsIngester:
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
         mock_client.get = AsyncMock(
-            return_value=_mock_response(
-                {"message": "unauthorized"}, status_code=401
-            )
+            return_value=_mock_response({"message": "unauthorized"}, status_code=401)
         )
         ingester._client = mock_client
 
@@ -303,9 +299,7 @@ class TestOddsIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response(SAMPLE_ODDS_RESPONSE)
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response(SAMPLE_ODDS_RESPONSE))
         ingester._client = mock_client
 
         odds = await ingester.fetch_odds("event_001")
@@ -478,9 +472,7 @@ class TestScoresIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response(SAMPLE_ESPN_SCOREBOARD)
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response(SAMPLE_ESPN_SCOREBOARD))
         ingester._client = mock_client
 
         scores = await ingester.fetch_scores(season=2026, week=1)
@@ -504,9 +496,7 @@ class TestScoresIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response({"error": "bad"}, status_code=500)
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response({"error": "bad"}, status_code=500))
         ingester._client = mock_client
 
         scores = await ingester.fetch_scores(season=2026, week=1)
@@ -518,9 +508,7 @@ class TestScoresIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response({"events": []})
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response({"events": []}))
         ingester._client = mock_client
 
         scores = await ingester.fetch_scores(season=2026, week=1)
@@ -587,9 +575,7 @@ class TestScoresIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response(SAMPLE_ESPN_SCOREBOARD)
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response(SAMPLE_ESPN_SCOREBOARD))
         ingester._client = mock_client
 
         count = await ingester.ingest(season=2026, week=1)
@@ -604,9 +590,7 @@ class TestScoresIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response({"events": []})
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response({"events": []}))
         ingester._client = mock_client
 
         count = await ingester.ingest(season=2026, week=1)
@@ -619,9 +603,7 @@ class TestScoresIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response(SAMPLE_ESPN_SCOREBOARD)
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response(SAMPLE_ESPN_SCOREBOARD))
         ingester._client = mock_client
 
         count = await ingester.ingest(season=2026, week=1)
@@ -640,9 +622,7 @@ class TestQBRIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response(SAMPLE_ESPN_QBR)
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response(SAMPLE_ESPN_QBR))
         ingester._client = mock_client
 
         rows = await ingester.fetch_qbr(season=2026, week=1)
@@ -674,9 +654,7 @@ class TestQBRIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response({"error": "bad"}, status_code=500)
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response({"error": "bad"}, status_code=500))
         ingester._client = mock_client
 
         rows = await ingester.fetch_qbr(season=2026, week=1)
@@ -688,9 +666,7 @@ class TestQBRIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response({"athletes": []})
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response({"athletes": []}))
         ingester._client = mock_client
 
         rows = await ingester.fetch_qbr(season=2026, week=1)
@@ -756,9 +732,7 @@ class TestQBRIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response(SAMPLE_ESPN_QBR)
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response(SAMPLE_ESPN_QBR))
         ingester._client = mock_client
 
         count = await ingester.ingest(season=2026, week=1)
@@ -772,9 +746,7 @@ class TestQBRIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response({"athletes": []})
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response({"athletes": []}))
         ingester._client = mock_client
 
         count = await ingester.ingest(season=2026, week=1)
@@ -787,9 +759,7 @@ class TestQBRIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response(SAMPLE_ESPN_QBR)
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response(SAMPLE_ESPN_QBR))
         ingester._client = mock_client
 
         count = await ingester.ingest(season=2026, week=1)
@@ -815,9 +785,7 @@ class TestQBRIngester:
 
         mock_client = AsyncMock(spec=httpx.AsyncClient)
         mock_client.is_closed = False
-        mock_client.get = AsyncMock(
-            return_value=_mock_response(SAMPLE_ESPN_QBR)
-        )
+        mock_client.get = AsyncMock(return_value=_mock_response(SAMPLE_ESPN_QBR))
         ingester._client = mock_client
 
         # Should not raise despite DB errors

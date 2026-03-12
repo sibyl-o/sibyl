@@ -69,14 +69,16 @@ def _make_prices_from_returns(
     dates = [start + timedelta(days=i) for i in range(n)]
 
     vols = volume if volume is not None else [1000.0] * n
-    return pd.DataFrame({
-        "timestamp": pd.to_datetime(dates, utc=True),
-        "open": closes_arr,
-        "high": closes_arr * 1.005,
-        "low": closes_arr * 0.995,
-        "close": closes_arr,
-        "volume": vols,
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "open": closes_arr,
+            "high": closes_arr * 1.005,
+            "low": closes_arr * 0.995,
+            "close": closes_arr,
+            "volume": vols,
+        }
+    )
 
 
 def _make_uniform_returns_prices(n_returns: int = 25) -> pd.DataFrame:
@@ -138,9 +140,7 @@ class TestShannonEntropyReturns:
         value = features["entropy_returns_20d"]
         assert not math.isnan(value), "entropy_returns_20d should not be NaN"
         # With all values effectively the same, entropy should be very low (< 0.4)
-        assert value < 0.4, (
-            f"Expected low entropy for constant returns, got {value}"
-        )
+        assert value < 0.4, f"Expected low entropy for constant returns, got {value}"
 
     def test_entropy_bounded_in_unit_interval(self):
         """Shannon entropy of returns must be in [0, 1]."""
@@ -290,9 +290,7 @@ class TestRenyiEntropyQ2:
 
         value = features["renyi_entropy_q2"]
         assert not math.isnan(value), "renyi_entropy_q2 should not be NaN"
-        assert value < 0.4, (
-            f"Expected low Renyi entropy for constant returns, got {value}"
-        )
+        assert value < 0.4, f"Expected low Renyi entropy for constant returns, got {value}"
 
     def test_renyi_bounded_in_unit_interval(self):
         """Renyi entropy must be in [0, 1]."""
@@ -381,14 +379,16 @@ class TestEntropyInExtractor:
         n = 100
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
         closes = np.cumprod(np.exp(rng.normal(0.001, 0.02, n))) * 50000.0
-        prices = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "open": closes,
-            "high": closes * 1.01,
-            "low": closes * 0.99,
-            "close": closes,
-            "volume": rng.uniform(100, 1000, n),
-        })
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "open": closes,
+                "high": closes * 1.01,
+                "low": closes * 0.99,
+                "close": closes,
+                "volume": rng.uniform(100, 1000, n),
+            }
+        )
         as_of = datetime(2024, 4, 1, tzinfo=UTC)
         features = extractor.extract(prices, meta, as_of)
 
@@ -400,14 +400,16 @@ class TestEntropyInExtractor:
         """With only 1 bar the extractor returns all-NaN (general guard)."""
         extractor = CryptoFeatureExtractor()
         meta = _make_meta()
-        prices = pd.DataFrame({
-            "timestamp": pd.to_datetime([datetime(2024, 1, 1, tzinfo=UTC)], utc=True),
-            "open": [50000.0],
-            "high": [51000.0],
-            "low": [49000.0],
-            "close": [50000.0],
-            "volume": [1000.0],
-        })
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime([datetime(2024, 1, 1, tzinfo=UTC)], utc=True),
+                "open": [50000.0],
+                "high": [51000.0],
+                "low": [49000.0],
+                "close": [50000.0],
+                "volume": [1000.0],
+            }
+        )
         as_of = datetime(2024, 1, 1, tzinfo=UTC)
         features = extractor.extract(prices, meta, as_of)
 
@@ -423,14 +425,16 @@ class TestEntropyInExtractor:
         n = 20
         dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
         closes = np.ones(n) * 50000.0
-        prices = pd.DataFrame({
-            "timestamp": pd.to_datetime(dates, utc=True),
-            "open": closes,
-            "high": closes * 1.005,
-            "low": closes * 0.995,
-            "close": closes,
-            "volume": [1000.0] * n,
-        })
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(dates, utc=True),
+                "open": closes,
+                "high": closes * 1.005,
+                "low": closes * 0.995,
+                "close": closes,
+                "volume": [1000.0] * n,
+            }
+        )
         as_of = datetime(2024, 1, 20, tzinfo=UTC)
         features = extractor.extract(prices, meta, as_of)
 

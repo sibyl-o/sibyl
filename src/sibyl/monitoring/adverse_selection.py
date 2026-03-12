@@ -217,14 +217,15 @@ class AdverseSelectionAnalyzer:
             # Filter snapshots for the same contract
             contract_snaps = snapshots_df
             if contract_id and "contract_id" in snapshots_df.columns:
-                contract_snaps = snapshots_df[
-                    snapshots_df["contract_id"] == contract_id
-                ]
+                contract_snaps = snapshots_df[snapshots_df["contract_id"] == contract_id]
 
             for h in lookback_minutes:
                 target_time = fill_time + timedelta(minutes=h)
                 adverse = self._compute_adverse_at_horizon(
-                    fill_price, side, target_time, contract_snaps,
+                    fill_price,
+                    side,
+                    target_time,
+                    contract_snaps,
                 )
                 row[f"adverse_{h}m"] = adverse
 

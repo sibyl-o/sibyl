@@ -147,8 +147,10 @@ class ChartPatternVLM:
             )
             # Wick
             ax1.plot(
-                [i, i], [row["low"], row["high"]],
-                color=color, linewidth=0.5,
+                [i, i],
+                [row["low"], row["high"]],
+                color=color,
+                linewidth=0.5,
             )
 
         ax1.set_xlim(-1, len(df))
@@ -157,10 +159,7 @@ class ChartPatternVLM:
         ax1.grid(True, alpha=0.3)
 
         # Volume bars
-        colors = [
-            "green" if c >= o else "red"
-            for o, c in zip(df["open"], df["close"])
-        ]
+        colors = ["green" if c >= o else "red" for o, c in zip(df["open"], df["close"])]
         ax2.bar(range(len(df)), df["volume"], color=colors, alpha=0.7)
         ax2.set_ylabel("Volume")
         ax2.grid(True, alpha=0.3)
@@ -238,7 +237,8 @@ class ChartPatternVLM:
                 ],
             )
 
-            text = msg.content[0].text.strip()
+            text_block = next((b for b in msg.content if hasattr(b, "text")), None)
+            text = text_block.text.strip() if text_block else ""
             # Handle potential markdown code fences
             if text.startswith("```"):
                 text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()

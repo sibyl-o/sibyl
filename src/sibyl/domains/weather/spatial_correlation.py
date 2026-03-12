@@ -44,12 +44,12 @@ CITY_ADJACENCY: dict[str, list[str]] = {
 class SpatialEdge:
     """A detected spatial lag opportunity between adjacent cities."""
 
-    source_city: str            # City whose forecast shifted
-    target_city: str            # Adjacent city that may be lagging
-    source_shift_f: float       # Temperature shift in source (°F)
-    target_shift_f: float       # Temperature shift in target (°F, if available)
-    lag_f: float                # Expected lag = source_shift - target_shift
-    estimated_edge_cents: int   # Approximate edge based on lag magnitude
+    source_city: str  # City whose forecast shifted
+    target_city: str  # Adjacent city that may be lagging
+    source_shift_f: float  # Temperature shift in source (°F)
+    target_shift_f: float  # Temperature shift in target (°F, if available)
+    lag_f: float  # Expected lag = source_shift - target_shift
+    estimated_edge_cents: int  # Approximate edge based on lag magnitude
     target_date: str = ""
 
 
@@ -69,9 +69,9 @@ class SpatialEdgeScanner:
         cents_per_degree: int = 2,
     ) -> None:
         """Args:
-            min_shift_f: Minimum forecast shift to trigger analysis.
-            min_lag_f: Minimum lag between source and target to signal.
-            cents_per_degree: Edge estimate per degree of lag.
+        min_shift_f: Minimum forecast shift to trigger analysis.
+        min_lag_f: Minimum lag between source and target to signal.
+        cents_per_degree: Edge estimate per degree of lag.
         """
         self._min_shift = min_shift_f
         self._min_lag = min_lag_f
@@ -110,20 +110,23 @@ class SpatialEdgeScanner:
 
                 estimated_edge = int(lag * self._cents_per_degree)
 
-                edges.append(SpatialEdge(
-                    source_city=source.upper(),
-                    target_city=target,
-                    source_shift_f=shift,
-                    target_shift_f=target_shift,
-                    lag_f=lag,
-                    estimated_edge_cents=estimated_edge,
-                    target_date=target_date,
-                ))
+                edges.append(
+                    SpatialEdge(
+                        source_city=source.upper(),
+                        target_city=target,
+                        source_shift_f=shift,
+                        target_shift_f=target_shift,
+                        lag_f=lag,
+                        estimated_edge_cents=estimated_edge,
+                        target_date=target_date,
+                    )
+                )
 
         if edges:
             logger.info(
                 "Spatial edge scanner: %d lag opportunities from %d shifted cities",
-                len(edges), sum(1 for s in forecast_shifts.values() if abs(s) >= self._min_shift),
+                len(edges),
+                sum(1 for s in forecast_shifts.values() if abs(s) >= self._min_shift),
             )
 
         return edges

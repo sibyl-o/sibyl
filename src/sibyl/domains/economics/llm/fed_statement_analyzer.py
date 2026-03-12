@@ -36,31 +36,57 @@ except ImportError:
 
 
 # Keyword sets for fallback scoring (from shared fomc_analysis.py pattern)
-_HAWKISH_TERMS = frozenset({
-    "inflation", "tightening", "hawkish", "restrictive", "overheating",
-    "rate hike", "rate increase", "price pressures", "wage pressures",
-    "upside risks", "above target", "strong labor", "robust demand",
-    "elevated inflation", "further tightening",
-})
+_HAWKISH_TERMS = frozenset(
+    {
+        "inflation",
+        "tightening",
+        "hawkish",
+        "restrictive",
+        "overheating",
+        "rate hike",
+        "rate increase",
+        "price pressures",
+        "wage pressures",
+        "upside risks",
+        "above target",
+        "strong labor",
+        "robust demand",
+        "elevated inflation",
+        "further tightening",
+    }
+)
 
-_DOVISH_TERMS = frozenset({
-    "easing", "dovish", "accommodative", "slowdown", "downside risks",
-    "rate cut", "rate reduction", "below target", "weak demand",
-    "labor softening", "disinflation", "progress on inflation",
-    "cooling", "appropriate to reduce", "sufficiently restrictive",
-})
+_DOVISH_TERMS = frozenset(
+    {
+        "easing",
+        "dovish",
+        "accommodative",
+        "slowdown",
+        "downside risks",
+        "rate cut",
+        "rate reduction",
+        "below target",
+        "weak demand",
+        "labor softening",
+        "disinflation",
+        "progress on inflation",
+        "cooling",
+        "appropriate to reduce",
+        "sufficiently restrictive",
+    }
+)
 
 
 @dataclass(frozen=True)
 class FedStatementSignals:
     """Structured signals extracted from Fed communications."""
 
-    hawkish_score: float = 0.0       # -1 (dovish) to +1 (hawkish)
-    confidence: float = 0.0          # LLM confidence in assessment [0, 1]
-    dissent_count: int = 0           # Number of dissenting votes
-    data_dependent: float = 0.0      # Degree of data-dependence language [0, 1]
-    stance_shift: float = 0.0        # Change vs previous statement [-1, +1]
-    risk_tilt: float = 0.0           # Asymmetric risk language [-1 downside, +1 upside]
+    hawkish_score: float = 0.0  # -1 (dovish) to +1 (hawkish)
+    confidence: float = 0.0  # LLM confidence in assessment [0, 1]
+    dissent_count: int = 0  # Number of dissenting votes
+    data_dependent: float = 0.0  # Degree of data-dependence language [0, 1]
+    stance_shift: float = 0.0  # Change vs previous statement [-1, +1]
+    risk_tilt: float = 0.0  # Asymmetric risk language [-1 downside, +1 upside]
     key_phrases: list[str] | None = None
     used_llm: bool = False
 
@@ -105,11 +131,7 @@ class FedStatementAnalyzer:
     ) -> None:
         self._config = config or FedAnalyzerConfig()
         self._budget = budget
-        self._use_llm = (
-            self._config.enabled
-            and _HAS_ANTHROPIC
-            and bool(self._config.api_key)
-        )
+        self._use_llm = self._config.enabled and _HAS_ANTHROPIC and bool(self._config.api_key)
         self._client = None
         if self._use_llm:
             self._client = anthropic.Anthropic(api_key=self._config.api_key)
@@ -220,7 +242,9 @@ class FedStatementAnalyzer:
                 response.usage.output_tokens,
             )
             self._budget.record_spend(
-                cost, module="fed_statement", model=self._config.model,
+                cost,
+                module="fed_statement",
+                model=self._config.model,
                 tokens_in=response.usage.input_tokens,
                 tokens_out=response.usage.output_tokens,
             )

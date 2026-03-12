@@ -69,12 +69,8 @@ class VRPHarvestConfig(StrategyConfig):
     vrp_quartile_window: int = 90  # Days for quartile-based percentile
 
     # VIX tier sizing (Item 1.1) — Kelly multiplier per VIX tier
-    vix_tier_thresholds: list[float] = field(
-        default_factory=lambda: [20.0, 30.0, 40.0, 50.0]
-    )
-    vix_tier_sizing: list[float] = field(
-        default_factory=lambda: [1.0, 0.8, 0.5, 0.25, 0.0]
-    )
+    vix_tier_thresholds: list[float] = field(default_factory=lambda: [20.0, 30.0, 40.0, 50.0])
+    vix_tier_sizing: list[float] = field(default_factory=lambda: [1.0, 0.8, 0.5, 0.25, 0.0])
 
     # IVTS gate (Item 1.1) — VIX/VXV term structure inversion check
     ivts_enabled: bool = True
@@ -169,7 +165,11 @@ class VRPHarvestStrategy(TradingStrategy):
         self._is_premium_fat = is_premium_fat
         logger.debug(
             "VRP state updated: vrp=%.2f vix=%.2f rvol=%.2f pct=%.2f fat=%s",
-            vrp, vix, realized_vol, vrp_percentile, is_premium_fat,
+            vrp,
+            vix,
+            realized_vol,
+            vrp_percentile,
+            is_premium_fat,
         )
 
     def update_vrp_from_state(self, vrp_state: object) -> None:
@@ -207,7 +207,9 @@ class VRPHarvestStrategy(TradingStrategy):
         self._term_carry = (vix3m - vix) / 90.0 if vix3m > 0 else 0.0
         logger.debug(
             "Term carry updated: %.4f (vix=%.1f vix3m=%.1f)",
-            self._term_carry, vix, vix3m,
+            self._term_carry,
+            vix,
+            vix3m,
         )
 
     def update_regime_state(self, state: RegimeState) -> None:
@@ -242,7 +244,8 @@ class VRPHarvestStrategy(TradingStrategy):
         if self._vix >= self._config.panic_vix:
             logger.debug(
                 "VRP harvest: VIX %.1f >= panic %.1f, no signal",
-                self._vix, self._config.panic_vix,
+                self._vix,
+                self._config.panic_vix,
             )
             return signals
 
@@ -252,13 +255,11 @@ class VRPHarvestStrategy(TradingStrategy):
             return signals
 
         # IVTS gate: backwardation = exit (Item 1.1)
-        if (
-            self._config.ivts_enabled
-            and self._ivts > self._config.ivts_backwardation_threshold
-        ):
+        if self._config.ivts_enabled and self._ivts > self._config.ivts_backwardation_threshold:
             logger.debug(
                 "VRP harvest: IVTS %.3f > threshold %.3f, blocked",
-                self._ivts, self._config.ivts_backwardation_threshold,
+                self._ivts,
+                self._config.ivts_backwardation_threshold,
             )
             return signals
 
@@ -338,8 +339,13 @@ class VRPHarvestStrategy(TradingStrategy):
 
         logger.info(
             "VRP harvest signal: %s %s qty=%d edge=%d¢ vrp=%.2f vix=%.1f kelly=%.3f",
-            signal_type, contract_id, quantity, abs(edge_cents),
-            self._vrp, self._vix, kelly,
+            signal_type,
+            contract_id,
+            quantity,
+            abs(edge_cents),
+            self._vrp,
+            self._vix,
+            kelly,
         )
         return signals
 
@@ -381,16 +387,10 @@ class VRPHarvestStrategy(TradingStrategy):
         sizing (Item 1.1) and optional term structure carry boost (Item 1.9).
         """
         # Calibrated blend: 70% historical win rate + 30% current percentile
-        calibrated_p = (
-            0.7 * self._config.vrp_historical_win_rate
-            + 0.3 * self._vrp_percentile
-        )
+        calibrated_p = 0.7 * self._config.vrp_historical_win_rate + 0.3 * self._vrp_percentile
 
         kelly = (
-            self._config.base_kelly
-            * calibrated_p
-            * self._vix_damping()
-            * self._vix_tier_sizing()
+            self._config.base_kelly * calibrated_p * self._vix_damping() * self._vix_tier_sizing()
         )
 
         # Term structure carry boost (Item 1.9)

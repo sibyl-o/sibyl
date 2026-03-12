@@ -48,21 +48,13 @@ class DataQualityConfig:
 
     def __post_init__(self) -> None:
         if self.max_staleness_hours < 0:
-            raise ValueError(
-                f"max_staleness_hours must be >= 0, got {self.max_staleness_hours}"
-            )
+            raise ValueError(f"max_staleness_hours must be >= 0, got {self.max_staleness_hours}")
         if not 0.0 <= self.min_completeness <= 1.0:
-            raise ValueError(
-                f"min_completeness must be in [0, 1], got {self.min_completeness}"
-            )
+            raise ValueError(f"min_completeness must be in [0, 1], got {self.min_completeness}")
         if self.anomaly_zscore <= 0:
-            raise ValueError(
-                f"anomaly_zscore must be > 0, got {self.anomaly_zscore}"
-            )
+            raise ValueError(f"anomaly_zscore must be > 0, got {self.anomaly_zscore}")
         if self.min_rows < 0:
-            raise ValueError(
-                f"min_rows must be >= 0, got {self.min_rows}"
-            )
+            raise ValueError(f"min_rows must be >= 0, got {self.min_rows}")
         if not 0.0 <= self.nan_ratio_threshold <= 1.0:
             raise ValueError(
                 f"nan_ratio_threshold must be in [0, 1], got {self.nan_ratio_threshold}"
@@ -149,9 +141,7 @@ class DataQualityMonitor:
             )
 
         if row_count < cfg.min_rows:
-            issues.append(
-                f"Too few rows: {row_count} < {cfg.min_rows} minimum"
-            )
+            issues.append(f"Too few rows: {row_count} < {cfg.min_rows} minimum")
 
         # -- exchange source mismatch -----------------------------------------
         exchange_mismatch = self.flag_exchange_mismatch(df)
@@ -273,7 +263,11 @@ class DataQualityMonitor:
         return None
 
     def _compute_staleness(
-        self, df: pd.DataFrame, path: Path, *, now: float,
+        self,
+        df: pd.DataFrame,
+        path: Path,
+        *,
+        now: float,
     ) -> float:
         """Hours since the most recent timestamp (or file mtime).
 

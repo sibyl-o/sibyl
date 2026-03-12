@@ -114,7 +114,10 @@ class CryptoDataFetcher:
 
         logger.info(
             "Fetched %d %s klines for %s (%s to %s)",
-            len(all_bars), interval, asset,
-            start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d"),
+            len(all_bars),
+            interval,
+            asset,
+            start.strftime("%Y-%m-%d"),
+            end.strftime("%Y-%m-%d"),
         )
         return all_bars

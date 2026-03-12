@@ -182,10 +182,13 @@ class TestGetEquitySignals:
         registry = MagicMock()
         provider = CrossDomainSignalProvider(registry=registry)
 
-        with patch(
-            "sibyl.domains.shared.fmp_macro_fetcher.FMPMacroFetcher",
-        ), patch(
-            "sibyl.domains.shared.macro_provider.MacroDataProvider",
+        with (
+            patch(
+                "sibyl.domains.shared.fmp_macro_fetcher.FMPMacroFetcher",
+            ),
+            patch(
+                "sibyl.domains.shared.macro_provider.MacroDataProvider",
+            ),
         ):
             result = provider.get_equity_signals()
 
@@ -287,11 +290,13 @@ class TestGetAggregateAnalystSentiment:
         estimates_dir.mkdir(parents=True)
 
         for i in range(15):
-            df = pd.DataFrame({
-                "date": pd.date_range("2025-01-01", periods=4, freq="QE"),
-                "estimated_eps_avg": [1.0, 1.1, 1.2, 1.3],
-                "eps_revision_pct": [0.5, -0.2, 0.8, 0.3 * (1 if i % 2 == 0 else -1)],
-            })
+            df = pd.DataFrame(
+                {
+                    "date": pd.date_range("2025-01-01", periods=4, freq="QE"),
+                    "estimated_eps_avg": [1.0, 1.1, 1.2, 1.3],
+                    "eps_revision_pct": [0.5, -0.2, 0.8, 0.3 * (1 if i % 2 == 0 else -1)],
+                }
+            )
             df.to_parquet(estimates_dir / f"TICK{i:02d}.parquet", index=False)
 
         provider = CrossDomainSignalProvider(
@@ -316,11 +321,13 @@ class TestGetAggregateAnalystSentiment:
         estimates_dir.mkdir(parents=True)
 
         for i in range(5):
-            df = pd.DataFrame({
-                "date": pd.date_range("2025-01-01", periods=2, freq="QE"),
-                "estimated_eps_avg": [1.0, 1.1],
-                "eps_revision_pct": [0.5, -0.2],
-            })
+            df = pd.DataFrame(
+                {
+                    "date": pd.date_range("2025-01-01", periods=2, freq="QE"),
+                    "estimated_eps_avg": [1.0, 1.1],
+                    "eps_revision_pct": [0.5, -0.2],
+                }
+            )
             df.to_parquet(estimates_dir / f"TICK{i:02d}.parquet", index=False)
 
         provider = CrossDomainSignalProvider(
@@ -355,11 +362,13 @@ class TestGetAggregateEarningsSurprise:
 
         for i in range(20):
             actual = 1.5 if i < 14 else 0.8  # 14 beats, 6 misses
-            df = pd.DataFrame({
-                "date": pd.date_range("2025-01-01", periods=1, freq="QE"),
-                "eps_estimated": [1.0],
-                "eps_actual": [actual],
-            })
+            df = pd.DataFrame(
+                {
+                    "date": pd.date_range("2025-01-01", periods=1, freq="QE"),
+                    "eps_estimated": [1.0],
+                    "eps_actual": [actual],
+                }
+            )
             df.to_parquet(earnings_dir / f"TICK{i:02d}.parquet", index=False)
 
         provider = CrossDomainSignalProvider(

@@ -75,9 +75,7 @@ class TestGeneratePaperContracts:
             meta = parser.parse(cid)
             if meta and "strike" in meta.extra:
                 strike = meta.extra["strike"]
-                assert strike % 500 == 0, (
-                    f"BTC strike {strike} not rounded to 500"
-                )
+                assert strike % 500 == 0, f"BTC strike {strike} not rounded to 500"
 
     def test_eth_strike_rounding(self):
         """ETH strikes should be rounded to nearest 10."""
@@ -87,9 +85,7 @@ class TestGeneratePaperContracts:
             meta = parser.parse(cid)
             if meta and "strike" in meta.extra:
                 strike = meta.extra["strike"]
-                assert strike % 10 == 0, (
-                    f"ETH strike {strike} not rounded to 10"
-                )
+                assert strike % 10 == 0, f"ETH strike {strike} not rounded to 10"
 
     def test_empty_spot_prices(self):
         contracts = generate_paper_contracts({})

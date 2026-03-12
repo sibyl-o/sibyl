@@ -35,20 +35,20 @@ except ImportError:
 # Historical standard deviations of forecast errors, from academic literature.
 # Used to compute surprise_z = (actual - consensus) / historical_std.
 _FORECAST_ERROR_STD: dict[str, float] = {
-    "CPI": 0.10,        # CPI YoY% — ~10bp typical miss
-    "GDP": 0.80,        # GDP QoQ% annualized — ~80bp typical miss
-    "PAYROLLS": 75.0,   # NFP thousands — ~75K typical miss
+    "CPI": 0.10,  # CPI YoY% — ~10bp typical miss
+    "GDP": 0.80,  # GDP QoQ% annualized — ~80bp typical miss
+    "PAYROLLS": 75.0,  # NFP thousands — ~75K typical miss
     "RATE_CUTS": 0.50,  # Rate cuts count — wide uncertainty
     "UNEMPLOYMENT": 0.10,  # Unemployment rate — ~10bp typical miss
-    "PCE": 0.08,        # PCE YoY% — ~8bp typical miss
-    "RETAIL": 0.30,     # Retail sales MoM% — ~30bp typical miss
-    "PPI": 0.15,        # PPI YoY% — ~15bp typical miss
-    "ISM_MFG": 1.5,     # ISM Manufacturing PMI — ~1.5pt typical miss
-    "ISM_SVC": 1.5,     # ISM Services PMI — ~1.5pt typical miss
-    "HOUSING": 50.0,    # Housing starts thousands — ~50K typical miss
+    "PCE": 0.08,  # PCE YoY% — ~8bp typical miss
+    "RETAIL": 0.30,  # Retail sales MoM% — ~30bp typical miss
+    "PPI": 0.15,  # PPI YoY% — ~15bp typical miss
+    "ISM_MFG": 1.5,  # ISM Manufacturing PMI — ~1.5pt typical miss
+    "ISM_SVC": 1.5,  # ISM Services PMI — ~1.5pt typical miss
+    "HOUSING": 50.0,  # Housing starts thousands — ~50K typical miss
     "CONSUMER_CONF": 3.0,  # Consumer confidence index — ~3pt typical miss
-    "JOBLESS": 15.0,    # Initial jobless claims thousands — ~15K typical miss
-    "DURABLE": 1.0,     # Durable goods orders MoM% — ~1pp typical miss
+    "JOBLESS": 15.0,  # Initial jobless claims thousands — ~15K typical miss
+    "DURABLE": 1.0,  # Durable goods orders MoM% — ~1pp typical miss
 }
 
 
@@ -56,10 +56,10 @@ _FORECAST_ERROR_STD: dict[str, float] = {
 class ConsensusEstimate:
     """Market consensus for an upcoming economic release."""
 
-    indicator: str       # CPI, GDP, PAYROLLS, RATE_CUTS, etc.
-    estimate: float      # Consensus point estimate
+    indicator: str  # CPI, GDP, PAYROLLS, RATE_CUTS, etc.
+    estimate: float  # Consensus point estimate
     prior_actual: float  # Previous release's actual value
-    source: str = ""     # "fmp", "fred", "config"
+    source: str = ""  # "fmp", "fred", "config"
 
 
 _FMP_CALENDAR_URL = "https://financialmodelingprep.com/stable/economic-calendar"
@@ -267,12 +267,14 @@ class ConsensusFetcher:
                     try:
                         a = float(actual)
                         e = float(estimate)
-                        results.append({
-                            "actual": a,
-                            "estimate": e,
-                            "surprise": a - e,
-                            "date": event.get("date", ""),
-                        })
+                        results.append(
+                            {
+                                "actual": a,
+                                "estimate": e,
+                                "surprise": a - e,
+                                "date": event.get("date", ""),
+                            }
+                        )
                     except (TypeError, ValueError):
                         continue
                 if len(results) >= max_events:
@@ -283,7 +285,8 @@ class ConsensusFetcher:
         except Exception:
             logger.warning(
                 "FMP historical surprise fetch failed for %s",
-                indicator, exc_info=True,
+                indicator,
+                exc_info=True,
             )
             return None
 
@@ -322,9 +325,7 @@ class ConsensusFetcher:
             sign = result["surprise_direction"]
             for h in history:
                 s = h["surprise"]
-                if isinstance(s, (int, float)) and (
-                    (sign > 0 and s > 0) or (sign < 0 and s < 0)
-                ):
+                if isinstance(s, (int, float)) and ((sign > 0 and s > 0) or (sign < 0 and s < 0)):
                     streak += 1
                 else:
                     break
@@ -398,9 +399,14 @@ class ConsensusFetcher:
             latest = data[0]
             result: dict[str, float] = {}
             key_map = {
-                "month1": "1m", "month3": "3m", "month6": "6m",
-                "year1": "1y", "year2": "2y", "year5": "5y",
-                "year10": "10y", "year30": "30y",
+                "month1": "1m",
+                "month3": "3m",
+                "month6": "6m",
+                "year1": "1y",
+                "year2": "2y",
+                "year5": "5y",
+                "year10": "10y",
+                "year30": "30y",
             }
             for fmp_key, our_key in key_map.items():
                 val = latest.get(fmp_key)

@@ -23,18 +23,24 @@ class TestCEMAllocator:
     def test_weights_sum_to_one(self):
         rng = np.random.default_rng(42)
         returns = rng.normal(0.001, 0.02, (252, 5))
-        allocator = CEMAllocator(CEMAllocatorConfig(
-            population_size=50, n_iterations=20,
-        ))
+        allocator = CEMAllocator(
+            CEMAllocatorConfig(
+                population_size=50,
+                n_iterations=20,
+            )
+        )
         weights = allocator.allocate(returns)
         assert abs(weights.sum() - 1.0) < 1e-6
 
     def test_weights_non_negative(self):
         rng = np.random.default_rng(42)
         returns = rng.normal(0.001, 0.02, (252, 5))
-        allocator = CEMAllocator(CEMAllocatorConfig(
-            population_size=50, n_iterations=20,
-        ))
+        allocator = CEMAllocator(
+            CEMAllocatorConfig(
+                population_size=50,
+                n_iterations=20,
+            )
+        )
         weights = allocator.allocate(returns)
         assert (weights >= 0).all()
 
@@ -49,14 +55,19 @@ class TestCEMAllocator:
         """CEM should allocate more to a clearly superior asset."""
         rng = np.random.default_rng(42)
         n = 500
-        returns = np.column_stack([
-            rng.normal(0.005, 0.01, n),   # High Sharpe
-            rng.normal(0.0001, 0.03, n),  # Low Sharpe
-            rng.normal(0.0001, 0.03, n),  # Low Sharpe
-        ])
-        allocator = CEMAllocator(CEMAllocatorConfig(
-            population_size=100, n_iterations=50,
-        ))
+        returns = np.column_stack(
+            [
+                rng.normal(0.005, 0.01, n),  # High Sharpe
+                rng.normal(0.0001, 0.03, n),  # Low Sharpe
+                rng.normal(0.0001, 0.03, n),  # Low Sharpe
+            ]
+        )
+        allocator = CEMAllocator(
+            CEMAllocatorConfig(
+                population_size=100,
+                n_iterations=50,
+            )
+        )
         weights = allocator.allocate(returns)
         assert weights[0] > weights[1]
         assert weights[0] > weights[2]
@@ -73,9 +84,12 @@ class TestCEMAllocator:
         """With a single asset, weight should be 1.0."""
         rng = np.random.default_rng(42)
         returns = rng.normal(0.001, 0.02, (252, 1))
-        allocator = CEMAllocator(CEMAllocatorConfig(
-            population_size=50, n_iterations=20,
-        ))
+        allocator = CEMAllocator(
+            CEMAllocatorConfig(
+                population_size=50,
+                n_iterations=20,
+            )
+        )
         weights = allocator.allocate(returns)
         assert abs(weights[0] - 1.0) < 1e-6
 
@@ -141,12 +155,14 @@ class TestStrategyCorrelationMonitor:
 
     def test_pearson_perfect_correlation(self):
         result = StrategyCorrelationMonitor._pearson(
-            [1, 2, 3, 4, 5], [1, 2, 3, 4, 5],
+            [1, 2, 3, 4, 5],
+            [1, 2, 3, 4, 5],
         )
         assert abs(result - 1.0) < 1e-6
 
     def test_pearson_no_correlation(self):
         result = StrategyCorrelationMonitor._pearson(
-            [1, 2, 3, 4], [2, 4, 1, 3],
+            [1, 2, 3, 4],
+            [2, 4, 1, 3],
         )
         assert abs(result) < 0.5

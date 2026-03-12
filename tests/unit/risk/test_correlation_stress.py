@@ -241,11 +241,13 @@ class TestShockScenarios:
         """Highly correlated domains → large portfolio VaR under shock."""
         rng = np.random.default_rng(42)
         base = rng.normal(0, 0.05, 100)
-        data = np.column_stack([
-            base + 0.001 * rng.normal(0, 1, 100),
-            base + 0.001 * rng.normal(0, 1, 100),
-            base + 0.001 * rng.normal(0, 1, 100),
-        ])
+        data = np.column_stack(
+            [
+                base + 0.001 * rng.normal(0, 1, 100),
+                base + 0.001 * rng.normal(0, 1, 100),
+                base + 0.001 * rng.normal(0, 1, 100),
+            ]
+        )
         cfg = CorrelationShockConfig(
             n_sims=5000,
             shock_multiplier=2.0,
@@ -349,11 +351,13 @@ class TestShockCorrelation:
         np.testing.assert_allclose(shocked, corr)
 
     def test_off_diagonal_scaled(self):
-        corr = np.array([
-            [1.0, 0.3, 0.2],
-            [0.3, 1.0, 0.1],
-            [0.2, 0.1, 1.0],
-        ])
+        corr = np.array(
+            [
+                [1.0, 0.3, 0.2],
+                [0.3, 1.0, 0.1],
+                [0.2, 0.1, 1.0],
+            ]
+        )
         shocked = CorrelationShockTester._shock_correlation(corr, 2.0)
         assert shocked[0, 1] == pytest.approx(0.6)
         assert shocked[0, 2] == pytest.approx(0.4)

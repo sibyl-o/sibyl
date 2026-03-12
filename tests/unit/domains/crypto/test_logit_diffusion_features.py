@@ -19,14 +19,16 @@ def _make_prices(n: int = 200, interval: str = "1h") -> pd.DataFrame:
     timestamps = [now - timedelta(hours=n - i) for i in range(n)]
     rng = np.random.default_rng(42)
     close = 50000 + np.cumsum(rng.standard_normal(n) * 500)
-    return pd.DataFrame({
-        "timestamp": timestamps,
-        "open": close - rng.uniform(50, 200, n),
-        "high": close + rng.uniform(0, 300, n),
-        "low": close - rng.uniform(0, 300, n),
-        "close": close,
-        "volume": rng.uniform(100, 1000, n),
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": timestamps,
+            "open": close - rng.uniform(50, 200, n),
+            "high": close + rng.uniform(0, 300, n),
+            "low": close - rng.uniform(0, 300, n),
+            "close": close,
+            "volume": rng.uniform(100, 1000, n),
+        }
+    )
 
 
 def _make_metadata() -> ContractMetadata:

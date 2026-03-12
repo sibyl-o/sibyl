@@ -97,9 +97,7 @@ class ServingManifest:
         """
         return {
             "name": f"{self.domain}_{self.model_name}",
-            "platform": "pytorch_libtorch"
-            if self.framework == "pytorch"
-            else "custom",
+            "platform": "pytorch_libtorch" if self.framework == "pytorch" else "custom",
             "max_batch_size": 32,
             "input": [
                 {

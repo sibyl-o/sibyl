@@ -77,9 +77,7 @@ class PitchingFeatureExtractor:
 
         # Filter to the relevant season
         season_df = (
-            pitching_df[pitching_df["season"] == season]
-            if season is not None
-            else pitching_df
+            pitching_df[pitching_df["season"] == season] if season is not None else pitching_df
         )
 
         # --- Starter features ---
@@ -122,24 +120,34 @@ class PitchingFeatureExtractor:
         h_era = home_s["era"]
         a_era = away_s["era"]
         features["starter_era_diff"] = (
-            (a_era - h_era) if (h_era is not None and a_era is not None
-                               and not pd.isna(h_era) and not pd.isna(a_era))
+            (a_era - h_era)
+            if (
+                h_era is not None
+                and a_era is not None
+                and not pd.isna(h_era)
+                and not pd.isna(a_era)
+            )
             else nan
         )
 
         h_fip = home_s["fip"]
         a_fip = away_s["fip"]
         features["starter_fip_diff"] = (
-            (a_fip - h_fip) if (h_fip is not None and a_fip is not None
-                               and not pd.isna(h_fip) and not pd.isna(a_fip))
+            (a_fip - h_fip)
+            if (
+                h_fip is not None
+                and a_fip is not None
+                and not pd.isna(h_fip)
+                and not pd.isna(a_fip)
+            )
             else nan
         )
 
         h_k9 = home_s["k9"]
         a_k9 = away_s["k9"]
         features["starter_k9_diff"] = (
-            (h_k9 - a_k9) if (h_k9 is not None and a_k9 is not None
-                              and not pd.isna(h_k9) and not pd.isna(a_k9))
+            (h_k9 - a_k9)
+            if (h_k9 is not None and a_k9 is not None and not pd.isna(h_k9) and not pd.isna(a_k9))
             else nan
         )
 
@@ -157,8 +165,7 @@ class PitchingFeatureExtractor:
         features["home_bullpen_era"] = home_bp if home_bp is not None else nan
         features["away_bullpen_era"] = away_bp if away_bp is not None else nan
         features["bullpen_era_diff"] = (
-            (away_bp - home_bp) if (home_bp is not None and away_bp is not None)
-            else nan
+            (away_bp - home_bp) if (home_bp is not None and away_bp is not None) else nan
         )
 
         # --- Statcast whiff rate (optional) ---
@@ -166,9 +173,7 @@ class PitchingFeatureExtractor:
             if player_id is None or statcast_df is None or statcast_df.empty:
                 return nan
             s_season = (
-                statcast_df[statcast_df["season"] == season]
-                if season is not None
-                else statcast_df
+                statcast_df[statcast_df["season"] == season] if season is not None else statcast_df
             )
             row = s_season[s_season["player_id"] == player_id]
             if row.empty or pd.isna(row.iloc[0].get("whiff_pct", float("nan"))):

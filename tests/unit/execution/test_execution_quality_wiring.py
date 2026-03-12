@@ -12,8 +12,12 @@ from sibyl.config.schema import ExecutionQualityConfig, SibylConfig
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
 
 
-def _make_event(contract_id: str = "test-contract", domain: str = "crypto",
-                predicted_edge: float = 10.0, captured_edge: float = 5.0) -> SettlementEvent:
+def _make_event(
+    contract_id: str = "test-contract",
+    domain: str = "crypto",
+    predicted_edge: float = 10.0,
+    captured_edge: float = 5.0,
+) -> SettlementEvent:
     """Create a SettlementEvent with edge metadata.
 
     SettlementEvent is frozen, so we use object.__setattr__ to attach metadata
@@ -28,10 +32,14 @@ def _make_event(contract_id: str = "test-contract", domain: str = "crypto",
         side="yes",
         settled_at=datetime.now(UTC),
     )
-    object.__setattr__(event, "metadata", {
-        "predicted_edge": predicted_edge,
-        "captured_edge": captured_edge,
-    })
+    object.__setattr__(
+        event,
+        "metadata",
+        {
+            "predicted_edge": predicted_edge,
+            "captured_edge": captured_edge,
+        },
+    )
     return event
 
 

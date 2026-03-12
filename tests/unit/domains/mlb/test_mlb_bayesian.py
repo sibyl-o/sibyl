@@ -15,19 +15,48 @@ from sibyl.learning.bayesian_expert import BayesianExpert
 # ---------------------------------------------------------------------------
 
 _MLB_TEAMS = [
-    "NYY", "BOS", "TOR", "BAL", "TBR", "CLE", "DET", "KC",
-    "CWS", "MIN", "HOU", "LAA", "SEA", "OAK", "TEX",
-    "ATL", "PHI", "NYM", "MIA", "WSH", "MIL", "CHC", "STL",
-    "CIN", "PIT", "LAD", "SD", "SF", "ARI", "COL",
+    "NYY",
+    "BOS",
+    "TOR",
+    "BAL",
+    "TBR",
+    "CLE",
+    "DET",
+    "KC",
+    "CWS",
+    "MIN",
+    "HOU",
+    "LAA",
+    "SEA",
+    "OAK",
+    "TEX",
+    "ATL",
+    "PHI",
+    "NYM",
+    "MIA",
+    "WSH",
+    "MIL",
+    "CHC",
+    "STL",
+    "CIN",
+    "PIT",
+    "LAD",
+    "SD",
+    "SF",
+    "ARI",
+    "COL",
 ]
 
 # Sample pitcher IDs
 _PITCHERS = ["543037", "605483", "571945", "592332", "669203"]
 
 _MLB_FEATURES = [
-    "home_batting_avg", "away_batting_avg",
-    "home_era", "away_era",
-    "home_ops", "away_ops",
+    "home_batting_avg",
+    "away_batting_avg",
+    "home_era",
+    "away_era",
+    "home_ops",
+    "away_ops",
 ]
 
 
@@ -70,6 +99,7 @@ def _make_features() -> dict[str, float]:
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
 
 class TestMLBBayesianPredict:
     def test_predict_returns_probability(self):

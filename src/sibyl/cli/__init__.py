@@ -66,8 +66,12 @@ def _validate_exchange_credentials(exchange: str) -> None:
 
     elif exchange == "polymarket":
         missing = []
-        for var in ("POLYMARKET_API_KEY", "POLYMARKET_API_SECRET",
-                     "POLYMARKET_PASSPHRASE", "POLYMARKET_ADDRESS"):
+        for var in (
+            "POLYMARKET_API_KEY",
+            "POLYMARKET_API_SECRET",
+            "POLYMARKET_PASSPHRASE",
+            "POLYMARKET_ADDRESS",
+        ):
             if not os.environ.get(var, ""):
                 missing.append(var)
         if missing:
@@ -115,8 +119,7 @@ def _auto_register_model(output_dir: str, domain: str, metrics: dict) -> None:
                 entry.status = "experimental"
             registry.register(entry)
             console.print(
-                f"\n[dim]Registered [cyan]{model_id}[/] ({entry.status})"
-                f" in {registry_path}[/]",
+                f"\n[dim]Registered [cyan]{model_id}[/] ({entry.status}) in {registry_path}[/]",
             )
     except Exception as e:
         # Registry failure should never block training
@@ -135,16 +138,25 @@ def run(
     config: str | None = typer.Option(None, help="Path to config file"),
     log_level: str = typer.Option("INFO", "--log-level", help="Log level (DEBUG/INFO/WARNING)"),
     log_format: str | None = typer.Option(
-        None, "--log-format", help="Log format: json or pretty (auto-detect if omitted)",
+        None,
+        "--log-format",
+        help="Log format: json or pretty (auto-detect if omitted)",
     ),
     streaming: bool = typer.Option(
-        False, "--streaming", help="Enable WebSocket streaming (real-time ticks, reduced polling)",
+        False,
+        "--streaming",
+        help="Enable WebSocket streaming (real-time ticks, reduced polling)",
     ),
     ppo_tuner: bool = typer.Option(
-        False, "--ppo-tuner", help="Enable PPO strategy tuner (RL parameter adjustment)",
+        False,
+        "--ppo-tuner",
+        help="Enable PPO strategy tuner (RL parameter adjustment)",
     ),
     yes: bool = typer.Option(
-        False, "--yes", "-y", help="Skip confirmation prompt (for headless/systemd)",
+        False,
+        "--yes",
+        "-y",
+        help="Skip confirmation prompt (for headless/systemd)",
     ),
 ) -> None:
     """Run a trading strategy."""
@@ -275,8 +287,7 @@ def run(
                 else:
                     reason = sig.get("reason", "?")
                     console.print(
-                        f"  [dim]{side:>3} {qty:>3}x {short}"
-                        f" @{price}¢ BLOCKED: {reason}[/]"
+                        f"  [dim]{side:>3} {qty:>3}x {short} @{price}¢ BLOCKED: {reason}[/]"
                     )
         elif cycle > 0:
             n_pos = s.get("position_count", 0)
@@ -374,9 +385,7 @@ def check(
     # Display rules
     for rule in result.rules:
         if rule.triggered:
-            console.print(
-                f"  [red]✗[/] {rule.rule_name}: {rule.action} — {rule.detail}"
-            )
+            console.print(f"  [red]✗[/] {rule.rule_name}: {rule.action} — {rule.detail}")
         else:
             console.print(f"  [green]✓[/] {rule.rule_name}")
 
@@ -577,14 +586,16 @@ def ingest(
     week: int | None = typer.Option(None, help="Week number (for odds/scores/qbr)"),
     seasons: str | None = typer.Option(None, help="Comma-separated seasons (for bulk ingesters)"),
     start_season: int | None = typer.Option(
-        None, help="Start season (for backfill/coaching-staff)",
+        None,
+        help="Start season (for backfill/coaching-staff)",
     ),
     end_season: int | None = typer.Option(None, help="End season (for backfill/coaching-staff)"),
     backfill: bool = typer.Option(False, help="Backfill mode for QBR/news (all weeks in range)"),
     tickers: str | None = typer.Option(None, help="Comma-separated stock tickers (equities only)"),
     include_boxscores: bool = typer.Option(False, help="Include per-game boxscores (MLB only)"),
     include_statcast: bool = typer.Option(
-        False, help="Include Statcast batting/pitching (MLB only)",
+        False,
+        help="Include Statcast batting/pitching (MLB only)",
     ),
 ) -> None:
     """Ingest data for a domain."""
@@ -597,7 +608,8 @@ def ingest(
 
     if domain == "mlb":
         _ingest_mlb(
-            seasons, console,
+            seasons,
+            console,
             include_boxscores=include_boxscores,
             include_statcast=include_statcast,
         )
@@ -768,7 +780,10 @@ def _ingest_odds_backfill(start_season: int, end_season: int, console: Console) 
 
 
 def _ingest_news(
-    season: int | None, week: int | None, backfill: bool, console: Console,
+    season: int | None,
+    week: int | None,
+    backfill: bool,
+    console: Console,
 ) -> None:
     """Ingest NFL news articles into semantic_news."""
     import asyncio
@@ -783,6 +798,7 @@ def _ingest_news(
         if backfill:
             if season is None:
                 from datetime import date
+
                 today = date.today()
                 season = today.year if today.month >= 9 else today.year - 1
             console.print(f"[bold green]Backfilling[/] news for season {season}")
@@ -820,6 +836,7 @@ def _ingest_all(ingestion_dir: Path, season: int | None, console: Console) -> No
     yr = season
     if yr is None:
         from datetime import date
+
         today = date.today()
         yr = today.year if today.month >= 9 else today.year - 1
 
@@ -908,7 +925,9 @@ def _ingest_mlb(
     for s in season_list:
         console.print(f"  Ingesting season {s}...")
         ingestion.ingest_season(
-            s, include_boxscores=include_boxscores, include_statcast=include_statcast,
+            s,
+            include_boxscores=include_boxscores,
+            include_statcast=include_statcast,
         )
     console.print("[green]MLB ingestion complete[/]")
     db.close()
@@ -941,8 +960,7 @@ def _ingest_equities(source: str, tickers: str | None, console: Console) -> None
 
     if source not in VALID_SOURCES:
         console.print(
-            f"[red]Unknown source: {source}[/]\n"
-            f"Valid: {', '.join(sorted(VALID_SOURCES))}"
+            f"[red]Unknown source: {source}[/]\nValid: {', '.join(sorted(VALID_SOURCES))}"
         )
         raise typer.Exit(1)
 
@@ -969,8 +987,7 @@ def db(
     """Database management for NFL domain."""
     if action == "init":
         schema_path = (
-            Path(__file__).resolve().parent.parent
-            / "domains" / "nfl" / "ingestion" / "schema.sql"
+            Path(__file__).resolve().parent.parent / "domains" / "nfl" / "ingestion" / "schema.sql"
         )
         if not schema_path.exists():
             console.print(f"[red]Schema file not found: {schema_path}[/]")
@@ -999,11 +1016,24 @@ def db(
         database = NFLDatabase(db_config)
         try:
             tables = [
-                "games", "plays", "injuries", "team_injury_load",
-                "nextgen_passing", "nextgen_rushing", "nextgen_receiving",
-                "odds_history", "espn_qbr", "coaching_staff",
-                "rosters_weekly", "snap_counts", "pfr_passing", "pfr_defense",
-                "combine", "depth_charts", "ftn_charting", "participation",
+                "games",
+                "plays",
+                "injuries",
+                "team_injury_load",
+                "nextgen_passing",
+                "nextgen_rushing",
+                "nextgen_receiving",
+                "odds_history",
+                "espn_qbr",
+                "coaching_staff",
+                "rosters_weekly",
+                "snap_counts",
+                "pfr_passing",
+                "pfr_defense",
+                "combine",
+                "depth_charts",
+                "ftn_charting",
+                "participation",
                 "semantic_news",
             ]
             table = Table(title="NFL Database Status")
@@ -1014,9 +1044,7 @@ def db(
                 try:
                     from psycopg2 import sql
 
-                    q = sql.SQL("SELECT COUNT(*) FROM {}").format(
-                        sql.Identifier(tbl)
-                    )
+                    q = sql.SQL("SELECT COUNT(*) FROM {}").format(sql.Identifier(tbl))
                     with database.get_connection() as conn:
                         with conn.cursor() as cur:
                             cur.execute(q)
@@ -1049,131 +1077,173 @@ def train(
     experiment: str = typer.Option("sibyl-training", help="MLflow experiment name"),
     tune: bool = typer.Option(False, "--tune", help="Run hyperparameter grid search"),
     include_fg: bool = typer.Option(
-        False, "--include-fg", help="Include Fear & Greed features (crypto)",
+        False,
+        "--include-fg",
+        help="Include Fear & Greed features (crypto)",
     ),
     use_boruta: bool = typer.Option(
-        False, "--boruta", help="BorutaSHAP feature selection (crypto)",
+        False,
+        "--boruta",
+        help="BorutaSHAP feature selection (crypto)",
     ),
     use_rfe_stability: bool = typer.Option(
-        False, "--rfe-stability", help="RFE stability selection (crypto)",
+        False,
+        "--rfe-stability",
+        help="RFE stability selection (crypto)",
     ),
     denoise: bool = typer.Option(
-        False, "--denoise", help="Savitzky-Golay feature denoising (crypto)",
+        False,
+        "--denoise",
+        help="Savitzky-Golay feature denoising (crypto)",
     ),
     compute_pbo: bool = typer.Option(
-        False, "--pbo", help="Compute CPCV Probability of Backtest Overfit (crypto)",
+        False,
+        "--pbo",
+        help="Compute CPCV Probability of Backtest Overfit (crypto)",
     ),
     use_target_perm: bool = typer.Option(
-        False, "--target-perm", help="Target permutation feature pruning (crypto)",
+        False,
+        "--target-perm",
+        help="Target permutation feature pruning (crypto)",
     ),
     use_frac_diff: bool = typer.Option(
-        False, "--frac-diff",
+        False,
+        "--frac-diff",
         help="Fractional differencing for stationarity (De Prado AFML Ch.5, crypto)",
     ),
     regime_moe: bool = typer.Option(
-        False, "--regime-moe",
+        False,
+        "--regime-moe",
         help="Train per-regime CatBoost meta-stackers (crypto)",
     ),
     regime_conformal: bool = typer.Option(
-        False, "--regime-conformal",
+        False,
+        "--regime-conformal",
         help="Train per-regime conformal predictors (crypto)",
     ),
     sample_uniqueness: bool = typer.Option(
-        False, "--sample-uniqueness",
+        False,
+        "--sample-uniqueness",
         help="De Prado AFML sample uniqueness weights (crypto)",
     ),
     cusum_features: bool = typer.Option(
-        False, "--cusum-features",
+        False,
+        "--cusum-features",
         help="Include CUSUM structural break features (crypto)",
     ),
     tail_augment: bool = typer.Option(
-        False, "--tail-augment",
+        False,
+        "--tail-augment",
         help="TailGAN synthetic tail-risk augmentation (crypto, requires torch)",
     ),
     use_tft: bool = typer.Option(
-        False, "--tft",
+        False,
+        "--tft",
         help="Train TFT ensemble expert (crypto, requires torch)",
     ),
     use_chronos: bool = typer.Option(
-        False, "--chronos",
+        False,
+        "--chronos",
         help="Train ChronosLite Transformer expert (crypto, requires torch)",
     ),
     use_neural_regime: bool = typer.Option(
-        False, "--neural-regime",
+        False,
+        "--neural-regime",
         help="Train NeuralRegimeDetector via HMM distillation (crypto, requires torch)",
     ),
     use_itransformer: bool = typer.Option(
-        False, "--itransformer",
+        False,
+        "--itransformer",
         help="Train iTransformer ensemble expert (crypto, requires torch)",
     ),
     use_patch_tst: bool = typer.Option(
-        False, "--patch-tst",
+        False,
+        "--patch-tst",
         help="Train PatchTST ensemble expert (crypto, requires torch)",
     ),
     use_mamba: bool = typer.Option(
-        False, "--mamba",
+        False,
+        "--mamba",
         help="Train Mamba SSM ensemble expert (crypto, requires torch)",
     ),
     use_kan: bool = typer.Option(
-        False, "--kan",
+        False,
+        "--kan",
         help="Train KAN ensemble expert (crypto, requires torch)",
     ),
     use_diffusion: bool = typer.Option(
-        False, "--diffusion",
+        False,
+        "--diffusion",
         help="Train Diffusion (TimeGrad) ensemble expert (crypto, requires torch)",
     ),
     use_transformer_xl: bool = typer.Option(
-        False, "--transformer-xl",
+        False,
+        "--transformer-xl",
         help="Train Transformer-XL ensemble expert (crypto, requires torch)",
     ),
     use_fincast: bool = typer.Option(
-        False, "--fincast",
+        False,
+        "--fincast",
         help="Train FinCast foundation model expert (crypto, requires torch)",
     ),
     use_gnn: bool = typer.Option(
-        False, "--gnn",
+        False,
+        "--gnn",
         help="Train GNN cross-asset expert (crypto, requires torch)",
     ),
     use_neural_stacker: bool = typer.Option(
-        False, "--neural-stacker",
+        False,
+        "--neural-stacker",
         help="Use MLP neural stacker instead of Dirichlet (crypto)",
     ),
     use_pretrain: bool = typer.Option(
-        False, "--pretrain",
+        False,
+        "--pretrain",
         help="Self-supervised MAE pretraining before DL experts (crypto)",
     ),
     target_mode: str = typer.Option(
-        "outcome", "--target-mode",
+        "outcome",
+        "--target-mode",
         help="Target: outcome (P>K), edge_residual (label-bs), edge_class (|residual|>15¢)",
     ),
     nan_filter: bool = typer.Option(
-        False, "--nan-filter",
+        False,
+        "--nan-filter",
         help="Pre-filter features with <5%% availability before selection (crypto)",
     ),
     use_consensus: bool = typer.Option(
-        False, "--consensus",
+        False,
+        "--consensus",
         help="Consensus feature selector (N=10 models, rank-based voting) (crypto)",
     ),
     v6: bool = typer.Option(
-        False, "--v6",
+        False,
+        "--v6",
         help="Use v6 structural alpha (multi-horizon, residuals, peers) (equities)",
     ),
     universe_file: str | None = typer.Option(
-        None, "--universe-file",
+        None,
+        "--universe-file",
         help="Path to fixed ticker universe file (equities, one ticker per line)",
     ),
     feature_allowlist_file: str | None = typer.Option(
-        None, "--feature-allowlist-file",
+        None,
+        "--feature-allowlist-file",
         help="Path to feature allowlist file (equities, one feature per line)",
     ),
 ) -> None:
     """Train prediction models for a domain."""
     if domain == "crypto":
         _train_crypto(
-            val_year=val_season, output=output, data_dir=data_dir,
-            mlflow=mlflow, experiment=experiment,
-            tune=tune, include_fg=include_fg,
-            use_boruta=use_boruta, use_rfe_stability=use_rfe_stability,
+            val_year=val_season,
+            output=output,
+            data_dir=data_dir,
+            mlflow=mlflow,
+            experiment=experiment,
+            tune=tune,
+            include_fg=include_fg,
+            use_boruta=use_boruta,
+            use_rfe_stability=use_rfe_stability,
             denoise=denoise,
             compute_pbo=compute_pbo,
             use_target_perm=use_target_perm,
@@ -1204,15 +1274,23 @@ def train(
 
     if domain == "mlb":
         _train_mlb(
-            seasons=seasons, val_season=val_season, output=output,
-            mlflow=mlflow, experiment=experiment, tune=tune,
+            seasons=seasons,
+            val_season=val_season,
+            output=output,
+            mlflow=mlflow,
+            experiment=experiment,
+            tune=tune,
         )
         return
 
     if domain == "nhl":
         _train_nhl(
-            seasons=seasons, val_season=val_season, output=output,
-            mlflow=mlflow, experiment=experiment, tune=tune,
+            seasons=seasons,
+            val_season=val_season,
+            output=output,
+            mlflow=mlflow,
+            experiment=experiment,
+            tune=tune,
         )
         return
 
@@ -1248,7 +1326,10 @@ def train(
     else:
         output_dir = str(
             Path(__file__).resolve().parent.parent
-            / "domains" / "nfl" / "models" / "game_outcome_v2"
+            / "domains"
+            / "nfl"
+            / "models"
+            / "game_outcome_v2"
         )
 
     console.print(f"[bold green]Sibyl Train[/] — {domain.upper()} domain")
@@ -1266,10 +1347,12 @@ def train(
     tracker_ctx = None
     if mlflow:
         from sibyl.integrations import has_mlflow
+
         if not has_mlflow():
             console.print("[red]MLflow not installed. Run: pip install mlflow[/]")
             raise typer.Exit(1)
         from sibyl.integrations.mlflow_tracking import SibylMLflowTracker
+
         tracker_ctx = SibylMLflowTracker(
             experiment_name=experiment,
             run_name=Path(output_dir).name,
@@ -1284,22 +1367,30 @@ def train(
         task = progress.add_task("Training...", total=None)
 
         def progress_cb(current: int, total: int) -> None:
-            progress.update(task, total=total, completed=current,
-                            description=f"Extracting features ({current}/{total})")
+            progress.update(
+                task,
+                total=total,
+                completed=current,
+                description=f"Extracting features ({current}/{total})",
+            )
 
         try:
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:
                     metrics = trainer.train(
-                        seasons=season_list, val_season=val_season,
-                        progress_cb=progress_cb, tune=tune,
+                        seasons=season_list,
+                        val_season=val_season,
+                        progress_cb=progress_cb,
+                        tune=tune,
                         min_feature_importance=0.005,
                         tracker=tracker,
                     )
             else:
                 metrics = trainer.train(
-                    seasons=season_list, val_season=val_season,
-                    progress_cb=progress_cb, tune=tune,
+                    seasons=season_list,
+                    val_season=val_season,
+                    progress_cb=progress_cb,
+                    tune=tune,
                     min_feature_importance=0.005,
                 )
         except Exception as e:
@@ -1433,10 +1524,12 @@ def _train_crypto(
     tracker_ctx = None
     if mlflow:
         from sibyl.integrations import has_mlflow
+
         if not has_mlflow():
             console.print("[red]MLflow not installed. Run: uv pip install 'sibyl[mlflow]'[/]")
             raise typer.Exit(1)
         from sibyl.integrations.mlflow_tracking import SibylMLflowTracker
+
         tracker_ctx = SibylMLflowTracker(
             experiment_name=experiment,
             run_name=Path(output_dir).name,
@@ -1451,13 +1544,16 @@ def _train_crypto(
         task = progress.add_task("Training crypto model...", total=None)
 
         def progress_cb(current: int, total: int) -> None:
-            progress.update(task, total=total, completed=current,
-                            description=f"Processing ({current}/{total})")
+            progress.update(
+                task, total=total, completed=current, description=f"Processing ({current}/{total})"
+            )
 
         try:
             train_kwargs: dict = dict(
-                val_year=val_year, progress_cb=progress_cb,
-                tune=tune, include_fear_greed=include_fg,
+                val_year=val_year,
+                progress_cb=progress_cb,
+                tune=tune,
+                include_fear_greed=include_fg,
                 use_boruta=use_boruta,
                 use_rfe_stability=use_rfe_stability,
                 denoise=denoise,
@@ -1544,10 +1640,12 @@ def _train_mlb(
     tracker_ctx = None
     if mlflow:
         from sibyl.integrations import has_mlflow
+
         if not has_mlflow():
             console.print("[red]MLflow not installed. Run: pip install mlflow[/]")
             raise typer.Exit(1)
         from sibyl.integrations.mlflow_tracking import SibylMLflowTracker
+
         tracker_ctx = SibylMLflowTracker(
             experiment_name=experiment,
             run_name=Path(output_dir).name,
@@ -1562,22 +1660,30 @@ def _train_mlb(
         task = progress.add_task("Training MLB model...", total=None)
 
         def progress_cb(current: int, total: int) -> None:
-            progress.update(task, total=total, completed=current,
-                            description=f"Extracting features ({current}/{total})")
+            progress.update(
+                task,
+                total=total,
+                completed=current,
+                description=f"Extracting features ({current}/{total})",
+            )
 
         try:
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:
                     metrics = trainer.train(
-                        seasons=season_list, val_season=val_season,
-                        progress_cb=progress_cb, tune=tune,
+                        seasons=season_list,
+                        val_season=val_season,
+                        progress_cb=progress_cb,
+                        tune=tune,
                         min_feature_importance=0.005,
                         tracker=tracker,
                     )
             else:
                 metrics = trainer.train(
-                    seasons=season_list, val_season=val_season,
-                    progress_cb=progress_cb, tune=tune,
+                    seasons=season_list,
+                    val_season=val_season,
+                    progress_cb=progress_cb,
+                    tune=tune,
                     min_feature_importance=0.005,
                 )
         except Exception as e:
@@ -1635,10 +1741,12 @@ def _train_nhl(
     tracker_ctx = None
     if mlflow:
         from sibyl.integrations import has_mlflow
+
         if not has_mlflow():
             console.print("[red]MLflow not installed. Run: pip install mlflow[/]")
             raise typer.Exit(1)
         from sibyl.integrations.mlflow_tracking import SibylMLflowTracker
+
         tracker_ctx = SibylMLflowTracker(
             experiment_name=experiment,
             run_name=Path(output_dir).name,
@@ -1653,22 +1761,30 @@ def _train_nhl(
         task = progress.add_task("Training NHL model...", total=None)
 
         def progress_cb(current: int, total: int) -> None:
-            progress.update(task, total=total, completed=current,
-                            description=f"Extracting features ({current}/{total})")
+            progress.update(
+                task,
+                total=total,
+                completed=current,
+                description=f"Extracting features ({current}/{total})",
+            )
 
         try:
             if tracker_ctx is not None:
                 with tracker_ctx as tracker:
                     metrics = trainer.train(
-                        seasons=season_list, val_season=val_season,
-                        progress_cb=progress_cb, tune=tune,
+                        seasons=season_list,
+                        val_season=val_season,
+                        progress_cb=progress_cb,
+                        tune=tune,
                         min_feature_importance=0.005,
                         tracker=tracker,
                     )
             else:
                 metrics = trainer.train(
-                    seasons=season_list, val_season=val_season,
-                    progress_cb=progress_cb, tune=tune,
+                    seasons=season_list,
+                    val_season=val_season,
+                    progress_cb=progress_cb,
+                    tune=tune,
                     min_feature_importance=0.005,
                 )
         except Exception as e:
@@ -1752,9 +1868,12 @@ def _train_weather(
         console.print()
 
         try:
-            result = asyncio.run(train_bias(
-                n_days=n_days, output_dir=output_dir,
-            ))
+            result = asyncio.run(
+                train_bias(
+                    n_days=n_days,
+                    output_dir=output_dir,
+                )
+            )
         except Exception as e:
             console.print(f"[red]Bias training failed: {e}[/]")
             raise typer.Exit(1) from e
@@ -1810,7 +1929,9 @@ def _train_equities(
 
         def progress_cb(current: int, total: int) -> None:
             progress.update(
-                task, total=total, completed=current,
+                task,
+                total=total,
+                completed=current,
                 description=f"Extracting features ({current}/{total})",
             )
 
@@ -1844,10 +1965,13 @@ def backtest(
     end_year: int = typer.Option(2025, help="End year for backtest"),
     data_dir: str = typer.Option("data/crypto", help="Data directory (crypto)"),
     train_start: int = typer.Option(
-        2022, help="First training season (NFL/MLB/NHL)",
+        2022,
+        help="First training season (NFL/MLB/NHL)",
     ),
     cost: int = typer.Option(
-        4, "--cost", help="Round-trip cost in cents (Kalshi=4, Polymarket=2)",
+        4,
+        "--cost",
+        help="Round-trip cost in cents (Kalshi=4, Polymarket=2)",
     ),
 ) -> None:
     """Run walk-forward backtests for a domain."""
@@ -1856,12 +1980,9 @@ def backtest(
     elif domain == "nfl":
         _backtest_nfl(train_start, start_year, end_year)
     elif domain in ("mlb", "nhl"):
+        console.print(f"[yellow]{domain.upper()} backtest requires a trained model and DB.[/]")
         console.print(
-            f"[yellow]{domain.upper()} backtest requires a trained model and DB.[/]"
-        )
-        console.print(
-            f"[yellow]Create src/sibyl/domains/{domain}/backtest.py "
-            f"(mirror NFL pattern).[/]"
+            f"[yellow]Create src/sibyl/domains/{domain}/backtest.py (mirror NFL pattern).[/]"
         )
         raise typer.Exit(1)
     elif domain == "economics":
@@ -1872,8 +1993,11 @@ def backtest(
 
 
 def _backtest_crypto(
-    start_year: int, end_year: int, data_dir: str,
-    *, cost: int = 4,
+    start_year: int,
+    end_year: int,
+    data_dir: str,
+    *,
+    cost: int = 4,
 ) -> None:
     """Run crypto walk-forward backtest."""
     from sibyl.domains.crypto.backtest import CryptoBacktester
@@ -1888,7 +2012,8 @@ def _backtest_crypto(
 
     try:
         result = backtester.run(
-            start_year=start_year, end_year=end_year,
+            start_year=start_year,
+            end_year=end_year,
             cost_per_round_trip_cents=cost,
         )
     except Exception as e:
@@ -1956,7 +2081,9 @@ def _backtest_crypto(
 
 
 def _backtest_nfl(
-    train_start: int, start_year: int, end_year: int,
+    train_start: int,
+    start_year: int,
+    end_year: int,
 ) -> None:
     """Run NFL walk-forward backtest."""
     from sibyl.domains.nfl.backtest import NFLBacktester
@@ -1978,7 +2105,8 @@ def _backtest_nfl(
 
     try:
         report = backtester.run(
-            train_start=train_start, test_seasons=test_seasons,
+            train_start=train_start,
+            test_seasons=test_seasons,
         )
     except Exception as e:
         console.print(f"[red]Backtest failed: {e}[/]")
@@ -2058,7 +2186,11 @@ def _backtest_economics() -> None:
         for label in sorted(result.calibration_bins):
             n, mp, mo = result.calibration_bins[label]
             cal_table.add_row(
-                label, str(n), f"{mp:.3f}", f"{mo:.3f}", f"{abs(mp - mo):.3f}",
+                label,
+                str(n),
+                f"{mp:.3f}",
+                f"{mo:.3f}",
+                f"{abs(mp - mo):.3f}",
             )
         console.print(cal_table)
 
@@ -2133,10 +2265,7 @@ def compare(
 
             # Filter by minimum diff
             if min_diff > 0:
-                matched = [
-                    m for m in matched
-                    if abs(m.price_diff_cents or 0) >= min_diff
-                ]
+                matched = [m for m in matched if abs(m.price_diff_cents or 0) >= min_diff]
 
             if not matched:
                 console.print("\n[yellow]No matched contracts found.[/]")
@@ -2189,17 +2318,21 @@ def compare(
             if output:
                 data = []
                 for m in matched:
-                    data.append({
-                        "asset": m.canonical.asset,
-                        "strike": m.canonical.strike,
-                        "expiry": m.canonical.expiry_date,
-                        "direction": m.canonical.direction,
-                        "kalshi_yes_cents": k.price_yes_cents
-                        if (k := m.exchanges.get("kalshi")) else None,
-                        "polymarket_yes_cents": p.price_yes_cents
-                        if (p := m.exchanges.get("polymarket")) else None,
-                        "price_diff_cents": m.price_diff_cents,
-                    })
+                    data.append(
+                        {
+                            "asset": m.canonical.asset,
+                            "strike": m.canonical.strike,
+                            "expiry": m.canonical.expiry_date,
+                            "direction": m.canonical.direction,
+                            "kalshi_yes_cents": k.price_yes_cents
+                            if (k := m.exchanges.get("kalshi"))
+                            else None,
+                            "polymarket_yes_cents": p.price_yes_cents
+                            if (p := m.exchanges.get("polymarket"))
+                            else None,
+                            "price_diff_cents": m.price_diff_cents,
+                        }
+                    )
                 Path(output).write_text(json.dumps(data, indent=2))
                 console.print(f"\n[green]Results written to {output}[/]")
 
@@ -2219,7 +2352,10 @@ def arb(
     config: str | None = typer.Option(None, help="Path to config file"),
     scan_interval: float = typer.Option(15.0, help="Seconds between arb scans"),
     yes: bool = typer.Option(
-        False, "--yes", "-y", help="Skip confirmation prompt",
+        False,
+        "--yes",
+        "-y",
+        help="Skip confirmation prompt",
     ),
 ) -> None:
     """Run cross-exchange arbitrage (Kalshi + Polymarket)."""
@@ -2282,10 +2418,7 @@ def arb(
             s = orchestrator.stats
             console.print()
             console.print("[yellow]Arb stopped.[/]")
-            console.print(
-                f"  Scans: {s['scan_count']}"
-                f"  Signals: {s['signals_submitted']}"
-            )
+            console.print(f"  Scans: {s['scan_count']}  Signals: {s['signals_submitted']}")
             strat = s.get("strategy", {})
             console.print(
                 f"  Completed arbs: {strat.get('completed_arbs', 0)}"
@@ -2302,7 +2435,10 @@ def arb(
 def calibrate(
     domain: str = typer.Argument("crypto", help="Domain to audit"),
     output: str | None = typer.Option(
-        None, "-o", "--output", help="Save audit JSON for regime gate loading",
+        None,
+        "-o",
+        "--output",
+        help="Save audit JSON for regime gate loading",
     ),
     bins: int = typer.Option(10, help="Number of calibration bins"),
     data_dir: str = typer.Option("data/crypto", help="Data directory (crypto)"),
@@ -2411,7 +2547,10 @@ def _calibrate_nfl(
         raise typer.Exit(1)
 
     audit = auditor.audit(
-        predictions=preds, outcomes=outcomes, bins=bins, domain="nfl",
+        predictions=preds,
+        outcomes=outcomes,
+        bins=bins,
+        domain="nfl",
     )
 
     console.print(auditor.format_report(audit))
@@ -2427,7 +2566,9 @@ def markets(
     domain: str = typer.Option("nfl", help="Domain to scan"),
     exchange: str = typer.Option("kalshi", help="Exchange to scan"),
     event_ticker: str | None = typer.Option(
-        None, "--event", help="Event ticker (for 'event' action)",
+        None,
+        "--event",
+        help="Event ticker (for 'event' action)",
     ),
     demo: bool = typer.Option(True, help="Use demo API (default True)"),
     output: str | None = typer.Option(None, "-o", "--output", help="Write results to JSON file"),
@@ -2471,13 +2612,13 @@ def markets(
                     console.print("[bold green]Scanning Kalshi[/] for NFL markets...")
                     status_filter = None if show_all else "open"
                     nfl_summary = await nfl_scanner.scan(
-                        status=status_filter, include_inactive=show_all,
+                        status=status_filter,
+                        include_inactive=show_all,
                     )
                     _display_scan_summary(nfl_summary, output)
                 else:
                     console.print(
-                        "[red]Usage: sibyl markets scan"
-                        " | sibyl markets event --event KXSB-25[/]",
+                        "[red]Usage: sibyl markets scan | sibyl markets event --event KXSB-25[/]",
                     )
                     raise typer.Exit(1)
             elif domain == "weather":
@@ -2562,9 +2703,7 @@ def markets(
                 data_dir = "data/equities"
                 console.print("[bold green]Scanning[/] local equities data store...")
                 tickers = generate_equities_contracts(data_dir=data_dir)
-                console.print(
-                    f"  [cyan]{len(tickers)}[/] prediction-ready tickers"
-                )
+                console.print(f"  [cyan]{len(tickers)}[/] prediction-ready tickers")
                 for t in tickers:
                     console.print(f"    {t}")
             else:
@@ -2641,13 +2780,25 @@ def _display_weather_scan(summary: Any, output: str | None) -> None:
 
     if output:
         import json
-        Path(output).write_text(json.dumps(
-            [{"ticker": m.ticker, "city": m.city, "type": m.contract_type,
-              "date": m.target_date, "threshold": m.threshold,
-              "yes_bid": m.yes_bid, "yes_ask": m.yes_ask,
-              "volume": m.volume} for m in summary.markets],
-            indent=2,
-        ))
+
+        Path(output).write_text(
+            json.dumps(
+                [
+                    {
+                        "ticker": m.ticker,
+                        "city": m.city,
+                        "type": m.contract_type,
+                        "date": m.target_date,
+                        "threshold": m.threshold,
+                        "yes_bid": m.yes_bid,
+                        "yes_ask": m.yes_ask,
+                        "volume": m.volume,
+                    }
+                    for m in summary.markets
+                ],
+                indent=2,
+            )
+        )
         console.print(f"\n[green]Results written to {output}[/]")
 
 
@@ -2681,14 +2832,24 @@ def _display_mlb_scan(summary: Any, output: str | None) -> None:
 
     if output:
         import json
-        Path(output).write_text(json.dumps(
-            [{"ticker": m.ticker, "group": m.market_group,
-              "type": m.parsed.contract_type if m.parsed else None,
-              "yes_bid": m.yes_bid, "yes_ask": m.yes_ask,
-              "volume": m.volume, "open_interest": m.open_interest}
-             for m in summary.markets],
-            indent=2,
-        ))
+
+        Path(output).write_text(
+            json.dumps(
+                [
+                    {
+                        "ticker": m.ticker,
+                        "group": m.market_group,
+                        "type": m.parsed.contract_type if m.parsed else None,
+                        "yes_bid": m.yes_bid,
+                        "yes_ask": m.yes_ask,
+                        "volume": m.volume,
+                        "open_interest": m.open_interest,
+                    }
+                    for m in summary.markets
+                ],
+                indent=2,
+            )
+        )
         console.print(f"\n[green]Results written to {output}[/]")
 
 
@@ -2702,7 +2863,8 @@ def _display_mlb_event(results: list) -> None:
     table.add_column("Vol", justify="right")
     for r in results:
         table.add_row(
-            r.ticker, r.title[:50],
+            r.ticker,
+            r.title[:50],
             str(r.yes_bid) if r.yes_bid else "-",
             str(r.yes_ask) if r.yes_ask else "-",
             str(r.volume) if r.volume else "-",
@@ -2740,14 +2902,24 @@ def _display_nhl_scan(summary: Any, output: str | None) -> None:
 
     if output:
         import json
-        Path(output).write_text(json.dumps(
-            [{"ticker": m.ticker, "group": m.market_group,
-              "type": m.parsed.contract_type if m.parsed else None,
-              "yes_bid": m.yes_bid, "yes_ask": m.yes_ask,
-              "volume": m.volume, "open_interest": m.open_interest}
-             for m in summary.markets],
-            indent=2,
-        ))
+
+        Path(output).write_text(
+            json.dumps(
+                [
+                    {
+                        "ticker": m.ticker,
+                        "group": m.market_group,
+                        "type": m.parsed.contract_type if m.parsed else None,
+                        "yes_bid": m.yes_bid,
+                        "yes_ask": m.yes_ask,
+                        "volume": m.volume,
+                        "open_interest": m.open_interest,
+                    }
+                    for m in summary.markets
+                ],
+                indent=2,
+            )
+        )
         console.print(f"\n[green]Results written to {output}[/]")
 
 
@@ -2761,7 +2933,8 @@ def _display_nhl_event(results: list) -> None:
     table.add_column("Vol", justify="right")
     for r in results:
         table.add_row(
-            r.ticker, r.title[:50],
+            r.ticker,
+            r.title[:50],
             str(r.yes_bid) if r.yes_bid else "-",
             str(r.yes_ask) if r.yes_ask else "-",
             str(r.volume) if r.volume else "-",
@@ -2799,13 +2972,23 @@ def _display_economics_scan(summary: Any, output: str | None) -> None:
 
     if output:
         import json
-        Path(output).write_text(json.dumps(
-            [{"ticker": m.ticker, "indicator": m.indicator_group,
-              "yes_bid": m.yes_bid, "yes_ask": m.yes_ask,
-              "volume": m.volume, "open_interest": m.open_interest}
-             for m in summary.markets],
-            indent=2,
-        ))
+
+        Path(output).write_text(
+            json.dumps(
+                [
+                    {
+                        "ticker": m.ticker,
+                        "indicator": m.indicator_group,
+                        "yes_bid": m.yes_bid,
+                        "yes_ask": m.yes_ask,
+                        "volume": m.volume,
+                        "open_interest": m.open_interest,
+                    }
+                    for m in summary.markets
+                ],
+                indent=2,
+            )
+        )
         console.print(f"\n[green]Results written to {output}[/]")
 
 
@@ -2820,7 +3003,9 @@ def _display_economics_event(results: list) -> None:
     table.add_column("Vol", justify="right")
     for r in results:
         table.add_row(
-            r.ticker, r.title[:50], r.indicator_group,
+            r.ticker,
+            r.title[:50],
+            r.indicator_group,
             str(r.yes_bid) if r.yes_bid else "-",
             str(r.yes_ask) if r.yes_ask else "-",
             str(r.volume) if r.volume else "-",
@@ -2908,7 +3093,8 @@ def _write_scan_json(results: list[ScanResult], path: str) -> None:
 @app.command()
 def report(
     checkpoint: str = typer.Option(
-        "data/paper_state.json", help="Path to PnL checkpoint file",
+        "data/paper_state.json",
+        help="Path to PnL checkpoint file",
     ),
     log: str | None = typer.Option(None, help="Path to JSONL trade log"),
     last_n: int = typer.Option(0, help="Only read last N log entries (0 = all)"),
@@ -2945,7 +3131,10 @@ def soak(
     duration_hours: float = typer.Option(24, help="Soak test duration in hours"),
     report_interval_hours: float = typer.Option(6, help="Print report every N hours"),
     output: str | None = typer.Option(
-        None, "-o", "--output", help="Save final report to file",
+        None,
+        "-o",
+        "--output",
+        help="Save final report to file",
     ),
 ) -> None:
     """Run paper trading for a fixed duration, then auto-report."""
@@ -2965,8 +3154,11 @@ def soak(
 
     try:
         trader = create_live_trader(
-            cfg, strategy="directional", domain=domain,
-            exchange="kalshi", paper=True,
+            cfg,
+            strategy="directional",
+            domain=domain,
+            exchange="kalshi",
+            paper=True,
         )
     except Exception as e:
         console.print(f"[red]Failed to create trader: {e}[/]")
@@ -2993,8 +3185,7 @@ def soak(
 
     async def _run_soak() -> None:
         await trader.start()
-        console.print("[green]Soak test started. Will auto-stop "
-                      f"after {duration_hours}h.[/]")
+        console.print(f"[green]Soak test started. Will auto-stop after {duration_hours}h.[/]")
         console.print()
 
         report_task = asyncio.create_task(
@@ -3049,12 +3240,8 @@ def fetch_data(
     onchain: bool = typer.Option(
         False, "--onchain", help="Fetch on-chain metrics (Blockchain.com)"
     ),
-    defi: bool = typer.Option(
-        False, "--defi", help="Fetch DeFi metrics (DeFi Llama)"
-    ),
-    options: bool = typer.Option(
-        False, "--options", help="Fetch options chains (Deribit)"
-    ),
+    defi: bool = typer.Option(False, "--defi", help="Fetch DeFi metrics (DeFi Llama)"),
+    options: bool = typer.Option(False, "--options", help="Fetch options chains (Deribit)"),
     network_health: bool = typer.Option(
         False, "--network-health", help="Fetch on-chain network health (Coin Metrics)"
     ),
@@ -3079,15 +3266,17 @@ def fetch_data(
     console.print("[bold green]Sibyl Fetch Data[/]")
     console.print(f"  Assets:      [cyan]{asset_list}[/]")
     console.print(f"  Range:       [cyan]{start} → now[/]")
-    console.print(f"  Sources:     [cyan]{'OHLCV ' if ohlcv else ''}"
-                  f"{'Derivatives ' if derivatives else ''}"
-                  f"{'IV ' if iv else ''}{'Macro ' if macro else ''}"
-                  f"{'F&G ' if fear_greed else ''}"
-                  f"{'OnChain ' if onchain else ''}"
-                  f"{'DeFi ' if defi else ''}"
-                  f"{'Options ' if options else ''}"
-                  f"{'NetworkHealth ' if network_health else ''}"
-                  f"{'ExchangeFlows' if exchange_flows else ''}[/]")
+    console.print(
+        f"  Sources:     [cyan]{'OHLCV ' if ohlcv else ''}"
+        f"{'Derivatives ' if derivatives else ''}"
+        f"{'IV ' if iv else ''}{'Macro ' if macro else ''}"
+        f"{'F&G ' if fear_greed else ''}"
+        f"{'OnChain ' if onchain else ''}"
+        f"{'DeFi ' if defi else ''}"
+        f"{'Options ' if options else ''}"
+        f"{'NetworkHealth ' if network_health else ''}"
+        f"{'ExchangeFlows' if exchange_flows else ''}[/]"
+    )
     console.print()
 
     from sibyl.domains.crypto.data.store import CryptoDataStore
@@ -3241,7 +3430,9 @@ def flow(
     model_dir: str = typer.Option("models/crypto_latest", help="Model dir (for daily flow)"),
     tune: bool = typer.Option(False, "--tune", help="Run hyperparameter tuning (train flow)"),
     mlflow_enabled: bool = typer.Option(
-        False, "--mlflow", help="Enable MLflow tracking (train flow)",
+        False,
+        "--mlflow",
+        help="Enable MLflow tracking (train flow)",
     ),
     experiment: str = typer.Option("sibyl-training", help="MLflow experiment name"),
 ) -> None:
@@ -3277,8 +3468,12 @@ def flow(
             console.print(f"  MLflow:   [cyan]{experiment}[/]")
         console.print()
         metrics = crypto_train_flow(
-            val_year=val_year, output=output, data_dir=data_dir,
-            tune=tune, mlflow=mlflow_enabled, experiment=experiment,
+            val_year=val_year,
+            output=output,
+            data_dir=data_dir,
+            tune=tune,
+            mlflow=mlflow_enabled,
+            experiment=experiment,
         )
         for key, value in sorted(metrics.items()):
             if isinstance(value, float):
@@ -3294,7 +3489,8 @@ def flow(
         console.print(f"  Staleness days: [cyan]{staleness_days}[/]")
         console.print()
         result = crypto_daily_flow(
-            data_dir=data_dir, model_dir=model_dir,
+            data_dir=data_dir,
+            model_dir=model_dir,
             staleness_days=staleness_days,
         )
         console.print(f"  Retrained: [cyan]{result['retrained']}[/]")
@@ -3446,7 +3642,10 @@ def research_list(
 
     registry = ResearchRegistry()
     entries = registry.list_items(
-        status=status, category=category, domain=domain, priority=priority,
+        status=status,
+        category=category,
+        domain=domain,
+        priority=priority,
     )
 
     # Post-filter for p1_p4 (priorities 1-4)
@@ -3712,7 +3911,9 @@ def research_scout(
         table.add_column("Domains")
         for s in scout.sources:
             table.add_row(
-                s.name, s.type, s.access_method,
+                s.name,
+                s.type,
+                s.access_method,
                 str(s.check_interval_days),
                 ", ".join(s.domain_focus),
             )
@@ -3750,8 +3951,10 @@ def research_scout(
                 table.add_row(r.source, "0", "", f"[red]{r.error}[/]")
             else:
                 table.add_row(
-                    r.source, str(len(r.urls)),
-                    ", ".join(r.domain_focus), "[green]OK[/]",
+                    r.source,
+                    str(len(r.urls)),
+                    ", ".join(r.domain_focus),
+                    "[green]OK[/]",
                 )
         console.print(table)
         console.print(f"\n[dim]Results written to {out}[/]")
@@ -3929,8 +4132,15 @@ def model_compare(
     model_ids_list = list(comparison.keys())
 
     # Metrics where lower is better
-    lower_is_better = {"brier", "log_loss", "spread_mae", "spread_rmse",
-                       "total_mae", "total_rmse", "win_brier"}
+    lower_is_better = {
+        "brier",
+        "log_loss",
+        "spread_mae",
+        "spread_rmse",
+        "total_mae",
+        "total_rmse",
+        "win_brier",
+    }
 
     for key in all_keys:
         row_values = []
@@ -4008,7 +4218,9 @@ def model_scan(
 def prices(
     contract: str = typer.Option(..., "--contract", help="Contract ID to track"),
     config_path: str = typer.Option(
-        "configs/paper_crypto.toml", "--config", help="Path to config file",
+        "configs/paper_crypto.toml",
+        "--config",
+        help="Path to config file",
     ),
     exchange: str = typer.Option("kalshi", help="Exchange: kalshi or polymarket"),
     paper: bool = typer.Option(True, help="Use paper client (no auth needed)"),
@@ -4256,10 +4468,17 @@ def _dashboard_start_bg(host: str, port: int, open_browser: bool) -> None:
     import sys
 
     cmd = [
-        sys.executable, "-m", "uvicorn",
+        sys.executable,
+        "-m",
+        "uvicorn",
         "sibyl.monitoring.ops_dashboard:_bg_app_factory",
-        "--factory", "--host", host, "--port", str(port),
-        "--log-level", "warning",
+        "--factory",
+        "--host",
+        host,
+        "--port",
+        str(port),
+        "--log-level",
+        "warning",
     ]
     proc = subprocess.Popen(
         cmd,
@@ -4313,7 +4532,8 @@ def allocate(
     ),
     entropy_views: bool = typer.Option(False, help="Apply entropy pooling views"),
     checkpoint_dir: str | None = typer.Option(
-        None, help="Read returns from paper checkpoint JSONs in this directory",
+        None,
+        help="Read returns from paper checkpoint JSONs in this directory",
     ),
 ) -> None:
     """Compute cross-domain portfolio allocation using HRP."""
@@ -4335,6 +4555,7 @@ def allocate(
     if checkpoint_dir is not None:
         # Auto-discover checkpoint files from directory
         from pathlib import Path
+
         ckpt_dir = Path(checkpoint_dir)
         checkpoint_paths = _discover_checkpoints(ckpt_dir, domain_list)
 
@@ -4348,7 +4569,8 @@ def allocate(
         else:
             console.print("[yellow]No checkpoint files found, using empty returns[/]")
             returns = PortfolioOrchestrator.extract_returns(
-                log_path=log_path, domains=domain_list,
+                log_path=log_path,
+                domains=domain_list,
                 bankroll_cents=total_bankroll,
             )
     else:
@@ -4401,7 +4623,8 @@ def allocate(
 
 
 def _discover_checkpoints(
-    ckpt_dir: Path, domains: list[str],
+    ckpt_dir: Path,
+    domains: list[str],
 ) -> dict[str, str]:
     """Auto-discover paper trading checkpoint files in a directory.
 
@@ -4421,10 +4644,12 @@ def _discover_checkpoints(
     for domain in domains:
         patterns = domain_patterns.get(domain, [])
         # Also try generic patterns
-        patterns.extend([
-            f"paper_state_{domain}.json",
-            f"paper_{domain}_state.json",
-        ])
+        patterns.extend(
+            [
+                f"paper_state_{domain}.json",
+                f"paper_{domain}_state.json",
+            ]
+        )
         for pattern in patterns:
             path = ckpt_dir / pattern
             if path.exists():
@@ -4457,10 +4682,7 @@ def _load_supervisor_config() -> Any:
 
     # Handle nested domain_cooldown_hours
     cooldown = section.pop("domain_cooldown_hours", None)
-    cfg = SupervisorConfig(**{
-        k: v for k, v in section.items()
-        if hasattr(SupervisorConfig, k)
-    })
+    cfg = SupervisorConfig(**{k: v for k, v in section.items() if hasattr(SupervisorConfig, k)})
     if cooldown:
         cfg.domain_cooldown_hours = cooldown
     return cfg
@@ -4531,9 +4753,12 @@ def supervisor_status() -> None:
         table.add_column("Queued")
         for r in state.pending_refits:
             table.add_row(
-                r.domain, r.reason,
-                f"{r.confidence:.2f}", f"{r.accuracy_posterior:.3f}",
-                str(r.n_observations), r.queued_at[:19],
+                r.domain,
+                r.reason,
+                f"{r.confidence:.2f}",
+                f"{r.accuracy_posterior:.3f}",
+                str(r.n_observations),
+                r.queued_at[:19],
             )
         console.print(table)
     else:
@@ -4548,8 +4773,7 @@ def supervisor_status() -> None:
 
     # Cooldowns
     active_cooldowns = {
-        d: t for d, t in state.domain_cooldowns.items()
-        if state.is_cooldown_active(d)
+        d: t for d, t in state.domain_cooldowns.items() if state.is_cooldown_active(d)
     }
     if active_cooldowns:
         console.print("\n  [dim]Active cooldowns:[/]")

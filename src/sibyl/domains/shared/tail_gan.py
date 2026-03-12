@@ -43,9 +43,7 @@ except ImportError:
 def _check_torch() -> None:
     """Raise ImportError if torch is not available."""
     if torch is None:
-        raise ImportError(
-            "TailGAN requires PyTorch. Install with: pip install 'sibyl[deep]'"
-        )
+        raise ImportError("TailGAN requires PyTorch. Install with: pip install 'sibyl[deep]'")
 
 
 class TailGAN:
@@ -91,7 +89,10 @@ class TailGAN:
         self._tail_label_dist: np.ndarray | None = None  # label distribution in tail
 
     def fit(
-        self, X: np.ndarray, y: np.ndarray, tail_quantile: float = 0.05,
+        self,
+        X: np.ndarray,
+        y: np.ndarray,
+        tail_quantile: float = 0.05,
     ) -> TailGAN:
         """Fit on the tail subset of training data.
 
@@ -119,7 +120,8 @@ class TailGAN:
 
         if len(X_tail) < 10:
             logger.warning(
-                "Only %d tail samples (need >= 10). Skipping TailGAN fit.", len(X_tail),
+                "Only %d tail samples (need >= 10). Skipping TailGAN fit.",
+                len(X_tail),
             )
             return self
 
@@ -140,7 +142,9 @@ class TailGAN:
         # Optimizers
         opt_g = torch.optim.Adam(self._generator.parameters(), lr=self.lr, betas=(0.0, 0.9))
         opt_d = torch.optim.Adam(
-            self._discriminator.parameters(), lr=self.lr, betas=(0.0, 0.9),
+            self._discriminator.parameters(),
+            lr=self.lr,
+            betas=(0.0, 0.9),
         )
 
         torch.manual_seed(self.random_state)
@@ -182,7 +186,9 @@ class TailGAN:
 
         logger.info(
             "TailGAN fit complete: %d tail samples, %d epochs, dim=%d",
-            n_tail, self.n_epochs, self._feature_dim,
+            n_tail,
+            self.n_epochs,
+            self._feature_dim,
         )
         return self
 
@@ -289,7 +295,9 @@ class TailGAN:
         )
 
     def _gradient_penalty(
-        self, real: torch.Tensor, fake: torch.Tensor,
+        self,
+        real: torch.Tensor,
+        fake: torch.Tensor,
     ) -> torch.Tensor:
         """Compute gradient penalty for WGAN-GP."""
         assert self._discriminator is not None

@@ -35,7 +35,6 @@ logger = logging.getLogger(__name__)
 _MIN_OBS_FOR_FIT = 5
 
 
-
 @dataclass
 class AlphaDecayReport:
     """Summary of alpha decay analysis."""

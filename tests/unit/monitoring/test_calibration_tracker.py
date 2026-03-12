@@ -35,17 +35,19 @@ def sample_predictions():
     actuals = predictions + rng.normal(0, 30, n)
     dates = [datetime(2024, 1, 1) + timedelta(days=i) for i in range(n)]
 
-    df = pd.DataFrame({
-        "prediction": predictions,
-        "uncertainty": uncertainty,
-        "actual": actuals,
-        "prediction_date": dates,
-        "q05": predictions - 1.645 * uncertainty,
-        "q25": predictions - 0.674 * uncertainty,
-        "q50": predictions,
-        "q75": predictions + 0.674 * uncertainty,
-        "q95": predictions + 1.645 * uncertainty,
-    })
+    df = pd.DataFrame(
+        {
+            "prediction": predictions,
+            "uncertainty": uncertainty,
+            "actual": actuals,
+            "prediction_date": dates,
+            "q05": predictions - 1.645 * uncertainty,
+            "q25": predictions - 0.674 * uncertainty,
+            "q50": predictions,
+            "q75": predictions + 0.674 * uncertainty,
+            "q95": predictions + 1.645 * uncertainty,
+        }
+    )
     return df
 
 
@@ -77,14 +79,15 @@ class TestCalculateCoverage:
 
     def test_50_coverage_uses_q25_q75(self, tracker):
         """50% CI should use q25/q75 columns."""
-        df = pd.DataFrame({
-            "prediction": [100.0] * 10,
-            "uncertainty": [10.0] * 10,
-            "actual": [95.0, 97.0, 99.0, 101.0, 103.0,
-                       80.0, 85.0, 115.0, 120.0, 125.0],
-            "q25": [93.0] * 10,
-            "q75": [107.0] * 10,
-        })
+        df = pd.DataFrame(
+            {
+                "prediction": [100.0] * 10,
+                "uncertainty": [10.0] * 10,
+                "actual": [95.0, 97.0, 99.0, 101.0, 103.0, 80.0, 85.0, 115.0, 120.0, 125.0],
+                "q25": [93.0] * 10,
+                "q75": [107.0] * 10,
+            }
+        )
         metrics = tracker.calculate_coverage(df, [0.50])
         m = metrics[0.50]
         # actuals in [93, 107]: 95, 97, 99, 101, 103 = 5/10
@@ -92,14 +95,15 @@ class TestCalculateCoverage:
 
     def test_90_coverage_uses_q05_q95(self, tracker):
         """90% CI should use q05/q95 columns."""
-        df = pd.DataFrame({
-            "prediction": [100.0] * 10,
-            "uncertainty": [10.0] * 10,
-            "actual": [81.0, 85.0, 90.0, 95.0, 100.0,
-                       105.0, 110.0, 115.0, 119.0, 130.0],
-            "q05": [80.0] * 10,
-            "q95": [120.0] * 10,
-        })
+        df = pd.DataFrame(
+            {
+                "prediction": [100.0] * 10,
+                "uncertainty": [10.0] * 10,
+                "actual": [81.0, 85.0, 90.0, 95.0, 100.0, 105.0, 110.0, 115.0, 119.0, 130.0],
+                "q05": [80.0] * 10,
+                "q95": [120.0] * 10,
+            }
+        )
         metrics = tracker.calculate_coverage(df, [0.90])
         m = metrics[0.90]
         # actuals in [80, 120]: 81, 85, 90, 95, 100, 105, 110, 115, 119 = 9/10
@@ -133,20 +137,24 @@ class TestCalculateQuantileCalibration:
             assert observed[i] <= observed[i + 1] + 0.15
 
     def test_missing_quantile_columns_skipped(self, tracker):
-        df = pd.DataFrame({
-            "actual": [1.0, 2.0, 3.0],
-            "q50": [1.5, 2.5, 3.5],
-        })
+        df = pd.DataFrame(
+            {
+                "actual": [1.0, 2.0, 3.0],
+                "q50": [1.5, 2.5, 3.5],
+            }
+        )
         result = tracker.calculate_quantile_calibration(df)
         assert len(result) == 1
         assert result.iloc[0]["quantile"] == 0.50
 
     def test_error_is_observed_minus_expected(self, tracker):
         """Error column should be observed - expected."""
-        df = pd.DataFrame({
-            "actual": [0.5, 1.0, 1.5, 2.0, 2.5],
-            "q50": [1.0, 1.0, 1.0, 1.0, 1.0],
-        })
+        df = pd.DataFrame(
+            {
+                "actual": [0.5, 1.0, 1.5, 2.0, 2.5],
+                "q50": [1.0, 1.0, 1.0, 1.0, 1.0],
+            }
+        )
         result = tracker.calculate_quantile_calibration(df)
         row = result.iloc[0]
         assert abs(row["error"] - (row["observed"] - row["expected"])) < 1e-10
@@ -163,12 +171,14 @@ class TestDetectCalibrationDrift:
         assert len(result) > 0
 
     def test_small_dataset_returns_empty(self, tracker):
-        df = pd.DataFrame({
-            "prediction_date": [datetime(2024, 1, 1)],
-            "actual": [100.0],
-            "q05": [80.0],
-            "q95": [120.0],
-        })
+        df = pd.DataFrame(
+            {
+                "prediction_date": [datetime(2024, 1, 1)],
+                "actual": [100.0],
+                "q05": [80.0],
+                "q95": [120.0],
+            }
+        )
         result = tracker.detect_calibration_drift(df, window_size=50)
         assert result.empty
 

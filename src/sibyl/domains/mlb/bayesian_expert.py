@@ -43,12 +43,40 @@ from sibyl.learning.bayesian_expert import BayesianExpert, _sigmoid  # noqa: F40
 logger = logging.getLogger(__name__)
 
 # All 30 MLB teams (used for validation, not required for inference)
-MLB_TEAMS = frozenset([
-    "ARI", "ATL", "BAL", "BOS", "CHC", "CHW", "CIN", "CLE",
-    "COL", "DET", "HOU", "KC", "LAA", "LAD", "MIA", "MIL",
-    "MIN", "NYM", "NYY", "OAK", "PHI", "PIT", "SD", "SEA",
-    "SF", "STL", "TB", "TEX", "TOR", "WAS",
-])
+MLB_TEAMS = frozenset(
+    [
+        "ARI",
+        "ATL",
+        "BAL",
+        "BOS",
+        "CHC",
+        "CHW",
+        "CIN",
+        "CLE",
+        "COL",
+        "DET",
+        "HOU",
+        "KC",
+        "LAA",
+        "LAD",
+        "MIA",
+        "MIL",
+        "MIN",
+        "NYM",
+        "NYY",
+        "OAK",
+        "PHI",
+        "PIT",
+        "SD",
+        "SEA",
+        "SF",
+        "STL",
+        "TB",
+        "TEX",
+        "TOR",
+        "WAS",
+    ]
+)
 
 # Random effect group names -- must match posterior.json keys and
 # the _<group> feature keys passed by the caller.
@@ -143,10 +171,7 @@ class MLBBayesianExpert(BayesianExpert):
     @property
     def n_random_effects(self) -> dict[str, int]:
         """Count of levels per random effect group."""
-        return {
-            group: len(self._random_effects.get(group, {}))
-            for group in _RE_GROUPS
-        }
+        return {group: len(self._random_effects.get(group, {})) for group in _RE_GROUPS}
 
     def team_strength(self, team: str, group: str = "home_team") -> float | None:
         """Return posterior mean random effect for a team.
@@ -167,9 +192,7 @@ class MLBBayesianExpert(BayesianExpert):
             return None
         return float(np.mean(draws))
 
-    def pitcher_strength(
-        self, pitcher_id: str, group: str = "starter_home"
-    ) -> float | None:
+    def pitcher_strength(self, pitcher_id: str, group: str = "starter_home") -> float | None:
         """Return posterior mean random effect for a pitcher.
 
         Parameters
@@ -199,8 +222,7 @@ class MLBBayesianExpert(BayesianExpert):
         for group_var in ("home_team", "away_team"):
             group_data = self._random_effects.get(group_var, {})
             summary[group_var] = {
-                team: float(np.mean(draws))
-                for team, draws in sorted(group_data.items())
+                team: float(np.mean(draws)) for team, draws in sorted(group_data.items())
             }
         return summary
 
@@ -215,14 +237,11 @@ class MLBBayesianExpert(BayesianExpert):
         for group_var in ("starter_home", "starter_away"):
             group_data = self._random_effects.get(group_var, {})
             summary[group_var] = {
-                pid: float(np.mean(draws))
-                for pid, draws in sorted(group_data.items())
+                pid: float(np.mean(draws)) for pid, draws in sorted(group_data.items())
             }
         return summary
 
-    def top_pitchers(
-        self, group: str = "starter_home", n: int = 10
-    ) -> list[tuple[str, float]]:
+    def top_pitchers(self, group: str = "starter_home", n: int = 10) -> list[tuple[str, float]]:
         """Return top-N pitchers by posterior mean random effect.
 
         Parameters
@@ -237,8 +256,6 @@ class MLBBayesianExpert(BayesianExpert):
         List of (pitcher_id, posterior_mean) sorted descending.
         """
         group_data = self._random_effects.get(group, {})
-        strengths = [
-            (pid, float(np.mean(draws))) for pid, draws in group_data.items()
-        ]
+        strengths = [(pid, float(np.mean(draws))) for pid, draws in group_data.items()]
         strengths.sort(key=lambda x: x[1], reverse=True)
         return strengths[:n]

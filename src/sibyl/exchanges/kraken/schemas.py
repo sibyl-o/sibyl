@@ -237,6 +237,7 @@ def parse_fill(trade_id: str, trade_data: dict) -> Fill:
         quantity=round(float(trade_data.get("vol", "0"))),
         fee_cents=_dollars_to_cents(str(trade_data.get("fee", "0"))),
         executed_at=datetime.fromtimestamp(
-            float(trade_data.get("time", 0)), tz=UTC,
+            float(trade_data.get("time", 0)),
+            tz=UTC,
         ),
     )

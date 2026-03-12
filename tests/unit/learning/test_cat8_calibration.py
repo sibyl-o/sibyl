@@ -46,16 +46,27 @@ class TestECE:
     def test_well_calibrated_low_ece(self):
         # Use 5 bins with 20 samples per bin for stable calibration
         rng = np.random.default_rng(42)
-        y = np.concatenate([
-            np.zeros(20), np.zeros(15), np.ones(5),
-            np.zeros(10), np.ones(10),
-            np.zeros(5), np.ones(15), np.ones(20),
-        ])
-        p = np.concatenate([
-            np.full(20, 0.05), np.full(20, 0.25),
-            np.full(20, 0.50),
-            np.full(20, 0.75), np.full(20, 0.95),
-        ])
+        y = np.concatenate(
+            [
+                np.zeros(20),
+                np.zeros(15),
+                np.ones(5),
+                np.zeros(10),
+                np.ones(10),
+                np.zeros(5),
+                np.ones(15),
+                np.ones(20),
+            ]
+        )
+        p = np.concatenate(
+            [
+                np.full(20, 0.05),
+                np.full(20, 0.25),
+                np.full(20, 0.50),
+                np.full(20, 0.75),
+                np.full(20, 0.95),
+            ]
+        )
         ece = expected_calibration_error(y, p, n_bins=5)
         assert ece < 0.1  # Well calibrated with enough samples
 
@@ -88,9 +99,11 @@ class TestBonferroniScreen:
         y = (signal > 0).astype(float)
         noise = rng.normal(0, 1, (n, 4))
         X = np.column_stack([signal, noise])
-        screen = BonferroniScreen(BonferroniScreenConfig(
-            require_consistent_direction=False,
-        ))
+        screen = BonferroniScreen(
+            BonferroniScreenConfig(
+                require_consistent_direction=False,
+            )
+        )
         surviving = screen.screen(X, y, ["signal", "n1", "n2", "n3", "n4"])
         assert "signal" in surviving
 
@@ -101,11 +114,13 @@ class TestBonferroniScreen:
         y = (signal > 0).astype(float)
         # Flip direction in second half → inconsistent
         flip_signal = signal.copy()
-        flip_signal[n//2:] *= -1
+        flip_signal[n // 2 :] *= -1
         X = np.column_stack([signal, flip_signal])
-        screen = BonferroniScreen(BonferroniScreenConfig(
-            require_consistent_direction=True,
-        ))
+        screen = BonferroniScreen(
+            BonferroniScreenConfig(
+                require_consistent_direction=True,
+            )
+        )
         surviving = screen.screen(X, y, ["consistent", "inconsistent"])
         assert "consistent" in surviving
 

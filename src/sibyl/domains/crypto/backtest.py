@@ -119,21 +119,20 @@ class BacktestResult:
         total = sum(c for _, _, c in raw_bins)
         ece = 0.0
         if total > 0:
-            ece = sum(
-                abs(pred - obs) * count / total
-                for pred, obs, count in raw_bins if count > 0
-            )
+            ece = sum(abs(pred - obs) * count / total for pred, obs, count in raw_bins if count > 0)
 
         edges = np.linspace(0.0, 1.0, 11)
         bins_out = []
         for i, (pred_mean, obs_freq, count) in enumerate(raw_bins):
-            bins_out.append({
-                "bin_lo": float(edges[i]),
-                "bin_hi": float(edges[i + 1]),
-                "predicted": pred_mean,
-                "observed": obs_freq,
-                "count": count,
-            })
+            bins_out.append(
+                {
+                    "bin_lo": float(edges[i]),
+                    "bin_hi": float(edges[i + 1]),
+                    "predicted": pred_mean,
+                    "observed": obs_freq,
+                    "count": count,
+                }
+            )
 
         return {"ece": float(ece), "bins": bins_out}
 
@@ -263,35 +262,43 @@ class CryptoBacktester:
             window_vols = self._realized_vols_at(all_prices, current)
 
             # Baseline predictions (Black-Scholes with dynamic vol)
-            baseline_probs = np.array([
-                self._baseline_predict(
-                    row, realized_vol=window_vols.get(row.get("asset", "BTC")),
-                )
-                for _, row in test_df.iterrows()
-            ])
+            baseline_probs = np.array(
+                [
+                    self._baseline_predict(
+                        row,
+                        realized_vol=window_vols.get(row.get("asset", "BTC")),
+                    )
+                    for _, row in test_df.iterrows()
+                ]
+            )
 
             # Dirichlet stacker: fit on training data, evaluate on test data
             stacker = DirichletStacker(expert_names=["ml", "bs"])
             train_ml_probs = model.predict_proba(X_train)[:, 1]
             train_vols = self._realized_vols_at(all_prices, current)
-            train_bs_probs = np.array([
-                self._baseline_predict(
-                    row, realized_vol=train_vols.get(row.get("asset", "BTC")),
-                )
-                for _, row in train_df.iterrows()
-            ])
+            train_bs_probs = np.array(
+                [
+                    self._baseline_predict(
+                        row,
+                        realized_vol=train_vols.get(row.get("asset", "BTC")),
+                    )
+                    for _, row in train_df.iterrows()
+                ]
+            )
             stacker.fit(
                 {"ml": train_ml_probs.tolist(), "bs": train_bs_probs.tolist()},
                 y_train.tolist(),
             )
 
-            combined_probs = np.array([
-                stacker.combine(
-                    {"ml": float(ml_p), "bs": float(bs_p)},
-                    f"bt-{current.strftime('%Y%m')}-{idx}",
-                )
-                for idx, (ml_p, bs_p) in enumerate(zip(ml_probs, baseline_probs))
-            ])
+            combined_probs = np.array(
+                [
+                    stacker.combine(
+                        {"ml": float(ml_p), "bs": float(bs_p)},
+                        f"bt-{current.strftime('%Y%m')}-{idx}",
+                    )
+                    for idx, (ml_p, bs_p) in enumerate(zip(ml_probs, baseline_probs))
+                ]
+            )
 
             # Period metrics
             period = BacktestPeriod(
@@ -306,7 +313,9 @@ class CryptoBacktester:
             # Kelly ROI for this period (cost-aware: use BS as market price proxy)
             for frac in kelly_fractions:
                 roi = self._kelly_roi(
-                    ml_probs, y_test, frac,
+                    ml_probs,
+                    y_test,
+                    frac,
                     market_probs=baseline_probs,
                     cost_per_round_trip_cents=cost_per_round_trip_cents,
                 )
@@ -321,8 +330,10 @@ class CryptoBacktester:
 
             logger.info(
                 "Period %s: %d samples, acc=%.3f, brier=%.4f",
-                current.strftime("%Y-%m"), len(test_df),
-                period.accuracy, period.brier,
+                current.strftime("%Y-%m"),
+                len(test_df),
+                period.accuracy,
+                period.brier,
             )
 
             current = next_month
@@ -342,26 +353,26 @@ class CryptoBacktester:
             result.ml_accuracy = float(accuracy_score(y_all, (ml_all >= 0.5).astype(int)))
             result.ml_brier = float(brier_score_loss(y_all, ml_all))
             result.ml_auc = float(roc_auc_score(y_all, ml_all))
-            result.baseline_accuracy = float(
-                accuracy_score(y_all, (bl_all >= 0.5).astype(int))
-            )
+            result.baseline_accuracy = float(accuracy_score(y_all, (bl_all >= 0.5).astype(int)))
             result.baseline_brier = float(brier_score_loss(y_all, bl_all))
 
             # Combined (Dirichlet stacker) aggregate metrics
-            result.combined_accuracy = float(
-                accuracy_score(y_all, (cb_all >= 0.5).astype(int))
-            )
+            result.combined_accuracy = float(accuracy_score(y_all, (cb_all >= 0.5).astype(int)))
             result.combined_brier = float(brier_score_loss(y_all, cb_all))
             result.combined_auc = float(roc_auc_score(y_all, cb_all))
 
             for frac in kelly_fractions:
                 result.kelly_roi[frac] = self._kelly_roi(
-                    ml_all, y_all, frac,
+                    ml_all,
+                    y_all,
+                    frac,
                     market_probs=bl_all,
                     cost_per_round_trip_cents=cost_per_round_trip_cents,
                 )
                 result.combined_kelly_roi[frac] = self._kelly_roi(
-                    cb_all, y_all, frac,
+                    cb_all,
+                    y_all,
+                    frac,
                     market_probs=bl_all,
                     cost_per_round_trip_cents=cost_per_round_trip_cents,
                 )
@@ -369,8 +380,11 @@ class CryptoBacktester:
         logger.info(
             "Backtest complete: %d periods, %d samples, "
             "ML brier=%.4f, BS brier=%.4f, combined brier=%.4f",
-            len(result.periods), result.n_total,
-            result.ml_brier, result.baseline_brier, result.combined_brier,
+            len(result.periods),
+            result.n_total,
+            result.ml_brier,
+            result.baseline_brier,
+            result.combined_brier,
         )
         return result
 
@@ -422,7 +436,9 @@ class CryptoBacktester:
                         )
 
                         features = self._extractor.extract(
-                            prices.iloc[: i + 1], meta, as_of,
+                            prices.iloc[: i + 1],
+                            meta,
+                            as_of,
                         )
                         row: dict[str, Any] = {**features}
                         row["label"] = label
@@ -467,7 +483,9 @@ class CryptoBacktester:
         return vols
 
     def _baseline_predict(
-        self, row: pd.Series, realized_vol: float | None = None,
+        self,
+        row: pd.Series,
+        realized_vol: float | None = None,
     ) -> float:
         """Black-Scholes baseline prediction for a sample.
 
@@ -493,9 +511,7 @@ class CryptoBacktester:
         vol = realized_vol if realized_vol is not None else default_vols.get(asset, DEFAULT_BTC_VOL)
         r = DEFAULT_RISK_FREE
 
-        d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte) / (
-            vol * math.sqrt(tte)
-        )
+        d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte) / (vol * math.sqrt(tte))
         return max(0.01, min(0.99, _normal_cdf(d2)))
 
     def _kelly_roi(

@@ -64,9 +64,7 @@ class AlpacaAuth:
         paper_str = os.environ.get("ALPACA_PAPER", "true").lower()
         paper = paper_str in ("true", "1", "yes")
 
-        logger.info(
-            "Loaded Alpaca API key: %s... (paper=%s)", api_key[:8], paper
-        )
+        logger.info("Loaded Alpaca API key: %s... (paper=%s)", api_key[:8], paper)
         return cls(api_key=api_key, api_secret=api_secret, paper=paper)
 
     @property

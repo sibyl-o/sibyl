@@ -356,7 +356,8 @@ def parse_contract(data: dict) -> Contract:
         strike=None,
         expiry=(
             _parse_timestamp(data.get("expected_expiration_time"))
-            if data.get("expected_expiration_time") else None
+            if data.get("expected_expiration_time")
+            else None
         ),
         last_price_cents=data.get("last_price", 0),
         volume=data.get("volume", 0),

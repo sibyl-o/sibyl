@@ -47,9 +47,7 @@ class HorizonEnsemble:
         self._loaded = False
 
     @classmethod
-    def from_dirs(
-        cls, horizon_dirs: dict[int, str]
-    ) -> HorizonEnsemble:
+    def from_dirs(cls, horizon_dirs: dict[int, str]) -> HorizonEnsemble:
         """Load sub-models from their artifact directories.
 
         Args:
@@ -99,7 +97,7 @@ class HorizonEnsemble:
                 metrics = metadata.get("metrics", {})
                 ic_std = metrics.get("rank_ic_std", 0.0)
                 if ic_std > 0:
-                    ic_vars[horizon] = ic_std ** 2
+                    ic_vars[horizon] = ic_std**2
                 else:
                     ic_vars[horizon] = 1.0  # fallback
 
@@ -176,18 +174,13 @@ class HorizonEnsemble:
                 pred = max(0.0, min(1.0, pred))
                 predictions[horizon] = pred
             except Exception:
-                logger.debug(
-                    "Horizon %dd prediction failed", horizon, exc_info=True
-                )
+                logger.debug("Horizon %dd prediction failed", horizon, exc_info=True)
 
         if not predictions:
             return 0.5
 
         # Weighted combination
-        blended = sum(
-            predictions[h] * self._weights.get(h, 0.0)
-            for h in predictions
-        )
+        blended = sum(predictions[h] * self._weights.get(h, 0.0) for h in predictions)
         # Re-normalize if some models failed
         weight_sum = sum(self._weights.get(h, 0.0) for h in predictions)
         if weight_sum > 0 and weight_sum != 1.0:
@@ -195,9 +188,7 @@ class HorizonEnsemble:
 
         return max(0.0, min(1.0, blended))
 
-    def predict_all(
-        self, features: dict[str, float | None]
-    ) -> dict[str, Any]:
+    def predict_all(self, features: dict[str, float | None]) -> dict[str, Any]:
         """Predict with diagnostics from all horizons.
 
         Returns:

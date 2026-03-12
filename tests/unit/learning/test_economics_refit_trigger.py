@@ -117,7 +117,8 @@ class TestPartialRefit:
 
     def test_reset_single_indicator(self):
         trigger = EconomicsRefitTrigger(
-            min_observations_per_indicator=5, prior_strength=1.0,
+            min_observations_per_indicator=5,
+            prior_strength=1.0,
         )
         for _ in range(10):
             trigger.on_settlement(
@@ -163,7 +164,8 @@ class TestMultipleIndicators:
 
     def test_no_recommendations_below_min_obs(self):
         trigger = EconomicsRefitTrigger(
-            min_observations_per_indicator=20, prior_strength=1.0,
+            min_observations_per_indicator=20,
+            prior_strength=1.0,
         )
         for _ in range(5):
             trigger.on_settlement(
@@ -198,9 +200,7 @@ class TestPersistence:
         assert loaded._min_observations == 8
         assert loaded._indicators["cpi"].n_observations == 10
         assert loaded._indicators["gdp"].n_observations == 5
-        assert abs(
-            loaded._indicators["cpi"].alpha - trigger._indicators["cpi"].alpha
-        ) < 1e-10
+        assert abs(loaded._indicators["cpi"].alpha - trigger._indicators["cpi"].alpha) < 1e-10
 
     def test_save_produces_valid_json(self, tmp_path: Path):
         trigger = EconomicsRefitTrigger()

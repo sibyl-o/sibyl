@@ -64,7 +64,9 @@ async def generate_nhl_contracts(
         if ctype == "moneyline":
             contract_ids.append(result.ticker)
         elif include_futures and ctype in (
-            "stanley_cup", "conference", "division",
+            "stanley_cup",
+            "conference",
+            "division",
         ):
             contract_ids.append(result.ticker)
 
@@ -90,11 +92,13 @@ def generate_nhl_contracts_sync(
         loop = asyncio.get_event_loop()
         if loop.is_running():
             import concurrent.futures
+
             with concurrent.futures.ThreadPoolExecutor() as pool:
                 future = pool.submit(
                     asyncio.run,
                     generate_nhl_contracts(
-                        client, include_futures=include_futures,
+                        client,
+                        include_futures=include_futures,
                     ),
                 )
                 return future.result(timeout=30)

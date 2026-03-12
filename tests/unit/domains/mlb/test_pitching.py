@@ -12,18 +12,20 @@ from sibyl.domains.mlb.features.pitching import PitchingFeatureExtractor
 
 @pytest.fixture()
 def sample_pitching_df() -> pd.DataFrame:
-    return pd.DataFrame({
-        "player_id": [123, 456, 789, 999],
-        "team": ["NYY", "NYY", "BOS", "BOS"],
-        "era": [3.50, 4.20, 2.80, 3.90],
-        "whip": [1.10, 1.30, 0.95, 1.20],
-        "k9": [9.5, 7.0, 11.0, 8.0],
-        "bb9": [2.5, 3.0, 2.0, 2.8],
-        "fip": [3.30, 4.00, 2.60, 3.70],
-        "ip": [180.0, 60.0, 200.0, 55.0],
-        "gs": [30, 0, 32, 0],  # 123/789 are starters; 456/999 are bullpen
-        "season": [2025, 2025, 2025, 2025],
-    })
+    return pd.DataFrame(
+        {
+            "player_id": [123, 456, 789, 999],
+            "team": ["NYY", "NYY", "BOS", "BOS"],
+            "era": [3.50, 4.20, 2.80, 3.90],
+            "whip": [1.10, 1.30, 0.95, 1.20],
+            "k9": [9.5, 7.0, 11.0, 8.0],
+            "bb9": [2.5, 3.0, 2.0, 2.8],
+            "fip": [3.30, 4.00, 2.60, 3.70],
+            "ip": [180.0, 60.0, 200.0, 55.0],
+            "gs": [30, 0, 32, 0],  # 123/789 are starters; 456/999 are bullpen
+            "season": [2025, 2025, 2025, 2025],
+        }
+    )
 
 
 @pytest.fixture()
@@ -39,11 +41,13 @@ def sample_game() -> dict:
 
 @pytest.fixture()
 def sample_statcast_df() -> pd.DataFrame:
-    return pd.DataFrame({
-        "player_id": [123, 789],
-        "season": [2025, 2025],
-        "whiff_pct": [28.5, 31.2],
-    })
+    return pd.DataFrame(
+        {
+            "player_id": [123, 789],
+            "season": [2025, 2025],
+            "whiff_pct": [28.5, 31.2],
+        }
+    )
 
 
 class TestPitchingFeatureExtractor:
@@ -157,32 +161,45 @@ class TestPitchingFeatureExtractor:
         ext = PitchingFeatureExtractor()
         features = ext.extract(sample_game, sample_pitching_df)
         expected = {
-            "home_starter_era", "away_starter_era",
-            "home_starter_whip", "away_starter_whip",
-            "home_starter_k9", "away_starter_k9",
-            "home_starter_bb9", "away_starter_bb9",
-            "home_starter_fip", "away_starter_fip",
-            "home_starter_ip_per_start", "away_starter_ip_per_start",
-            "starter_era_diff", "starter_fip_diff", "starter_k9_diff",
-            "home_bullpen_era", "away_bullpen_era", "bullpen_era_diff",
-            "home_starter_whiff_pct", "away_starter_whiff_pct",
+            "home_starter_era",
+            "away_starter_era",
+            "home_starter_whip",
+            "away_starter_whip",
+            "home_starter_k9",
+            "away_starter_k9",
+            "home_starter_bb9",
+            "away_starter_bb9",
+            "home_starter_fip",
+            "away_starter_fip",
+            "home_starter_ip_per_start",
+            "away_starter_ip_per_start",
+            "starter_era_diff",
+            "starter_fip_diff",
+            "starter_k9_diff",
+            "home_bullpen_era",
+            "away_bullpen_era",
+            "bullpen_era_diff",
+            "home_starter_whiff_pct",
+            "away_starter_whiff_pct",
         }
         assert set(features.keys()) == expected
 
     def test_season_filtering(self, sample_game):
         """Only pitchers from the matching season are used."""
-        df = pd.DataFrame({
-            "player_id": [123, 123],
-            "team": ["NYY", "NYY"],
-            "era": [3.50, 2.00],
-            "whip": [1.10, 1.00],
-            "k9": [9.5, 10.0],
-            "bb9": [2.5, 2.0],
-            "fip": [3.30, 2.90],
-            "ip": [180.0, 150.0],
-            "gs": [30, 28],
-            "season": [2025, 2024],
-        })
+        df = pd.DataFrame(
+            {
+                "player_id": [123, 123],
+                "team": ["NYY", "NYY"],
+                "era": [3.50, 2.00],
+                "whip": [1.10, 1.00],
+                "k9": [9.5, 10.0],
+                "bb9": [2.5, 2.0],
+                "fip": [3.30, 2.90],
+                "ip": [180.0, 150.0],
+                "gs": [30, 28],
+                "season": [2025, 2024],
+            }
+        )
         ext = PitchingFeatureExtractor()
         features = ext.extract(sample_game, df)
         assert features["home_starter_era"] == pytest.approx(3.50)

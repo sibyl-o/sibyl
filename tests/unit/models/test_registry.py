@@ -12,6 +12,7 @@ from sibyl.models.registry import ModelEntry, ModelRegistry, _parse_version
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_entry(
     model_id: str = "crypto_v5",
     domain: str = "crypto",
@@ -39,6 +40,7 @@ def _make_entry(
 # Unit tests: ModelEntry + helpers
 # ---------------------------------------------------------------------------
 
+
 class TestParseVersion:
     def test_crypto_v5(self):
         assert _parse_version("crypto_v5") == 5
@@ -56,6 +58,7 @@ class TestParseVersion:
 # ---------------------------------------------------------------------------
 # Unit tests: ModelRegistry core operations
 # ---------------------------------------------------------------------------
+
 
 class TestRegistryOperations:
     def test_register_and_get(self, tmp_path):
@@ -162,14 +165,20 @@ class TestRegistryOperations:
 
     def test_compare_returns_dict(self, tmp_path):
         reg = ModelRegistry(path=tmp_path / "registry.json")
-        reg.register(_make_entry(
-            "crypto_v3", version=3,
-            metrics={"accuracy": 0.799, "auc": 0.885},
-        ))
-        reg.register(_make_entry(
-            "crypto_v5", version=5,
-            metrics={"accuracy": 0.808, "auc": 0.892},
-        ))
+        reg.register(
+            _make_entry(
+                "crypto_v3",
+                version=3,
+                metrics={"accuracy": 0.799, "auc": 0.885},
+            )
+        )
+        reg.register(
+            _make_entry(
+                "crypto_v5",
+                version=5,
+                metrics={"accuracy": 0.808, "auc": 0.892},
+            )
+        )
 
         cmp = reg.compare("crypto_v3", "crypto_v5")
         assert "crypto_v3" in cmp
@@ -194,6 +203,7 @@ class TestRegistryOperations:
 # Persistence tests
 # ---------------------------------------------------------------------------
 
+
 class TestPersistence:
     def test_save_and_reload(self, tmp_path):
         path = tmp_path / "registry.json"
@@ -210,11 +220,13 @@ class TestPersistence:
     def test_json_is_valid(self, tmp_path):
         path = tmp_path / "registry.json"
         reg = ModelRegistry(path=path)
-        reg.register(_make_entry(
-            "crypto_v5",
-            platt={"coef": 1.08, "intercept": -0.17},
-            feature_importance={"feat_a": 0.5, "feat_b": 0.3},
-        ))
+        reg.register(
+            _make_entry(
+                "crypto_v5",
+                platt={"coef": 1.08, "intercept": -0.17},
+                feature_importance={"feat_a": 0.5, "feat_b": 0.3},
+            )
+        )
 
         data = json.loads(path.read_text())
         assert "crypto_v5" in data
@@ -250,6 +262,7 @@ class TestPersistence:
 # Scan tests
 # ---------------------------------------------------------------------------
 
+
 class TestScanModelsDir:
     def _create_crypto_model(self, models_dir, name, metrics, features=None, platt=None):
         """Create a mock crypto model directory."""
@@ -275,11 +288,20 @@ class TestScanModelsDir:
         models_dir = tmp_path / "models"
         models_dir.mkdir()
 
-        self._create_crypto_model(models_dir, "crypto_v1", {
-            "accuracy": 0.784, "auc": 0.872, "brier": 0.152,
-            "n_features": 28, "val_year": 2025, "assets": ["BTC", "ETH"],
-            "n_train": 138960, "n_val": 31760,
-        })
+        self._create_crypto_model(
+            models_dir,
+            "crypto_v1",
+            {
+                "accuracy": 0.784,
+                "auc": 0.872,
+                "brier": 0.152,
+                "n_features": 28,
+                "val_year": 2025,
+                "assets": ["BTC", "ETH"],
+                "n_train": 138960,
+                "n_val": 31760,
+            },
+        )
 
         reg = ModelRegistry.scan_models_dir(models_dir)
         entry = reg.get("crypto_v1")
@@ -293,18 +315,22 @@ class TestScanModelsDir:
         models_dir = tmp_path / "models"
         models_dir.mkdir()
 
-        self._create_nfl_model(models_dir, "nfl_v3", {
-            "n_features": 418,
-            "val_season": 2025,
-            "n_train": 1349,
-            "n_val": 272,
-            "hyperparams": {"max_depth": 6},
-            "metrics": {
-                "spread_mae": 10.49,
-                "win_accuracy": 0.618,
-                "win_auc": 0.661,
+        self._create_nfl_model(
+            models_dir,
+            "nfl_v3",
+            {
+                "n_features": 418,
+                "val_season": 2025,
+                "n_train": 1349,
+                "n_val": 272,
+                "hyperparams": {"max_depth": 6},
+                "metrics": {
+                    "spread_mae": 10.49,
+                    "win_accuracy": 0.618,
+                    "win_auc": 0.661,
+                },
             },
-        })
+        )
 
         reg = ModelRegistry.scan_models_dir(models_dir)
         entry = reg.get("nfl_v3")
@@ -318,12 +344,22 @@ class TestScanModelsDir:
         models_dir = tmp_path / "models"
         models_dir.mkdir()
 
-        self._create_crypto_model(models_dir, "crypto_v1", {
-            "accuracy": 0.784, "n_features": 28,
-        })
-        self._create_nfl_model(models_dir, "nfl_v3", {
-            "n_features": 418, "metrics": {"win_accuracy": 0.618},
-        })
+        self._create_crypto_model(
+            models_dir,
+            "crypto_v1",
+            {
+                "accuracy": 0.784,
+                "n_features": 28,
+            },
+        )
+        self._create_nfl_model(
+            models_dir,
+            "nfl_v3",
+            {
+                "n_features": 418,
+                "metrics": {"win_accuracy": 0.618},
+            },
+        )
 
         reg = ModelRegistry.scan_models_dir(models_dir)
         assert len(reg.list_all()) == 2
@@ -334,9 +370,14 @@ class TestScanModelsDir:
         models_dir = tmp_path / "models"
         models_dir.mkdir()
 
-        self._create_crypto_model(models_dir, "crypto_v5", {
-            "accuracy": 0.808, "n_features": 33,
-        })
+        self._create_crypto_model(
+            models_dir,
+            "crypto_v5",
+            {
+                "accuracy": 0.808,
+                "n_features": 33,
+            },
+        )
 
         # First scan — default deprecated
         reg = ModelRegistry.scan_models_dir(models_dir)
@@ -365,7 +406,8 @@ class TestScanModelsDir:
         models_dir.mkdir()
 
         self._create_crypto_model(
-            models_dir, "crypto_v5",
+            models_dir,
+            "crypto_v5",
             {"accuracy": 0.808, "n_features": 33, "tuned_params": {"max_depth": 5}},
             features=["f1", "f2", "f3"],
             platt={"coef": 1.08, "intercept": -0.17},
@@ -385,11 +427,19 @@ class TestScanModelsDir:
         models_dir = tmp_path / "models"
         models_dir.mkdir()
 
-        self._create_crypto_model(models_dir, "crypto_v5", {
-            "accuracy": 0.808, "auc": 0.892,
-            "n_train": 138960, "n_val": 32700, "n_features": 33,
-            "val_year": 2025, "assets": ["BTC", "ETH"],
-        })
+        self._create_crypto_model(
+            models_dir,
+            "crypto_v5",
+            {
+                "accuracy": 0.808,
+                "auc": 0.892,
+                "n_train": 138960,
+                "n_val": 32700,
+                "n_features": 33,
+                "val_year": 2025,
+                "assets": ["BTC", "ETH"],
+            },
+        )
 
         reg = ModelRegistry.scan_models_dir(models_dir)
         entry = reg.get("crypto_v5")
@@ -407,10 +457,12 @@ class TestScanModelsDir:
 # CLI tests
 # ---------------------------------------------------------------------------
 
+
 class TestCLI:
     @pytest.fixture()
     def runner(self):
         from typer.testing import CliRunner
+
         return CliRunner()
 
     @pytest.fixture()
@@ -422,10 +474,15 @@ class TestCLI:
         reg = ModelRegistry(path=reg_path)
         reg.register(_make_entry("crypto_v3", version=3, status="deprecated"))
         reg.register(_make_entry("crypto_v5", version=5, status="production"))
-        reg.register(_make_entry(
-            "nfl_v3", domain="nfl", version=3, status="production",
-            metrics={"win_accuracy": 0.618, "win_auc": 0.661},
-        ))
+        reg.register(
+            _make_entry(
+                "nfl_v3",
+                domain="nfl",
+                version=3,
+                status="production",
+                metrics={"win_accuracy": 0.618, "win_auc": 0.661},
+            )
+        )
 
         # Monkeypatch ModelRegistry to use our test path
         original_init = ModelRegistry.__init__

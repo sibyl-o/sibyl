@@ -54,6 +54,7 @@ def _trending_ohlcv(n: int, direction: float = 1.0):
 
 # ---- Feature names ----
 
+
 class TestFeatureNames:
     def test_feature_names_complete(self, extractor):
         assert extractor.feature_names() == FEATURE_NAMES
@@ -63,6 +64,7 @@ class TestFeatureNames:
 
 
 # ---- Insufficient data fallback ----
+
 
 class TestInsufficientData:
     def test_returns_nan_for_short_data(self, extractor):
@@ -74,15 +76,14 @@ class TestInsufficientData:
             assert math.isnan(features[name])
 
     def test_returns_nan_for_empty_data(self, extractor):
-        features = extractor.extract(
-            np.array([]), np.array([]), np.array([]), np.array([])
-        )
+        features = extractor.extract(np.array([]), np.array([]), np.array([]), np.array([]))
         assert len(features) == 8
         for name in FEATURE_NAMES:
             assert math.isnan(features[name])
 
 
 # ---- Kyle Lambda ----
+
 
 class TestKyleLambda:
     def test_produces_finite_values(self, extractor):
@@ -100,6 +101,7 @@ class TestKyleLambda:
 
 
 # ---- Hawkes ----
+
 
 class TestHawkes:
     def test_produces_finite_values(self, extractor):
@@ -135,6 +137,7 @@ class TestHawkes:
 
 # ---- Trade Imbalance ----
 
+
 class TestTradeImbalance:
     def test_produces_finite_value(self, extractor):
         close, high, low, volume = _random_ohlcv(100)
@@ -161,6 +164,7 @@ class TestTradeImbalance:
 
 # ---- Spread Info Share ----
 
+
 class TestSpreadInfoShare:
     def test_produces_finite_value(self, extractor):
         close, high, low, volume = _random_ohlcv(100)
@@ -174,6 +178,7 @@ class TestSpreadInfoShare:
 
 
 # ---- VPIN ----
+
 
 class TestVPIN:
     def test_produces_finite_value(self, extractor):
@@ -200,6 +205,7 @@ class TestVPIN:
 
 # ---- Toxicity Composite ----
 
+
 class TestToxicityComposite:
     def test_produces_finite_value(self, extractor):
         close, high, low, volume = _random_ohlcv(100)
@@ -213,6 +219,7 @@ class TestToxicityComposite:
 
 
 # ---- Interval awareness ----
+
 
 class TestIntervalAwareness:
     def test_hourly_uses_more_bars(self, extractor_1h):
@@ -230,6 +237,7 @@ class TestIntervalAwareness:
 
 
 # ---- Integration with CryptoFeatureExtractor ----
+
 
 class TestIntegration:
     def test_micro_features_in_full_extractor(self):
@@ -252,6 +260,7 @@ class TestIntegration:
 
 
 # ---- Edge cases ----
+
 
 class TestEdgeCases:
     def test_constant_close_prices(self, extractor):

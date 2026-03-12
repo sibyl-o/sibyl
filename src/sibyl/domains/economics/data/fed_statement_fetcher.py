@@ -39,32 +39,50 @@ except ImportError:
 class FedStatementText:
     """A single Fed statement or minutes document."""
 
-    meeting_date: str    # YYYY-MM-DD
-    doc_type: str        # "statement" or "minutes"
-    text: str            # Full text content
-    source: str = ""     # "local" or "fetched"
+    meeting_date: str  # YYYY-MM-DD
+    doc_type: str  # "statement" or "minutes"
+    text: str  # Full text content
+    source: str = ""  # "local" or "fetched"
 
 
 # URL templates for Federal Reserve press releases.
-_FED_STATEMENT_URL = (
-    "https://www.federalreserve.gov/newsevents/pressreleases"
-    "/monetary{date}a.htm"
-)
-_FED_MINUTES_URL = (
-    "https://www.federalreserve.gov/monetarypolicy"
-    "/fomcminutes{date}.htm"
-)
+_FED_STATEMENT_URL = "https://www.federalreserve.gov/newsevents/pressreleases/monetary{date}a.htm"
+_FED_MINUTES_URL = "https://www.federalreserve.gov/monetarypolicy/fomcminutes{date}.htm"
 
 # Known FOMC meeting dates (2024-2027) for iterating when fetching.
 _FOMC_DATES = [
-    "2024-01-31", "2024-03-20", "2024-05-01", "2024-06-12",
-    "2024-07-31", "2024-09-18", "2024-11-07", "2024-12-18",
-    "2025-01-29", "2025-03-19", "2025-05-07", "2025-06-18",
-    "2025-07-30", "2025-09-17", "2025-10-29", "2025-12-17",
-    "2026-01-28", "2026-03-18", "2026-05-06", "2026-06-17",
-    "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-16",
-    "2027-01-27", "2027-03-17", "2027-05-05", "2027-06-16",
-    "2027-07-28", "2027-09-15", "2027-10-27", "2027-12-15",
+    "2024-01-31",
+    "2024-03-20",
+    "2024-05-01",
+    "2024-06-12",
+    "2024-07-31",
+    "2024-09-18",
+    "2024-11-07",
+    "2024-12-18",
+    "2025-01-29",
+    "2025-03-19",
+    "2025-05-07",
+    "2025-06-18",
+    "2025-07-30",
+    "2025-09-17",
+    "2025-10-29",
+    "2025-12-17",
+    "2026-01-28",
+    "2026-03-18",
+    "2026-05-06",
+    "2026-06-17",
+    "2026-07-29",
+    "2026-09-16",
+    "2026-10-28",
+    "2026-12-16",
+    "2027-01-27",
+    "2027-03-17",
+    "2027-05-05",
+    "2027-06-16",
+    "2027-07-28",
+    "2027-09-15",
+    "2027-10-27",
+    "2027-12-15",
 ]
 
 
@@ -77,7 +95,8 @@ def _extract_text(html: str) -> str:
     # Try the main article content column
     match = re.search(
         r'<div[^>]*class="col-xs-12 col-sm-8 col-md-8"[^>]*>(.*?)</div>\s*<div',
-        html, re.DOTALL,
+        html,
+        re.DOTALL,
     )
     if match:
         text = match.group(1)
@@ -130,7 +149,9 @@ class FedStatementFetcher:
         return self._fetch_latest_minutes(as_of)
 
     def _load_local(
-        self, doc_type: str, as_of: datetime | None,
+        self,
+        doc_type: str,
+        as_of: datetime | None,
     ) -> FedStatementText | None:
         """Search local directory for matching text files."""
         if not self._local_dir.exists():
@@ -160,7 +181,10 @@ class FedStatementFetcher:
         return None
 
     def _fetch_doc(
-        self, url_template: str, date_str: str, doc_type: str,
+        self,
+        url_template: str,
+        date_str: str,
+        doc_type: str,
     ) -> FedStatementText | None:
         """Fetch a single document from the Fed website and optionally cache."""
         if not _HAS_HTTPX:
@@ -190,7 +214,8 @@ class FedStatementFetcher:
             return None
 
     def _fetch_latest_statement(
-        self, as_of: datetime | None,
+        self,
+        as_of: datetime | None,
     ) -> FedStatementText | None:
         """Try FOMC meeting dates in reverse order until one succeeds."""
         for date_str in reversed(_FOMC_DATES):
@@ -204,7 +229,8 @@ class FedStatementFetcher:
         return None
 
     def _fetch_latest_minutes(
-        self, as_of: datetime | None,
+        self,
+        as_of: datetime | None,
     ) -> FedStatementText | None:
         """Try FOMC meeting dates in reverse order until one succeeds."""
         for date_str in reversed(_FOMC_DATES):

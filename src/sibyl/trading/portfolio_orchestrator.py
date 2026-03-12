@@ -35,7 +35,12 @@ class OrchestratorConfig:
 
     domains: list[str] = field(
         default_factory=lambda: [
-            "crypto", "nfl", "economics", "mlb", "nhl", "weather",
+            "crypto",
+            "nfl",
+            "economics",
+            "mlb",
+            "nhl",
+            "weather",
         ]
     )
     total_bankroll_cents: int = 2_000_000  # $20K
@@ -167,8 +172,7 @@ class PortfolioOrchestrator:
         """
         if len(returns) < self._config.min_history_days:
             raise ValueError(
-                f"Need >= {self._config.min_history_days} days of history, "
-                f"got {len(returns)}"
+                f"Need >= {self._config.min_history_days} days of history, got {len(returns)}"
             )
 
         # 1. Compute HRP weights
@@ -197,9 +201,9 @@ class PortfolioOrchestrator:
             if regime == 2:  # High correlation
                 exposure_factor = self._config.high_corr_exposure_factor
                 logger.warning(
-                    "High correlation regime detected (state=%d), "
-                    "scaling exposure to %.1f%%",
-                    regime, exposure_factor * 100,
+                    "High correlation regime detected (state=%d), scaling exposure to %.1f%%",
+                    regime,
+                    exposure_factor * 100,
                 )
 
         # 4. Volatility targeting (Item 1.7)
@@ -208,7 +212,8 @@ class PortfolioOrchestrator:
             vol_leverage = self._compute_vol_leverage(returns)
             logger.info(
                 "Vol targeting: leverage=%.2f (target=%.1f%%)",
-                vol_leverage, self._config.vol_target_annual * 100,
+                vol_leverage,
+                self._config.vol_target_annual * 100,
             )
 
         # Item 4.3: Multi-asset Kelly leverage
@@ -433,8 +438,8 @@ class PortfolioOrchestrator:
                 w_mm[i] -= bump
                 w_mm[j] -= bump
 
-                d2v = (_port_var(w_pp) - _port_var(w_pm) - _port_var(w_mp) + _port_var(w_mm))
-                d2v /= (4.0 * bump * bump)
+                d2v = _port_var(w_pp) - _port_var(w_pm) - _port_var(w_mp) + _port_var(w_mm)
+                d2v /= 4.0 * bump * bump
 
                 abs_d2v = abs(d2v)
                 cross_gammas.append(abs_d2v)
@@ -447,7 +452,10 @@ class PortfolioOrchestrator:
         if max_gamma > 0:
             logger.info(
                 "Cross-gamma: max=%.6f (%s/%s), mean=%.6f",
-                max_gamma, max_pair[0], max_pair[1], mean_gamma,
+                max_gamma,
+                max_pair[0],
+                max_pair[1],
+                mean_gamma,
             )
 
         return {

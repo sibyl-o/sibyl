@@ -101,15 +101,16 @@ class CryptoRAGAssistant:
                 self._embedder = SentenceTransformer(self._config.embed_model)
             except ImportError:
                 raise ImportError(
-                    "RAG requires sentence-transformers. "
-                    "Install: pip install sentence-transformers"
+                    "RAG requires sentence-transformers. Install: pip install sentence-transformers"
                 )
         return self._embedder
 
     # -- Chunking ------------------------------------------------------------
 
     def _chunk_text(
-        self, text: str, source: str = "",
+        self,
+        text: str,
+        source: str = "",
     ) -> list[tuple[str, str]]:
         """Split text into overlapping chunks.
 
@@ -162,9 +163,7 @@ class CryptoRAGAssistant:
         embeddings = np.array(embeddings, dtype=np.float32)
 
         if faiss is None:
-            raise ImportError(
-                "RAG requires faiss-cpu. Install: pip install faiss-cpu"
-            )
+            raise ImportError("RAG requires faiss-cpu. Install: pip install faiss-cpu")
 
         self._index = faiss.IndexFlatIP(self._config.embed_dim)
         faiss.normalize_L2(embeddings)
@@ -196,9 +195,7 @@ class CryptoRAGAssistant:
         results: list[tuple[str, str, float]] = []
         for score, idx in zip(scores[0], indices[0]):
             if idx >= 0:
-                results.append(
-                    (self._chunks[idx], self._chunk_sources[idx], float(score))
-                )
+                results.append((self._chunks[idx], self._chunk_sources[idx], float(score)))
         return results
 
     # -- Query (public) ------------------------------------------------------
@@ -218,9 +215,7 @@ class CryptoRAGAssistant:
         RAGResponse
             Structured fundamental analysis.
         """
-        cache_key = hashlib.md5(
-            f"{question}:{contract_id}".encode()
-        ).hexdigest()
+        cache_key = hashlib.md5(f"{question}:{contract_id}".encode()).hexdigest()
 
         # Check cache
         if cache_key in self._cache:
@@ -231,9 +226,7 @@ class CryptoRAGAssistant:
 
         # Retrieve context
         retrieved = self._retrieve(question)
-        context = "\n---\n".join(
-            f"[{src}] {chunk}" for chunk, src, _ in retrieved
-        )
+        context = "\n---\n".join(f"[{src}] {chunk}" for chunk, src, _ in retrieved)
         sources = list({src for _, src, _ in retrieved})
 
         if not context:
@@ -265,7 +258,7 @@ class CryptoRAGAssistant:
                 "- technology_score: float 0-1\n"
                 "- community_score: float 0-1\n"
                 "- regulatory_risk: float 0-1 (1=low regulatory risk)\n\n"
-                f"Context:\n{context[:self._config.max_context_chars]}\n\n"
+                f"Context:\n{context[: self._config.max_context_chars]}\n\n"
                 f"Question: {question}\n\n"
                 "Return ONLY valid JSON."
             )
@@ -276,7 +269,8 @@ class CryptoRAGAssistant:
                 messages=[{"role": "user", "content": prompt}],
             )
 
-            text = msg.content[0].text.strip()
+            text_block = next((b for b in msg.content if hasattr(b, "text")), None)
+            text = text_block.text.strip() if text_block else ""
             # Handle potential markdown code fences
             if text.startswith("```"):
                 text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
@@ -284,12 +278,8 @@ class CryptoRAGAssistant:
             data = json.loads(text)
             return RAGResponse(
                 answer=data.get("answer", ""),
-                protocol_risk_score=float(
-                    data.get("protocol_risk_score", 0.5)
-                ),
-                tokenomics_strength=float(
-                    data.get("tokenomics_strength", 0.5)
-                ),
+                protocol_risk_score=float(data.get("protocol_risk_score", 0.5)),
+                tokenomics_strength=float(data.get("tokenomics_strength", 0.5)),
                 technology_score=float(data.get("technology_score", 0.5)),
                 community_score=float(data.get("community_score", 0.5)),
                 regulatory_risk=float(data.get("regulatory_risk", 0.5)),
@@ -370,8 +360,6 @@ class CryptoRAGAssistant:
         assistant._chunk_sources = meta.get("sources", [])
 
         if faiss is not None and (load_dir / "index.faiss").exists():
-            assistant._index = faiss.read_index(
-                str(load_dir / "index.faiss")
-            )
+            assistant._index = faiss.read_index(str(load_dir / "index.faiss"))
 
         return assistant

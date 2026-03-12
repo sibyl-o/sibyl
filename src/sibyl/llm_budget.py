@@ -59,7 +59,10 @@ _DEFAULT_PRICING = {"input": 0.80, "output": 1.00, "cache_read": 0.08}
 
 
 def estimate_cost(
-    model: str, tokens_in: int, tokens_out: int, cache_read: int = 0,
+    model: str,
+    tokens_in: int,
+    tokens_out: int,
+    cache_read: int = 0,
 ) -> float:
     """Compute USD cost from token counts and model pricing."""
     pricing = MODEL_PRICING.get(model, _DEFAULT_PRICING)
@@ -90,7 +93,7 @@ class LLMBudgetConfig:
        job from eating a week of budget in one day.
     """
 
-    total_budget_usd: float = 25.00    # Lifetime hard ceiling (raise as profits grow)
+    total_budget_usd: float = 25.00  # Lifetime hard ceiling (raise as profits grow)
     daily_limit_usd: float = 1.00
     monthly_limit_usd: float = 20.00
     budget_file: str = "data/llm_budget.json"
@@ -117,11 +120,11 @@ class _SpendRecord:
 class _BudgetState:
     """Persisted budget state."""
 
-    total_spend: float = 0.0                                       # lifetime USD
-    daily_spend: dict[str, float] = field(default_factory=dict)    # date_str → USD
+    total_spend: float = 0.0  # lifetime USD
+    daily_spend: dict[str, float] = field(default_factory=dict)  # date_str → USD
     monthly_spend: dict[str, float] = field(default_factory=dict)  # month_str → USD
-    module_spend: dict[str, float] = field(default_factory=dict)   # module → USD total
-    records: list[dict] = field(default_factory=list)              # recent records
+    module_spend: dict[str, float] = field(default_factory=dict)  # module → USD total
+    records: list[dict] = field(default_factory=list)  # recent records
 
 
 class LLMBudgetTracker:
@@ -153,7 +156,8 @@ class LLMBudgetTracker:
         if self._state.total_spend + estimated_cost_usd > self._config.total_budget_usd:
             logger.warning(
                 "LLM total budget would be exceeded ($%.4f + $%.4f > $%.2f)",
-                self._state.total_spend, estimated_cost_usd,
+                self._state.total_spend,
+                estimated_cost_usd,
                 self._config.total_budget_usd,
             )
             return False
@@ -167,7 +171,9 @@ class LLMBudgetTracker:
         if monthly_so_far + estimated_cost_usd > self._config.monthly_limit_usd:
             logger.warning(
                 "LLM monthly budget would be exceeded ($%.4f + $%.4f > $%.2f)",
-                monthly_so_far, estimated_cost_usd, self._config.monthly_limit_usd,
+                monthly_so_far,
+                estimated_cost_usd,
+                self._config.monthly_limit_usd,
             )
             return False
 
@@ -175,7 +181,9 @@ class LLMBudgetTracker:
         if daily_so_far + estimated_cost_usd > self._config.daily_limit_usd:
             logger.warning(
                 "LLM daily budget would be exceeded ($%.4f + $%.4f > $%.2f)",
-                daily_so_far, estimated_cost_usd, self._config.daily_limit_usd,
+                daily_so_far,
+                estimated_cost_usd,
+                self._config.daily_limit_usd,
             )
             return False
 
@@ -197,9 +205,7 @@ class LLMBudgetTracker:
         month = self._month()
 
         self._state.total_spend += actual_cost_usd
-        self._state.daily_spend[today] = (
-            self._state.daily_spend.get(today, 0.0) + actual_cost_usd
-        )
+        self._state.daily_spend[today] = self._state.daily_spend.get(today, 0.0) + actual_cost_usd
         self._state.monthly_spend[month] = (
             self._state.monthly_spend.get(month, 0.0) + actual_cost_usd
         )
@@ -223,9 +229,15 @@ class LLMBudgetTracker:
         logger.info(
             "LLM API call: module=%s model=%s tokens=%d→%d cost=$%.4f "
             "daily=$%.4f/$%.2f total=$%.4f/$%.2f",
-            module, model, tokens_in, tokens_out, actual_cost_usd,
-            self._state.daily_spend.get(today, 0.0), self._config.daily_limit_usd,
-            self._state.total_spend, self._config.total_budget_usd,
+            module,
+            model,
+            tokens_in,
+            tokens_out,
+            actual_cost_usd,
+            self._state.daily_spend.get(today, 0.0),
+            self._config.daily_limit_usd,
+            self._state.total_spend,
+            self._config.total_budget_usd,
         )
 
         self._save()

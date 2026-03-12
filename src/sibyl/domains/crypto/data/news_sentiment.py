@@ -32,15 +32,39 @@ CRYPTOCOMPARE_NEWS_URL = "https://min-api.cryptocompare.com/data/v2/news/"
 # ── Keyword dictionaries ────────────────────────────────────────────
 
 BULLISH_TERMS: list[str] = [
-    "bullish", "rally", "surge", "breakout", "all-time high", "ath",
-    "moon", "pump", "adoption", "institutional buying", "accumulation",
-    "halving", "upgrade", "partnership", "etf approved",
+    "bullish",
+    "rally",
+    "surge",
+    "breakout",
+    "all-time high",
+    "ath",
+    "moon",
+    "pump",
+    "adoption",
+    "institutional buying",
+    "accumulation",
+    "halving",
+    "upgrade",
+    "partnership",
+    "etf approved",
 ]
 
 BEARISH_TERMS: list[str] = [
-    "bearish", "crash", "dump", "plunge", "sell-off", "selloff",
-    "hack", "exploit", "regulation", "ban", "lawsuit", "ponzi",
-    "rug pull", "liquidation", "bankruptcy",
+    "bearish",
+    "crash",
+    "dump",
+    "plunge",
+    "sell-off",
+    "selloff",
+    "hack",
+    "exploit",
+    "regulation",
+    "ban",
+    "lawsuit",
+    "ponzi",
+    "rug pull",
+    "liquidation",
+    "bankruptcy",
 ]
 
 
@@ -52,8 +76,8 @@ class NewsSentimentSnapshot:
     snapshot rather than crashing downstream consumers.
     """
 
-    news_sentiment_score: float = 0.0      # Mean headline score [-1, 1]
-    news_sentiment_volume: float = 0.0     # Normalized article count [0, 1]
+    news_sentiment_score: float = 0.0  # Mean headline score [-1, 1]
+    news_sentiment_volume: float = 0.0  # Normalized article count [0, 1]
     article_count: int = 0
 
     @property
@@ -121,7 +145,9 @@ class NewsSentimentAnalyzer:
                 return self._parse_response(data)
             except Exception:
                 logger.warning(
-                    "News sentiment fetch failed for %s", asset, exc_info=True,
+                    "News sentiment fetch failed for %s",
+                    asset,
+                    exc_info=True,
                 )
                 return NewsSentimentSnapshot()
 
@@ -163,10 +189,7 @@ class NewsSentimentAnalyzer:
 
         # Filter by lookback window
         cutoff = time.time() - self._config.lookback_hours * 3600
-        recent = [
-            a for a in articles
-            if isinstance(a, dict) and a.get("published_on", 0) >= cutoff
-        ]
+        recent = [a for a in articles if isinstance(a, dict) and a.get("published_on", 0) >= cutoff]
 
         # Cap to max_articles
         recent = recent[: self._config.max_articles]

@@ -22,17 +22,20 @@ pytestmark = pytest.mark.skipif(not HAS_TORCH, reason="torch not installed")
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_ohlcv_df(n: int = 200) -> pd.DataFrame:
     """Synthetic OHLCV DataFrame with realistic structure."""
     rng = np.random.default_rng(42)
     close = 100.0 + np.cumsum(rng.standard_normal(n) * 0.5)
-    return pd.DataFrame({
-        "open": close + rng.standard_normal(n) * 0.2,
-        "high": close + np.abs(rng.standard_normal(n)) * 0.5,
-        "low": close - np.abs(rng.standard_normal(n)) * 0.5,
-        "close": close,
-        "volume": np.abs(rng.standard_normal(n) * 1e6) + 1e4,
-    })
+    return pd.DataFrame(
+        {
+            "open": close + rng.standard_normal(n) * 0.2,
+            "high": close + np.abs(rng.standard_normal(n)) * 0.5,
+            "low": close - np.abs(rng.standard_normal(n)) * 0.5,
+            "close": close,
+            "volume": np.abs(rng.standard_normal(n) * 1e6) + 1e4,
+        }
+    )
 
 
 def _make_labels_df(n: int = 200) -> pd.DataFrame:
@@ -44,6 +47,7 @@ def _make_labels_df(n: int = 200) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # TestChronosLiteModel
 # ---------------------------------------------------------------------------
+
 
 class TestChronosLiteModel:
     """Tests for the ChronosLite model forward pass, save/load, prediction."""
@@ -63,8 +67,13 @@ class TestChronosLiteModel:
         from sibyl.domains.crypto.chronos_lite import ChronosLiteModel
 
         model = ChronosLiteModel(
-            lookback=32, n_channels=3, d_model=32,
-            n_heads=2, n_layers=1, dim_ff=64, dropout=0.2,
+            lookback=32,
+            n_channels=3,
+            d_model=32,
+            n_heads=2,
+            n_layers=1,
+            dim_ff=64,
+            dropout=0.2,
         )
         assert model.lookback == 32
         assert model.n_channels == 3
@@ -117,7 +126,11 @@ class TestChronosLiteModel:
         from sibyl.domains.crypto.chronos_lite import ChronosLiteModel
 
         model = ChronosLiteModel(
-            lookback=16, n_channels=5, d_model=32, n_heads=2, n_layers=1,
+            lookback=16,
+            n_channels=5,
+            d_model=32,
+            n_heads=2,
+            n_layers=1,
         )
         model._fitted = True
 
@@ -201,8 +214,11 @@ class TestChronosLiteModel:
 
         for d_model, n_heads in [(16, 2), (32, 4), (64, 8)]:
             model = ChronosLiteModel(
-                lookback=16, n_channels=5,
-                d_model=d_model, n_heads=n_heads, n_layers=1,
+                lookback=16,
+                n_channels=5,
+                d_model=d_model,
+                n_heads=n_heads,
+                n_layers=1,
             )
             model._fitted = True
             X = np.random.randn(2, 16, 5).astype(np.float32)
@@ -214,6 +230,7 @@ class TestChronosLiteModel:
 # ---------------------------------------------------------------------------
 # TestChronosLiteConfig
 # ---------------------------------------------------------------------------
+
 
 class TestChronosLiteConfig:
     """Tests for ChronosLiteConfig dataclass."""
@@ -248,6 +265,7 @@ class TestChronosLiteConfig:
 # ---------------------------------------------------------------------------
 # TestChronosLiteTrainer
 # ---------------------------------------------------------------------------
+
 
 class TestChronosLiteTrainer:
     """Tests for ChronosLiteTrainer training pipeline."""
@@ -454,6 +472,7 @@ class TestChronosLiteModelIntegration:
         (tmp_path / "features.json").write_text(json.dumps(["f1", "f2"]))
 
         import xgboost as xgb
+
         dummy_xgb = xgb.XGBClassifier(n_estimators=1, max_depth=1)
         dummy_xgb.fit(np.array([[1, 2], [3, 4]]), np.array([0, 1]))
         dummy_xgb.save_model(str(tmp_path / "model.json"))

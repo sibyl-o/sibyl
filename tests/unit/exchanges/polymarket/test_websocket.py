@@ -108,12 +108,14 @@ class TestMessageHandling:
         received: list[MarketData] = []
         ws.on_ticker = lambda md: received.append(md)
 
-        msg = json.dumps({
-            "type": "price_change",
-            "token_id": "token-abc",
-            "price": "0.55",
-            "volume": "1000",
-        })
+        msg = json.dumps(
+            {
+                "type": "price_change",
+                "token_id": "token-abc",
+                "price": "0.55",
+                "volume": "1000",
+            }
+        )
         ws._handle_message(msg)
 
         assert len(received) == 1
@@ -123,17 +125,19 @@ class TestMessageHandling:
         received: list[OrderBook] = []
         ws.on_orderbook = lambda ob: received.append(ob)
 
-        msg = json.dumps({
-            "type": "book",
-            "asset_id": "token-abc",
-            "bids": [
-                {"price": "0.55", "size": "100"},
-                {"price": "0.53", "size": "200"},
-            ],
-            "asks": [
-                {"price": "0.58", "size": "50"},
-            ],
-        })
+        msg = json.dumps(
+            {
+                "type": "book",
+                "asset_id": "token-abc",
+                "bids": [
+                    {"price": "0.55", "size": "100"},
+                    {"price": "0.53", "size": "200"},
+                ],
+                "asks": [
+                    {"price": "0.58", "size": "50"},
+                ],
+            }
+        )
         ws._handle_message(msg)
 
         assert len(received) == 1
@@ -154,13 +158,15 @@ class TestMessageHandling:
         received: list[OrderBook] = []
         ws.on_orderbook = lambda ob: received.append(ob)
 
-        msg = json.dumps({
-            "type": "book_delta",
-            "asset_id": "token-abc",
-            "changes": [
-                {"side": "BUY", "price": "0.53", "size": "200"},
-            ],
-        })
+        msg = json.dumps(
+            {
+                "type": "book_delta",
+                "asset_id": "token-abc",
+                "changes": [
+                    {"side": "BUY", "price": "0.53", "size": "200"},
+                ],
+            }
+        )
         ws._handle_message(msg)
 
         assert len(received) == 1
@@ -172,14 +178,16 @@ class TestMessageHandling:
         received = []
         ws.on_fill = lambda fill: received.append(fill)
 
-        msg = json.dumps({
-            "type": "trade",
-            "id": "trade-001",
-            "asset_id": "token-abc",
-            "side": "BUY",
-            "price": "0.60",
-            "size": "5",
-        })
+        msg = json.dumps(
+            {
+                "type": "trade",
+                "id": "trade-001",
+                "asset_id": "token-abc",
+                "side": "BUY",
+                "price": "0.60",
+                "size": "5",
+            }
+        )
         ws._handle_message(msg)
 
         assert len(received) == 1
@@ -213,13 +221,15 @@ class TestMessageHandling:
             ask_levels={},
         )
 
-        msg = json.dumps({
-            "type": "price_change",
-            "asset_id": "token-abc",
-            "side": "BUY",
-            "price": "0.53",
-            "size": "200",
-        })
+        msg = json.dumps(
+            {
+                "type": "price_change",
+                "asset_id": "token-abc",
+                "side": "BUY",
+                "price": "0.53",
+                "size": "200",
+            }
+        )
         ws._handle_message(msg)
 
         assert ws._orderbooks["token-abc"].bid_levels.get(53) == 200

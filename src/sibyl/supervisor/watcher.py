@@ -196,7 +196,9 @@ class SupervisorWatcher:
         triggers: dict[str, Any] = {}
         for domain in domain_metrics:
             triggers[domain] = _load_or_create_trigger(
-                domain, self._triggers_dir, self._config,
+                domain,
+                self._triggers_dir,
+                self._config,
             )
 
         # Replay settlements into triggers (if no persisted trigger state)
@@ -233,7 +235,8 @@ class SupervisorWatcher:
             # Check cooldown
             if state.is_cooldown_active(domain):
                 logger.info(
-                    "Refit recommended for %s but cooldown active", domain,
+                    "Refit recommended for %s but cooldown active",
+                    domain,
                 )
                 continue
 
@@ -249,12 +252,15 @@ class SupervisorWatcher:
             new_refits.append(domain)
             logger.info(
                 "Queued refit for %s: %s (confidence=%.2f)",
-                domain, rec.reason, rec.confidence,
+                domain,
+                rec.reason,
+                rec.confidence,
             )
 
         # Update intervention outcomes
         self._intervention_tracker.evaluate_pending(
-            state, domain_metrics,
+            state,
+            domain_metrics,
         )
 
         # Save state

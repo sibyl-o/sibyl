@@ -96,7 +96,7 @@ class _CausalConv1d(_BaseModule):  # type: ignore[valid-type, misc]
         """(B, C, T) -> (B, out_channels, T)."""
         # Left-pad only: (left, right) = (padding, 0)
         x = nn.functional.pad(x, (self.padding, 0))
-        return self.conv(x)
+        return self.conv(x)  # type: ignore[no-any-return]
 
 
 class _WaveNetBlock(_BaseModule):  # type: ignore[valid-type, misc]
@@ -170,7 +170,10 @@ class _WaveNetBlock(_BaseModule):  # type: ignore[valid-type, misc]
         skips: list[torch.Tensor] = []
 
         for dilated_conv, res_conv, skip_conv, drop in zip(
-            self.dilated_convs, self.res_convs, self.skip_convs, self.dropouts,
+            self.dilated_convs,
+            self.res_convs,
+            self.skip_convs,
+            self.dropouts,
         ):
             h = dilated_conv(x)  # (B, 2*residual_channels, T)
 
@@ -289,9 +292,7 @@ class WaveNetCryptoModel:
         _check_torch()
 
         if not self._fitted:
-            raise RuntimeError(
-                "WaveNetCryptoModel has not been trained. Call train() first."
-            )
+            raise RuntimeError("WaveNetCryptoModel has not been trained. Call train() first.")
 
         single = X_seq.ndim == 2
         if single:

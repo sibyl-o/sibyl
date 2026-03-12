@@ -76,7 +76,7 @@ SECTOR_ETF_MAP: dict[str, str] = {
 #:   - XLC: slight positive (ad-spend uplift, growth multiple expansion).
 RATE_SENSITIVITY: dict[str, float] = {
     "XLK": 0.3,
-    "XLF": -0.6,   # Hike beneficiary → cut is negative
+    "XLF": -0.6,  # Hike beneficiary → cut is negative
     "XLV": 0.0,
     "XLY": 0.5,
     "XLP": -0.2,
@@ -94,11 +94,11 @@ RATE_SENSITIVITY: dict[str, float] = {
 #: Negative = hurt by high inflation.
 #: Values absent from the dict default to 0.0.
 CPI_SENSITIVITY: dict[str, float] = {
-    "XLE": 0.4,    # Energy = direct commodity inflation pass-through
-    "XLB": 0.3,    # Materials = commodity price-setter
-    "XLK": -0.1,   # Tech: rate-hike risk from hot CPI
+    "XLE": 0.4,  # Energy = direct commodity inflation pass-through
+    "XLB": 0.3,  # Materials = commodity price-setter
+    "XLK": -0.1,  # Tech: rate-hike risk from hot CPI
     "XLRE": -0.3,  # Real estate: hot CPI → hike risk
-    "XLU": -0.2,   # Utilities: rate pressure from inflation
+    "XLU": -0.2,  # Utilities: rate pressure from inflation
 }
 
 #: GDP beat sensitivity per ETF.
@@ -107,11 +107,11 @@ CPI_SENSITIVITY: dict[str, float] = {
 #: Negative = hurt by strong growth (defensive rotation out).
 #: Values absent from the dict default to 0.0.
 GDP_SENSITIVITY: dict[str, float] = {
-    "XLY": 0.5,    # Consumer discretionary: direct income/spend uplift
-    "XLI": 0.5,    # Industrials: capex / manufacturing demand
-    "XLK": 0.3,    # Tech: enterprise spending, revenue multiple support
-    "XLP": -0.3,   # Staples: growth rotation out of defensives
-    "XLU": -0.3,   # Utilities: same
+    "XLY": 0.5,  # Consumer discretionary: direct income/spend uplift
+    "XLI": 0.5,  # Industrials: capex / manufacturing demand
+    "XLK": 0.3,  # Tech: enterprise spending, revenue multiple support
+    "XLP": -0.3,  # Staples: growth rotation out of defensives
+    "XLU": -0.3,  # Utilities: same
 }
 
 
@@ -228,9 +228,7 @@ class KalshiSectorSignalGenerator:
         """
         nm = fedwatch.next_meeting
         if nm is None:
-            logger.warning(
-                "FedWatchData has no meeting probabilities — returning zero signals"
-            )
+            logger.warning("FedWatchData has no meeting probabilities — returning zero signals")
             return {t: 0.0 for t in self._TICKERS}
 
         rate_signal = nm.any_cut_prob - 0.5
@@ -255,11 +253,7 @@ class KalshiSectorSignalGenerator:
             c_sens = self.CPI_SENSITIVITY.get(ticker, 0.0)
             g_sens = self.GDP_SENSITIVITY.get(ticker, 0.0)
 
-            raw[ticker] = (
-                r_sens * rate_signal
-                + c_sens * cpi_signal
-                + g_sens * gdp_signal
-            )
+            raw[ticker] = r_sens * rate_signal + c_sens * cpi_signal + g_sens * gdp_signal
 
         return self._normalize(raw)
 
@@ -349,15 +343,11 @@ class KalshiSectorSignalGenerator:
 
         # Filter to positive-signal sectors only
         positive: dict[str, float] = {
-            ticker: delta
-            for ticker, delta in signals.items()
-            if delta > 0.0
+            ticker: delta for ticker, delta in signals.items() if delta > 0.0
         }
 
         if not positive:
-            logger.info(
-                "No positive sector rotation signals — no allocation generated"
-            )
+            logger.info("No positive sector rotation signals — no allocation generated")
             return {}
 
         total_weight = sum(positive.values())
@@ -376,9 +366,7 @@ class KalshiSectorSignalGenerator:
 
         # Drop positions below min_position
         filtered: dict[str, float] = {
-            ticker: amt
-            for ticker, amt in raw_alloc.items()
-            if amt >= config.min_position
+            ticker: amt for ticker, amt in raw_alloc.items() if amt >= config.min_position
         }
 
         if not filtered:
@@ -392,9 +380,7 @@ class KalshiSectorSignalGenerator:
         allocated_total = sum(filtered.values())
         if allocated_total > 0.0:
             scale = min(1.0, config.total_allocation / allocated_total)
-            filtered = {
-                ticker: amt * scale for ticker, amt in filtered.items()
-            }
+            filtered = {ticker: amt * scale for ticker, amt in filtered.items()}
 
         logger.info(
             "Sector rotation allocation complete",

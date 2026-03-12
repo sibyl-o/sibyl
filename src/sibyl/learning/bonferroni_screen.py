@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class BonferroniScreenConfig:
     """Configuration for Bonferroni pre-screening."""
+
     alpha: float = 0.05
     min_periods: int = 3
     require_consistent_direction: bool = True
@@ -84,12 +85,17 @@ class BonferroniScreen:
 
         logger.info(
             "Bonferroni screen: %d/%d features survived (alpha=%.3f)",
-            len(surviving), n_features, self._config.alpha,
+            len(surviving),
+            n_features,
+            self._config.alpha,
         )
         return surviving
 
     def _check_direction(
-        self, col: np.ndarray, y: np.ndarray, overall_rho: float,
+        self,
+        col: np.ndarray,
+        y: np.ndarray,
+        overall_rho: float,
     ) -> bool:
         """Check that correlation sign is consistent across time splits."""
         n = len(col)
@@ -107,6 +113,7 @@ class BonferroniScreen:
             if np.std(chunk_col) < 1e-10:
                 continue
             from scipy.stats import spearmanr
+
             rho, _ = spearmanr(chunk_col, chunk_y)
             signs.append(1 if rho > 0 else -1)
 

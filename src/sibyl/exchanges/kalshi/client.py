@@ -225,7 +225,9 @@ class KalshiClient(MarketClient):
                     backoff = self._backoff_ms(attempt)
                     logger.warning(
                         "Connection error (attempt %d), retrying in %dms: %s",
-                        attempt + 1, backoff, e,
+                        attempt + 1,
+                        backoff,
+                        e,
                     )
                     await asyncio.sleep(backoff / 1000)
                     continue
@@ -246,7 +248,8 @@ class KalshiClient(MarketClient):
                     backoff = self._backoff_ms(attempt, base_ms=500)
                     logger.warning(
                         "Rate limited (attempt %d), backing off %dms",
-                        attempt + 1, backoff,
+                        attempt + 1,
+                        backoff,
                     )
                     await asyncio.sleep(backoff / 1000)
                     continue
@@ -257,7 +260,9 @@ class KalshiClient(MarketClient):
                     backoff = self._backoff_ms(attempt)
                     logger.warning(
                         "Server error %d (attempt %d), retrying in %dms",
-                        response.status_code, attempt + 1, backoff,
+                        response.status_code,
+                        attempt + 1,
+                        backoff,
                     )
                     await asyncio.sleep(backoff / 1000)
                     continue
@@ -285,8 +290,9 @@ class KalshiClient(MarketClient):
     def _backoff_ms(self, attempt: int, base_ms: int | None = None) -> int:
         """Exponential backoff with jitter."""
         import random
+
         base = base_ms or self._config.initial_backoff_ms
-        delay = base * (2 ** attempt)
+        delay = base * (2**attempt)
         jitter = random.randint(0, delay // 2)
         return int(delay + jitter)
 
@@ -424,7 +430,10 @@ class KalshiClient(MarketClient):
 
         body = build_batch_create_body(orders)
         data = await self._request(
-            "POST", "/portfolio/orders/batched", json_body=body, is_write=True,
+            "POST",
+            "/portfolio/orders/batched",
+            json_body=body,
+            is_write=True,
         )
 
         results = []
@@ -464,13 +473,17 @@ class KalshiClient(MarketClient):
             chunk = order_ids[i : i + MAX_BATCH_SIZE]
             body = build_batch_cancel_body(chunk)
             await self._request(
-                "DELETE", "/portfolio/orders/batched", json_body=body, is_write=True,
+                "DELETE",
+                "/portfolio/orders/batched",
+                json_body=body,
+                is_write=True,
             )
             cancelled += len(chunk)
 
         logger.info(
             "Cancelled %d orders%s",
-            cancelled, f" for {contract_id}" if contract_id else "",
+            cancelled,
+            f" for {contract_id}" if contract_id else "",
         )
         return cancelled
 
@@ -531,10 +544,7 @@ class KalshiClient(MarketClient):
         event = data.get("event", data)
         result = parse_event(event)
         # Include inline markets if present
-        result["markets"] = [
-            parse_market_listing(m)
-            for m in event.get("markets", [])
-        ]
+        result["markets"] = [parse_market_listing(m) for m in event.get("markets", [])]
         return result
 
     async def get_markets(

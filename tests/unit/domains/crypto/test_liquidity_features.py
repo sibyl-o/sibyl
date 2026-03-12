@@ -81,14 +81,16 @@ def _make_prices_df(
     dates = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
     log_returns = rng.normal(0.001, 0.02, n)
     closes = np.cumprod(np.exp(log_returns)) * 50000.0
-    return pd.DataFrame({
-        "timestamp": pd.to_datetime(dates, utc=True),
-        "open": closes * 0.999,
-        "high": closes * 1.005,
-        "low": closes * 0.995,
-        "close": closes,
-        "volume": np.full(n, volume),
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime(dates, utc=True),
+            "open": closes * 0.999,
+            "high": closes * 1.005,
+            "low": closes * 0.995,
+            "close": closes,
+            "volume": np.full(n, volume),
+        }
+    )
 
 
 # ===========================================================================
@@ -129,9 +131,7 @@ class TestAmihudBasic:
         ext = LiquidityFeatureExtractor()
         features = ext.extract(close, volume)
 
-        assert math.isnan(features["amihud_illiquidity_20d"]), (
-            "All-zero volume should return NaN"
-        )
+        assert math.isnan(features["amihud_illiquidity_20d"]), "All-zero volume should return NaN"
 
     def test_zero_volume_some_bars_skipped(self):
         """Some zero-volume bars should be skipped, not cause NaN."""
@@ -248,9 +248,7 @@ class TestRollBasic:
         ext = LiquidityFeatureExtractor()
         features = ext.extract(close, volume)
 
-        assert math.isnan(features["roll_spread_20d"]), (
-            "Need >= 3 prices for Roll spread"
-        )
+        assert math.isnan(features["roll_spread_20d"]), "Need >= 3 prices for Roll spread"
 
     def test_single_price_returns_nan(self):
         """Single price should return NaN."""
@@ -408,9 +406,7 @@ class TestLiquidityInExtractor:
             "roll_spread_20d",
             "roll_spread_60d",
         ]:
-            assert name not in core, (
-                f"{name} should be supplementary (volume quality dependent)"
-            )
+            assert name not in core, f"{name} should be supplementary (volume quality dependent)"
 
     def test_non_nan_with_sufficient_data(self):
         """With 100 daily bars and non-zero volume, liquidity features are non-NaN."""
@@ -421,22 +417,22 @@ class TestLiquidityInExtractor:
         features = extractor.extract(prices, meta, as_of)
 
         for name in ["amihud_illiquidity_20d", "roll_spread_20d"]:
-            assert not math.isnan(features[name]), (
-                f"{name} should be non-NaN with 100 bars"
-            )
+            assert not math.isnan(features[name]), f"{name} should be non-NaN with 100 bars"
 
     def test_nan_with_insufficient_data(self):
         """With only 1 bar, all features including liquidity are NaN."""
         extractor = CryptoFeatureExtractor()
         meta = _make_meta()
-        prices = pd.DataFrame({
-            "timestamp": pd.to_datetime([datetime(2024, 1, 1, tzinfo=UTC)], utc=True),
-            "open": [50000.0],
-            "high": [51000.0],
-            "low": [49000.0],
-            "close": [50000.0],
-            "volume": [1000.0],
-        })
+        prices = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime([datetime(2024, 1, 1, tzinfo=UTC)], utc=True),
+                "open": [50000.0],
+                "high": [51000.0],
+                "low": [49000.0],
+                "close": [50000.0],
+                "volume": [1000.0],
+            }
+        )
         as_of = datetime(2024, 1, 1, tzinfo=UTC)
         features = extractor.extract(prices, meta, as_of)
 

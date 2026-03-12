@@ -104,9 +104,7 @@ class MatchupFeatureExtractor:
             features["h2h_home_win_pct"] = nan
 
         # --- Division and conference win percentages ---
-        def _filtered_wpct(
-            team: str, opponent_set: set[str] | frozenset[str]
-        ) -> float | None:
+        def _filtered_wpct(team: str, opponent_set: set[str] | frozenset[str]) -> float | None:
             """Win percentage for a team against opponents in the given set."""
             home_mask = (df["home_team"] == team) & (df["away_team"].isin(opponent_set))
             away_mask = (df["away_team"] == team) & (df["home_team"].isin(opponent_set))
@@ -133,14 +131,12 @@ class MatchupFeatureExtractor:
         # Conference opponents (excluding the team itself)
         if h_conf is not None:
             home_conf_teams = {
-                t for t, c in TEAM_CONFERENCE.items()
-                if c == h_conf and t != home_team
+                t for t, c in TEAM_CONFERENCE.items() if c == h_conf and t != home_team
             }
             features["home_conf_win_pct"] = _filtered_wpct(home_team, home_conf_teams)
         if a_conf is not None:
             away_conf_teams = {
-                t for t, c in TEAM_CONFERENCE.items()
-                if c == a_conf and t != away_team
+                t for t, c in TEAM_CONFERENCE.items() if c == a_conf and t != away_team
             }
             features["away_conf_win_pct"] = _filtered_wpct(away_team, away_conf_teams)
 

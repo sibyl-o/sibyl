@@ -63,7 +63,9 @@ class HARModel:
             params0 = np.array([0.01, 0.3, 0.3, 0.3])
 
         result = minimize(
-            qlike_loss, params0, method="L-BFGS-B",
+            qlike_loss,
+            params0,
+            method="L-BFGS-B",
             bounds=[(1e-6, None)] * 4,
         )
         self._params = result.x
@@ -97,8 +99,8 @@ class HARModel:
         targets = []
         for t in range(start, n):
             rv_1d = rv[t - 1]
-            rv_5d = rv[t - 5:t].mean()
-            rv_22d = rv[t - 22:t].mean()
+            rv_5d = rv[t - 5 : t].mean()
+            rv_22d = rv[t - 22 : t].mean()
             rows.append([1.0, rv_1d, rv_5d, rv_22d])
             targets.append(rv[t])
 

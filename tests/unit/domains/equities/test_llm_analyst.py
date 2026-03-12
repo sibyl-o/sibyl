@@ -318,22 +318,24 @@ class TestClaudeAnalysis:
             analyst._client = mock_client
 
             # Mock Claude responses for 3 calls (filing, news, composite)
-            composite_json = json.dumps({
-                "management_quality": 0.75,
-                "moat_durability": 0.8,
-                "revenue_quality": 0.7,
-                "growth_trajectory": 0.65,
-                "risk_severity": 0.2,
-                "accounting_red_flags": 0.1,
-                "forward_guidance_confidence": 0.7,
-                "competitive_position_delta": 0.3,
-                "catalyst_present": True,
-                "catalyst_type": "earnings",
-                "sector_tailwind": 0.6,
-                "valuation_attractiveness": 0.55,
-                "overall_conviction": 0.72,
-                "reasoning": "Strong fundamentals with good growth.",
-            })
+            composite_json = json.dumps(
+                {
+                    "management_quality": 0.75,
+                    "moat_durability": 0.8,
+                    "revenue_quality": 0.7,
+                    "growth_trajectory": 0.65,
+                    "risk_severity": 0.2,
+                    "accounting_red_flags": 0.1,
+                    "forward_guidance_confidence": 0.7,
+                    "competitive_position_delta": 0.3,
+                    "catalyst_present": True,
+                    "catalyst_type": "earnings",
+                    "sector_tailwind": 0.6,
+                    "valuation_attractiveness": 0.55,
+                    "overall_conviction": 0.72,
+                    "reasoning": "Strong fundamentals with good growth.",
+                }
+            )
 
             mock_block = MagicMock()
             mock_block.text = composite_json
@@ -342,8 +344,11 @@ class TestClaudeAnalysis:
             mock_client.messages.create.return_value = mock_response
 
             result = analyst._run_claude_analysis(
-                "AAPL", "Filing text here", "News text here",
-                {"pe_ratio": 25}, "Apple Inc.",
+                "AAPL",
+                "Filing text here",
+                "News text here",
+                {"pe_ratio": 25},
+                "Apple Inc.",
             )
 
             assert result.management_quality == 0.75
@@ -440,10 +445,16 @@ class TestSignalClamping:
 
         # All 0-1 fields should be in range
         for field_name in [
-            "management_quality", "moat_durability", "revenue_quality",
-            "growth_trajectory", "risk_severity", "accounting_red_flags",
-            "forward_guidance_confidence", "sector_tailwind",
-            "valuation_attractiveness", "overall_conviction",
+            "management_quality",
+            "moat_durability",
+            "revenue_quality",
+            "growth_trajectory",
+            "risk_severity",
+            "accounting_red_flags",
+            "forward_guidance_confidence",
+            "sector_tailwind",
+            "valuation_attractiveness",
+            "overall_conviction",
         ]:
             val = getattr(result, field_name)
             assert 0.0 <= val <= 1.0, f"{field_name}={val} out of [0,1]"

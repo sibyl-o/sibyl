@@ -84,7 +84,6 @@ class ContractType(StrEnum):
     EQUITY_OPTION = "equity_option"
 
 
-
 # ---------------------------------------------------------------------------
 # Core dataclasses — all prices in cents (1-99)
 # ---------------------------------------------------------------------------

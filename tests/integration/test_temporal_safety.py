@@ -28,7 +28,9 @@ class TestTemporalSafety:
         """
         extractor = PlayFeatureExtractor(db)
         game_ids = extractor._get_recent_game_ids(
-            TEST_HOME, TEST_SEASON, TEST_WEEK,
+            TEST_HOME,
+            TEST_SEASON,
+            TEST_WEEK,
         )
         assert len(game_ids) > 0, "No recent game_ids found — can't test"
 
@@ -59,7 +61,10 @@ class TestTemporalSafety:
         """
         extractor = OpponentFeatureExtractor(db)
         features = extractor.extract(
-            TEST_HOME, TEST_AWAY, TEST_SEASON, TEST_WEEK,
+            TEST_HOME,
+            TEST_AWAY,
+            TEST_SEASON,
+            TEST_WEEK,
         )
         # Opponent features rely on the same _get_recent_game_ids pattern
         # but also compute DVOA adjustments across the season.
@@ -103,14 +108,12 @@ class TestTemporalSafety:
 
         max_season = int(df["season"].max())
         assert max_season <= 2024, (
-            f"Trainer query returned season {max_season} — "
-            f"should only include {seasons}"
+            f"Trainer query returned season {max_season} — should only include {seasons}"
         )
 
         min_season = int(df["season"].min())
         assert min_season >= 2022, (
-            f"Trainer query returned season {min_season} — "
-            f"should only include {seasons}"
+            f"Trainer query returned season {min_season} — should only include {seasons}"
         )
 
         # Verify all seasons are represented

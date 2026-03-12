@@ -229,12 +229,10 @@ def parse_orderbook_data(
     return OrderBook(
         contract_id=contract_id,
         yes_bids=[
-            OrderBookLevel(price_cents=price_converter(p), quantity=round(s))
-            for p, s in bids
+            OrderBookLevel(price_cents=price_converter(p), quantity=round(s)) for p, s in bids
         ],
         yes_asks=[
-            OrderBookLevel(price_cents=price_converter(p), quantity=round(s))
-            for p, s in asks
+            OrderBookLevel(price_cents=price_converter(p), quantity=round(s)) for p, s in asks
         ],
     )
 

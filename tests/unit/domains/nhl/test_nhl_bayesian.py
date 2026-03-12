@@ -15,19 +15,50 @@ from sibyl.learning.bayesian_expert import BayesianExpert
 # ---------------------------------------------------------------------------
 
 _NHL_TEAMS = [
-    "BOS", "TOR", "TBL", "FLA", "MTL", "OTT", "BUF", "DET",
-    "CAR", "NJD", "NYR", "NYI", "PHI", "PIT", "WSH", "CBJ",
-    "COL", "DAL", "MIN", "STL", "WPG", "NSH", "CHI", "ARI",
-    "VGK", "EDM", "CGY", "VAN", "SEA", "LAK", "SJS", "ANA",
+    "BOS",
+    "TOR",
+    "TBL",
+    "FLA",
+    "MTL",
+    "OTT",
+    "BUF",
+    "DET",
+    "CAR",
+    "NJD",
+    "NYR",
+    "NYI",
+    "PHI",
+    "PIT",
+    "WSH",
+    "CBJ",
+    "COL",
+    "DAL",
+    "MIN",
+    "STL",
+    "WPG",
+    "NSH",
+    "CHI",
+    "ARI",
+    "VGK",
+    "EDM",
+    "CGY",
+    "VAN",
+    "SEA",
+    "LAK",
+    "SJS",
+    "ANA",
 ]
 
 # Sample goalie IDs (NHL player IDs)
 _GOALIES = ["8478024", "8476883", "8479361", "8479406", "8479496"]
 
 _NHL_FEATURES = [
-    "home_goals_per_game", "away_goals_per_game",
-    "home_goals_against", "away_goals_against",
-    "home_pp_pct", "away_pp_pct",
+    "home_goals_per_game",
+    "away_goals_per_game",
+    "home_goals_against",
+    "away_goals_against",
+    "home_pp_pct",
+    "away_pp_pct",
 ]
 
 
@@ -71,6 +102,7 @@ def _make_features() -> dict[str, float]:
 # Tests
 # ---------------------------------------------------------------------------
 
+
 class TestNHLBayesianPredict:
     def test_predict_returns_probability(self):
         expert = _make_nhl_expert()
@@ -96,12 +128,8 @@ class TestNHLRandomEffects:
     def test_goalie_effects_are_larger(self):
         """Goalie effects should have larger variance (higher single-player impact)."""
         expert = _make_nhl_expert()
-        team_var = np.var([
-            np.mean(v) for v in expert.random_effects["home_team"].values()
-        ])
-        goalie_var = np.var([
-            np.mean(v) for v in expert.random_effects["goalie_home"].values()
-        ])
+        team_var = np.var([np.mean(v) for v in expert.random_effects["home_team"].values()])
+        goalie_var = np.var([np.mean(v) for v in expert.random_effects["goalie_home"].values()])
         # This depends on the seed but the generation uses σ=0.4 for goalies vs 0.25 for teams
         # So goalie variance of means should generally be larger
         # Not guaranteed for small N, so just check both are finite

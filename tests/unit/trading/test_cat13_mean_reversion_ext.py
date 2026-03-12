@@ -1,4 +1,5 @@
 """Tests for Category 13 mean reversion extensions."""
+
 from __future__ import annotations
 
 import pytest

@@ -43,8 +43,12 @@ class TestCPOFitted:
 
     def test_fitted_returns_prediction(self, fitted_cpo):
         snapshot = {
-            "vix": 0.5, "vix_change_7d": -0.1, "dxy": 0.2,
-            "yield_10y": 0.3, "yield_2y": 0.1, "hy_spread": -0.2,
+            "vix": 0.5,
+            "vix_change_7d": -0.1,
+            "dxy": 0.2,
+            "yield_10y": 0.3,
+            "yield_2y": 0.1,
+            "hy_spread": -0.2,
             "move_index": 0.0,
         }
         pred = fitted_cpo.predict(snapshot)
@@ -80,10 +84,12 @@ class TestCPOFitted:
             pred_orig = fitted_cpo.predict(snapshot)
             pred_loaded = loaded.predict(snapshot)
             assert pred_orig.min_edge_cents == pytest.approx(
-                pred_loaded.min_edge_cents, abs=0.01,
+                pred_loaded.min_edge_cents,
+                abs=0.01,
             )
             assert pred_orig.kelly_cap == pytest.approx(
-                pred_loaded.kelly_cap, abs=0.001,
+                pred_loaded.kelly_cap,
+                abs=0.001,
             )
 
 
@@ -99,7 +105,8 @@ class TestCPOConfig:
 
     def test_custom_bounds(self):
         config = CPOConfig(
-            min_edge_bounds=(5.0, 10.0), kelly_cap_bounds=(0.10, 0.30),
+            min_edge_bounds=(5.0, 10.0),
+            kelly_cap_bounds=(0.10, 0.30),
         )
         rng = np.random.RandomState(42)
         X = rng.randn(50, 7).astype(np.float32)

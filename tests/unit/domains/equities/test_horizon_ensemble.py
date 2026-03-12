@@ -25,13 +25,17 @@ def _mock_model_dirs(tmp_path: Path) -> dict[int, str]:
 
         features = ["feat_a", "feat_b", "feat_c"]
         (d / "feature_names.json").write_text(json.dumps(features))
-        (d / "metadata.json").write_text(json.dumps({
-            "metrics": {
-                "rank_ic": ic,
-                "rank_ic_std": ic_std,
-            },
-            "target_horizon_days": horizon,
-        }))
+        (d / "metadata.json").write_text(
+            json.dumps(
+                {
+                    "metrics": {
+                        "rank_ic": ic,
+                        "rank_ic_std": ic_std,
+                    },
+                    "target_horizon_days": horizon,
+                }
+            )
+        )
         dirs[horizon] = str(d)
     return dirs
 
@@ -152,25 +156,21 @@ class TestHorizonEnsemble:
         assert d["horizons"][21]["weight"] == 0.4
 
     @patch("xgboost.XGBRegressor")
-    def test_equal_weights_fallback(
-        self, mock_xgb_cls: MagicMock, tmp_path: Path
-    ) -> None:
+    def test_equal_weights_fallback(self, mock_xgb_cls: MagicMock, tmp_path: Path) -> None:
         """When IC std is zero or missing, use equal weights."""
         d = tmp_path / "model_21d"
         d.mkdir()
         (d / "model.json").write_text("{}")
         (d / "feature_names.json").write_text(json.dumps(["a"]))
-        (d / "metadata.json").write_text(json.dumps({
-            "metrics": {"rank_ic": 0.05, "rank_ic_std": 0.0}
-        }))
+        (d / "metadata.json").write_text(
+            json.dumps({"metrics": {"rank_ic": 0.05, "rank_ic_std": 0.0}})
+        )
 
         d2 = tmp_path / "model_5d"
         d2.mkdir()
         (d2 / "model.json").write_text("{}")
         (d2 / "feature_names.json").write_text(json.dumps(["a"]))
-        (d2 / "metadata.json").write_text(json.dumps({
-            "metrics": {"rank_ic": 0.03}
-        }))
+        (d2 / "metadata.json").write_text(json.dumps({"metrics": {"rank_ic": 0.03}}))
 
         mock_xgb_cls.return_value = MagicMock()
         ens = HorizonEnsemble.from_dirs({5: str(d2), 21: str(d)})

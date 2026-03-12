@@ -16,9 +16,7 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-ESPN_QBR_URL = (
-    "https://site.web.api.espn.com/apis/fitt/v3/sports/football/nfl/qbr"
-)
+ESPN_QBR_URL = "https://site.web.api.espn.com/apis/fitt/v3/sports/football/nfl/qbr"
 
 
 class QBRIngester:

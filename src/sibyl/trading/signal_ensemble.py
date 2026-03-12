@@ -100,7 +100,9 @@ class SignalEnsembleStrategy(TradingStrategy):
             if isinstance(result, Exception):
                 logger.warning(
                     "Child strategy %s raised on %s, skipping: %s",
-                    strat.name, contract_id, result,
+                    strat.name,
+                    contract_id,
+                    result,
                 )
             elif isinstance(result, list):
                 all_signals.extend(result)
@@ -177,7 +179,11 @@ class SignalEnsembleStrategy(TradingStrategy):
         )
 
     async def on_fill(
-        self, contract_id: str, side: str, price_cents: int, quantity: int,
+        self,
+        contract_id: str,
+        side: str,
+        price_cents: int,
+        quantity: int,
     ) -> None:
         """Delegate fill notifications to ALL child strategies."""
         for strat in self._strategies:
@@ -186,7 +192,8 @@ class SignalEnsembleStrategy(TradingStrategy):
             except Exception:
                 logger.warning(
                     "Child strategy %s raised on on_fill, skipping",
-                    strat.name, exc_info=True,
+                    strat.name,
+                    exc_info=True,
                 )
 
     async def on_start(self) -> None:

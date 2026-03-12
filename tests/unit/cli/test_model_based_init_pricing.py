@@ -29,8 +29,10 @@ class TestModelInitPrice:
         """If no model available, return 50."""
         registry = MagicMock()
         registry.parse_contract.return_value = ContractMetadata(
-            domain="weather", contract_type="daily_high",
-            raw_id="KXHIGH-26JAN15-CHI-T35", extra={},
+            domain="weather",
+            contract_type="daily_high",
+            raw_id="KXHIGH-26JAN15-CHI-T35",
+            extra={},
         )
         registry.get_model_for_contract.return_value = None
 
@@ -47,8 +49,10 @@ class TestModelInitPrice:
         """If model.predict() throws, return 50."""
         registry = MagicMock()
         registry.parse_contract.return_value = ContractMetadata(
-            domain="weather", contract_type="daily_high",
-            raw_id="KXHIGH-26JAN15-CHI-T35", extra={},
+            domain="weather",
+            contract_type="daily_high",
+            raw_id="KXHIGH-26JAN15-CHI-T35",
+            extra={},
         )
         model = MagicMock()
         model.predict.side_effect = RuntimeError("model load failed")
@@ -60,8 +64,10 @@ class TestModelInitPrice:
         """Price clamps to [1, 99] range."""
         registry = MagicMock()
         registry.parse_contract.return_value = ContractMetadata(
-            domain="crypto", contract_type="price_above",
-            raw_id="KXBTC-ABOVE", extra={},
+            domain="crypto",
+            contract_type="price_above",
+            raw_id="KXBTC-ABOVE",
+            extra={},
         )
         model = MagicMock()
         model.predict.return_value = 0.001  # Nearly zero
@@ -77,8 +83,10 @@ class TestModelInitPrice:
         # This test verifies model_init_price still works as a fallback.
         registry = MagicMock()
         registry.parse_contract.return_value = ContractMetadata(
-            domain="economics", contract_type="cpi",
-            raw_id="KXCPI-26FEB", extra={},
+            domain="economics",
+            contract_type="cpi",
+            raw_id="KXCPI-26FEB",
+            extra={},
         )
         model = MagicMock()
         model.predict.return_value = 0.62

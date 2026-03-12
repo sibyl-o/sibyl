@@ -33,8 +33,7 @@ class TestForecastErrorStd:
             assert _FORECAST_ERROR_STD[ind] > 0
 
     def test_expanded_indicators_present(self):
-        for ind in ["PPI", "ISM_MFG", "ISM_SVC", "HOUSING",
-                     "CONSUMER_CONF", "JOBLESS", "DURABLE"]:
+        for ind in ["PPI", "ISM_MFG", "ISM_SVC", "HOUSING", "CONSUMER_CONF", "JOBLESS", "DURABLE"]:
             assert ind in _FORECAST_ERROR_STD
             assert _FORECAST_ERROR_STD[ind] > 0
 
@@ -151,7 +150,12 @@ class TestRevisionDirection:
 class TestParseFmpEvents:
     def test_parse_matching_event(self):
         events = [
-            {"event": "Consumer Price Index (CPI)", "country": "US", "estimate": 3.2, "previous": 3.1},
+            {
+                "event": "Consumer Price Index (CPI)",
+                "country": "US",
+                "estimate": 3.2,
+                "previous": 3.1,
+            },
         ]
         result = ConsensusFetcher._parse_fmp_events("CPI", events, ["CPI", "Consumer Price Index"])
         assert result is not None
@@ -196,11 +200,17 @@ class TestParseFmpEvents:
 
     def test_parse_ppi_event(self):
         events = [
-            {"event": "Producer Price Index (PPI)", "country": "US",
-             "estimate": 2.5, "previous": 2.3},
+            {
+                "event": "Producer Price Index (PPI)",
+                "country": "US",
+                "estimate": 2.5,
+                "previous": 2.3,
+            },
         ]
         result = ConsensusFetcher._parse_fmp_events(
-            "PPI", events, ["PPI", "Producer Price Index"],
+            "PPI",
+            events,
+            ["PPI", "Producer Price Index"],
         )
         assert result is not None
         assert result.estimate == 2.5
@@ -208,22 +218,29 @@ class TestParseFmpEvents:
 
     def test_parse_ism_manufacturing(self):
         events = [
-            {"event": "ISM Manufacturing PMI", "country": "US",
-             "estimate": 52.0, "previous": 51.5},
+            {"event": "ISM Manufacturing PMI", "country": "US", "estimate": 52.0, "previous": 51.5},
         ]
         result = ConsensusFetcher._parse_fmp_events(
-            "ISM_MFG", events, ["ISM Manufacturing", "ISM Manufacturing PMI"],
+            "ISM_MFG",
+            events,
+            ["ISM Manufacturing", "ISM Manufacturing PMI"],
         )
         assert result is not None
         assert result.estimate == 52.0
 
     def test_parse_jobless_claims(self):
         events = [
-            {"event": "Initial Jobless Claims", "country": "US",
-             "estimate": 220.0, "previous": 215.0},
+            {
+                "event": "Initial Jobless Claims",
+                "country": "US",
+                "estimate": 220.0,
+                "previous": 215.0,
+            },
         ]
         result = ConsensusFetcher._parse_fmp_events(
-            "JOBLESS", events, ["Initial Jobless Claims", "Jobless Claims"],
+            "JOBLESS",
+            events,
+            ["Initial Jobless Claims", "Jobless Claims"],
         )
         assert result is not None
         assert result.estimate == 220.0

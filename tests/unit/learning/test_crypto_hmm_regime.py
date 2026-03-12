@@ -23,13 +23,16 @@ def _make_4h_data(n: int = 500, seed: int = 42) -> pd.DataFrame:
     returns = rng.normal(0.0005, 0.015, n)
     close = 50000 * np.exp(np.cumsum(returns))
     volume = rng.lognormal(10, 1, n)
-    return pd.DataFrame({
-        "open": close * (1 - rng.uniform(0, 0.01, n)),
-        "high": close * (1 + rng.uniform(0, 0.02, n)),
-        "low": close * (1 - rng.uniform(0, 0.02, n)),
-        "close": close,
-        "volume": volume,
-    }, index=dates)
+    return pd.DataFrame(
+        {
+            "open": close * (1 - rng.uniform(0, 0.01, n)),
+            "high": close * (1 + rng.uniform(0, 0.02, n)),
+            "low": close * (1 - rng.uniform(0, 0.02, n)),
+            "close": close,
+            "volume": volume,
+        },
+        index=dates,
+    )
 
 
 class TestFit:
@@ -126,13 +129,16 @@ class TestAggregate4H:
     def test_resample_1h_to_4h(self) -> None:
         dates = pd.date_range("2025-01-01", periods=24, freq="1h")
         rng = np.random.RandomState(42)
-        df_1h = pd.DataFrame({
-            "open": rng.uniform(50000, 51000, 24),
-            "high": rng.uniform(51000, 52000, 24),
-            "low": rng.uniform(49000, 50000, 24),
-            "close": rng.uniform(50000, 51000, 24),
-            "volume": rng.uniform(100, 1000, 24),
-        }, index=dates)
+        df_1h = pd.DataFrame(
+            {
+                "open": rng.uniform(50000, 51000, 24),
+                "high": rng.uniform(51000, 52000, 24),
+                "low": rng.uniform(49000, 50000, 24),
+                "close": rng.uniform(50000, 51000, 24),
+                "volume": rng.uniform(100, 1000, 24),
+            },
+            index=dates,
+        )
 
         df_4h = CryptoHMMRegime.aggregate_to_4h(df_1h)
         assert len(df_4h) == 6  # 24 hours / 4 = 6 bars
@@ -141,13 +147,16 @@ class TestAggregate4H:
 
     def test_volume_summed(self) -> None:
         dates = pd.date_range("2025-01-01", periods=8, freq="1h")
-        df_1h = pd.DataFrame({
-            "open": [100] * 8,
-            "high": [105] * 8,
-            "low": [95] * 8,
-            "close": [102] * 8,
-            "volume": [10.0] * 8,
-        }, index=dates)
+        df_1h = pd.DataFrame(
+            {
+                "open": [100] * 8,
+                "high": [105] * 8,
+                "low": [95] * 8,
+                "close": [102] * 8,
+                "volume": [10.0] * 8,
+            },
+            index=dates,
+        )
         df_4h = CryptoHMMRegime.aggregate_to_4h(df_1h)
         assert df_4h["volume"].iloc[0] == 40.0  # 4 * 10
 

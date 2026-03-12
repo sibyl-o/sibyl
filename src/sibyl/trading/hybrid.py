@@ -213,28 +213,36 @@ class HybridStrategy(TradingStrategy):
         # Route based on edge magnitude
         if abs(edge_cents) >= self._config.directional_edge_cents:
             signals = self._directional_signal(
-                contract_id, fair_value_cents, edge_cents,
-                market_price_cents, confidence, prediction,
+                contract_id,
+                fair_value_cents,
+                edge_cents,
+                market_price_cents,
+                confidence,
+                prediction,
             )
             if signals:
                 self._stats["directional_signals"] += len(signals)
                 logger.info(
                     "HYBRID directional: %s edge=%d fv=%.1f mkt=%d",
-                    contract_id, edge_cents, fair_value_cents, market_price_cents,
+                    contract_id,
+                    edge_cents,
+                    fair_value_cents,
+                    market_price_cents,
                 )
             return signals
         else:
             self._mm.set_fair_value(contract_id, fair_value_cents, confidence)
             signals = await self._mm.on_market_data(
-                contract_id, market_data, orderbook, positions=positions,
+                contract_id,
+                market_data,
+                orderbook,
+                positions=positions,
             )
             if signals:
                 self._stats["mm_signals"] += len(signals)
             return signals
 
-    async def on_fill(
-        self, contract_id: str, side: str, price_cents: int, quantity: int
-    ) -> None:
+    async def on_fill(self, contract_id: str, side: str, price_cents: int, quantity: int) -> None:
         """Forward fills to MM for inventory tracking."""
         await self._mm.on_fill(contract_id, side, price_cents, quantity)
 
@@ -374,7 +382,8 @@ class HybridStrategy(TradingStrategy):
         meta_prob = 1.0
         if self._config.use_meta_labeling and self._meta_classifier is not None:
             meta_prob = self._compute_meta_prob(
-                prediction.full_output, market_price_cents,
+                prediction.full_output,
+                market_price_cents,
             )
             if meta_prob < self._config.min_meta_prob:
                 return []
@@ -392,7 +401,9 @@ class HybridStrategy(TradingStrategy):
 
         # Kelly sizing (bounded Kelly with shrinkage)
         quantity = self._compute_quantity(
-            effective_prob, price_cents, meta_prob,
+            effective_prob,
+            price_cents,
+            meta_prob,
             full_output=full_out,
         )
         if quantity <= 0:
@@ -417,9 +428,7 @@ class HybridStrategy(TradingStrategy):
     # Helpers
     # ------------------------------------------------------------------
 
-    def _get_market_price(
-        self, market_data: MarketData, orderbook: OrderBook | None
-    ) -> int | None:
+    def _get_market_price(self, market_data: MarketData, orderbook: OrderBook | None) -> int | None:
         if orderbook is not None and orderbook.mid_price_cents is not None:
             return int(orderbook.mid_price_cents)
         if market_data.last_price_cents and 1 <= market_data.last_price_cents <= 99:
@@ -428,9 +437,7 @@ class HybridStrategy(TradingStrategy):
             return market_data.yes_ask_cents
         return None
 
-    def _compute_meta_prob(
-        self, full_output: dict[str, Any], market_price_cents: int
-    ) -> float:
+    def _compute_meta_prob(self, full_output: dict[str, Any], market_price_cents: int) -> float:
         if self._meta_classifier is None:
             return 1.0
 
@@ -472,7 +479,9 @@ class HybridStrategy(TradingStrategy):
         prob_upper = full_output.get("prob_upper") if full_output else None
         if prob_lower is not None and prob_upper is not None:
             kelly_raw = self._bayesian_kelly(
-                float(prob_lower), float(prob_upper), c,
+                float(prob_lower),
+                float(prob_upper),
+                c,
             )
         else:
             kelly_raw = DirectionalStrategy._bounded_kelly(p, c)
@@ -515,7 +524,9 @@ class HybridStrategy(TradingStrategy):
 
     @staticmethod
     def _bayesian_kelly(
-        p_lower: float, p_upper: float, market_prob: float,
+        p_lower: float,
+        p_upper: float,
+        market_prob: float,
         n_points: int = 50,
     ) -> float:
         """Kelly fraction integrated over Venn-ABERS interval.

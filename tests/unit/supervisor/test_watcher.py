@@ -11,8 +11,17 @@ from sibyl.supervisor.state import SupervisorState
 from sibyl.supervisor.watcher import SupervisorWatcher, _load_paper_states
 
 
-def _write_paper_state(data_dir, filename, *, equity=100_000, initial=100_000,
-                       trades=10, wins=5, positions=None, kill_switch=False):
+def _write_paper_state(
+    data_dir,
+    filename,
+    *,
+    equity=100_000,
+    initial=100_000,
+    trades=10,
+    wins=5,
+    positions=None,
+    kill_switch=False,
+):
     """Helper to write a paper state file."""
     state = {
         "initial_equity_cents": initial,
@@ -52,14 +61,12 @@ class TestLoadPaperStates:
         assert len(metrics) == 0
 
     def test_drawdown_calculation(self, tmp_path):
-        _write_paper_state(tmp_path, "paper_crypto_state.json",
-                          equity=85_000, initial=100_000)
+        _write_paper_state(tmp_path, "paper_crypto_state.json", equity=85_000, initial=100_000)
         metrics = _load_paper_states(tmp_path)
         assert abs(metrics["crypto"]["drawdown_pct"] - 0.15) < 0.001
 
     def test_win_rate(self, tmp_path):
-        _write_paper_state(tmp_path, "paper_nfl_state.json",
-                          trades=20, wins=12)
+        _write_paper_state(tmp_path, "paper_nfl_state.json", trades=20, wins=12)
         metrics = _load_paper_states(tmp_path)
         assert abs(metrics["nfl"]["win_rate"] - 0.6) < 0.001
 
@@ -101,15 +108,17 @@ class TestSupervisorWatcher:
         # Write settlements where model is wrong every time
         events = []
         for i in range(10):
-            events.append({
-                "contract_id": f"test_{i}",
-                "predicted_prob": 0.8,
-                "outcome": False,
-                "realized_pnl_cents": -50,
-                "side": "yes",
-                "domain": "crypto",
-                "settled_at": f"2026-03-0{min(i+1, 9)}T00:00:00+00:00",
-            })
+            events.append(
+                {
+                    "contract_id": f"test_{i}",
+                    "predicted_prob": 0.8,
+                    "outcome": False,
+                    "realized_pnl_cents": -50,
+                    "side": "yes",
+                    "domain": "crypto",
+                    "settled_at": f"2026-03-0{min(i + 1, 9)}T00:00:00+00:00",
+                }
+            )
         _write_settlements(tmp_path, events)
 
         watcher = SupervisorWatcher(config=config, data_dir=str(tmp_path))
@@ -140,9 +149,15 @@ class TestSupervisorWatcher:
 
         # Bad settlements
         events = [
-            {"contract_id": f"t_{i}", "predicted_prob": 0.8, "outcome": False,
-             "realized_pnl_cents": -50, "side": "yes", "domain": "crypto",
-             "settled_at": "2026-03-01T00:00:00+00:00"}
+            {
+                "contract_id": f"t_{i}",
+                "predicted_prob": 0.8,
+                "outcome": False,
+                "realized_pnl_cents": -50,
+                "side": "yes",
+                "domain": "crypto",
+                "settled_at": "2026-03-01T00:00:00+00:00",
+            }
             for i in range(10)
         ]
         _write_settlements(tmp_path, events)
@@ -164,8 +179,7 @@ class TestSupervisorWatcher:
             dry_run=True,
         )
         # 20% drawdown
-        _write_paper_state(tmp_path, "paper_crypto_state.json",
-                          equity=80_000, initial=100_000)
+        _write_paper_state(tmp_path, "paper_crypto_state.json", equity=80_000, initial=100_000)
 
         watcher = SupervisorWatcher(config=config, data_dir=str(tmp_path))
         summary = watcher.run_cycle()

@@ -18,9 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 # Expected patterns for Kalshi NFL contracts
-_WIN_PATTERN = re.compile(
-    r"KXNFL-(\d{2})-WIN-([A-Z]{2,3})$", re.IGNORECASE
-)
+_WIN_PATTERN = re.compile(r"KXNFL-(\d{2})-WIN-([A-Z]{2,3})$", re.IGNORECASE)
 _SPREAD_PATTERN = re.compile(
     r"KXNFL-(\d{2})-SPREAD-([A-Z]{2,3})-([A-Z]{2,3})-([\d.+-]+)$",
     re.IGNORECASE,
@@ -83,8 +81,10 @@ def parse_contract_id(contract_id: str) -> ParsedContract | None:
         year = 2000 + int(m.group(1))
         team = m.group(2).upper()
         return ParsedContract(
-            contract_type="win", season=year,
-            home_team=team, away_team="",
+            contract_type="win",
+            season=year,
+            home_team=team,
+            away_team="",
         )
 
     m = _SPREAD_PATTERN.match(contract_id)
@@ -94,8 +94,11 @@ def parse_contract_id(contract_id: str) -> ParsedContract | None:
         away = m.group(3).upper()
         line = float(m.group(4))
         return ParsedContract(
-            contract_type="spread", season=year,
-            home_team=home, away_team=away, line=line,
+            contract_type="spread",
+            season=year,
+            home_team=home,
+            away_team=away,
+            line=line,
         )
 
     m = _TOTAL_PATTERN.match(contract_id)
@@ -105,16 +108,17 @@ def parse_contract_id(contract_id: str) -> ParsedContract | None:
         away = m.group(3).upper()
         line = float(m.group(4))
         return ParsedContract(
-            contract_type="total", season=year,
-            home_team=home, away_team=away, line=line,
+            contract_type="total",
+            season=year,
+            home_team=home,
+            away_team=away,
+            line=line,
         )
 
     return None
 
 
-def contract_probability(
-    parsed: ParsedContract, result: dict[str, Any]
-) -> float | None:
+def contract_probability(parsed: ParsedContract, result: dict[str, Any]) -> float | None:
     """Convert a legacy model result dict to probability for a contract type."""
     if parsed.contract_type == "win":
         return float(result.get("home_win_probability", 0.5))

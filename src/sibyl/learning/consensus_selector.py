@@ -99,9 +99,7 @@ class ConsensusFeatureSelector:
 
         n_samples, n_features = X.shape
         if n_features != len(feature_names):
-            raise ValueError(
-                f"X has {n_features} columns but {len(feature_names)} feature names"
-            )
+            raise ValueError(f"X has {n_features} columns but {len(feature_names)} feature names")
 
         rng = np.random.default_rng(self._random_state)
         subsample_size = max(1, int(n_samples * self._subsample_frac))
@@ -156,14 +154,11 @@ class ConsensusFeatureSelector:
         consensus_scores = vote_counts / self._n_models
         mean_importance = importance_accum / self._n_models
 
-        scores_dict = {
-            f: float(consensus_scores[i]) for i, f in enumerate(feature_names)
-        }
+        scores_dict = {f: float(consensus_scores[i]) for i, f in enumerate(feature_names)}
 
         # Select features meeting threshold
         selected = [
-            f for i, f in enumerate(feature_names)
-            if consensus_scores[i] >= self._threshold
+            f for i, f in enumerate(feature_names) if consensus_scores[i] >= self._threshold
         ]
 
         # Sort selected by mean importance (descending) for deterministic order
@@ -171,8 +166,11 @@ class ConsensusFeatureSelector:
 
         logger.info(
             "Consensus: %d/%d features selected (threshold=%.2f, %d models, top-%.0f%%)",
-            len(selected), n_features, self._threshold,
-            self._n_models, self._rank_cutoff_pct * 100,
+            len(selected),
+            n_features,
+            self._threshold,
+            self._n_models,
+            self._rank_cutoff_pct * 100,
         )
 
         return ConsensusResult(

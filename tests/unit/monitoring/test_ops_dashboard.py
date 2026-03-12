@@ -81,14 +81,20 @@ def _write_trades_jsonl(log_dir: Path, events: list[dict]) -> Path:
 class TestReadPaperStates:
     def test_reads_valid_states(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(
-            project_root / "data", 11,
-            cash_cents=1_050_000, realized_pnl_cents=50_000,
-            trade_count=100, winning_trades=60,
+            project_root / "data",
+            11,
+            cash_cents=1_050_000,
+            realized_pnl_cents=50_000,
+            trade_count=100,
+            winning_trades=60,
         )
         _write_paper_state(
-            project_root / "data", 12,
-            cash_cents=980_000, realized_pnl_cents=-20_000,
-            trade_count=50, winning_trades=20,
+            project_root / "data",
+            12,
+            cash_cents=980_000,
+            realized_pnl_cents=-20_000,
+            trade_count=50,
+            winning_trades=20,
         )
 
         states = reader.read_paper_states()
@@ -124,10 +130,16 @@ class TestReadPaperStates:
 class TestReadTradeLog:
     def test_reads_jsonl(self, reader: DashboardDataReader, project_root: Path):
         events = [
-            {"timestamp": "2026-02-28T01:00:00+00:00", "event": "signal",
-             "data": {"contract_id": "C1"}},
-            {"timestamp": "2026-02-28T02:00:00+00:00", "event": "fill",
-             "data": {"contract_id": "C1"}},
+            {
+                "timestamp": "2026-02-28T01:00:00+00:00",
+                "event": "signal",
+                "data": {"contract_id": "C1"},
+            },
+            {
+                "timestamp": "2026-02-28T02:00:00+00:00",
+                "event": "fill",
+                "data": {"contract_id": "C1"},
+            },
         ]
         _write_trades_jsonl(project_root / "logs" / "trading", events)
 
@@ -153,8 +165,11 @@ class TestReadTradeLog:
         v11_dir = project_root / "logs" / "trading_v11"
         v11_dir.mkdir()
         events = [
-            {"timestamp": "2026-02-28T01:00:00+00:00", "event": "fill",
-             "data": {"contract_id": "VERSIONTEST"}},
+            {
+                "timestamp": "2026-02-28T01:00:00+00:00",
+                "event": "fill",
+                "data": {"contract_id": "VERSIONTEST"},
+            },
         ]
         _write_trades_jsonl(v11_dir, events)
 
@@ -234,6 +249,7 @@ class TestReadIpcStatus:
         path.write_text("{}")
         # Backdate mtime by 10 minutes
         import os
+
         old_time = time.time() - 600
         os.utime(path, (old_time, old_time))
 
@@ -265,14 +281,22 @@ class TestReadExperiments:
 class TestReadResearch:
     def test_aggregates_categories(self, reader: DashboardDataReader, project_root: Path):
         cat_dir = project_root / "research" / "categories"
-        (cat_dir / "monitoring.json").write_text(json.dumps({
-            "item-a": {"status": "implemented"},
-            "item-b": {"status": "proposed"},
-            "item-c": {"status": "implemented"},
-        }))
-        (cat_dir / "drift.json").write_text(json.dumps({
-            "item-d": {"status": "implemented"},
-        }))
+        (cat_dir / "monitoring.json").write_text(
+            json.dumps(
+                {
+                    "item-a": {"status": "implemented"},
+                    "item-b": {"status": "proposed"},
+                    "item-c": {"status": "implemented"},
+                }
+            )
+        )
+        (cat_dir / "drift.json").write_text(
+            json.dumps(
+                {
+                    "item-d": {"status": "implemented"},
+                }
+            )
+        )
 
         result = reader.read_research()
         assert result["total"] == 4
@@ -445,8 +469,13 @@ class TestAPI:
         eq_dir.mkdir(parents=True)
         state = {
             "positions": [
-                {"ticker": "AAPL", "shares": 10, "cost_basis_cents": 17500,
-                 "current_price_cents": 18000, "pnl_cents": 5000},
+                {
+                    "ticker": "AAPL",
+                    "shares": 10,
+                    "cost_basis_cents": 17500,
+                    "current_price_cents": 18000,
+                    "pnl_cents": 5000,
+                },
             ],
             "total_value_cents": 180000,
             "pnl_cents": 5000,
@@ -565,7 +594,8 @@ class TestReadAllocation:
 class TestUniversalDiscovery:
     def test_discovers_economics_state(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(
-            project_root / "data", 0,
+            project_root / "data",
+            0,
             filename="paper_economics_state.json",
             trade_count=12,
         )
@@ -577,7 +607,8 @@ class TestUniversalDiscovery:
 
     def test_discovers_nhl_state(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(
-            project_root / "data", 0,
+            project_root / "data",
+            0,
             filename="paper_nhl_state.json",
             trade_count=30,
         )
@@ -588,7 +619,8 @@ class TestUniversalDiscovery:
 
     def test_discovers_vrp_state(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(
-            project_root / "data", 0,
+            project_root / "data",
+            0,
             filename="paper_vrp_state.json",
             signals_generated=5,
             last_vix=23.5,
@@ -647,13 +679,15 @@ class TestUniversalDiscovery:
         _write_paper_state(project_root / "data", 11, trade_count=100)
         # Economics domain
         _write_paper_state(
-            project_root / "data", 0,
+            project_root / "data",
+            0,
             filename="paper_economics_state.json",
             trade_count=20,
         )
         # VRP domain
         _write_paper_state(
-            project_root / "data", 0,
+            project_root / "data",
+            0,
             filename="paper_vrp_state.json",
             trade_count=5,
         )
@@ -666,7 +700,8 @@ class TestUniversalDiscovery:
         self, reader: DashboardDataReader, project_root: Path
     ):
         _write_paper_state(
-            project_root / "data", 0,
+            project_root / "data",
+            0,
             filename="paper_economics_state.json",
             kill_switch={"triggered": True, "peak_equity_cents": 1_000_000},
         )
@@ -678,7 +713,8 @@ class TestUniversalDiscovery:
         self, reader: DashboardDataReader, project_root: Path
     ):
         _write_paper_state(
-            project_root / "data", 0,
+            project_root / "data",
+            0,
             filename="paper_nhl_state.json",
             kill_switch={"active": True},
         )
@@ -686,11 +722,10 @@ class TestUniversalDiscovery:
         nhl = [s for s in states if s["domain"] == "nhl"]
         assert nhl[0]["kill_switch_active"] is True
 
-    def test_kill_switch_not_triggered(
-        self, reader: DashboardDataReader, project_root: Path
-    ):
+    def test_kill_switch_not_triggered(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(
-            project_root / "data", 11,
+            project_root / "data",
+            11,
             kill_switch={"triggered": False},
         )
         states = reader.read_paper_states()
@@ -714,7 +749,8 @@ class TestUniversalDiscovery:
         self, reader: DashboardDataReader, project_root: Path
     ):
         _write_paper_state(
-            project_root / "data", 0,
+            project_root / "data",
+            0,
             filename="paper_state_weather_v2.json",
         )
         states = reader.read_paper_states()
@@ -723,7 +759,8 @@ class TestUniversalDiscovery:
     def test_status_includes_by_domain(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(project_root / "data", 11, realized_pnl_cents=5000, trade_count=10)
         _write_paper_state(
-            project_root / "data", 0,
+            project_root / "data",
+            0,
             filename="paper_economics_state.json",
             realized_pnl_cents=2000,
             trade_count=5,
@@ -735,7 +772,8 @@ class TestUniversalDiscovery:
 
     def test_mm_economics_extras(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(
-            project_root / "data", 0,
+            project_root / "data",
+            0,
             filename="paper_mm_economics_state.json",
             quotes_generated=10,
             total_fills=4,
@@ -752,7 +790,8 @@ class TestUniversalDiscovery:
 
     def test_weather_fx_extras(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(
-            project_root / "data", 0,
+            project_root / "data",
+            0,
             filename="paper_weather_fx_state.json",
             signals_generated=481,
             contracts_scanned=483,
@@ -804,7 +843,8 @@ class TestProcessHealth:
     def test_alive_count(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(project_root / "data", 11)
         _write_paper_state(
-            project_root / "data", 0,
+            project_root / "data",
+            0,
             filename="paper_economics_state.json",
         )
         result = reader.read_process_health()
@@ -854,9 +894,7 @@ class TestDataFreshness:
         p = project_root / "models" / "registry.json"
         p.write_text("{}")
         result = reader.read_data_freshness()
-        registry_entry = next(
-            (s for s in result["sources"] if s["name"] == "Model Registry"), None
-        )
+        registry_entry = next((s for s in result["sources"] if s["name"] == "Model Registry"), None)
         assert registry_entry is not None
         assert registry_entry["exists"] is True
         assert registry_entry["stale"] is False
@@ -867,18 +905,14 @@ class TestDataFreshness:
         old_time = time.time() - 700_000  # ~8 days
         os.utime(p, (old_time, old_time))
         result = reader.read_data_freshness()
-        registry_entry = next(
-            (s for s in result["sources"] if s["name"] == "Model Registry"), None
-        )
+        registry_entry = next((s for s in result["sources"] if s["name"] == "Model Registry"), None)
         assert registry_entry is not None
         assert registry_entry["stale"] is True
 
     def test_missing_file(self, reader: DashboardDataReader):
         result = reader.read_data_freshness()
         # BTC parquet won't exist in tmp_path
-        btc_entry = next(
-            (s for s in result["sources"] if s["name"] == "BTC OHLCV (1h)"), None
-        )
+        btc_entry = next((s for s in result["sources"] if s["name"] == "BTC OHLCV (1h)"), None)
         assert btc_entry is not None
         assert btc_entry["exists"] is False
         assert btc_entry["stale"] is True
@@ -937,7 +971,8 @@ class TestAPINew:
     def test_trading_domain_status_fallback(self, client, project_root: Path):
         """Domain-specific traders get model status from domain when version key misses."""
         _write_paper_state(
-            project_root / "data", 0,
+            project_root / "data",
+            0,
             filename="paper_economics_state.json",
             trade_count=5,
         )

@@ -95,18 +95,16 @@ class VolArbScanner:
                     spread = row.get(vrp_col)
                     if spread is not None and not np.isnan(spread):
                         if spread > min_vrp:
-                            zscore = (
-                                (spread - vrp_mean) / vrp_std
-                                if vrp_std > 0
-                                else 0.0
+                            zscore = (spread - vrp_mean) / vrp_std if vrp_std > 0 else 0.0
+                            opportunities.append(
+                                {
+                                    "ticker": ticker,
+                                    "signal": "high_vrp",
+                                    "value": round(float(spread), 4),
+                                    "zscore": round(float(zscore), 2),
+                                    "description": f"VRP {spread:.1%} (sell vol)",
+                                }
                             )
-                            opportunities.append({
-                                "ticker": ticker,
-                                "signal": "high_vrp",
-                                "value": round(float(spread), 4),
-                                "zscore": round(float(zscore), 2),
-                                "description": f"VRP {spread:.1%} (sell vol)",
-                            })
 
         # 2. Skew dislocations
         skew_col = "iv_skew_25d"
@@ -121,13 +119,15 @@ class VolArbScanner:
                         zscore = (s - skew_mean) / skew_std
                         if abs(zscore) > min_skew_zscore:
                             direction = "put skew rich" if zscore > 0 else "call skew rich"
-                            opportunities.append({
-                                "ticker": ticker,
-                                "signal": "skew_dislocation",
-                                "value": round(float(s), 4),
-                                "zscore": round(float(zscore), 2),
-                                "description": f"{direction} (z={zscore:.1f})",
-                            })
+                            opportunities.append(
+                                {
+                                    "ticker": ticker,
+                                    "signal": "skew_dislocation",
+                                    "value": round(float(s), 4),
+                                    "zscore": round(float(zscore), 2),
+                                    "description": f"{direction} (z={zscore:.1f})",
+                                }
+                            )
 
         # 3. Term structure anomalies (inverted)
         term_col = "iv_term_slope"
@@ -137,13 +137,15 @@ class VolArbScanner:
                 for ticker, row in latest_features.iterrows():
                     t = row.get(term_col)
                     if t is not None and not np.isnan(t) and t < -0.1:
-                        opportunities.append({
-                            "ticker": ticker,
-                            "signal": "inverted_term",
-                            "value": round(float(t), 4),
-                            "zscore": 0.0,
-                            "description": f"Inverted term structure ({t:.1%})",
-                        })
+                        opportunities.append(
+                            {
+                                "ticker": ticker,
+                                "signal": "inverted_term",
+                                "value": round(float(t), 4),
+                                "zscore": 0.0,
+                                "description": f"Inverted term structure ({t:.1%})",
+                            }
+                        )
 
         # 4. OCaml DX vol arb output (if available)
         dx_opps = self._read_dx_vol_arb()
@@ -172,9 +174,7 @@ class VolArbScanner:
                 return pd.DataFrame()
         return pd.DataFrame()
 
-    def _get_latest_features(
-        self, all_data: dict[str, pd.DataFrame]
-    ) -> pd.DataFrame:
+    def _get_latest_features(self, all_data: dict[str, pd.DataFrame]) -> pd.DataFrame:
         """Extract latest row from each ticker into a cross-sectional frame."""
         rows = {}
         for ticker, df in all_data.items():
@@ -198,17 +198,19 @@ class VolArbScanner:
 
             opportunities = []
             if abs(vol_arb.mean_zscore) > 1.5:
-                opportunities.append({
-                    "ticker": "DX_AGGREGATE",
-                    "signal": "dx_vol_arb",
-                    "value": round(vol_arb.mean_zscore, 4),
-                    "zscore": round(vol_arb.net_skew, 2),
-                    "description": (
-                        f"OCaml SVI: mean|z|={vol_arb.mean_zscore:.2f}, "
-                        f"skew={vol_arb.net_skew:.2f}, "
-                        f"{vol_arb.n_expiries} expiries"
-                    ),
-                })
+                opportunities.append(
+                    {
+                        "ticker": "DX_AGGREGATE",
+                        "signal": "dx_vol_arb",
+                        "value": round(vol_arb.mean_zscore, 4),
+                        "zscore": round(vol_arb.net_skew, 2),
+                        "description": (
+                            f"OCaml SVI: mean|z|={vol_arb.mean_zscore:.2f}, "
+                            f"skew={vol_arb.net_skew:.2f}, "
+                            f"{vol_arb.n_expiries} expiries"
+                        ),
+                    }
+                )
             return opportunities
         except Exception:
             return []

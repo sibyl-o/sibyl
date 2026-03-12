@@ -243,9 +243,7 @@ class TestDiffusionForecaster:
         assert (tmp_path / "diffusion" / "config.json").exists()
 
         # Verify config contents
-        config_data = json.loads(
-            (tmp_path / "diffusion" / "config.json").read_text()
-        )
+        config_data = json.loads((tmp_path / "diffusion" / "config.json").read_text())
         assert config_data["input_dim"] == 5
         assert config_data["hidden_dim"] == 16
         assert config_data["n_diffusion_steps"] == 10
@@ -319,7 +317,10 @@ class TestDiffusionTrainer:
         df["label"] = np.random.rand(n_rows)
 
         X_seq, y_seq = trainer._build_sequences(
-            df, [f"f{i}" for i in range(n_features)], "label", lookback,
+            df,
+            [f"f{i}" for i in range(n_features)],
+            "label",
+            lookback,
         )
 
         expected_n = n_rows - lookback
@@ -332,12 +333,16 @@ class TestDiffusionTrainer:
 
         trainer = DiffusionTrainer()
         df = pd.DataFrame(
-            np.random.randn(5, 3), columns=["f0", "f1", "f2"],
+            np.random.randn(5, 3),
+            columns=["f0", "f1", "f2"],
         )
         df["label"] = np.random.rand(5)
 
         X_seq, y_seq = trainer._build_sequences(
-            df, ["f0", "f1", "f2"], "label", lookback=10,
+            df,
+            ["f0", "f1", "f2"],
+            "label",
+            lookback=10,
         )
         assert X_seq.shape[0] == 0
         assert y_seq.shape[0] == 0
@@ -352,7 +357,8 @@ class TestDiffusionTrainer:
         feature_cols = [f"f{i}" for i in range(n_features)]
 
         df = pd.DataFrame(
-            np.random.randn(n_rows, n_features), columns=feature_cols,
+            np.random.randn(n_rows, n_features),
+            columns=feature_cols,
         )
         df["label"] = np.random.rand(n_rows)
         df["as_of"] = pd.date_range("2024-01-01", periods=n_rows, freq="h")

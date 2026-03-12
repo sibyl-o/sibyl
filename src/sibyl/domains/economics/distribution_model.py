@@ -28,9 +28,9 @@ from dataclasses import dataclass
 class IndicatorDistribution:
     """Parametric distribution for a single indicator."""
 
-    indicator: str       # CPI, GDP, PAYROLLS, RATE_CUTS
-    mu: float            # Location (mean estimate)
-    sigma: float         # Scale (uncertainty / forecast error std)
+    indicator: str  # CPI, GDP, PAYROLLS, RATE_CUTS
+    mu: float  # Location (mean estimate)
+    sigma: float  # Scale (uncertainty / forecast error std)
     dist_type: str = "normal"  # "normal" or "poisson"
 
     def __post_init__(self) -> None:
@@ -41,13 +41,13 @@ class IndicatorDistribution:
 # Historical forecast error standard deviations from BLS/BEA data.
 # These calibrate the width of the predictive distribution.
 _DEFAULT_SIGMA: dict[str, float] = {
-    "CPI": 0.12,         # CPI YoY% — typical forecast miss ~12bp
-    "GDP": 1.0,          # GDP QoQ% annualized — typical miss ~100bp
-    "PAYROLLS": 80.0,    # NFP thousands — typical miss ~80K
-    "RATE_CUTS": 0.8,    # Rate cut count — wide uncertainty
-    "UNEMPLOYMENT": 0.12, # Unemployment rate — ~12bp typical miss
-    "PCE": 0.10,         # PCE YoY% — ~10bp typical miss
-    "RETAIL": 0.40,      # Retail sales MoM% — ~40bp typical miss
+    "CPI": 0.12,  # CPI YoY% — typical forecast miss ~12bp
+    "GDP": 1.0,  # GDP QoQ% annualized — typical miss ~100bp
+    "PAYROLLS": 80.0,  # NFP thousands — typical miss ~80K
+    "RATE_CUTS": 0.8,  # Rate cut count — wide uncertainty
+    "UNEMPLOYMENT": 0.12,  # Unemployment rate — ~12bp typical miss
+    "PCE": 0.10,  # PCE YoY% — ~10bp typical miss
+    "RETAIL": 0.40,  # Retail sales MoM% — ~40bp typical miss
 }
 
 # Default location estimates when no nowcast/consensus is available.
@@ -214,7 +214,10 @@ class DistributionModel:
         return max(0.01, min(0.99, 1.0 - self.price_above(indicator, threshold) + 0.01))
 
     def price_bracket(
-        self, indicator: str, lower: float, upper: float,
+        self,
+        indicator: str,
+        lower: float,
+        upper: float,
     ) -> float:
         """P(lower < X ≤ upper) for the indicator's distribution."""
         dist = self._get_or_default(indicator)
@@ -249,6 +252,9 @@ class DistributionModel:
             sigma = _DEFAULT_SIGMA.get(indicator, 0.5)
             dist_type = "poisson" if indicator == "RATE_CUTS" else "normal"
             self._distributions[indicator] = IndicatorDistribution(
-                indicator=indicator, mu=mu, sigma=sigma, dist_type=dist_type,
+                indicator=indicator,
+                mu=mu,
+                sigma=sigma,
+                dist_type=dist_type,
             )
         return self._distributions[indicator]

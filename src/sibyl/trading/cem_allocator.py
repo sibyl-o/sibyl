@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class CEMAllocatorConfig:
     """Configuration for CEM portfolio allocation."""
+
     population_size: int = 100
     elite_fraction: float = 0.2
     n_iterations: int = 50
@@ -72,9 +73,7 @@ class CEMAllocator:
             candidates = rng.dirichlet(alpha, size=self._config.population_size)
 
             # Evaluate Sharpe ratio for each candidate
-            sharpes = np.array([
-                self._sharpe(returns, w) for w in candidates
-            ])
+            sharpes = np.array([self._sharpe(returns, w) for w in candidates])
 
             # Select elite
             elite_idx = np.argsort(sharpes)[-n_elite:]
@@ -96,12 +95,14 @@ class CEMAllocator:
                 ratio = train_sr / val_sr
                 if ratio > self._config.overfit_threshold:
                     logger.warning(
-                        "CEM overfit: train/val Sharpe %.2f/%.2f = %.1f× "
-                        "(threshold %.1f×)",
-                        train_sr, val_sr, ratio, self._config.overfit_threshold,
+                        "CEM overfit: train/val Sharpe %.2f/%.2f = %.1f× (threshold %.1f×)",
+                        train_sr,
+                        val_sr,
+                        ratio,
+                        self._config.overfit_threshold,
                     )
 
-        return best_weights
+        return best_weights  # type: ignore[no-any-return]
 
     def _sharpe(self, returns: np.ndarray, weights: np.ndarray) -> float:
         """Compute annualized Sharpe ratio for a weight vector."""

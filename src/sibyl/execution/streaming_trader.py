@@ -85,9 +85,8 @@ class StreamingTrader:
         self._ws_dead_alerted = False
 
         # Store original poll interval for restoration
-        if (
-            hasattr(live_trader, "_config")
-            and hasattr(live_trader._config, "poll_interval_seconds")
+        if hasattr(live_trader, "_config") and hasattr(
+            live_trader._config, "poll_interval_seconds"
         ):
             self._base_poll_interval = live_trader._config.poll_interval_seconds
         else:
@@ -182,8 +181,7 @@ class StreamingTrader:
                     break
 
                 logger.warning(
-                    "Max reconnect attempts (%d) exceeded, "
-                    "rebooting WS in %.0fs",
+                    "Max reconnect attempts (%d) exceeded, rebooting WS in %.0fs",
                     self._config.max_reconnect_attempts,
                     reboot_s,
                 )
@@ -199,12 +197,11 @@ class StreamingTrader:
                     self._ws_dead_alerted = True
                     logger.error(
                         "WebSocket dead for %.0fs (threshold %.0fs)",
-                        dead_secs, alert_threshold,
+                        dead_secs,
+                        alert_threshold,
                     )
 
-            delay = self._config.reconnect_delay_seconds * (
-                2 ** min(self._reconnect_count - 1, 5)
-            )
+            delay = self._config.reconnect_delay_seconds * (2 ** min(self._reconnect_count - 1, 5))
             logger.info(
                 "Reconnecting in %.1fs (attempt %d)",
                 delay,
@@ -260,7 +257,8 @@ class StreamingTrader:
         trace_id = uuid.uuid4().hex[:12]
         contract_id_raw = getattr(data, "contract_id", "") or ""
         structlog.contextvars.bind_contextvars(
-            trace_id=trace_id, source="ws_ticker",
+            trace_id=trace_id,
+            source="ws_ticker",
             contract_id=contract_id_raw,
         )
 
@@ -301,23 +299,20 @@ class StreamingTrader:
 
     def _extend_poll_interval(self) -> None:
         """Extend REST poll interval when WS is providing real-time data."""
-        if (
-            hasattr(self._trader, "_config")
-            and hasattr(self._trader._config, "poll_interval_seconds")
+        if hasattr(self._trader, "_config") and hasattr(
+            self._trader._config, "poll_interval_seconds"
         ):
-            new_interval = (
-                self._base_poll_interval * self._config.poll_slowdown_factor
-            )
+            new_interval = self._base_poll_interval * self._config.poll_slowdown_factor
             self._trader._config.poll_interval_seconds = new_interval
             logger.info(
-                "Extended poll interval to %.1fs (WS active)", new_interval,
+                "Extended poll interval to %.1fs (WS active)",
+                new_interval,
             )
 
     def _restore_poll_interval(self) -> None:
         """Restore normal poll interval when WS disconnects."""
-        if (
-            hasattr(self._trader, "_config")
-            and hasattr(self._trader._config, "poll_interval_seconds")
+        if hasattr(self._trader, "_config") and hasattr(
+            self._trader._config, "poll_interval_seconds"
         ):
             self._trader._config.poll_interval_seconds = self._base_poll_interval
             logger.info(

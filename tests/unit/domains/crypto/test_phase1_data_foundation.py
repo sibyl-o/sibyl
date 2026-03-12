@@ -63,18 +63,21 @@ def _make_prices(n: int = 100, start: datetime | None = None) -> pd.DataFrame:
     rng = np.random.default_rng(42)
     timestamps = [start + timedelta(hours=i) for i in range(n)]
     close = 50000 + np.cumsum(rng.standard_normal(n) * 100)
-    return pd.DataFrame({
-        "timestamp": timestamps,
-        "open": close - rng.uniform(50, 200, n),
-        "high": close + rng.uniform(0, 300, n),
-        "low": close - rng.uniform(0, 300, n),
-        "close": close,
-        "volume": rng.uniform(100, 1000, n),
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": timestamps,
+            "open": close - rng.uniform(50, 200, n),
+            "high": close + rng.uniform(0, 300, n),
+            "low": close - rng.uniform(0, 300, n),
+            "close": close,
+            "volume": rng.uniform(100, 1000, n),
+        }
+    )
 
 
 def _make_coinmetrics_df(
-    metric: str, n: int = 40,
+    metric: str,
+    n: int = 40,
     start: datetime | None = None,
 ) -> pd.DataFrame:
     """Generate a mock Coin Metrics DataFrame."""
@@ -87,7 +90,8 @@ def _make_coinmetrics_df(
 
 
 def _make_exchange_flow_df(
-    metric: str, n: int = 40,
+    metric: str,
+    n: int = 40,
     start: datetime | None = None,
 ) -> pd.DataFrame:
     """Generate a mock exchange flow DataFrame."""
@@ -546,10 +550,12 @@ class TestNetworkHealthFeatures:
 
         # Only 3 data points — not enough for 7-day lookback
         start = datetime(2024, 1, 1, tzinfo=UTC)
-        short_df = pd.DataFrame({
-            "timestamp": [start + timedelta(days=i) for i in range(3)],
-            "value": [100.0, 110.0, 120.0],
-        })
+        short_df = pd.DataFrame(
+            {
+                "timestamp": [start + timedelta(days=i) for i in range(3)],
+                "value": [100.0, 110.0, 120.0],
+            }
+        )
         cm_data = {"AdrActCnt": short_df, "NVTAdj": short_df}
         features = extractor.extract(prices, meta, as_of, coinmetrics_data=cm_data)
 
@@ -566,22 +572,30 @@ class TestNetworkHealthFeatures:
         meta = parser.parse("KXBTC-260215-T95000")
 
         start = datetime(2024, 1, 1, tzinfo=UTC)
-        cm_df = pd.DataFrame({
-            "timestamp": [start + timedelta(days=i) for i in range(10)],
-            "value": [float(i + 1) for i in range(10)],
-        })
+        cm_df = pd.DataFrame(
+            {
+                "timestamp": [start + timedelta(days=i) for i in range(10)],
+                "value": [float(i + 1) for i in range(10)],
+            }
+        )
         cm_data = {"NVTAdj": cm_df}
 
         # Extract at day 5 — should see value=5 (day index 4, value=5.0)
         as_of_early = datetime(2024, 1, 5, 12, tzinfo=UTC)
         features_early = extractor.extract(
-            prices, meta, as_of_early, coinmetrics_data=cm_data,
+            prices,
+            meta,
+            as_of_early,
+            coinmetrics_data=cm_data,
         )
 
         # Extract at day 10 — should see value=10
         as_of_late = datetime(2024, 1, 10, 12, tzinfo=UTC)
         features_late = extractor.extract(
-            prices, meta, as_of_late, coinmetrics_data=cm_data,
+            prices,
+            meta,
+            as_of_late,
+            coinmetrics_data=cm_data,
         )
 
         assert features_early["nvt_ratio"] == pytest.approx(5.0)
@@ -637,7 +651,10 @@ class TestExchangeFlowFeatures:
             "miner_outflow": _make_exchange_flow_df("miner_outflow"),
         }
         features = extractor.extract(
-            prices, meta, as_of, exchange_flow_data=ef_data,
+            prices,
+            meta,
+            as_of,
+            exchange_flow_data=ef_data,
         )
 
         # Whale ratio and netflow ratio should be populated
@@ -658,7 +675,10 @@ class TestExchangeFlowFeatures:
             "exchange_outflow": _make_exchange_flow_df("outflow"),
         }
         features = extractor.extract(
-            prices, meta, as_of, exchange_flow_data=ef_data,
+            prices,
+            meta,
+            as_of,
+            exchange_flow_data=ef_data,
         )
         ratio = features["exchange_whale_ratio"]
         if not math.isnan(ratio):
@@ -675,13 +695,18 @@ class TestExchangeFlowFeatures:
 
         start = datetime(2024, 1, 1, tzinfo=UTC)
         # Only 10 data points — not enough for 30-day window
-        short_df = pd.DataFrame({
-            "timestamp": [start + timedelta(days=i) for i in range(10)],
-            "value": [float(i * 100) for i in range(10)],
-        })
+        short_df = pd.DataFrame(
+            {
+                "timestamp": [start + timedelta(days=i) for i in range(10)],
+                "value": [float(i * 100) for i in range(10)],
+            }
+        )
         ef_data = {"exchange_inflow": short_df}
         features = extractor.extract(
-            prices, meta, as_of, exchange_flow_data=ef_data,
+            prices,
+            meta,
+            as_of,
+            exchange_flow_data=ef_data,
         )
         assert math.isnan(features["exchange_inflow_zscore_7d"])
 
@@ -696,13 +721,18 @@ class TestExchangeFlowFeatures:
 
         start = datetime(2024, 1, 1, tzinfo=UTC)
         # Declining reserves
-        reserve_df = pd.DataFrame({
-            "timestamp": [start + timedelta(days=i) for i in range(15)],
-            "value": [1000.0 - i * 10 for i in range(15)],
-        })
+        reserve_df = pd.DataFrame(
+            {
+                "timestamp": [start + timedelta(days=i) for i in range(15)],
+                "value": [1000.0 - i * 10 for i in range(15)],
+            }
+        )
         ef_data = {"exchange_reserve": reserve_df}
         features = extractor.extract(
-            prices, meta, as_of, exchange_flow_data=ef_data,
+            prices,
+            meta,
+            as_of,
+            exchange_flow_data=ef_data,
         )
         # 7-day pct change of declining reserves should be negative
         assert features["exchange_reserve_change_pct"] < 0
@@ -717,16 +747,21 @@ class TestExchangeFlowFeatures:
         as_of = datetime(2024, 1, 3, 12, tzinfo=UTC)
 
         start = datetime(2024, 1, 1, tzinfo=UTC)
-        zero_df = pd.DataFrame({
-            "timestamp": [start + timedelta(days=i) for i in range(5)],
-            "value": [0.0] * 5,
-        })
+        zero_df = pd.DataFrame(
+            {
+                "timestamp": [start + timedelta(days=i) for i in range(5)],
+                "value": [0.0] * 5,
+            }
+        )
         ef_data = {
             "exchange_inflow": zero_df,
             "exchange_outflow": zero_df,
         }
         features = extractor.extract(
-            prices, meta, as_of, exchange_flow_data=ef_data,
+            prices,
+            meta,
+            as_of,
+            exchange_flow_data=ef_data,
         )
         assert math.isnan(features["exchange_whale_ratio"])
 
@@ -743,10 +778,15 @@ class TestFeatureIntegration:
     def test_new_features_in_supplementary(self, extractor):
         core = set(extractor.core_feature_names())
         new_features = {
-            "nvt_ratio", "mvrv_zscore", "active_addresses_change_7d",
-            "realized_cap_change_30d", "supply_active_pct",
-            "exchange_reserve_change_pct", "exchange_netflow_ratio",
-            "exchange_inflow_zscore_7d", "miner_outflow_zscore_7d",
+            "nvt_ratio",
+            "mvrv_zscore",
+            "active_addresses_change_7d",
+            "realized_cap_change_30d",
+            "supply_active_pct",
+            "exchange_reserve_change_pct",
+            "exchange_netflow_ratio",
+            "exchange_inflow_zscore_7d",
+            "miner_outflow_zscore_7d",
             "exchange_whale_ratio",
         }
         # New features should NOT be in core (they're supplementary)
@@ -755,10 +795,15 @@ class TestFeatureIntegration:
     def test_new_features_in_feature_names(self, extractor):
         names = set(extractor.feature_names())
         expected = {
-            "nvt_ratio", "mvrv_zscore", "active_addresses_change_7d",
-            "realized_cap_change_30d", "supply_active_pct",
-            "exchange_reserve_change_pct", "exchange_netflow_ratio",
-            "exchange_inflow_zscore_7d", "miner_outflow_zscore_7d",
+            "nvt_ratio",
+            "mvrv_zscore",
+            "active_addresses_change_7d",
+            "realized_cap_change_30d",
+            "supply_active_pct",
+            "exchange_reserve_change_pct",
+            "exchange_netflow_ratio",
+            "exchange_inflow_zscore_7d",
+            "miner_outflow_zscore_7d",
             "exchange_whale_ratio",
         }
         assert expected.issubset(names)
@@ -766,7 +811,9 @@ class TestFeatureIntegration:
     def test_empty_features_all_nan(self, extractor):
         empty = extractor._empty_features()
         for name in [
-            "nvt_ratio", "mvrv_zscore", "exchange_reserve_change_pct",
+            "nvt_ratio",
+            "mvrv_zscore",
+            "exchange_reserve_change_pct",
             "exchange_whale_ratio",
         ]:
             assert math.isnan(empty[name])

@@ -43,6 +43,7 @@ def _make_drawdown_monitor(max_dd: float = 0.05) -> SimpleNamespace:
 @dataclass
 class _FakeDirectionalConfig:
     """Minimal stand-in for DirectionalConfig with mutable fields."""
+
     min_edge_cents: int = 5
     kelly_fraction_cap: float = 0.15
 
@@ -396,7 +397,7 @@ class TestIntegration:
         tuner._model = MagicMock()
         assert tuner.should_update(0) is False  # 0 - 0 < 10
         assert tuner.should_update(9) is False  # 9 < 10
-        assert tuner.should_update(10) is True   # 10 >= 10
+        assert tuner.should_update(10) is True  # 10 >= 10
 
     def test_disabled_returns_none(self) -> None:
         cfg = PPOTunerConfig(enabled=False)
@@ -499,7 +500,7 @@ class TestReplayData:
         log_file = tmp_path / "trades.jsonl"
         log_file.write_text(
             '{"event": "fill", "pnl_cents": 50}\n'
-            'not valid json\n'
+            "not valid json\n"
             '{"event": "fill", "pnl_cents": 30}\n'
         )
         data = PPOStrategyTuner._load_replay_data(str(tmp_path))

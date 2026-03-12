@@ -43,8 +43,7 @@ class InstitutionalFetcher:
     def _require_key(self) -> str:
         if not self._api_key:
             raise ValueError(
-                "FMP_API_KEY is required. "
-                "Get a key at https://financialmodelingprep.com"
+                "FMP_API_KEY is required. Get a key at https://financialmodelingprep.com"
             )
         return self._api_key
 
@@ -79,7 +78,9 @@ class InstitutionalFetcher:
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
             logger.debug(
-                "FMP institutional-holder fetch failed for %s: %s", ticker, exc,
+                "FMP institutional-holder fetch failed for %s: %s",
+                ticker,
+                exc,
             )
             return []
 
@@ -113,7 +114,9 @@ class InstitutionalFetcher:
 
         logger.info(
             "Fetched %d institutional holders for %s (total shares: %d)",
-            holder_count, ticker, total_shares,
+            holder_count,
+            ticker,
+            total_shares,
         )
         return [result]
 
@@ -144,9 +147,8 @@ class InstitutionalFetcher:
 
         holders_change = 0
         if previous:
-            holders_change = (
-                latest.get("institution_count", 0)
-                - previous.get("institution_count", 0)
+            holders_change = latest.get("institution_count", 0) - previous.get(
+                "institution_count", 0
             )
 
         return {

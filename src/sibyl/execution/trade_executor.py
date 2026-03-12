@@ -148,7 +148,11 @@ class DynamicCostModel(CostModel):
         return max(1, half_spread + impact_cents)
 
     def per_side_cost_with_book(
-        self, price_cents: int, orderbook: OrderBook, side: Side, quantity: int,
+        self,
+        price_cents: int,
+        orderbook: OrderBook,
+        side: Side,
+        quantity: int,
     ) -> int:
         """Per-side cost using order book estimate instead of fixed slippage."""
         estimated_slip = self.estimate_slippage(orderbook, side, quantity)
@@ -216,12 +220,18 @@ FORECASTEX_COSTS = CostModel(slippage_cents=1, exchange_fee_cents=1, exchange_fe
 
 # Dynamic (order-book-aware) cost models for known exchanges
 KALSHI_DYNAMIC_COSTS = DynamicCostModel(
-    slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.0,
-    impact_coefficient=0.5, min_depth_for_estimate=5,
+    slippage_cents=1,
+    exchange_fee_cents=0,
+    exchange_fee_pct=0.0,
+    impact_coefficient=0.5,
+    min_depth_for_estimate=5,
 )
 POLYMARKET_DYNAMIC_COSTS = DynamicCostModel(
-    slippage_cents=1, exchange_fee_cents=0, exchange_fee_pct=0.001,
-    impact_coefficient=0.3, min_depth_for_estimate=10,
+    slippage_cents=1,
+    exchange_fee_cents=0,
+    exchange_fee_pct=0.001,
+    impact_coefficient=0.3,
+    min_depth_for_estimate=10,
 )
 
 
@@ -337,7 +347,8 @@ class TradeExecutor:
             order = sig.to_order()
             if self._cost_model is not None:
                 order.price_cents = self._cost_model.adjusted_price(
-                    order.price_cents, order.side,
+                    order.price_cents,
+                    order.side,
                 )
             orders.append(order)
 
@@ -347,13 +358,16 @@ class TradeExecutor:
             # Populate maker management fields from signal metadata
             if sig.metadata.get("execution_style") == "maker":
                 tracked.max_age_seconds = sig.metadata.get(
-                    "maker_max_wait_seconds", 0.0,
+                    "maker_max_wait_seconds",
+                    0.0,
                 )
                 tracked.max_requotes = sig.metadata.get(
-                    "maker_max_requotes", 0,
+                    "maker_max_requotes",
+                    0,
                 )
                 tracked.requote_aggression_cents = sig.metadata.get(
-                    "maker_requote_aggression_cents", 1,
+                    "maker_requote_aggression_cents",
+                    1,
                 )
             self._tracked[order.order_id] = tracked
 
@@ -390,7 +404,8 @@ class TradeExecutor:
         except TimeoutError:
             logger.warning(
                 "Cancel timed out for order %s after %.1fs",
-                order_id[:8], self._config.cancel_timeout_seconds,
+                order_id[:8],
+                self._config.cancel_timeout_seconds,
             )
             return None
         except MarketError as e:
@@ -436,10 +451,7 @@ class TradeExecutor:
 
         # Build a new signal with improved price, stripping maker metadata
         # so the requote is submitted as a normal order.
-        new_metadata = {
-            k: v for k, v in tracked.signal.metadata.items()
-            if k != "execution_style"
-        }
+        new_metadata = {k: v for k, v in tracked.signal.metadata.items() if k != "execution_style"}
 
         return Signal(
             contract_id=tracked.signal.contract_id,
@@ -506,6 +518,7 @@ class TradeExecutor:
                 if ob is not None:
                     try:
                         from sibyl.execution.queue_position import QueuePositionModel
+
                         if isinstance(self._queue_model, QueuePositionModel):
                             qpos = self._queue_model.estimate(
                                 ob,
@@ -600,7 +613,8 @@ class TradeExecutor:
                         backoff = self._backoff_ms(attempt, base_ms=500)
                         logger.warning(
                             "Rate limited on batch (attempt %d), backing off %dms",
-                            attempt + 1, backoff,
+                            attempt + 1,
+                            backoff,
                         )
                         await asyncio.sleep(backoff / 1000)
                     else:
@@ -614,7 +628,8 @@ class TradeExecutor:
                         backoff = self._backoff_ms(attempt)
                         logger.warning(
                             "Connection error on batch (attempt %d), retrying in %dms",
-                            attempt + 1, backoff,
+                            attempt + 1,
+                            backoff,
                         )
                         await asyncio.sleep(backoff / 1000)
                     else:
@@ -627,6 +642,7 @@ class TradeExecutor:
 
     async def _submit_individual(self, orders: list[Order], signals: list[Signal]) -> list[Order]:
         """Submit orders individually with concurrency control."""
+
         async def _submit_one(order: Order, signal: Signal) -> Order:
             async with self._semaphore:
                 return await self._submit_with_retry(order, signal)
@@ -653,7 +669,8 @@ class TradeExecutor:
             except TimeoutError:
                 logger.warning(
                     "Order timed out after %.1fs (attempt %d), cancelling",
-                    timeout_s, attempt + 1,
+                    timeout_s,
+                    attempt + 1,
                 )
                 try:
                     async with asyncio.timeout(self._config.cancel_timeout_seconds):
@@ -674,7 +691,8 @@ class TradeExecutor:
                     backoff = self._backoff_ms(attempt, base_ms=500)
                     logger.warning(
                         "Rate limited (attempt %d), backing off %dms",
-                        attempt + 1, backoff,
+                        attempt + 1,
+                        backoff,
                     )
                     await asyncio.sleep(backoff / 1000)
                 else:
@@ -778,8 +796,9 @@ class TradeExecutor:
     def _backoff_ms(self, attempt: int, base_ms: int | None = None) -> int:
         """Exponential backoff with jitter."""
         import random
+
         base = base_ms or self._config.initial_backoff_ms
-        delay = base * (2 ** attempt)
+        delay = base * (2**attempt)
         jitter = random.randint(0, delay // 2)
         return int(delay + jitter)
 
@@ -790,10 +809,7 @@ class TradeExecutor:
     @property
     def stats(self) -> dict:
         """Executor statistics."""
-        active = sum(
-            1 for t in self._tracked.values()
-            if t.order.is_active
-        )
+        active = sum(1 for t in self._tracked.values() if t.order.is_active)
         result = {
             "submitted": self._submitted_count,
             "filled": self._filled_count,
@@ -821,19 +837,21 @@ class TradeExecutor:
         for order_id, tracked in self._tracked.items():
             if not tracked.order.is_active:
                 continue
-            result.append({
-                "order_id": order_id,
-                "contract_id": tracked.signal.contract_id,
-                "side": tracked.signal.side.value,
-                "price_cents": tracked.signal.price_cents,
-                "quantity": tracked.signal.quantity,
-                "edge_cents": getattr(tracked.signal, "edge_cents", 0),
-                "model_prob": getattr(tracked.signal, "model_prob", None),
-                "strategy": getattr(tracked.signal, "strategy", ""),
-                "status": tracked.order.status.value,
-                "submitted_at": tracked.submitted_at.isoformat(),
-                "attempts": tracked.attempts,
-            })
+            result.append(
+                {
+                    "order_id": order_id,
+                    "contract_id": tracked.signal.contract_id,
+                    "side": tracked.signal.side.value,
+                    "price_cents": tracked.signal.price_cents,
+                    "quantity": tracked.signal.quantity,
+                    "edge_cents": getattr(tracked.signal, "edge_cents", 0),
+                    "model_prob": getattr(tracked.signal, "model_prob", None),
+                    "strategy": getattr(tracked.signal, "strategy", ""),
+                    "status": tracked.order.status.value,
+                    "submitted_at": tracked.submitted_at.isoformat(),
+                    "attempts": tracked.attempts,
+                }
+            )
         return result
 
     def restore_tracked_orders(self, data: list[dict]) -> int:
@@ -867,9 +885,7 @@ class TradeExecutor:
             )
             submitted_at_str = entry.get("submitted_at")
             submitted_at = (
-                datetime.fromisoformat(submitted_at_str)
-                if submitted_at_str
-                else datetime.now(UTC)
+                datetime.fromisoformat(submitted_at_str) if submitted_at_str else datetime.now(UTC)
             )
             self._tracked[order_id] = TrackedOrder(
                 signal=signal,

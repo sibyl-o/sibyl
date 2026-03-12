@@ -19,31 +19,37 @@ from sibyl.monitoring.psi_monitor import (
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_reference(n: int = 500, seed: int = 42) -> pd.DataFrame:
     """Generate a stable reference DataFrame with 4 features."""
     rng = np.random.RandomState(seed)
-    return pd.DataFrame({
-        "feat_a": rng.randn(n),
-        "feat_b": rng.exponential(scale=2.0, size=n),
-        "feat_c": rng.uniform(0, 1, size=n),
-        "feat_d": rng.randn(n) * 5,
-    })
+    return pd.DataFrame(
+        {
+            "feat_a": rng.randn(n),
+            "feat_b": rng.exponential(scale=2.0, size=n),
+            "feat_c": rng.uniform(0, 1, size=n),
+            "feat_d": rng.randn(n) * 5,
+        }
+    )
 
 
 def _make_shifted(n: int = 200, seed: int = 99) -> pd.DataFrame:
     """A DataFrame with all 4 features clearly shifted vs. reference."""
     rng = np.random.RandomState(seed)
-    return pd.DataFrame({
-        "feat_a": rng.randn(n) + 10.0,   # massive mean shift
-        "feat_b": rng.exponential(scale=20.0, size=n),  # scale shift
-        "feat_c": rng.uniform(0.8, 1.8, size=n),  # shifted range
-        "feat_d": rng.randn(n) * 5 + 15.0,  # mean shift
-    })
+    return pd.DataFrame(
+        {
+            "feat_a": rng.randn(n) + 10.0,  # massive mean shift
+            "feat_b": rng.exponential(scale=20.0, size=n),  # scale shift
+            "feat_c": rng.uniform(0.8, 1.8, size=n),  # shifted range
+            "feat_d": rng.randn(n) * 5 + 15.0,  # mean shift
+        }
+    )
 
 
 # ---------------------------------------------------------------------------
 # FeaturePSI dataclass
 # ---------------------------------------------------------------------------
+
 
 class TestFeaturePSI:
     def test_fields_set_correctly(self):
@@ -57,6 +63,7 @@ class TestFeaturePSI:
 # ---------------------------------------------------------------------------
 # PSIDriftResult
 # ---------------------------------------------------------------------------
+
 
 class TestPSIDriftResult:
     def test_n_stable_computed(self):
@@ -97,6 +104,7 @@ class TestPSIDriftResult:
 # FeaturePSIMonitor — construction & validation
 # ---------------------------------------------------------------------------
 
+
 class TestFeaturePSIMonitorInit:
     def test_default_construction(self):
         m = FeaturePSIMonitor()
@@ -123,6 +131,7 @@ class TestFeaturePSIMonitorInit:
 # ---------------------------------------------------------------------------
 # set_reference
 # ---------------------------------------------------------------------------
+
 
 class TestSetReference:
     def test_sets_feature_names(self):
@@ -163,6 +172,7 @@ class TestSetReference:
 # Percentile binning
 # ---------------------------------------------------------------------------
 
+
 class TestPercentileBinning:
     def test_uniform_distribution_has_equal_bins(self):
         """For a uniform distribution, all bins should have equal mass."""
@@ -191,6 +201,7 @@ class TestPercentileBinning:
 # Batch check — PSI = 0 on identical distribution
 # ---------------------------------------------------------------------------
 
+
 class TestBatchCheckSameDistribution:
     def test_psi_near_zero_on_same_data(self):
         """PSI should be near zero when checking against the same distribution."""
@@ -200,12 +211,14 @@ class TestBatchCheckSameDistribution:
 
         # Check with different samples from the exact same distributions
         rng = np.random.RandomState(1)
-        current = pd.DataFrame({
-            "feat_a": rng.randn(500),
-            "feat_b": rng.exponential(scale=2.0, size=500),
-            "feat_c": rng.uniform(0, 1, size=500),
-            "feat_d": rng.randn(500) * 5,
-        })
+        current = pd.DataFrame(
+            {
+                "feat_a": rng.randn(500),
+                "feat_b": rng.exponential(scale=2.0, size=500),
+                "feat_c": rng.uniform(0, 1, size=500),
+                "feat_d": rng.randn(500) * 5,
+            }
+        )
         result = m.check_batch(current)
 
         for fp in result.feature_results:
@@ -227,6 +240,7 @@ class TestBatchCheckSameDistribution:
 # ---------------------------------------------------------------------------
 # Batch check — significant shift detected
 # ---------------------------------------------------------------------------
+
 
 class TestBatchCheckSignificantShift:
     def test_psi_exceeds_threshold_on_major_shift(self):
@@ -266,6 +280,7 @@ class TestBatchCheckSignificantShift:
 # Batch check — moderate shift
 # ---------------------------------------------------------------------------
 
+
 class TestBatchCheckModerateShift:
     def test_moderate_psi_on_small_shift(self):
         """A small mean shift should produce moderate PSI, not significant."""
@@ -291,6 +306,7 @@ class TestBatchCheckModerateShift:
 # Alert threshold
 # ---------------------------------------------------------------------------
 
+
 class TestAlertThreshold:
     def test_zero_alert_threshold_never_drifts(self):
         """alert_threshold=0 means PSI is computed but is_drifting is always False."""
@@ -309,12 +325,14 @@ class TestAlertThreshold:
         m.set_reference(ref)
         # Shift only feat_a massively
         rng = np.random.RandomState(1)
-        current = pd.DataFrame({
-            "feat_a": rng.randn(500) + 15.0,  # extreme shift
-            "feat_b": rng.exponential(scale=2.0, size=500),  # same
-            "feat_c": rng.uniform(0, 1, size=500),  # same
-            "feat_d": rng.randn(500) * 5,  # same
-        })
+        current = pd.DataFrame(
+            {
+                "feat_a": rng.randn(500) + 15.0,  # extreme shift
+                "feat_b": rng.exponential(scale=2.0, size=500),  # same
+                "feat_c": rng.uniform(0, 1, size=500),  # same
+                "feat_d": rng.randn(500) * 5,  # same
+            }
+        )
         result = m.check_batch(current)
         assert result.is_drifting
 
@@ -322,6 +340,7 @@ class TestAlertThreshold:
 # ---------------------------------------------------------------------------
 # Single observation streaming
 # ---------------------------------------------------------------------------
+
 
 class TestStreamingCheck:
     def test_returns_empty_before_min_samples(self):
@@ -403,6 +422,7 @@ class TestStreamingCheck:
 # Missing / NaN features
 # ---------------------------------------------------------------------------
 
+
 class TestMissingFeatures:
     def test_missing_feature_in_check_returns_stable(self):
         """Features absent from the current obs are treated as stable (0 PSI).
@@ -432,7 +452,8 @@ class TestMissingFeatures:
         # feat_b/c/d are in feature_names but not in batch → stable (0 PSI)
         missing_feat_names = {"feat_b", "feat_c", "feat_d"}
         missing_reported = {
-            fp.feature_name for fp in batch_result.feature_results
+            fp.feature_name
+            for fp in batch_result.feature_results
             if fp.feature_name in missing_feat_names and fp.status == "stable"
         }
         assert missing_reported == missing_feat_names
@@ -493,6 +514,7 @@ class TestMissingFeatures:
 # Epsilon prevents log(0)
 # ---------------------------------------------------------------------------
 
+
 class TestEpsilonPreventsLogZero:
     def test_empty_bin_does_not_produce_inf(self):
         """When current data has an empty bin, PSI should be finite."""
@@ -519,6 +541,7 @@ class TestEpsilonPreventsLogZero:
 # ---------------------------------------------------------------------------
 # Save / load round-trip
 # ---------------------------------------------------------------------------
+
 
 class TestSerialisationRoundtrip:
     def test_save_load_restores_feature_names(self, tmp_path):
@@ -586,12 +609,14 @@ class TestSerialisationRoundtrip:
         m2 = FeaturePSIMonitor.load_reference(path)
 
         rng = np.random.RandomState(99)
-        current = pd.DataFrame({
-            "feat_a": rng.randn(200) + 1.5,
-            "feat_b": rng.exponential(4.0, 200),
-            "feat_c": rng.uniform(0.5, 1.5, 200),
-            "feat_d": rng.randn(200) * 5 + 5.0,
-        })
+        current = pd.DataFrame(
+            {
+                "feat_a": rng.randn(200) + 1.5,
+                "feat_b": rng.exponential(4.0, 200),
+                "feat_c": rng.uniform(0.5, 1.5, 200),
+                "feat_d": rng.randn(200) * 5 + 5.0,
+            }
+        )
         r1 = m.check_batch(current)
         r2 = m2.check_batch(current)
 
@@ -632,6 +657,7 @@ class TestSerialisationRoundtrip:
 # Integration: FeatureHealthChecker wiring
 # ---------------------------------------------------------------------------
 
+
 class TestFeatureHealthCheckerPSIIntegration:
     def test_psi_result_attached_to_health_result(self):
         """PSI result should appear in HealthCheckResult."""
@@ -645,12 +671,14 @@ class TestFeatureHealthCheckerPSIIntegration:
 
         # Build enough buffer first via direct batch check
         rng = np.random.RandomState(1)
-        batch = pd.DataFrame({
-            "feat_a": rng.randn(50),
-            "feat_b": rng.exponential(2.0, 50),
-            "feat_c": rng.uniform(0, 1, 50),
-            "feat_d": rng.randn(50) * 5,
-        })
+        batch = pd.DataFrame(
+            {
+                "feat_a": rng.randn(50),
+                "feat_b": rng.exponential(2.0, 50),
+                "feat_c": rng.uniform(0, 1, 50),
+                "feat_d": rng.randn(50) * 5,
+            }
+        )
         # Prime the streaming buffer
         for _, row in batch.iterrows():
             psi_monitor.check(row.to_dict())
@@ -699,8 +727,7 @@ class TestFeatureHealthCheckerPSIIntegration:
         # (PSI is informational — it appears in issues for logging only)
         assert result.psi_drift_detected, "Expected PSI drift to be flagged"
         assert result.healthy, (
-            "PSI drift alone must not set healthy=False. "
-            f"Issues: {result.issues}"
+            f"PSI drift alone must not set healthy=False. Issues: {result.issues}"
         )
 
     def test_psi_monitor_none_does_not_affect_health(self):

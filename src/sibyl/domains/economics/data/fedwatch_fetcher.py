@@ -38,12 +38,12 @@ class MeetingProbabilities:
     """Rate probabilities for a single FOMC meeting."""
 
     meeting_date: str
-    hold_prob: float       # P(no change)
-    cut_25_prob: float     # P(25bp cut)
-    cut_50_prob: float     # P(50bp cut)
-    hike_25_prob: float    # P(25bp hike)
-    any_cut_prob: float    # P(any cut) = 1 - hold - hike
-    current_rate: float    # Current target rate midpoint
+    hold_prob: float  # P(no change)
+    cut_25_prob: float  # P(25bp cut)
+    cut_50_prob: float  # P(50bp cut)
+    hike_25_prob: float  # P(25bp hike)
+    any_cut_prob: float  # P(any cut) = 1 - hold - hike
+    current_rate: float  # Current target rate midpoint
 
 
 @dataclass
@@ -182,24 +182,23 @@ class FedWatchFetcher:
                 if m.get("currentRate") or m.get("current_rate"):
                     current_rate = float(m.get("currentRate", m.get("current_rate", current_rate)))
 
-                meetings.append(MeetingProbabilities(
-                    meeting_date=str(m.get("date", m.get("meetingDate", ""))),
-                    hold_prob=hold,
-                    cut_25_prob=cut25,
-                    cut_50_prob=cut50,
-                    hike_25_prob=hike25,
-                    any_cut_prob=any_cut,
-                    current_rate=current_rate,
-                ))
+                meetings.append(
+                    MeetingProbabilities(
+                        meeting_date=str(m.get("date", m.get("meetingDate", ""))),
+                        hold_prob=hold,
+                        cut_25_prob=cut25,
+                        cut_50_prob=cut50,
+                        hike_25_prob=hike25,
+                        any_cut_prob=any_cut,
+                        current_rate=current_rate,
+                    )
+                )
 
             if not meetings:
                 return None
 
             # Compute expected year-end cuts (sum of expected cuts per meeting)
-            year_end_cuts = sum(
-                m.cut_25_prob * 1.0 + m.cut_50_prob * 2.0
-                for m in meetings
-            )
+            year_end_cuts = sum(m.cut_25_prob * 1.0 + m.cut_50_prob * 2.0 for m in meetings)
 
             return FedWatchData(
                 meetings=meetings,

@@ -344,6 +344,7 @@ class TestGroupResolver:
 
     def test_resolver_fallback_when_static_misses(self):
         """Resolver is called when static dict has no entry."""
+
         def resolver(contract_id: str) -> str | None:
             if "BTC" in contract_id:
                 return "BTC"
@@ -358,6 +359,7 @@ class TestGroupResolver:
 
     def test_static_dict_takes_precedence(self):
         """Static dict entry is preferred over resolver."""
+
         def resolver(contract_id: str) -> str | None:
             return "DYNAMIC"
 
@@ -370,6 +372,7 @@ class TestGroupResolver:
 
     def test_resolver_returns_none_skips_check(self):
         """When resolver returns None, correlation check is skipped."""
+
         def resolver(contract_id: str) -> str | None:
             return None
 
@@ -383,6 +386,7 @@ class TestGroupResolver:
 
     def test_resolver_blocks_over_correlation_limit(self):
         """Dynamic resolver enables correlation limit enforcement."""
+
         def resolver(contract_id: str) -> str | None:
             if "BTC" in contract_id:
                 return "BTC"
@@ -401,6 +405,7 @@ class TestGroupResolver:
 
     def test_existing_positions_resolved_dynamically(self):
         """Resolver is used for existing position group lookup too."""
+
         def resolver(contract_id: str) -> str | None:
             if "BTC" in contract_id:
                 return "BTC"

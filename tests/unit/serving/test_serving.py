@@ -212,6 +212,7 @@ class TestModelServingServer:
         """Create a server with grpc mocked."""
         with patch("sibyl.serving.server.grpc", MagicMock()):
             from sibyl.serving.server import ModelServingServer
+
             return ModelServingServer(model_dir="models", port=50051)
 
     def test_server_init(self) -> None:
@@ -283,10 +284,12 @@ class TestModelServingServer:
             )
             server._models[f"crypto/{name}"] = handle
 
-        results = server.ensemble_predict([
-            {"domain": "crypto", "model_name": "tft", "features": [1.0, 2.0]},
-            {"domain": "crypto", "model_name": "mamba", "features": [1.0, 2.0]},
-        ])
+        results = server.ensemble_predict(
+            [
+                {"domain": "crypto", "model_name": "tft", "features": [1.0, 2.0]},
+                {"domain": "crypto", "model_name": "mamba", "features": [1.0, 2.0]},
+            ]
+        )
         assert "crypto/tft" in results
         assert "crypto/mamba" in results
         assert abs(results["crypto/tft"] - 0.73) < 1e-6
@@ -307,10 +310,12 @@ class TestModelServingServer:
         )
         server._models["crypto/tft"] = handle
 
-        results = server.ensemble_predict([
-            {"domain": "crypto", "model_name": "tft", "features": [1.0]},
-            {"domain": "crypto", "model_name": "nonexistent", "features": [1.0]},
-        ])
+        results = server.ensemble_predict(
+            [
+                {"domain": "crypto", "model_name": "tft", "features": [1.0]},
+                {"domain": "crypto", "model_name": "nonexistent", "features": [1.0]},
+            ]
+        )
         assert "crypto/tft" in results
         assert "crypto/nonexistent" not in results
 
@@ -333,9 +338,11 @@ class TestModelServingClient:
     def test_client_not_connected_ensemble_returns_empty(self) -> None:
         """ensemble_predict returns empty dict when not connected."""
         client = ModelServingClient()
-        result = client.ensemble_predict([
-            {"domain": "crypto", "model_name": "tft", "features": [1.0]},
-        ])
+        result = client.ensemble_predict(
+            [
+                {"domain": "crypto", "model_name": "tft", "features": [1.0]},
+            ]
+        )
         assert result == {}
 
     def test_client_not_connected_health_returns_none(self) -> None:
@@ -353,6 +360,7 @@ class TestModelServingClient:
         # Build an in-process server
         with patch("sibyl.serving.server.grpc", MagicMock()):
             from sibyl.serving.server import ModelServingServer
+
             server = ModelServingServer()
 
         mock_model = MagicMock()
@@ -378,6 +386,7 @@ class TestModelServingClient:
         """ensemble_predict via in-process server returns all expert probs."""
         with patch("sibyl.serving.server.grpc", MagicMock()):
             from sibyl.serving.server import ModelServingServer
+
             server = ModelServingServer()
 
         for name, prob in [("tft", 0.73), ("mamba", 0.68), ("kan", 0.55)]:
@@ -395,11 +404,13 @@ class TestModelServingClient:
         client = ModelServingClient()
         client.connect_to_server(server)
 
-        results = client.ensemble_predict([
-            {"domain": "crypto", "model_name": "tft", "features": [1.0]},
-            {"domain": "crypto", "model_name": "mamba", "features": [1.0]},
-            {"domain": "crypto", "model_name": "kan", "features": [1.0]},
-        ])
+        results = client.ensemble_predict(
+            [
+                {"domain": "crypto", "model_name": "tft", "features": [1.0]},
+                {"domain": "crypto", "model_name": "mamba", "features": [1.0]},
+                {"domain": "crypto", "model_name": "kan", "features": [1.0]},
+            ]
+        )
         assert len(results) == 3
         assert abs(results["crypto/tft"] - 0.73) < 1e-6
         assert abs(results["crypto/mamba"] - 0.68) < 1e-6
@@ -409,6 +420,7 @@ class TestModelServingClient:
         """health_check via in-process server returns health dict."""
         with patch("sibyl.serving.server.grpc", MagicMock()):
             from sibyl.serving.server import ModelServingServer
+
             server = ModelServingServer()
 
         client = ModelServingClient()
@@ -423,6 +435,7 @@ class TestModelServingClient:
         """list_models via in-process server returns loaded model info."""
         with patch("sibyl.serving.server.grpc", MagicMock()):
             from sibyl.serving.server import ModelServingServer
+
             server = ModelServingServer()
 
         handle = ModelHandle(
@@ -458,6 +471,7 @@ class TestServingConfig:
     def test_serving_config_defaults(self) -> None:
         """ServingConfig has sensible defaults."""
         from sibyl.config.schema import ServingConfig
+
         cfg = ServingConfig()
         assert cfg.enabled is False
         assert cfg.server_address == "localhost:50051"
@@ -468,6 +482,7 @@ class TestServingConfig:
     def test_sibyl_config_has_serving(self) -> None:
         """SibylConfig includes serving field."""
         from sibyl.config.schema import SibylConfig
+
         cfg = SibylConfig()
         assert hasattr(cfg, "serving")
         assert cfg.serving.enabled is False

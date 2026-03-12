@@ -17,6 +17,7 @@ pytestmark = pytest.mark.anyio
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _crypto_registry(
     probability: float = 0.65,
     confidence: float = 0.85,
@@ -101,11 +102,14 @@ class TestSettlementBoostEnabled:
     @pytest.fixture
     def _patch_settlement(self):
         """Patch SettlementRuleEngine.hours_to_settlement to return controlled values."""
-        with patch(
-            "sibyl.domains.crypto.settlement_rules.SettlementRuleEngine.hours_to_settlement",
-        ) as mock_hours, patch(
-            "sibyl.domains.crypto.settlement_rules.SettlementRuleEngine.settlement_edge_boost",
-        ) as mock_boost:
+        with (
+            patch(
+                "sibyl.domains.crypto.settlement_rules.SettlementRuleEngine.hours_to_settlement",
+            ) as mock_hours,
+            patch(
+                "sibyl.domains.crypto.settlement_rules.SettlementRuleEngine.settlement_edge_boost",
+            ) as mock_boost,
+        ):
             yield mock_hours, mock_boost
 
     async def test_settlement_boost_within_zone(self, _patch_settlement):
@@ -225,7 +229,9 @@ class TestSettlementBoostEnabled:
             yes_asks=[OrderBookLevel(price_cents=51, quantity=50)],
         )
         signals = await strategy.on_market_data(
-            "KXNFL-26-SPREAD-KC-BUF-3.5", md, ob,
+            "KXNFL-26-SPREAD-KC-BUF-3.5",
+            md,
+            ob,
         )
 
         assert len(signals) == 1
@@ -305,7 +311,9 @@ class TestSettlementBoostEnabled:
         assert len(signals) == 1
         # Check that settlement_edge_boost was forwarded to engine
         mock_boost.assert_called_once_with(
-            0.5, 0.85, boost_factor=1.0,
+            0.5,
+            0.85,
+            boost_factor=1.0,
         )
 
     async def test_settlement_boost_at_max(self, _patch_settlement):
@@ -398,15 +406,20 @@ class TestSettlementBoostIntegration:
         )
         strat_yes = DirectionalStrategy(config=config_boost, registry=registry)
 
-        with patch(
-            "sibyl.domains.crypto.settlement_rules.SettlementRuleEngine.hours_to_settlement",
-            return_value=1.0,
-        ), patch(
-            "sibyl.domains.crypto.settlement_rules.SettlementRuleEngine.settlement_edge_boost",
-            return_value=1.375,
+        with (
+            patch(
+                "sibyl.domains.crypto.settlement_rules.SettlementRuleEngine.hours_to_settlement",
+                return_value=1.0,
+            ),
+            patch(
+                "sibyl.domains.crypto.settlement_rules.SettlementRuleEngine.settlement_edge_boost",
+                return_value=1.375,
+            ),
         ):
             signals_yes = await strat_yes.on_market_data(
-                "KXBTC-260215-T95000", md, ob,
+                "KXBTC-260215-T95000",
+                md,
+                ob,
             )
             assert len(signals_yes) == 1
             boosted_edge = signals_yes[0].edge_cents

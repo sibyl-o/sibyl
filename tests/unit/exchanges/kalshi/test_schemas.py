@@ -459,8 +459,11 @@ class TestRequestBodyBuilders:
 
         orders = [
             Order(
-                order_id=f"o-{i}", contract_id=f"C-{i}",
-                side=Side.YES, price_cents=50, quantity=1,
+                order_id=f"o-{i}",
+                contract_id=f"C-{i}",
+                side=Side.YES,
+                price_cents=50,
+                quantity=1,
             )
             for i in range(3)
         ]

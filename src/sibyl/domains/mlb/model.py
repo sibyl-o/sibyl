@@ -123,9 +123,7 @@ class MLBPredictionModel(PredictionModel):
         try:
             import xgboost as xgb
         except ImportError:
-            logger.warning(
-                "xgboost not installed. Install with: pip install 'sibyl[mlb]'"
-            )
+            logger.warning("xgboost not installed. Install with: pip install 'sibyl[mlb]'")
             return
 
         try:
@@ -152,6 +150,7 @@ class MLBPredictionModel(PredictionModel):
             venn_path = model_path / "venn_abers.json"
             if venn_path.exists():
                 from sibyl.learning.venn_abers import VennAbersCalibrator
+
                 self._venn_abers = VennAbersCalibrator.load(venn_path)
                 logger.info("Venn-ABERS calibrator loaded from %s", venn_path)
             else:
@@ -161,6 +160,7 @@ class MLBPredictionModel(PredictionModel):
             beta_path = model_path / "beta_cal.json"
             if beta_path.exists():
                 from sibyl.learning.beta_calibration import BetaCalibrator
+
                 self._beta_cal = BetaCalibrator.load(beta_path)
                 logger.info("Beta calibrator loaded from %s", beta_path)
 
@@ -169,6 +169,7 @@ class MLBPredictionModel(PredictionModel):
             if (bayesian_dir / "posterior.json").exists():
                 try:
                     from sibyl.domains.mlb.bayesian_expert import MLBBayesianExpert
+
                     self._bayesian_expert = MLBBayesianExpert.load(bayesian_dir)
                     logger.info("MLB Bayesian expert loaded from %s", bayesian_dir)
                 except Exception:
@@ -241,11 +242,7 @@ class MLBPredictionModel(PredictionModel):
 
         # Feature extraction: requires games_df + team identifiers at minimum.
         games_df = context.get("games_df")
-        extracted = (
-            games_df is not None
-            and game["home_team"]
-            and game["away_team"]
-        )
+        extracted = games_df is not None and game["home_team"] and game["away_team"]
 
         if extracted:
             try:
@@ -284,7 +281,8 @@ class MLBPredictionModel(PredictionModel):
                 bay_features["_starter_home"] = game.get("home_starter_id", "")
                 bay_features["_starter_away"] = game.get("away_starter_id", "")
                 bayesian_prob = self._bayesian_expert.predict_single(
-                    bay_features, self._bayesian_expert.feature_names,
+                    bay_features,
+                    self._bayesian_expert.feature_names,
                 )
                 w = self._bayesian_blend
                 home_win_prob = (1.0 - w) * home_win_prob + w * bayesian_prob
@@ -334,6 +332,7 @@ class MLBPredictionModel(PredictionModel):
         """
         if self._feature_extractor is None:
             from sibyl.domains.mlb.features.extractor import MLBFeatureExtractor
+
             self._feature_extractor = MLBFeatureExtractor(self._db)
 
         return self._feature_extractor.extract(

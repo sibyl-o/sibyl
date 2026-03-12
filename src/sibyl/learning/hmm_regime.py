@@ -65,8 +65,7 @@ class HMMRegimeDetector:
             from hmmlearn.hmm import GaussianHMM
         except ImportError:
             raise ImportError(
-                "hmmlearn is required for HMM regime detection. "
-                "Install with: pip install hmmlearn"
+                "hmmlearn is required for HMM regime detection. Install with: pip install hmmlearn"
             )
 
         if len(prices) < 60:
@@ -75,10 +74,12 @@ class HMMRegimeDetector:
         # Compute features: log returns + 7d rolling vol
         log_returns = np.diff(np.log(prices))
         # Rolling 7d vol (annualized)
-        rolling_vol = np.array([
-            np.std(log_returns[max(0, i - 6) : i + 1]) * np.sqrt(365)
-            for i in range(len(log_returns))
-        ])
+        rolling_vol = np.array(
+            [
+                np.std(log_returns[max(0, i - 6) : i + 1]) * np.sqrt(365)
+                for i in range(len(log_returns))
+            ]
+        )
 
         # Stack features (n_samples, 2)
         X = np.column_stack([log_returns, rolling_vol])
@@ -131,10 +132,12 @@ class HMMRegimeDetector:
 
         try:
             log_returns = np.diff(np.log(prices))
-            rolling_vol = np.array([
-                np.std(log_returns[max(0, i - 6) : i + 1]) * np.sqrt(365)
-                for i in range(len(log_returns))
-            ])
+            rolling_vol = np.array(
+                [
+                    np.std(log_returns[max(0, i - 6) : i + 1]) * np.sqrt(365)
+                    for i in range(len(log_returns))
+                ]
+            )
             X = np.column_stack([log_returns, rolling_vol])
 
             # Get state probabilities for the last observation
@@ -230,7 +233,8 @@ class HMMRegimeDetector:
             logger.warning(
                 "HMM states poorly separated (spread=%.6f < min_spread=%.6f), "
                 "recommend vol-percentile fallback",
-                spread, min_spread,
+                spread,
+                min_spread,
             )
 
         return well_separated

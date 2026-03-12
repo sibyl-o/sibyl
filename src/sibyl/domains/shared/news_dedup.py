@@ -13,16 +13,83 @@ import threading
 import time
 from collections import deque
 
-_STOPWORDS = frozenset({
-    "the", "a", "an", "is", "are", "was", "were", "be", "been", "being",
-    "have", "has", "had", "do", "does", "did", "will", "would", "could",
-    "should", "may", "might", "shall", "can", "to", "of", "in", "for",
-    "on", "with", "at", "by", "from", "as", "into", "through", "during",
-    "over", "under", "before", "after", "above", "below", "between", "and", "but", "or",
-    "nor", "not", "so", "yet", "both", "each", "few", "more", "most",
-    "other", "some", "such", "no", "only", "own", "same", "than", "too",
-    "very", "just", "that", "this", "these", "those", "it", "its",
-})
+_STOPWORDS = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "have",
+        "has",
+        "had",
+        "do",
+        "does",
+        "did",
+        "will",
+        "would",
+        "could",
+        "should",
+        "may",
+        "might",
+        "shall",
+        "can",
+        "to",
+        "of",
+        "in",
+        "for",
+        "on",
+        "with",
+        "at",
+        "by",
+        "from",
+        "as",
+        "into",
+        "through",
+        "during",
+        "over",
+        "under",
+        "before",
+        "after",
+        "above",
+        "below",
+        "between",
+        "and",
+        "but",
+        "or",
+        "nor",
+        "not",
+        "so",
+        "yet",
+        "both",
+        "each",
+        "few",
+        "more",
+        "most",
+        "other",
+        "some",
+        "such",
+        "no",
+        "only",
+        "own",
+        "same",
+        "than",
+        "too",
+        "very",
+        "just",
+        "that",
+        "this",
+        "these",
+        "those",
+        "it",
+        "its",
+    }
+)
 
 
 class JaccardDedup:
@@ -80,7 +147,8 @@ class JaccardDedup:
         """Extract content words (>3 chars, no stopwords)."""
         words = text.lower().split()
         return frozenset(
-            w.strip(".,;:!?\"'()-") for w in words
+            w.strip(".,;:!?\"'()-")
+            for w in words
             if len(w) > 3 and w.lower().strip(".,;:!?\"'()-") not in _STOPWORDS
         )
 

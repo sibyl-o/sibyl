@@ -161,6 +161,7 @@ class TestVolatilityTracker:
 
 # ---- GARCH integration (Item 1.6) ----
 
+
 class TestVolatilityTrackerGARCH:
     def test_update_returns_accumulates(self) -> None:
         vt = VolatilityTracker()
@@ -174,6 +175,7 @@ class TestVolatilityTrackerGARCH:
 
     def test_garch_refit_interval(self) -> None:
         import numpy as np
+
         cfg = VolatilityTrackerConfig(garch_refit_interval=10)
         vt = VolatilityTracker(config=cfg)
         rng = np.random.default_rng(42)
@@ -186,6 +188,7 @@ class TestVolatilityTrackerGARCH:
 
     def test_vol_will_increase_after_shock(self) -> None:
         import numpy as np
+
         cfg = VolatilityTrackerConfig(garch_refit_interval=10)
         vt = VolatilityTracker(config=cfg)
         rng = np.random.default_rng(42)
@@ -201,6 +204,7 @@ class TestVolatilityTrackerGARCH:
 
 
 # ---- Vol targeting (Item 1.7) ----
+
 
 class TestVolTargetLeverage:
     def test_default_leverage_is_one(self) -> None:

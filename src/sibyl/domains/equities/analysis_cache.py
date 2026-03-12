@@ -29,10 +29,16 @@ logger = logging.getLogger(__name__)
 # Signal dataclass
 # ---------------------------------------------------------------------------
 
-CATALYST_TYPES = frozenset({
-    "product_launch", "M_and_A", "restructuring",
-    "regulatory", "earnings", "other",
-})
+CATALYST_TYPES = frozenset(
+    {
+        "product_launch",
+        "M_and_A",
+        "restructuring",
+        "regulatory",
+        "earnings",
+        "other",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -52,14 +58,14 @@ class EquityAnalysis:
     forward_guidance_confidence: float = 0.5
 
     # News signals
-    competitive_position_delta: float = 0.0   # -1 to 1
+    competitive_position_delta: float = 0.0  # -1 to 1
     catalyst_present: bool = False
     catalyst_type: str = "other"
-    sector_tailwind: float = 0.5              # 0-1
-    valuation_attractiveness: float = 0.5     # 0-1
+    sector_tailwind: float = 0.5  # 0-1
+    valuation_attractiveness: float = 0.5  # 0-1
 
     # Composite
-    overall_conviction: float = 0.5           # 0-1
+    overall_conviction: float = 0.5  # 0-1
     reasoning: str = ""
 
     # Metadata
@@ -77,6 +83,7 @@ class EquityAnalysis:
 # Cache config
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class EquityAnalysisCacheConfig:
     """Configuration for :class:`EquityAnalysisCache`."""
@@ -92,12 +99,23 @@ class EquityAnalysisCacheConfig:
 
 # Columns stored in parquet — must match EquityAnalysis field names exactly.
 _SIGNAL_COLUMNS = [
-    "management_quality", "moat_durability", "revenue_quality",
-    "growth_trajectory", "risk_severity", "accounting_red_flags",
-    "forward_guidance_confidence", "competitive_position_delta",
-    "catalyst_present", "catalyst_type", "sector_tailwind",
-    "valuation_attractiveness", "overall_conviction", "reasoning",
-    "analyzed_at", "prompt_version", "used_llm",
+    "management_quality",
+    "moat_durability",
+    "revenue_quality",
+    "growth_trajectory",
+    "risk_severity",
+    "accounting_red_flags",
+    "forward_guidance_confidence",
+    "competitive_position_delta",
+    "catalyst_present",
+    "catalyst_type",
+    "sector_tailwind",
+    "valuation_attractiveness",
+    "overall_conviction",
+    "reasoning",
+    "analyzed_at",
+    "prompt_version",
+    "used_llm",
 ]
 
 
@@ -181,9 +199,7 @@ class EquityAnalysisCache:
 
     def list_cached(self) -> list[str]:
         """Return tickers with cached analyses (regardless of staleness)."""
-        return sorted(
-            p.stem.upper() for p in self._cache_dir.glob("*.parquet")
-        )
+        return sorted(p.stem.upper() for p in self._cache_dir.glob("*.parquet"))
 
     def record_cost(self, cost_usd: float) -> bool:
         """Record API cost.  Returns ``False`` if daily budget exceeded."""
@@ -233,18 +249,12 @@ class EquityAnalysisCache:
             growth_trajectory=float(row.get("growth_trajectory", 0.5)),
             risk_severity=float(row.get("risk_severity", 0.5)),
             accounting_red_flags=float(row.get("accounting_red_flags", 0.3)),
-            forward_guidance_confidence=float(
-                row.get("forward_guidance_confidence", 0.5)
-            ),
-            competitive_position_delta=float(
-                row.get("competitive_position_delta", 0.0)
-            ),
+            forward_guidance_confidence=float(row.get("forward_guidance_confidence", 0.5)),
+            competitive_position_delta=float(row.get("competitive_position_delta", 0.0)),
             catalyst_present=bool(row.get("catalyst_present", False)),
             catalyst_type=str(row.get("catalyst_type", "other")),
             sector_tailwind=float(row.get("sector_tailwind", 0.5)),
-            valuation_attractiveness=float(
-                row.get("valuation_attractiveness", 0.5)
-            ),
+            valuation_attractiveness=float(row.get("valuation_attractiveness", 0.5)),
             overall_conviction=float(row.get("overall_conviction", 0.5)),
             reasoning=str(row.get("reasoning", "")),
             analyzed_at=str(row.get("analyzed_at", "")),

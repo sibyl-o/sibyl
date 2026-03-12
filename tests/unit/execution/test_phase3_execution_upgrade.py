@@ -271,13 +271,19 @@ class TestPostTradeTCA:
         t0, t1, t2 = 100.0, 101.0, 102.0
 
         tca.record_signal(
-            "BTC-UP-50K", "buy",
-            signal_mid=50, signal_bid=48, signal_ask=52,
+            "BTC-UP-50K",
+            "buy",
+            signal_mid=50,
+            signal_bid=48,
+            signal_ask=52,
             signal_time=t0,
         )
         tca.record_submission("BTC-UP-50K", submission_mid=51, submission_time=t1)
         result = tca.record_fill(
-            "BTC-UP-50K", fill_price=53, fill_time=t2, quantity=10,
+            "BTC-UP-50K",
+            fill_price=53,
+            fill_time=t2,
+            quantity=10,
         )
 
         assert result is not None
@@ -293,8 +299,11 @@ class TestPostTradeTCA:
         """Skipping submission -> timing_bps=0."""
         tca = self._make_tca()
         tca.record_signal(
-            "X", "buy",
-            signal_mid=50, signal_bid=49, signal_ask=51,
+            "X",
+            "buy",
+            signal_mid=50,
+            signal_bid=49,
+            signal_ask=51,
             signal_time=100.0,
         )
         result = tca.record_fill("X", fill_price=51, fill_time=102.0, quantity=5)
@@ -311,8 +320,11 @@ class TestPostTradeTCA:
         """Buy fill above mid -> positive total_bps components."""
         tca = self._make_tca()
         tca.record_signal(
-            "C1", "buy",
-            signal_mid=50, signal_bid=48, signal_ask=52,
+            "C1",
+            "buy",
+            signal_mid=50,
+            signal_bid=48,
+            signal_ask=52,
             signal_time=100.0,
         )
         result = tca.record_fill("C1", fill_price=54, fill_time=101.0, quantity=10)
@@ -324,8 +336,11 @@ class TestPostTradeTCA:
         """Sell fill below mid -> examine cost decomposition."""
         tca = self._make_tca()
         tca.record_signal(
-            "C2", "sell",
-            signal_mid=50, signal_bid=48, signal_ask=52,
+            "C2",
+            "sell",
+            signal_mid=50,
+            signal_bid=48,
+            signal_ask=52,
             signal_time=100.0,
         )
         result = tca.record_fill("C2", fill_price=47, fill_time=101.0, quantity=10)
@@ -336,8 +351,11 @@ class TestPostTradeTCA:
         """Mid moves from 50 to 55 between signal and submission -> timing cost."""
         tca = self._make_tca()
         tca.record_signal(
-            "TC", "buy",
-            signal_mid=50, signal_bid=49, signal_ask=51,
+            "TC",
+            "buy",
+            signal_mid=50,
+            signal_bid=49,
+            signal_ask=51,
             signal_time=100.0,
         )
         tca.record_submission("TC", submission_mid=55, submission_time=101.0)
@@ -351,8 +369,11 @@ class TestPostTradeTCA:
         tca = self._make_tca()
         # Wide spread: bid=40, ask=60 -> half_spread=10, mid=50
         tca.record_signal(
-            "SC", "buy",
-            signal_mid=50, signal_bid=40, signal_ask=60,
+            "SC",
+            "buy",
+            signal_mid=50,
+            signal_bid=40,
+            signal_ask=60,
             signal_time=100.0,
         )
         result = tca.record_fill("SC", fill_price=60, fill_time=101.0, quantity=5)
@@ -364,13 +385,19 @@ class TestPostTradeTCA:
         """Partial fill (50 of 100 requested) -> opportunity_bps > 0."""
         tca = self._make_tca()
         tca.record_signal(
-            "OC", "buy",
-            signal_mid=50, signal_bid=49, signal_ask=51,
+            "OC",
+            "buy",
+            signal_mid=50,
+            signal_bid=49,
+            signal_ask=51,
             signal_time=100.0,
         )
         result = tca.record_fill(
-            "OC", fill_price=52, fill_time=101.0,
-            quantity=50, requested_quantity=100,
+            "OC",
+            fill_price=52,
+            fill_time=101.0,
+            quantity=50,
+            requested_quantity=100,
         )
         assert result is not None
         assert result.opportunity_bps > 0
@@ -379,13 +406,19 @@ class TestPostTradeTCA:
         """requested_quantity=None -> opportunity_bps=0."""
         tca = self._make_tca()
         tca.record_signal(
-            "FF", "buy",
-            signal_mid=50, signal_bid=49, signal_ask=51,
+            "FF",
+            "buy",
+            signal_mid=50,
+            signal_bid=49,
+            signal_ask=51,
             signal_time=100.0,
         )
         result = tca.record_fill(
-            "FF", fill_price=52, fill_time=101.0,
-            quantity=10, requested_quantity=None,
+            "FF",
+            fill_price=52,
+            fill_time=101.0,
+            quantity=10,
+            requested_quantity=None,
         )
         assert result is not None
         assert result.opportunity_bps == pytest.approx(0.0)
@@ -394,8 +427,11 @@ class TestPostTradeTCA:
         """Post-fill mid moves against us (buy: mid drops below fill)."""
         tca = self._make_tca()
         tca.record_signal(
-            "AS", "buy",
-            signal_mid=50, signal_bid=49, signal_ask=51,
+            "AS",
+            "buy",
+            signal_mid=50,
+            signal_bid=49,
+            signal_ask=51,
             signal_time=100.0,
         )
         tca.record_fill("AS", fill_price=51, fill_time=101.0, quantity=10)
@@ -410,12 +446,18 @@ class TestPostTradeTCA:
         tca = self._make_tca()
         for i, cid in enumerate(["A", "B", "C"]):
             tca.record_signal(
-                cid, "buy",
-                signal_mid=50, signal_bid=49, signal_ask=51,
+                cid,
+                "buy",
+                signal_mid=50,
+                signal_bid=49,
+                signal_ask=51,
                 signal_time=100.0 + i,
             )
             tca.record_fill(
-                cid, fill_price=52, fill_time=101.0 + i, quantity=10,
+                cid,
+                fill_price=52,
+                fill_time=101.0 + i,
+                quantity=10,
             )
         report = tca.get_report()
         assert isinstance(report, TCAReport)
@@ -426,8 +468,11 @@ class TestPostTradeTCA:
     def test_tca_reset_clears_state(self) -> None:
         tca = self._make_tca()
         tca.record_signal(
-            "R", "buy",
-            signal_mid=50, signal_bid=49, signal_ask=51,
+            "R",
+            "buy",
+            signal_mid=50,
+            signal_bid=49,
+            signal_ask=51,
             signal_time=100.0,
         )
         tca.record_fill("R", fill_price=52, fill_time=101.0, quantity=10)
@@ -440,15 +485,21 @@ class TestPostTradeTCA:
         tca = self._make_tca()
         assert tca.n_fills == 0
         tca.record_signal(
-            "N1", "buy",
-            signal_mid=50, signal_bid=49, signal_ask=51,
+            "N1",
+            "buy",
+            signal_mid=50,
+            signal_bid=49,
+            signal_ask=51,
             signal_time=100.0,
         )
         tca.record_fill("N1", fill_price=51, fill_time=101.0, quantity=5)
         assert tca.n_fills == 1
         tca.record_signal(
-            "N2", "sell",
-            signal_mid=50, signal_bid=49, signal_ask=51,
+            "N2",
+            "sell",
+            signal_mid=50,
+            signal_bid=49,
+            signal_ask=51,
             signal_time=102.0,
         )
         tca.record_fill("N2", fill_price=49, fill_time=103.0, quantity=5)
@@ -497,7 +548,10 @@ class TestAvellanedaStoikov:
     def _make_as(self, **kwargs: float) -> AvellanedaStoikov:
         """Build an AS model with visible inventory effects."""
         defaults: dict[str, float] = {
-            "gamma": 0.01, "sigma": 0.3, "k": 0.1, "horizon_seconds": 3600.0,
+            "gamma": 0.01,
+            "sigma": 0.3,
+            "k": 0.1,
+            "horizon_seconds": 3600.0,
         }
         defaults.update(kwargs)
         return AvellanedaStoikov(AvellanedaStoikovConfig(**defaults))  # type: ignore[arg-type]
@@ -561,7 +615,9 @@ class TestAvellanedaStoikov:
         """At elapsed=horizon, time component is zero; spread = intensity component only."""
         model = self._make_as()
         quotes = model.compute_quotes(
-            mid_cents=50.0, inventory=0.0, elapsed_seconds=3600.0,
+            mid_cents=50.0,
+            inventory=0.0,
+            elapsed_seconds=3600.0,
         )
         # time_remaining_frac should be ~0
         assert quotes.time_remaining_frac == pytest.approx(0.0)
@@ -581,13 +637,18 @@ class TestAvellanedaStoikov:
         """Spread clamped to [min_spread, max_spread]."""
         # Very low vol + near horizon end -> raw spread is tiny -> clamped to min
         cfg = AvellanedaStoikovConfig(
-            gamma=0.01, sigma=0.01, k=100.0,
+            gamma=0.01,
+            sigma=0.01,
+            k=100.0,
             horizon_seconds=3600.0,
-            min_spread_cents=5, max_spread_cents=10,
+            min_spread_cents=5,
+            max_spread_cents=10,
         )
         model = AvellanedaStoikov(cfg)
         quotes = model.compute_quotes(
-            mid_cents=50.0, inventory=0.0, elapsed_seconds=3599.0,
+            mid_cents=50.0,
+            inventory=0.0,
+            elapsed_seconds=3599.0,
         )
         assert quotes.optimal_spread_cents >= 5
         assert quotes.optimal_spread_cents <= 10

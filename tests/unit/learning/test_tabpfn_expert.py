@@ -14,6 +14,7 @@ import pytest
 # Helpers: mock tabpfn module so TabPFNExpert can be imported
 # ---------------------------------------------------------------------------
 
+
 def _make_mock_tabpfn_module():
     """Create a mock tabpfn module with TabPFNClassifier."""
     mock_module = types.ModuleType("tabpfn")
@@ -51,6 +52,7 @@ def mock_tabpfn():
 def expert(mock_tabpfn):
     """Return a fresh TabPFNExpert with mocked tabpfn."""
     from sibyl.learning.tabpfn_expert import TabPFNExpert
+
     return TabPFNExpert(n_ensemble=8)
 
 
@@ -114,6 +116,7 @@ class TestTabPFNExpertCore:
     def test_predict_before_fit_raises(self, mock_tabpfn):
         """predict_proba before fit raises ValueError."""
         from sibyl.learning.tabpfn_expert import TabPFNExpert
+
         expert = TabPFNExpert(n_ensemble=4)
 
         with pytest.raises(ValueError, match="has not been fitted"):
@@ -248,6 +251,7 @@ class TestTabPFNImportError:
         # Remove tabpfn from sys.modules if present, and block import
         with patch.dict(sys.modules, {"tabpfn": None}):
             from sibyl.learning.tabpfn_expert import TabPFNExpert
+
             with pytest.raises(ImportError, match="tabpfn is required"):
                 TabPFNExpert()
 
@@ -262,6 +266,7 @@ class TestTabPFNImportError:
 
         with patch.dict(sys.modules, {"tabpfn": None}):
             from sibyl.learning.tabpfn_expert import TabPFNExpert
+
             with pytest.raises(ImportError, match="tabpfn is required"):
                 TabPFNExpert.load(save_dir)
 
@@ -451,12 +456,14 @@ class TestEdgeCases:
     def test_large_n_ensemble(self, mock_tabpfn):
         """Large n_ensemble value accepted."""
         from sibyl.learning.tabpfn_expert import TabPFNExpert
+
         expert = TabPFNExpert(n_ensemble=128)
         assert expert.n_ensemble == 128
 
     def test_default_n_ensemble(self, mock_tabpfn):
         """Default n_ensemble is 16."""
         from sibyl.learning.tabpfn_expert import TabPFNExpert
+
         expert = TabPFNExpert()
         assert expert.n_ensemble == 16
 

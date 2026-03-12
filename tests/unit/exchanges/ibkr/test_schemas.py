@@ -24,15 +24,18 @@ class TestPriceConversion:
 
     def test_dollars_to_cents(self):
         from sibyl.exchanges.ibkr.schemas import _dollars_to_cents
+
         assert _dollars_to_cents(150.50) == 15050
         assert _dollars_to_cents(0.01) == 1
 
     def test_cents_to_dollars(self):
         from sibyl.exchanges.ibkr.schemas import _cents_to_dollars
+
         assert _cents_to_dollars(15050) == 150.50
 
     def test_forecastex_to_cents(self):
         from sibyl.exchanges.ibkr.schemas import _forecastex_to_cents
+
         assert _forecastex_to_cents(0.50) == 50
         assert _forecastex_to_cents(0.01) == 1
         assert _forecastex_to_cents(0.99) == 99
@@ -42,6 +45,7 @@ class TestPriceConversion:
 
     def test_cents_to_forecastex(self):
         from sibyl.exchanges.ibkr.schemas import _cents_to_forecastex
+
         assert _cents_to_forecastex(50) == 0.50
         assert _cents_to_forecastex(1) == 0.01
 
@@ -204,7 +208,11 @@ class TestParseTickerData:
 
     def test_equity_ticker(self):
         md = parse_ticker_data(
-            "AAPL", bid=150.00, ask=150.01, last=150.005, volume=1000000,
+            "AAPL",
+            bid=150.00,
+            ask=150.01,
+            last=150.005,
+            volume=1000000,
         )
         assert md.contract_id == "AAPL"
         assert md.yes_bid_cents == 15000
@@ -213,7 +221,11 @@ class TestParseTickerData:
 
     def test_forecastex_ticker(self):
         md = parse_ticker_data(
-            "FED-RATE", bid=0.60, ask=0.65, last=0.62, volume=500,
+            "FED-RATE",
+            bid=0.60,
+            ask=0.65,
+            last=0.62,
+            volume=500,
             is_forecastex=True,
         )
         assert md.yes_bid_cents == 60
@@ -226,8 +238,11 @@ class TestParseContractDetails:
 
     def test_equity(self):
         contract = parse_contract_details(
-            con_id=265598, symbol="AAPL", sec_type="STK",
-            exchange="SMART", long_name="Apple Inc.",
+            con_id=265598,
+            symbol="AAPL",
+            sec_type="STK",
+            exchange="SMART",
+            long_name="Apple Inc.",
         )
         assert contract.contract_id == "265598"
         assert contract.domain == "equities"
@@ -236,8 +251,11 @@ class TestParseContractDetails:
 
     def test_futures(self):
         contract = parse_contract_details(
-            con_id=999, symbol="MBT", sec_type="FUT",
-            exchange="CME", expiry="20260320",
+            con_id=999,
+            symbol="MBT",
+            sec_type="FUT",
+            exchange="CME",
+            expiry="20260320",
         )
         assert contract.domain == "crypto"
         assert contract.contract_type == ContractType.FUTURES
@@ -245,7 +263,9 @@ class TestParseContractDetails:
 
     def test_forecastex(self):
         contract = parse_contract_details(
-            con_id=888, symbol="FED-RATE", sec_type="OPT",
+            con_id=888,
+            symbol="FED-RATE",
+            sec_type="OPT",
             exchange="FORECASTEX",
         )
         assert contract.asset_class == "prediction_market"

@@ -126,7 +126,9 @@ class WeatherMarketScanner:
 
         logger.info(
             "Weather scan: %d events, %d markets (%d parsed)",
-            summary.events_searched, summary.markets_found, summary.markets_parsed,
+            summary.events_searched,
+            summary.markets_found,
+            summary.markets_parsed,
         )
         return summary
 

@@ -67,11 +67,13 @@ class FearGreedFetcher:
                 ts = datetime.fromtimestamp(int(entry["timestamp"]), tz=UTC)
                 value = int(entry["value"])
                 classification = entry.get("value_classification", "")
-                points.append(FearGreedPoint(
-                    timestamp=ts,
-                    value=value,
-                    classification=classification,
-                ))
+                points.append(
+                    FearGreedPoint(
+                        timestamp=ts,
+                        value=value,
+                        classification=classification,
+                    )
+                )
             except (ValueError, KeyError, TypeError):
                 continue
 

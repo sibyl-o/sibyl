@@ -18,24 +18,30 @@ def provider(tmp_path) -> MacroDataProvider:
     dates = pd.date_range("2025-01-01", periods=100, freq="B", tz="UTC")
 
     # VIXCLS
-    vix_df = pd.DataFrame({
-        "timestamp": dates,
-        "value": np.random.RandomState(42).uniform(12, 35, 100),
-    })
+    vix_df = pd.DataFrame(
+        {
+            "timestamp": dates,
+            "value": np.random.RandomState(42).uniform(12, 35, 100),
+        }
+    )
     vix_df.to_parquet(tmp_path / "macro_VIXCLS.parquet", index=False)
 
     # DGS10
-    y10_df = pd.DataFrame({
-        "timestamp": dates,
-        "value": np.random.RandomState(43).uniform(3.5, 5.0, 100),
-    })
+    y10_df = pd.DataFrame(
+        {
+            "timestamp": dates,
+            "value": np.random.RandomState(43).uniform(3.5, 5.0, 100),
+        }
+    )
     y10_df.to_parquet(tmp_path / "macro_DGS10.parquet", index=False)
 
     # DGS2
-    y2_df = pd.DataFrame({
-        "timestamp": dates,
-        "value": np.random.RandomState(44).uniform(3.0, 4.5, 100),
-    })
+    y2_df = pd.DataFrame(
+        {
+            "timestamp": dates,
+            "value": np.random.RandomState(44).uniform(3.0, 4.5, 100),
+        }
+    )
     y2_df.to_parquet(tmp_path / "macro_DGS2.parquet", index=False)
 
     return MacroDataProvider(data_dir=str(tmp_path), ttl_seconds=3600)
@@ -90,7 +96,9 @@ class TestLatestValue:
 
     def test_before_data_start_returns_none(self, provider: MacroDataProvider) -> None:
         macro = provider.load()
-        val = MacroDataProvider.latest_value(macro, "VIXCLS", datetime(2020, 1, 1, tzinfo=timezone.utc))
+        val = MacroDataProvider.latest_value(
+            macro, "VIXCLS", datetime(2020, 1, 1, tzinfo=timezone.utc)
+        )
         assert val is None
 
 
@@ -106,7 +114,10 @@ class TestChangeValue:
         macro = provider.load()
         # Ask for more lookback than available
         val = MacroDataProvider.change_value(
-            macro, "VIXCLS", datetime(2025, 1, 2, tzinfo=timezone.utc), 500,
+            macro,
+            "VIXCLS",
+            datetime(2025, 1, 2, tzinfo=timezone.utc),
+            500,
         )
         assert val is None
 
@@ -122,7 +133,10 @@ class TestRollingMean:
     def test_insufficient_window_returns_none(self, provider: MacroDataProvider) -> None:
         macro = provider.load()
         val = MacroDataProvider.rolling_mean(
-            macro, "VIXCLS", datetime(2025, 1, 2, tzinfo=timezone.utc), 500,
+            macro,
+            "VIXCLS",
+            datetime(2025, 1, 2, tzinfo=timezone.utc),
+            500,
         )
         assert val is None
 
@@ -139,7 +153,10 @@ class TestSeriesArray:
     def test_short_data_returns_partial(self, provider: MacroDataProvider) -> None:
         macro = provider.load()
         arr = MacroDataProvider.series_array(
-            macro, "VIXCLS", datetime(2025, 1, 10, tzinfo=timezone.utc), 500,
+            macro,
+            "VIXCLS",
+            datetime(2025, 1, 10, tzinfo=timezone.utc),
+            500,
         )
         assert arr is not None
         assert len(arr) < 500

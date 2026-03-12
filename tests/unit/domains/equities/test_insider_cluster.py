@@ -228,7 +228,8 @@ class TestDetectClusters:
         assert clusters == []
 
     def test_purchases_spread_beyond_window_no_cluster(
-        self, detector: InsiderClusterDetector,
+        self,
+        detector: InsiderClusterDetector,
     ) -> None:
         txns = [
             _txn("Alice", "2026-01-01"),
@@ -239,7 +240,8 @@ class TestDetectClusters:
         assert clusters == []
 
     def test_purchases_within_window_detected(
-        self, detector: InsiderClusterDetector,
+        self,
+        detector: InsiderClusterDetector,
     ) -> None:
         txns = [
             _txn("Alice", "2026-01-01"),
@@ -260,7 +262,8 @@ class TestDetectClusters:
         assert clusters == []
 
     def test_same_insider_multiple_buys_count_as_one(
-        self, detector: InsiderClusterDetector,
+        self,
+        detector: InsiderClusterDetector,
     ) -> None:
         txns = [
             _txn("Alice", "2026-01-01", value=50_000),
@@ -336,10 +339,12 @@ class TestDetectClusters:
 class TestScoreTicker:
     def test_max_score_returned(self) -> None:
         events = [
-            ClusterEvent("X", "2026-01-01", "2026-01-31", 3, 100_000,
-                         ("A", "B", "C"), 5.0, False, False),
-            ClusterEvent("X", "2026-03-01", "2026-03-31", 4, 500_000,
-                         ("D", "E", "F", "G"), 15.0, True, False),
+            ClusterEvent(
+                "X", "2026-01-01", "2026-01-31", 3, 100_000, ("A", "B", "C"), 5.0, False, False
+            ),
+            ClusterEvent(
+                "X", "2026-03-01", "2026-03-31", 4, 500_000, ("D", "E", "F", "G"), 15.0, True, False
+            ),
         ]
         assert InsiderClusterDetector.score_ticker(events) == 15.0
 

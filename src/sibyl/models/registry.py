@@ -246,8 +246,17 @@ def _scan_crypto_model(path: Path, model_id: str) -> ModelEntry:
     trained_at = _get_mtime_iso(model_file if model_file.exists() else path)
 
     # Extract clean metrics (without training config fields)
-    training_keys = {"n_train", "n_val", "n_features", "n_features_original",
-                     "n_pruned", "best_iteration", "val_year", "assets", "tuned_params"}
+    training_keys = {
+        "n_train",
+        "n_val",
+        "n_features",
+        "n_features_original",
+        "n_pruned",
+        "best_iteration",
+        "val_year",
+        "assets",
+        "tuned_params",
+    }
     clean_metrics = {k: v for k, v in metrics_raw.items() if k not in training_keys}
 
     # Hyperparams from tuned_params
@@ -296,9 +305,7 @@ def _scan_nfl_model(path: Path, model_id: str) -> ModelEntry:
         importance = json.loads(imp_file.read_text())
 
     # Model size: sum of all *_model.json files
-    model_size = sum(
-        f.stat().st_size for f in path.glob("*_model.json")
-    )
+    model_size = sum(f.stat().st_size for f in path.glob("*_model.json"))
 
     # Trained timestamp
     model_files = list(path.glob("*_model.json"))

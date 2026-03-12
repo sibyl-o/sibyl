@@ -38,8 +38,7 @@ _BaseModule = nn.Module if nn is not None else object
 def _check_torch() -> None:
     if torch is None:
         raise ImportError(
-            "TransformerXLExpert requires PyTorch. "
-            "Install with: pip install 'sibyl[deep]'"
+            "TransformerXLExpert requires PyTorch. Install with: pip install 'sibyl[deep]'"
         )
 
 
@@ -101,8 +100,7 @@ class _RelativePositionalEncoding(_BaseModule):  # type: ignore[valid-type, misc
         pe = torch.zeros(max_len, d_model)
         position = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1)
         div_term = torch.exp(
-            torch.arange(0, d_model, 2, dtype=torch.float)
-            * (-math.log(10000.0) / d_model)
+            torch.arange(0, d_model, 2, dtype=torch.float) * (-math.log(10000.0) / d_model)
         )
         pe[:, 0::2] = torch.sin(position * div_term)
         pe[:, 1::2] = torch.cos(position * div_term)
@@ -117,7 +115,7 @@ class _RelativePositionalEncoding(_BaseModule):  # type: ignore[valid-type, misc
         torch.Tensor
             Shape ``(seq_len, d_model)``.
         """
-        return self.pe[:seq_len]
+        return self.pe[:seq_len]  # type: ignore[no-any-return]
 
 
 # ---------------------------------------------------------------------------
@@ -225,9 +223,7 @@ class _TransformerXLLayer(_BaseModule):  # type: ignore[valid-type, misc]
         # Relative positional bias
         r = pos_enc(total_len)  # (total_len, D)
         r = self.r_proj(r)  # (total_len, D)
-        r = r.view(total_len, self.n_heads, self.d_head).permute(
-            1, 2, 0
-        )  # (H, d_head, total_len)
+        r = r.view(total_len, self.n_heads, self.d_head).permute(1, 2, 0)  # (H, d_head, total_len)
         pos_score = torch.matmul(Q, r)  # (B, H, L, total_len)
 
         # Combine and scale
@@ -238,9 +234,7 @@ class _TransformerXLLayer(_BaseModule):  # type: ignore[valid-type, misc]
         attn_weights = self.attn_drop(attn_weights)
 
         attn_out = torch.matmul(attn_weights, V)  # (B, H, L, d_head)
-        attn_out = (
-            attn_out.transpose(1, 2).contiguous().view(B, L, D)
-        )  # (B, L, D)
+        attn_out = attn_out.transpose(1, 2).contiguous().view(B, L, D)  # (B, L, D)
         attn_out = self.out_proj(attn_out)
 
         # Residual
@@ -278,9 +272,7 @@ class _TransformerXLNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         self.config = config
 
         self.input_proj = nn.Linear(input_dim, config.d_model)
-        self.layers = nn.ModuleList(
-            [_TransformerXLLayer(config) for _ in range(config.n_layers)]
-        )
+        self.layers = nn.ModuleList([_TransformerXLLayer(config) for _ in range(config.n_layers)])
         self.pos_enc = _RelativePositionalEncoding(
             config.d_model, max_len=config.lookback + config.memory_length + 64
         )
@@ -385,15 +377,11 @@ class TransformerXLExpert:
         device = self._device
         self._net.to(device)
 
-        X_t = torch.nan_to_num(
-            torch.from_numpy(X.astype(np.float32)), nan=0.0
-        ).to(device)
+        X_t = torch.nan_to_num(torch.from_numpy(X.astype(np.float32)), nan=0.0).to(device)
         y_t = torch.from_numpy(y.astype(np.float32)).to(device)
 
         dataset = TensorDataset(X_t, y_t)
-        loader = DataLoader(
-            dataset, batch_size=self.config.batch_size, shuffle=True
-        )
+        loader = DataLoader(dataset, batch_size=self.config.batch_size, shuffle=True)
 
         optimizer = torch.optim.Adam(self._net.parameters(), lr=self.config.lr)
         criterion = nn.BCELoss()
@@ -447,9 +435,7 @@ class TransformerXLExpert:
         """
         _check_torch()
         if not self._fitted:
-            raise RuntimeError(
-                "TransformerXLExpert has not been trained. Call fit() first."
-            )
+            raise RuntimeError("TransformerXLExpert has not been trained. Call fit() first.")
 
         single = X_seq.ndim == 2
         if single:
@@ -457,9 +443,7 @@ class TransformerXLExpert:
 
         self._net.eval()
         with torch.no_grad():
-            x = torch.nan_to_num(
-                torch.from_numpy(X_seq.astype(np.float32)), nan=0.0
-            )
+            x = torch.nan_to_num(torch.from_numpy(X_seq.astype(np.float32)), nan=0.0)
             probs, _ = self._net(x, memory=None)
             probs = probs.squeeze(-1).cpu().numpy()
 

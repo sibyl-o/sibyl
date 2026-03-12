@@ -72,7 +72,11 @@ class TestMambaNetwork:
 
     def test_parameter_count(self) -> None:
         net = _MambaNetwork(
-            input_dim=32, d_model=64, d_inner=128, d_state=16, n_layers=4,
+            input_dim=32,
+            d_model=64,
+            d_inner=128,
+            d_state=16,
+            n_layers=4,
         )
         n_params = sum(p.numel() for p in net.parameters())
         assert 10_000 < n_params < 1_000_000
@@ -89,7 +93,9 @@ class TestMambaCryptoModel:
             model.predict_proba(np.zeros((6, 5)))
 
     def test_predict_single(self) -> None:
-        model = MambaCryptoModel(input_dim=5, lookback=6, d_model=8, d_inner=16, d_state=8, n_layers=1)
+        model = MambaCryptoModel(
+            input_dim=5, lookback=6, d_model=8, d_inner=16, d_state=8, n_layers=1
+        )
         model._fitted = True
         seq = np.random.randn(6, 5).astype(np.float32)
         p = model.predict_single(seq)
@@ -97,14 +103,18 @@ class TestMambaCryptoModel:
         assert 0.0 <= p <= 1.0
 
     def test_predict_proba_single_sample(self) -> None:
-        model = MambaCryptoModel(input_dim=5, lookback=6, d_model=8, d_inner=16, d_state=8, n_layers=1)
+        model = MambaCryptoModel(
+            input_dim=5, lookback=6, d_model=8, d_inner=16, d_state=8, n_layers=1
+        )
         model._fitted = True
         seq = np.random.randn(6, 5).astype(np.float32)
         p = model.predict_proba(seq)
         assert isinstance(p, float)
 
     def test_predict_proba_batch(self) -> None:
-        model = MambaCryptoModel(input_dim=5, lookback=6, d_model=8, d_inner=16, d_state=8, n_layers=1)
+        model = MambaCryptoModel(
+            input_dim=5, lookback=6, d_model=8, d_inner=16, d_state=8, n_layers=1
+        )
         model._fitted = True
         batch = np.random.randn(8, 6, 5).astype(np.float32)
         probs = model.predict_proba(batch)
@@ -113,7 +123,9 @@ class TestMambaCryptoModel:
         assert all(0.0 <= p <= 1.0 for p in probs)
 
     def test_predict_with_nans(self) -> None:
-        model = MambaCryptoModel(input_dim=5, lookback=6, d_model=8, d_inner=16, d_state=8, n_layers=1)
+        model = MambaCryptoModel(
+            input_dim=5, lookback=6, d_model=8, d_inner=16, d_state=8, n_layers=1
+        )
         model._fitted = True
         seq = np.random.randn(6, 5).astype(np.float32)
         seq[0, 0] = float("nan")
@@ -122,7 +134,9 @@ class TestMambaCryptoModel:
         assert not np.isnan(p)
 
     def test_save_and_load(self, tmp_path: Path) -> None:
-        model = MambaCryptoModel(input_dim=5, lookback=6, d_model=16, d_inner=32, d_state=8, n_layers=1)
+        model = MambaCryptoModel(
+            input_dim=5, lookback=6, d_model=16, d_inner=32, d_state=8, n_layers=1
+        )
         model._fitted = True
 
         save_dir = tmp_path / "mamba"

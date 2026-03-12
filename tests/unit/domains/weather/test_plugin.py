@@ -43,7 +43,8 @@ class TestPlugin:
         assert groups["forecast"]["critical"] is True
 
     def test_get_prediction_context_empty(
-        self, plugin: WeatherDomainPlugin,
+        self,
+        plugin: WeatherDomainPlugin,
     ) -> None:
         meta = ContractMetadata(
             domain="weather",
@@ -56,11 +57,13 @@ class TestPlugin:
 
     def test_get_prediction_context_with_config(self) -> None:
         plugin = WeatherDomainPlugin()
-        plugin.configure({
-            "model_dir": "",
-            "forecast_high_f": 42.0,
-            "forecast_low_f": 25.0,
-        })
+        plugin.configure(
+            {
+                "model_dir": "",
+                "forecast_high_f": 42.0,
+                "forecast_low_f": 25.0,
+            }
+        )
         meta = ContractMetadata(
             domain="weather",
             contract_type="daily_high",
@@ -74,8 +77,10 @@ class TestPlugin:
     def test_forecast_service_provides_context(self) -> None:
         """Forecast service should take priority over static config."""
         forecast = ForecastData(
-            city="CHI", target_date="2026-01-15",
-            forecast_high_f=38.5, forecast_low_f=22.3,
+            city="CHI",
+            target_date="2026-01-15",
+            forecast_high_f=38.5,
+            forecast_low_f=22.3,
             forecast_date="2026-01-14",
         )
         mock_service = MagicMock()
@@ -86,7 +91,8 @@ class TestPlugin:
         plugin.configure({"model_dir": "", "forecast_high_f": 99.0})
 
         meta = ContractMetadata(
-            domain="weather", contract_type="daily_high",
+            domain="weather",
+            contract_type="daily_high",
             raw_id="KXHIGH-26JAN15-CHI-T35",
             extra={"city": "CHI", "target_date": "2026-01-15", "threshold": 35},
         )
@@ -105,7 +111,8 @@ class TestPlugin:
         plugin.configure({"model_dir": "", "forecast_high_f": 42.0})
 
         meta = ContractMetadata(
-            domain="weather", contract_type="daily_high",
+            domain="weather",
+            contract_type="daily_high",
             raw_id="KXHIGH-26JAN15-CHI-T35",
             extra={"city": "CHI", "target_date": "2026-01-15", "threshold": 35},
         )
@@ -118,7 +125,8 @@ class TestPlugin:
         plugin.configure({"model_dir": "", "forecast_high_f": 50.0})
 
         meta = ContractMetadata(
-            domain="weather", contract_type="daily_high",
+            domain="weather",
+            contract_type="daily_high",
             raw_id="KXHIGH-26JAN15-CHI-T35",
             extra={"city": "CHI", "target_date": "2026-01-15", "threshold": 35},
         )
@@ -131,7 +139,8 @@ class TestPlugin:
         plugin = WeatherDomainPlugin(forecast_service=mock_service)
 
         meta = ContractMetadata(
-            domain="weather", contract_type="daily_high",
+            domain="weather",
+            contract_type="daily_high",
             raw_id="KXHIGH-26JAN15-CHI-T35",
             extra={},  # No city or target_date
         )

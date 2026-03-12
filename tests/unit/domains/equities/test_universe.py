@@ -109,10 +109,12 @@ class TestFromConfig:
 
     def test_tickers_overrides_sectors(self) -> None:
         # When both tickers and sectors are specified, tickers wins
-        u = EquityUniverse.from_config({
-            "tickers": ["AAPL"],
-            "sectors": ["Financials"],
-        })
+        u = EquityUniverse.from_config(
+            {
+                "tickers": ["AAPL"],
+                "sectors": ["Financials"],
+            }
+        )
         assert u.get_tickers() == ["AAPL"]
 
     def test_min_market_cap(self) -> None:
@@ -134,10 +136,17 @@ class TestSectorCoverage:
     def test_all_11_gics_sectors(self, universe: EquityUniverse) -> None:
         sectors = set(universe.sector_map.values())
         expected = {
-            "Information Technology", "Financials", "Health Care",
-            "Consumer Discretionary", "Communication Services",
-            "Industrials", "Consumer Staples", "Energy",
-            "Utilities", "Real Estate", "Materials",
+            "Information Technology",
+            "Financials",
+            "Health Care",
+            "Consumer Discretionary",
+            "Communication Services",
+            "Industrials",
+            "Consumer Staples",
+            "Energy",
+            "Utilities",
+            "Real Estate",
+            "Materials",
         }
         assert sectors == expected
 
@@ -158,7 +167,8 @@ class TestFilterByMarketCap:
     def test_no_data_dir_returns_full_universe(self, universe: EquityUniverse) -> None:
         """Missing data_dir falls back to full universe."""
         result = universe.filter_by_market_cap(
-            100_000, data_dir="/nonexistent/path",
+            100_000,
+            data_dir="/nonexistent/path",
         )
         assert result == universe.get_tickers()
 
@@ -169,11 +179,13 @@ class TestFilterByMarketCap:
 
         # AAPL: 3T market cap → above 1T threshold
         pd.DataFrame({"mktCap": [3_000_000_000_000]}).to_parquet(
-            fundamentals_dir / "AAPL.parquet", index=False,
+            fundamentals_dir / "AAPL.parquet",
+            index=False,
         )
         # TINY: 500M market cap → below 1T threshold
         pd.DataFrame({"mktCap": [500_000_000]}).to_parquet(
-            fundamentals_dir / "TINY.parquet", index=False,
+            fundamentals_dir / "TINY.parquet",
+            index=False,
         )
 
         u = EquityUniverse(tickers=["AAPL", "TINY", "NODATA"])
@@ -189,7 +201,8 @@ class TestFilterByMarketCap:
         fundamentals_dir = tmp_path / "fundamentals"
         fundamentals_dir.mkdir()
         pd.DataFrame({"mktCap": pd.Series([], dtype=float)}).to_parquet(
-            fundamentals_dir / "EMPT.parquet", index=False,
+            fundamentals_dir / "EMPT.parquet",
+            index=False,
         )
 
         u = EquityUniverse(tickers=["EMPT"])

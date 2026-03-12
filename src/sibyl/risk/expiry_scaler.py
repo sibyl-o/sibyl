@@ -23,24 +23,20 @@ logger = logging.getLogger(__name__)
 class ExpiryScalerConfig:
     """Configuration for expiry gamma scaling."""
 
-    min_tte_hours: float = 1.0      # Below: hard block (scale=0)
+    min_tte_hours: float = 1.0  # Below: hard block (scale=0)
     ramp_start_hours: float = 24.0  # Above: no scaling (scale=1)
-    min_scale: float = 0.25         # Floor scale factor at min_tte boundary
+    min_scale: float = 0.25  # Floor scale factor at min_tte boundary
 
     def __post_init__(self) -> None:
         if self.min_tte_hours < 0:
-            raise ValueError(
-                f"min_tte_hours must be >= 0, got {self.min_tte_hours}"
-            )
+            raise ValueError(f"min_tte_hours must be >= 0, got {self.min_tte_hours}")
         if self.ramp_start_hours <= self.min_tte_hours:
             raise ValueError(
                 f"ramp_start_hours ({self.ramp_start_hours}) must be > "
                 f"min_tte_hours ({self.min_tte_hours})"
             )
         if not (0 < self.min_scale <= 1):
-            raise ValueError(
-                f"min_scale must be in (0, 1], got {self.min_scale}"
-            )
+            raise ValueError(f"min_scale must be in (0, 1], got {self.min_scale}")
 
 
 class ExpiryGammaScaler:

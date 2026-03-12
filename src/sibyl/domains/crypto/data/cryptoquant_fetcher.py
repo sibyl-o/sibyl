@@ -98,13 +98,17 @@ class CryptoQuantFetcher:
         with log_timing(logger, "cryptoquant_fetch", asset=asset, metric=metric):
             try:
                 resp = await self._client.get(
-                    f"/{asset.lower()}/{path}", params=params,
+                    f"/{asset.lower()}/{path}",
+                    params=params,
                 )
                 resp.raise_for_status()
                 data = resp.json()
             except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
                 logger.warning(
-                    "CryptoQuant fetch failed for %s/%s: %s", asset, metric, exc,
+                    "CryptoQuant fetch failed for %s/%s: %s",
+                    asset,
+                    metric,
+                    exc,
                 )
                 return []
 
@@ -134,7 +138,9 @@ class CryptoQuantFetcher:
             points.sort(key=lambda p: p.timestamp)
             logger.info(
                 "CryptoQuant: fetched %d observations for %s/%s",
-                len(points), asset, metric,
+                len(points),
+                asset,
+                metric,
             )
             return points
 
@@ -161,6 +167,9 @@ class CryptoQuantFetcher:
                 if metric == "miner_outflow" and asset.lower() != "btc":
                     continue
                 result[asset][metric] = await self.fetch_metric(
-                    metric, asset, window=window, limit=limit,
+                    metric,
+                    asset,
+                    window=window,
+                    limit=limit,
                 )
         return result

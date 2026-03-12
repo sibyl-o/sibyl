@@ -61,7 +61,10 @@ class TestECMWFFetcher:
         mock_resp.raise_for_status = MagicMock()
 
         with patch.object(
-            httpx.AsyncClient, "get", new_callable=AsyncMock, return_value=mock_resp,
+            httpx.AsyncClient,
+            "get",
+            new_callable=AsyncMock,
+            return_value=mock_resp,
         ):
             fetcher = ECMWFFetcher()
             result = asyncio.run(fetcher.fetch_forecast("CHI", "2026-01-15"))
@@ -80,7 +83,10 @@ class TestECMWFFetcher:
 
         with tempfile.TemporaryDirectory() as td:
             with patch.object(
-                httpx.AsyncClient, "get", new_callable=AsyncMock, return_value=mock_resp,
+                httpx.AsyncClient,
+                "get",
+                new_callable=AsyncMock,
+                return_value=mock_resp,
             ) as mock_get:
                 fetcher = ECMWFFetcher(cache_dir=td)
                 # First call: hits API
@@ -121,7 +127,10 @@ class TestECMWFFetcher:
         mock_resp.raise_for_status = MagicMock()
 
         with patch.object(
-            httpx.AsyncClient, "get", new_callable=AsyncMock, return_value=mock_resp,
+            httpx.AsyncClient,
+            "get",
+            new_callable=AsyncMock,
+            return_value=mock_resp,
         ):
             fetcher = ECMWFFetcher()
             result = asyncio.run(
@@ -152,10 +161,16 @@ class TestECMWFFetcher:
             fetcher = ECMWFFetcher(cache_dir=td, cache_ttl_hours=0)  # Instant expiry
             # Write a cache file
             cache_path = Path(td) / "ecmwf_CHI_2026-01-15.json"
-            cache_path.write_text(json.dumps({
-                "city": "CHI", "target_date": "2026-01-15",
-                "forecast_high_f": 80.0, "forecast_low_f": 60.0,
-            }))
+            cache_path.write_text(
+                json.dumps(
+                    {
+                        "city": "CHI",
+                        "target_date": "2026-01-15",
+                        "forecast_high_f": 80.0,
+                        "forecast_low_f": 60.0,
+                    }
+                )
+            )
             # Should return None due to TTL=0
             result = fetcher._load_cache("CHI", "2026-01-15")
             assert result is None

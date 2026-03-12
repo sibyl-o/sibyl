@@ -234,13 +234,15 @@ class TestEvaluateLLM:
         """Parses Claude JSON response into OverseerDecision."""
         config = OverseerConfig(api_key="sk-test", enabled=True)
         mock_client = MagicMock()
-        mock_client.messages.create.return_value = _mock_anthropic_response({
-            "decision": "reduce",
-            "adjusted_quantity": 5,
-            "reasoning": "Large position relative to liquidity",
-            "risk_flags": ["Low liquidity"],
-            "confidence": 0.75,
-        })
+        mock_client.messages.create.return_value = _mock_anthropic_response(
+            {
+                "decision": "reduce",
+                "adjusted_quantity": 5,
+                "reasoning": "Large position relative to liquidity",
+                "risk_flags": ["Low liquidity"],
+                "confidence": 0.75,
+            }
+        )
 
         with patch("sibyl.agents.trade_overseer.anthropic") as mock_mod:
             mock_mod.Anthropic.return_value = mock_client
@@ -264,11 +266,13 @@ class TestEvaluateLLM:
         """adjusted_quantity cannot exceed signal quantity."""
         config = OverseerConfig(api_key="sk-test", enabled=True)
         mock_client = MagicMock()
-        mock_client.messages.create.return_value = _mock_anthropic_response({
-            "decision": "approve",
-            "adjusted_quantity": 999,  # Exceeds signal.quantity=10
-            "confidence": 0.9,
-        })
+        mock_client.messages.create.return_value = _mock_anthropic_response(
+            {
+                "decision": "approve",
+                "adjusted_quantity": 999,  # Exceeds signal.quantity=10
+                "confidence": 0.9,
+            }
+        )
 
         with patch("sibyl.agents.trade_overseer.anthropic") as mock_mod:
             mock_mod.Anthropic.return_value = mock_client
@@ -285,9 +289,7 @@ class TestEvaluateLLM:
     @patch("sibyl.agents.trade_overseer._HAS_ANTHROPIC", True)
     def test_evaluate_llm_falls_back_on_exception(self):
         """Falls back to heuristic when Claude call fails."""
-        config = OverseerConfig(
-            api_key="sk-test", enabled=True, min_edge_cents_to_review=3
-        )
+        config = OverseerConfig(api_key="sk-test", enabled=True, min_edge_cents_to_review=3)
         mock_client = MagicMock()
         mock_client.messages.create.side_effect = Exception("API timeout")
 
@@ -308,11 +310,13 @@ class TestEvaluateLLM:
         """Each LLM evaluation increments daily cost."""
         config = OverseerConfig(api_key="sk-test", enabled=True)
         mock_client = MagicMock()
-        mock_client.messages.create.return_value = _mock_anthropic_response({
-            "decision": "approve",
-            "adjusted_quantity": 10,
-            "confidence": 0.8,
-        })
+        mock_client.messages.create.return_value = _mock_anthropic_response(
+            {
+                "decision": "approve",
+                "adjusted_quantity": 10,
+                "confidence": 0.8,
+            }
+        )
 
         with patch("sibyl.agents.trade_overseer.anthropic") as mock_mod:
             mock_mod.Anthropic.return_value = mock_client
@@ -409,18 +413,10 @@ class TestProperties:
         overseer = ClaudeTradingOverseer(config=config)
 
         # Manually add decisions to control outcomes
-        overseer._decisions.append(
-            OverseerDecision(contract_id="A", decision="approve")
-        )
-        overseer._decisions.append(
-            OverseerDecision(contract_id="B", decision="reject")
-        )
-        overseer._decisions.append(
-            OverseerDecision(contract_id="C", decision="approve")
-        )
-        overseer._decisions.append(
-            OverseerDecision(contract_id="D", decision="reject")
-        )
+        overseer._decisions.append(OverseerDecision(contract_id="A", decision="approve"))
+        overseer._decisions.append(OverseerDecision(contract_id="B", decision="reject"))
+        overseer._decisions.append(OverseerDecision(contract_id="C", decision="approve"))
+        overseer._decisions.append(OverseerDecision(contract_id="D", decision="reject"))
 
         assert overseer.rejection_rate == pytest.approx(0.5)
 

@@ -85,10 +85,7 @@ async def train_bias(
                     continue
 
                 # Need both forecast and observation for high temperature
-                if (
-                    forecast.forecast_high_f is not None
-                    and obs.observed_high_f is not None
-                ):
+                if forecast.forecast_high_f is not None and obs.observed_high_f is not None:
                     key = (city, season)
                     if key not in pairs:
                         pairs[key] = ([], [])
@@ -109,7 +106,9 @@ async def train_bias(
             else:
                 logger.info(
                     "Skipping %s/%s: only %d pairs (need >= 5)",
-                    city, season, len(forecasts),
+                    city,
+                    season,
+                    len(forecasts),
                 )
 
         # Save
@@ -126,7 +125,9 @@ async def train_bias(
         }
         logger.info(
             "Bias training complete: %d city-season groups, %d pairs, %d skipped",
-            cities_trained, total_fetched, skipped,
+            cities_trained,
+            total_fetched,
+            skipped,
         )
         return summary
 

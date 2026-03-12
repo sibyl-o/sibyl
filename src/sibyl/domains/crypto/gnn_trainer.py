@@ -112,9 +112,7 @@ class GNNTrainer:
             cols_present = [c for c in feature_cols if c in df.columns]
             feat = np.zeros((min_len, n_features), dtype=np.float32)
             if cols_present:
-                feat[:, : len(cols_present)] = (
-                    df[cols_present].values.astype(np.float32)
-                )
+                feat[:, : len(cols_present)] = df[cols_present].values.astype(np.float32)
             arrays.append(feat)
 
         # Target labels
@@ -271,9 +269,7 @@ class GNNTrainer:
         from sibyl.domains.crypto.gnn_model import GNNConfig, GNNCryptoModel
 
         if torch is None:
-            raise ImportError(
-                "GNNTrainer requires torch. pip install 'sibyl[deep]'"
-            )
+            raise ImportError("GNNTrainer requires torch. pip install 'sibyl[deep]'")
 
         asset_names = list(dfs.keys())
         # Ensure target_asset is first
@@ -300,7 +296,11 @@ class GNNTrainer:
         # Build sequences
         with log_timing(logger, "gnn_sequence_build"):
             X, y = self._build_multi_asset_sequences(
-                sorted_dfs, feature_cols, label_col, lookback, target_asset,
+                sorted_dfs,
+                feature_cols,
+                label_col,
+                lookback,
+                target_asset,
             )
 
         if len(X) < 10:
@@ -314,7 +314,8 @@ class GNNTrainer:
         # Compute correlation matrix for adjacency initialisation
         with log_timing(logger, "gnn_correlation_matrix"):
             corr_matrix = self._compute_correlation_matrix(
-                sorted_dfs, window=correlation_window,
+                sorted_dfs,
+                window=correlation_window,
             )
 
         # Configure model

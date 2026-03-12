@@ -129,8 +129,12 @@ class RollingFeatureExtractor:
         a_ops = features.get("away_team_ops_14g", nan)
         features["ops_rolling_diff"] = (
             (h_ops - a_ops)
-            if (h_ops is not None and a_ops is not None
-                and not pd.isna(h_ops) and not pd.isna(a_ops))
+            if (
+                h_ops is not None
+                and a_ops is not None
+                and not pd.isna(h_ops)
+                and not pd.isna(a_ops)
+            )
             else nan
         )
 
@@ -138,8 +142,7 @@ class RollingFeatureExtractor:
         a_hr = features.get("away_team_hr_rate_14g", nan)
         features["hr_rate_rolling_diff"] = (
             (h_hr - a_hr)
-            if (h_hr is not None and a_hr is not None
-                and not pd.isna(h_hr) and not pd.isna(a_hr))
+            if (h_hr is not None and a_hr is not None and not pd.isna(h_hr) and not pd.isna(a_hr))
             else nan
         )
 
@@ -308,11 +311,7 @@ class RollingFeatureExtractor:
                 .sort_values("game_date")
             )
         else:
-            unique_games = (
-                team_rows[["game_date"]]
-                .drop_duplicates()
-                .sort_values("game_date")
-            )
+            unique_games = team_rows[["game_date"]].drop_duplicates().sort_values("game_date")
         return list(unique_games.tail(n_games).itertuples(index=False, name=None))
 
     def _team_batting_agg(
@@ -335,8 +334,12 @@ class RollingFeatureExtractor:
         # Group by game (game_id if available, else game_date)
         group_col = "game_id" if "game_id" in team_rows.columns else "game_date"
         agg_cols = {
-            "ab": "sum", "hits": "sum", "hr": "sum",
-            "bb": "sum", "so": "sum", "pa": "sum",
+            "ab": "sum",
+            "hits": "sum",
+            "hr": "sum",
+            "bb": "sum",
+            "so": "sum",
+            "pa": "sum",
             "game_date": "first",
         }
         # Only aggregate columns that exist

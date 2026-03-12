@@ -55,17 +55,35 @@ class BattingFeatureExtractor:
 
         def _team_stats(team: str | None) -> dict[str, float | None]:
             if not team:
-                return {k: nan for k in (
-                    "ops", "slg", "obp", "avg", "hr_rate",
-                    "bb_rate", "so_rate", "iso",
-                )}
+                return {
+                    k: nan
+                    for k in (
+                        "ops",
+                        "slg",
+                        "obp",
+                        "avg",
+                        "hr_rate",
+                        "bb_rate",
+                        "so_rate",
+                        "iso",
+                    )
+                }
             df = season_df[season_df["team"] == team]
             df = df[df["pa"].fillna(0) >= _MIN_PA]
             if df.empty:
-                return {k: nan for k in (
-                    "ops", "slg", "obp", "avg", "hr_rate",
-                    "bb_rate", "so_rate", "iso",
-                )}
+                return {
+                    k: nan
+                    for k in (
+                        "ops",
+                        "slg",
+                        "obp",
+                        "avg",
+                        "hr_rate",
+                        "bb_rate",
+                        "so_rate",
+                        "iso",
+                    )
+                }
 
             total_pa = float(df["pa"].sum())
             total_ab = float(df["ab"].sum()) if "ab" in df.columns else 0.0
@@ -86,8 +104,7 @@ class BattingFeatureExtractor:
             avg = _wa("avg")
             iso = (
                 (slg - avg)
-                if (slg is not None and avg is not None
-                    and not pd.isna(slg) and not pd.isna(avg))
+                if (slg is not None and avg is not None and not pd.isna(slg) and not pd.isna(avg))
                 else nan
             )
 
@@ -141,8 +158,12 @@ class BattingFeatureExtractor:
         a_ops = away_b["ops"]
         features["ops_diff"] = (
             (h_ops - a_ops)
-            if (h_ops is not None and a_ops is not None
-                and not pd.isna(h_ops) and not pd.isna(a_ops))
+            if (
+                h_ops is not None
+                and a_ops is not None
+                and not pd.isna(h_ops)
+                and not pd.isna(a_ops)
+            )
             else nan
         )
 
@@ -150,8 +171,12 @@ class BattingFeatureExtractor:
         a_iso = away_b["iso"]
         features["iso_diff"] = (
             (h_iso - a_iso)
-            if (h_iso is not None and a_iso is not None
-                and not pd.isna(h_iso) and not pd.isna(a_iso))
+            if (
+                h_iso is not None
+                and a_iso is not None
+                and not pd.isna(h_iso)
+                and not pd.isna(a_iso)
+            )
             else nan
         )
 
@@ -160,9 +185,7 @@ class BattingFeatureExtractor:
             if team is None or statcast_df is None or statcast_df.empty:
                 return nan
             s_season = (
-                statcast_df[statcast_df["season"] == season]
-                if season is not None
-                else statcast_df
+                statcast_df[statcast_df["season"] == season] if season is not None else statcast_df
             )
             # Match batters on the roster to get team aggregate
             team_players = season_df[season_df["team"] == team]["player_id"].unique()
@@ -182,9 +205,7 @@ class BattingFeatureExtractor:
             if team is None or statcast_df is None or statcast_df.empty:
                 return nan
             s_season = (
-                statcast_df[statcast_df["season"] == season]
-                if season is not None
-                else statcast_df
+                statcast_df[statcast_df["season"] == season] if season is not None else statcast_df
             )
             team_players = season_df[season_df["team"] == team]["player_id"].unique()
             sc = s_season[s_season["player_id"].isin(team_players)]
@@ -205,16 +226,24 @@ class BattingFeatureExtractor:
         h_obp = features["home_team_obp"]
         features["home_xwoba_diff"] = (
             (h_xwoba - h_obp)
-            if (h_xwoba is not None and h_obp is not None
-                and not pd.isna(h_xwoba) and not pd.isna(h_obp))
+            if (
+                h_xwoba is not None
+                and h_obp is not None
+                and not pd.isna(h_xwoba)
+                and not pd.isna(h_obp)
+            )
             else nan
         )
         a_xwoba = features["away_team_xwoba"]
         a_obp = features["away_team_obp"]
         features["away_xwoba_diff"] = (
             (a_xwoba - a_obp)
-            if (a_xwoba is not None and a_obp is not None
-                and not pd.isna(a_xwoba) and not pd.isna(a_obp))
+            if (
+                a_xwoba is not None
+                and a_obp is not None
+                and not pd.isna(a_xwoba)
+                and not pd.isna(a_obp)
+            )
             else nan
         )
 

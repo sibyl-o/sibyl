@@ -42,7 +42,8 @@ class MockTransport(httpx.AsyncBaseTransport):
 
 
 def _mock_response(
-    status_code: int = 200, json_data: dict | list | None = None,
+    status_code: int = 200,
+    json_data: dict | list | None = None,
 ) -> httpx.Response:
     return httpx.Response(
         status_code=status_code,

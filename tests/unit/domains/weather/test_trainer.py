@@ -82,26 +82,32 @@ def _make_observations(n: int = 50) -> list[dict]:
         forecast_high = float(rng.normal(40, 15))
         forecast_low = forecast_high - float(rng.uniform(8, 20))
 
-        observations.append({
-            "city": city,
-            "target_date": target_date,
-            "forecast_date": target_date,
-            "forecast_high_f": forecast_high,
-            "forecast_low_f": forecast_low,
-            "observed_high_f": forecast_high + float(rng.normal(0, 3)),
-            "observed_low_f": forecast_low + float(rng.normal(0, 3)),
-            "wind_speed_max_mph": float(rng.uniform(5, 30)),
-            "wind_gusts_max_mph": float(rng.uniform(10, 50)),
-            "wind_direction_dominant_deg": float(rng.uniform(0, 360)),
-            "precip_probability_max": float(rng.uniform(0, 100)),
-            "precip_sum_in": float(rng.exponential(0.2)),
-            "snowfall_sum_in": float(rng.exponential(0.1)) if month <= 3 or month >= 11 else 0.0,
-            "observed_precip_in": float(rng.exponential(0.2)),
-            "observed_snowfall_in": float(rng.exponential(0.1)) if month <= 3 or month >= 11 else None,
-            "apparent_temp_max_f": forecast_high - float(rng.uniform(0, 5)),
-            "apparent_temp_min_f": forecast_low - float(rng.uniform(0, 10)),
-            "sunshine_duration_s": float(rng.uniform(0, 43200)),
-        })
+        observations.append(
+            {
+                "city": city,
+                "target_date": target_date,
+                "forecast_date": target_date,
+                "forecast_high_f": forecast_high,
+                "forecast_low_f": forecast_low,
+                "observed_high_f": forecast_high + float(rng.normal(0, 3)),
+                "observed_low_f": forecast_low + float(rng.normal(0, 3)),
+                "wind_speed_max_mph": float(rng.uniform(5, 30)),
+                "wind_gusts_max_mph": float(rng.uniform(10, 50)),
+                "wind_direction_dominant_deg": float(rng.uniform(0, 360)),
+                "precip_probability_max": float(rng.uniform(0, 100)),
+                "precip_sum_in": float(rng.exponential(0.2)),
+                "snowfall_sum_in": float(rng.exponential(0.1))
+                if month <= 3 or month >= 11
+                else 0.0,
+                "observed_precip_in": float(rng.exponential(0.2)),
+                "observed_snowfall_in": float(rng.exponential(0.1))
+                if month <= 3 or month >= 11
+                else None,
+                "apparent_temp_max_f": forecast_high - float(rng.uniform(0, 5)),
+                "apparent_temp_min_f": forecast_low - float(rng.uniform(0, 10)),
+                "sunshine_duration_s": float(rng.uniform(0, 43200)),
+            }
+        )
 
     return observations
 
@@ -149,7 +155,7 @@ class TestGenerateSamples:
             features, labels, dates, _groups = trainer._generate_samples(obs)
             # 14 temp samples per obs; +6 precip; +6 snow (when available)
             assert len(features) >= 5 * 14  # At least temp samples
-            assert len(features) > 5 * 14   # Precip/snow add more
+            assert len(features) > 5 * 14  # Precip/snow add more
 
     def test_labels_are_binary(self) -> None:
         with patch.dict(sys.modules, {"xgboost": FakeXGBModule}):
@@ -232,7 +238,10 @@ class TestTemporalSplit:
             dates = pd.Series([f"2025-01-{(i % 28) + 1:02d}" for i in range(100)])
 
             X_tr, y_tr, d_tr, X_val, y_val, d_val = WeatherModelTrainer._temporal_split(
-                features, labels, dates, val_fraction=0.2,
+                features,
+                labels,
+                dates,
+                val_fraction=0.2,
             )
             assert len(X_tr) + len(X_val) == 100
             assert len(X_val) > 0
@@ -246,7 +255,10 @@ class TestTemporalSplit:
             dates = pd.Series([f"2025-01-{i + 1:02d}" for i in range(10)])
 
             _, _, d_tr, _, _, d_val = WeatherModelTrainer._temporal_split(
-                features, labels, dates, val_fraction=0.3,
+                features,
+                labels,
+                dates,
+                val_fraction=0.3,
             )
             assert d_tr.max() <= d_val.min()
 
@@ -263,7 +275,9 @@ class TestComputeSampleWeights:
 
             dates = pd.Series(["2025-01-01", "2025-03-01", "2025-06-01"])
             weights = WeatherModelTrainer._compute_sample_weights(
-                dates, "2025-06-01", halflife=90.0,
+                dates,
+                "2025-06-01",
+                halflife=90.0,
             )
             assert weights[2] > weights[1] > weights[0]
 
@@ -273,7 +287,9 @@ class TestComputeSampleWeights:
 
             dates = pd.Series(["2025-06-01"])
             weights = WeatherModelTrainer._compute_sample_weights(
-                dates, "2025-06-01", halflife=90.0,
+                dates,
+                "2025-06-01",
+                halflife=90.0,
             )
             assert weights[0] == pytest.approx(1.0)
 
@@ -283,7 +299,9 @@ class TestComputeSampleWeights:
 
             dates = pd.Series(["2025-03-03"])  # 90 days before June 1
             weights = WeatherModelTrainer._compute_sample_weights(
-                dates, "2025-06-01", halflife=90.0,
+                dates,
+                "2025-06-01",
+                halflife=90.0,
             )
             assert weights[0] == pytest.approx(0.5, abs=0.05)
 
@@ -293,7 +311,9 @@ class TestComputeSampleWeights:
 
             dates = pd.Series([f"2025-01-{i + 1:02d}" for i in range(28)])
             weights = WeatherModelTrainer._compute_sample_weights(
-                dates, "2025-01-28", halflife=90.0,
+                dates,
+                "2025-01-28",
+                halflife=90.0,
             )
             assert all(w > 0 for w in weights)
 
@@ -315,7 +335,12 @@ class TestFitWithEarlyStopping:
             y_val = pd.Series([1])
 
             WeatherModelTrainer._fit_with_early_stopping(
-                model, X_tr, y_tr, X_val, y_val, "test",
+                model,
+                X_tr,
+                y_tr,
+                X_val,
+                y_val,
+                "test",
             )
             assert model._fitted
 
@@ -342,7 +367,12 @@ class TestFitWithEarlyStopping:
             y_val = pd.Series([1])
 
             WeatherModelTrainer._fit_with_early_stopping(
-                model, X_tr, y_tr, X_val, y_val, "test",
+                model,
+                X_tr,
+                y_tr,
+                X_val,
+                y_val,
+                "test",
             )
             assert call_count == 2  # First failed, second succeeded
 
@@ -358,7 +388,12 @@ class TestFitWithEarlyStopping:
             weights = np.array([1.0, 0.5, 0.3])
 
             WeatherModelTrainer._fit_with_early_stopping(
-                model, X_tr, y_tr, X_val, y_val, "test",
+                model,
+                X_tr,
+                y_tr,
+                X_val,
+                y_val,
+                "test",
                 sample_weight=weights,
             )
             assert model._fitted
@@ -415,7 +450,8 @@ class TestTrainEndToEnd:
                 trainer = WeatherModelTrainer(output_dir=td)
                 obs = _make_observations(50)
                 result = trainer.train(
-                    obs, hyperparams={"max_depth": 3, "n_estimators": 50},
+                    obs,
+                    hyperparams={"max_depth": 3, "n_estimators": 50},
                 )
                 assert result["n_features"] > 0
 
@@ -584,15 +620,16 @@ class TestGroupAwareSplit:
             labels = pd.Series(range(20))
             # 4 groups of 5: dates interleaved
             dates = pd.Series(
-                ["2025-01-01"] * 5 + ["2025-01-02"] * 5
-                + ["2025-01-03"] * 5 + ["2025-01-04"] * 5
+                ["2025-01-01"] * 5 + ["2025-01-02"] * 5 + ["2025-01-03"] * 5 + ["2025-01-04"] * 5
             )
-            groups = pd.Series(
-                ["A"] * 5 + ["B"] * 5 + ["C"] * 5 + ["D"] * 5
-            )
+            groups = pd.Series(["A"] * 5 + ["B"] * 5 + ["C"] * 5 + ["D"] * 5)
 
             X_tr, y_tr, d_tr, X_val, y_val, d_val = WeatherModelTrainer._temporal_split(
-                features, labels, dates, val_fraction=0.25, groups=groups,
+                features,
+                labels,
+                dates,
+                val_fraction=0.25,
+                groups=groups,
             )
             # No group should be split across train/val
             assert len(X_tr) + len(X_val) == 20
@@ -623,12 +660,14 @@ class TestPrecipSigma:
 
             obs = []
             for i in range(20):
-                obs.append({
-                    "precip_sum_in": 0.5 + i * 0.1,
-                    "observed_precip_in": 0.4 + i * 0.1,
-                    "snowfall_sum_in": 0.3 + i * 0.05,
-                    "observed_snowfall_in": 0.25 + i * 0.05,
-                })
+                obs.append(
+                    {
+                        "precip_sum_in": 0.5 + i * 0.1,
+                        "observed_precip_in": 0.4 + i * 0.1,
+                        "snowfall_sum_in": 0.3 + i * 0.05,
+                        "observed_snowfall_in": 0.25 + i * 0.05,
+                    }
+                )
             result = WeatherModelTrainer._fit_precip_sigma(obs)
             assert "rain_sigma_ln" in result
             assert "snow_sigma_ln" in result
@@ -910,7 +949,9 @@ class TestTrainFromApi:
 
                     asyncio.run(
                         trainer.train_from_api(
-                            n_days=25, cities=["CHI"], progress_cb=cb,
+                            n_days=25,
+                            cities=["CHI"],
+                            progress_cb=cb,
                         ),
                     )
 
@@ -928,8 +969,10 @@ class TestTuneHyperparams:
 
             base = {"max_depth": 5, "learning_rate": 0.05}
             result = WeatherModelTrainer._tune_hyperparams(
-                pd.DataFrame({"a": [1, 2, 3]}), pd.Series([0, 1, 0]),
-                pd.DataFrame({"a": [4]}), pd.Series([1]),
+                pd.DataFrame({"a": [1, 2, 3]}),
+                pd.Series([0, 1, 0]),
+                pd.DataFrame({"a": [4]}),
+                pd.Series([1]),
                 base_params=base,
             )
             assert result == base
@@ -949,13 +992,19 @@ class TestPrecipSnowSamples:
             from sibyl.domains.weather.trainer import WeatherModelTrainer
 
             trainer = WeatherModelTrainer()
-            obs = [{
-                "city": "CHI", "target_date": "2025-07-15",
-                "forecast_date": "2025-07-13",
-                "forecast_high_f": 85.0, "forecast_low_f": 65.0,
-                "observed_high_f": 87.0, "observed_low_f": 66.0,
-                "precip_sum_in": 0.5, "observed_precip_in": 0.3,
-            }]
+            obs = [
+                {
+                    "city": "CHI",
+                    "target_date": "2025-07-15",
+                    "forecast_date": "2025-07-13",
+                    "forecast_high_f": 85.0,
+                    "forecast_low_f": 65.0,
+                    "observed_high_f": 87.0,
+                    "observed_low_f": 66.0,
+                    "precip_sum_in": 0.5,
+                    "observed_precip_in": 0.3,
+                }
+            ]
             features, labels, _, _ = trainer._generate_samples(obs)
             # 14 temp + 6 precip = 20
             assert len(features) == 20
@@ -966,14 +1015,21 @@ class TestPrecipSnowSamples:
             from sibyl.domains.weather.trainer import WeatherModelTrainer
 
             trainer = WeatherModelTrainer()
-            obs = [{
-                "city": "CHI", "target_date": "2025-01-15",
-                "forecast_date": "2025-01-13",
-                "forecast_high_f": 30.0, "forecast_low_f": 15.0,
-                "observed_high_f": 28.0, "observed_low_f": 14.0,
-                "precip_sum_in": 0.5, "observed_precip_in": 0.3,
-                "snowfall_sum_in": 2.0, "observed_snowfall_in": 1.5,
-            }]
+            obs = [
+                {
+                    "city": "CHI",
+                    "target_date": "2025-01-15",
+                    "forecast_date": "2025-01-13",
+                    "forecast_high_f": 30.0,
+                    "forecast_low_f": 15.0,
+                    "observed_high_f": 28.0,
+                    "observed_low_f": 14.0,
+                    "precip_sum_in": 0.5,
+                    "observed_precip_in": 0.3,
+                    "snowfall_sum_in": 2.0,
+                    "observed_snowfall_in": 1.5,
+                }
+            ]
             features, labels, _, _ = trainer._generate_samples(obs)
             # 14 temp + 6 precip + 6 snow = 26
             assert len(features) == 26
@@ -984,13 +1040,19 @@ class TestPrecipSnowSamples:
             from sibyl.domains.weather.trainer import WeatherModelTrainer
 
             trainer = WeatherModelTrainer()
-            obs = [{
-                "city": "CHI", "target_date": "2025-07-15",
-                "forecast_date": "2025-07-13",
-                "forecast_high_f": 85.0, "forecast_low_f": 65.0,
-                "observed_high_f": 87.0, "observed_low_f": 66.0,
-                "precip_sum_in": 0.5, "observed_precip_in": 0.3,
-            }]
+            obs = [
+                {
+                    "city": "CHI",
+                    "target_date": "2025-07-15",
+                    "forecast_date": "2025-07-13",
+                    "forecast_high_f": 85.0,
+                    "forecast_low_f": 65.0,
+                    "observed_high_f": 87.0,
+                    "observed_low_f": 66.0,
+                    "precip_sum_in": 0.5,
+                    "observed_precip_in": 0.3,
+                }
+            ]
             features, _, _, _ = trainer._generate_samples(obs)
             precip_mask = features["is_precip_contract"] == 1.0
             assert precip_mask.sum() == 6  # 6 precip offset samples
@@ -1001,13 +1063,18 @@ class TestPrecipSnowSamples:
             from sibyl.domains.weather.trainer import WeatherModelTrainer
 
             trainer = WeatherModelTrainer()
-            obs = [{
-                "city": "CHI", "target_date": "2025-07-15",
-                "forecast_date": "2025-07-13",
-                "forecast_high_f": 85.0, "forecast_low_f": 65.0,
-                "observed_high_f": 87.0, "observed_low_f": 66.0,
-                # No precip data
-            }]
+            obs = [
+                {
+                    "city": "CHI",
+                    "target_date": "2025-07-15",
+                    "forecast_date": "2025-07-13",
+                    "forecast_high_f": 85.0,
+                    "forecast_low_f": 65.0,
+                    "observed_high_f": 87.0,
+                    "observed_low_f": 66.0,
+                    # No precip data
+                }
+            ]
             features, _, _, _ = trainer._generate_samples(obs)
             assert len(features) == 14  # Only temp samples
 
@@ -1017,13 +1084,19 @@ class TestPrecipSnowSamples:
             from sibyl.domains.weather.trainer import WeatherModelTrainer
 
             trainer = WeatherModelTrainer()
-            obs = [{
-                "city": "CHI", "target_date": "2025-07-15",
-                "forecast_date": "2025-07-13",
-                "forecast_high_f": 85.0, "forecast_low_f": 65.0,
-                "observed_high_f": 87.0, "observed_low_f": 66.0,
-                "precip_sum_in": 0.5, "observed_precip_in": 0.3,
-            }]
+            obs = [
+                {
+                    "city": "CHI",
+                    "target_date": "2025-07-15",
+                    "forecast_date": "2025-07-13",
+                    "forecast_high_f": 85.0,
+                    "forecast_low_f": 65.0,
+                    "observed_high_f": 87.0,
+                    "observed_low_f": 66.0,
+                    "precip_sum_in": 0.5,
+                    "observed_precip_in": 0.3,
+                }
+            ]
             features, _, _, _ = trainer._generate_samples(obs)
             precip_rows = features[features["is_precip_contract"] == 1.0]
             offsets = precip_rows["precip_threshold_offset"].unique()

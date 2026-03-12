@@ -105,9 +105,7 @@ class TestGetAllWithFallback:
         results = fetcher.get_all_with_fallback(macro=macro)
 
         # Should have at least one FRED-derived result
-        has_fred = any(
-            r.source.endswith("_fred_proxy") for r in results.values()
-        )
+        has_fred = any(r.source.endswith("_fred_proxy") for r in results.values())
         assert has_fred
 
     def test_no_macro_returns_api_results_only(self):

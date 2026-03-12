@@ -144,7 +144,8 @@ class CryptoPredictionModel(PredictionModel):
                                 "Feature count mismatch: features.json=%d, "
                                 "XGBoost expects=%d. Using feature_importance.json "
                                 "keys for inference (pre-retrain-fix model).",
-                                len(self._feature_names), xgb_n,
+                                len(self._feature_names),
+                                xgb_n,
                             )
                         else:
                             # Importance file also doesn't match — use features.json
@@ -152,7 +153,8 @@ class CryptoPredictionModel(PredictionModel):
                             logger.error(
                                 "Feature count mismatch unresolvable: features.json=%d, "
                                 "XGBoost=%d, importance=%d",
-                                len(self._feature_names), xgb_n,
+                                len(self._feature_names),
+                                xgb_n,
                                 len(self._xgb_feature_names) if self._xgb_feature_names else 0,
                             )
                     else:
@@ -174,23 +176,28 @@ class CryptoPredictionModel(PredictionModel):
                     self._platt = json.loads(platt_path.read_text())
                     logger.info(
                         "Platt calibration loaded (coef=%.4f, intercept=%.4f)",
-                        self._platt["coef"], self._platt["intercept"],
+                        self._platt["coef"],
+                        self._platt["intercept"],
                     )
 
                 # Load beta calibration (preferred over Platt)
                 beta_path = Path(self._model_dir) / "beta_cal.json"
                 if beta_path.exists():
                     from sibyl.learning.beta_calibration import BetaCalibrator
+
                     self._beta_cal = BetaCalibrator.load(beta_path)
                     logger.info(
                         "Beta calibration loaded (a=%.4f, b=%.4f, c=%.4f)",
-                        self._beta_cal.a, self._beta_cal.b, self._beta_cal.c,
+                        self._beta_cal.a,
+                        self._beta_cal.b,
+                        self._beta_cal.c,
                     )
 
                 # Load Venn-ABERS calibrator if available
                 venn_path = Path(self._model_dir) / "venn_abers.json"
                 if venn_path.exists():
                     from sibyl.learning.venn_abers import VennAbersCalibrator
+
                     self._venn_abers = VennAbersCalibrator.load(venn_path)
                     logger.info("Venn-ABERS calibrator loaded from %s", venn_path)
                 else:
@@ -200,6 +207,7 @@ class CryptoPredictionModel(PredictionModel):
                 stacker_path = Path(self._model_dir) / "dirichlet_stacker.json"
                 if stacker_path.exists():
                     from sibyl.learning.dirichlet_stacker import DirichletStacker
+
                     self._stacker = DirichletStacker.load(stacker_path)
                     logger.info("Dirichlet stacker loaded from %s", stacker_path)
                 else:
@@ -219,9 +227,7 @@ class CryptoPredictionModel(PredictionModel):
                                 learner = BaseLearner.load(ens_path)
                                 self._ensemble_models.append(learner)
                             except ImportError:
-                                logger.debug(
-                                    "Could not load learner seed %d (missing dep)", seed
-                                )
+                                logger.debug("Could not load learner seed %d (missing dep)", seed)
                         else:
                             # Legacy format: raw XGBoost model file
                             ens = xgb.XGBClassifier()
@@ -240,13 +246,15 @@ class CryptoPredictionModel(PredictionModel):
                     type_summary = ", ".join(f"{k}={v}" for k, v in type_counts.items())
                     logger.info(
                         "Ensemble loaded: %d models (%s)",
-                        len(self._ensemble_models), type_summary,
+                        len(self._ensemble_models),
+                        type_summary,
                     )
 
                 # Load meta-labeler if available
                 meta_labeler_path = Path(self._model_dir) / "meta_labeler.json"
                 if meta_labeler_path.exists():
                     from sibyl.learning.meta_labeler import MetaLabeler
+
                     self._meta_labeler = MetaLabeler.load(meta_labeler_path)
                     logger.info("Meta-labeler loaded from %s", meta_labeler_path)
                 else:
@@ -258,6 +266,7 @@ class CryptoPredictionModel(PredictionModel):
                     from sibyl.learning.conformal_prediction import (
                         SplitConformalPredictor,
                     )
+
                     self._conformal = SplitConformalPredictor.load(conformal_path)
                     logger.info("Conformal predictor loaded from %s", conformal_path)
                 else:
@@ -270,6 +279,7 @@ class CryptoPredictionModel(PredictionModel):
                         from sibyl.learning.catboost_stacker import (
                             CatBoostMetaStacker,
                         )
+
                         self._catboost_stacker = CatBoostMetaStacker.load(
                             catboost_stacker_path,
                         )
@@ -293,6 +303,7 @@ class CryptoPredictionModel(PredictionModel):
                         from sibyl.learning.regime_moe_stacker import (
                             RegimeMOEStacker,
                         )
+
                         self._regime_moe_stacker = RegimeMOEStacker.load(
                             Path(self._model_dir) / "regime_moe",
                         )
@@ -313,6 +324,7 @@ class CryptoPredictionModel(PredictionModel):
                         from sibyl.learning.conformal_prediction import (
                             RegimeConformalPredictor,
                         )
+
                         self._regime_conformal = RegimeConformalPredictor.load(
                             regime_conformal_path,
                         )
@@ -332,6 +344,7 @@ class CryptoPredictionModel(PredictionModel):
                 if tabpfn_config_path.exists():
                     try:
                         from sibyl.learning.tabpfn_expert import TabPFNExpert
+
                         self._tabpfn_expert = TabPFNExpert.load(tabpfn_dir)
                         logger.info(
                             "TabPFN expert loaded from %s",
@@ -344,7 +357,8 @@ class CryptoPredictionModel(PredictionModel):
                         self._tabpfn_expert = None
                     except Exception:
                         logger.debug(
-                            "TabPFN expert load failed", exc_info=True,
+                            "TabPFN expert load failed",
+                            exc_info=True,
                         )
                         self._tabpfn_expert = None
                 else:
@@ -356,6 +370,7 @@ class CryptoPredictionModel(PredictionModel):
                 if tft_config_path.exists():
                     try:
                         from sibyl.domains.crypto.tft_model import TFTCryptoModel
+
                         self._tft_expert = TFTCryptoModel.load(str(tft_dir))
                         logger.info("TFT expert loaded from %s", tft_dir)
                     except ImportError:
@@ -373,6 +388,7 @@ class CryptoPredictionModel(PredictionModel):
                 if chronos_config_path.exists():
                     try:
                         from sibyl.domains.crypto.chronos_lite import ChronosLiteModel
+
                         self._chronos_expert = ChronosLiteModel.load(str(chronos_dir))
                         logger.info("ChronosLite expert loaded from %s", chronos_dir)
                     except ImportError:
@@ -390,6 +406,7 @@ class CryptoPredictionModel(PredictionModel):
                 if patchtst_config_path.exists():
                     try:
                         from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
+
                         self._patchtst_expert = PatchTSTModel.load(str(patchtst_dir))
                         logger.info("PatchTST expert loaded from %s", patchtst_dir)
                     except ImportError:
@@ -407,6 +424,7 @@ class CryptoPredictionModel(PredictionModel):
                 if mamba_config_path.exists():
                     try:
                         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
+
                         self._mamba_expert = MambaCryptoModel.load(str(mamba_dir))
                         logger.info("Mamba expert loaded from %s", mamba_dir)
                     except ImportError:
@@ -431,7 +449,8 @@ class CryptoPredictionModel(PredictionModel):
                             str(itransformer_dir),
                         )
                         logger.info(
-                            "iTransformer expert loaded from %s", itransformer_dir,
+                            "iTransformer expert loaded from %s",
+                            itransformer_dir,
                         )
                     except ImportError:
                         logger.debug(
@@ -440,7 +459,8 @@ class CryptoPredictionModel(PredictionModel):
                         self._itransformer_expert = None
                     except Exception:
                         logger.debug(
-                            "iTransformer expert load failed", exc_info=True,
+                            "iTransformer expert load failed",
+                            exc_info=True,
                         )
                         self._itransformer_expert = None
                 else:
@@ -462,7 +482,8 @@ class CryptoPredictionModel(PredictionModel):
                         self._kan_expert = None
                     except Exception:
                         logger.debug(
-                            "KAN expert load failed", exc_info=True,
+                            "KAN expert load failed",
+                            exc_info=True,
                         )
                         self._kan_expert = None
                 else:
@@ -488,7 +509,8 @@ class CryptoPredictionModel(PredictionModel):
                         self._wavenet_expert = None
                     except Exception:
                         logger.debug(
-                            "WaveNet expert load failed", exc_info=True,
+                            "WaveNet expert load failed",
+                            exc_info=True,
                         )
                         self._wavenet_expert = None
                 else:
@@ -514,7 +536,8 @@ class CryptoPredictionModel(PredictionModel):
                         self._diffusion_expert = None
                     except Exception:
                         logger.debug(
-                            "Diffusion expert load failed", exc_info=True,
+                            "Diffusion expert load failed",
+                            exc_info=True,
                         )
                         self._diffusion_expert = None
                 else:
@@ -533,7 +556,8 @@ class CryptoPredictionModel(PredictionModel):
                             str(txl_dir),
                         )
                         logger.info(
-                            "Transformer-XL expert loaded from %s", txl_dir,
+                            "Transformer-XL expert loaded from %s",
+                            txl_dir,
                         )
                     except ImportError:
                         logger.debug(
@@ -542,7 +566,8 @@ class CryptoPredictionModel(PredictionModel):
                         self._transformer_xl_expert = None
                     except Exception:
                         logger.debug(
-                            "Transformer-XL expert load failed", exc_info=True,
+                            "Transformer-XL expert load failed",
+                            exc_info=True,
                         )
                         self._transformer_xl_expert = None
                 else:
@@ -568,7 +593,8 @@ class CryptoPredictionModel(PredictionModel):
                         self._fincast_expert = None
                     except Exception:
                         logger.debug(
-                            "FinCast expert load failed", exc_info=True,
+                            "FinCast expert load failed",
+                            exc_info=True,
                         )
                         self._fincast_expert = None
                 else:
@@ -594,7 +620,8 @@ class CryptoPredictionModel(PredictionModel):
                         self._gnn_expert = None
                     except Exception:
                         logger.debug(
-                            "GNN expert load failed", exc_info=True,
+                            "GNN expert load failed",
+                            exc_info=True,
                         )
                         self._gnn_expert = None
                 else:
@@ -607,6 +634,7 @@ class CryptoPredictionModel(PredictionModel):
                         from sibyl.learning.correlation_regime import (
                             CorrelationRegimeDetector,
                         )
+
                         self._correlation_regime = CorrelationRegimeDetector.load(
                             corr_regime_path,
                         )
@@ -623,6 +651,7 @@ class CryptoPredictionModel(PredictionModel):
                 if hmm_path.exists():
                     try:
                         from sibyl.learning.hmm_regime import HMMRegimeDetector
+
                         self._hmm_detector = HMMRegimeDetector.load(hmm_path)
                         logger.info("HMMRegimeDetector loaded")
                     except ImportError:
@@ -638,6 +667,7 @@ class CryptoPredictionModel(PredictionModel):
                 if neural_regime_config.exists():
                     try:
                         from sibyl.learning.neural_regime import NeuralRegimeDetector
+
                         self._neural_regime = NeuralRegimeDetector.load(
                             str(neural_regime_dir),
                         )
@@ -656,6 +686,7 @@ class CryptoPredictionModel(PredictionModel):
                         from sibyl.domains.crypto.bayesian_expert import (
                             CryptoBayesianExpert,
                         )
+
                         self._bayesian_expert = CryptoBayesianExpert.load(bayesian_dir)
                         logger.info("Crypto Bayesian expert loaded from %s", bayesian_dir)
                     except Exception:
@@ -664,7 +695,8 @@ class CryptoPredictionModel(PredictionModel):
 
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
-                    self._model_dir, len(self._feature_names),
+                    self._model_dir,
+                    len(self._feature_names),
                 )
                 self._loaded = True
                 return
@@ -673,8 +705,10 @@ class CryptoPredictionModel(PredictionModel):
         self._loaded = True
         logger.info(
             "Crypto baseline model loaded (BTC=$%.0f vol=%.0f%%, ETH=$%.0f vol=%.0f%%)",
-            self._spot_prices["BTC"], self._vols["BTC"] * 100,
-            self._spot_prices["ETH"], self._vols["ETH"] * 100,
+            self._spot_prices["BTC"],
+            self._vols["BTC"] * 100,
+            self._spot_prices["ETH"],
+            self._vols["ETH"] * 100,
         )
 
     def unload(self) -> None:
@@ -733,7 +767,9 @@ class CryptoPredictionModel(PredictionModel):
         self._vols[asset.upper()] = vol
 
     def _build_feature_sequence(
-        self, lookback: int, context: dict[str, Any],
+        self,
+        lookback: int,
+        context: dict[str, Any],
     ) -> np.ndarray:
         """Build (lookback, features) array for DL expert inference.
 
@@ -762,9 +798,7 @@ class CryptoPredictionModel(PredictionModel):
         )
         return np.tile(feat_vec, (lookback, 1))
 
-    def predict(
-        self, contract_id: str, metadata: ContractMetadata, **context: Any
-    ) -> float:
+    def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
         result = self.predict_full(contract_id, metadata, **context)
         return float(result.get("probability", 0.5))
 
@@ -791,21 +825,20 @@ class CryptoPredictionModel(PredictionModel):
 
                 # Add options-implied expert if chain data is available
                 options_prob = self._get_options_implied_prob(
-                    metadata, context,
+                    metadata,
+                    context,
                 )
                 if options_prob is not None:
                     result["options_implied_prob"] = options_prob
                     # Divergence vs ML prob (for signal metadata and standalone signal)
                     result["options_divergence_pct"] = round(
-                        abs(options_prob - ml_prob) * 100, 2,
+                        abs(options_prob - ml_prob) * 100,
+                        2,
                     )
 
                 # TabPFN expert prediction (optional)
                 tabpfn_prob: float | None = None
-                if (
-                    self._tabpfn_expert is not None
-                    and self._tabpfn_expert.is_fitted
-                ):
+                if self._tabpfn_expert is not None and self._tabpfn_expert.is_fitted:
                     try:
                         tabpfn_prob = self._tabpfn_expert.predict_single(
                             result.get("_features", {}),
@@ -814,7 +847,8 @@ class CryptoPredictionModel(PredictionModel):
                         result["tabpfn_prob"] = tabpfn_prob
                     except Exception:
                         logger.debug(
-                            "TabPFN prediction failed", exc_info=True,
+                            "TabPFN prediction failed",
+                            exc_info=True,
                         )
 
                 # Prepare context dict for _build_feature_sequence
@@ -823,30 +857,27 @@ class CryptoPredictionModel(PredictionModel):
 
                 # TFT expert prediction (optional, needs feature sequence)
                 tft_prob: float | None = None
-                if (
-                    self._tft_expert is not None
-                    and self._tft_expert.is_fitted
-                ):
+                if self._tft_expert is not None and self._tft_expert.is_fitted:
                     try:
                         feature_seq = self._build_feature_sequence(
-                            self._tft_expert.lookback, _seq_ctx,
+                            self._tft_expert.lookback,
+                            _seq_ctx,
                         )
                         tft_prob = self._tft_expert.predict_single(feature_seq)
                         result["tft_prob"] = tft_prob
                     except Exception:
                         logger.debug(
-                            "TFT prediction failed", exc_info=True,
+                            "TFT prediction failed",
+                            exc_info=True,
                         )
 
                 # PatchTST expert prediction (optional, needs feature sequence)
                 patchtst_prob: float | None = None
-                if (
-                    self._patchtst_expert is not None
-                    and self._patchtst_expert.is_fitted
-                ):
+                if self._patchtst_expert is not None and self._patchtst_expert.is_fitted:
                     try:
                         feature_seq = self._build_feature_sequence(
-                            self._patchtst_expert.lookback, _seq_ctx,
+                            self._patchtst_expert.lookback,
+                            _seq_ctx,
                         )
                         patchtst_prob = self._patchtst_expert.predict_single(
                             feature_seq,
@@ -854,18 +885,17 @@ class CryptoPredictionModel(PredictionModel):
                         result["patchtst_prob"] = patchtst_prob
                     except Exception:
                         logger.debug(
-                            "PatchTST prediction failed", exc_info=True,
+                            "PatchTST prediction failed",
+                            exc_info=True,
                         )
 
                 # Mamba expert prediction (optional, needs feature sequence)
                 mamba_prob: float | None = None
-                if (
-                    self._mamba_expert is not None
-                    and self._mamba_expert.is_fitted
-                ):
+                if self._mamba_expert is not None and self._mamba_expert.is_fitted:
                     try:
                         feature_seq = self._build_feature_sequence(
-                            self._mamba_expert.lookback, _seq_ctx,
+                            self._mamba_expert.lookback,
+                            _seq_ctx,
                         )
                         mamba_prob = self._mamba_expert.predict_single(
                             feature_seq,
@@ -873,54 +903,49 @@ class CryptoPredictionModel(PredictionModel):
                         result["mamba_prob"] = mamba_prob
                     except Exception:
                         logger.debug(
-                            "Mamba prediction failed", exc_info=True,
+                            "Mamba prediction failed",
+                            exc_info=True,
                         )
 
                 # iTransformer expert prediction (optional, needs feature sequence)
                 itransformer_prob: float | None = None
-                if (
-                    self._itransformer_expert is not None
-                    and self._itransformer_expert.is_fitted
-                ):
+                if self._itransformer_expert is not None and self._itransformer_expert.is_fitted:
                     try:
                         feature_seq = self._build_feature_sequence(
-                            self._itransformer_expert.lookback, _seq_ctx,
+                            self._itransformer_expert.lookback,
+                            _seq_ctx,
                         )
-                        itransformer_prob = (
-                            self._itransformer_expert.predict_single(feature_seq)
-                        )
+                        itransformer_prob = self._itransformer_expert.predict_single(feature_seq)
                         result["itransformer_prob"] = itransformer_prob
                     except Exception:
                         logger.debug(
-                            "iTransformer prediction failed", exc_info=True,
+                            "iTransformer prediction failed",
+                            exc_info=True,
                         )
 
                 # KAN expert prediction (optional, needs feature sequence)
                 kan_prob: float | None = None
-                if (
-                    self._kan_expert is not None
-                    and self._kan_expert.is_fitted
-                ):
+                if self._kan_expert is not None and self._kan_expert.is_fitted:
                     try:
                         feature_seq = self._build_feature_sequence(
-                            self._kan_expert.lookback, _seq_ctx,
+                            self._kan_expert.lookback,
+                            _seq_ctx,
                         )
                         kan_prob = self._kan_expert.predict_single(feature_seq)
                         result["kan_prob"] = kan_prob
                     except Exception:
                         logger.debug(
-                            "KAN prediction failed", exc_info=True,
+                            "KAN prediction failed",
+                            exc_info=True,
                         )
 
                 # WaveNet expert prediction (optional, needs feature sequence)
                 wavenet_prob: float | None = None
-                if (
-                    self._wavenet_expert is not None
-                    and self._wavenet_expert.is_fitted
-                ):
+                if self._wavenet_expert is not None and self._wavenet_expert.is_fitted:
                     try:
                         feature_seq = self._build_feature_sequence(
-                            self._wavenet_expert.config.lookback, _seq_ctx,
+                            self._wavenet_expert.config.lookback,
+                            _seq_ctx,
                         )
                         wavenet_prob = self._wavenet_expert.predict_single(
                             feature_seq,
@@ -928,18 +953,17 @@ class CryptoPredictionModel(PredictionModel):
                         result["wavenet_prob"] = wavenet_prob
                     except Exception:
                         logger.debug(
-                            "WaveNet prediction failed", exc_info=True,
+                            "WaveNet prediction failed",
+                            exc_info=True,
                         )
 
                 # Diffusion expert prediction (optional, needs feature sequence)
                 diffusion_prob: float | None = None
-                if (
-                    self._diffusion_expert is not None
-                    and self._diffusion_expert.is_fitted
-                ):
+                if self._diffusion_expert is not None and self._diffusion_expert.is_fitted:
                     try:
                         feature_seq = self._build_feature_sequence(
-                            self._diffusion_expert.config.lookback, _seq_ctx,
+                            self._diffusion_expert.config.lookback,
+                            _seq_ctx,
                         )
                         diffusion_prob = self._diffusion_expert.predict_single(
                             feature_seq,
@@ -947,7 +971,8 @@ class CryptoPredictionModel(PredictionModel):
                         result["diffusion_prob"] = diffusion_prob
                     except Exception:
                         logger.debug(
-                            "Diffusion prediction failed", exc_info=True,
+                            "Diffusion prediction failed",
+                            exc_info=True,
                         )
 
                 # Transformer-XL expert prediction (optional, needs feature sequence)
@@ -958,26 +983,26 @@ class CryptoPredictionModel(PredictionModel):
                 ):
                     try:
                         feature_seq = self._build_feature_sequence(
-                            self._transformer_xl_expert.config.lookback, _seq_ctx,
+                            self._transformer_xl_expert.config.lookback,
+                            _seq_ctx,
                         )
-                        transformer_xl_prob = (
-                            self._transformer_xl_expert.predict_single(feature_seq)
+                        transformer_xl_prob = self._transformer_xl_expert.predict_single(
+                            feature_seq
                         )
                         result["transformer_xl_prob"] = transformer_xl_prob
                     except Exception:
                         logger.debug(
-                            "Transformer-XL prediction failed", exc_info=True,
+                            "Transformer-XL prediction failed",
+                            exc_info=True,
                         )
 
                 # FinCast expert prediction (optional, needs feature sequence)
                 fincast_prob: float | None = None
-                if (
-                    self._fincast_expert is not None
-                    and self._fincast_expert.is_fitted
-                ):
+                if self._fincast_expert is not None and self._fincast_expert.is_fitted:
                     try:
                         feature_seq = self._build_feature_sequence(
-                            self._fincast_expert.config.lookback, _seq_ctx,
+                            self._fincast_expert.config.lookback,
+                            _seq_ctx,
                         )
                         fincast_prob = self._fincast_expert.predict_single(
                             feature_seq,
@@ -985,32 +1010,29 @@ class CryptoPredictionModel(PredictionModel):
                         result["fincast_prob"] = fincast_prob
                     except Exception:
                         logger.debug(
-                            "FinCast prediction failed", exc_info=True,
+                            "FinCast prediction failed",
+                            exc_info=True,
                         )
 
                 # GNN expert prediction (optional, needs feature sequence)
                 gnn_prob: float | None = None
-                if (
-                    self._gnn_expert is not None
-                    and self._gnn_expert.is_fitted
-                ):
+                if self._gnn_expert is not None and self._gnn_expert.is_fitted:
                     try:
                         feature_seq = self._build_feature_sequence(
-                            self._gnn_expert.config.lookback, _seq_ctx,
+                            self._gnn_expert.config.lookback,
+                            _seq_ctx,
                         )
                         gnn_prob = self._gnn_expert.predict_single(feature_seq)
                         result["gnn_prob"] = gnn_prob
                     except Exception:
                         logger.debug(
-                            "GNN prediction failed", exc_info=True,
+                            "GNN prediction failed",
+                            exc_info=True,
                         )
 
                 # ChronosLite expert prediction (optional, needs OHLCV sequence)
                 chronos_prob: float | None = None
-                if (
-                    self._chronos_expert is not None
-                    and self._chronos_expert.is_fitted
-                ):
+                if self._chronos_expert is not None and self._chronos_expert.is_fitted:
                     try:
                         ohlcv_seq = context.get("_ohlcv_sequence")
                         if ohlcv_seq is not None:
@@ -1024,15 +1046,13 @@ class CryptoPredictionModel(PredictionModel):
                             )
                     except Exception:
                         logger.debug(
-                            "ChronosLite prediction failed", exc_info=True,
+                            "ChronosLite prediction failed",
+                            exc_info=True,
                         )
 
                 # Bayesian expert prediction (optional, uses feature dict)
                 bayesian_prob: float | None = None
-                if (
-                    self._bayesian_expert is not None
-                    and self._bayesian_expert.is_fitted
-                ):
+                if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
                     try:
                         bayesian_prob = self._bayesian_expert.predict_single(
                             result.get("_features", {}),
@@ -1041,30 +1061,27 @@ class CryptoPredictionModel(PredictionModel):
                         result["bayesian_prob"] = bayesian_prob
                     except Exception:
                         logger.debug(
-                            "Bayesian prediction failed", exc_info=True,
+                            "Bayesian prediction failed",
+                            exc_info=True,
                         )
 
                 # Prefer Regime-MOE > global CatBoost > DirichletStacker
-                if (
-                    self._catboost_stacker is not None
-                    and self._catboost_stacker.fitted
-                ) or (
-                    self._regime_moe_stacker is not None
-                    and self._regime_moe_stacker.fitted
+                if (self._catboost_stacker is not None and self._catboost_stacker.fitted) or (
+                    self._regime_moe_stacker is not None and self._regime_moe_stacker.fitted
                 ):
                     from sibyl.learning.catboost_stacker import (
                         CatBoostMetaStacker,
                     )
 
                     meta_feats = CatBoostMetaStacker.extract_meta_features(
-                        ml_prob, bs_prob, options_prob, result,
+                        ml_prob,
+                        bs_prob,
+                        options_prob,
+                        result,
                     )
                     try:
                         # Regime-MOE routes to per-regime specialist
-                        if (
-                            self._regime_moe_stacker is not None
-                            and self._regime_moe_stacker.fitted
-                        ):
+                        if self._regime_moe_stacker is not None and self._regime_moe_stacker.fitted:
                             combined = self._regime_moe_stacker.predict(meta_feats)
                             result["probability"] = combined
                             result["model_type"] = "crypto_ml_regime_moe_stacked"
@@ -1088,7 +1105,8 @@ class CryptoPredictionModel(PredictionModel):
                     and self._stacker is not None
                 ):
                     expert_probs: dict[str, float] = {
-                        "ml": ml_prob, "bs": bs_prob,
+                        "ml": ml_prob,
+                        "bs": bs_prob,
                     }
                     if options_prob is not None:
                         expert_probs["options"] = options_prob
@@ -1118,7 +1136,8 @@ class CryptoPredictionModel(PredictionModel):
                         expert_probs["bayesian"] = bayesian_prob
 
                     combined = self._stacker.combine(
-                        expert_probs, contract_id,
+                        expert_probs,
+                        contract_id,
                     )
                     result["probability"] = combined
                     result["model_type"] = "crypto_ml_stacked"
@@ -1128,25 +1147,19 @@ class CryptoPredictionModel(PredictionModel):
                 # Propagate cross-asset correlation from live context
                 # (computed by EWMACorrelationTracker in plugin)
                 if "cross_asset_correlation" in context:
-                    result["cross_asset_correlation"] = context[
-                        "cross_asset_correlation"
-                    ]
+                    result["cross_asset_correlation"] = context["cross_asset_correlation"]
                     # Update correlation regime detector if loaded
                     if self._correlation_regime is not None:
                         corr_val = context["cross_asset_correlation"]
                         if isinstance(corr_val, (int, float)):
                             self._correlation_regime.update(corr_val)
-                            result["correlation_regime"] = (
-                                self._correlation_regime.predict()
-                            )
+                            result["correlation_regime"] = self._correlation_regime.predict()
                 return result
             # Fall through to baseline if ML fails (e.g., no price data)
 
         return self._predict_baseline(metadata, **context)
 
-    def _predict_ml(
-        self, metadata: ContractMetadata, **context: Any
-    ) -> dict[str, Any] | None:
+    def _predict_ml(self, metadata: ContractMetadata, **context: Any) -> dict[str, Any] | None:
         """ML prediction using XGBoost and engineered features.
 
         Requires ``prices`` (pd.DataFrame with OHLCV) in context.
@@ -1189,7 +1202,9 @@ class CryptoPredictionModel(PredictionModel):
 
         with log_timing(logger, "feature_extraction", level="debug"):
             features = self._extractor.extract(
-                prices, metadata, as_of,
+                prices,
+                metadata,
+                as_of,
                 funding_rates=context.get("funding_rates"),
                 open_interest=context.get("open_interest"),
                 implied_vol=context.get("implied_vol"),
@@ -1365,9 +1380,7 @@ class CryptoPredictionModel(PredictionModel):
 
         return result
 
-    def _predict_baseline(
-        self, metadata: ContractMetadata, **context: Any
-    ) -> dict[str, Any]:
+    def _predict_baseline(self, metadata: ContractMetadata, **context: Any) -> dict[str, Any]:
         """Black-Scholes digital option baseline prediction.
 
         Vol priority: live IV > 30d realized vol from prices > asset default.
@@ -1417,9 +1430,7 @@ class CryptoPredictionModel(PredictionModel):
                 "expired": True,
             }
 
-        d2 = (math.log(spot / strike) + (self._r - 0.5 * vol**2) * tte) / (
-            vol * math.sqrt(tte)
-        )
+        d2 = (math.log(spot / strike) + (self._r - 0.5 * vol**2) * tte) / (vol * math.sqrt(tte))
 
         if contract_type == "price_above":
             prob = _normal_cdf(d2)

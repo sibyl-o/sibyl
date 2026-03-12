@@ -120,9 +120,7 @@ class RegimeExecutionTactics:
             return mapping[regime_int]
 
         # Unknown integer regime -> fallback
-        logger.warning(
-            "Unknown HMM regime %d, using fallback multipliers", regime_int
-        )
+        logger.warning("Unknown HMM regime %d, using fallback multipliers", regime_int)
         return cfg.unknown_regime_mult, cfg.unknown_kelly_scale
 
     def adjust_min_edge(
@@ -197,7 +195,9 @@ class RegimeExecutionTactics:
 
         # Start with HMM-based adjustment
         min_edge, kelly = self.adjust(
-            base_min_edge_cents, base_kelly_cap, state.hmm_regime,
+            base_min_edge_cents,
+            base_kelly_cap,
+            state.hmm_regime,
         )
 
         # Overlay macro regime

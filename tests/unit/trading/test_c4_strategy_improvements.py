@@ -253,7 +253,9 @@ class TestEstimateSlippage:
         from sibyl.execution.trade_executor import DynamicCostModel
 
         return DynamicCostModel(
-            slippage_cents=1, impact_coefficient=0.5, min_depth_for_estimate=5,
+            slippage_cents=1,
+            impact_coefficient=0.5,
+            min_depth_for_estimate=5,
         )
 
     def _make_book(self, bid, ask, depth=50):
@@ -323,8 +325,10 @@ class TestDynamicCostMethods:
         from sibyl.execution.trade_executor import DynamicCostModel
 
         return DynamicCostModel(
-            slippage_cents=1, exchange_fee_cents=1,
-            exchange_fee_pct=0.0, impact_coefficient=0.5,
+            slippage_cents=1,
+            exchange_fee_cents=1,
+            exchange_fee_pct=0.0,
+            impact_coefficient=0.5,
         )
 
     def _make_book(self, bid=49, ask=51, depth=50):

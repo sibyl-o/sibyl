@@ -46,4 +46,4 @@ class NNLSCombiner:
             # Fallback: equal weight
             weights = np.ones(X.shape[1]) / X.shape[1]
 
-        return weights
+        return weights  # type: ignore[no-any-return]

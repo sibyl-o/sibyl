@@ -125,7 +125,9 @@ class SupervisorRetrainer:
 
         if self._config.dry_run:
             logger.info(
-                "DRY RUN: would retrain %s (reason: %s)", domain, refit.reason,
+                "DRY RUN: would retrain %s (reason: %s)",
+                domain,
+                refit.reason,
             )
             cmd = _get_train_command(domain, str(output_dir))
             state.save(self._config.state_path)
@@ -176,15 +178,19 @@ class SupervisorRetrainer:
         if result.returncode != 0:
             logger.error(
                 "Retrain for %s failed (rc=%d): %s",
-                domain, result.returncode, result.stderr[-500:],
+                domain,
+                result.returncode,
+                result.stderr[-500:],
             )
-            state.record_refit_completion({
-                "domain": domain,
-                "status": "train_failed",
-                "returncode": result.returncode,
-                "stderr": result.stderr[-500:],
-                "completed_at": datetime.now(UTC).isoformat(),
-            })
+            state.record_refit_completion(
+                {
+                    "domain": domain,
+                    "status": "train_failed",
+                    "returncode": result.returncode,
+                    "stderr": result.stderr[-500:],
+                    "completed_at": datetime.now(UTC).isoformat(),
+                }
+            )
             state.save(self._config.state_path)
             return {"status": "train_failed", "domain": domain}
 
@@ -192,11 +198,13 @@ class SupervisorRetrainer:
         candidate_metrics = _find_candidate_metrics(output_dir)
         if candidate_metrics is None:
             logger.error("No metrics found in %s after training", output_dir)
-            state.record_refit_completion({
-                "domain": domain,
-                "status": "no_metrics",
-                "completed_at": datetime.now(UTC).isoformat(),
-            })
+            state.record_refit_completion(
+                {
+                    "domain": domain,
+                    "status": "no_metrics",
+                    "completed_at": datetime.now(UTC).isoformat(),
+                }
+            )
             state.save(self._config.state_path)
             return {"status": "no_metrics", "domain": domain}
 
@@ -206,15 +214,19 @@ class SupervisorRetrainer:
         if not validation.passed:
             failed_checks = [c["name"] for c in validation.checks if not c["passed"]]
             logger.warning(
-                "Candidate for %s FAILED validation: %s", domain, failed_checks,
+                "Candidate for %s FAILED validation: %s",
+                domain,
+                failed_checks,
             )
-            state.record_refit_completion({
-                "domain": domain,
-                "status": "validation_failed",
-                "failed_checks": failed_checks,
-                "candidate_metrics": candidate_metrics,
-                "completed_at": datetime.now(UTC).isoformat(),
-            })
+            state.record_refit_completion(
+                {
+                    "domain": domain,
+                    "status": "validation_failed",
+                    "failed_checks": failed_checks,
+                    "candidate_metrics": candidate_metrics,
+                    "completed_at": datetime.now(UTC).isoformat(),
+                }
+            )
             state.save(self._config.state_path)
             return {
                 "status": "validation_failed",
@@ -245,12 +257,14 @@ class SupervisorRetrainer:
         )
         state.record_intervention(intervention)
 
-        state.record_refit_completion({
-            "domain": domain,
-            "status": "deployed",
-            "candidate_metrics": candidate_metrics,
-            "completed_at": datetime.now(UTC).isoformat(),
-        })
+        state.record_refit_completion(
+            {
+                "domain": domain,
+                "status": "deployed",
+                "candidate_metrics": candidate_metrics,
+                "completed_at": datetime.now(UTC).isoformat(),
+            }
+        )
         state.save(self._config.state_path)
 
         # Signal trader to reload (SIGUSR1 if running)

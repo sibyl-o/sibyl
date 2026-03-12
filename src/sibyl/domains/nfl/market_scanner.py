@@ -30,13 +30,13 @@ logger = logging.getLogger(__name__)
 # Event tickers within these series have the format: {SERIES}-{YY}
 # Individual market tickers within events vary.
 NFL_SERIES_TICKERS: list[str] = [
-    "KXNFL",        # Game-level (spreads, totals, wins) during season
-    "KXSB",         # Super Bowl winner
-    "KXAFC",        # AFC Championship winner
-    "KXNFC",        # NFC Championship winner
-    "KXNFLDIV",     # Division winners
-    "KXNFLMVP",     # MVP award
-    "KXNFLPREPACK", # Pre-pack parlays
+    "KXNFL",  # Game-level (spreads, totals, wins) during season
+    "KXSB",  # Super Bowl winner
+    "KXAFC",  # AFC Championship winner
+    "KXNFC",  # NFC Championship winner
+    "KXNFLDIV",  # Division winners
+    "KXNFLMVP",  # MVP award
+    "KXNFLPREPACK",  # Pre-pack parlays
 ]
 
 # Keywords in event/market titles that identify NFL content.
@@ -67,7 +67,7 @@ class ScanResult:
     volume: int
     open_interest: int
     expiry: str | None
-    market_group: str           # "game", "futures", "parlay", "unknown"
+    market_group: str  # "game", "futures", "parlay", "unknown"
     parsed: ContractMetadata | None = None  # Set if parser can handle it
 
 
@@ -146,7 +146,8 @@ class NFLMarketScanner:
                     )
                 except Exception:
                     logger.warning(
-                        "Failed to get markets for event %s", event_ticker,
+                        "Failed to get markets for event %s",
+                        event_ticker,
                         exc_info=True,
                     )
                     continue
@@ -159,7 +160,9 @@ class NFLMarketScanner:
 
                     mkt_status = mkt.get("status", "")
                     if not include_inactive and mkt_status not in (
-                        "active", "open", "initialized",
+                        "active",
+                        "open",
+                        "initialized",
                     ):
                         continue
 

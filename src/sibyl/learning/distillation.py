@@ -63,7 +63,7 @@ def _soften(proba: np.ndarray, temperature: float) -> np.ndarray:
     p = np.clip(proba, _EPS, 1.0 - _EPS)
     logits = np.log(p / (1.0 - p))
     scaled = logits / temperature
-    return 1.0 / (1.0 + np.exp(-scaled))
+    return 1.0 / (1.0 + np.exp(-scaled))  # type: ignore[no-any-return]
 
 
 class EnsembleDistiller:
@@ -102,9 +102,7 @@ class EnsembleDistiller:
         n_teachers = len(teachers)
 
         # 1. Collect teacher soft predictions on training data
-        teacher_preds = np.stack(
-            [_get_teacher_proba(t, X_train) for t in teachers], axis=0
-        )
+        teacher_preds = np.stack([_get_teacher_proba(t, X_train) for t in teachers], axis=0)
         soft_mean = _soften(teacher_preds, self.config.temperature).mean(axis=0)
 
         # 2. Blend soft and hard labels
@@ -129,9 +127,7 @@ class EnsembleDistiller:
         student_proba = self.predict_proba(X_val)
         student_class = (student_proba > 0.5).astype(int)
 
-        teacher_val_preds = np.stack(
-            [_get_teacher_proba(t, X_val) for t in teachers], axis=0
-        )
+        teacher_val_preds = np.stack([_get_teacher_proba(t, X_val) for t in teachers], axis=0)
         teacher_mean = teacher_val_preds.mean(axis=0)
         teacher_class = (teacher_mean > 0.5).astype(int)
 
@@ -164,8 +160,8 @@ class EnsembleDistiller:
         """Return P(class=1) predictions from the student model."""
         if not self._fitted:
             raise RuntimeError("Must call distill() before predict_proba()")
-        preds = self._student.predict(X)
-        return np.clip(preds, 0.0, 1.0)
+        preds = self._student.predict(X)  # type: ignore[union-attr]
+        return np.clip(preds, 0.0, 1.0)  # type: ignore[no-any-return]
 
     def save(self, path: str | Path) -> None:
         """Save student model + config to *path*.
@@ -177,7 +173,7 @@ class EnsembleDistiller:
         if not self._fitted:
             raise RuntimeError("Must call distill() before save()")
         path = Path(path)
-        self._student.save_model(str(path))
+        self._student.save_model(str(path))  # type: ignore[union-attr]
         config_path = path.with_suffix(".config.json")
         config_path.write_text(json.dumps(asdict(self.config), indent=2))
         logger.info("Saved distilled student to %s", path)

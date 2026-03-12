@@ -178,7 +178,12 @@ class EnsembleTailHarvester(TradingStrategy):
 
         # --- Step 7: Estimate ensemble probability ---
         ens_prob = self._estimate_ensemble_prob(
-            threshold, p10, p25, p75, p90, is_right_tail,
+            threshold,
+            p10,
+            p25,
+            p75,
+            p90,
+            is_right_tail,
         )
 
         if ens_prob < self._config.min_ensemble_prob:
@@ -242,35 +247,39 @@ class EnsembleTailHarvester(TradingStrategy):
             tail_type,
         )
 
-        return [Signal(
-            contract_id=contract_id,
-            side=Side.YES,
-            quantity=quantity,
-            price_cents=market_cents,
-            edge_cents=edge_cents,
-            model_prob=ens_prob,
-            confidence=min(1.0, spread / 20.0),  # Higher spread = higher confidence
-            strategy=self.name,
-            domain="weather",
-            metadata={
-                "tail_type": tail_type,
-                "threshold": threshold,
-                "ensemble_spread_f": spread,
-                "ensemble_prob": ens_prob,
-                "p10": p10,
-                "p25": p25,
-                "p75": p75,
-                "p90": p90,
-                "skew": ensemble.temp_high_skew,
-            },
-        )]
+        return [
+            Signal(
+                contract_id=contract_id,
+                side=Side.YES,
+                quantity=quantity,
+                price_cents=market_cents,
+                edge_cents=edge_cents,
+                model_prob=ens_prob,
+                confidence=min(1.0, spread / 20.0),  # Higher spread = higher confidence
+                strategy=self.name,
+                domain="weather",
+                metadata={
+                    "tail_type": tail_type,
+                    "threshold": threshold,
+                    "ensemble_spread_f": spread,
+                    "ensemble_prob": ens_prob,
+                    "p10": p10,
+                    "p25": p25,
+                    "p75": p75,
+                    "p90": p90,
+                    "skew": ensemble.temp_high_skew,
+                },
+            )
+        ]
 
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
 
     def _get_ensemble(
-        self, contract_id: str, metadata: Any,
+        self,
+        contract_id: str,
+        metadata: Any,
     ) -> EnsembleForecast | None:
         """Retrieve EnsembleForecast from the weather plugin's prediction context."""
         try:

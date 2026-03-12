@@ -139,22 +139,24 @@ class NFLModelTrainer:
                 thread_local.extractor = NFLFeatureExtractor(self.db)
             try:
                 features = thread_local.extractor.extract(
-                    row["home_team"], row["away_team"],
-                    int(row["season"]), int(row["week"]),
+                    row["home_team"],
+                    row["away_team"],
+                    int(row["season"]),
+                    int(row["week"]),
                 )
                 features["game_id"] = row["game_id"]
                 return dict(features)
             except Exception:
                 logger.warning(
                     "Feature extraction failed for %s, skipping",
-                    row["game_id"], exc_info=True,
+                    row["game_id"],
+                    exc_info=True,
                 )
                 return None
 
         with ThreadPoolExecutor(max_workers=self.MAX_WORKERS) as executor:
             futures = {
-                executor.submit(_extract_one, row): row["game_id"]
-                for _, row in games_df.iterrows()
+                executor.submit(_extract_one, row): row["game_id"] for _, row in games_df.iterrows()
             }
 
             for future in as_completed(futures):
@@ -170,7 +172,9 @@ class NFLModelTrainer:
             skip_pct = (skipped / total) * 100 if total > 0 else 0
             logger.warning(
                 "Skipped %d/%d games (%.1f%%) during feature extraction",
-                skipped, total, skip_pct,
+                skipped,
+                total,
+                skip_pct,
             )
             if skip_pct > 25:
                 logger.warning(
@@ -184,7 +188,9 @@ class NFLModelTrainer:
         result = pd.DataFrame(all_features).set_index("game_id")
         logger.info(
             "Extracted features for %d/%d games (%d features per game)",
-            len(result), total, len(result.columns),
+            len(result),
+            total,
+            len(result.columns),
         )
         return result
 
@@ -208,8 +214,11 @@ class NFLModelTrainer:
         return targets
 
     def _temporal_split(
-        self, features_df: pd.DataFrame, targets_df: pd.DataFrame,
-        games_df: pd.DataFrame, val_season: int,
+        self,
+        features_df: pd.DataFrame,
+        targets_df: pd.DataFrame,
+        games_df: pd.DataFrame,
+        val_season: int,
     ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         """Split data temporally: train on seasons < val_season.
 
@@ -239,7 +248,10 @@ class NFLModelTrainer:
 
         logger.info(
             "Temporal split: train=%d (<%d), val=%d (>=%d)",
-            len(X_train), val_season, len(X_val), val_season,
+            len(X_train),
+            val_season,
+            len(X_val),
+            val_season,
         )
 
         if len(X_val) == 0:
@@ -250,15 +262,17 @@ class NFLModelTrainer:
             )
 
         if len(X_train) == 0:
-            raise ValueError(
-                f"Training set is empty — no games found for seasons < {val_season}."
-            )
+            raise ValueError(f"Training set is empty — no games found for seasons < {val_season}.")
 
         return X_train, X_val, y_train, y_val
 
     def _compute_sample_weights(
-        self, games_df: pd.DataFrame, X_train: pd.DataFrame, val_season: int,
-        *, halflife: float = 1.5,
+        self,
+        games_df: pd.DataFrame,
+        X_train: pd.DataFrame,
+        val_season: int,
+        *,
+        halflife: float = 1.5,
     ) -> np.ndarray:
         """Compute exponential-decay sample weights so recent seasons matter more.
 
@@ -276,8 +290,10 @@ class NFLModelTrainer:
         weights = 2.0 ** (-(val_season - seasons) / halflife)
         logger.info(
             "Sample weights: min=%.3f (season %d), max=%.3f (season %d)",
-            weights.min(), seasons[weights.idxmin()],
-            weights.max(), seasons[weights.idxmax()],
+            weights.min(),
+            seasons[weights.idxmin()],
+            weights.max(),
+            seasons[weights.idxmax()],
         )
         return np.asarray(weights.values)
 
@@ -348,7 +364,11 @@ class NFLModelTrainer:
         if tune and not _TESTING:
             logger.info("Running hyperparameter grid search...")
             best_params = self._tune_hyperparams(
-                X_train, y_train, games_df, val_season, sample_weights,
+                X_train,
+                y_train,
+                games_df,
+                val_season,
+                sample_weights,
             )
             params = {**params, **best_params}
             logger.info("Best params from tuning: %s", best_params)
@@ -361,19 +381,28 @@ class NFLModelTrainer:
 
         if min_feature_importance > 0:
             pruned_features = self._prune_features_cv(
-                X_train, y_train, games_df, val_season,
-                sample_weights, params, min_feature_importance,
+                X_train,
+                y_train,
+                games_df,
+                val_season,
+                sample_weights,
+                params,
+                min_feature_importance,
             )
             n_pruned = len(feature_names) - len(pruned_features)
             if n_pruned > 0:
                 logger.info(
                     "CV pruning: %d/%d features survive (pruned %d)",
-                    len(pruned_features), len(feature_names), n_pruned,
+                    len(pruned_features),
+                    len(feature_names),
+                    n_pruned,
                 )
                 X_train = X_train[pruned_features]
                 X_val = X_val[pruned_features]
                 sample_weights = self._compute_sample_weights(
-                    games_df, X_train, val_season,
+                    games_df,
+                    X_train,
+                    val_season,
                 )
 
         # Carve early-stopping subset from training data (val never used for ES)
@@ -392,7 +421,9 @@ class NFLModelTrainer:
             w_core = sample_weights[~es_mask.values]
             logger.info(
                 "ES carve-out: core=%d (train), es=%d (season %d)",
-                len(X_train_core), len(X_train_es), penultimate_season,
+                len(X_train_core),
+                len(X_train_es),
+                penultimate_season,
             )
         else:
             # Fallback: last 20% of training data
@@ -404,7 +435,8 @@ class NFLModelTrainer:
             w_core = sample_weights[:-n_es]
             logger.info(
                 "ES carve-out (fallback): core=%d, es=%d (last 20%%)",
-                len(X_train_core), len(X_train_es),
+                len(X_train_core),
+                len(X_train_es),
             )
 
         # Step 5: Train 3 models (ES from training data, val untouched)
@@ -412,14 +444,23 @@ class NFLModelTrainer:
         metrics: dict[str, Any] = {}
 
         spread_model, total_model, win_prob_model = self._train_three_models(
-            xgb, params, X_train_core, X_train_es,
-            y_train_core, y_train_es, w_core,
+            xgb,
+            params,
+            X_train_core,
+            X_train_es,
+            y_train_core,
+            y_train_es,
+            w_core,
         )
 
         # Evaluate on val (the ONLY use of val data)
         self._evaluate_models(
-            spread_model, total_model, win_prob_model,
-            X_val, y_val, metrics,
+            spread_model,
+            total_model,
+            win_prob_model,
+            X_val,
+            y_val,
+            metrics,
         )
 
         # Train ensemble: 4 additional win_prob classifiers with different seeds
@@ -433,8 +474,12 @@ class NFLModelTrainer:
                 eval_metric="logloss",
             )
             self._fit_with_early_stopping(
-                ens_model, X_train_core, y_train_core["home_win"],
-                X_train_es, y_train_es["home_win"], f"win_prob_seed{seed}",
+                ens_model,
+                X_train_core,
+                y_train_core["home_win"],
+                X_train_es,
+                y_train_es["home_win"],
+                f"win_prob_seed{seed}",
                 sample_weight=w_core,
             )
             ensemble_win_prob_models.append((seed, ens_model))
@@ -446,8 +491,7 @@ class NFLModelTrainer:
 
         # Collect feature importance from win_prob model (primary)
         feature_importance = {
-            f: float(v)
-            for f, v in zip(pruned_features, win_prob_model.feature_importances_)
+            f: float(v) for f, v in zip(pruned_features, win_prob_model.feature_importances_)
         }
 
         # Fit Venn-ABERS on val predictions (val is the only data not used in training)
@@ -525,10 +569,11 @@ class NFLModelTrainer:
             json.dump(metadata, f, indent=2, default=str)
 
         logger.info(
-            "Training complete: spread_mae=%.2f, total_mae=%.2f, "
-            "win_acc=%.1f%%, saved to %s",
-            metrics["spread_mae"], metrics["total_mae"],
-            metrics["win_accuracy"] * 100, self.output_dir,
+            "Training complete: spread_mae=%.2f, total_mae=%.2f, win_acc=%.1f%%, saved to %s",
+            metrics["spread_mae"],
+            metrics["total_mae"],
+            metrics["win_accuracy"] * 100,
+            self.output_dir,
         )
 
         # Log artifacts to MLflow
@@ -592,18 +637,32 @@ class NFLModelTrainer:
     ) -> tuple[Any, Any, Any]:
         """Train spread, total, and win_prob models."""
         spread_model = xgb.XGBRegressor(
-            **params, early_stopping_rounds=50, random_state=42,
+            **params,
+            early_stopping_rounds=50,
+            random_state=42,
         )
         self._fit_with_early_stopping(
-            spread_model, X_train, y_train["spread"], X_val, y_val["spread"], "spread",
+            spread_model,
+            X_train,
+            y_train["spread"],
+            X_val,
+            y_val["spread"],
+            "spread",
             sample_weight=sample_weights,
         )
 
         total_model = xgb.XGBRegressor(
-            **params, early_stopping_rounds=50, random_state=42,
+            **params,
+            early_stopping_rounds=50,
+            random_state=42,
         )
         self._fit_with_early_stopping(
-            total_model, X_train, y_train["total"], X_val, y_val["total"], "total",
+            total_model,
+            X_train,
+            y_train["total"],
+            X_val,
+            y_val["total"],
+            "total",
             sample_weight=sample_weights,
         )
 
@@ -614,7 +673,12 @@ class NFLModelTrainer:
             eval_metric="logloss",
         )
         self._fit_with_early_stopping(
-            win_prob_model, X_train, y_train["home_win"], X_val, y_val["home_win"], "win_prob",
+            win_prob_model,
+            X_train,
+            y_train["home_win"],
+            X_val,
+            y_val["home_win"],
+            "win_prob",
             sample_weight=sample_weights,
         )
 
@@ -634,7 +698,8 @@ class NFLModelTrainer:
         """Try fitting with early stopping; fall back to plain fit on failure."""
         try:
             model.fit(
-                X_tr, y_tr,
+                X_tr,
+                y_tr,
                 eval_set=[(X_v, y_v)],
                 sample_weight=sample_weight,
                 verbose=False,
@@ -642,7 +707,8 @@ class NFLModelTrainer:
         except Exception as e:
             logger.warning(
                 "%s: early stopping failed (%s), retraining without eval_set",
-                label, e,
+                label,
+                e,
             )
             model.set_params(early_stopping_rounds=None)
             model.fit(X_tr, y_tr, sample_weight=sample_weight, verbose=False)
@@ -734,7 +800,12 @@ class NFLModelTrainer:
                     random_state=42,
                 )
                 self._fit_with_early_stopping(
-                    model, X_tr, y_tr["home_win"], X_v, y_v["home_win"], "tune",
+                    model,
+                    X_tr,
+                    y_tr["home_win"],
+                    X_v,
+                    y_v["home_win"],
+                    "tune",
                     sample_weight=w,
                 )
 
@@ -752,7 +823,9 @@ class NFLModelTrainer:
                     best_params = override
 
         logger.info(
-            "Grid search best Brier=%.4f with params=%s", best_brier, best_params,
+            "Grid search best Brier=%.4f with params=%s",
+            best_brier,
+            best_params,
         )
         return best_params
 
@@ -815,22 +888,23 @@ class NFLModelTrainer:
                 random_state=42,
             )
             self._fit_with_early_stopping(
-                model, X_tr, y_tr["home_win"], X_v, y_v["home_win"], "prune_cv",
+                model,
+                X_tr,
+                y_tr["home_win"],
+                X_v,
+                y_v["home_win"],
+                "prune_cv",
                 sample_weight=w,
             )
 
-            importance = {
-                f: float(v)
-                for f, v in zip(feature_names, model.feature_importances_)
-            }
-            survivors = {
-                f for f in feature_names
-                if importance.get(f, 0) >= min_importance
-            }
+            importance = {f: float(v) for f, v in zip(feature_names, model.feature_importances_)}
+            survivors = {f for f in feature_names if importance.get(f, 0) >= min_importance}
             fold_survivors.append(survivors)
             logger.info(
                 "CV pruning fold (val=%d): %d/%d features survive",
-                fold_val, len(survivors), len(feature_names),
+                fold_val,
+                len(survivors),
+                len(feature_names),
             )
 
         if not fold_survivors:
@@ -844,9 +918,9 @@ class NFLModelTrainer:
         # Safety: if intersection too small, keep all
         if len(intersection) < 5:
             logger.warning(
-                "CV pruning intersection has only %d features (< 5), "
-                "keeping all %d features",
-                len(intersection), len(feature_names),
+                "CV pruning intersection has only %d features (< 5), keeping all %d features",
+                len(intersection),
+                len(feature_names),
             )
             return feature_names
 

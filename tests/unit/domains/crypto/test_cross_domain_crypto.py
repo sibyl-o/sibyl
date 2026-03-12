@@ -34,14 +34,16 @@ def sample_prices():
     rng = np.random.default_rng(42)
     close = 50000 + np.cumsum(rng.normal(0, 100, n))
     ts = pd.date_range("2025-01-01", periods=n, freq="D", tz=timezone.utc)
-    return pd.DataFrame({
-        "timestamp": ts,
-        "open": close - 50,
-        "high": close + 100,
-        "low": close - 100,
-        "close": close,
-        "volume": rng.uniform(1e8, 1e9, n),
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": ts,
+            "open": close - 50,
+            "high": close + 100,
+            "low": close - 100,
+            "close": close,
+            "volume": rng.uniform(1e8, 1e9, n),
+        }
+    )
 
 
 @pytest.fixture
@@ -79,7 +81,8 @@ class TestCrossDomainEconFeatures:
     def test_no_econ_data_gives_nan(self, extractor, sample_prices, sample_metadata):
         """Without cross_domain_econ, all 6 features should be NaN."""
         features = extractor.extract(
-            sample_prices, sample_metadata,
+            sample_prices,
+            sample_metadata,
             datetime(2025, 4, 1, tzinfo=timezone.utc),
         )
         for feat in _ECON_FEATURES:
@@ -96,7 +99,8 @@ class TestCrossDomainEconFeatures:
             "econ_fed_sentiment": -0.3,
         }
         features = extractor.extract(
-            sample_prices, sample_metadata,
+            sample_prices,
+            sample_metadata,
             datetime(2025, 4, 1, tzinfo=timezone.utc),
             cross_domain_econ=econ_data,
         )
@@ -104,12 +108,16 @@ class TestCrossDomainEconFeatures:
             assert features[feat] == val
 
     def test_partial_econ_data_fills_missing_with_nan(
-        self, extractor, sample_prices, sample_metadata,
+        self,
+        extractor,
+        sample_prices,
+        sample_metadata,
     ):
         """Partial econ data should give NaN for missing keys."""
         econ_data = {"econ_rate_momentum": 0.5}
         features = extractor.extract(
-            sample_prices, sample_metadata,
+            sample_prices,
+            sample_metadata,
             datetime(2025, 4, 1, tzinfo=timezone.utc),
             cross_domain_econ=econ_data,
         )

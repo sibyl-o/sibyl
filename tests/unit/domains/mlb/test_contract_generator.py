@@ -56,10 +56,12 @@ class TestGenerateMLBContracts:
     @pytest.mark.asyncio
     async def test_finds_win_contracts(self, mock_client: MagicMock) -> None:
         mock_client.get_events = AsyncMock(return_value=[_make_event()])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXMLB-26-WIN-NYY"),
-            _make_market("KXMLB-26-WIN-BOS"),
-        ])
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXMLB-26-WIN-NYY"),
+                _make_market("KXMLB-26-WIN-BOS"),
+            ]
+        )
 
         contracts = await generate_mlb_contracts(mock_client)
 
@@ -70,10 +72,12 @@ class TestGenerateMLBContracts:
     @pytest.mark.asyncio
     async def test_finds_spread_and_total(self, mock_client: MagicMock) -> None:
         mock_client.get_events = AsyncMock(return_value=[_make_event()])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXMLB-26-SPREAD-NYY-1.5"),
-            _make_market("KXMLB-26-TOTAL-O8.5"),
-        ])
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXMLB-26-SPREAD-NYY-1.5"),
+                _make_market("KXMLB-26-TOTAL-O8.5"),
+            ]
+        )
 
         contracts = await generate_mlb_contracts(mock_client)
 
@@ -82,10 +86,12 @@ class TestGenerateMLBContracts:
     @pytest.mark.asyncio
     async def test_excludes_futures_by_default(self, mock_client: MagicMock) -> None:
         mock_client.get_events = AsyncMock(return_value=[_make_event()])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXMLB-26-NYY"),  # World Series short form
-            _make_market("KXMLB-26-WS-BOS"),  # World Series long form
-        ])
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXMLB-26-NYY"),  # World Series short form
+                _make_market("KXMLB-26-WS-BOS"),  # World Series long form
+            ]
+        )
 
         contracts = await generate_mlb_contracts(mock_client)
 
@@ -94,10 +100,12 @@ class TestGenerateMLBContracts:
     @pytest.mark.asyncio
     async def test_includes_futures_when_requested(self, mock_client: MagicMock) -> None:
         mock_client.get_events = AsyncMock(return_value=[_make_event()])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXMLB-26-NYY"),  # Short form WS
-            _make_market("KXMLB-26-WS-BOS"),  # Long form WS
-        ])
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXMLB-26-NYY"),  # Short form WS
+                _make_market("KXMLB-26-WS-BOS"),  # Long form WS
+            ]
+        )
 
         contracts = await generate_mlb_contracts(mock_client, include_futures=True)
 
@@ -114,10 +122,12 @@ class TestGenerateMLBContracts:
     @pytest.mark.asyncio
     async def test_skips_unparseable_tickers(self, mock_client: MagicMock) -> None:
         mock_client.get_events = AsyncMock(return_value=[_make_event()])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXMLB-26-WIN-NYY"),
-            _make_market("KXMLB-INVALID"),
-        ])
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXMLB-26-WIN-NYY"),
+                _make_market("KXMLB-INVALID"),
+            ]
+        )
 
         contracts = await generate_mlb_contracts(mock_client)
 
@@ -128,11 +138,13 @@ class TestGenerateMLBContracts:
     async def test_empty_when_offseason(self, mock_client: MagicMock) -> None:
         """Off-season: scanner returns futures but no game contracts."""
         mock_client.get_events = AsyncMock(return_value=[_make_event()])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXMLB-26-NYY"),
-            _make_market("KXMLB-26-LAD"),
-            _make_market("KXMLB-26-HOU"),
-        ])
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXMLB-26-NYY"),
+                _make_market("KXMLB-26-LAD"),
+                _make_market("KXMLB-26-HOU"),
+            ]
+        )
 
         contracts = await generate_mlb_contracts(mock_client)
 
@@ -141,10 +153,12 @@ class TestGenerateMLBContracts:
     @pytest.mark.asyncio
     async def test_mixed_games_and_futures(self, mock_client: MagicMock) -> None:
         mock_client.get_events = AsyncMock(return_value=[_make_event()])
-        mock_client.get_markets = AsyncMock(return_value=[
-            _make_market("KXMLB-26-WIN-NYY"),
-            _make_market("KXMLB-26-NYY"),  # futures
-        ])
+        mock_client.get_markets = AsyncMock(
+            return_value=[
+                _make_market("KXMLB-26-WIN-NYY"),
+                _make_market("KXMLB-26-NYY"),  # futures
+            ]
+        )
 
         # Game only
         contracts = await generate_mlb_contracts(mock_client, include_futures=False)

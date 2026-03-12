@@ -153,7 +153,8 @@ class EquitiesPredictionModel(PredictionModel):
                         bayesian_path,
                     )
                     logger.info(
-                        "Bayesian expert loaded from %s", bayesian_path,
+                        "Bayesian expert loaded from %s",
+                        bayesian_path,
                     )
                 except Exception:
                     logger.warning(
@@ -256,9 +257,7 @@ class EquitiesPredictionModel(PredictionModel):
         self._metadata = {}
         self._loaded = False
 
-    def predict(
-        self, contract_id: str, metadata: ContractMetadata, **context: Any
-    ) -> float:
+    def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
         """Predict probability of stock outperformance.
 
         Args:
@@ -349,7 +348,8 @@ class EquitiesPredictionModel(PredictionModel):
             bayesian_feature_names = self._bayesian_expert.feature_names
             try:
                 bayesian_prob = self._bayesian_expert.predict_single(
-                    macro_features, bayesian_feature_names,
+                    macro_features,
+                    bayesian_feature_names,
                 )
                 expert_probs["bayesian"] = bayesian_prob
 
@@ -375,9 +375,7 @@ class EquitiesPredictionModel(PredictionModel):
                     # Blend: 60% primary model, 40% ensemble rank
                     prob = 0.6 * prob + 0.4 * ensemble_rank
             except Exception:
-                logger.debug(
-                    "Horizon ensemble prediction failed", exc_info=True
-                )
+                logger.debug("Horizon ensemble prediction failed", exc_info=True)
 
         # Clamp to avoid extremes
         prob = max(0.01, min(0.99, prob))
@@ -419,9 +417,7 @@ class EquitiesPredictionModel(PredictionModel):
             "ensemble_rank": ensemble_rank,
         }
 
-    def _extract_features(
-        self, ticker: str, context: dict[str, Any]
-    ) -> dict[str, float | None]:
+    def _extract_features(self, ticker: str, context: dict[str, Any]) -> dict[str, float | None]:
         """Extract features using the equities feature extractor.
 
         Creates the extractor lazily on first call. DataFrames are pulled

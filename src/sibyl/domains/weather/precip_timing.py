@@ -35,7 +35,7 @@ class PrecipTimingConfig(StrategyConfig):
     concentration_threshold: float = 0.8  # 3h max / daily total
     steady_threshold: float = 0.3
     fade_min_market_cents: int = 55  # Only fade expensive
-    buy_max_market_cents: int = 45   # Only buy cheap
+    buy_max_market_cents: int = 45  # Only buy cheap
     min_daily_precip_in: float = 0.1  # Ignore trace amounts
     kelly_fraction_cap: float = 0.08
     bankroll_cents: int = 100_000
@@ -170,26 +170,28 @@ class PrecipTimingScanner(TradingStrategy):
 
         self._last_signal_time[contract_id] = now
 
-        return [Signal(
-            contract_id=contract_id,
-            side=side,
-            quantity=quantity,
-            price_cents=market_cents,
-            edge_cents=edge,
-            model_prob=adjusted_prob,
-            confidence=prediction.get("confidence", 0.5),
-            strategy=self.name,
-            metadata={
-                "concentration_ratio": round(concentration, 3),
-                "daily_precip_in": round(daily_total, 3),
-                "pattern": (
-                    "thunderstorm"
-                    if concentration > self._config.concentration_threshold
-                    else "steady"
-                ),
-                "city": city,
-            },
-        )]
+        return [
+            Signal(
+                contract_id=contract_id,
+                side=side,
+                quantity=quantity,
+                price_cents=market_cents,
+                edge_cents=edge,
+                model_prob=adjusted_prob,
+                confidence=prediction.get("confidence", 0.5),
+                strategy=self.name,
+                metadata={
+                    "concentration_ratio": round(concentration, 3),
+                    "daily_precip_in": round(daily_total, 3),
+                    "pattern": (
+                        "thunderstorm"
+                        if concentration > self._config.concentration_threshold
+                        else "steady"
+                    ),
+                    "city": city,
+                },
+            )
+        ]
 
 
 def concentration_ratio(hourly: list[float]) -> float:
@@ -202,7 +204,7 @@ def concentration_ratio(hourly: list[float]) -> float:
         return 0.0
     max_3h = 0.0
     for i in range(len(hourly) - 2):
-        window = sum(hourly[i:i + 3])
+        window = sum(hourly[i : i + 3])
         if window > max_3h:
             max_3h = window
     return max_3h / total

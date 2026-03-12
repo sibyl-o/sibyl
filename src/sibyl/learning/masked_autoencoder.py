@@ -42,9 +42,7 @@ logger = logging.getLogger(__name__)
 
 def _check_torch() -> None:
     if torch is None:
-        raise ImportError(
-            "MaskedAutoencoder requires PyTorch. Install with: pip install torch"
-        )
+        raise ImportError("MaskedAutoencoder requires PyTorch. Install with: pip install torch")
 
 
 class MaskedAutoencoderNetwork(_BaseModule):  # type: ignore[valid-type, misc]
@@ -102,7 +100,8 @@ class MaskedAutoencoderNetwork(_BaseModule):  # type: ignore[valid-type, misc]
             activation="gelu",
         )
         self.encoder = nn.TransformerEncoder(
-            encoder_layer, num_layers=n_layers,
+            encoder_layer,
+            num_layers=n_layers,
         )
 
         # Decoder: project back to feature space for reconstruction
@@ -167,7 +166,9 @@ class MaskedAutoencoderNetwork(_BaseModule):  # type: ignore[valid-type, misc]
 
         # Compute MSE loss on masked patches only
         loss = torch.nn.functional.mse_loss(
-            decoded[mask], x_patches[mask], reduction="mean",
+            decoded[mask],
+            x_patches[mask],
+            reduction="mean",
         )
 
         return loss

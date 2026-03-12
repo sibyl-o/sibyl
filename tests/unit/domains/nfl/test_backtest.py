@@ -212,7 +212,9 @@ class TestBacktestReport:
         ]
         sr = SeasonReport(season=2025, n_games=2, predictions=preds)
         report = BacktestReport(
-            season_reports=[sr], train_start=2022, min_train_seasons=2,
+            season_reports=[sr],
+            train_start=2022,
+            min_train_seasons=2,
         )
         text = report.summary()
         assert "Backtest Report" in text
@@ -220,7 +222,9 @@ class TestBacktestReport:
 
     def test_summary_empty(self):
         report = BacktestReport(
-            season_reports=[], train_start=2022, min_train_seasons=2,
+            season_reports=[],
+            train_start=2022,
+            min_train_seasons=2,
         )
         text = report.summary()
         assert "No predictions" in text
@@ -231,7 +235,9 @@ class TestBacktestReport:
         sr1 = SeasonReport(season=2024, n_games=1, predictions=[p1])
         sr2 = SeasonReport(season=2025, n_games=1, predictions=[p2])
         report = BacktestReport(
-            season_reports=[sr1, sr2], train_start=2022, min_train_seasons=2,
+            season_reports=[sr1, sr2],
+            train_start=2022,
+            min_train_seasons=2,
         )
         assert len(report.all_predictions) == 2
 
@@ -239,7 +245,9 @@ class TestBacktestReport:
 class TestCalibrationAnalysis:
     def test_calibration_error_empty(self):
         report = BacktestReport(
-            season_reports=[], train_start=2022, min_train_seasons=2,
+            season_reports=[],
+            train_start=2022,
+            min_train_seasons=2,
         )
         assert report.calibration_error() == 0.0
 
@@ -249,14 +257,18 @@ class TestCalibrationAnalysis:
         preds = []
         for i in range(50):
             won = i < 30  # 60% home wins
-            preds.append(_make_prediction(
-                home_score=27 if won else 17,
-                away_score=20 if won else 24,
-                predicted_win_prob=0.6,
-            ))
+            preds.append(
+                _make_prediction(
+                    home_score=27 if won else 17,
+                    away_score=20 if won else 24,
+                    predicted_win_prob=0.6,
+                )
+            )
         sr = SeasonReport(season=2025, n_games=50, predictions=preds)
         report = BacktestReport(
-            season_reports=[sr], train_start=2022, min_train_seasons=2,
+            season_reports=[sr],
+            train_start=2022,
+            min_train_seasons=2,
         )
         # ECE should be low since predicted ≈ observed
         assert report.calibration_error() < 0.1
@@ -268,7 +280,9 @@ class TestCalibrationAnalysis:
         ]
         sr = SeasonReport(season=2025, n_games=2, predictions=preds)
         report = BacktestReport(
-            season_reports=[sr], train_start=2022, min_train_seasons=2,
+            season_reports=[sr],
+            train_start=2022,
+            min_train_seasons=2,
         )
         text = report.calibration_analysis()
         assert "Calibration Analysis" in text
@@ -276,7 +290,9 @@ class TestCalibrationAnalysis:
 
     def test_calibration_analysis_empty(self):
         report = BacktestReport(
-            season_reports=[], train_start=2022, min_train_seasons=2,
+            season_reports=[],
+            train_start=2022,
+            min_train_seasons=2,
         )
         text = report.calibration_analysis()
         assert "No predictions" in text
@@ -285,11 +301,17 @@ class TestCalibrationAnalysis:
 class TestKellyAnalysis:
     def test_kelly_analysis_text(self):
         sr = SeasonReport(
-            season=2025, n_games=100, predictions=[],
-            roi_quarter_kelly=0.02, roi_half_kelly=0.04, roi_full_kelly=0.01,
+            season=2025,
+            n_games=100,
+            predictions=[],
+            roi_quarter_kelly=0.02,
+            roi_half_kelly=0.04,
+            roi_full_kelly=0.01,
         )
         report = BacktestReport(
-            season_reports=[sr], train_start=2022, min_train_seasons=2,
+            season_reports=[sr],
+            train_start=2022,
+            min_train_seasons=2,
         )
         text = report.kelly_analysis()
         assert "Kelly Fraction Analysis" in text
@@ -298,7 +320,9 @@ class TestKellyAnalysis:
 
     def test_kelly_analysis_empty(self):
         report = BacktestReport(
-            season_reports=[], train_start=2022, min_train_seasons=2,
+            season_reports=[],
+            train_start=2022,
+            min_train_seasons=2,
         )
         text = report.kelly_analysis()
         assert "No seasons" in text
@@ -306,15 +330,25 @@ class TestKellyAnalysis:
     def test_kelly_recommends_best_sharpe(self):
         """With consistent positive ½K and volatile full Kelly, should prefer ½K."""
         sr1 = SeasonReport(
-            season=2024, n_games=100, predictions=[],
-            roi_quarter_kelly=0.01, roi_half_kelly=0.05, roi_full_kelly=0.10,
+            season=2024,
+            n_games=100,
+            predictions=[],
+            roi_quarter_kelly=0.01,
+            roi_half_kelly=0.05,
+            roi_full_kelly=0.10,
         )
         sr2 = SeasonReport(
-            season=2025, n_games=100, predictions=[],
-            roi_quarter_kelly=0.01, roi_half_kelly=0.04, roi_full_kelly=-0.15,
+            season=2025,
+            n_games=100,
+            predictions=[],
+            roi_quarter_kelly=0.01,
+            roi_half_kelly=0.04,
+            roi_full_kelly=-0.15,
         )
         report = BacktestReport(
-            season_reports=[sr1, sr2], train_start=2022, min_train_seasons=2,
+            season_reports=[sr1, sr2],
+            train_start=2022,
+            min_train_seasons=2,
         )
         text = report.kelly_analysis()
         # ½K has consistent positive returns; full K has high variance
@@ -329,9 +363,14 @@ class TestKellyAnalysis:
 @pytest.fixture
 def mock_db() -> MagicMock:
     db = MagicMock()
-    db.fetch_all = MagicMock(return_value=[
-        (2022,), (2023,), (2024,), (2025,),
-    ])
+    db.fetch_all = MagicMock(
+        return_value=[
+            (2022,),
+            (2023,),
+            (2024,),
+            (2025,),
+        ]
+    )
     return db
 
 
@@ -379,7 +418,9 @@ class TestComputeMetrics:
         bt = NFLBacktester(mock_db)
         predictions = [
             _make_prediction(
-                predicted_spread=3.0, home_score=27, away_score=20,
+                predicted_spread=3.0,
+                home_score=27,
+                away_score=20,
                 spread_close=-3.0,
             ),
         ]
@@ -392,7 +433,9 @@ class TestComputeMetrics:
         bt = NFLBacktester(mock_db)
         predictions = [
             _make_prediction(
-                predicted_total=48.0, home_score=27, away_score=20,
+                predicted_total=48.0,
+                home_score=27,
+                away_score=20,
                 total_close=47.5,
             ),
         ]
@@ -431,8 +474,11 @@ class TestKellyROI:
         # And all home teams cover
         predictions = [
             _make_prediction(
-                predicted_spread=7.0, spread_close=-3.0, spread_std=13.5,
-                home_score=27, away_score=20,
+                predicted_spread=7.0,
+                spread_close=-3.0,
+                spread_std=13.5,
+                home_score=27,
+                away_score=20,
             )
             for _ in range(20)
         ]
@@ -446,8 +492,11 @@ class TestKellyROI:
         # 0.5 - 0.9773 < 0 → no edge → no bets
         predictions = [
             _make_prediction(
-                predicted_spread=0.0, spread_close=0.0, spread_std=13.5,
-                home_score=20, away_score=17,
+                predicted_spread=0.0,
+                spread_close=0.0,
+                spread_std=13.5,
+                home_score=20,
+                away_score=17,
             )
         ]
         roi = bt._kelly_roi(predictions, fraction=0.5)
@@ -499,7 +548,8 @@ class TestRunIntegration:
         # Trainer returns metrics
         mock_trainer = MagicMock()
         mock_trainer.train.return_value = {
-            "spread_mae": 10.0, "win_accuracy": 0.60,
+            "spread_mae": 10.0,
+            "win_accuracy": 0.60,
         }
         mock_trainer_cls.return_value = mock_trainer
 
@@ -516,20 +566,32 @@ class TestRunIntegration:
         mock_model_cls.return_value = mock_model
 
         # Test games
-        test_df = pd.DataFrame([
-            {
-                "game_id": "2025_01_KC_BUF", "season": 2025, "week": 1,
-                "home_team": "KC", "away_team": "BUF",
-                "home_score": 27, "away_score": 20,
-                "spread_close": -3.0, "total_close": 47.5,
-            },
-            {
-                "game_id": "2025_01_DET_SF", "season": 2025, "week": 1,
-                "home_team": "DET", "away_team": "SF",
-                "home_score": 14, "away_score": 24,
-                "spread_close": 2.5, "total_close": 49.0,
-            },
-        ])
+        test_df = pd.DataFrame(
+            [
+                {
+                    "game_id": "2025_01_KC_BUF",
+                    "season": 2025,
+                    "week": 1,
+                    "home_team": "KC",
+                    "away_team": "BUF",
+                    "home_score": 27,
+                    "away_score": 20,
+                    "spread_close": -3.0,
+                    "total_close": 47.5,
+                },
+                {
+                    "game_id": "2025_01_DET_SF",
+                    "season": 2025,
+                    "week": 1,
+                    "home_team": "DET",
+                    "away_team": "SF",
+                    "home_score": 14,
+                    "away_score": 24,
+                    "spread_close": 2.5,
+                    "total_close": 49.0,
+                },
+            ]
+        )
         mock_db.fetch_dataframe = MagicMock(return_value=test_df)
 
         bt = NFLBacktester(mock_db)

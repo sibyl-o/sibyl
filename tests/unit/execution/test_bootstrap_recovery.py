@@ -135,9 +135,14 @@ def _make_recovery_trader(
         return_value=RiskCheckResult(
             approved=False,
             signal=Signal(
-                contract_id="X", side=Side.YES, quantity=1,
-                price_cents=50, edge_cents=5, model_prob=0.55,
-                confidence=0.8, strategy="directional",
+                contract_id="X",
+                side=Side.YES,
+                quantity=1,
+                price_cents=50,
+                edge_cents=5,
+                model_prob=0.55,
+                confidence=0.8,
+                strategy="directional",
             ),
             layer="test",
             reason="test",
@@ -148,10 +153,15 @@ def _make_recovery_trader(
     executor = AsyncMock(spec=TradeExecutor)
     executor.cancel_all = AsyncMock(return_value=0)
     executor.on_fill = None
-    type(executor).stats = property(lambda self: {
-        "submitted": 0, "filled": 0, "rejected": 0,
-        "active_orders": 0, "tracked_total": 0,
-    })
+    type(executor).stats = property(
+        lambda self: {
+            "submitted": 0,
+            "filled": 0,
+            "rejected": 0,
+            "active_orders": 0,
+            "tracked_total": 0,
+        }
+    )
 
     pnl_tracker = MagicMock(spec=PnLTracker)
     pnl_tracker.total_equity_cents = 100_000

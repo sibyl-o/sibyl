@@ -104,9 +104,7 @@ class ClaudeTradingOverseer:
         self._portfolio_context_fn = portfolio_context_fn
         self._budget = budget
         api_key = self._config.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
-        self._use_llm = (
-            self._config.enabled and _HAS_ANTHROPIC and bool(api_key)
-        )
+        self._use_llm = self._config.enabled and _HAS_ANTHROPIC and bool(api_key)
         self._client = None
         if self._use_llm:
             self._client = anthropic.Anthropic(api_key=api_key)
@@ -203,7 +201,10 @@ class ClaudeTradingOverseer:
     # -- LLM evaluation ---------------------------------------------------
 
     def _evaluate_llm(
-        self, signal: Signal, domain: str, market_context: str,
+        self,
+        signal: Signal,
+        domain: str,
+        market_context: str,
     ) -> OverseerDecision:
         """Evaluate via Claude."""
         context_block = ""
@@ -243,7 +244,9 @@ class ClaudeTradingOverseer:
                 response.usage.output_tokens,
             )
             self._budget.record_spend(
-                cost, module="trade_overseer", model=self._config.model,
+                cost,
+                module="trade_overseer",
+                model=self._config.model,
                 tokens_in=response.usage.input_tokens,
                 tokens_out=response.usage.output_tokens,
             )
@@ -271,7 +274,9 @@ class ClaudeTradingOverseer:
     # -- Heuristic evaluation -----------------------------------------------
 
     def _evaluate_heuristic(
-        self, signal: Signal, domain: str,
+        self,
+        signal: Signal,
+        domain: str,
     ) -> OverseerDecision:
         """Rule-based evaluation when Claude is unavailable."""
         flags: list[str] = []

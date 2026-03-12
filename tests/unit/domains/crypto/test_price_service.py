@@ -30,14 +30,16 @@ def _make_store(data: pd.DataFrame | None = None) -> MagicMock:
 def _make_ohlcv(n: int = 50) -> pd.DataFrame:
     """Create sample OHLCV DataFrame with n rows."""
     dates = pd.date_range("2025-01-01", periods=n, freq="D", tz=UTC)
-    return pd.DataFrame({
-        "timestamp": dates,
-        "open": [95000.0 + i * 100 for i in range(n)],
-        "high": [96000.0 + i * 100 for i in range(n)],
-        "low": [94000.0 + i * 100 for i in range(n)],
-        "close": [95500.0 + i * 100 for i in range(n)],
-        "volume": [1000.0] * n,
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": dates,
+            "open": [95000.0 + i * 100 for i in range(n)],
+            "high": [96000.0 + i * 100 for i in range(n)],
+            "low": [94000.0 + i * 100 for i in range(n)],
+            "close": [95500.0 + i * 100 for i in range(n)],
+            "volume": [1000.0] * n,
+        }
+    )
 
 
 class TestGetPrices:
@@ -125,8 +127,11 @@ class TestRefresh:
         fetcher.fetch_klines.return_value = [
             PriceBar(
                 timestamp=datetime(2026, 2, 15, tzinfo=UTC),
-                open=100000.0, high=101000.0, low=99000.0,
-                close=100500.0, volume=2000.0,
+                open=100000.0,
+                high=101000.0,
+                low=99000.0,
+                close=100500.0,
+                volume=2000.0,
             ),
         ]
 
@@ -244,10 +249,12 @@ class TestCachedAssets:
 class TestGetFundingRates:
     def test_returns_from_store(self):
         store = _make_store(_make_ohlcv(10))
-        funding_df = pd.DataFrame({
-            "timestamp": pd.date_range("2025-01-01", periods=5, freq="8h", tz=UTC),
-            "rate": [0.0001, 0.0002, -0.0001, 0.0003, 0.0001],
-        })
+        funding_df = pd.DataFrame(
+            {
+                "timestamp": pd.date_range("2025-01-01", periods=5, freq="8h", tz=UTC),
+                "rate": [0.0001, 0.0002, -0.0001, 0.0003, 0.0001],
+            }
+        )
         store.load_funding_rates = MagicMock(return_value=funding_df)
 
         service = CryptoPriceService(store)
@@ -301,7 +308,8 @@ class TestRefreshDerivatives:
         deriv_fetcher.fetch_open_interest.return_value = []
 
         service = CryptoPriceService(
-            store, derivatives_fetcher=deriv_fetcher,
+            store,
+            derivatives_fetcher=deriv_fetcher,
         )
         await service.refresh_derivatives("BTC")
         store.save_funding_rates.assert_called_once()
@@ -325,7 +333,8 @@ class TestRefreshMacro:
         ]
 
         service = CryptoPriceService(
-            store, macro_fetcher=macro_fetcher,
+            store,
+            macro_fetcher=macro_fetcher,
         )
         await service.refresh_macro()
         assert macro_fetcher.fetch_series.call_count == 9  # All MACRO_SERIES

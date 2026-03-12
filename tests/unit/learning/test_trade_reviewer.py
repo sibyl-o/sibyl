@@ -84,9 +84,7 @@ class TestInit:
     @patch("sibyl.learning.trade_reviewer._HAS_ANTHROPIC", True)
     def test_enables_llm_with_api_key(self, tmp_path):
         """LLM enabled when API key is set and anthropic available."""
-        config = TradeReviewerConfig(
-            api_key="sk-test-key", enabled=True, log_dir=str(tmp_path)
-        )
+        config = TradeReviewerConfig(api_key="sk-test-key", enabled=True, log_dir=str(tmp_path))
 
         with patch("sibyl.learning.trade_reviewer.anthropic") as mock_anthropic:
             reviewer = ClaudeTradeReviewer(config=config)
@@ -95,9 +93,7 @@ class TestInit:
 
     def test_disables_llm_when_not_enabled(self, tmp_path):
         """LLM disabled when config.enabled is False."""
-        config = TradeReviewerConfig(
-            api_key="sk-test-key", enabled=False, log_dir=str(tmp_path)
-        )
+        config = TradeReviewerConfig(api_key="sk-test-key", enabled=False, log_dir=str(tmp_path))
         reviewer = ClaudeTradeReviewer(config=config)
 
         assert reviewer._use_llm is False
@@ -113,9 +109,7 @@ class TestOnSettlement:
 
     def test_skips_small_pnl(self, tmp_path):
         """Trades with |PnL| below threshold are skipped."""
-        config = TradeReviewerConfig(
-            min_pnl_cents_to_review=100, log_dir=str(tmp_path)
-        )
+        config = TradeReviewerConfig(min_pnl_cents_to_review=100, log_dir=str(tmp_path))
         reviewer = ClaudeTradeReviewer(config=config)
 
         event = _make_event(realized_pnl_cents=50)  # Below 100 threshold
@@ -125,9 +119,7 @@ class TestOnSettlement:
 
     def test_skips_small_negative_pnl(self, tmp_path):
         """Small negative PnL is also skipped (uses abs)."""
-        config = TradeReviewerConfig(
-            min_pnl_cents_to_review=100, log_dir=str(tmp_path)
-        )
+        config = TradeReviewerConfig(min_pnl_cents_to_review=100, log_dir=str(tmp_path))
         reviewer = ClaudeTradeReviewer(config=config)
 
         event = _make_event(realized_pnl_cents=-50)
@@ -137,9 +129,7 @@ class TestOnSettlement:
 
     def test_reviews_large_pnl(self, tmp_path):
         """Trades with |PnL| above threshold are reviewed."""
-        config = TradeReviewerConfig(
-            min_pnl_cents_to_review=100, log_dir=str(tmp_path)
-        )
+        config = TradeReviewerConfig(min_pnl_cents_to_review=100, log_dir=str(tmp_path))
         reviewer = ClaudeTradeReviewer(config=config)
 
         event = _make_event(realized_pnl_cents=500)
@@ -149,9 +139,7 @@ class TestOnSettlement:
 
     def test_reviews_large_negative_pnl(self, tmp_path):
         """Large negative PnL is also reviewed."""
-        config = TradeReviewerConfig(
-            min_pnl_cents_to_review=100, log_dir=str(tmp_path)
-        )
+        config = TradeReviewerConfig(min_pnl_cents_to_review=100, log_dir=str(tmp_path))
         reviewer = ClaudeTradeReviewer(config=config)
 
         event = _make_event(realized_pnl_cents=-500)
@@ -248,9 +236,7 @@ class TestReviewHeuristic:
         config = TradeReviewerConfig(log_dir=str(tmp_path))
         reviewer = ClaudeTradeReviewer(config=config)
 
-        event = _make_event(
-            predicted_prob=0.80, outcome=False, domain="crypto"
-        )
+        event = _make_event(predicted_prob=0.80, outcome=False, domain="crypto")
         result = reviewer._review_heuristic(event)
 
         suggestions_text = " ".join(result.feature_suggestions)
@@ -284,18 +270,18 @@ class TestReviewLLM:
     @patch("sibyl.learning.trade_reviewer._HAS_ANTHROPIC", True)
     def test_review_llm_parses_response(self, tmp_path):
         """Parses Claude JSON response into TradeReview."""
-        config = TradeReviewerConfig(
-            api_key="sk-test", enabled=True, log_dir=str(tmp_path)
-        )
+        config = TradeReviewerConfig(api_key="sk-test", enabled=True, log_dir=str(tmp_path))
         mock_client = MagicMock()
-        mock_client.messages.create.return_value = _mock_anthropic_response({
-            "verdict": "incorrect",
-            "what_model_got_right": "Direction was plausible",
-            "what_model_missed": "Macro shift occurred",
-            "information_available_at_entry": "FOMC minutes released",
-            "feature_suggestions": ["Add FOMC proximity feature"],
-            "confidence_in_review": 0.85,
-        })
+        mock_client.messages.create.return_value = _mock_anthropic_response(
+            {
+                "verdict": "incorrect",
+                "what_model_got_right": "Direction was plausible",
+                "what_model_missed": "Macro shift occurred",
+                "information_available_at_entry": "FOMC minutes released",
+                "feature_suggestions": ["Add FOMC proximity feature"],
+                "confidence_in_review": 0.85,
+            }
+        )
 
         with patch("sibyl.learning.trade_reviewer.anthropic") as mock_mod:
             mock_mod.Anthropic.return_value = mock_client
@@ -317,9 +303,7 @@ class TestReviewLLM:
     @patch("sibyl.learning.trade_reviewer._HAS_ANTHROPIC", True)
     def test_review_llm_falls_back_on_exception(self, tmp_path):
         """Falls back to heuristic when Claude call fails."""
-        config = TradeReviewerConfig(
-            api_key="sk-test", enabled=True, log_dir=str(tmp_path)
-        )
+        config = TradeReviewerConfig(api_key="sk-test", enabled=True, log_dir=str(tmp_path))
         mock_client = MagicMock()
         mock_client.messages.create.side_effect = Exception("API error")
 
@@ -339,14 +323,14 @@ class TestReviewLLM:
     @patch("sibyl.learning.trade_reviewer._HAS_ANTHROPIC", True)
     def test_review_llm_tracks_cost(self, tmp_path):
         """Each LLM review increments daily cost."""
-        config = TradeReviewerConfig(
-            api_key="sk-test", enabled=True, log_dir=str(tmp_path)
-        )
+        config = TradeReviewerConfig(api_key="sk-test", enabled=True, log_dir=str(tmp_path))
         mock_client = MagicMock()
-        mock_client.messages.create.return_value = _mock_anthropic_response({
-            "verdict": "correct",
-            "confidence_in_review": 0.7,
-        })
+        mock_client.messages.create.return_value = _mock_anthropic_response(
+            {
+                "verdict": "correct",
+                "confidence_in_review": 0.7,
+            }
+        )
 
         with patch("sibyl.learning.trade_reviewer.anthropic") as mock_mod:
             mock_mod.Anthropic.return_value = mock_client
@@ -416,9 +400,7 @@ class TestGetReviews:
 
     def test_get_all_reviews(self, tmp_path):
         """Returns all collected reviews."""
-        config = TradeReviewerConfig(
-            min_pnl_cents_to_review=0, log_dir=str(tmp_path)
-        )
+        config = TradeReviewerConfig(min_pnl_cents_to_review=0, log_dir=str(tmp_path))
         reviewer = ClaudeTradeReviewer(config=config)
 
         for domain in ["crypto", "nfl", "crypto"]:
@@ -430,9 +412,7 @@ class TestGetReviews:
 
     def test_get_reviews_filters_by_domain(self, tmp_path):
         """Filters reviews by domain when specified."""
-        config = TradeReviewerConfig(
-            min_pnl_cents_to_review=0, log_dir=str(tmp_path)
-        )
+        config = TradeReviewerConfig(min_pnl_cents_to_review=0, log_dir=str(tmp_path))
         reviewer = ClaudeTradeReviewer(config=config)
 
         for domain in ["crypto", "nfl", "crypto"]:
@@ -456,9 +436,7 @@ class TestProperties:
 
     def test_review_count(self, tmp_path):
         """review_count tracks number of reviews."""
-        config = TradeReviewerConfig(
-            min_pnl_cents_to_review=0, log_dir=str(tmp_path)
-        )
+        config = TradeReviewerConfig(min_pnl_cents_to_review=0, log_dir=str(tmp_path))
         reviewer = ClaudeTradeReviewer(config=config)
 
         assert reviewer.review_count == 0
@@ -484,9 +462,7 @@ class TestSettlementBusIntegration:
 
     def test_subscribe_and_receive(self, tmp_path):
         """Reviewer receives events when subscribed to bus."""
-        config = TradeReviewerConfig(
-            min_pnl_cents_to_review=0, log_dir=str(tmp_path)
-        )
+        config = TradeReviewerConfig(min_pnl_cents_to_review=0, log_dir=str(tmp_path))
         reviewer = ClaudeTradeReviewer(config=config)
 
         bus = SettlementBus()

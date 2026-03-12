@@ -17,11 +17,13 @@ class TestCrossGammaExposure:
         """Synthetic daily returns for 3 domains."""
         rng = np.random.RandomState(42)
         n = 60
-        return pd.DataFrame({
-            "crypto": rng.normal(0.001, 0.03, n),
-            "nfl": rng.normal(0.0005, 0.01, n),
-            "economics": rng.normal(0.0002, 0.005, n),
-        })
+        return pd.DataFrame(
+            {
+                "crypto": rng.normal(0.001, 0.03, n),
+                "nfl": rng.normal(0.0005, 0.01, n),
+                "economics": rng.normal(0.0002, 0.005, n),
+            }
+        )
 
     def test_basic_output(self, returns):
         weights = {"crypto": 0.5, "nfl": 0.3, "economics": 0.2}
@@ -39,10 +41,12 @@ class TestCrossGammaExposure:
 
     def test_insufficient_data(self):
         """Fewer than 10 rows → zeros."""
-        returns = pd.DataFrame({
-            "crypto": [0.01, 0.02],
-            "nfl": [-0.01, 0.01],
-        })
+        returns = pd.DataFrame(
+            {
+                "crypto": [0.01, 0.02],
+                "nfl": [-0.01, 0.01],
+            }
+        )
         weights = {"crypto": 0.5, "nfl": 0.5}
         result = PortfolioOrchestrator.cross_gamma_exposure(returns, weights)
         assert result["cross_gamma_max"] == 0.0

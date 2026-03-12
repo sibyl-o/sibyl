@@ -43,8 +43,17 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 SECTOR_ETFS = [
-    "XLK", "XLF", "XLE", "XLV", "XLI",
-    "XLY", "XLP", "XLU", "XLRE", "XLC", "XLB",
+    "XLK",
+    "XLF",
+    "XLE",
+    "XLV",
+    "XLI",
+    "XLY",
+    "XLP",
+    "XLU",
+    "XLRE",
+    "XLC",
+    "XLB",
 ]
 BENCHMARK = "SPY"
 
@@ -65,14 +74,16 @@ class SectorTrainerConfig:
     boruta_iterations: int = 30
     n_estimators: int = 500
     early_stopping_rounds: int = 50
-    xgb_params: dict[str, Any] = field(default_factory=lambda: {
-        "max_depth": 4,
-        "learning_rate": 0.03,
-        "subsample": 0.7,
-        "colsample_bytree": 0.8,
-        "reg_alpha": 0.1,
-        "reg_lambda": 1.5,
-    })
+    xgb_params: dict[str, Any] = field(
+        default_factory=lambda: {
+            "max_depth": 4,
+            "learning_rate": 0.03,
+            "subsample": 0.7,
+            "colsample_bytree": 0.8,
+            "reg_alpha": 0.1,
+            "reg_lambda": 1.5,
+        }
+    )
 
 
 class SectorETFTrainer:
@@ -108,7 +119,9 @@ class SectorETFTrainer:
         # Step 2: Build feature matrix
         logger.info("Step 2/8: Building feature matrix...")
         feature_df, target_series = self._build_feature_matrix(
-            etf_prices, spy_prices, progress_cb=progress_cb,
+            etf_prices,
+            spy_prices,
+            progress_cb=progress_cb,
         )
 
         if len(feature_df) < cfg.min_samples:
@@ -119,7 +132,9 @@ class SectorETFTrainer:
 
         logger.info(
             "Feature matrix: %d samples x %d features, target mean=%.3f",
-            len(feature_df), len(feature_df.columns), target_series.mean(),
+            len(feature_df),
+            len(feature_df.columns),
+            target_series.mean(),
         )
 
         # Step 3: Walk-forward split
@@ -130,7 +145,10 @@ class SectorETFTrainer:
 
         logger.info(
             "Split: %d train, %d val_es, %d val_cal, %d test",
-            len(X_train), len(X_val_es), len(X_val_cal), len(X_test),
+            len(X_train),
+            len(X_val_es),
+            len(X_val_cal),
+            len(X_test),
         )
 
         # Replace inf with NaN
@@ -155,14 +173,18 @@ class SectorETFTrainer:
 
                 selector = BorutaSHAPSelector(n_iterations=cfg.boruta_iterations)
                 boruta_result = selector.run(
-                    X_train.values, y_train.values, feature_names=feature_names,
+                    X_train.values,
+                    y_train.values,
+                    feature_names=feature_names,
                 )
                 selected = boruta_result.selected
                 if len(selected) >= 5:
                     logger.info(
                         "Boruta selected %d/%d features (rejected %d, tentative %d)",
-                        len(selected), len(feature_names),
-                        len(boruta_result.rejected), len(boruta_result.tentative),
+                        len(selected),
+                        len(feature_names),
+                        len(boruta_result.rejected),
+                        len(boruta_result.tentative),
                     )
                     feature_names = selected
                     X_train = X_train[feature_names]
@@ -172,7 +194,8 @@ class SectorETFTrainer:
                 else:
                     logger.warning(
                         "Boruta selected only %d features, keeping all %d",
-                        len(selected), len(feature_names),
+                        len(selected),
+                        len(feature_names),
                     )
             except Exception:
                 logger.warning(
@@ -193,7 +216,11 @@ class SectorETFTrainer:
         )
 
         self._fit_with_early_stopping(
-            model, X_train, y_train, X_val_es, y_val_es,
+            model,
+            X_train,
+            y_train,
+            X_val_es,
+            y_val_es,
             sample_weight=sample_weights,
         )
 
@@ -209,8 +236,7 @@ class SectorETFTrainer:
 
         # Feature importance
         feature_importance = {
-            f: float(v)
-            for f, v in zip(feature_names, model.feature_importances_)
+            f: float(v) for f, v in zip(feature_names, model.feature_importances_)
         }
 
         # Save artifacts
@@ -227,8 +253,7 @@ class SectorETFTrainer:
         )
 
         logger.info(
-            "Training complete: accuracy=%.1f%%, AUC=%.3f, Brier=%.4f, "
-            "%d features, saved to %s",
+            "Training complete: accuracy=%.1f%%, AUC=%.3f, Brier=%.4f, %d features, saved to %s",
             metrics["accuracy"] * 100,
             metrics["auc"],
             metrics["brier"],
@@ -255,13 +280,13 @@ class SectorETFTrainer:
         spy = store.load_prices(BENCHMARK)
         if spy.empty:
             raise ValueError(
-                "Missing SPY price data. Run: "
-                "uv run python scripts/ingest_alpaca_etfs.py"
+                "Missing SPY price data. Run: uv run python scripts/ingest_alpaca_etfs.py"
             )
 
         logger.info(
             "Loaded %d ETFs + SPY (total %d tickers with data)",
-            len(etf_prices), len(etf_prices) + 1,
+            len(etf_prices),
+            len(etf_prices) + 1,
         )
         return etf_prices, spy
 
@@ -289,6 +314,7 @@ class SectorETFTrainer:
         fred_macro: dict[str, pd.DataFrame] | None = None
         try:
             from sibyl.domains.shared.macro_provider import MacroDataProvider
+
             macro_provider = MacroDataProvider(data_dir="data/crypto")
             fred_macro = macro_provider.load() or None
         except Exception:
@@ -373,9 +399,7 @@ class SectorETFTrainer:
                 if future_dt not in etf_close.index:
                     continue
 
-                etf_fwd = float(
-                    etf_close.loc[future_dt] / etf_close.loc[dt] - 1.0
-                )
+                etf_fwd = float(etf_close.loc[future_dt] / etf_close.loc[dt] - 1.0)
 
                 # Target: does this ETF outperform SPY?
                 target = 1 if etf_fwd > spy_fwd else 0
@@ -392,7 +416,9 @@ class SectorETFTrainer:
                 except Exception:
                     logger.debug(
                         "Feature extraction failed for %s on %s",
-                        etf, dt, exc_info=True,
+                        etf,
+                        dt,
+                        exc_info=True,
                     )
                     continue
 
@@ -406,9 +432,7 @@ class SectorETFTrainer:
                     progress_cb(done, total)
 
         if not all_rows:
-            raise ValueError(
-                "No samples extracted. Ensure ETF price data is ingested."
-            )
+            raise ValueError("No samples extracted. Ensure ETF price data is ingested.")
 
         df = pd.DataFrame(all_rows)
         target = df["_target"].astype(int)
@@ -432,8 +456,14 @@ class SectorETFTrainer:
         feature_df: pd.DataFrame,
         target: pd.Series,
     ) -> tuple[
-        pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame,
-        pd.Series, pd.Series, pd.Series, pd.Series,
+        pd.DataFrame,
+        pd.DataFrame,
+        pd.DataFrame,
+        pd.DataFrame,
+        pd.Series,
+        pd.Series,
+        pd.Series,
+        pd.Series,
     ]:
         """Walk-forward temporal split: train / val_es / val_cal / test."""
         cfg = self.config
@@ -456,9 +486,7 @@ class SectorETFTrainer:
         y_test = target.loc[test_mask]
 
         if len(X_train) == 0:
-            raise ValueError(
-                f"Training set is empty. Need data before {val_start.date()}"
-            )
+            raise ValueError(f"Training set is empty. Need data before {val_start.date()}")
         if len(X_val) == 0:
             raise ValueError(
                 f"Validation set is empty. Need data between "
@@ -480,8 +508,14 @@ class SectorETFTrainer:
             y_val_cal = val_target_sorted.iloc[cutoff:]
 
         return (
-            X_train, X_val_es, X_val_cal, X_test,
-            y_train, y_val_es, y_val_cal, y_test,
+            X_train,
+            X_val_es,
+            X_val_cal,
+            X_test,
+            y_train,
+            y_val_es,
+            y_val_cal,
+            y_test,
         )
 
     @staticmethod
@@ -509,14 +543,16 @@ class SectorETFTrainer:
         """Fit with early stopping; fall back to plain fit on failure."""
         try:
             model.fit(
-                X_tr, y_tr,
+                X_tr,
+                y_tr,
                 eval_set=[(X_v, y_v)],
                 sample_weight=sample_weight,
                 verbose=False,
             )
         except Exception as e:
             logger.warning(
-                "Early stopping failed (%s), retraining without eval_set", e,
+                "Early stopping failed (%s), retraining without eval_set",
+                e,
             )
             model.set_params(early_stopping_rounds=None)
             model.fit(X_tr, y_tr, sample_weight=sample_weight, verbose=False)
@@ -560,8 +596,12 @@ class SectorETFTrainer:
         # Calibration curve (5 bins)
         try:
             from sklearn.calibration import calibration_curve
+
             fraction_pos, mean_pred = calibration_curve(
-                y_test, probs, n_bins=5, strategy="uniform",
+                y_test,
+                probs,
+                n_bins=5,
+                strategy="uniform",
             )
             metrics["calibration_curve"] = {
                 "fraction_positive": [round(float(x), 4) for x in fraction_pos],
@@ -580,6 +620,7 @@ class SectorETFTrainer:
         """Fit Venn-ABERS conformal calibrator."""
         try:
             from sibyl.learning.venn_abers import VennAbersCalibrator
+
             cal = VennAbersCalibrator()
             cal.fit(y_pred_proba.tolist(), [int(v) for v in y_val.tolist()])
             return cal
@@ -595,6 +636,7 @@ class SectorETFTrainer:
         """Fit 3-param beta calibration."""
         try:
             from sibyl.learning.beta_calibration import BetaCalibrator
+
             cal = BetaCalibrator()
             cal.fit(y_pred_proba.tolist(), [int(v) for v in y_val.tolist()])
             return cal

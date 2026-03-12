@@ -321,7 +321,9 @@ class RiskManager:
                 logger.error("Layer 2 (position_limits) raised", exc_info=True)
                 if self.config.fail_closed:
                     block_result = self._fail_closed_result(
-                        working, original_qty, "position_limits",
+                        working,
+                        original_qty,
+                        "position_limits",
                     )
                     if not audit_mode:
                         return block_result
@@ -356,7 +358,9 @@ class RiskManager:
                 logger.error("Layer 2.5 (vpin) raised", exc_info=True)
                 if self.config.fail_closed:
                     block_result = self._fail_closed_result(
-                        working, original_qty, "vpin",
+                        working,
+                        original_qty,
+                        "vpin",
                     )
                     if not audit_mode:
                         return block_result
@@ -383,8 +387,11 @@ class RiskManager:
                     new_qty = max(1, int(working.quantity * vpin_result.scale))
                     logger.info(
                         "VPIN scale: %s qty %d→%d (%.0f%%, vpin=%.3f)",
-                        working.contract_id, working.quantity, new_qty,
-                        vpin_result.scale * 100, vpin_result.vpin,
+                        working.contract_id,
+                        working.quantity,
+                        new_qty,
+                        vpin_result.scale * 100,
+                        vpin_result.vpin,
                     )
                     working.quantity = new_qty
 
@@ -422,8 +429,11 @@ class RiskManager:
                     new_qty = max(1, int(working.quantity * liq_sub.scale))
                     logger.info(
                         "Liquidity scale: %s qty %d→%d (%.0f%%, %s)",
-                        working.contract_id, working.quantity, new_qty,
-                        liq_sub.scale * 100, liq_sub.reason,
+                        working.contract_id,
+                        working.quantity,
+                        new_qty,
+                        liq_sub.scale * 100,
+                        liq_sub.reason,
                     )
                     working.quantity = new_qty
 
@@ -480,8 +490,11 @@ class RiskManager:
                     new_qty = max(1, int(working.quantity * cvar_sub.scale))
                     logger.info(
                         "CVaR scale: %s qty %d→%d (%.0f%%, CVaR=%d¢)",
-                        working.contract_id, working.quantity, new_qty,
-                        cvar_sub.scale * 100, cvar_sub.cvar_cents,
+                        working.contract_id,
+                        working.quantity,
+                        new_qty,
+                        cvar_sub.scale * 100,
+                        cvar_sub.cvar_cents,
                     )
                     working.quantity = new_qty
 
@@ -493,14 +506,18 @@ class RiskManager:
                 # DriftGate always fails open — it only scales, never blocks
                 logger.error("Layer 6 (drift_gate) raised, failing open", exc_info=True)
                 drift_sub = DriftGateResult(
-                    approved=True, scale=1.0, is_drifting=False,
+                    approved=True,
+                    scale=1.0,
+                    is_drifting=False,
                     reason="drift_check_error",
                 )
             if drift_sub.is_drifting:
                 new_qty = max(1, int(working.quantity * drift_sub.scale))
                 logger.info(
                     "Drift scale: %s qty %d→%d (%.0f%%)",
-                    working.contract_id, working.quantity, new_qty,
+                    working.contract_id,
+                    working.quantity,
+                    new_qty,
                     drift_sub.scale * 100,
                 )
                 working.quantity = new_qty
@@ -519,8 +536,10 @@ class RiskManager:
         self._total_approved += 1
         logger.debug(
             "risk_approved: %s %s %dx @%d¢",
-            working.side, working.contract_id[:20],
-            working.quantity, working.price_cents,
+            working.side,
+            working.contract_id[:20],
+            working.quantity,
+            working.price_cents,
             extra={
                 "contract_id": working.contract_id,
                 "side": str(working.side),
@@ -596,9 +615,7 @@ class RiskManager:
                 "last_check": self._last_health_result.summary()
                 if self._last_health_result
                 else "no check yet",
-                "healthy": self._last_health_result.healthy
-                if self._last_health_result
-                else None,
+                "healthy": self._last_health_result.healthy if self._last_health_result else None,
             },
             "stats": {
                 "total_checks": self._total_checks,
@@ -694,7 +711,10 @@ class RiskManager:
         self._blocks_by_layer[layer] = self._blocks_by_layer.get(layer, 0) + 1
 
     def _fail_closed_result(
-        self, signal: Signal, original_qty: int, layer: str,
+        self,
+        signal: Signal,
+        original_qty: int,
+        layer: str,
     ) -> RiskCheckResult:
         """Build a blocked result for a layer that raised an exception."""
         self._record_block(layer)

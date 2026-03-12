@@ -16,9 +16,14 @@ from sibyl.learning.bayesian_expert import BayesianExpert
 
 # Subset of crypto features that a Bayesian logistic would use
 _CRYPTO_FEATURES = [
-    "log_return_1d", "volatility_20d", "rsi_14",
-    "momentum_7d", "volume_ratio", "fear_greed",
-    "yield_curve", "btc_dominance",
+    "log_return_1d",
+    "volatility_20d",
+    "rsi_14",
+    "momentum_7d",
+    "volume_ratio",
+    "fear_greed",
+    "yield_curve",
+    "btc_dominance",
 ]
 
 
@@ -57,6 +62,7 @@ def _make_features() -> dict[str, float]:
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
 
 class TestCryptoBayesianPredict:
     def test_predict_returns_probability(self):

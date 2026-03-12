@@ -130,9 +130,7 @@ class QBRFeatureExtractor:
         result = self.db.fetch_one(query, (team, season, season, week))
         return result[0] if result else None
 
-    def _compute_rolling_features(
-        self, player_id: str, season: int, week: int
-    ) -> dict[str, float]:
+    def _compute_rolling_features(self, player_id: str, season: int, week: int) -> dict[str, float]:
         """Compute rolling 4-week QBR features.
 
         Args:
@@ -174,9 +172,7 @@ class QBRFeatureExtractor:
             ),
         }
 
-    def _compute_season_features(
-        self, player_id: str, season: int, week: int
-    ) -> dict[str, float]:
+    def _compute_season_features(self, player_id: str, season: int, week: int) -> dict[str, float]:
         """Compute season-to-date QBR features.
 
         Args:
@@ -237,9 +233,7 @@ class QBRFeatureExtractor:
                AVG(sack) as sack_component_avg
         FROM recent_qbr;
         """
-        result = self.db.fetch_one(
-            query, (player_id, season, season, week, self.lookback_window)
-        )
+        result = self.db.fetch_one(query, (player_id, season, season, week, self.lookback_window))
 
         if result:
             return {

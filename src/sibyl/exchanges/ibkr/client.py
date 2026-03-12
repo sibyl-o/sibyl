@@ -161,7 +161,7 @@ class IBKRClient(MarketClient):
             symbol = contract_id
             for prefix in ("FORECASTEX-", "FX-"):
                 if contract_id.upper().startswith(prefix):
-                    symbol = contract_id[len(prefix):]
+                    symbol = contract_id[len(prefix) :]
                     break
             spec = forecastex_contract(symbol)
         elif product == IBKRProductType.FUTURES:
@@ -214,7 +214,7 @@ class IBKRClient(MarketClient):
 
         # Item 5.8: Capture decision price (mid at order creation time)
         decision_price = self._decision_prices.get(order.contract_id, 0)
-        if order.metadata is None:
+        if order.metadata is None:  # type: ignore[attr-defined]
             order = Order(
                 order_id=order.order_id,
                 contract_id=order.contract_id,
@@ -223,10 +223,10 @@ class IBKRClient(MarketClient):
                 quantity=order.quantity,
                 status=order.status,
                 strategy=order.strategy,
-                metadata={"decision_price_cents": decision_price},
+                metadata={"decision_price_cents": decision_price},  # type: ignore[call-arg]
             )
         else:
-            order.metadata["decision_price_cents"] = decision_price
+            order.metadata["decision_price_cents"] = decision_price  # type: ignore[attr-defined]
 
         side = order.side
         contract_id = order.contract_id
@@ -249,9 +249,11 @@ class IBKRClient(MarketClient):
             _cents_to_dollars,
             _cents_to_forecastex,
         )
+
         price = (
             _cents_to_forecastex(order.price_cents)
-            if is_fx else _cents_to_dollars(order.price_cents)
+            if is_fx
+            else _cents_to_dollars(order.price_cents)
         )
 
         ib_order = LimitOrder(action, order.quantity, price)
@@ -330,15 +332,15 @@ class IBKRClient(MarketClient):
         result = []
         for pos in positions:
             contract_id = pos.contract.symbol
-            is_fx = (
-                getattr(pos.contract, "exchange", "") == "FORECASTEX"
+            is_fx = getattr(pos.contract, "exchange", "") == "FORECASTEX"
+            result.append(
+                parse_position_data(
+                    contract_id=contract_id,
+                    position=pos.position,
+                    avg_cost=pos.avgCost,
+                    is_forecastex=is_fx,
+                )
             )
-            result.append(parse_position_data(
-                contract_id=contract_id,
-                position=pos.position,
-                avg_cost=pos.avgCost,
-                is_forecastex=is_fx,
-            ))
         return result
 
     async def get_balance_cents(self) -> int:
@@ -401,6 +403,7 @@ class IBKRClient(MarketClient):
         ask = t.ask if t.ask > 0 else 0
         if bid > 0 and ask > 0:
             from sibyl.exchanges.ibkr.schemas import _dollars_to_cents, _forecastex_to_cents
+
             if self._is_forecastex(contract_id):
                 mid_cents = _forecastex_to_cents((bid + ask) / 2)
             else:
@@ -453,19 +456,23 @@ class IBKRClient(MarketClient):
             if order_id and str(execution.execution.orderId) != order_id:
                 continue
             contract_id = execution.contract.symbol
-            fills.append(parse_execution(
-                exec_id=execution.execution.execId,
-                order_id=execution.execution.orderId,
-                contract_id=contract_id,
-                side_str=execution.execution.side,
-                price=execution.execution.price,
-                shares=execution.execution.shares,
-                commission=getattr(execution, "commissionReport", None)
-                and execution.commissionReport.commission or 0.0,
-                exec_time=execution.execution.time.timestamp()
-                if hasattr(execution.execution.time, "timestamp") else 0,
-                is_forecastex=self._is_forecastex(contract_id),
-            ))
+            fills.append(
+                parse_execution(
+                    exec_id=execution.execution.execId,
+                    order_id=execution.execution.orderId,
+                    contract_id=contract_id,
+                    side_str=execution.execution.side,
+                    price=execution.execution.price,
+                    shares=execution.execution.shares,
+                    commission=getattr(execution, "commissionReport", None)
+                    and execution.commissionReport.commission
+                    or 0.0,
+                    exec_time=execution.execution.time.timestamp()
+                    if hasattr(execution.execution.time, "timestamp")
+                    else 0,
+                    is_forecastex=self._is_forecastex(contract_id),
+                )
+            )
         return fills
 
     async def cancel_all_orders(self, contract_id: str | None = None) -> int:

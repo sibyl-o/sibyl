@@ -177,7 +177,9 @@ class Glicko2FeatureExtractor:
         features["home_glicko_rd"] = home_rating.rd
         features["away_glicko_rd"] = away_rating.rd
         features["glicko_win_prob"] = self._system.win_probability(
-            str(home_team), str(away_team), home=True,
+            str(home_team),
+            str(away_team),
+            home=True,
         )
         features["glicko_rd_diff"] = away_rating.rd - home_rating.rd
 
@@ -204,7 +206,9 @@ class Glicko2FeatureExtractor:
             "home_glicko_rd": home_r.rd,
             "away_glicko_rd": away_r.rd,
             "glicko_win_prob": system.win_probability(
-                home_team, away_team, home=True,
+                home_team,
+                away_team,
+                home=True,
             ),
             "glicko_rd_diff": away_r.rd - home_r.rd,
         }

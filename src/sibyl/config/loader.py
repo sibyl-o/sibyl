@@ -137,12 +137,14 @@ def _load_toml(path: Path) -> dict[str, Any]:
 def _interpolate_env(data: Any) -> Any:
     """Recursively replace ${VAR} with environment variable values."""
     if isinstance(data, str):
+
         def replacer(match: re.Match) -> str:
             var_name = match.group(1)
             value = os.environ.get(var_name, "")
             if not value:
                 logger.warning("Environment variable %s not set", var_name)
             return value
+
         return _ENV_PATTERN.sub(replacer, data)
     elif isinstance(data, dict):
         return {k: _interpolate_env(v) for k, v in data.items()}
@@ -207,9 +209,7 @@ def _deep_merge(base: dict, override: dict) -> dict:
 def _build_config(raw: dict[str, Any]) -> SibylConfig:
     """Build typed SibylConfig from raw dict."""
     exchange_raw = raw.get("exchange", {})
-    exchange_kalshi = _build_dataclass(
-        KalshiExchangeConfig, exchange_raw.get("kalshi", {})
-    )
+    exchange_kalshi = _build_dataclass(KalshiExchangeConfig, exchange_raw.get("kalshi", {}))
     exchange_polymarket = _build_dataclass(
         PolymarketExchangeConfig, exchange_raw.get("polymarket", {})
     )
@@ -238,15 +238,18 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
         stat_arb=_build_dataclass(StatArbStrategyConfig, strat_raw.get("stat_arb", {})),
         market_maker=_build_dataclass(MarketMakerStrategyConfig, strat_raw.get("market_maker", {})),
         cross_exchange_arb=_build_dataclass(
-            CrossExchangeArbStrategyConfig, strat_raw.get("cross_exchange_arb", {}),
+            CrossExchangeArbStrategyConfig,
+            strat_raw.get("cross_exchange_arb", {}),
         ),
         ensemble=_build_dataclass(EnsembleStrategyConfig, strat_raw.get("ensemble", {})),
         contextual_bandit=_build_dataclass(
-            ContextualBanditStrategyConfig, strat_raw.get("contextual_bandit", {}),
+            ContextualBanditStrategyConfig,
+            strat_raw.get("contextual_bandit", {}),
         ),
         portfolio=_build_dataclass(PortfolioAllocatorConfig, strat_raw.get("portfolio", {})),
         mean_reversion=_build_dataclass(
-            MeanReversionStrategyConfig, strat_raw.get("mean_reversion", {}),
+            MeanReversionStrategyConfig,
+            strat_raw.get("mean_reversion", {}),
         ),
     )
 
@@ -299,7 +302,8 @@ def _build_dataclass(cls: type, data: dict[str, Any]) -> Any:
     if unknown:
         logger.warning(
             "Config %s: unknown keys ignored: %s",
-            cls.__name__, ", ".join(sorted(unknown)),
+            cls.__name__,
+            ", ".join(sorted(unknown)),
         )
     filtered = {k: v for k, v in data.items() if k in field_names}
     return cls(**filtered)

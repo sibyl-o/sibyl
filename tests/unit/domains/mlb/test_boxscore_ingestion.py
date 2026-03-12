@@ -157,9 +157,7 @@ class TestParseBoxscorePitching:
         ingestion = MLBIngestion(db=db, fetcher=_make_mock_fetcher())
         data = _sample_boxscore_response()
 
-        pitching, _ = ingestion._parse_boxscore_response(
-            700001, 2025, date(2025, 6, 10), data
-        )
+        pitching, _ = ingestion._parse_boxscore_response(700001, 2025, date(2025, 6, 10), data)
 
         assert len(pitching) == 2  # one home pitcher + one away pitcher
 
@@ -168,9 +166,7 @@ class TestParseBoxscorePitching:
         ingestion = MLBIngestion(db=db, fetcher=_make_mock_fetcher())
         data = _sample_boxscore_response()
 
-        pitching, _ = ingestion._parse_boxscore_response(
-            700001, 2025, date(2025, 6, 10), data
-        )
+        pitching, _ = ingestion._parse_boxscore_response(700001, 2025, date(2025, 6, 10), data)
 
         home_pitcher = [r for r in pitching if r["is_home"]][0]
         assert home_pitcher["ip"] == 6.0
@@ -183,9 +179,7 @@ class TestParseBoxscorePitching:
         ingestion = MLBIngestion(db=db, fetcher=_make_mock_fetcher())
         data = _sample_boxscore_response()
 
-        pitching, _ = ingestion._parse_boxscore_response(
-            700001, 2025, date(2025, 6, 10), data
-        )
+        pitching, _ = ingestion._parse_boxscore_response(700001, 2025, date(2025, 6, 10), data)
 
         for row in pitching:
             assert row["is_starter"] is True  # both are sole pitchers (first in list)
@@ -195,9 +189,7 @@ class TestParseBoxscorePitching:
         ingestion = MLBIngestion(db=db, fetcher=_make_mock_fetcher())
         data = _sample_boxscore_response()
 
-        pitching, _ = ingestion._parse_boxscore_response(
-            700001, 2025, date(2025, 6, 10), data
-        )
+        pitching, _ = ingestion._parse_boxscore_response(700001, 2025, date(2025, 6, 10), data)
 
         home_p = [r for r in pitching if r["is_home"]][0]
         assert home_p["hits"] == 5
@@ -217,9 +209,7 @@ class TestParseBoxscoreBatting:
         ingestion = MLBIngestion(db=db, fetcher=_make_mock_fetcher())
         data = _sample_boxscore_response()
 
-        _, batting = ingestion._parse_boxscore_response(
-            700001, 2025, date(2025, 6, 10), data
-        )
+        _, batting = ingestion._parse_boxscore_response(700001, 2025, date(2025, 6, 10), data)
 
         assert len(batting) == 2  # one home batter + one away batter
 
@@ -229,9 +219,7 @@ class TestParseBoxscoreBatting:
         ingestion = MLBIngestion(db=db, fetcher=_make_mock_fetcher())
         data = _sample_boxscore_response()
 
-        _, batting = ingestion._parse_boxscore_response(
-            700001, 2025, date(2025, 6, 10), data
-        )
+        _, batting = ingestion._parse_boxscore_response(700001, 2025, date(2025, 6, 10), data)
 
         home_batter = [r for r in batting if r["is_home"]][0]
         # AB=4, BB=1, HBP=0, SF=0, SH=0 → PA=5
@@ -246,9 +234,7 @@ class TestParseBoxscoreBatting:
         ingestion = MLBIngestion(db=db, fetcher=_make_mock_fetcher())
         data = _sample_boxscore_response()
 
-        _, batting = ingestion._parse_boxscore_response(
-            700001, 2025, date(2025, 6, 10), data
-        )
+        _, batting = ingestion._parse_boxscore_response(700001, 2025, date(2025, 6, 10), data)
 
         home_b = [r for r in batting if r["is_home"]][0]
         assert home_b["at_bats"] == 4
@@ -267,9 +253,7 @@ class TestParseBoxscoreEdgeCases:
         db = _make_mock_db()
         ingestion = MLBIngestion(db=db, fetcher=_make_mock_fetcher())
 
-        pitching, batting = ingestion._parse_boxscore_response(
-            700001, 2025, date(2025, 6, 10), {}
-        )
+        pitching, batting = ingestion._parse_boxscore_response(700001, 2025, date(2025, 6, 10), {})
 
         assert pitching == []
         assert batting == []
@@ -312,9 +296,7 @@ class TestParseBoxscoreEdgeCases:
         data = _sample_boxscore_response()
         gd = date(2025, 7, 4)
 
-        pitching, batting = ingestion._parse_boxscore_response(
-            700099, 2025, gd, data
-        )
+        pitching, batting = ingestion._parse_boxscore_response(700099, 2025, gd, data)
 
         for row in pitching + batting:
             assert row["season"] == 2025
@@ -365,8 +347,10 @@ class TestIngestBoxscores:
         mock_resp.json.return_value = _sample_boxscore_response()
         mock_resp.raise_for_status.return_value = None
 
-        with patch("sibyl.domains.mlb.data.ingestion.httpx.Client") as MockClient, \
-             patch("sibyl.domains.mlb.data.ingestion.time.sleep"):
+        with (
+            patch("sibyl.domains.mlb.data.ingestion.httpx.Client") as MockClient,
+            patch("sibyl.domains.mlb.data.ingestion.time.sleep"),
+        ):
             MockClient.return_value.__enter__ = MagicMock(return_value=MockClient.return_value)
             MockClient.return_value.__exit__ = MagicMock(return_value=False)
             MockClient.return_value.get.return_value = mock_resp
@@ -458,8 +442,10 @@ class TestIngestBoxscores:
         mock_resp.json.return_value = _sample_boxscore_response()
         mock_resp.raise_for_status.return_value = None
 
-        with patch("sibyl.domains.mlb.data.ingestion.httpx.Client") as MockClient, \
-             patch("sibyl.domains.mlb.data.ingestion.logger") as mock_logger:
+        with (
+            patch("sibyl.domains.mlb.data.ingestion.httpx.Client") as MockClient,
+            patch("sibyl.domains.mlb.data.ingestion.logger") as mock_logger,
+        ):
             MockClient.return_value.get.return_value = mock_resp
             MockClient.return_value.close.return_value = None
 
@@ -468,8 +454,7 @@ class TestIngestBoxscores:
         # Check that progress was logged at game 100.
         info_calls = [c for c in mock_logger.info.call_args_list]
         progress_calls = [
-            c for c in info_calls
-            if len(c.args) > 0 and "progress" in str(c.args[0]).lower()
+            c for c in info_calls if len(c.args) > 0 and "progress" in str(c.args[0]).lower()
         ]
         assert len(progress_calls) >= 1
 

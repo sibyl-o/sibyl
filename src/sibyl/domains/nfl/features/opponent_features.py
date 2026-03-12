@@ -61,9 +61,7 @@ class OpponentFeatureExtractor:
             f"(lookback={self.lookback_window} games, halflife={self.DECAY_HALFLIFE})"
         )
 
-    def extract(
-        self, home_team: str, away_team: str, season: int, week: int
-    ) -> dict[str, float]:
+    def extract(self, home_team: str, away_team: str, season: int, week: int) -> dict[str, float]:
         """Extract all ~69 opponent-adjusted features for a game.
 
         Args:
@@ -84,16 +82,12 @@ class OpponentFeatureExtractor:
         league_stats = self._get_league_epa_stats(season, week)
 
         # Home team features
-        home_dvoa = self._compute_dvoa_adjustments(
-            home_team, away_team, season, week, league_stats
-        )
+        home_dvoa = self._compute_dvoa_adjustments(home_team, away_team, season, week, league_stats)
         home_sov = self._compute_strength_of_victory(home_team, season, week)
 
         # Away team features
         # away_dvoa computed but only home_dvoa used (home team as primary)
-        self._compute_dvoa_adjustments(
-            away_team, home_team, season, week, league_stats
-        )
+        self._compute_dvoa_adjustments(away_team, home_team, season, week, league_stats)
         away_sov = self._compute_strength_of_victory(away_team, season, week)
 
         # DVOA features (7) - using home team as primary
@@ -127,18 +121,12 @@ class OpponentFeatureExtractor:
         features["games_played_away"] = away_sov["games_played"]
 
         # Differentials (3)
-        features["sov_diff"] = home_sov["strength_of_victory"] - away_sov[
-            "strength_of_victory"
-        ]
-        features["sos_diff"] = home_sov["strength_of_schedule"] - away_sov[
-            "strength_of_schedule"
-        ]
+        features["sov_diff"] = home_sov["strength_of_victory"] - away_sov["strength_of_victory"]
+        features["sos_diff"] = home_sov["strength_of_schedule"] - away_sov["strength_of_schedule"]
         features["win_rate_diff"] = home_sov["win_rate_l6"] - away_sov["win_rate_l6"]
 
         # Opponent-adjusted splits (38 features)
-        home_splits = self._compute_opponent_adjusted_splits(
-            home_team, away_team, season, week
-        )
+        home_splits = self._compute_opponent_adjusted_splits(home_team, away_team, season, week)
         features.update(home_splits)
 
         return features
@@ -216,9 +204,7 @@ class OpponentFeatureExtractor:
             "dvoa_def_approx": float(dvoa_def),
         }
 
-    def _compute_strength_of_victory(
-        self, team: str, season: int, week: int
-    ) -> dict[str, float]:
+    def _compute_strength_of_victory(self, team: str, season: int, week: int) -> dict[str, float]:
         """Compute Strength of Victory/Schedule features (~6 features per team).
 
         Args:
@@ -391,12 +377,8 @@ class OpponentFeatureExtractor:
             else self._default_rz_stats()
         )
 
-        features["opp_adj_rz_td_rate"] = round(
-            team_rz["td_rate"] - opp_rz["td_rate"], 4
-        )
-        features["opp_adj_rz_epa"] = round(
-            team_rz["epa"] - opp_rz["epa"], 4
-        )
+        features["opp_adj_rz_td_rate"] = round(team_rz["td_rate"] - opp_rz["td_rate"], 4)
+        features["opp_adj_rz_epa"] = round(team_rz["epa"] - opp_rz["epa"], 4)
         features["opp_adj_rz_pass_rate"] = round(team_rz["pass_rate"], 4)
         features["opp_adj_rz_rush_rate"] = round(team_rz["rush_rate"], 4)
 
@@ -408,49 +390,33 @@ class OpponentFeatureExtractor:
             else self._default_3d_stats()
         )
 
-        features["opp_adj_3d_conv_rate"] = round(
-            team_3d["conv_rate"] - opp_3d["conv_rate"], 4
-        )
-        features["opp_adj_3d_epa"] = round(
-            team_3d["epa"] - opp_3d["epa"], 4
-        )
+        features["opp_adj_3d_conv_rate"] = round(team_3d["conv_rate"] - opp_3d["conv_rate"], 4)
+        features["opp_adj_3d_epa"] = round(team_3d["epa"] - opp_3d["epa"], 4)
         features["opp_adj_3d_pass_rate"] = round(team_3d["pass_rate"], 4)
         features["opp_adj_3d_rush_rate"] = round(team_3d["rush_rate"], 4)
 
         # --- Block 4: Early/late down splits (6 features) ---
-        team_early = self._query_down_group_epa(
-            team_game_ids, team, downs=[1, 2], is_offense=True
-        )
-        team_late = self._query_down_group_epa(
-            team_game_ids, team, downs=[3, 4], is_offense=True
-        )
+        team_early = self._query_down_group_epa(team_game_ids, team, downs=[1, 2], is_offense=True)
+        team_late = self._query_down_group_epa(team_game_ids, team, downs=[3, 4], is_offense=True)
         opp_early = (
-            self._query_down_group_epa(
-                opp_game_ids, opponent, downs=[1, 2], is_offense=False
-            )
+            self._query_down_group_epa(opp_game_ids, opponent, downs=[1, 2], is_offense=False)
             if opp_game_ids
             else {"off_epa": 0.0, "pass_epa": 0.0, "rush_epa": 0.0}
         )
         opp_late = (
-            self._query_down_group_epa(
-                opp_game_ids, opponent, downs=[3, 4], is_offense=False
-            )
+            self._query_down_group_epa(opp_game_ids, opponent, downs=[3, 4], is_offense=False)
             if opp_game_ids
             else {"off_epa": 0.0, "pass_epa": 0.0, "rush_epa": 0.0}
         )
 
-        features["opp_adj_early_down_epa"] = round(
-            team_early["off_epa"] - opp_early["off_epa"], 4
-        )
+        features["opp_adj_early_down_epa"] = round(team_early["off_epa"] - opp_early["off_epa"], 4)
         features["opp_adj_early_down_pass_epa"] = round(
             team_early["pass_epa"] - opp_early["pass_epa"], 4
         )
         features["opp_adj_early_down_rush_epa"] = round(
             team_early["rush_epa"] - opp_early["rush_epa"], 4
         )
-        features["opp_adj_late_down_epa"] = round(
-            team_late["off_epa"] - opp_late["off_epa"], 4
-        )
+        features["opp_adj_late_down_epa"] = round(team_late["off_epa"] - opp_late["off_epa"], 4)
         features["opp_adj_late_down_pass_epa"] = round(
             team_late["pass_epa"] - opp_late["pass_epa"], 4
         )
@@ -469,12 +435,8 @@ class OpponentFeatureExtractor:
         features["opp_adj_pts_per_drive"] = round(
             team_scoring["pts_per_drive"] - opp_scoring["pts_per_drive"], 4
         )
-        features["opp_adj_td_rate"] = round(
-            team_scoring["td_rate"] - opp_scoring["td_rate"], 4
-        )
-        features["opp_adj_fg_rate"] = round(
-            team_scoring["fg_rate"] - opp_scoring["fg_rate"], 4
-        )
+        features["opp_adj_td_rate"] = round(team_scoring["td_rate"] - opp_scoring["td_rate"], 4)
+        features["opp_adj_fg_rate"] = round(team_scoring["fg_rate"] - opp_scoring["fg_rate"], 4)
         features["opp_adj_turnover_rate"] = round(
             team_scoring["turnover_rate"] - opp_scoring["turnover_rate"], 4
         )
@@ -482,15 +444,11 @@ class OpponentFeatureExtractor:
         # --- Block 6: Pass/rush ratio adjustments (4 features) ---
         ratio_stats = self._query_pass_rush_ratios(team_game_ids, team)
         features["opp_adj_pass_rate"] = round(ratio_stats["pass_rate"], 4)
-        features["opp_adj_neutral_pass_rate"] = round(
-            ratio_stats["neutral_pass_rate"], 4
-        )
+        features["opp_adj_neutral_pass_rate"] = round(ratio_stats["neutral_pass_rate"], 4)
         features["opp_adj_pass_over_expected"] = round(
             ratio_stats["pass_rate"] - ratio_stats["neutral_pass_rate"], 4
         )
-        features["opp_adj_rush_efficiency"] = round(
-            ratio_stats["rush_efficiency"], 4
-        )
+        features["opp_adj_rush_efficiency"] = round(ratio_stats["rush_efficiency"], 4)
 
         # --- Block 7: Home/away differentials (8 features) ---
         home_splits = self._query_home_away_epa(team_game_ids, team, is_home=True)
@@ -665,9 +623,7 @@ class OpponentFeatureExtractor:
 
         return {"off_epa": 0.0, "pass_epa": 0.0, "rush_epa": 0.0}
 
-    def _query_scoring_efficiency(
-        self, game_ids: list[str], team: str
-    ) -> dict[str, float]:
+    def _query_scoring_efficiency(self, game_ids: list[str], team: str) -> dict[str, float]:
         """Query offensive scoring efficiency stats."""
         if not game_ids:
             return {"pts_per_drive": 2.0, "td_rate": 0.22, "fg_rate": 0.15, "turnover_rate": 0.10}
@@ -704,9 +660,7 @@ class OpponentFeatureExtractor:
 
         return {"pts_per_drive": 2.0, "td_rate": 0.22, "fg_rate": 0.15, "turnover_rate": 0.10}
 
-    def _query_scoring_efficiency_defense(
-        self, game_ids: list[str], team: str
-    ) -> dict[str, float]:
+    def _query_scoring_efficiency_defense(self, game_ids: list[str], team: str) -> dict[str, float]:
         """Query defensive scoring efficiency (what the defense allows)."""
         if not game_ids:
             return {"pts_per_drive": 2.0, "td_rate": 0.22, "fg_rate": 0.15, "turnover_rate": 0.10}
@@ -742,13 +696,12 @@ class OpponentFeatureExtractor:
 
         return {"pts_per_drive": 2.0, "td_rate": 0.22, "fg_rate": 0.15, "turnover_rate": 0.10}
 
-    def _query_pass_rush_ratios(
-        self, game_ids: list[str], team: str
-    ) -> dict[str, float]:
+    def _query_pass_rush_ratios(self, game_ids: list[str], team: str) -> dict[str, float]:
         """Query pass/rush ratio stats."""
         if not game_ids:
             return {
-                "pass_rate": 0.58, "neutral_pass_rate": 0.55,
+                "pass_rate": 0.58,
+                "neutral_pass_rate": 0.55,
                 "rush_efficiency": 0.0,
             }
 
@@ -782,7 +735,8 @@ class OpponentFeatureExtractor:
             logger.warning(f"Pass/rush ratio query failed for {team}: {e}")
 
         return {
-            "pass_rate": 0.58, "neutral_pass_rate": 0.55,
+            "pass_rate": 0.58,
+            "neutral_pass_rate": 0.55,
             "rush_efficiency": 0.0,
         }
 
@@ -791,8 +745,12 @@ class OpponentFeatureExtractor:
     ) -> dict[str, float]:
         """Query EPA splits for home vs away games only."""
         defaults = {
-            "off_epa": 0.0, "pass_epa": 0.0, "rush_epa": 0.0,
-            "success_rate": 0.45, "rz_td_rate": 0.0, "third_down_conv": 0.0,
+            "off_epa": 0.0,
+            "pass_epa": 0.0,
+            "rush_epa": 0.0,
+            "success_rate": 0.45,
+            "rz_td_rate": 0.0,
+            "third_down_conv": 0.0,
         }
         if not game_ids:
             return defaults
@@ -950,13 +908,9 @@ class OpponentFeatureExtractor:
                 return {
                     "league_avg_epa": float(result[0]),
                     "league_std_epa": float(result[1] or self.DEFAULT_LEAGUE_STD_EPA),
-                    "league_avg_pass_epa": float(
-                        result[2] or self.DEFAULT_LEAGUE_AVG_PASS_EPA
-                    ),
+                    "league_avg_pass_epa": float(result[2] or self.DEFAULT_LEAGUE_AVG_PASS_EPA),
                     "league_std_pass_epa": float(result[3] or 0.15),
-                    "league_avg_rush_epa": float(
-                        result[4] or self.DEFAULT_LEAGUE_AVG_RUSH_EPA
-                    ),
+                    "league_avg_rush_epa": float(result[4] or self.DEFAULT_LEAGUE_AVG_RUSH_EPA),
                     "league_std_rush_epa": float(result[5] or 0.15),
                 }
             else:
@@ -980,9 +934,7 @@ class OpponentFeatureExtractor:
             "league_std_rush_epa": 0.15,
         }
 
-    def _compute_team_raw_epa(
-        self, team: str, season: int, week: int
-    ) -> dict[str, float]:
+    def _compute_team_raw_epa(self, team: str, season: int, week: int) -> dict[str, float]:
         """Calculate team's raw offensive EPA (rolling average).
 
         Args:
@@ -1043,15 +995,11 @@ class OpponentFeatureExtractor:
                 weights=weights,
             )
             raw_pass_epa = np.average(
-                df["avg_pass_epa"]
-                .fillna(self.DEFAULT_LEAGUE_AVG_PASS_EPA)
-                .astype(float),
+                df["avg_pass_epa"].fillna(self.DEFAULT_LEAGUE_AVG_PASS_EPA).astype(float),
                 weights=weights,
             )
             raw_rush_epa = np.average(
-                df["avg_rush_epa"]
-                .fillna(self.DEFAULT_LEAGUE_AVG_RUSH_EPA)
-                .astype(float),
+                df["avg_rush_epa"].fillna(self.DEFAULT_LEAGUE_AVG_RUSH_EPA).astype(float),
                 weights=weights,
             )
 
@@ -1133,15 +1081,11 @@ class OpponentFeatureExtractor:
                 weights=weights,
             )
             opp_def_pass_epa = np.average(
-                df["avg_pass_epa_allowed"]
-                .fillna(self.DEFAULT_OPP_DEF_PASS_EPA)
-                .astype(float),
+                df["avg_pass_epa_allowed"].fillna(self.DEFAULT_OPP_DEF_PASS_EPA).astype(float),
                 weights=weights,
             )
             opp_def_rush_epa = np.average(
-                df["avg_rush_epa_allowed"]
-                .fillna(self.DEFAULT_OPP_DEF_RUSH_EPA)
-                .astype(float),
+                df["avg_rush_epa_allowed"].fillna(self.DEFAULT_OPP_DEF_RUSH_EPA).astype(float),
                 weights=weights,
             )
 
@@ -1159,9 +1103,7 @@ class OpponentFeatureExtractor:
                 "opp_def_rush_epa_allowed": self.DEFAULT_OPP_DEF_RUSH_EPA,
             }
 
-    def _get_recent_games(
-        self, team: str, season: int, week: int
-    ) -> list[tuple[str, int, int]]:
+    def _get_recent_games(self, team: str, season: int, week: int) -> list[tuple[str, int, int]]:
         """Get last N games before target week (TEMPORAL SAFETY).
 
         Args:

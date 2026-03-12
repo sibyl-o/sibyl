@@ -22,7 +22,9 @@ def as_of():
     return datetime(2026, 2, 15, 12, 0, tzinfo=UTC)
 
 
-def _make_macro(series_id: str, values: list[float], start_date: str = "2025-01-01") -> pd.DataFrame:
+def _make_macro(
+    series_id: str, values: list[float], start_date: str = "2025-01-01"
+) -> pd.DataFrame:
     """Create a mock FRED series DataFrame."""
     dates = pd.date_range(start_date, periods=len(values), freq="B", tz=UTC)
     return pd.DataFrame({"timestamp": dates, "value": values})
@@ -176,7 +178,12 @@ class TestNowcastFeatures:
 
 class TestConsensusV2Features:
     def test_consensus_estimate(self, extractor, as_of):
-        consensus = {"estimate": 3.2, "surprise_z": -0.5, "revision_direction": 1.0, "actual_vs_prior": 0.1}
+        consensus = {
+            "estimate": 3.2,
+            "surprise_z": -0.5,
+            "revision_direction": 1.0,
+            "actual_vs_prior": 0.1,
+        }
         features = extractor.extract(None, as_of, consensus_data=consensus)
         assert features["consensus_estimate"] == 3.2
         assert features["consensus_surprise_z"] == -0.5

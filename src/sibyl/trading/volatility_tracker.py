@@ -93,7 +93,7 @@ class VolatilityTracker:
         # 12.1: EGARCH asymmetric volatility
         if self._config.use_egarch:
             vol = self._egarch_update(pnl_frac)
-            self._ewma_var = vol ** 2
+            self._ewma_var = vol**2
             return
 
         # EWMA update (Welford-style for online variance)
@@ -181,7 +181,7 @@ class VolatilityTracker:
         gamma < 0 captures leverage effect (negative returns -> higher vol).
         """
         if self._ewma_var <= 0:
-            self._ewma_var = return_val ** 2
+            self._ewma_var = return_val**2
             return math.sqrt(max(self._ewma_var, 1e-20))
 
         sigma = math.sqrt(self._ewma_var)
@@ -193,10 +193,12 @@ class VolatilityTracker:
         beta = 0.95
         gamma = self._config.egarch_gamma
 
-        ln_var = (omega
-                  + alpha * (abs(epsilon) - expected_abs)
-                  + gamma * epsilon
-                  + beta * math.log(max(self._ewma_var, 1e-20)))
+        ln_var = (
+            omega
+            + alpha * (abs(epsilon) - expected_abs)
+            + gamma * epsilon
+            + beta * math.log(max(self._ewma_var, 1e-20))
+        )
 
         self._ewma_var = math.exp(ln_var)
         return math.sqrt(self._ewma_var)
@@ -225,8 +227,8 @@ class VolatilityTracker:
             if self._garch_predictor is None:
                 self._garch_predictor = GARCHVolPredictor(min_observations=50)
 
-            self._garch_predictor.fit(np.array(self._return_history))
-            self._garch_fitted = self._garch_predictor.is_fitted
+            self._garch_predictor.fit(np.array(self._return_history))  # type: ignore[attr-defined]
+            self._garch_fitted = self._garch_predictor.is_fitted  # type: ignore[attr-defined]
             self._garch_updates_since_fit = 0
         except Exception:
             logger.debug("GARCH fit failed", exc_info=True)
@@ -241,7 +243,7 @@ class VolatilityTracker:
         if not self._garch_fitted or self._garch_predictor is None:
             return False
         try:
-            return self._garch_predictor.predict_vol_increase()
+            return self._garch_predictor.predict_vol_increase()  # type: ignore[attr-defined,no-any-return]
         except Exception:
             return False
 

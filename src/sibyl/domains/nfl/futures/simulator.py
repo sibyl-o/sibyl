@@ -59,8 +59,8 @@ class ScheduleGame:
     home_team: str
     away_team: str
     week: int
-    game_type: str = "REG"   # REG, WC, DIV, CONF, SB
-    neutral: bool = False     # Super Bowl is neutral site
+    game_type: str = "REG"  # REG, WC, DIV, CONF, SB
+    neutral: bool = False  # Super Bowl is neutral site
 
 
 @dataclass
@@ -186,7 +186,9 @@ class SeasonSimulator:
 
             # 5. Super Bowl (neutral site)
             sb_prob = self._ratings.win_probability(
-                afc_champ, nfc_champ, neutral=True,
+                afc_champ,
+                nfc_champ,
+                neutral=True,
             )
             sb_winner = afc_champ if rng.random() < sb_prob else nfc_champ
             results._sb_wins[sb_winner] += 1
@@ -237,7 +239,8 @@ class SeasonSimulator:
             div_teams = NFL_DIVISIONS[div_name]
             div_records = [standings[t] for t in div_teams if t in standings]
             div_records.sort(
-                key=lambda r: (r.wins, rng.random()), reverse=True,
+                key=lambda r: (r.wins, rng.random()),
+                reverse=True,
             )
 
             if div_records:
@@ -246,12 +249,14 @@ class SeasonSimulator:
 
         # Sort division winners by record (best gets seed 1)
         div_winners.sort(
-            key=lambda r: (r.wins, rng.random()), reverse=True,
+            key=lambda r: (r.wins, rng.random()),
+            reverse=True,
         )
 
         # Sort wild card pool by record
         wild_card_pool.sort(
-            key=lambda r: (r.wins, rng.random()), reverse=True,
+            key=lambda r: (r.wins, rng.random()),
+            reverse=True,
         )
 
         # Take top 3 wild cards

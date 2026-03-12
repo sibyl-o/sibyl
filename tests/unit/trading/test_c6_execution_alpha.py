@@ -36,7 +36,10 @@ from sibyl.trading.signal import Signal
 
 
 def _make_orderbook(
-    bid: int = 45, ask: int = 55, bid_qty: int = 100, ask_qty: int = 100,
+    bid: int = 45,
+    ask: int = 55,
+    bid_qty: int = 100,
+    ask_qty: int = 100,
 ) -> OrderBook:
     """Build an OrderBook with a single level on each side."""
     return OrderBook(
@@ -370,12 +373,14 @@ class TestMakerFieldPopulation:
         client.place_order = AsyncMock(side_effect=lambda o: o)
         executor = TradeExecutor(client, ExecutorConfig(use_batch_api=False))
 
-        sig = _make_signal(metadata={
-            "execution_style": "maker",
-            "maker_max_wait_seconds": 45.0,
-            "maker_max_requotes": 3,
-            "maker_requote_aggression_cents": 2,
-        })
+        sig = _make_signal(
+            metadata={
+                "execution_style": "maker",
+                "maker_max_wait_seconds": 45.0,
+                "maker_max_requotes": 3,
+                "maker_requote_aggression_cents": 2,
+            }
+        )
 
         results = await executor.submit_signals([sig])
         assert len(results) == 1
@@ -410,8 +415,11 @@ class TestBuildRequoteSignal:
         sig = _make_signal(price_cents=45, metadata={"execution_style": "maker"})
         order = Order("oid1", "TEST", Side.YES, 45, 10)
         tracked = TrackedOrder(
-            signal=sig, order=order,
-            requote_count=0, max_requotes=3, requote_aggression_cents=1,
+            signal=sig,
+            order=order,
+            requote_count=0,
+            max_requotes=3,
+            requote_aggression_cents=1,
         )
 
         result = executor._build_requote_signal(tracked)
@@ -427,8 +435,11 @@ class TestBuildRequoteSignal:
         sig = _make_signal(price_cents=45)
         order = Order("oid1", "TEST", Side.YES, 45, 10)
         tracked = TrackedOrder(
-            signal=sig, order=order,
-            requote_count=2, max_requotes=5, requote_aggression_cents=2,
+            signal=sig,
+            order=order,
+            requote_count=2,
+            max_requotes=5,
+            requote_aggression_cents=2,
         )
 
         result = executor._build_requote_signal(tracked)
@@ -458,8 +469,10 @@ class TestBuildRequoteSignal:
         sig = _make_signal(price_cents=98)
         order = Order("oid1", "TEST", Side.YES, 98, 10)
         tracked = TrackedOrder(
-            signal=sig, order=order,
-            requote_count=0, requote_aggression_cents=3,
+            signal=sig,
+            order=order,
+            requote_count=0,
+            requote_aggression_cents=3,
         )
 
         result = executor._build_requote_signal(tracked)
@@ -491,7 +504,10 @@ class TestSweepStaleOrders:
     """sweep_stale_orders cancels old maker orders and requotes."""
 
     def _setup_executor_with_stale_order(
-        self, age_seconds=120.0, max_age=60.0, max_requotes=3,
+        self,
+        age_seconds=120.0,
+        max_age=60.0,
+        max_requotes=3,
     ):
         """Create executor with a single stale maker order."""
         client = AsyncMock()
@@ -556,7 +572,8 @@ class TestSweepStaleOrders:
         sig = _make_signal()
         order = Order("oid1", "TEST", Side.YES, 50, 10, status=OrderStatus.OPEN)
         tracked = TrackedOrder(
-            signal=sig, order=order,
+            signal=sig,
+            order=order,
             submitted_at=datetime.now(UTC) - timedelta(seconds=300),
             max_age_seconds=0.0,  # Not a managed maker
         )
@@ -574,7 +591,8 @@ class TestSweepStaleOrders:
         sig = _make_signal()
         order = Order("oid1", "TEST", Side.YES, 50, 10, status=OrderStatus.FILLED)
         tracked = TrackedOrder(
-            signal=sig, order=order,
+            signal=sig,
+            order=order,
             submitted_at=datetime.now(UTC) - timedelta(seconds=120),
             max_age_seconds=60.0,
         )
@@ -592,7 +610,8 @@ class TestSweepStaleOrders:
         sig = _make_signal(metadata={"execution_style": "maker"})
         order = Order("oid1", "TEST", Side.YES, 50, 10, status=OrderStatus.OPEN)
         tracked = TrackedOrder(
-            signal=sig, order=order,
+            signal=sig,
+            order=order,
             submitted_at=datetime.now(UTC),  # Just submitted
             max_age_seconds=60.0,
         )
@@ -611,7 +630,8 @@ class TestSweepStaleOrders:
         sig = _make_signal()
         order = Order("oid1", "TEST", Side.YES, 50, 10, status=OrderStatus.OPEN)
         tracked = TrackedOrder(
-            signal=sig, order=order,
+            signal=sig,
+            order=order,
             submitted_at=datetime.now(UTC) - timedelta(seconds=120),
             max_age_seconds=60.0,
             max_requotes=3,
@@ -632,7 +652,8 @@ class TestSweepStaleOrders:
         sig = _make_signal(price_cents=45)
         order = Order("oid1", "TEST", Side.YES, 45, 10, status=OrderStatus.OPEN)
         tracked = TrackedOrder(
-            signal=sig, order=order,
+            signal=sig,
+            order=order,
             submitted_at=datetime.now(UTC) - timedelta(seconds=120),
             max_age_seconds=60.0,
             max_requotes=3,
@@ -671,8 +692,7 @@ class TestSweepStaleOrders:
 
         # Find the new tracked order by looking for one that isn't oid1
         new_entries = [
-            t for oid, t in executor._tracked.items()
-            if oid != "oid1" and t.requote_count > 0
+            t for oid, t in executor._tracked.items() if oid != "oid1" and t.requote_count > 0
         ]
         assert len(new_entries) == 1
         new_tracked = new_entries[0]
@@ -809,9 +829,15 @@ class TestArbDetection:
         assert len(signals1) == 2
 
         # Second scan within cooldown returns empty
-        signals2 = strategy.scan_opportunities([_make_matched(
-            kalshi_yes=30, poly_yes=60, strike=99000,
-        )])
+        signals2 = strategy.scan_opportunities(
+            [
+                _make_matched(
+                    kalshi_yes=30,
+                    poly_yes=60,
+                    strike=99000,
+                )
+            ]
+        )
         assert len(signals2) == 0
 
     def test_arb_no_duplicate_pairs(self, strategy):
@@ -854,7 +880,10 @@ class TestArbFillTracking:
 
         # Fill Polymarket leg (NO at 45)
         await strategy.on_fill(
-            pair.polymarket_leg.contract_id, pair.polymarket_leg.side.value, 45, 50,
+            pair.polymarket_leg.contract_id,
+            pair.polymarket_leg.side.value,
+            45,
+            50,
         )
         assert pair.status == "filled"
         assert strategy._completed_arbs == 1
@@ -955,9 +984,12 @@ class TestArbOnMarketData:
         from sibyl.markets.base import MarketData
 
         md = MarketData(
-            contract_id="TEST", last_price_cents=50,
-            yes_bid_cents=45, yes_ask_cents=55,
-            volume_24h=1000, open_interest=500,
+            contract_id="TEST",
+            last_price_cents=50,
+            yes_bid_cents=45,
+            yes_ask_cents=55,
+            volume_24h=1000,
+            open_interest=500,
         )
         signals = await strategy.on_market_data("TEST", md)
         assert signals == []

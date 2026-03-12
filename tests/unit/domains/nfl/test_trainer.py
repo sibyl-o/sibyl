@@ -28,15 +28,17 @@ class TestQueryCompletedGames:
     """Test _query_completed_games."""
 
     def test_returns_dataframe(self, trainer, mock_db):
-        mock_db.fetch_dataframe.return_value = pd.DataFrame({
-            "game_id": ["g1", "g2"],
-            "season": [2024, 2024],
-            "week": [1, 2],
-            "home_team": ["KC", "BUF"],
-            "away_team": ["DEN", "MIA"],
-            "home_score": [27, 31],
-            "away_score": [20, 24],
-        })
+        mock_db.fetch_dataframe.return_value = pd.DataFrame(
+            {
+                "game_id": ["g1", "g2"],
+                "season": [2024, 2024],
+                "week": [1, 2],
+                "home_team": ["KC", "BUF"],
+                "away_team": ["DEN", "MIA"],
+                "home_score": [27, 31],
+                "away_score": [20, 24],
+            }
+        )
         result = trainer._query_completed_games([2024])
         assert len(result) == 2
         mock_db.fetch_dataframe.assert_called_once()
@@ -51,38 +53,46 @@ class TestCreateTargets:
     """Test target computation from scores."""
 
     def test_target_columns(self, trainer):
-        games_df = pd.DataFrame({
-            "game_id": ["g1", "g2"],
-            "home_score": [27, 20],
-            "away_score": [20, 24],
-        })
+        games_df = pd.DataFrame(
+            {
+                "game_id": ["g1", "g2"],
+                "home_score": [27, 20],
+                "away_score": [20, 24],
+            }
+        )
         targets = trainer._create_targets(games_df)
         assert list(targets.columns) == ["home_win", "spread", "total"]
 
     def test_home_win_binary(self, trainer):
-        games_df = pd.DataFrame({
-            "game_id": ["g1", "g2", "g3"],
-            "home_score": [27, 20, 24],
-            "away_score": [20, 24, 24],
-        })
+        games_df = pd.DataFrame(
+            {
+                "game_id": ["g1", "g2", "g3"],
+                "home_score": [27, 20, 24],
+                "away_score": [20, 24, 24],
+            }
+        )
         targets = trainer._create_targets(games_df)
         assert targets["home_win"].tolist() == [1, 0, 0]  # Tie counts as loss
 
     def test_spread_calculation(self, trainer):
-        games_df = pd.DataFrame({
-            "game_id": ["g1"],
-            "home_score": [30],
-            "away_score": [17],
-        })
+        games_df = pd.DataFrame(
+            {
+                "game_id": ["g1"],
+                "home_score": [30],
+                "away_score": [17],
+            }
+        )
         targets = trainer._create_targets(games_df)
         assert targets["spread"].iloc[0] == 13.0  # KC won by 13
 
     def test_total_calculation(self, trainer):
-        games_df = pd.DataFrame({
-            "game_id": ["g1"],
-            "home_score": [30],
-            "away_score": [17],
-        })
+        games_df = pd.DataFrame(
+            {
+                "game_id": ["g1"],
+                "home_score": [30],
+                "away_score": [17],
+            }
+        )
         targets = trainer._create_targets(games_df)
         assert targets["total"].iloc[0] == 47.0
 
@@ -91,10 +101,12 @@ class TestTemporalSplit:
     """Test temporal train/test splitting."""
 
     def test_split_by_season(self, trainer):
-        games_df = pd.DataFrame({
-            "game_id": ["g1", "g2", "g3", "g4"],
-            "season": [2023, 2023, 2024, 2024],
-        })
+        games_df = pd.DataFrame(
+            {
+                "game_id": ["g1", "g2", "g3", "g4"],
+                "season": [2023, 2023, 2024, 2024],
+            }
+        )
         features_df = pd.DataFrame(
             {"f1": [1, 2, 3, 4], "f2": [5, 6, 7, 8]},
             index=["g1", "g2", "g3", "g4"],
@@ -116,10 +128,12 @@ class TestTemporalSplit:
         assert list(X_val.index) == ["g3", "g4"]
 
     def test_empty_val_when_all_train(self, trainer):
-        games_df = pd.DataFrame({
-            "game_id": ["g1", "g2"],
-            "season": [2023, 2023],
-        })
+        games_df = pd.DataFrame(
+            {
+                "game_id": ["g1", "g2"],
+                "season": [2023, 2023],
+            }
+        )
         features_df = pd.DataFrame({"f1": [1, 2]}, index=["g1", "g2"])
         features_df.index.name = "game_id"
         targets_df = pd.DataFrame(
@@ -129,9 +143,7 @@ class TestTemporalSplit:
         targets_df.index.name = "game_id"
 
         with pytest.raises(ValueError, match="Validation set is empty"):
-            trainer._temporal_split(
-                features_df, targets_df, games_df, val_season=2025
-            )
+            trainer._temporal_split(features_df, targets_df, games_df, val_season=2025)
 
 
 @pytest.mark.slow
@@ -142,23 +154,23 @@ class TestTrainPipeline:
         """Train with synthetic data, verify 5 files saved."""
         # Create synthetic games
         n_games = 20
-        games_df = pd.DataFrame({
-            "game_id": [f"g{i}" for i in range(n_games)],
-            "season": [2023] * 15 + [2024] * 5,
-            "week": list(range(1, 16)) + list(range(1, 6)),
-            "home_team": ["KC"] * n_games,
-            "away_team": ["DEN"] * n_games,
-            "home_score": np.random.randint(14, 35, n_games),
-            "away_score": np.random.randint(14, 35, n_games),
-        })
+        games_df = pd.DataFrame(
+            {
+                "game_id": [f"g{i}" for i in range(n_games)],
+                "season": [2023] * 15 + [2024] * 5,
+                "week": list(range(1, 16)) + list(range(1, 6)),
+                "home_team": ["KC"] * n_games,
+                "away_team": ["DEN"] * n_games,
+                "home_score": np.random.randint(14, 35, n_games),
+                "away_score": np.random.randint(14, 35, n_games),
+            }
+        )
         mock_db.fetch_dataframe.return_value = games_df
 
         # Create synthetic features (5 features per game)
         n_features = 5
         rng = np.random.RandomState(42)
-        features_data = {
-            f"feat_{i}": rng.randn(n_games) for i in range(n_features)
-        }
+        features_data = {f"feat_{i}": rng.randn(n_games) for i in range(n_features)}
         features_data["game_id"] = games_df["game_id"].tolist()
 
         # Mock the feature extractor
@@ -171,16 +183,12 @@ class TestTrainPipeline:
 
         trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
 
-        with patch(
-            "sibyl.domains.nfl.trainer.NFLFeatureExtractor"
-        ) as MockExtractor:
+        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
 
-            trainer.train(
-                seasons=[2023, 2024], val_season=2024
-            )
+            trainer.train(seasons=[2023, 2024], val_season=2024)
 
         # Check 5 artifact files
         assert (tmp_path / "spread_model.json").exists()
@@ -211,15 +219,17 @@ class TestTrainPipeline:
         # Ensure both classes present in val set (last 5 games)
         away_scores[-1] = home_scores[-1] + 3  # force at least one away win
         away_scores[-2] = home_scores[-2] - 3  # force at least one home win
-        games_df = pd.DataFrame({
-            "game_id": [f"g{i}" for i in range(n_games)],
-            "season": [2023] * 15 + [2024] * 5,
-            "week": list(range(1, 16)) + list(range(1, 6)),
-            "home_team": ["KC"] * n_games,
-            "away_team": ["DEN"] * n_games,
-            "home_score": home_scores,
-            "away_score": away_scores,
-        })
+        games_df = pd.DataFrame(
+            {
+                "game_id": [f"g{i}" for i in range(n_games)],
+                "season": [2023] * 15 + [2024] * 5,
+                "week": list(range(1, 16)) + list(range(1, 6)),
+                "home_team": ["KC"] * n_games,
+                "away_team": ["DEN"] * n_games,
+                "home_score": home_scores,
+                "away_score": away_scores,
+            }
+        )
         mock_db.fetch_dataframe.return_value = games_df
 
         rng = np.random.RandomState(42)
@@ -232,16 +242,12 @@ class TestTrainPipeline:
 
         trainer = NFLModelTrainer(db=mock_db, output_dir=tmp_path)
 
-        with patch(
-            "sibyl.domains.nfl.trainer.NFLFeatureExtractor"
-        ) as MockExtractor:
+        with patch("sibyl.domains.nfl.trainer.NFLFeatureExtractor") as MockExtractor:
             mock_instance = MockExtractor.return_value
             mock_instance.extract.side_effect = mock_extract
             mock_instance.clear_cache = MagicMock()
 
-            metrics = trainer.train(
-                seasons=[2023, 2024], val_season=2024
-            )
+            metrics = trainer.train(seasons=[2023, 2024], val_season=2024)
 
         assert "spread_mae" in metrics
         assert "spread_rmse" in metrics
@@ -266,15 +272,17 @@ class TestTrainPipeline:
 
 def _setup_synthetic_training(mock_db, n_games=30, n_features=10):
     """Helper: configure mock_db and return (games_df, feature extractor side_effect)."""
-    games_df = pd.DataFrame({
-        "game_id": [f"g{i}" for i in range(n_games)],
-        "season": [2022] * 10 + [2023] * 10 + [2024] * 10,
-        "week": (list(range(1, 11))) * 3,
-        "home_team": ["KC"] * n_games,
-        "away_team": ["DEN"] * n_games,
-        "home_score": np.random.RandomState(42).randint(14, 35, n_games),
-        "away_score": np.random.RandomState(43).randint(14, 35, n_games),
-    })
+    games_df = pd.DataFrame(
+        {
+            "game_id": [f"g{i}" for i in range(n_games)],
+            "season": [2022] * 10 + [2023] * 10 + [2024] * 10,
+            "week": (list(range(1, 11))) * 3,
+            "home_team": ["KC"] * n_games,
+            "away_team": ["DEN"] * n_games,
+            "home_score": np.random.RandomState(42).randint(14, 35, n_games),
+            "away_score": np.random.RandomState(43).randint(14, 35, n_games),
+        }
+    )
     mock_db.fetch_dataframe.return_value = games_df
 
     rng = np.random.RandomState(42)
@@ -302,7 +310,8 @@ class TestFeaturePruning:
             mock_instance.clear_cache = MagicMock()
 
             metrics = trainer.train(
-                seasons=[2022, 2023, 2024], val_season=2024,
+                seasons=[2022, 2023, 2024],
+                val_season=2024,
                 min_feature_importance=0.01,
             )
 
@@ -323,7 +332,8 @@ class TestFeaturePruning:
             mock_instance.clear_cache = MagicMock()
 
             metrics = trainer.train(
-                seasons=[2022, 2023, 2024], val_season=2024,
+                seasons=[2022, 2023, 2024],
+                val_season=2024,
                 min_feature_importance=0,
             )
 
@@ -346,7 +356,8 @@ class TestHyperparameterTuning:
             mock_instance.clear_cache = MagicMock()
 
             metrics = trainer.train(
-                seasons=[2022, 2023, 2024], val_season=2024,
+                seasons=[2022, 2023, 2024],
+                val_season=2024,
                 tune=True,
             )
 
@@ -371,7 +382,8 @@ class TestHyperparameterTuning:
             mock_instance.clear_cache = MagicMock()
 
             metrics = trainer.train(
-                seasons=[2022, 2023, 2024], val_season=2024,
+                seasons=[2022, 2023, 2024],
+                val_season=2024,
                 tune=True,
                 min_feature_importance=0.01,
             )
@@ -396,7 +408,8 @@ class TestBrierModelSelection:
             mock_instance.clear_cache = MagicMock()
 
             metrics = trainer.train(
-                seasons=[2022, 2023, 2024], val_season=2024,
+                seasons=[2022, 2023, 2024],
+                val_season=2024,
                 tune=True,
             )
 
@@ -427,7 +440,8 @@ class TestESCarveOut:
             mock_instance.clear_cache = MagicMock()
 
             metrics = trainer.train(
-                seasons=[2022, 2023, 2024], val_season=2024,
+                seasons=[2022, 2023, 2024],
+                val_season=2024,
             )
 
         # With 3 seasons (2022, 2023, 2024) and val=2024:
@@ -460,7 +474,8 @@ class TestESCarveOut:
 
             with patch.object(trainer, "_train_three_models", side_effect=capture_train):
                 trainer.train(
-                    seasons=[2022, 2023, 2024], val_season=2024,
+                    seasons=[2022, 2023, 2024],
+                    val_season=2024,
                 )
 
         # Val has 10 games. Neither core nor ES should be 10.
@@ -485,7 +500,8 @@ class TestCVPruning:
             mock_instance.clear_cache = MagicMock()
 
             metrics = trainer.train(
-                seasons=[2022, 2023, 2024], val_season=2024,
+                seasons=[2022, 2023, 2024],
+                val_season=2024,
                 min_feature_importance=0.01,
             )
 

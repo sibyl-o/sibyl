@@ -41,7 +41,10 @@ class TestMambaBlock:
         out_short = block(x[:, :3, :])
         # First 3 outputs should be identical (causal)
         torch.testing.assert_close(
-            out_full[:, :3, :], out_short, atol=1e-5, rtol=1e-5,
+            out_full[:, :3, :],
+            out_short,
+            atol=1e-5,
+            rtol=1e-5,
         )
 
     def test_different_d_state(self):
@@ -51,7 +54,10 @@ class TestMambaBlock:
 
         for d_state in [4, 8, 16, 32]:
             block = _MambaBlock(
-                d_model=16, d_inner=32, d_state=d_state, conv_kernel=2,
+                d_model=16,
+                d_inner=32,
+                d_state=d_state,
+                conv_kernel=2,
             )
             x = torch.randn(1, 4, 16)
             out = block(x)
@@ -89,8 +95,11 @@ class TestMambaNetwork:
         from sibyl.domains.crypto.mamba_model import _MambaNetwork
 
         net = _MambaNetwork(
-            input_dim=10, d_model=16, d_inner=32,
-            d_state=4, n_layers=2,
+            input_dim=10,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=2,
         )
         x = torch.randn(4, 8, 10)
         out = net(x)
@@ -101,8 +110,11 @@ class TestMambaNetwork:
         from sibyl.domains.crypto.mamba_model import _MambaNetwork
 
         net = _MambaNetwork(
-            input_dim=10, d_model=16, d_inner=32,
-            d_state=4, n_layers=2,
+            input_dim=10,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=2,
         )
         x = torch.randn(1, 8, 10)
         out = net(x)
@@ -113,8 +125,11 @@ class TestMambaNetwork:
         from sibyl.domains.crypto.mamba_model import _MambaNetwork
 
         net = _MambaNetwork(
-            input_dim=10, d_model=16, d_inner=32,
-            d_state=4, n_layers=2,
+            input_dim=10,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=2,
         )
         x = torch.randn(8, 6, 10)
         out = net(x)
@@ -125,8 +140,11 @@ class TestMambaNetwork:
         from sibyl.domains.crypto.mamba_model import _MambaNetwork
 
         net = _MambaNetwork(
-            input_dim=10, d_model=16, d_inner=32,
-            d_state=4, n_layers=2,
+            input_dim=10,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=2,
         )
         x = torch.randn(2, 6, 10, requires_grad=True)
         out = net(x)
@@ -138,8 +156,11 @@ class TestMambaNetwork:
         from sibyl.domains.crypto.mamba_model import _MambaNetwork
 
         net = _MambaNetwork(
-            input_dim=5, d_model=8, d_inner=16,
-            d_state=4, n_layers=1,
+            input_dim=5,
+            d_model=8,
+            d_inner=16,
+            d_state=4,
+            n_layers=1,
         )
         x = torch.randn(2, 4, 5)
         x[0, 0, 0] = float("nan")
@@ -154,11 +175,19 @@ class TestMambaNetwork:
 
         torch.manual_seed(42)
         net1 = _MambaNetwork(
-            input_dim=5, d_model=8, d_inner=16, d_state=4, n_layers=1,
+            input_dim=5,
+            d_model=8,
+            d_inner=16,
+            d_state=4,
+            n_layers=1,
         )
         torch.manual_seed(42)
         net2 = _MambaNetwork(
-            input_dim=5, d_model=8, d_inner=16, d_state=4, n_layers=2,
+            input_dim=5,
+            d_model=8,
+            d_inner=16,
+            d_state=4,
+            n_layers=2,
         )
         x = torch.randn(1, 4, 5)
         out1 = net1(x)
@@ -175,8 +204,12 @@ class TestMambaCryptoModel:
         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
 
         model = MambaCryptoModel(
-            input_dim=10, lookback=8, d_model=16, d_inner=32,
-            d_state=4, n_layers=2,
+            input_dim=10,
+            lookback=8,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=2,
         )
         model._fitted = True
         X = np.random.randn(4, 8, 10).astype(np.float32)
@@ -190,8 +223,12 @@ class TestMambaCryptoModel:
         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
 
         model = MambaCryptoModel(
-            input_dim=10, lookback=8, d_model=16, d_inner=32,
-            d_state=4, n_layers=2,
+            input_dim=10,
+            lookback=8,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=2,
         )
         model._fitted = True
         X = np.random.randn(8, 10).astype(np.float32)
@@ -204,8 +241,12 @@ class TestMambaCryptoModel:
         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
 
         model = MambaCryptoModel(
-            input_dim=10, lookback=8, d_model=16, d_inner=32,
-            d_state=4, n_layers=2,
+            input_dim=10,
+            lookback=8,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=2,
         )
         model._fitted = True
         X = np.random.randn(8, 10).astype(np.float32)
@@ -217,8 +258,12 @@ class TestMambaCryptoModel:
         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
 
         model = MambaCryptoModel(
-            input_dim=10, lookback=6, d_model=16, d_inner=32,
-            d_state=4, n_layers=1,
+            input_dim=10,
+            lookback=6,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=1,
         )
         X = np.random.randn(6, 10).astype(np.float32)
         with pytest.raises(RuntimeError, match="not been trained"):
@@ -229,8 +274,12 @@ class TestMambaCryptoModel:
         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
 
         model = MambaCryptoModel(
-            input_dim=10, lookback=6, d_model=16, d_inner=32,
-            d_state=4, n_layers=1,
+            input_dim=10,
+            lookback=6,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=1,
         )
         model._fitted = True
         X = np.random.randn(6, 10).astype(np.float32)
@@ -243,8 +292,12 @@ class TestMambaCryptoModel:
         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
 
         model = MambaCryptoModel(
-            input_dim=10, lookback=6, d_model=16, d_inner=32,
-            d_state=4, n_layers=1,
+            input_dim=10,
+            lookback=6,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=1,
         )
         assert not model.is_fitted
         model._fitted = True
@@ -270,8 +323,12 @@ class TestMambaCryptoModel:
         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
 
         model = MambaCryptoModel(
-            input_dim=5, lookback=6, d_model=8, d_inner=16,
-            d_state=4, n_layers=1,
+            input_dim=5,
+            lookback=6,
+            d_model=8,
+            d_inner=16,
+            d_state=4,
+            n_layers=1,
         )
         model._fitted = True
         X = np.random.randn(6, 5).astype(np.float32)
@@ -288,8 +345,12 @@ class TestMambaPersistence:
         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
 
         model = MambaCryptoModel(
-            input_dim=10, lookback=8, d_model=16, d_inner=32,
-            d_state=4, n_layers=2,
+            input_dim=10,
+            lookback=8,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=2,
         )
         model._fitted = True
         X = np.random.randn(2, 8, 10).astype(np.float32)
@@ -305,8 +366,12 @@ class TestMambaPersistence:
         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
 
         model = MambaCryptoModel(
-            input_dim=10, lookback=6, d_model=16, d_inner=32,
-            d_state=4, n_layers=1,
+            input_dim=10,
+            lookback=6,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=1,
         )
         save_dir = tmp_path / "nested" / "mamba"
         model.save(str(save_dir))
@@ -318,8 +383,13 @@ class TestMambaPersistence:
         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
 
         model = MambaCryptoModel(
-            input_dim=10, lookback=8, d_model=16, d_inner=32,
-            d_state=4, n_layers=2, conv_kernel=3,
+            input_dim=10,
+            lookback=8,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=2,
+            conv_kernel=3,
         )
         model.save(str(tmp_path / "model"))
         config = json.loads((tmp_path / "model" / "config.json").read_text())
@@ -338,8 +408,12 @@ class TestMambaPersistence:
         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
 
         model = MambaCryptoModel(
-            input_dim=10, lookback=6, d_model=16, d_inner=32,
-            d_state=4, n_layers=1,
+            input_dim=10,
+            lookback=6,
+            d_model=16,
+            d_inner=32,
+            d_state=4,
+            n_layers=1,
         )
         model._fitted = True
         model.save(str(tmp_path / "model"))
@@ -351,8 +425,14 @@ class TestMambaPersistence:
         from sibyl.domains.crypto.mamba_model import MambaCryptoModel
 
         model = MambaCryptoModel(
-            input_dim=15, lookback=20, d_model=24, d_inner=48,
-            d_state=8, n_layers=3, conv_kernel=3, dropout=0.2,
+            input_dim=15,
+            lookback=20,
+            d_model=24,
+            d_inner=48,
+            d_state=8,
+            n_layers=3,
+            conv_kernel=3,
+            dropout=0.2,
         )
         model.save(str(tmp_path / "model"))
         loaded = MambaCryptoModel.load(str(tmp_path / "model"))

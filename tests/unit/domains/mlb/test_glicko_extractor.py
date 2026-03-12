@@ -15,6 +15,7 @@ from sibyl.domains.mlb.features.glicko import Glicko2FeatureExtractor
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture()
 def sample_game() -> dict:
     return {
@@ -29,21 +30,56 @@ def sample_game() -> dict:
 def games_df() -> pd.DataFrame:
     """A handful of completed games before Jul 10 for NYY and BOS."""
     rows = [
-        {"game_id": 1, "season": 2025, "game_date": date(2025, 7, 1),
-         "home_team": "NYY", "away_team": "TBR",
-         "home_score": 5, "away_score": 3, "status": "Final"},
-        {"game_id": 2, "season": 2025, "game_date": date(2025, 7, 2),
-         "home_team": "BOS", "away_team": "BAL",
-         "home_score": 2, "away_score": 4, "status": "Final"},
-        {"game_id": 3, "season": 2025, "game_date": date(2025, 7, 3),
-         "home_team": "NYY", "away_team": "BOS",
-         "home_score": 6, "away_score": 1, "status": "Final"},
-        {"game_id": 4, "season": 2025, "game_date": date(2025, 7, 5),
-         "home_team": "BOS", "away_team": "NYY",
-         "home_score": 3, "away_score": 2, "status": "Final"},
-        {"game_id": 5, "season": 2025, "game_date": date(2025, 7, 7),
-         "home_team": "NYY", "away_team": "TBR",
-         "home_score": 4, "away_score": 1, "status": "Final"},
+        {
+            "game_id": 1,
+            "season": 2025,
+            "game_date": date(2025, 7, 1),
+            "home_team": "NYY",
+            "away_team": "TBR",
+            "home_score": 5,
+            "away_score": 3,
+            "status": "Final",
+        },
+        {
+            "game_id": 2,
+            "season": 2025,
+            "game_date": date(2025, 7, 2),
+            "home_team": "BOS",
+            "away_team": "BAL",
+            "home_score": 2,
+            "away_score": 4,
+            "status": "Final",
+        },
+        {
+            "game_id": 3,
+            "season": 2025,
+            "game_date": date(2025, 7, 3),
+            "home_team": "NYY",
+            "away_team": "BOS",
+            "home_score": 6,
+            "away_score": 1,
+            "status": "Final",
+        },
+        {
+            "game_id": 4,
+            "season": 2025,
+            "game_date": date(2025, 7, 5),
+            "home_team": "BOS",
+            "away_team": "NYY",
+            "home_score": 3,
+            "away_score": 2,
+            "status": "Final",
+        },
+        {
+            "game_id": 5,
+            "season": 2025,
+            "game_date": date(2025, 7, 7),
+            "home_team": "NYY",
+            "away_team": "TBR",
+            "home_score": 4,
+            "away_score": 1,
+            "status": "Final",
+        },
     ]
     return pd.DataFrame(rows)
 
@@ -56,9 +92,13 @@ class TestGlicko2FeatureExtractor:
         ext = Glicko2FeatureExtractor()
         features = ext.extract(sample_game, games_df)
         expected_keys = {
-            "home_glicko_rating", "away_glicko_rating", "glicko_rating_diff",
-            "home_glicko_rd", "away_glicko_rd",
-            "glicko_win_prob", "glicko_rd_diff",
+            "home_glicko_rating",
+            "away_glicko_rating",
+            "glicko_rating_diff",
+            "home_glicko_rd",
+            "away_glicko_rd",
+            "glicko_win_prob",
+            "glicko_rd_diff",
         }
         assert set(features.keys()) == expected_keys
 
@@ -85,11 +125,20 @@ class TestGlicko2FeatureExtractor:
         }
         # games_df has games but not for SEA or LAA — they're still in
         # there so the DF isn't empty, triggering the normal path.
-        games_df = pd.DataFrame([{
-            "game_id": 100, "season": 2025, "game_date": date(2025, 3, 30),
-            "home_team": "NYY", "away_team": "BOS",
-            "home_score": 5, "away_score": 3, "status": "Final",
-        }])
+        games_df = pd.DataFrame(
+            [
+                {
+                    "game_id": 100,
+                    "season": 2025,
+                    "game_date": date(2025, 3, 30),
+                    "home_team": "NYY",
+                    "away_team": "BOS",
+                    "home_score": 5,
+                    "away_score": 3,
+                    "status": "Final",
+                }
+            ]
+        )
         ext = Glicko2FeatureExtractor()
         features = ext.extract(game, games_df)
         assert features["home_glicko_rating"] == pytest.approx(1500.0)
@@ -137,11 +186,20 @@ class TestGlicko2FeatureExtractor:
             "game_date": date(2025, 4, 1),
         }
         # Use a DF with other teams so it's not empty but SEA/LAA stay at defaults
-        games_df = pd.DataFrame([{
-            "game_id": 200, "season": 2025, "game_date": date(2025, 3, 28),
-            "home_team": "NYY", "away_team": "BOS",
-            "home_score": 3, "away_score": 2, "status": "Final",
-        }])
+        games_df = pd.DataFrame(
+            [
+                {
+                    "game_id": 200,
+                    "season": 2025,
+                    "game_date": date(2025, 3, 28),
+                    "home_team": "NYY",
+                    "away_team": "BOS",
+                    "home_score": 3,
+                    "away_score": 2,
+                    "status": "Final",
+                }
+            ]
+        )
         ext = Glicko2FeatureExtractor()
         features = ext.extract(game, games_df)
         # Equal ratings + home advantage → home win_prob > 0.5
@@ -193,17 +251,38 @@ class TestGlicko2FeatureExtractor:
         }
         rows = [
             # Before game_date — should be processed
-            {"game_id": 1, "season": 2025, "game_date": date(2025, 7, 1),
-             "home_team": "NYY", "away_team": "TBR",
-             "home_score": 10, "away_score": 0, "status": "Final"},
+            {
+                "game_id": 1,
+                "season": 2025,
+                "game_date": date(2025, 7, 1),
+                "home_team": "NYY",
+                "away_team": "TBR",
+                "home_score": 10,
+                "away_score": 0,
+                "status": "Final",
+            },
             # Same date — must NOT be processed
-            {"game_id": 2, "season": 2025, "game_date": date(2025, 7, 5),
-             "home_team": "NYY", "away_team": "BAL",
-             "home_score": 10, "away_score": 0, "status": "Final"},
+            {
+                "game_id": 2,
+                "season": 2025,
+                "game_date": date(2025, 7, 5),
+                "home_team": "NYY",
+                "away_team": "BAL",
+                "home_score": 10,
+                "away_score": 0,
+                "status": "Final",
+            },
             # After game_date — must NOT be processed
-            {"game_id": 3, "season": 2025, "game_date": date(2025, 7, 8),
-             "home_team": "NYY", "away_team": "BOS",
-             "home_score": 10, "away_score": 0, "status": "Final"},
+            {
+                "game_id": 3,
+                "season": 2025,
+                "game_date": date(2025, 7, 8),
+                "home_team": "NYY",
+                "away_team": "BOS",
+                "home_score": 10,
+                "away_score": 0,
+                "status": "Final",
+            },
         ]
         games_df = pd.DataFrame(rows)
 
@@ -229,13 +308,27 @@ class TestGlicko2FeatureExtractor:
         """Different seasons should not mix — each season filters independently."""
         rows = [
             # 2024 game: NYY wins big
-            {"game_id": 10, "season": 2024, "game_date": date(2024, 9, 20),
-             "home_team": "NYY", "away_team": "BOS",
-             "home_score": 10, "away_score": 0, "status": "Final"},
+            {
+                "game_id": 10,
+                "season": 2024,
+                "game_date": date(2024, 9, 20),
+                "home_team": "NYY",
+                "away_team": "BOS",
+                "home_score": 10,
+                "away_score": 0,
+                "status": "Final",
+            },
             # 2025 game: NYY loses
-            {"game_id": 20, "season": 2025, "game_date": date(2025, 4, 5),
-             "home_team": "NYY", "away_team": "BOS",
-             "home_score": 0, "away_score": 5, "status": "Final"},
+            {
+                "game_id": 20,
+                "season": 2025,
+                "game_date": date(2025, 4, 5),
+                "home_team": "NYY",
+                "away_team": "BOS",
+                "home_score": 0,
+                "away_score": 5,
+                "status": "Final",
+            },
         ]
         games_df = pd.DataFrame(rows)
 
@@ -280,12 +373,26 @@ class TestGlicko2FeatureExtractor:
             "game_date": date(2025, 7, 10),
         }
         rows = [
-            {"game_id": 1, "season": 2025, "game_date": date(2025, 7, 1),
-             "home_team": "NYY", "away_team": "BOS",
-             "home_score": 10, "away_score": 0, "status": "Postponed"},
-            {"game_id": 2, "season": 2025, "game_date": date(2025, 7, 2),
-             "home_team": "NYY", "away_team": "BOS",
-             "home_score": 10, "away_score": 0, "status": "Scheduled"},
+            {
+                "game_id": 1,
+                "season": 2025,
+                "game_date": date(2025, 7, 1),
+                "home_team": "NYY",
+                "away_team": "BOS",
+                "home_score": 10,
+                "away_score": 0,
+                "status": "Postponed",
+            },
+            {
+                "game_id": 2,
+                "season": 2025,
+                "game_date": date(2025, 7, 2),
+                "home_team": "NYY",
+                "away_team": "BOS",
+                "home_score": 10,
+                "away_score": 0,
+                "status": "Scheduled",
+            },
         ]
         games_df = pd.DataFrame(rows)
         ext = Glicko2FeatureExtractor()
@@ -297,10 +404,16 @@ class TestGlicko2FeatureExtractor:
     def test_win_prob_favors_stronger_team(self):
         """After one team wins several games, win prob should favor them."""
         rows = [
-            {"game_id": i, "season": 2025,
-             "game_date": date(2025, 5, i),
-             "home_team": "NYY", "away_team": "BOS",
-             "home_score": 5, "away_score": 2, "status": "Final"}
+            {
+                "game_id": i,
+                "season": 2025,
+                "game_date": date(2025, 5, i),
+                "home_team": "NYY",
+                "away_team": "BOS",
+                "home_score": 5,
+                "away_score": 2,
+                "status": "Final",
+            }
             for i in range(1, 8)
         ]
         games_df = pd.DataFrame(rows)

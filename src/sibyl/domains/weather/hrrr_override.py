@@ -180,21 +180,23 @@ class HRRROverrideStrategy(TradingStrategy):
 
         self._last_signal_time[contract_id] = now
 
-        return [Signal(
-            contract_id=contract_id,
-            side=side,
-            quantity=quantity,
-            price_cents=market_cents,
-            edge_cents=edge,
-            model_prob=blended_prob,
-            confidence=prediction.get("confidence", 0.5),
-            strategy=self.name,
-            metadata={
-                "hrrr_override": True,
-                "hrrr_temp": hrrr_temp,
-                "gfs_temp": gfs_temp,
-                "disagreement_f": round(disagreement, 1),
-                "hrrr_weight": w,
-                "base_prob": base_prob,
-            },
-        )]
+        return [
+            Signal(
+                contract_id=contract_id,
+                side=side,
+                quantity=quantity,
+                price_cents=market_cents,
+                edge_cents=edge,
+                model_prob=blended_prob,
+                confidence=prediction.get("confidence", 0.5),
+                strategy=self.name,
+                metadata={
+                    "hrrr_override": True,
+                    "hrrr_temp": hrrr_temp,
+                    "gfs_temp": gfs_temp,
+                    "disagreement_f": round(disagreement, 1),
+                    "hrrr_weight": w,
+                    "base_prob": base_prob,
+                },
+            )
+        ]

@@ -37,14 +37,14 @@ def _check_torch() -> None:
     """Raise ImportError if torch is not available."""
     if torch is None:
         raise ImportError(
-            "NeuralRegimeDetector requires PyTorch. "
-            "Install with: pip install 'sibyl[deep]'"
+            "NeuralRegimeDetector requires PyTorch. Install with: pip install 'sibyl[deep]'"
         )
 
 
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
+
 
 @dataclass
 class NeuralRegimeConfig:
@@ -119,6 +119,7 @@ class _RegimeLSTM(_BaseModule):  # type: ignore[valid-type, misc]
 # ---------------------------------------------------------------------------
 # Detector (numpy interface wrapper)
 # ---------------------------------------------------------------------------
+
 
 class NeuralRegimeDetector:
     """LSTM-based regime detector with soft regime probabilities.
@@ -232,10 +233,9 @@ class NeuralRegimeDetector:
         log_returns = np.diff(np.log(np.maximum(prices, 1e-10)))
 
         # Rolling 7-bar volatility
-        rolling_vol = np.array([
-            np.std(log_returns[max(0, i - 6): i + 1])
-            for i in range(len(log_returns))
-        ])
+        rolling_vol = np.array(
+            [np.std(log_returns[max(0, i - 6) : i + 1]) for i in range(len(log_returns))]
+        )
 
         # Approximate log_volume from |returns| (proxy when volume unavailable)
         log_volume = np.log1p(np.abs(log_returns) * 1e6)
@@ -286,6 +286,7 @@ class NeuralRegimeDetector:
 # ---------------------------------------------------------------------------
 # Trainer (knowledge distillation from HMM labels)
 # ---------------------------------------------------------------------------
+
 
 class NeuralRegimeTrainer:
     """Train a NeuralRegimeDetector via knowledge distillation from HMM labels.
@@ -338,7 +339,7 @@ class NeuralRegimeTrainer:
         sequences = []
         seq_labels = []
         for i in range(seq_len, T):
-            seq = features[i - seq_len: i]  # (seq_len, 3)
+            seq = features[i - seq_len : i]  # (seq_len, 3)
             sequences.append(seq)
             seq_labels.append(labels[i])
 
@@ -402,9 +403,9 @@ class NeuralRegimeTrainer:
 
         if len(X) < 10:
             logger.warning(
-                "Too few sequences for training: %d (need >= 10). "
-                "Provide at least %d time steps.",
-                len(X), seq_len + 10,
+                "Too few sequences for training: %d (need >= 10). Provide at least %d time steps.",
+                len(X),
+                seq_len + 10,
             )
             return None
 
@@ -474,13 +475,17 @@ class NeuralRegimeTrainer:
             if (epoch + 1) % 10 == 0:
                 logger.info(
                     "NeuralRegime epoch %d/%d: train_loss=%.4f, val_loss=%.4f",
-                    epoch + 1, n_epochs, avg_train_loss, val_loss,
+                    epoch + 1,
+                    n_epochs,
+                    avg_train_loss,
+                    val_loss,
                 )
 
             if patience_counter >= patience:
                 logger.info(
                     "NeuralRegime early stopping at epoch %d (patience=%d)",
-                    epoch + 1, patience,
+                    epoch + 1,
+                    patience,
                 )
                 break
 
@@ -498,9 +503,11 @@ class NeuralRegimeTrainer:
             val_acc = float(np.mean(val_preds == y[n_train:]))
 
         logger.info(
-            "NeuralRegime training complete: %d sequences, %d epochs, "
-            "val_loss=%.4f, val_acc=%.3f",
-            n_train, epoch + 1, best_val_loss, val_acc,  # noqa: F821
+            "NeuralRegime training complete: %d sequences, %d epochs, val_loss=%.4f, val_acc=%.3f",
+            n_train,
+            epoch + 1,
+            best_val_loss,
+            val_acc,  # noqa: F821
         )
 
         # Optionally save

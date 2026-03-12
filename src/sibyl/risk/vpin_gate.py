@@ -29,11 +29,11 @@ logger = logging.getLogger(__name__)
 class VPINConfig:
     """Configuration for the VPIN toxicity estimator."""
 
-    bucket_volume: int = 50       # Contracts per volume bucket
-    n_buckets: int = 50           # Rolling window of buckets
-    toxicity_threshold: float = 0.7   # Block above this VPIN
-    scale_threshold: float = 0.5      # Scale between this and toxicity
-    min_scale: float = 0.3            # Floor when scaling
+    bucket_volume: int = 50  # Contracts per volume bucket
+    n_buckets: int = 50  # Rolling window of buckets
+    toxicity_threshold: float = 0.7  # Block above this VPIN
+    scale_threshold: float = 0.5  # Scale between this and toxicity
+    min_scale: float = 0.3  # Floor when scaling
 
     def __post_init__(self) -> None:
         if self.bucket_volume <= 0:
@@ -41,9 +41,7 @@ class VPINConfig:
         if self.n_buckets <= 0:
             raise ValueError(f"n_buckets must be > 0, got {self.n_buckets}")
         if not (0 < self.toxicity_threshold <= 1):
-            raise ValueError(
-                f"toxicity_threshold must be in (0, 1], got {self.toxicity_threshold}"
-            )
+            raise ValueError(f"toxicity_threshold must be in (0, 1], got {self.toxicity_threshold}")
         if not (0 <= self.scale_threshold < self.toxicity_threshold):
             raise ValueError(
                 f"scale_threshold ({self.scale_threshold}) must be "
@@ -100,9 +98,9 @@ class BulkVolumeClassifier:
         if self._sigma < 1e-15 or len(self._changes) < 2:
             if self._sigma < 1e-10 and len(self._changes) >= 2:
                 logger.debug(
-                    "BVC sigma near-zero (%.2e) with %d observations — "
-                    "insufficient price movement",
-                    self._sigma, len(self._changes),
+                    "BVC sigma near-zero (%.2e) with %d observations — insufficient price movement",
+                    self._sigma,
+                    len(self._changes),
                 )
             half = volume / 2.0
             return (half, half)
@@ -113,9 +111,10 @@ class BulkVolumeClassifier:
 
         if abs(z) > 3:
             logger.debug(
-                "BVC extreme z-score: %.2f (sigma=%.4f, dP=%.4f) — "
-                "heavily directional flow",
-                z, self._sigma, price_change,
+                "BVC extreme z-score: %.2f (sigma=%.4f, dP=%.4f) — heavily directional flow",
+                z,
+                self._sigma,
+                price_change,
             )
 
         buy_vol = volume * phi
@@ -138,9 +137,7 @@ class VPINEstimator:
         classification: str = "tick",
     ) -> None:
         if classification not in ("tick", "bvc"):
-            raise ValueError(
-                f"classification must be 'tick' or 'bvc', got {classification!r}"
-            )
+            raise ValueError(f"classification must be 'tick' or 'bvc', got {classification!r}")
         self._config = config or VPINConfig()
         self._classification = classification
         self._buckets: deque[float] = deque(maxlen=self._config.n_buckets)
@@ -177,7 +174,10 @@ class VPINEstimator:
             self._sell_volume += sell_v
             logger.debug(
                 "VPIN update (bvc): sigma=%.4f dP=%.2f buy=%.1f sell=%.1f",
-                self._bvc.sigma, price_change, buy_v, sell_v,
+                self._bvc.sigma,
+                price_change,
+                buy_v,
+                sell_v,
             )
         else:
             if side == "buy":
@@ -195,9 +195,9 @@ class VPINEstimator:
             imbalance = abs(buy_in_bucket - sell_in_bucket) / bucket_total
             self._buckets.append(imbalance)
             logger.debug(
-                "VPIN bucket complete: imbalance=%.3f n_buckets=%d "
-                "rolling_vpin=%.3f",
-                imbalance, len(self._buckets),
+                "VPIN bucket complete: imbalance=%.3f n_buckets=%d rolling_vpin=%.3f",
+                imbalance,
+                len(self._buckets),
                 sum(self._buckets) / len(self._buckets),
             )
 
@@ -216,19 +216,24 @@ class VPINEstimator:
         logger.info(
             "VPIN check: vpin=%.3f n_buckets=%d/%d sigma=%.4f mode=%s",
             v if not math.isnan(v) else -1.0,
-            len(self._buckets), cfg.n_buckets,
-            bvc_sigma, self._classification,
+            len(self._buckets),
+            cfg.n_buckets,
+            bvc_sigma,
+            self._classification,
         )
 
         if math.isnan(v):
             return VPINCheckResult(
-                approved=True, vpin=v, reason="insufficient_data",
+                approved=True,
+                vpin=v,
+                reason="insufficient_data",
             )
 
         if v >= cfg.toxicity_threshold:
             logger.info("VPIN toxicity block: %.3f >= %.3f", v, cfg.toxicity_threshold)
             return VPINCheckResult(
-                approved=False, vpin=v,
+                approved=False,
+                vpin=v,
                 reason=f"vpin_toxic ({v:.3f} >= {cfg.toxicity_threshold})",
             )
 
@@ -237,12 +242,17 @@ class VPINEstimator:
             t = (v - cfg.scale_threshold) / spread if spread > 0 else 1.0
             scale = 1.0 - t * (1.0 - cfg.min_scale)
             return VPINCheckResult(
-                approved=True, vpin=v, scaled=True, scale=scale,
+                approved=True,
+                vpin=v,
+                scaled=True,
+                scale=scale,
                 reason=f"vpin_elevated ({v:.3f}, scale={scale:.2f})",
             )
 
         return VPINCheckResult(
-            approved=True, vpin=v, reason="vpin_ok",
+            approved=True,
+            vpin=v,
+            reason="vpin_ok",
         )
 
     def diagnostics(self) -> dict:

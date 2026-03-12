@@ -60,8 +60,16 @@ def _check_torch() -> None:
 # ---------------------------------------------------------------------------
 
 _DEFAULT_ASSETS = [
-    "BTC", "ETH", "SOL", "BNB", "XRP",
-    "ADA", "DOGE", "AVAX", "DOT", "LINK",
+    "BTC",
+    "ETH",
+    "SOL",
+    "BNB",
+    "XRP",
+    "ADA",
+    "DOGE",
+    "AVAX",
+    "DOT",
+    "LINK",
 ]
 
 
@@ -230,7 +238,7 @@ class _TemporalEncoder(_BaseModule):  # type: ignore[valid-type, misc]
         x_flat = x.reshape(B * N, L, F_dim)
         _, h = self.gru(x_flat)  # h: (n_layers, B*N, H)
         h = h[-1].reshape(B, N, -1)  # (B, N, H)
-        return h
+        return h  # type: ignore[no-any-return]
 
 
 # ---------------------------------------------------------------------------
@@ -286,7 +294,7 @@ class _GNNNetwork(_BaseModule):  # type: ignore[valid-type, misc]
                 torch.randn(config.n_assets, config.node_embed_dim) * 0.1
             )
         else:
-            self.node_embeddings = None
+            self.node_embeddings = None  # type: ignore[assignment]
 
         # Optional correlation-based adjacency initialisation (set externally).
         self._adj_init: torch.Tensor | None = None
@@ -361,7 +369,7 @@ class _GNNNetwork(_BaseModule):  # type: ignore[valid-type, misc]
 
         # 4. Readout: target asset is always node index 0
         target_h = h[:, 0, :]  # (B, H)
-        return self.output_head(target_h)  # (B, 1)
+        return self.output_head(target_h)  # type: ignore[no-any-return]  # (B, 1)
 
 
 # ---------------------------------------------------------------------------
@@ -470,11 +478,13 @@ class GNNCryptoModel:
         n_train = len(X) - n_val
 
         X_train_t = torch.nan_to_num(
-            torch.from_numpy(X[:n_train].astype(np.float32)), nan=0.0,
+            torch.from_numpy(X[:n_train].astype(np.float32)),
+            nan=0.0,
         )
         y_train_t = torch.from_numpy(y[:n_train].astype(np.float32))
         X_val_t = torch.nan_to_num(
-            torch.from_numpy(X[n_train:].astype(np.float32)), nan=0.0,
+            torch.from_numpy(X[n_train:].astype(np.float32)),
+            nan=0.0,
         )
         y_val_t = torch.from_numpy(y[n_train:].astype(np.float32))
 
@@ -498,7 +508,9 @@ class GNNCryptoModel:
 
         train_ds = TensorDataset(X_train_t, y_train_t)
         train_loader = DataLoader(
-            train_ds, batch_size=self.config.batch_size, shuffle=True,
+            train_ds,
+            batch_size=self.config.batch_size,
+            shuffle=True,
         )
 
         optimizer = torch.optim.Adam(self._net.parameters(), lr=self.config.lr)
@@ -535,9 +547,7 @@ class GNNCryptoModel:
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
                 patience_counter = 0
-                best_state = {
-                    k: v.clone() for k, v in self._net.state_dict().items()
-                }
+                best_state = {k: v.clone() for k, v in self._net.state_dict().items()}
             else:
                 patience_counter += 1
 
@@ -595,9 +605,7 @@ class GNNCryptoModel:
         """
         _check_torch()
         if not self._fitted:
-            raise RuntimeError(
-                "GNNCryptoModel has not been trained. Call fit() first."
-            )
+            raise RuntimeError("GNNCryptoModel has not been trained. Call fit() first.")
 
         single = X_seq.ndim == 3  # (N, L, F) -- single sample
         if single:

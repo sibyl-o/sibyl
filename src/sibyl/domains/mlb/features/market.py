@@ -82,8 +82,12 @@ class MarketFeatureExtractor:
         features["opening_line"] = open_ml
         features["current_line"] = current_ml
 
-        if (open_ml is not None and not pd.isna(open_ml)
-                and current_ml is not None and not pd.isna(current_ml)):
+        if (
+            open_ml is not None
+            and not pd.isna(open_ml)
+            and current_ml is not None
+            and not pd.isna(current_ml)
+        ):
             features["line_movement"] = current_ml - open_ml
             if open_ml != 0:
                 features["line_movement_pct"] = (current_ml - open_ml) / abs(open_ml)
@@ -91,8 +95,12 @@ class MarketFeatureExtractor:
         features["opening_total"] = open_total
         features["current_total"] = current_total
 
-        if (open_total is not None and not pd.isna(open_total)
-                and current_total is not None and not pd.isna(current_total)):
+        if (
+            open_total is not None
+            and not pd.isna(open_total)
+            and current_total is not None
+            and not pd.isna(current_total)
+        ):
             features["total_movement"] = current_total - open_total
 
         # Implied probability from current moneyline (home team perspective)
@@ -102,9 +110,7 @@ class MarketFeatureExtractor:
 
         return features
 
-    def _find_game_row(
-        self, game: dict, odds_df: pd.DataFrame
-    ) -> pd.DataFrame | None:
+    def _find_game_row(self, game: dict, odds_df: pd.DataFrame) -> pd.DataFrame | None:
         """Locate the odds row for a game.
 
         Tries game_id first, then falls back to home_team + away_team + season

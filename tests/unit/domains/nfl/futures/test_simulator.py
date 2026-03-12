@@ -24,7 +24,7 @@ def _make_schedule() -> list[ScheduleGame]:
     week = 1
     for div_teams in NFL_DIVISIONS.values():
         for i, home in enumerate(div_teams):
-            for away in div_teams[i + 1:]:
+            for away in div_teams[i + 1 :]:
                 games.append(ScheduleGame(home, away, week))
                 games.append(ScheduleGame(away, home, week + 1))
                 week += 2
@@ -48,7 +48,7 @@ def skewed_elo() -> EloRatings:
     for teams in NFL_DIVISIONS.values():
         for team in teams:
             elo.set_rating(team, 1500)
-    elo.set_rating("KC", 1700)   # Elite team
+    elo.set_rating("KC", 1700)  # Elite team
     elo.set_rating("BUF", 1650)  # Very good
     elo.set_rating("DET", 1630)  # Very good NFC
     elo.set_rating("NYJ", 1300)  # Bad team
@@ -99,7 +99,8 @@ class TestSimulationBasics:
         assert r1.super_bowl_probs == r2.super_bowl_probs
 
     def test_different_seeds_different_results(
-        self, balanced_elo: EloRatings,
+        self,
+        balanced_elo: EloRatings,
     ):
         schedule = _make_schedule()
         sim = SeasonSimulator(balanced_elo, schedule)
@@ -127,15 +128,13 @@ class TestProbabilityDistributions:
         schedule = _make_schedule()
         sim = SeasonSimulator(skewed_elo, schedule)
         results = sim.simulate(n_sims=2000, seed=42)
-        assert results.super_bowl_probs.get("KC", 0) > \
-            results.super_bowl_probs.get("NYJ", 0)
+        assert results.super_bowl_probs.get("KC", 0) > results.super_bowl_probs.get("NYJ", 0)
 
     def test_better_team_higher_conf_prob(self, skewed_elo: EloRatings):
         schedule = _make_schedule()
         sim = SeasonSimulator(skewed_elo, schedule)
         results = sim.simulate(n_sims=2000, seed=42)
-        assert results.conference_probs.get("KC", 0) > \
-            results.conference_probs.get("NYJ", 0)
+        assert results.conference_probs.get("KC", 0) > results.conference_probs.get("NYJ", 0)
 
     def test_better_team_more_wins(self, skewed_elo: EloRatings):
         schedule = _make_schedule()
@@ -144,7 +143,8 @@ class TestProbabilityDistributions:
         assert results.mean_wins("KC") > results.mean_wins("NYJ")
 
     def test_balanced_teams_roughly_equal(
-        self, balanced_elo: EloRatings,
+        self,
+        balanced_elo: EloRatings,
     ):
         """With equal ratings, each team should have ~1/32 SB prob."""
         schedule = _make_schedule()
@@ -173,7 +173,8 @@ class TestWinTotals:
         assert sum(dist.values()) == pytest.approx(1.0, abs=0.01)
 
     def test_over_under_complementary(
-        self, balanced_elo: EloRatings,
+        self,
+        balanced_elo: EloRatings,
     ):
         """P(over) + P(under) should ≈ 1.0 (ignoring pushes)."""
         schedule = _make_schedule()

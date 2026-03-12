@@ -62,19 +62,19 @@ class LongshotFaderConfig(StrategyConfig):
     """Configuration for the longshot fading strategy."""
 
     # Core thresholds
-    threshold_cents: int = 15          # Fade YES below this (buy NO)
-    skip_zone_lo: int = 40             # Skip zone lower bound
-    skip_zone_hi: int = 60             # Skip zone upper bound
+    threshold_cents: int = 15  # Fade YES below this (buy NO)
+    skip_zone_lo: int = 40  # Skip zone lower bound
+    skip_zone_hi: int = 60  # Skip zone upper bound
 
     # Sizing
     kelly_fraction_cap: float = 0.125  # Half of quarter-Kelly — conservative
-    bankroll_cents: int = 100_000      # Default bankroll ($1,000)
+    bankroll_cents: int = 100_000  # Default bankroll ($1,000)
     max_contracts_per_signal: int = 25  # Conservative max
 
     # Filters
-    min_days_to_expiry: int = 1        # Minimum days until settlement
-    min_book_depth: int = 5            # Minimum contracts on the book side
-    min_edge_cents: int = 3            # Minimum structural edge to trade
+    min_days_to_expiry: int = 1  # Minimum days until settlement
+    min_book_depth: int = 5  # Minimum contracts on the book side
+    min_edge_cents: int = 3  # Minimum structural edge to trade
 
     # Category filtering
     category_multipliers: dict[str, float] = field(
@@ -83,10 +83,10 @@ class LongshotFaderConfig(StrategyConfig):
     default_category_multiplier: float = 0.5  # Unknown categories
 
     # TTE decay: FLB is strongest far from expiry, diminishes as TTE → 0
-    tte_decay_rate: float = 2.0       # Exponential decay rate for TTE adjustment
+    tte_decay_rate: float = 2.0  # Exponential decay rate for TTE adjustment
 
     # Cooldown
-    cooldown_seconds: int = 120        # 2 min between signals on same contract
+    cooldown_seconds: int = 120  # 2 min between signals on same contract
 
 
 class LongshotFaderStrategy(TradingStrategy):
@@ -179,7 +179,8 @@ class LongshotFaderStrategy(TradingStrategy):
         # Category filter
         category = self._infer_category(contract_id, market_data)
         cat_mult = self._config.category_multipliers.get(
-            category, self._config.default_category_multiplier,
+            category,
+            self._config.default_category_multiplier,
         )
         if cat_mult <= 0:
             self._stats["skipped_category"] += 1
@@ -192,7 +193,9 @@ class LongshotFaderStrategy(TradingStrategy):
 
         # Compute quantity (simplified Kelly)
         quantity = self._compute_fade_quantity(
-            structural_edge, yes_price, cat_mult,
+            structural_edge,
+            yes_price,
+            cat_mult,
         )
         if quantity <= 0:
             return []
@@ -229,8 +232,13 @@ class LongshotFaderStrategy(TradingStrategy):
 
         logger.info(
             "FADE: %s %s %dx @%d¢ struct_edge=%d¢ cat=%s(%.1f)",
-            side.value.upper(), contract_id, quantity, price_cents,
-            structural_edge, category, cat_mult,
+            side.value.upper(),
+            contract_id,
+            quantity,
+            price_cents,
+            structural_edge,
+            category,
+            cat_mult,
         )
 
         return [signal]
@@ -241,7 +249,8 @@ class LongshotFaderStrategy(TradingStrategy):
 
     @staticmethod
     def _get_yes_price(
-        market_data: MarketData, orderbook: OrderBook | None,
+        market_data: MarketData,
+        orderbook: OrderBook | None,
     ) -> int | None:
         """Extract the best YES price estimate."""
         if orderbook is not None and orderbook.mid_price_cents is not None:
@@ -259,9 +268,17 @@ class LongshotFaderStrategy(TradingStrategy):
         uid = contract_id.upper()
 
         # Sports
-        if any(uid.startswith(p) for p in (
-            "KXNFL", "KXMLB", "KXNHL", "KXNBA", "KXMMA", "KXSB",
-        )):
+        if any(
+            uid.startswith(p)
+            for p in (
+                "KXNFL",
+                "KXMLB",
+                "KXNHL",
+                "KXNBA",
+                "KXMMA",
+                "KXSB",
+            )
+        ):
             return "sports"
 
         # Weather

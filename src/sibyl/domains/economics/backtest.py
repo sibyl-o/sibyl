@@ -145,10 +145,7 @@ class EconomicsBacktester:
         # Per-indicator breakdown
         for ind, trades in indicator_stats.items():
             n = len(trades)
-            correct = sum(
-                1 for t in trades
-                if (t.model_prob >= 0.5) == (t.outcome == 1)
-            )
+            correct = sum(1 for t in trades if (t.model_prob >= 0.5) == (t.outcome == 1))
             brier = self._compute_brier(trades)
             pnl = sum(round(t.pnl_cents) for t in trades)
             result.by_indicator[ind] = {
@@ -160,7 +157,9 @@ class EconomicsBacktester:
 
         logger.info(
             "Economics backtest: %d events, acc=%.3f, brier=%.4f, pnl=%d¢",
-            result.n_events, result.accuracy, result.brier_score,
+            result.n_events,
+            result.accuracy,
+            result.brier_score,
             result.total_pnl_cents,
         )
         return result
@@ -227,9 +226,7 @@ class EconomicsBacktester:
         """Brier score: mean squared error of predicted prob vs outcome."""
         if not trades:
             return 0.0
-        return sum(
-            (t.model_prob - t.outcome) ** 2 for t in trades
-        ) / len(trades)
+        return sum((t.model_prob - t.outcome) ** 2 for t in trades) / len(trades)
 
     @staticmethod
     def _compute_log_loss(trades: list[EconomicsBacktestTrade]) -> float:
@@ -272,10 +269,10 @@ class EconomicsBacktester:
         total_n = sum(n for n, _, _ in bins.values())
         if total_n == 0:
             return 0.0
-        ece = sum(
-            n * abs(mean_pred - mean_outcome)
-            for n, mean_pred, mean_outcome in bins.values()
-        ) / total_n
+        ece = (
+            sum(n * abs(mean_pred - mean_outcome) for n, mean_pred, mean_outcome in bins.values())
+            / total_n
+        )
         return ece
 
     # ------------------------------------------------------------------
@@ -304,8 +301,18 @@ class EconomicsBacktester:
 
         events: list[EconomicsBacktestEvent] = []
         month_map = {
-            1: "JAN", 2: "FEB", 3: "MAR", 4: "APR", 5: "MAY", 6: "JUN",
-            7: "JUL", 8: "AUG", 9: "SEP", 10: "OCT", 11: "NOV", 12: "DEC",
+            1: "JAN",
+            2: "FEB",
+            3: "MAR",
+            4: "APR",
+            5: "MAY",
+            6: "JUN",
+            7: "JUL",
+            8: "AUG",
+            9: "SEP",
+            10: "OCT",
+            11: "NOV",
+            12: "DEC",
         }
 
         for date_str, action, bps, desc in fomc_history:
@@ -315,23 +322,27 @@ class EconomicsBacktester:
 
             # Generate HOLD contract — settled YES when action == "hold"
             hold_ticker = f"KXFEDDECISION-{yy}{mon}-H0"
-            events.append(EconomicsBacktestEvent(
-                contract_id=hold_ticker,
-                outcome=1 if action == "hold" else 0,
-                event_date=dt,
-                description=desc,
-            ))
+            events.append(
+                EconomicsBacktestEvent(
+                    contract_id=hold_ticker,
+                    outcome=1 if action == "hold" else 0,
+                    event_date=dt,
+                    description=desc,
+                )
+            )
 
             # Generate CUT contracts if applicable
             if action == "cut":
                 cut_n = bps // 25
                 cut_ticker = f"KXFEDDECISION-{yy}{mon}-C{cut_n}"
-                events.append(EconomicsBacktestEvent(
-                    contract_id=cut_ticker,
-                    outcome=1,
-                    event_date=dt,
-                    description=f"{desc} (cut {bps}bp)",
-                ))
+                events.append(
+                    EconomicsBacktestEvent(
+                        contract_id=cut_ticker,
+                        outcome=1,
+                        event_date=dt,
+                        description=f"{desc} (cut {bps}bp)",
+                    )
+                )
 
         return events
 
@@ -381,13 +392,15 @@ class EconomicsBacktester:
                     mid = 40
                 else:
                     mid = 15
-                events.append(EconomicsBacktestEvent(
-                    contract_id=ticker,
-                    outcome=outcome,
-                    event_date=dt,
-                    market_mid_cents=mid,
-                    description=f"{desc} (>={thresh}%?)",
-                ))
+                events.append(
+                    EconomicsBacktestEvent(
+                        contract_id=ticker,
+                        outcome=outcome,
+                        event_date=dt,
+                        market_mid_cents=mid,
+                        description=f"{desc} (>={thresh}%?)",
+                    )
+                )
 
         return events
 
@@ -427,13 +440,15 @@ class EconomicsBacktester:
                     mid = 35
                 else:
                     mid = 15
-                events.append(EconomicsBacktestEvent(
-                    contract_id=ticker,
-                    outcome=outcome,
-                    event_date=dt,
-                    market_mid_cents=mid,
-                    description=f"{desc} (>={thresh}%?)",
-                ))
+                events.append(
+                    EconomicsBacktestEvent(
+                        contract_id=ticker,
+                        outcome=outcome,
+                        event_date=dt,
+                        market_mid_cents=mid,
+                        description=f"{desc} (>={thresh}%?)",
+                    )
+                )
 
         return events
 
@@ -480,12 +495,14 @@ class EconomicsBacktester:
                     mid = 35
                 else:
                     mid = 15
-                events.append(EconomicsBacktestEvent(
-                    contract_id=ticker,
-                    outcome=outcome,
-                    event_date=dt,
-                    market_mid_cents=mid,
-                    description=f"{desc} (>={thresh}K?)",
-                ))
+                events.append(
+                    EconomicsBacktestEvent(
+                        contract_id=ticker,
+                        outcome=outcome,
+                        event_date=dt,
+                        market_mid_cents=mid,
+                        description=f"{desc} (>={thresh}K?)",
+                    )
+                )
 
         return events

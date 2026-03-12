@@ -29,39 +29,35 @@ class LLMSignalSnapshot:
     All-zero defaults represent a neutral / degraded state.
     """
 
-    news_sentiment: float = 0.0       # Claude sentiment: -1 (bearish) to 1 (bullish)
-    news_confidence: float = 0.0      # Claude's confidence in the signal: 0 to 1
-    event_count: int = 0              # Number of significant events detected
-    regime_risk_on: float = 0.0       # Binary-ish: risk-on narrative
-    regime_risk_off: float = 0.0      # Binary-ish: risk-off narrative
+    news_sentiment: float = 0.0  # Claude sentiment: -1 (bearish) to 1 (bullish)
+    news_confidence: float = 0.0  # Claude's confidence in the signal: 0 to 1
+    event_count: int = 0  # Number of significant events detected
+    regime_risk_on: float = 0.0  # Binary-ish: risk-on narrative
+    regime_risk_off: float = 0.0  # Binary-ish: risk-off narrative
     regime_regulatory_fear: float = 0.0  # Binary-ish: regulatory fear
-    regime_neutral: float = 0.0       # Binary-ish: no strong narrative
+    regime_neutral: float = 0.0  # Binary-ish: no strong narrative
     # Phase 4: event extraction
-    event_severity: float = 0.0       # Max magnitude of recent events (0-1)
-    event_type_encoded: int = 0       # Ordinal: dominant event type (0-7)
+    event_severity: float = 0.0  # Max magnitude of recent events (0-1)
+    event_type_encoded: int = 0  # Ordinal: dominant event type (0-7)
     event_recency_hours: float = 0.0  # Hours since last significant event
     # Phase 4: social sentiment LLM
-    social_sentiment: float = 0.0     # Claude social media sentiment [-1, 1]
-    social_momentum: float = 0.0      # Sentiment delta vs previous reading
+    social_sentiment: float = 0.0  # Claude social media sentiment [-1, 1]
+    social_momentum: float = 0.0  # Sentiment delta vs previous reading
 
     @property
     def is_default(self) -> bool:
-        return (
-            self.news_sentiment == 0.0
-            and self.news_confidence == 0.0
-            and self.event_count == 0
-        )
+        return self.news_sentiment == 0.0 and self.news_confidence == 0.0 and self.event_count == 0
 
 
 @dataclass
 class LLMSignalCacheConfig:
     """Configuration for :class:`LLMSignalCache`."""
 
-    ttl_seconds: float = 300.0        # 5 minutes
+    ttl_seconds: float = 300.0  # 5 minutes
     refresh_interval_seconds: float = 300.0  # 5 minutes
     assets: list[str] = field(default_factory=lambda: ["BTC", "ETH"])
     enabled: bool = True
-    max_daily_cost_usd: float = 5.0   # Cost guard
+    max_daily_cost_usd: float = 5.0  # Cost guard
 
 
 class LLMSignalCache:
@@ -117,7 +113,9 @@ class LLMSignalCache:
 
         self._stop_event.clear()
         self._thread = threading.Thread(
-            target=self._refresh_loop, daemon=True, name="llm-signal-refresh",
+            target=self._refresh_loop,
+            daemon=True,
+            name="llm-signal-refresh",
         )
         self._thread.start()
         logger.info(
@@ -174,6 +172,8 @@ class LLMSignalCache:
                     self.set(asset, snapshot)
                 except Exception:
                     logger.warning(
-                        "LLM signal refresh failed for %s", asset, exc_info=True,
+                        "LLM signal refresh failed for %s",
+                        asset,
+                        exc_info=True,
                     )
             self._stop_event.wait(timeout=self._config.refresh_interval_seconds)

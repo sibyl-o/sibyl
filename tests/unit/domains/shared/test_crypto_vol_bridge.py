@@ -26,19 +26,23 @@ def tmp_data_dir(tmp_path: Path) -> Path:
     low = np.maximum(low, 500.0)
     ts = pd.date_range("2025-06-01", periods=n, freq="D")
 
-    btc_df = pd.DataFrame({
-        "timestamp": ts,
-        "close": close,
-        "high": high,
-        "low": low,
-    })
+    btc_df = pd.DataFrame(
+        {
+            "timestamp": ts,
+            "close": close,
+            "high": high,
+            "low": low,
+        }
+    )
     btc_df.to_parquet(tmp_path / "BTC_1d.parquet", index=False)
 
-    fg_df = pd.DataFrame({
-        "timestamp": ts[-30:],
-        "value": rng.randint(10, 90, size=30),
-        "classification": ["neutral"] * 30,
-    })
+    fg_df = pd.DataFrame(
+        {
+            "timestamp": ts[-30:],
+            "value": rng.randint(10, 90, size=30),
+            "classification": ["neutral"] * 30,
+        }
+    )
     fg_df.to_parquet(tmp_path / "fear_greed.parquet", index=False)
 
     return tmp_path
@@ -104,12 +108,14 @@ class TestComputeSignals:
         """Less than 100 bars → all NaN."""
         n = 50
         ts = pd.date_range("2025-01-01", periods=n, freq="D")
-        df = pd.DataFrame({
-            "timestamp": ts,
-            "close": [100.0] * n,
-            "high": [101.0] * n,
-            "low": [99.0] * n,
-        })
+        df = pd.DataFrame(
+            {
+                "timestamp": ts,
+                "close": [100.0] * n,
+                "high": [101.0] * n,
+                "low": [99.0] * n,
+            }
+        )
         df.to_parquet(tmp_path / "BTC_1d.parquet", index=False)
 
         bridge = CryptoVolatilityBridge(data_dir=tmp_path)
@@ -139,7 +145,9 @@ class TestGetFearGreed:
         assert bridge._fg_cache is None
 
     def test_empty_parquet_returns_none(self, tmp_path: Path) -> None:
-        df = pd.DataFrame({"timestamp": pd.Series(dtype="datetime64[ns]"), "value": pd.Series(dtype="float64")})
+        df = pd.DataFrame(
+            {"timestamp": pd.Series(dtype="datetime64[ns]"), "value": pd.Series(dtype="float64")}
+        )
         df.to_parquet(tmp_path / "fear_greed.parquet", index=False)
         bridge = CryptoVolatilityBridge(data_dir=tmp_path)
         assert bridge.get_fear_greed() is None

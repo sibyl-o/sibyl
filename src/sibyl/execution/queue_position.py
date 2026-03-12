@@ -145,13 +145,19 @@ class QueuePositionModel:
             )
 
         depth_ahead = self._compute_depth_ahead(
-            order_book, our_price_cents, our_side,
+            order_book,
+            our_price_cents,
+            our_side,
         )
         depth_ratio = depth_ahead / our_size
 
         # Fill probability from FillProbabilityModel (if available)
         fill_prob = self._estimate_fill_probability(
-            order_book, our_price_cents, our_size, our_side, depth_ratio,
+            order_book,
+            our_price_cents,
+            our_size,
+            our_side,
+            depth_ratio,
         )
 
         # Estimated wait
@@ -201,7 +207,9 @@ class QueuePositionModel:
             wait_seconds = 0.0
         self._fill_times.append(wait_seconds)
         logger.debug(
-            "Recorded fill for %s: %.1fs wait", order_id[:8], wait_seconds,
+            "Recorded fill for %s: %.1fs wait",
+            order_id[:8],
+            wait_seconds,
         )
 
     def record_no_fill(self) -> None:

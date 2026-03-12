@@ -99,7 +99,9 @@ class OptionsFetcher:
             )
 
         logger.info(
-            "Deribit: fetched %d option summaries for %s", len(summaries), asset,
+            "Deribit: fetched %d option summaries for %s",
+            len(summaries),
+            asset,
         )
         return summaries
 
@@ -146,7 +148,11 @@ class OptionsFetcher:
 
         logger.info(
             "Deribit: %s chain — OI=%.0f, max_pain=%.0f, net_gamma=%.6f, P/C=%.2f",
-            asset, total_oi, max_pain_strike, net_gamma, put_call_oi_ratio,
+            asset,
+            total_oi,
+            max_pain_strike,
+            net_gamma,
+            put_call_oi_ratio,
         )
         return chain
 

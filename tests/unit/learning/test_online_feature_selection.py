@@ -19,6 +19,7 @@ from sibyl.learning.settlement_bus import SettlementEvent
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _event(
     contract_id: str = "TEST-01",
     predicted_prob: float = 0.65,
@@ -50,6 +51,7 @@ def _feature_names(n: int) -> list[str]:
 # Config validation
 # ===========================================================================
 
+
 class TestOnlineFeatureSelectorConfig:
     def test_default_config(self):
         cfg = OnlineFeatureSelectorConfig()
@@ -60,7 +62,8 @@ class TestOnlineFeatureSelectorConfig:
 
     def test_custom_config(self):
         cfg = OnlineFeatureSelectorConfig(
-            delta=0.01, shap_window=100,
+            delta=0.01,
+            shap_window=100,
             min_importance_threshold=0.005,
             retirement_cooldown_settlements=10,
         )
@@ -100,6 +103,7 @@ class TestOnlineFeatureSelectorConfig:
 # Initial state
 # ===========================================================================
 
+
 class TestInitialState:
     def test_no_retired_features(self):
         sel = OnlineFeatureSelector()
@@ -125,6 +129,7 @@ class TestInitialState:
 # ===========================================================================
 # SHAP value ingestion
 # ===========================================================================
+
 
 class TestUpdateShapValues:
     def test_1d_array(self):
@@ -188,6 +193,7 @@ class TestUpdateShapValues:
 # Settlement subscriber protocol
 # ===========================================================================
 
+
 class TestSettlementProtocol:
     def test_increments_counter(self):
         sel = OnlineFeatureSelector()
@@ -198,11 +204,13 @@ class TestSettlementProtocol:
 
     def test_implements_subscriber_protocol(self):
         from sibyl.learning.settlement_bus import SettlementSubscriber
+
         sel = OnlineFeatureSelector()
         assert isinstance(sel, SettlementSubscriber)
 
     def test_bus_subscription(self):
         from sibyl.learning.settlement_bus import SettlementBus
+
         bus = SettlementBus()
         sel = OnlineFeatureSelector()
         bus.subscribe(sel)
@@ -213,6 +221,7 @@ class TestSettlementProtocol:
 # ===========================================================================
 # Retirement logic
 # ===========================================================================
+
 
 class TestRetirement:
     def _retire_feature(
@@ -265,7 +274,7 @@ class TestRetirement:
         sel = self._retire_feature()
         mask = sel.feature_mask
         assert mask is not None
-        assert mask[0] is np.True_   # good_feat kept
+        assert mask[0] is np.True_  # good_feat kept
         assert mask[1] is np.False_  # dying_feat retired
 
     def test_no_mask_when_no_retirements(self):
@@ -374,6 +383,7 @@ class TestRetirement:
 # Feature mask
 # ===========================================================================
 
+
 class TestFeatureMask:
     def test_mask_shape_matches_features(self):
         sel = OnlineFeatureSelector()
@@ -386,7 +396,8 @@ class TestFeatureMask:
     def test_mask_dtype_is_bool(self):
         sel = OnlineFeatureSelector(
             OnlineFeatureSelectorConfig(
-                delta=0.5, shap_window=5,
+                delta=0.5,
+                shap_window=5,
                 min_importance_threshold=0.05,
                 retirement_cooldown_settlements=0,
             )
@@ -406,10 +417,12 @@ class TestFeatureMask:
 # Diagnostics
 # ===========================================================================
 
+
 class TestDiagnostics:
     def test_is_drift_candidate(self):
         cfg = OnlineFeatureSelectorConfig(
-            delta=0.5, shap_window=5,
+            delta=0.5,
+            shap_window=5,
             min_importance_threshold=0.05,
             retirement_cooldown_settlements=1000,  # Won't retire
         )
@@ -439,6 +452,7 @@ class TestDiagnostics:
 # Persistence
 # ===========================================================================
 
+
 class TestPersistence:
     def test_save_creates_file(self, tmp_path: Path):
         sel = OnlineFeatureSelector()
@@ -460,9 +474,7 @@ class TestPersistence:
         assert "all_features" in data
 
     def test_roundtrip_preserves_state(self, tmp_path: Path):
-        sel = OnlineFeatureSelector(
-            OnlineFeatureSelectorConfig(delta=0.01, shap_window=10)
-        )
+        sel = OnlineFeatureSelector(OnlineFeatureSelectorConfig(delta=0.01, shap_window=10))
         sel.update_shap_values(np.array([0.1, 0.2]), ["a", "b"])
         sel.on_settlement(_event())
         sel.on_settlement(_event())
@@ -480,7 +492,8 @@ class TestPersistence:
 
     def test_roundtrip_preserves_retired(self, tmp_path: Path):
         cfg = OnlineFeatureSelectorConfig(
-            delta=0.5, shap_window=5,
+            delta=0.5,
+            shap_window=5,
             min_importance_threshold=0.05,
             retirement_cooldown_settlements=0,
         )
@@ -502,18 +515,25 @@ class TestPersistence:
 # Integration with FeatureHealthChecker
 # ===========================================================================
 
+
 class TestFeatureHealthIntegration:
     def test_health_result_has_retired_features_field(self):
         from sibyl.risk.feature_health import HealthCheckResult
+
         result = HealthCheckResult(
-            healthy=True, total_features=10, nonzero_features=10,
+            healthy=True,
+            total_features=10,
+            nonzero_features=10,
         )
         assert result.retired_features == frozenset()
 
     def test_health_result_with_retired(self):
         from sibyl.risk.feature_health import HealthCheckResult
+
         result = HealthCheckResult(
-            healthy=True, total_features=10, nonzero_features=10,
+            healthy=True,
+            total_features=10,
+            nonzero_features=10,
             retired_features=frozenset({"feat_a", "feat_b"}),
         )
         assert len(result.retired_features) == 2
@@ -523,7 +543,8 @@ class TestFeatureHealthIntegration:
         from sibyl.risk.feature_health import FeatureHealthChecker, HealthConfig
 
         cfg = OnlineFeatureSelectorConfig(
-            delta=0.5, shap_window=5,
+            delta=0.5,
+            shap_window=5,
             min_importance_threshold=0.05,
             retirement_cooldown_settlements=0,
         )
@@ -563,7 +584,8 @@ class TestFeatureHealthIntegration:
         from sibyl.risk.feature_health import FeatureHealthChecker, HealthConfig
 
         cfg = OnlineFeatureSelectorConfig(
-            delta=0.5, shap_window=5,
+            delta=0.5,
+            shap_window=5,
             min_importance_threshold=0.05,
             retirement_cooldown_settlements=0,
         )
@@ -591,8 +613,11 @@ class TestFeatureHealthIntegration:
 
     def test_summary_includes_retired(self):
         from sibyl.risk.feature_health import HealthCheckResult
+
         result = HealthCheckResult(
-            healthy=True, total_features=10, nonzero_features=10,
+            healthy=True,
+            total_features=10,
+            nonzero_features=10,
             retired_features=frozenset({"feat_a"}),
         )
         summary = result.summary()
@@ -603,6 +628,7 @@ class TestFeatureHealthIntegration:
 # ===========================================================================
 # Edge cases
 # ===========================================================================
+
 
 class TestEdgeCases:
     def test_empty_shap_array(self):

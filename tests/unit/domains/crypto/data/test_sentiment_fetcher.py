@@ -92,7 +92,9 @@ class TestCryptoSentimentFetcher:
             mock_client = MagicMock()
             mock_resp = MagicMock()
             mock_resp.raise_for_status.side_effect = httpx.HTTPStatusError(
-                "500", request=MagicMock(), response=MagicMock(),
+                "500",
+                request=MagicMock(),
+                response=MagicMock(),
             )
             mock_client.get.return_value = mock_resp
             mock_client.__enter__ = MagicMock(return_value=mock_client)
@@ -196,23 +198,27 @@ class TestCryptoSentimentFetcher:
         fetcher = CryptoSentimentFetcher()
 
         # High activity ratio → positive sentiment
-        result = fetcher._parse_response({
-            "Data": {
-                "General": {"Points": 100},
-                "Reddit": {"subscribers": 1000, "active_users": 100},
-                "Twitter": {},
-            },
-        })
+        result = fetcher._parse_response(
+            {
+                "Data": {
+                    "General": {"Points": 100},
+                    "Reddit": {"subscribers": 1000, "active_users": 100},
+                    "Twitter": {},
+                },
+            }
+        )
         assert result.overall_sentiment > 0.0
 
         # Low activity ratio → negative sentiment
-        result = fetcher._parse_response({
-            "Data": {
-                "General": {"Points": 100},
-                "Reddit": {"subscribers": 100000, "active_users": 10},
-                "Twitter": {},
-            },
-        })
+        result = fetcher._parse_response(
+            {
+                "Data": {
+                    "General": {"Points": 100},
+                    "Reddit": {"subscribers": 100000, "active_users": 10},
+                    "Twitter": {},
+                },
+            }
+        )
         assert result.overall_sentiment < 0.0
 
     def test_asset_coin_ids_mapping(self):

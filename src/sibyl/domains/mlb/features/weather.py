@@ -31,35 +31,35 @@ _WEATHER_CACHE_TTL = 3600  # 1-hour cache for live weather
 
 _STADIUMS: dict[str, tuple[float, float]] = {
     "ARI": (33.4455, -112.0667),  # Chase Field
-    "ATL": (33.8907, -84.4677),   # Truist Park
-    "BAL": (39.2839, -76.6217),   # Camden Yards
-    "BOS": (42.3467, -71.0972),   # Fenway Park
-    "CHC": (41.9484, -87.6553),   # Wrigley Field
-    "CHW": (41.8299, -87.6338),   # Guaranteed Rate
-    "CIN": (39.0975, -84.5069),   # Great American
-    "CLE": (41.4962, -81.6852),   # Progressive Field
+    "ATL": (33.8907, -84.4677),  # Truist Park
+    "BAL": (39.2839, -76.6217),  # Camden Yards
+    "BOS": (42.3467, -71.0972),  # Fenway Park
+    "CHC": (41.9484, -87.6553),  # Wrigley Field
+    "CHW": (41.8299, -87.6338),  # Guaranteed Rate
+    "CIN": (39.0975, -84.5069),  # Great American
+    "CLE": (41.4962, -81.6852),  # Progressive Field
     "COL": (39.7561, -104.9942),  # Coors Field
-    "DET": (42.3390, -83.0485),   # Comerica Park
-    "HOU": (29.7572, -95.3555),   # Minute Maid (retractable)
-    "KC":  (39.0517, -94.4803),   # Kauffman Stadium
+    "DET": (42.3390, -83.0485),  # Comerica Park
+    "HOU": (29.7572, -95.3555),  # Minute Maid (retractable)
+    "KC": (39.0517, -94.4803),  # Kauffman Stadium
     "LAA": (33.8003, -117.8827),  # Angel Stadium
     "LAD": (34.0739, -118.2400),  # Dodger Stadium
-    "MIA": (25.7781, -80.2196),   # loanDepot Park (retractable)
-    "MIL": (43.0280, -87.9712),   # American Family Field (retractable)
-    "MIN": (44.9818, -93.2775),   # Target Field
-    "NYM": (40.7571, -73.8458),   # Citi Field
-    "NYY": (40.8296, -73.9262),   # Yankee Stadium
+    "MIA": (25.7781, -80.2196),  # loanDepot Park (retractable)
+    "MIL": (43.0280, -87.9712),  # American Family Field (retractable)
+    "MIN": (44.9818, -93.2775),  # Target Field
+    "NYM": (40.7571, -73.8458),  # Citi Field
+    "NYY": (40.8296, -73.9262),  # Yankee Stadium
     "OAK": (37.7516, -122.2005),  # Oakland Coliseum
-    "PHI": (39.9061, -75.1665),   # Citizens Bank Park
-    "PIT": (40.4469, -80.0058),   # PNC Park
-    "SD":  (32.7073, -117.1566),  # Petco Park
+    "PHI": (39.9061, -75.1665),  # Citizens Bank Park
+    "PIT": (40.4469, -80.0058),  # PNC Park
+    "SD": (32.7073, -117.1566),  # Petco Park
     "SEA": (47.5914, -122.3325),  # T-Mobile Park (retractable)
-    "SF":  (37.7786, -122.3893),  # Oracle Park
-    "STL": (38.6226, -90.1928),   # Busch Stadium
-    "TB":  (27.7682, -82.6534),   # Tropicana Field (dome)
-    "TEX": (32.7512, -97.0832),   # Globe Life Field (retractable)
-    "TOR": (43.6414, -79.3894),   # Rogers Centre (retractable)
-    "WAS": (38.8730, -77.0074),   # Nationals Park
+    "SF": (37.7786, -122.3893),  # Oracle Park
+    "STL": (38.6226, -90.1928),  # Busch Stadium
+    "TB": (27.7682, -82.6534),  # Tropicana Field (dome)
+    "TEX": (32.7512, -97.0832),  # Globe Life Field (retractable)
+    "TOR": (43.6414, -79.3894),  # Rogers Centre (retractable)
+    "WAS": (38.8730, -77.0074),  # Nationals Park
 }
 
 # Fully enclosed domes / retractable roofs (weather has minimal effect)
@@ -178,8 +178,10 @@ class WeatherFeatureExtractor:
 
         # Compute HR wind component: positive = tailwind toward outfield
         if (  # noqa: E501
-            wind is not None and not math.isnan(wind)
-            and wind_dir is not None and not math.isnan(wind_dir)
+            wind is not None
+            and not math.isnan(wind)
+            and wind_dir is not None
+            and not math.isnan(wind_dir)
         ):
             features["wind_hr_component"] = _wind_hr_component(wind, wind_dir)
         else:
@@ -254,15 +256,17 @@ class WeatherFeatureExtractor:
 
         for team in teams:
             if team in _DOME_STADIUMS:
-                rows.append({
-                    "game_date": today,
-                    "team": team,
-                    "temperature_f": _DOME_TEMP_F,
-                    "wind_speed_mph": _DOME_WIND_MPH,
-                    "wind_direction_deg": 0.0,
-                    "humidity_pct": _DOME_HUMIDITY,
-                    "precip_prob": 0.0,
-                })
+                rows.append(
+                    {
+                        "game_date": today,
+                        "team": team,
+                        "temperature_f": _DOME_TEMP_F,
+                        "wind_speed_mph": _DOME_WIND_MPH,
+                        "wind_direction_deg": 0.0,
+                        "humidity_pct": _DOME_HUMIDITY,
+                        "precip_prob": 0.0,
+                    }
+                )
                 continue
 
             coords = _STADIUMS.get(team)
@@ -309,15 +313,17 @@ class WeatherFeatureExtractor:
             wind_kmh = _get("wind_speed_10m")
             wind_mph = (wind_kmh * 0.621371) if wind_kmh is not None else None
 
-            rows.append({
-                "game_date": today,
-                "team": team,
-                "temperature_f": temp_f,
-                "wind_speed_mph": wind_mph,
-                "wind_direction_deg": _get("wind_direction_10m"),
-                "humidity_pct": _get("relative_humidity_2m"),
-                "precip_prob": _get("precipitation_probability"),
-            })
+            rows.append(
+                {
+                    "game_date": today,
+                    "team": team,
+                    "temperature_f": temp_f,
+                    "wind_speed_mph": wind_mph,
+                    "wind_direction_deg": _get("wind_direction_10m"),
+                    "humidity_pct": _get("relative_humidity_2m"),
+                    "precip_prob": _get("precipitation_probability"),
+                }
+            )
 
         result = pd.DataFrame(rows) if rows else pd.DataFrame()
         self._today_cache = result
@@ -381,9 +387,7 @@ class WeatherFeatureExtractor:
             resp.raise_for_status()
             data = resp.json()
         except Exception as exc:
-            logger.warning(
-                "Open-Meteo fetch failed for %s on %s: %s", team, date_str, exc
-            )
+            logger.warning("Open-Meteo fetch failed for %s on %s: %s", team, date_str, exc)
             return empty
 
         hourly = data.get("hourly", {})

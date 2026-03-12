@@ -63,17 +63,24 @@ async def generate_mlb_contracts(
         if ctype in ("win", "spread", "total"):
             contract_ids.append(result.ticker)
         elif include_futures and ctype in (
-            "world_series", "pennant", "division",
+            "world_series",
+            "pennant",
+            "division",
         ):
             contract_ids.append(result.ticker)
 
     logger.info(
         "MLB scanner found %d game contracts, %d futures (%d total parsed)",
-        sum(1 for r in summary.markets
-            if r.parsed and r.parsed.contract_type in ("win", "spread", "total")),
-        sum(1 for r in summary.markets
-            if r.parsed and r.parsed.contract_type in (
-                "world_series", "pennant", "division")),
+        sum(
+            1
+            for r in summary.markets
+            if r.parsed and r.parsed.contract_type in ("win", "spread", "total")
+        ),
+        sum(
+            1
+            for r in summary.markets
+            if r.parsed and r.parsed.contract_type in ("world_series", "pennant", "division")
+        ),
         summary.markets_parsed,
     )
     return contract_ids
@@ -93,11 +100,13 @@ def generate_mlb_contracts_sync(
         loop = asyncio.get_event_loop()
         if loop.is_running():
             import concurrent.futures
+
             with concurrent.futures.ThreadPoolExecutor() as pool:
                 future = pool.submit(
                     asyncio.run,
                     generate_mlb_contracts(
-                        client, include_futures=include_futures,
+                        client,
+                        include_futures=include_futures,
                     ),
                 )
                 return future.result(timeout=30)

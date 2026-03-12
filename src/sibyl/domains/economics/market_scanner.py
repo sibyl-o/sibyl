@@ -56,7 +56,7 @@ class EconomicsScanResult:
     volume: int
     open_interest: int
     expiry: str | None
-    indicator_group: str   # "cpi", "gdp", "rate_cuts", "payrolls", "other"
+    indicator_group: str  # "cpi", "gdp", "rate_cuts", "payrolls", "other"
     parsed: ContractMetadata | None = None
 
 
@@ -154,7 +154,8 @@ class EconomicsMarketScanner:
                     )
                 except Exception:
                     logger.warning(
-                        "Failed to get markets for event %s", event_ticker,
+                        "Failed to get markets for event %s",
+                        event_ticker,
                         exc_info=True,
                     )
                     continue
@@ -167,7 +168,9 @@ class EconomicsMarketScanner:
 
                     mkt_status = mkt.get("status", "")
                     if not include_inactive and mkt_status not in (
-                        "active", "open", "initialized",
+                        "active",
+                        "open",
+                        "initialized",
                     ):
                         continue
 
@@ -221,7 +224,9 @@ class EconomicsMarketScanner:
 
     @staticmethod
     def _classify_indicator(
-        ticker: str, title: str, parsed: ContractMetadata | None,
+        ticker: str,
+        title: str,
+        parsed: ContractMetadata | None,
     ) -> str:
         """Classify a market by indicator type."""
         # Use parsed metadata first (most reliable)

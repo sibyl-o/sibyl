@@ -191,11 +191,7 @@ class SmartOrderRouter(DualExchangeExecutor):
                 created_at=signal.created_at,
             )
 
-            executor = (
-                self.kalshi
-                if decision.chosen_exchange == "kalshi"
-                else self.polymarket
-            )
+            executor = self.kalshi if decision.chosen_exchange == "kalshi" else self.polymarket
             return await executor.submit_signal(routed_signal)
 
         except Exception:
@@ -325,7 +321,9 @@ class SmartOrderRouter(DualExchangeExecutor):
     # ------------------------------------------------------------------
 
     async def _get_orderbook(
-        self, exchange: str, contract_id: str,
+        self,
+        exchange: str,
+        contract_id: str,
     ) -> OrderBook | None:
         """Fetch an orderbook, using the TTL cache to avoid duplicate calls.
 
@@ -391,7 +389,10 @@ class SmartOrderRouter(DualExchangeExecutor):
     # ------------------------------------------------------------------
 
     def _adjust_for_latency(
-        self, effective_price: float, exchange: str, side: Side,
+        self,
+        effective_price: float,
+        exchange: str,
+        side: Side,
     ) -> float:
         """Add latency-based slippage estimate to the effective price.
 
@@ -417,7 +418,8 @@ class SmartOrderRouter(DualExchangeExecutor):
         """Evict expired cache entries. Returns count of evicted entries."""
         now = time.monotonic()
         stale_keys = [
-            k for k, (ts, _) in self._ob_cache.items()
+            k
+            for k, (ts, _) in self._ob_cache.items()
             if (now - ts) >= self._config.cache_ttl_seconds
         ]
         for k in stale_keys:

@@ -174,7 +174,9 @@ class TestUpdateFromTracker:
         config.equilibrium_method = "tracker"
         tracker = MagicMock()
         tracker.get_domain_accuracy.side_effect = lambda d: {
-            "nfl": 0.65, "crypto": 0.80, "economics": 0.55,
+            "nfl": 0.65,
+            "crypto": 0.80,
+            "economics": 0.55,
         }.get(d, 0.5)
         a = BlackLittermanAllocator(config=config, tracker=tracker)
         result = a.allocate()
@@ -273,7 +275,8 @@ class TestEdgeCases:
 
     def test_very_high_risk_aversion(self):
         config = PortfolioConfig(
-            domains=["crypto", "nfl"], risk_aversion=100.0,
+            domains=["crypto", "nfl"],
+            risk_aversion=100.0,
         )
         a = BlackLittermanAllocator(config=config)
         a.update_views("crypto", expected_edge=0.10, confidence=0.8)

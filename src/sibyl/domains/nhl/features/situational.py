@@ -97,7 +97,9 @@ class SituationalFeatureExtractor:
 
             # --- Win percentages ---
             def _win_pct(
-                team: str, home_only: bool = False, away_only: bool = False,
+                team: str,
+                home_only: bool = False,
+                away_only: bool = False,
             ) -> float | None:
                 if home_only:
                     mask = completed["home_team"] == team
@@ -134,18 +136,13 @@ class SituationalFeatureExtractor:
             # Games into season (fraction of 82-game schedule completed)
             home_gp = len(
                 completed[
-                    (completed["home_team"] == home_team)
-                    | (completed["away_team"] == home_team)
+                    (completed["home_team"] == home_team) | (completed["away_team"] == home_team)
                 ]
             )
             features["games_into_season"] = min(1.0, float(home_gp) / float(_SEASON_GAMES))
 
         # --- Playoff hunt indicator ---
-        if (
-            standings_df is not None
-            and not standings_df.empty
-            and game_date.month in (3, 4)
-        ):
+        if standings_df is not None and not standings_df.empty and game_date.month in (3, 4):
             features["is_playoff_hunt"] = self._playoff_hunt(
                 game, standings_df, game_date, home_team
             )

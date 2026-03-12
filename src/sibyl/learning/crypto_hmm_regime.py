@@ -87,8 +87,7 @@ class CryptoHMMRegime:
             from hmmlearn.hmm import GaussianHMM
         except ImportError:
             raise ImportError(
-                "hmmlearn is required for CryptoHMMRegime. "
-                "Install with: pip install hmmlearn"
+                "hmmlearn is required for CryptoHMMRegime. Install with: pip install hmmlearn"
             )
 
         close = prices_4h["close"].values.astype(np.float64)
@@ -101,10 +100,9 @@ class CryptoHMMRegime:
         # Features
         log_ret = np.diff(np.log(close))
         # Rolling 28-bar vol (~ 7 days on 4H bars)
-        rolling_vol = np.array([
-            np.std(log_ret[max(0, i - 27) : i + 1])
-            for i in range(len(log_ret))
-        ])
+        rolling_vol = np.array(
+            [np.std(log_ret[max(0, i - 27) : i + 1]) for i in range(len(log_ret))]
+        )
         log_vol = np.log1p(volume[1:])  # align with returns
 
         X = np.column_stack([log_ret, rolling_vol, log_vol])
@@ -147,7 +145,8 @@ class CryptoHMMRegime:
 
         logger.info(
             "CryptoHMMRegime fitted: %d states, %d bars, mean_ret=%s",
-            n_s, len(X),
+            n_s,
+            len(X),
             [f"{model.means_[s, 0]:.6f}" for s in self._state_order],
         )
         return self
@@ -178,10 +177,9 @@ class CryptoHMMRegime:
 
         try:
             log_ret = np.diff(np.log(close))
-            rolling_vol = np.array([
-                np.std(log_ret[max(0, i - 27) : i + 1])
-                for i in range(len(log_ret))
-            ])
+            rolling_vol = np.array(
+                [np.std(log_ret[max(0, i - 27) : i + 1]) for i in range(len(log_ret))]
+            )
             log_vol = np.log1p(volume[1:])
 
             X = np.column_stack([log_ret, rolling_vol, log_vol])
@@ -200,7 +198,7 @@ class CryptoHMMRegime:
             cfg = self._config
             self._recent_states.append(semantic)
 
-            vol_median = float(np.median(volume[-cfg.volume_median_window:]))
+            vol_median = float(np.median(volume[-cfg.volume_median_window :]))
             current_vol = float(volume[-1])
             vol_above_median = current_vol > vol_median
 
@@ -233,13 +231,19 @@ class CryptoHMMRegime:
         Returns:
             4-hour resampled DataFrame.
         """
-        return df_1h.resample("4h").agg({
-            "open": "first",
-            "high": "max",
-            "low": "min",
-            "close": "last",
-            "volume": "sum",
-        }).dropna()
+        return (
+            df_1h.resample("4h")
+            .agg(
+                {
+                    "open": "first",
+                    "high": "max",
+                    "low": "min",
+                    "close": "last",
+                    "volume": "sum",
+                }
+            )
+            .dropna()
+        )
 
     def save(self, path: str | Path) -> None:
         """Save fitted model to JSON."""

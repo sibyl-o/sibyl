@@ -93,8 +93,14 @@ class TestFinCastExpert:
         )
 
         cfg = FinCastConfig(
-            lookback=10, d_model=16, n_heads=2, n_layers=1,
-            d_ff=32, n_epochs=2, batch_size=8, lr=1e-3,
+            lookback=10,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
+            n_epochs=2,
+            batch_size=8,
+            lr=1e-3,
         )
         expert = FinCastExpert(input_dim=5, config=cfg)
         assert not expert.is_fitted
@@ -119,7 +125,11 @@ class TestFinCastExpert:
         from sibyl.domains.crypto.fincast_expert import FinCastConfig, FinCastExpert
 
         cfg = FinCastConfig(
-            lookback=10, d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            lookback=10,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         expert = FinCastExpert(input_dim=5, config=cfg)
         X = np.random.randn(10, 5).astype(np.float32)
@@ -133,8 +143,13 @@ class TestFinCastExpert:
         )
 
         cfg = FinCastConfig(
-            lookback=8, d_model=16, n_heads=2, n_layers=1,
-            d_ff=32, n_epochs=2, batch_size=8,
+            lookback=8,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
+            n_epochs=2,
+            batch_size=8,
         )
         expert = FinCastExpert(input_dim=4, config=cfg)
         expert._fitted = True
@@ -158,8 +173,13 @@ class TestFinCastExpert:
         )
 
         cfg = FinCastConfig(
-            lookback=8, d_model=16, n_heads=2, n_layers=1,
-            d_ff=32, n_epochs=2, batch_size=8,
+            lookback=8,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
+            n_epochs=2,
+            batch_size=8,
         )
         expert = FinCastExpert(input_dim=4, config=cfg)
         rng = np.random.default_rng(0)
@@ -178,7 +198,11 @@ class TestFinCastExpert:
         )
 
         cfg = FinCastConfig(
-            lookback=42, d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            lookback=42,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         expert = FinCastExpert(input_dim=5, config=cfg)
         assert expert.lookback == 42
@@ -192,7 +216,11 @@ class TestFinCastExpert:
         )
 
         cfg = FinCastConfig(
-            model_source="local", d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            model_source="local",
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         expert = FinCastExpert(input_dim=5, config=cfg)
         assert isinstance(expert._net, _LocalDecoderTransformer)
@@ -204,7 +232,11 @@ class TestFinCastExpert:
         )
 
         cfg = FinCastConfig(
-            lookback=8, d_model=16, n_heads=2, n_layers=1, d_ff=32,
+            lookback=8,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            d_ff=32,
         )
         expert = FinCastExpert(input_dim=4, config=cfg)
         expert._fitted = True

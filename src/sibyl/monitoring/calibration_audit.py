@@ -183,23 +183,29 @@ class CalibrationAuditor:
             bo = bin_outs.get(i, [])
             count = len(bp)
             if count == 0:
-                buckets.append(BucketStats(
-                    bin_lo=lo, bin_hi=hi,
-                    predicted_mean=(lo + hi) / 2,
-                    observed_freq=0.0,
-                    count=0,
-                    regime="well_calibrated",
-                ))
+                buckets.append(
+                    BucketStats(
+                        bin_lo=lo,
+                        bin_hi=hi,
+                        predicted_mean=(lo + hi) / 2,
+                        observed_freq=0.0,
+                        count=0,
+                        regime="well_calibrated",
+                    )
+                )
             else:
                 pred_mean = sum(bp) / count
                 obs_freq = sum(bo) / count
-                buckets.append(BucketStats(
-                    bin_lo=lo, bin_hi=hi,
-                    predicted_mean=pred_mean,
-                    observed_freq=obs_freq,
-                    count=count,
-                    regime="",  # filled later
-                ))
+                buckets.append(
+                    BucketStats(
+                        bin_lo=lo,
+                        bin_hi=hi,
+                        predicted_mean=pred_mean,
+                        observed_freq=obs_freq,
+                        count=count,
+                        regime="",  # filled later
+                    )
+                )
         return buckets
 
     # ------------------------------------------------------------------
@@ -254,9 +260,7 @@ class CalibrationAuditor:
         uncertainty = o_bar * (1.0 - o_bar)
 
         # Direct Brier score (for verification)
-        brier_direct = sum(
-            (p - o) ** 2 for p, o in zip(preds, outs)
-        ) / n_total
+        brier_direct = sum((p - o) ** 2 for p, o in zip(preds, outs)) / n_total
 
         return BrierDecomposition(
             reliability=round(reliability, 6),
@@ -369,8 +373,7 @@ class CalibrationAuditor:
         n_ok = sum(1 for r in result.regimes.values() if r == "well_calibrated")
         lines.append("")
         lines.append(
-            f"  Regimes: {n_ok} well-calibrated, "
-            f"{n_over} overconfident, {n_under} underconfident"
+            f"  Regimes: {n_ok} well-calibrated, {n_over} overconfident, {n_under} underconfident"
         )
 
         return "\n".join(lines)

@@ -99,7 +99,10 @@ class TestFedWatchFetcher:
 class TestFromManual:
     def test_basic(self):
         data = FedWatchFetcher.from_manual(
-            hold_prob=0.35, cut_prob=0.65, year_end_cuts=3.2, current_rate=5.25,
+            hold_prob=0.35,
+            cut_prob=0.65,
+            year_end_cuts=3.2,
+            current_rate=5.25,
         )
         assert data.next_meeting is not None
         assert data.next_meeting.hold_prob == 0.35

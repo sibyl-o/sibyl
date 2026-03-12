@@ -105,9 +105,7 @@ class MarketFeatureExtractor:
         )
 
         if not game_id_row:
-            logger.debug(
-                f"No game found for {away_team} @ {home_team} ({season} Week {week})"
-            )
+            logger.debug(f"No game found for {away_team} @ {home_team} ({season} Week {week})")
             return self._get_default_features()
 
         game_id = game_id_row[0]

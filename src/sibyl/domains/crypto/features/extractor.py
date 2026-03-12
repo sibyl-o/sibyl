@@ -252,17 +252,21 @@ class CryptoFeatureExtractor:
 
         # --- HMM regime features (3) ---
         if hmm_regime is not None:
-            features.update({
-                "hmm_regime": hmm_regime.get("hmm_regime", float("nan")),
-                "hmm_bull_prob": hmm_regime.get("hmm_bull_prob", float("nan")),
-                "hmm_bear_prob": hmm_regime.get("hmm_bear_prob", float("nan")),
-            })
+            features.update(
+                {
+                    "hmm_regime": hmm_regime.get("hmm_regime", float("nan")),
+                    "hmm_bull_prob": hmm_regime.get("hmm_bull_prob", float("nan")),
+                    "hmm_bear_prob": hmm_regime.get("hmm_bear_prob", float("nan")),
+                }
+            )
         else:
-            features.update({
-                "hmm_regime": float("nan"),
-                "hmm_bull_prob": float("nan"),
-                "hmm_bear_prob": float("nan"),
-            })
+            features.update(
+                {
+                    "hmm_regime": float("nan"),
+                    "hmm_bull_prob": float("nan"),
+                    "hmm_bear_prob": float("nan"),
+                }
+            )
 
         # --- Liquidation features (2) ---
         # Must run last — depends on features from derivatives, volume, and regime
@@ -314,13 +318,16 @@ class CryptoFeatureExtractor:
 
         # --- Adverse selection feature (1) ---
         features["adverse_selection_5m"] = (
-            adverse_selection_score if adverse_selection_score is not None
-            else float("nan")
+            adverse_selection_score if adverse_selection_score is not None else float("nan")
         )
 
         # --- Dollar bar features (4) ---
-        _DB_KEYS = ("dollar_bar_duration_var", "dollar_bar_volume_clock",
-                     "dollar_bar_return_autocorr", "dollar_bar_buy_imbalance")
+        _DB_KEYS = (
+            "dollar_bar_duration_var",
+            "dollar_bar_volume_clock",
+            "dollar_bar_return_autocorr",
+            "dollar_bar_buy_imbalance",
+        )
         if dollar_bar_data is not None:
             for key in _DB_KEYS:
                 features[key] = dollar_bar_data.get(key, float("nan"))
@@ -341,7 +348,8 @@ class CryptoFeatureExtractor:
         if ipc_vol_regime is not None:
             _REGIME_ORD = {"low": 0.0, "medium": 1.0, "high": 2.0}
             features["ocaml_vol_regime"] = _REGIME_ORD.get(
-                ipc_vol_regime.get("vol_regime", ""), float("nan"),
+                ipc_vol_regime.get("vol_regime", ""),
+                float("nan"),
             )
             pct = ipc_vol_regime.get("vol_percentile")
             features["ocaml_vol_percentile"] = float(pct) if pct is not None else float("nan")
@@ -363,9 +371,12 @@ class CryptoFeatureExtractor:
 
         # --- Cross-domain economics features (6) ---
         _ECON_KEYS = (
-            "econ_rate_momentum", "econ_yield_spread_change",
-            "econ_inflation_momentum", "econ_hawkish_prob",
-            "econ_cpi_surprise_z", "econ_fed_sentiment",
+            "econ_rate_momentum",
+            "econ_yield_spread_change",
+            "econ_inflation_momentum",
+            "econ_hawkish_prob",
+            "econ_cpi_surprise_z",
+            "econ_fed_sentiment",
         )
         if cross_domain_econ is not None:
             for key in _ECON_KEYS:
@@ -411,93 +422,155 @@ class CryptoFeatureExtractor:
         XGBoost handles NaN natively.
         """
         supplementary = {
-            "funding_rate", "funding_rate_7d_avg",
-            "oi_change_1d", "oi_change_7d",
-            "funding_term_premium", "funding_annualized_basis", "funding_extreme",
-            "liquidation_risk_score", "post_liquidation_bounce",
-            "implied_vol", "iv_rv_gap",
-            "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
-            "yield_curve_spread", "fed_balance_sheet_change_4w",
-            "m2_growth_rate", "hy_spread_change_4w",
-            "fed_funds_rate", "fed_funds_rate_change_60d",
+            "funding_rate",
+            "funding_rate_7d_avg",
+            "oi_change_1d",
+            "oi_change_7d",
+            "funding_term_premium",
+            "funding_annualized_basis",
+            "funding_extreme",
+            "liquidation_risk_score",
+            "post_liquidation_bounce",
+            "implied_vol",
+            "iv_rv_gap",
+            "vix",
+            "vix_change_7d",
+            "dxy",
+            "yield_10y",
+            "yield_curve",
+            "yield_curve_spread",
+            "fed_balance_sheet_change_4w",
+            "m2_growth_rate",
+            "hy_spread_change_4w",
+            "fed_funds_rate",
+            "fed_funds_rate_change_60d",
             # VRP requires implied vol
-            "vrp_regime", "vrp_zscore", "vrp_momentum",
+            "vrp_regime",
+            "vrp_zscore",
+            "vrp_momentum",
             # Cross-asset requires the other asset's data
-            "btc_eth_spread", "btc_eth_spread_zscore",
+            "btc_eth_spread",
+            "btc_eth_spread_zscore",
             # Contrarian uses OI data
-            "contrarian_signal", "smart_money_indicator",
+            "contrarian_signal",
+            "smart_money_indicator",
             # Fear & Greed requires external API data
-            "fear_greed_index", "fear_greed_change_7d",
+            "fear_greed_index",
+            "fear_greed_change_7d",
             # Options expiry requires options chain or quarterly calendar
-            "days_to_deribit_expiry", "expiry_week_flag", "iv_term_structure_slope",
+            "days_to_deribit_expiry",
+            "expiry_week_flag",
+            "iv_term_structure_slope",
             # IV skew requires implied vol and/or cross-asset IV
-            "iv_skew_25d", "btc_eth_iv_divergence", "iv_term_structure",
+            "iv_skew_25d",
+            "btc_eth_iv_divergence",
+            "iv_term_structure",
             # Options/GEX requires Deribit options chain data
-            "dealer_gamma_net", "gamma_flip_distance",
-            "max_pain_distance", "total_options_oi",
+            "dealer_gamma_net",
+            "gamma_flip_distance",
+            "max_pain_distance",
+            "total_options_oi",
             # Options vega/theta require Deribit options chain data
-            "net_vega", "atm_theta_avg",
+            "net_vega",
+            "atm_theta_avg",
             # HMM regime requires pre-fitted HMMRegimeDetector
-            "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
+            "hmm_regime",
+            "hmm_bull_prob",
+            "hmm_bear_prob",
             # Vol surface requires options chain with per-strike IV
-            "vol_surface_atm_level", "vol_surface_skew",
-            "vol_surface_curvature", "vol_surface_min_variance_moneyness",
+            "vol_surface_atm_level",
+            "vol_surface_skew",
+            "vol_surface_curvature",
+            "vol_surface_min_variance_moneyness",
             "vol_surface_smile_width",
             # eSSVI requires ≥2 expiry slices
-            "vol_surface_term_slope", "vol_surface_power_law_gamma",
+            "vol_surface_term_slope",
+            "vol_surface_power_law_gamma",
             "vol_surface_vol_of_vol",
             # Implied skewness requires SVI params
             "implied_skewness_25d",
             # Liquidity features depend on volume quality
-            "amihud_illiquidity_20d", "amihud_illiquidity_60d",
-            "roll_spread_20d", "roll_spread_60d",
+            "amihud_illiquidity_20d",
+            "amihud_illiquidity_60d",
+            "roll_spread_20d",
+            "roll_spread_60d",
             # Network health requires Coin Metrics API data
-            "nvt_ratio", "mvrv_zscore", "active_addresses_change_7d",
-            "realized_cap_change_30d", "supply_active_pct",
+            "nvt_ratio",
+            "mvrv_zscore",
+            "active_addresses_change_7d",
+            "realized_cap_change_30d",
+            "supply_active_pct",
             # Exchange flows require CryptoQuant API data
-            "exchange_reserve_change_pct", "exchange_netflow_ratio",
-            "exchange_inflow_zscore_7d", "miner_outflow_zscore_7d",
+            "exchange_reserve_change_pct",
+            "exchange_netflow_ratio",
+            "exchange_inflow_zscore_7d",
+            "miner_outflow_zscore_7d",
             "exchange_whale_ratio",
             # FOMC sentiment requires local text files
-            "fomc_hawkish_score", "fomc_surprise_delta",
+            "fomc_hawkish_score",
+            "fomc_surprise_delta",
             # News sentiment requires CryptoCompare News API
-            "news_sentiment_score", "news_sentiment_volume",
+            "news_sentiment_score",
+            "news_sentiment_volume",
             # LLM signals require Claude API
-            "llm_news_sentiment", "llm_news_confidence", "llm_event_count",
-            "llm_regime_risk_on", "llm_regime_risk_off",
-            "llm_regime_regulatory_fear", "llm_regime_neutral",
-            "llm_event_severity", "llm_event_type_encoded",
+            "llm_news_sentiment",
+            "llm_news_confidence",
+            "llm_event_count",
+            "llm_regime_risk_on",
+            "llm_regime_risk_off",
+            "llm_regime_regulatory_fear",
+            "llm_regime_neutral",
+            "llm_event_severity",
+            "llm_event_type_encoded",
             "llm_event_recency_hours",
-            "llm_social_sentiment", "llm_social_momentum",
+            "llm_social_sentiment",
+            "llm_social_momentum",
             # DeFi liquidity requires DeFi Llama API data
-            "stablecoin_supply_change_7d", "stablecoin_supply_zscore_30d",
-            "eth_tvl_change_7d", "stablecoin_tvl_ratio",
+            "stablecoin_supply_change_7d",
+            "stablecoin_supply_zscore_30d",
+            "eth_tvl_change_7d",
+            "stablecoin_tvl_ratio",
             # On-chain requires Blockchain.com API data (BTC only)
-            "hash_rate_change_30d", "mempool_size_zscore_7d", "tx_count_change_7d",
+            "hash_rate_change_30d",
+            "mempool_size_zscore_7d",
+            "tx_count_change_7d",
             # Social sentiment requires CryptoCompare social API
-            "reddit_engagement_ratio", "social_volume_change_pct",
+            "reddit_engagement_ratio",
+            "social_volume_change_pct",
             "social_sentiment_composite",
             # Adverse selection requires trade fill analysis
             "adverse_selection_5m",
             # Dollar bar features require aggregated bar data
-            "dollar_bar_duration_var", "dollar_bar_volume_clock",
-            "dollar_bar_return_autocorr", "dollar_bar_buy_imbalance",
+            "dollar_bar_duration_var",
+            "dollar_bar_volume_clock",
+            "dollar_bar_return_autocorr",
+            "dollar_bar_buy_imbalance",
             # SCOF features require aggregated bar data
-            "scof_autocorr", "dollar_speed", "scof_regime",
+            "scof_autocorr",
+            "dollar_speed",
+            "scof_regime",
             # OCaml DX IPC features require running DX engine
-            "ocaml_vol_regime", "ocaml_vol_percentile",
-            "vol_arb_mean_zscore", "vol_arb_net_skew",
+            "ocaml_vol_regime",
+            "ocaml_vol_percentile",
+            "vol_arb_mean_zscore",
+            "vol_arb_net_skew",
             # Logit diffusion requires sufficient close price history
-            "logit_sigma", "logit_jump_intensity",
-            "logit_total_vol", "logit_post_jump",
+            "logit_sigma",
+            "logit_jump_intensity",
+            "logit_total_vol",
+            "logit_post_jump",
             # Cross-domain economics signals (require economics domain)
-            "econ_rate_momentum", "econ_yield_spread_change",
-            "econ_inflation_momentum", "econ_hawkish_prob",
-            "econ_cpi_surprise_z", "econ_fed_sentiment",
+            "econ_rate_momentum",
+            "econ_yield_spread_change",
+            "econ_inflation_momentum",
+            "econ_hawkish_prob",
+            "econ_cpi_surprise_z",
+            "econ_fed_sentiment",
             # Bar portion uses OHLCV but grouped with supplementary
             "bar_portion",
             # Cat 6: Calendar & seasonality (require external data or calendar)
-            "days_to_us_holiday", "days_to_btc_futures_expiry",
+            "days_to_us_holiday",
+            "days_to_btc_futures_expiry",
             "cross_asset_stress_flag",
         }
         return [n for n in self.feature_names() if n not in supplementary]
@@ -506,113 +579,207 @@ class CryptoFeatureExtractor:
         """Return dict of all features set to NaN."""
         names = [
             # Momentum
-            "ret_1h", "ret_4h", "ret_1d", "ret_3d",
-            "ret_7d", "ret_14d", "ret_30d", "ret_90d",
+            "ret_1h",
+            "ret_4h",
+            "ret_1d",
+            "ret_3d",
+            "ret_7d",
+            "ret_14d",
+            "ret_30d",
+            "ret_90d",
             # Volatility
-            "vol_1d", "vol_7d", "vol_30d", "vol_90d",
-            "vol_of_vol", "parkinson_vol",
+            "vol_1d",
+            "vol_7d",
+            "vol_30d",
+            "vol_90d",
+            "vol_of_vol",
+            "parkinson_vol",
             # Volume
-            "vol_ratio_1d", "vol_ratio_7d", "vol_trend", "relative_volume",
+            "vol_ratio_1d",
+            "vol_ratio_7d",
+            "vol_trend",
+            "relative_volume",
             # Contract-specific
-            "moneyness", "tte_days", "norm_distance", "iv_rv_gap",
+            "moneyness",
+            "tte_days",
+            "norm_distance",
+            "iv_rv_gap",
             # Regime
-            "rsi_14", "trend_strength", "drawdown_from_ath",
+            "rsi_14",
+            "trend_strength",
+            "drawdown_from_ath",
             # RV ratio (Item 2.5)
-            "rv_ratio", "norm_momentum", "rv_regime",
+            "rv_ratio",
+            "norm_momentum",
+            "rv_regime",
             # Calendar
-            "hour_sin", "dow_sin", "month_sin",
+            "hour_sin",
+            "dow_sin",
+            "month_sin",
             # Microstructure (151 Trading Strategies)
-            "ibs", "return_skewness", "sma_cross",
+            "ibs",
+            "return_skewness",
+            "sma_cross",
             # Market microstructure (execution-layer adapted)
-            "micro_kyle_lambda", "micro_kyle_lambda_zscore",
-            "micro_hawkes_intensity", "micro_hawkes_branching",
-            "micro_trade_imbalance", "micro_spread_info_share",
-            "micro_vpin", "micro_order_flow_toxicity",
+            "micro_kyle_lambda",
+            "micro_kyle_lambda_zscore",
+            "micro_hawkes_intensity",
+            "micro_hawkes_branching",
+            "micro_trade_imbalance",
+            "micro_spread_info_share",
+            "micro_vpin",
+            "micro_order_flow_toxicity",
             # Derivatives
-            "funding_rate", "funding_rate_7d_avg",
-            "oi_change_1d", "oi_change_7d",
-            "funding_term_premium", "funding_annualized_basis", "funding_extreme",
+            "funding_rate",
+            "funding_rate_7d_avg",
+            "oi_change_1d",
+            "oi_change_7d",
+            "funding_term_premium",
+            "funding_annualized_basis",
+            "funding_extreme",
             # Liquidation
-            "liquidation_risk_score", "post_liquidation_bounce",
+            "liquidation_risk_score",
+            "post_liquidation_bounce",
             # Implied vol
             "implied_vol",
             # Macro
-            "vix", "vix_change_7d", "dxy", "yield_10y", "yield_curve",
-            "yield_curve_spread", "fed_balance_sheet_change_4w",
-            "m2_growth_rate", "hy_spread_change_4w",
-            "fed_funds_rate", "fed_funds_rate_change_60d",
+            "vix",
+            "vix_change_7d",
+            "dxy",
+            "yield_10y",
+            "yield_curve",
+            "yield_curve_spread",
+            "fed_balance_sheet_change_4w",
+            "m2_growth_rate",
+            "hy_spread_change_4w",
+            "fed_funds_rate",
+            "fed_funds_rate_change_60d",
             # VRP (volatility risk premium)
-            "vrp_regime", "vrp_zscore", "vrp_momentum",
+            "vrp_regime",
+            "vrp_zscore",
+            "vrp_momentum",
             # Event calendar
-            "days_to_fomc", "is_fomc_week", "days_to_cpi", "post_fomc_hours",
-            "hours_to_fomc", "is_fomc_day",
+            "days_to_fomc",
+            "is_fomc_week",
+            "days_to_cpi",
+            "post_fomc_hours",
+            "hours_to_fomc",
+            "is_fomc_day",
             # Cross-asset
-            "btc_eth_spread", "btc_eth_spread_zscore",
+            "btc_eth_spread",
+            "btc_eth_spread_zscore",
             # Support/Resistance
-            "pivot_distance", "donchian_position",
+            "pivot_distance",
+            "donchian_position",
             # Contrarian
-            "contrarian_signal", "smart_money_indicator",
+            "contrarian_signal",
+            "smart_money_indicator",
             # Fear & Greed
-            "fear_greed_index", "fear_greed_change_7d",
+            "fear_greed_index",
+            "fear_greed_change_7d",
             # Options expiry (Phase 2B)
-            "days_to_deribit_expiry", "expiry_week_flag", "iv_term_structure_slope",
+            "days_to_deribit_expiry",
+            "expiry_week_flag",
+            "iv_term_structure_slope",
             # IV skew (Phase 2D)
-            "iv_skew_25d", "btc_eth_iv_divergence", "iv_term_structure",
+            "iv_skew_25d",
+            "btc_eth_iv_divergence",
+            "iv_term_structure",
             # Options/GEX (Phase 2A)
-            "dealer_gamma_net", "gamma_flip_distance",
-            "max_pain_distance", "total_options_oi",
+            "dealer_gamma_net",
+            "gamma_flip_distance",
+            "max_pain_distance",
+            "total_options_oi",
             # Options vega/theta (dealer exposure)
-            "net_vega", "atm_theta_avg",
+            "net_vega",
+            "atm_theta_avg",
             # HMM Regime (Phase 2C)
-            "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
+            "hmm_regime",
+            "hmm_bull_prob",
+            "hmm_bear_prob",
             # Entropy (Phase 3C)
-            "entropy_returns_20d", "entropy_volume_20d", "renyi_entropy_q2",
+            "entropy_returns_20d",
+            "entropy_volume_20d",
+            "renyi_entropy_q2",
             # Vol surface (SVI)
-            "vol_surface_atm_level", "vol_surface_skew",
-            "vol_surface_curvature", "vol_surface_min_variance_moneyness",
+            "vol_surface_atm_level",
+            "vol_surface_skew",
+            "vol_surface_curvature",
+            "vol_surface_min_variance_moneyness",
             "vol_surface_smile_width",
             # eSSVI surface (Hendriks & Martini 2019)
-            "vol_surface_term_slope", "vol_surface_power_law_gamma",
+            "vol_surface_term_slope",
+            "vol_surface_power_law_gamma",
             "vol_surface_vol_of_vol",
             # Implied skewness (SVI 25-delta)
             "implied_skewness_25d",
             # CUSUM structural break
-            "cusum_pos", "cusum_neg", "cusum_break_count",
-            "cusum_time_since_break_pct", "cusum_max_stat",
+            "cusum_pos",
+            "cusum_neg",
+            "cusum_break_count",
+            "cusum_time_since_break_pct",
+            "cusum_max_stat",
             # Liquidity (Amihud + Roll)
-            "amihud_illiquidity_20d", "amihud_illiquidity_60d",
-            "roll_spread_20d", "roll_spread_60d",
+            "amihud_illiquidity_20d",
+            "amihud_illiquidity_60d",
+            "roll_spread_20d",
+            "roll_spread_60d",
             # Realized measures (Barndorff-Nielsen)
-            "realized_vol", "realized_kernel", "bipower_var",
-            "jump_ratio", "jump_detected",
+            "realized_vol",
+            "realized_kernel",
+            "bipower_var",
+            "jump_ratio",
+            "jump_detected",
             # Network health (Coin Metrics)
-            "nvt_ratio", "mvrv_zscore", "active_addresses_change_7d",
-            "realized_cap_change_30d", "supply_active_pct",
+            "nvt_ratio",
+            "mvrv_zscore",
+            "active_addresses_change_7d",
+            "realized_cap_change_30d",
+            "supply_active_pct",
             # Exchange flows (CryptoQuant)
-            "exchange_reserve_change_pct", "exchange_netflow_ratio",
-            "exchange_inflow_zscore_7d", "miner_outflow_zscore_7d",
+            "exchange_reserve_change_pct",
+            "exchange_netflow_ratio",
+            "exchange_inflow_zscore_7d",
+            "miner_outflow_zscore_7d",
             "exchange_whale_ratio",
             # Seasonality (Ante 2021, Bitcoin inefficiency)
-            "hour_cos", "dow_cos", "month_cos",
-            "hour_return_zscore", "dow_return_zscore", "month_return_zscore",
+            "hour_cos",
+            "dow_cos",
+            "month_cos",
+            "hour_return_zscore",
+            "dow_return_zscore",
+            "month_return_zscore",
             # FOMC sentiment (from meeting minutes text analysis)
-            "fomc_hawkish_score", "fomc_surprise_delta",
+            "fomc_hawkish_score",
+            "fomc_surprise_delta",
             # News sentiment (CryptoCompare News API headline scoring)
-            "news_sentiment_score", "news_sentiment_volume",
+            "news_sentiment_score",
+            "news_sentiment_volume",
             # LLM signals (Claude API structured analysis + narrative regime)
-            "llm_news_sentiment", "llm_news_confidence", "llm_event_count",
-            "llm_regime_risk_on", "llm_regime_risk_off",
-            "llm_regime_regulatory_fear", "llm_regime_neutral",
-            "llm_event_severity", "llm_event_type_encoded",
+            "llm_news_sentiment",
+            "llm_news_confidence",
+            "llm_event_count",
+            "llm_regime_risk_on",
+            "llm_regime_risk_off",
+            "llm_regime_regulatory_fear",
+            "llm_regime_neutral",
+            "llm_event_severity",
+            "llm_event_type_encoded",
             "llm_event_recency_hours",
-            "llm_social_sentiment", "llm_social_momentum",
+            "llm_social_sentiment",
+            "llm_social_momentum",
             # DeFi liquidity (DeFi Llama stablecoin supply + TVL)
-            "stablecoin_supply_change_7d", "stablecoin_supply_zscore_30d",
-            "eth_tvl_change_7d", "stablecoin_tvl_ratio",
+            "stablecoin_supply_change_7d",
+            "stablecoin_supply_zscore_30d",
+            "eth_tvl_change_7d",
+            "stablecoin_tvl_ratio",
             # On-chain (Blockchain.com — BTC only)
-            "hash_rate_change_30d", "mempool_size_zscore_7d", "tx_count_change_7d",
+            "hash_rate_change_30d",
+            "mempool_size_zscore_7d",
+            "tx_count_change_7d",
             # Social sentiment (CryptoCompare social stats)
-            "reddit_engagement_ratio", "social_volume_change_pct",
+            "reddit_engagement_ratio",
+            "social_volume_change_pct",
             "social_sentiment_composite",
             # Adverse selection (rolling 5m fill quality)
             "adverse_selection_5m",
@@ -642,22 +809,22 @@ class CryptoFeatureExtractor:
             # Bar Portion (Stoikov 2024, Item 5.5)
             "bar_portion",
             # Cat 6: Calendar & Seasonality Signals
-            "hour_utc_22_to_24",      # BTC intraday seasonality (6.3)
-            "hour_of_week",            # Continuous 0-167 encoding (6.3)
-            "logit_price",             # Log-odds transform of close (6.5)
-            "logit_return",            # First-diff of logit prices (6.5)
-            "days_to_month_end",       # Turn-of-month effect (6.6)
-            "days_to_us_holiday",      # Pre-holiday drift (6.7)
-            "btc_at_5d_high",          # BTC at 5-day max flag (6.7)
+            "hour_utc_22_to_24",  # BTC intraday seasonality (6.3)
+            "hour_of_week",  # Continuous 0-167 encoding (6.3)
+            "logit_price",  # Log-odds transform of close (6.5)
+            "logit_return",  # First-diff of logit prices (6.5)
+            "days_to_month_end",  # Turn-of-month effect (6.6)
+            "days_to_us_holiday",  # Pre-holiday drift (6.7)
+            "btc_at_5d_high",  # BTC at 5-day max flag (6.7)
             "days_to_btc_futures_expiry",  # CME BTC futures last Friday (6.7)
-            "cross_asset_stress_flag", # Multi-asset stress reversal (6.10)
+            "cross_asset_stress_flag",  # Multi-asset stress reversal (6.10)
             # SCOF + Dollar Speed (Cat 15.1)
-            "scof_autocorr",           # Lag-1 autocorr of buy_volume_pct
-            "dollar_speed",            # Avg $/sec in volume time
-            "scof_regime",             # 0=low, 1=normal, 2=high
+            "scof_autocorr",  # Lag-1 autocorr of buy_volume_pct
+            "dollar_speed",  # Avg $/sec in volume time
+            "scof_regime",  # 0=low, 1=normal, 2=high
             # Momentum Speed Mixing (Cat 14.4)
-            "momentum_blend_3m_12m",   # Weighted 3M+12M momentum, regime-tilted
-            "momentum_speed_regime",   # 0=slow(12M), 1=mixed, 2=fast(3M)
+            "momentum_blend_3m_12m",  # Weighted 3M+12M momentum, regime-tilted
+            "momentum_speed_regime",  # 0=slow(12M), 1=mixed, 2=fast(3M)
         ]
         return {n: float("nan") for n in names}
 
@@ -672,8 +839,14 @@ class CryptoFeatureExtractor:
         # Map feature name to day-count; _bars() scales to bar-count
         # for the configured interval (e.g., 7 days → 168 bars at 1h).
         lookbacks_days: dict[str, float] = {
-            "ret_1h": 1 / 24, "ret_4h": 4 / 24, "ret_1d": 1, "ret_3d": 3,
-            "ret_7d": 7, "ret_14d": 14, "ret_30d": 30, "ret_90d": 90,
+            "ret_1h": 1 / 24,
+            "ret_4h": 4 / 24,
+            "ret_1d": 1,
+            "ret_3d": 3,
+            "ret_7d": 7,
+            "ret_14d": 14,
+            "ret_30d": 30,
+            "ret_90d": 90,
         }
 
         for name, days in lookbacks_days.items():
@@ -686,7 +859,10 @@ class CryptoFeatureExtractor:
         return features
 
     def _volatility_features(
-        self, close: np.ndarray, high: np.ndarray, low: np.ndarray,
+        self,
+        close: np.ndarray,
+        high: np.ndarray,
+        low: np.ndarray,
     ) -> dict[str, float]:
         """Realized vol and Parkinson estimator."""
         features: dict[str, float] = {}
@@ -715,9 +891,7 @@ class CryptoFeatureExtractor:
         b7_p = self._bars(7)
         if len(high) >= b7_p:
             hl_ratio = np.log(high[-b7_p:] / np.maximum(low[-b7_p:], 1e-10))
-            features["parkinson_vol"] = float(
-                np.sqrt(np.mean(hl_ratio**2) / (4 * math.log(2)))
-            )
+            features["parkinson_vol"] = float(np.sqrt(np.mean(hl_ratio**2) / (4 * math.log(2))))
         else:
             features["parkinson_vol"] = float("nan")
 
@@ -737,12 +911,8 @@ class CryptoFeatureExtractor:
             avg_30 = np.mean(volume[-b30:]) if n >= b30 else np.mean(volume)
             current_vol = volume[-1]
 
-            features["vol_ratio_1d"] = (
-                float(current_vol / avg_7) if avg_7 > 0 else float("nan")
-            )
-            features["vol_ratio_7d"] = (
-                float(avg_7 / avg_30) if avg_30 > 0 else float("nan")
-            )
+            features["vol_ratio_1d"] = float(current_vol / avg_7) if avg_7 > 0 else float("nan")
+            features["vol_ratio_7d"] = float(avg_7 / avg_30) if avg_30 > 0 else float("nan")
 
             # Volume trend: slope of last 7 days
             if n >= b7:
@@ -761,12 +931,14 @@ class CryptoFeatureExtractor:
                 float(current_vol / avg_90) if avg_90 > 0 else float("nan")
             )
         else:
-            features.update({
-                "vol_ratio_1d": float("nan"),
-                "vol_ratio_7d": float("nan"),
-                "vol_trend": float("nan"),
-                "relative_volume": float("nan"),
-            })
+            features.update(
+                {
+                    "vol_ratio_1d": float("nan"),
+                    "vol_ratio_7d": float("nan"),
+                    "vol_trend": float("nan"),
+                    "relative_volume": float("nan"),
+                }
+            )
 
         return features
 
@@ -826,7 +998,7 @@ class CryptoFeatureExtractor:
 
         # RSI(14 days)
         if n >= b14 + 1:
-            deltas = np.diff(close[-(b14 + 1):])
+            deltas = np.diff(close[-(b14 + 1) :])
             gains = np.maximum(deltas, 0)
             losses = np.maximum(-deltas, 0)
             avg_gain = np.mean(gains)
@@ -935,9 +1107,7 @@ class CryptoFeatureExtractor:
                 features["funding_annualized_basis"] = funding_rate * 3.0 * 365.0
 
                 # Extreme flag: |funding| > 0.1%/8h = cascade risk
-                features["funding_extreme"] = (
-                    1.0 if abs(funding_rate) > 0.001 else 0.0
-                )
+                features["funding_extreme"] = 1.0 if abs(funding_rate) > 0.001 else 0.0
 
         if open_interest is not None and not open_interest.empty:
             as_of_ts = _ensure_ts(as_of, open_interest["timestamp"])
@@ -954,7 +1124,8 @@ class CryptoFeatureExtractor:
         return features
 
     def _liquidation_features(
-        self, prior_features: dict[str, float],
+        self,
+        prior_features: dict[str, float],
     ) -> dict[str, float]:
         """Liquidation cascade indicator features (Phase 1D).
 
@@ -975,9 +1146,7 @@ class CryptoFeatureExtractor:
 
         # Only compute if at least one input is available
         if not (
-            math.isnan(funding_extreme)
-            and math.isnan(oi_change_7d)
-            and math.isnan(vol_ratio_1d)
+            math.isnan(funding_extreme) and math.isnan(oi_change_7d) and math.isnan(vol_ratio_1d)
         ):
             score = 0.0
             if not math.isnan(funding_extreme) and funding_extreme > 0.5:
@@ -1103,7 +1272,10 @@ class CryptoFeatureExtractor:
         return features
 
     def _microstructure_features(
-        self, close: np.ndarray, high: np.ndarray, low: np.ndarray,
+        self,
+        close: np.ndarray,
+        high: np.ndarray,
+        low: np.ndarray,
     ) -> dict[str, float]:
         """Microstructure features from 151 Trading Strategies.
 
@@ -1132,13 +1304,11 @@ class CryptoFeatureExtractor:
         # Return skewness: rolling 20-day skewness
         b20 = self._bars(20)
         if n >= b20 + 1:
-            log_returns = np.diff(np.log(close[-(b20 + 1):]))
+            log_returns = np.diff(np.log(close[-(b20 + 1) :]))
             mean_r = np.mean(log_returns)
             std_r = np.std(log_returns)
             if std_r > 1e-10:
-                features["return_skewness"] = float(
-                    np.mean(((log_returns - mean_r) / std_r) ** 3)
-                )
+                features["return_skewness"] = float(np.mean(((log_returns - mean_r) / std_r) ** 3))
 
         # SMA cross: SMA(50d) vs SMA(200d) — binary trend regime
         b50 = self._bars(50)
@@ -1289,7 +1459,8 @@ class CryptoFeatureExtractor:
                     r_self = math.log(close[idx] / close[idx_prev]) if close[idx_prev] > 0 else 0.0
                     r_cross = (
                         math.log(ca_close[idx] / ca_close[idx_prev])
-                        if ca_close[idx_prev] > 0 else 0.0
+                        if ca_close[idx_prev] > 0
+                        else 0.0
                     )
                     spreads.append(r_self - r_cross)
 
@@ -1403,9 +1574,7 @@ class CryptoFeatureExtractor:
 
         # Contrarian signal: mean_reversion * max(0, volume_spike) * max(0, oi_growth)
         # Only fires when there's a volume overreaction AND new money entering
-        features["contrarian_signal"] = (
-            mean_rev_score * max(0.0, vol_spike) * max(0.0, oi_growth)
-        )
+        features["contrarian_signal"] = mean_rev_score * max(0.0, vol_spike) * max(0.0, oi_growth)
 
         # Smart money indicator:
         # OI up + price down = accumulation (positive = bullish)
@@ -1418,8 +1587,13 @@ class CryptoFeatureExtractor:
                 oi_change = float(oi["oi"].iloc[-1]) - float(oi["oi"].iloc[-2])
                 # Positive when OI rises and price falls (accumulation)
                 # Negative when OI falls and price rises (distribution)
-                features["smart_money_indicator"] = -price_change * oi_change / max(
-                    abs(close[-2]) * max(abs(float(oi["oi"].iloc[-2])), 1.0), 1e-10,
+                features["smart_money_indicator"] = (
+                    -price_change
+                    * oi_change
+                    / max(
+                        abs(close[-2]) * max(abs(float(oi["oi"].iloc[-2])), 1.0),
+                        1e-10,
+                    )
                 )
 
         return features
@@ -1535,7 +1709,8 @@ class CryptoFeatureExtractor:
             # Fallback: compute from standard quarterly expiry cycle
             next_q = self._next_quarterly_expiry(as_of)
             features["days_to_deribit_expiry"] = max(
-                0.0, (next_q - as_of).total_seconds() / 86400.0,
+                0.0,
+                (next_q - as_of).total_seconds() / 86400.0,
             )
 
         # --- Expiry week flag ---
@@ -1605,11 +1780,7 @@ class CryptoFeatureExtractor:
         # --- IV term structure (IV / RV90d) ---
         if implied_vol is not None:
             vol_90d = vol_features.get("vol_90d")
-            if (
-                vol_90d is not None
-                and not math.isnan(vol_90d)
-                and vol_90d > 1e-10
-            ):
+            if vol_90d is not None and not math.isnan(vol_90d) and vol_90d > 1e-10:
                 features["iv_term_structure"] = implied_vol / vol_90d
 
         return features
@@ -1655,9 +1826,7 @@ class CryptoFeatureExtractor:
 
         # --- dealer_gamma_net ---
         net_gamma = latest.get("net_gamma")
-        if net_gamma is not None and not (
-            isinstance(net_gamma, float) and math.isnan(net_gamma)
-        ):
+        if net_gamma is not None and not (isinstance(net_gamma, float) and math.isnan(net_gamma)):
             features["dealer_gamma_net"] = float(net_gamma)
 
         # --- max_pain_distance ---
@@ -1678,9 +1847,7 @@ class CryptoFeatureExtractor:
 
         # --- total_options_oi ---
         total_oi = latest.get("total_oi")
-        if total_oi is not None and not (
-            isinstance(total_oi, float) and math.isnan(total_oi)
-        ):
+        if total_oi is not None and not (isinstance(total_oi, float) and math.isnan(total_oi)):
             oi_val = float(total_oi)
             if oi_val > 0:
                 features["total_options_oi"] = math.log(oi_val)
@@ -1721,7 +1888,9 @@ class CryptoFeatureExtractor:
         return features
 
     def _entropy_features(
-        self, close: np.ndarray, volume: np.ndarray,
+        self,
+        close: np.ndarray,
+        volume: np.ndarray,
     ) -> dict[str, float]:
         """Shannon and Renyi entropy features over 20-day distributions (Phase 3C).
 
@@ -1762,7 +1931,7 @@ class CryptoFeatureExtractor:
             return features
 
         # --- 20 daily log-returns ---
-        log_returns = np.diff(np.log(close[-(  _MIN_BARS + 1):]))  # shape: (20,)
+        log_returns = np.diff(np.log(close[-(_MIN_BARS + 1) :]))  # shape: (20,)
         if np.any(~np.isfinite(log_returns)):
             return features
 
@@ -1778,7 +1947,7 @@ class CryptoFeatureExtractor:
 
             # --- renyi_entropy_q2 (Renyi q=2, collision entropy) ---
             # H_2 = -log(sum(p_i^2)) / log(n_bins)
-            sum_p2 = float(np.sum(probs_r ** 2))
+            sum_p2 = float(np.sum(probs_r**2))
             if sum_p2 > 0:
                 features["renyi_entropy_q2"] = -math.log(sum_p2) / _LOG_N_BINS
 
@@ -1905,12 +2074,14 @@ class CryptoFeatureExtractor:
                     except (TypeError, ValueError):
                         pass
 
-            points.append(VolPoint(
-                strike=strike_f,
-                tte_years=tte,
-                iv=iv_f,
-                log_moneyness=log_m,
-            ))
+            points.append(
+                VolPoint(
+                    strike=strike_f,
+                    tte_years=tte,
+                    iv=iv_f,
+                    log_moneyness=log_m,
+                )
+            )
 
         fitter = VolSurfaceFitter()
         params = fitter.fit(points, spot=current_price)
@@ -1932,7 +2103,10 @@ class CryptoFeatureExtractor:
         return result
 
     def _cusum_features(
-        self, close: np.ndarray, threshold: float = 0.15, drift: float = 0.5,
+        self,
+        close: np.ndarray,
+        threshold: float = 0.15,
+        drift: float = 0.5,
     ) -> dict[str, float]:
         """CUSUM structural break features from historical close prices.
 
@@ -2011,7 +2185,9 @@ class CryptoFeatureExtractor:
         return features
 
     def _liquidity_features(
-        self, close: np.ndarray, volume: np.ndarray,
+        self,
+        close: np.ndarray,
+        volume: np.ndarray,
     ) -> dict[str, float]:
         """Amihud illiquidity and Roll spread features.
 
@@ -2302,10 +2478,14 @@ class CryptoFeatureExtractor:
             }
         return {
             "news_sentiment_score": getattr(
-                news_sentiment, "news_sentiment_score", nan,
+                news_sentiment,
+                "news_sentiment_score",
+                nan,
             ),
             "news_sentiment_volume": getattr(
-                news_sentiment, "news_sentiment_volume", nan,
+                news_sentiment,
+                "news_sentiment_volume",
+                nan,
             ),
         }
 
@@ -2350,7 +2530,9 @@ class CryptoFeatureExtractor:
             "llm_regime_risk_on": getattr(llm_signals, "regime_risk_on", nan),
             "llm_regime_risk_off": getattr(llm_signals, "regime_risk_off", nan),
             "llm_regime_regulatory_fear": getattr(
-                llm_signals, "regime_regulatory_fear", nan,
+                llm_signals,
+                "regime_regulatory_fear",
+                nan,
             ),
             "llm_regime_neutral": getattr(llm_signals, "regime_neutral", nan),
             "llm_event_severity": getattr(llm_signals, "event_severity", nan),
@@ -2396,16 +2578,16 @@ class CryptoFeatureExtractor:
             if not s.empty and col in s.columns:
                 vals = s[col].values
                 if len(vals) > b7 and vals[-b7 - 1] > 0:
-                    features["stablecoin_supply_change_7d"] = (
-                        (vals[-1] - vals[-b7 - 1]) / vals[-b7 - 1]
-                    )
+                    features["stablecoin_supply_change_7d"] = (vals[-1] - vals[-b7 - 1]) / vals[
+                        -b7 - 1
+                    ]
                 if len(vals) > b30:
                     window = vals[-b30:]
                     std = float(np.std(window))
                     if std > 1e-10:
                         features["stablecoin_supply_zscore_30d"] = (
-                            (float(vals[-1]) - float(np.mean(window))) / std
-                        )
+                            float(vals[-1]) - float(np.mean(window))
+                        ) / std
 
         # TVL features
         tvl_df = defi_data.get("tvl")
@@ -2419,9 +2601,7 @@ class CryptoFeatureExtractor:
                 vals = t[col].values
                 latest_tvl = float(vals[-1])
                 if len(vals) > b7 and vals[-b7 - 1] > 0:
-                    features["eth_tvl_change_7d"] = (
-                        (vals[-1] - vals[-b7 - 1]) / vals[-b7 - 1]
-                    )
+                    features["eth_tvl_change_7d"] = (vals[-1] - vals[-b7 - 1]) / vals[-b7 - 1]
 
         # Ratio: supply / TVL
         if supply_df is not None and not supply_df.empty:
@@ -2519,10 +2699,14 @@ class CryptoFeatureExtractor:
         return {
             "reddit_engagement_ratio": engagement,
             "social_volume_change_pct": getattr(
-                social_sentiment, "social_volume_change_pct", nan,
+                social_sentiment,
+                "social_volume_change_pct",
+                nan,
             ),
             "social_sentiment_composite": getattr(
-                social_sentiment, "overall_sentiment", nan,
+                social_sentiment,
+                "overall_sentiment",
+                nan,
             ),
         }
 
@@ -2568,8 +2752,10 @@ class CryptoFeatureExtractor:
             ]
 
             dt = (
-                1 / 24 if self._interval == "1h"
-                else 1.0 / (24 / 4) if self._interval == "4h"
+                1 / 24
+                if self._interval == "1h"
+                else 1.0 / (24 / 4)
+                if self._interval == "4h"
                 else 1.0
             )
             calibrator = LogitDiffusionCalibrator()
@@ -2590,8 +2776,15 @@ class CryptoFeatureExtractor:
 
     # US market holidays (month, day) for pre-holiday drift detection
     _US_HOLIDAYS = [
-        (1, 1), (1, 20), (2, 17), (5, 26), (6, 19),
-        (7, 4), (9, 1), (11, 27), (12, 25),
+        (1, 1),
+        (1, 20),
+        (2, 17),
+        (5, 26),
+        (6, 19),
+        (7, 4),
+        (9, 1),
+        (11, 27),
+        (12, 25),
     ]
 
     def _cat6_calendar_features(
@@ -2649,6 +2842,7 @@ class CryptoFeatureExtractor:
 
         # 6.6: Turn-of-month effect (long at close of last day → exit 3rd day)
         import calendar as cal_mod
+
         _, last_day = cal_mod.monthrange(as_of.year, as_of.month)
         features["days_to_month_end"] = float(last_day - as_of.day)
 
@@ -2670,7 +2864,8 @@ class CryptoFeatureExtractor:
         # When 2+ risk-on assets decline or safe-haven rises, flag stress
         if macro is not None:
             features["cross_asset_stress_flag"] = self._cross_asset_stress(
-                macro, as_of,
+                macro,
+                as_of,
             )
 
         return features
@@ -2679,6 +2874,7 @@ class CryptoFeatureExtractor:
     def _days_to_next_us_holiday(as_of: datetime) -> int | None:
         """Days until next US market holiday."""
         from datetime import date
+
         today = as_of.date() if hasattr(as_of, "date") else as_of
         best = None
         for month, day in CryptoFeatureExtractor._US_HOLIDAYS:
@@ -2698,6 +2894,7 @@ class CryptoFeatureExtractor:
         """Days to next CME BTC futures expiry (last Friday of month)."""
         from datetime import date
         from datetime import timedelta as td
+
         today = as_of.date() if hasattr(as_of, "date") else as_of
         import calendar as cal_mod
 
@@ -2750,7 +2947,10 @@ class CryptoFeatureExtractor:
         hy = MacroDataProvider.latest_value(macro, "BAMLH0A0HYM2", as_of)
         if hy is not None:
             hy_arr = MacroDataProvider.series_array(
-                macro, "BAMLH0A0HYM2", as_of, 30,
+                macro,
+                "BAMLH0A0HYM2",
+                as_of,
+                30,
             )
             if hy_arr is not None and len(hy_arr) >= 5:
                 hy_mean = float(np.mean(hy_arr))
@@ -2760,7 +2960,9 @@ class CryptoFeatureExtractor:
         return 1.0 if stress_count >= 2 else 0.0
 
     def _momentum_blend_features(
-        self, close: np.ndarray, macro: dict | None,
+        self,
+        close: np.ndarray,
+        macro: dict | None,
     ) -> dict[str, float]:
         """Dual-speed momentum blend with regime tilt (Cat 14.4).
 
@@ -2792,7 +2994,7 @@ class CryptoFeatureExtractor:
 
         # 30-day realized vol for regime
         b30 = self._bars(30)
-        log_rets = np.diff(np.log(close[-b30 - 1:]))
+        log_rets = np.diff(np.log(close[-b30 - 1 :]))
         rvol = float(np.std(log_rets)) if len(log_rets) > 1 else 0.0
 
         if rvol < 0.02:

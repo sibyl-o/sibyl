@@ -116,15 +116,11 @@ class TestBuildConfig:
         assert config.risk.bankroll_cents == 500_000
 
     def test_strategy_config(self):
-        config = _build_config({
-            "strategy": {"directional": {"min_edge_cents": 10}}
-        })
+        config = _build_config({"strategy": {"directional": {"min_edge_cents": 10}}})
         assert config.strategies.directional.min_edge_cents == 10
 
     def test_domain_config(self):
-        config = _build_config({
-            "domains": {"nfl": {"enabled": True, "model_dir": "/models/nfl"}}
-        })
+        config = _build_config({"domains": {"nfl": {"enabled": True, "model_dir": "/models/nfl"}}})
         assert "nfl" in config.domains
         assert config.domains["nfl"].model_dir == "/models/nfl"
 

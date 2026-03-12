@@ -40,14 +40,16 @@ def prices_df():
     prices = base_price * np.cumprod(1 + returns)
 
     timestamps = [datetime(2024, 1, 1, tzinfo=UTC) + timedelta(days=i) for i in range(n)]
-    return pd.DataFrame({
-        "timestamp": timestamps,
-        "open": prices * (1 - rng.uniform(0, 0.01, n)),
-        "high": prices * (1 + rng.uniform(0, 0.02, n)),
-        "low": prices * (1 - rng.uniform(0, 0.02, n)),
-        "close": prices,
-        "volume": rng.uniform(1e6, 1e8, n),
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": timestamps,
+            "open": prices * (1 - rng.uniform(0, 0.01, n)),
+            "high": prices * (1 + rng.uniform(0, 0.02, n)),
+            "low": prices * (1 - rng.uniform(0, 0.02, n)),
+            "close": prices,
+            "volume": rng.uniform(1e6, 1e8, n),
+        }
+    )
 
 
 @pytest.fixture
@@ -69,14 +71,16 @@ def meta():
 @pytest.fixture
 def options_chain_df():
     """Sample options chain DataFrame."""
-    return pd.DataFrame({
-        "timestamp": [datetime(2024, 6, 15, tzinfo=UTC)],
-        "total_oi": [5_000_000_000.0],
-        "max_pain_strike": [52000.0],
-        "net_gamma": [150.0],
-        "put_call_oi_ratio": [0.85],
-        "nearest_expiry": [datetime(2024, 6, 28, 8, 0, 0, tzinfo=UTC)],
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": [datetime(2024, 6, 15, tzinfo=UTC)],
+            "total_oi": [5_000_000_000.0],
+            "max_pain_strike": [52000.0],
+            "net_gamma": [150.0],
+            "put_call_oi_ratio": [0.85],
+            "nearest_expiry": [datetime(2024, 6, 28, 8, 0, 0, tzinfo=UTC)],
+        }
+    )
 
 
 # ── 2A: Options Fetcher ──────────────────────────────
@@ -207,15 +211,23 @@ class TestGEXFeatures:
         as_of = datetime(2024, 6, 15, tzinfo=UTC)
         features = extractor.extract(prices_df, meta, as_of)
 
-        for f in ["dealer_gamma_net", "gamma_flip_distance",
-                   "max_pain_distance", "total_options_oi"]:
+        for f in [
+            "dealer_gamma_net",
+            "gamma_flip_distance",
+            "max_pain_distance",
+            "total_options_oi",
+        ]:
             assert math.isnan(features[f]), f"{f} should be NaN without options data"
 
     def test_gex_in_supplementary_set(self, extractor):
         """GEX features should be supplementary (not core)."""
         core = set(extractor.core_feature_names())
-        for f in ["dealer_gamma_net", "gamma_flip_distance",
-                   "max_pain_distance", "total_options_oi"]:
+        for f in [
+            "dealer_gamma_net",
+            "gamma_flip_distance",
+            "max_pain_distance",
+            "total_options_oi",
+        ]:
             assert f not in core, f"{f} should not be core"
 
     def test_gex_max_pain_positive_distance(self, extractor, prices_df, meta):
@@ -223,14 +235,16 @@ class TestGEXFeatures:
         as_of = datetime(2024, 6, 15, tzinfo=UTC)
         spot = float(prices_df[prices_df["timestamp"] <= as_of]["close"].iloc[-1])
         # Set max pain above spot
-        oc = pd.DataFrame({
-            "timestamp": [as_of],
-            "total_oi": [1e9],
-            "max_pain_strike": [spot * 1.1],  # 10% above
-            "net_gamma": [100.0],
-            "put_call_oi_ratio": [0.8],
-            "nearest_expiry": [as_of + timedelta(days=7)],
-        })
+        oc = pd.DataFrame(
+            {
+                "timestamp": [as_of],
+                "total_oi": [1e9],
+                "max_pain_strike": [spot * 1.1],  # 10% above
+                "net_gamma": [100.0],
+                "put_call_oi_ratio": [0.8],
+                "nearest_expiry": [as_of + timedelta(days=7)],
+            }
+        )
         features = extractor.extract(prices_df, meta, as_of, options_chain=oc)
         assert features["max_pain_distance"] > 0
 
@@ -238,14 +252,16 @@ class TestGEXFeatures:
         """When max pain < spot, distance should be negative."""
         as_of = datetime(2024, 6, 15, tzinfo=UTC)
         spot = float(prices_df[prices_df["timestamp"] <= as_of]["close"].iloc[-1])
-        oc = pd.DataFrame({
-            "timestamp": [as_of],
-            "total_oi": [1e9],
-            "max_pain_strike": [spot * 0.9],  # 10% below
-            "net_gamma": [-50.0],
-            "put_call_oi_ratio": [1.2],
-            "nearest_expiry": [as_of + timedelta(days=7)],
-        })
+        oc = pd.DataFrame(
+            {
+                "timestamp": [as_of],
+                "total_oi": [1e9],
+                "max_pain_strike": [spot * 0.9],  # 10% below
+                "net_gamma": [-50.0],
+                "put_call_oi_ratio": [1.2],
+                "nearest_expiry": [as_of + timedelta(days=7)],
+            }
+        )
         features = extractor.extract(prices_df, meta, as_of, options_chain=oc)
         assert features["max_pain_distance"] < 0
 
@@ -294,8 +310,9 @@ class TestOptionsExpiryFeatures:
         features = extractor.extract(prices_df, meta, as_of)
 
         # Should be computable from realized vol (no external data needed)
-        if not math.isnan(features.get("vol_7d", float("nan"))) and \
-           not math.isnan(features.get("vol_30d", float("nan"))):
+        if not math.isnan(features.get("vol_7d", float("nan"))) and not math.isnan(
+            features.get("vol_30d", float("nan"))
+        ):
             assert not math.isnan(features["iv_term_structure_slope"])
 
     def test_expiry_features_in_supplementary(self, extractor):
@@ -313,6 +330,7 @@ class TestHMMRegimeDetector:
 
     def test_importable(self):
         from sibyl.learning.hmm_regime import HMMRegimeDetector
+
         assert HMMRegimeDetector is not None
 
     def test_unfitted_predict_returns_nan(self):
@@ -503,7 +521,9 @@ class TestIVSkewFeatures:
         """IV skew features should compute when IV and cross-asset IV provided."""
         as_of = datetime(2024, 6, 15, tzinfo=UTC)
         features = extractor.extract(
-            prices_df, meta, as_of,
+            prices_df,
+            meta,
+            as_of,
             implied_vol=0.65,
             cross_asset_iv=0.75,
         )
@@ -533,7 +553,9 @@ class TestIVSkewFeatures:
         """btc_eth_iv_divergence > 0 when this asset's IV exceeds cross-asset."""
         as_of = datetime(2024, 6, 15, tzinfo=UTC)
         features = extractor.extract(
-            prices_df, meta, as_of,
+            prices_df,
+            meta,
+            as_of,
             implied_vol=0.80,
             cross_asset_iv=0.60,
         )
@@ -543,7 +565,9 @@ class TestIVSkewFeatures:
         """iv_term_structure > 1 when implied vol exceeds 90d realized vol."""
         as_of = datetime(2024, 6, 15, tzinfo=UTC)
         features = extractor.extract(
-            prices_df, meta, as_of,
+            prices_df,
+            meta,
+            as_of,
             implied_vol=0.90,  # Very high IV
         )
         # vol_90d from test data is typically ~0.02-0.03 (daily), so IV/RV >> 1
@@ -572,14 +596,22 @@ class TestPhase2FeatureIntegration:
         names = extractor.feature_names()
         phase2 = [
             # 2A: GEX
-            "dealer_gamma_net", "gamma_flip_distance",
-            "max_pain_distance", "total_options_oi",
+            "dealer_gamma_net",
+            "gamma_flip_distance",
+            "max_pain_distance",
+            "total_options_oi",
             # 2B: Options expiry
-            "days_to_deribit_expiry", "expiry_week_flag", "iv_term_structure_slope",
+            "days_to_deribit_expiry",
+            "expiry_week_flag",
+            "iv_term_structure_slope",
             # 2C: HMM regime
-            "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
+            "hmm_regime",
+            "hmm_bull_prob",
+            "hmm_bear_prob",
             # 2D: IV skew
-            "iv_skew_25d", "btc_eth_iv_divergence", "iv_term_structure",
+            "iv_skew_25d",
+            "btc_eth_iv_divergence",
+            "iv_term_structure",
         ]
         for f in phase2:
             assert f in names, f"Missing feature: {f}"
@@ -588,11 +620,19 @@ class TestPhase2FeatureIntegration:
         """All Phase 2 features should be supplementary."""
         core = set(extractor.core_feature_names())
         phase2 = {
-            "dealer_gamma_net", "gamma_flip_distance",
-            "max_pain_distance", "total_options_oi",
-            "days_to_deribit_expiry", "expiry_week_flag", "iv_term_structure_slope",
-            "hmm_regime", "hmm_bull_prob", "hmm_bear_prob",
-            "iv_skew_25d", "btc_eth_iv_divergence", "iv_term_structure",
+            "dealer_gamma_net",
+            "gamma_flip_distance",
+            "max_pain_distance",
+            "total_options_oi",
+            "days_to_deribit_expiry",
+            "expiry_week_flag",
+            "iv_term_structure_slope",
+            "hmm_regime",
+            "hmm_bull_prob",
+            "hmm_bear_prob",
+            "iv_skew_25d",
+            "btc_eth_iv_divergence",
+            "iv_term_structure",
         }
         assert core.isdisjoint(phase2), f"Phase 2 features in core: {core & phase2}"
 
@@ -620,7 +660,9 @@ class TestPhase2FeatureIntegration:
         hmm_result = {"hmm_regime": 0.0, "hmm_bull_prob": 0.8, "hmm_bear_prob": 0.1}
 
         features = extractor.extract(
-            prices_df, meta, as_of,
+            prices_df,
+            meta,
+            as_of,
             implied_vol=0.65,
             cross_asset_iv=0.70,
             options_chain=options_chain_df,

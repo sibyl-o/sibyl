@@ -78,7 +78,7 @@ class TestGetWeights:
         # Weights should be decreasing in absolute value
         abs_w = np.abs(w)
         for i in range(1, len(w)):
-            assert abs_w[i] < abs_w[i - 1], f"Weight at {i} not smaller than {i-1}"
+            assert abs_w[i] < abs_w[i - 1], f"Weight at {i} not smaller than {i - 1}"
 
     def test_weights_first_two_signs(self) -> None:
         """Frac-diff: w_0 > 0 and w_1 < 0 for any d in (0, 1].
@@ -400,18 +400,14 @@ class TestSaveLoad:
 class TestStatsmodelsFallback:
     def test_fallback_returns_valid_pvalue(self) -> None:
         """Fallback autocorrelation-based _adf_pvalue returns value in [0, 1]."""
-        with patch(
-            "sibyl.domains.crypto.features.frac_diff._HAS_STATSMODELS", False
-        ):
+        with patch("sibyl.domains.crypto.features.frac_diff._HAS_STATSMODELS", False):
             series = _random_walk(200)
             pval = _adf_pvalue(series)
             assert 0.0 <= pval <= 1.0
 
     def test_fallback_random_walk_is_high(self) -> None:
         """Fallback detects random walk as non-stationary (high p)."""
-        with patch(
-            "sibyl.domains.crypto.features.frac_diff._HAS_STATSMODELS", False
-        ):
+        with patch("sibyl.domains.crypto.features.frac_diff._HAS_STATSMODELS", False):
             rw = _random_walk(500)
             pval = _adf_pvalue(rw)
             # Random walk has high autocorrelation → high p-value in fallback
@@ -419,9 +415,7 @@ class TestStatsmodelsFallback:
 
     def test_fallback_white_noise_is_low(self) -> None:
         """Fallback detects white noise as stationary (low p)."""
-        with patch(
-            "sibyl.domains.crypto.features.frac_diff._HAS_STATSMODELS", False
-        ):
+        with patch("sibyl.domains.crypto.features.frac_diff._HAS_STATSMODELS", False):
             rng = np.random.default_rng(99)
             # Use purely i.i.d. noise — zero autocorrelation
             noise = rng.standard_normal(500)
@@ -431,9 +425,7 @@ class TestStatsmodelsFallback:
 
     def test_fit_with_fallback_produces_d_values(self) -> None:
         """fit() with statsmodels fallback still produces valid d_values."""
-        with patch(
-            "sibyl.domains.crypto.features.frac_diff._HAS_STATSMODELS", False
-        ):
+        with patch("sibyl.domains.crypto.features.frac_diff._HAS_STATSMODELS", False):
             fd = FractionalDifferentiator(features=["drawdown_from_ath"], window=10)
             df = _make_df({"drawdown_from_ath": _random_walk(200)})
             fd.fit(df)

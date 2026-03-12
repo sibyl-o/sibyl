@@ -163,8 +163,8 @@ def test_composite_tilt_in_range(overlay: CalendarOverlay) -> None:
     # Test across several dates — tilt must always be in [-1, 1]
     dates = [
         datetime(2026, 1, 28, 18, 0, tzinfo=UTC),  # near FOMC
-        datetime(2026, 1, 1, 0, 0, tzinfo=UTC),     # New Year's Day
-        datetime(2026, 7, 15, 12, 0, tzinfo=UTC),   # mid-summer
+        datetime(2026, 1, 1, 0, 0, tzinfo=UTC),  # New Year's Day
+        datetime(2026, 7, 15, 12, 0, tzinfo=UTC),  # mid-summer
         datetime(2026, 12, 24, 23, 30, tzinfo=UTC),  # pre-Christmas, Asia open
     ]
     for dt in dates:

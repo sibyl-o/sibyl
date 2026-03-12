@@ -116,7 +116,11 @@ class BAWPricer:
         return _norm_cdf(d1)
 
     def price_call(
-        self, S: float, K: float, T: float, sigma: float,
+        self,
+        S: float,
+        K: float,
+        T: float,
+        sigma: float,
         r: float | None = None,
     ) -> BAWResult:
         """Price an American call option using BAW approximation.
@@ -159,7 +163,7 @@ class BAWPricer:
         N_val = 2 * (r) / (sigma**2)  # b = r for non-dividend case
         K_val = 1 - math.exp(-r * T)
 
-        q2 = (-(N_val - 1) + math.sqrt((N_val - 1)**2 + 4 * M / K_val)) / 2
+        q2 = (-(N_val - 1) + math.sqrt((N_val - 1) ** 2 + 4 * M / K_val)) / 2
 
         # Find critical price S* via Newton-Raphson
         # Initial guess: S* = K + some premium
@@ -246,9 +250,7 @@ class BAWPricer:
                 return 0.99 if S > target else 0.01
 
             sqrt_T = math.sqrt(T)
-            d2 = (
-                math.log(S / target) + (self._r - 0.5 * sigma**2) * T
-            ) / (sigma * sqrt_T)
+            d2 = (math.log(S / target) + (self._r - 0.5 * sigma**2) * T) / (sigma * sqrt_T)
             euro_prob = _norm_cdf(d2)
 
             # Adjust for early exercise premium

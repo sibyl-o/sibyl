@@ -38,9 +38,14 @@ _OFFICER_ACRONYMS_RE = re.compile(
     r"\b(ceo|cfo|coo|cto|cso|cmo|cro|evp|svp)\b",
     re.IGNORECASE,
 )
-_OFFICER_PHRASES = frozenset({
-    "chief", "president", "executive vice president", "senior vice president",
-})
+_OFFICER_PHRASES = frozenset(
+    {
+        "chief",
+        "president",
+        "executive vice president",
+        "senior vice president",
+    }
+)
 _DIRECTOR_KEYWORDS = frozenset({"director", "board"})
 
 
@@ -163,7 +168,9 @@ class InsiderClusterDetector:
             logger.debug(
                 "Insufficient buy transactions for cluster detection "
                 "(ticker=%s, n_buys=%d, min_insiders=%d)",
-                ticker, len(buys), self.min_insiders,
+                ticker,
+                len(buys),
+                self.min_insiders,
             )
             return []
 
@@ -210,7 +217,10 @@ class InsiderClusterDetector:
             total_value = sum(m["value"] for m in seen.values())
             n_insiders = len(seen)
             score = self._compute_cluster_score(
-                n_insiders, total_value, has_officer, has_director,
+                n_insiders,
+                total_value,
+                has_officer,
+                has_director,
             )
 
             event = ClusterEvent(
@@ -229,7 +239,10 @@ class InsiderClusterDetector:
         clusters = self._deduplicate(candidates)
         logger.info(
             "Detected %d cluster(s) for ticker=%s (window=%dd, min=%d insiders)",
-            len(clusters), ticker, self.window_days, self.min_insiders,
+            len(clusters),
+            ticker,
+            self.window_days,
+            self.min_insiders,
         )
         return clusters
 
@@ -274,7 +287,8 @@ class InsiderClusterDetector:
         results.sort(key=lambda x: x[1], reverse=True)
         logger.info(
             "Ranked %d/%d tickers with insider clusters",
-            len(results), len(ticker_txns),
+            len(results),
+            len(ticker_txns),
         )
         return results
 
@@ -333,12 +347,14 @@ class InsiderClusterDetector:
             except ValueError:
                 logger.debug("Skipping transaction with bad date: %r", date_str)
                 continue
-            result.append({
-                "dt": dt,
-                "name": t.get("insider_name", "Unknown"),
-                "title": t.get("title", ""),
-                "value": float(t.get("value", 0.0)),
-            })
+            result.append(
+                {
+                    "dt": dt,
+                    "name": t.get("insider_name", "Unknown"),
+                    "title": t.get("title", ""),
+                    "value": float(t.get("value", 0.0)),
+                }
+            )
         return result
 
     @staticmethod

@@ -29,16 +29,18 @@ class TestAmericanToProb:
 
 @pytest.fixture()
 def sample_odds_df() -> pd.DataFrame:
-    return pd.DataFrame({
-        "game_id": [1001],
-        "home_team": ["NYY"],
-        "away_team": ["BOS"],
-        "season": [2025],
-        "open_ml": [-130.0],
-        "current_ml": [-150.0],
-        "open_total": [8.5],
-        "current_total": [9.0],
-    })
+    return pd.DataFrame(
+        {
+            "game_id": [1001],
+            "home_team": ["NYY"],
+            "away_team": ["BOS"],
+            "season": [2025],
+            "open_ml": [-130.0],
+            "current_ml": [-150.0],
+            "open_total": [8.5],
+            "current_total": [9.0],
+        }
+    )
 
 
 @pytest.fixture()
@@ -56,8 +58,14 @@ class TestMarketFeatureExtractor:
         ext = MarketFeatureExtractor()
         features = ext.extract(sample_game, sample_odds_df)
         assert set(features.keys()) == {
-            "opening_line", "current_line", "line_movement", "line_movement_pct",
-            "opening_total", "current_total", "total_movement", "implied_home_prob",
+            "opening_line",
+            "current_line",
+            "line_movement",
+            "line_movement_pct",
+            "opening_total",
+            "current_total",
+            "total_movement",
+            "implied_home_prob",
         }
 
     def test_opening_line(self, sample_odds_df, sample_game):
@@ -117,44 +125,50 @@ class TestMarketFeatureExtractor:
 
     def test_fallback_matching_by_team(self):
         """When game_id is absent, match by home_team + away_team + season."""
-        odds = pd.DataFrame({
-            "home_team": ["NYY"],
-            "away_team": ["BOS"],
-            "season": [2025],
-            "open_ml": [-110.0],
-            "current_ml": [-115.0],
-            "open_total": [8.0],
-            "current_total": [8.0],
-        })
+        odds = pd.DataFrame(
+            {
+                "home_team": ["NYY"],
+                "away_team": ["BOS"],
+                "season": [2025],
+                "open_ml": [-110.0],
+                "current_ml": [-115.0],
+                "open_total": [8.0],
+                "current_total": [8.0],
+            }
+        )
         game = {"home_team": "NYY", "away_team": "BOS", "season": 2025}
         ext = MarketFeatureExtractor()
         features = ext.extract(game, odds)
         assert features["opening_line"] == pytest.approx(-110.0)
 
     def test_game_not_in_odds_returns_nan(self, sample_game):
-        odds = pd.DataFrame({
-            "game_id": [9999],
-            "home_team": ["LAD"],
-            "away_team": ["SFG"],
-            "season": [2025],
-            "open_ml": [-120.0],
-            "current_ml": [-125.0],
-            "open_total": [8.5],
-            "current_total": [8.5],
-        })
+        odds = pd.DataFrame(
+            {
+                "game_id": [9999],
+                "home_team": ["LAD"],
+                "away_team": ["SFG"],
+                "season": [2025],
+                "open_ml": [-120.0],
+                "current_ml": [-125.0],
+                "open_total": [8.5],
+                "current_total": [8.5],
+            }
+        )
         ext = MarketFeatureExtractor()
         features = ext.extract(sample_game, odds)
         for val in features.values():
             assert val is None or math.isnan(val)
 
     def test_positive_moneyline_implied_prob(self):
-        odds = pd.DataFrame({
-            "game_id": [1],
-            "open_ml": [130.0],
-            "current_ml": [120.0],
-            "open_total": [9.0],
-            "current_total": [9.0],
-        })
+        odds = pd.DataFrame(
+            {
+                "game_id": [1],
+                "open_ml": [130.0],
+                "current_ml": [120.0],
+                "open_total": [9.0],
+                "current_total": [9.0],
+            }
+        )
         game = {"game_id": 1}
         ext = MarketFeatureExtractor()
         features = ext.extract(game, odds)

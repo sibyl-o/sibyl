@@ -71,7 +71,9 @@ class TestFlashCrashTriggersKillSwitch:
             detector.update_spread(10.0)  # Spread blows out: 10 > 2 * 2 = 4
 
         # Detector should be in cooldown after CRITICAL
-        assert detector.in_cooldown(), "Expected flash crash cooldown after price spike + spread blowout"
+        assert detector.in_cooldown(), (
+            "Expected flash crash cooldown after price spike + spread blowout"
+        )
 
         # Now check_signal should be blocked
         signal = make_signal()
@@ -290,6 +292,4 @@ class TestVPINGateBlocks:
         if not math.isnan(vpin.vpin):
             signal = make_signal()
             result = rm.check_signal(signal)
-            assert result.approved, (
-                f"Balanced flow should pass VPIN gate (vpin={vpin.vpin:.3f})"
-            )
+            assert result.approved, f"Balanced flow should pass VPIN gate (vpin={vpin.vpin:.3f})"

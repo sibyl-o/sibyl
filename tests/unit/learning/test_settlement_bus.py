@@ -83,6 +83,7 @@ class TestSettlementBus:
 
 class _ListSubscriber:
     """Test subscriber that appends events to a list."""
+
     def __init__(self, store: list[SettlementEvent]):
         self._store = store
 
@@ -92,5 +93,6 @@ class _ListSubscriber:
 
 class _ExplodingSubscriber:
     """Test subscriber that always raises."""
+
     def on_settlement(self, event: SettlementEvent) -> None:
         raise RuntimeError("boom")

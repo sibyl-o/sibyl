@@ -81,7 +81,9 @@ class TestEconomicsPipelineFlow:
 
     @pytest.mark.parametrize("contract_id", CONTRACT_IDS)
     def test_parse_and_predict(
-        self, parser: EconomicsContractParser, model: EconomicsPredictionModel,
+        self,
+        parser: EconomicsContractParser,
+        model: EconomicsPredictionModel,
         contract_id: str,
     ) -> None:
         """Full pipeline: parse contract → predict → valid probability."""
@@ -89,7 +91,8 @@ class TestEconomicsPipelineFlow:
         metadata = parser.parse(contract_id)
 
         prob = model.predict(
-            contract_id, metadata,
+            contract_id,
+            metadata,
             macro=SAMPLE_MACRO,
             as_of=datetime(2026, 2, 15, tzinfo=UTC),
         )
@@ -99,13 +102,16 @@ class TestEconomicsPipelineFlow:
 
     @pytest.mark.parametrize("contract_id", CONTRACT_IDS)
     def test_predict_full_schema(
-        self, parser: EconomicsContractParser, model: EconomicsPredictionModel,
+        self,
+        parser: EconomicsContractParser,
+        model: EconomicsPredictionModel,
         contract_id: str,
     ) -> None:
         """predict_full() returns dict with required keys."""
         metadata = parser.parse(contract_id)
         result = model.predict_full(
-            contract_id, metadata,
+            contract_id,
+            metadata,
             macro=SAMPLE_MACRO,
             as_of=datetime(2026, 2, 15, tzinfo=UTC),
         )
@@ -123,7 +129,8 @@ class TestEconomicsFeatureExtraction:
 
     def test_extract_returns_dict(self, extractor: EconomicsFeatureExtractor) -> None:
         features = extractor.extract(
-            SAMPLE_MACRO, datetime(2026, 2, 15, tzinfo=UTC),
+            SAMPLE_MACRO,
+            datetime(2026, 2, 15, tzinfo=UTC),
         )
         assert isinstance(features, dict)
         assert len(features) > 0
@@ -131,18 +138,24 @@ class TestEconomicsFeatureExtraction:
     def test_core_features_present(self, extractor: EconomicsFeatureExtractor) -> None:
         """Core features from FRED data should always be present."""
         features = extractor.extract(
-            SAMPLE_MACRO, datetime(2026, 2, 15, tzinfo=UTC),
+            SAMPLE_MACRO,
+            datetime(2026, 2, 15, tzinfo=UTC),
         )
         core_keys = [
-            "fed_funds_rate", "yield_10y", "yield_2y", "yield_curve",
-            "vix", "days_to_fomc",
+            "fed_funds_rate",
+            "yield_10y",
+            "yield_2y",
+            "yield_curve",
+            "vix",
+            "days_to_fomc",
         ]
         for key in core_keys:
             assert key in features, f"Missing core feature: {key}"
 
     def test_features_are_numeric(self, extractor: EconomicsFeatureExtractor) -> None:
         features = extractor.extract(
-            SAMPLE_MACRO, datetime(2026, 2, 15, tzinfo=UTC),
+            SAMPLE_MACRO,
+            datetime(2026, 2, 15, tzinfo=UTC),
         )
         for key, val in features.items():
             assert isinstance(val, (int, float)), f"{key} is {type(val)}, not numeric"
@@ -172,7 +185,8 @@ class TestEconomicsContractParsing:
         assert not parser.can_handle("NFL-KC-DEN")
 
     def test_bracket_contract_with_threshold(
-        self, parser: EconomicsContractParser,
+        self,
+        parser: EconomicsContractParser,
     ) -> None:
         """CPI bracket contract with threshold is parsed correctly."""
         meta = parser.parse("KXCPI-26FEB-T3.5")
@@ -184,14 +198,17 @@ class TestEconomicsSettlementBusIntegration:
     """Test online Bayesian updating via SettlementBus."""
 
     def test_model_caches_features_at_prediction_time(
-        self, parser: EconomicsContractParser, model: EconomicsPredictionModel,
+        self,
+        parser: EconomicsContractParser,
+        model: EconomicsPredictionModel,
     ) -> None:
         """After predict(), features are cached for settlement-time updates."""
         contract_id = "KXCPI-26FEB"
         metadata = parser.parse(contract_id)
 
         model.predict(
-            contract_id, metadata,
+            contract_id,
+            metadata,
             macro=SAMPLE_MACRO,
             as_of=datetime(2026, 2, 15, tzinfo=UTC),
         )

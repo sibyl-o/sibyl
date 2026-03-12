@@ -21,6 +21,7 @@ class TestRFEStabilityResult:
         """Available from sibyl.learning top-level import."""
         from sibyl.learning import RFEStabilityResult as R
         from sibyl.learning import RFEStabilitySelector as S
+
         assert R is RFEStabilityResult
         assert S is RFEStabilitySelector
 
@@ -87,7 +88,9 @@ class TestRFEStabilitySelector:
         feature_names = [f"f{i}" for i in range(5)]
 
         selector = RFEStabilitySelector(
-            n_bootstrap=3, random_state=42, **_FAST_KWARGS,
+            n_bootstrap=3,
+            random_state=42,
+            **_FAST_KWARGS,
         )
         result = selector.run(X, y, feature_names)
 
@@ -104,7 +107,9 @@ class TestRFEStabilitySelector:
         feature_names = [f"f{i}" for i in range(4)]
 
         selector = RFEStabilitySelector(
-            n_bootstrap=3, random_state=42, **_FAST_KWARGS,
+            n_bootstrap=3,
+            random_state=42,
+            **_FAST_KWARGS,
         )
         result = selector.run(X, y, feature_names, sample_weight=weights)
         assert isinstance(result, RFEStabilityResult)
@@ -136,12 +141,16 @@ class TestRFEStabilitySelector:
         feature_names = [f"f{i}" for i in range(5)]
 
         selector1 = RFEStabilitySelector(
-            n_bootstrap=3, random_state=123, **_FAST_KWARGS,
+            n_bootstrap=3,
+            random_state=123,
+            **_FAST_KWARGS,
         )
         result1 = selector1.run(X, y, feature_names)
 
         selector2 = RFEStabilitySelector(
-            n_bootstrap=3, random_state=123, **_FAST_KWARGS,
+            n_bootstrap=3,
+            random_state=123,
+            **_FAST_KWARGS,
         )
         result2 = selector2.run(X, y, feature_names)
 

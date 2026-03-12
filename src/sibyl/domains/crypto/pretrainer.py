@@ -136,8 +136,12 @@ class MaskedAutoencoderPretrainer:
             logger.warning("Too few sequences for pretraining: %d", n_seq)
             return None
 
-        logger.info("MAE pretraining: %d sequences, %d features, lookback=%d",
-                     n_seq, len(feature_cols), self._lookback)
+        logger.info(
+            "MAE pretraining: %d sequences, %d features, lookback=%d",
+            n_seq,
+            len(feature_cols),
+            self._lookback,
+        )
 
         # Replace NaN with 0 for pretraining
         X = np.nan_to_num(X, nan=0.0)
@@ -193,7 +197,10 @@ class MaskedAutoencoderPretrainer:
             if epoch % 10 == 0 or epochs_no_improve >= self._patience:
                 logger.info(
                     "MAE epoch %d/%d: loss=%.6f (best=%.6f)",
-                    epoch + 1, self._n_epochs, avg_loss, best_loss,
+                    epoch + 1,
+                    self._n_epochs,
+                    avg_loss,
+                    best_loss,
                 )
 
             if epochs_no_improve >= self._patience:
@@ -205,7 +212,8 @@ class MaskedAutoencoderPretrainer:
         output_dir.mkdir(parents=True, exist_ok=True)
         encoder_path = output_dir / "pretrained_encoder.pt"
         torch.save(best_state, encoder_path)
-        logger.info("MAE encoder saved to %s (loss=%.6f, %d epochs)",
-                     encoder_path, best_loss, epoch + 1)
+        logger.info(
+            "MAE encoder saved to %s (loss=%.6f, %d epochs)", encoder_path, best_loss, epoch + 1
+        )
 
         return encoder_path

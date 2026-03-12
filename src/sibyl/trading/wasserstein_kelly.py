@@ -53,9 +53,7 @@ def wasserstein_kelly(p: float, c: float, radius: float) -> float:
     if p_worst <= c:
         return 0.0
 
-    kl = p_worst * math.log(p_worst / c) + (1 - p_worst) * math.log(
-        (1 - p_worst) / (1 - c)
-    )
+    kl = p_worst * math.log(p_worst / c) + (1 - p_worst) * math.log((1 - p_worst) / (1 - c))
     normalizer = -math.log(c)
 
     if normalizer < 1e-9:

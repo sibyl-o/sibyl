@@ -271,8 +271,15 @@ class TestSummary:
         s = est.summary()
         assert s["fitted"] is True
         expected_keys = {
-            "fitted", "shape", "scale", "threshold",
-            "n_exceedances", "n_total", "var_95", "cvar_95", "cvar_99",
+            "fitted",
+            "shape",
+            "scale",
+            "threshold",
+            "n_exceedances",
+            "n_total",
+            "var_95",
+            "cvar_95",
+            "cvar_99",
         }
         assert set(s.keys()) == expected_keys
         assert s["var_95"] > 0
@@ -297,6 +304,7 @@ class TestShapeWarning:
         with caplog.at_level(logging.WARNING, logger="sibyl.risk.tail_risk"):
             # Force a degenerate fit by patching genpareto.fit
             from unittest.mock import patch
+
             with patch("sibyl.risk.tail_risk.genpareto.fit", return_value=(1.5, 0.0, 0.01)):
                 est.fit([-0.05 * i for i in range(1, 51)])
         assert est._fitted is True
@@ -419,7 +427,9 @@ class TestCVaRGateUpdate:
     def test_update_trims_to_window(self):
         """update() respects window_days config."""
         config = TailRiskConfig(
-            window_days=30, min_observations=10, threshold_quantile=0.70,
+            window_days=30,
+            min_observations=10,
+            threshold_quantile=0.70,
         )
         gate = CVaRGate(config=config)
         # Pass 200 returns but window is 30 -- only last 30 used

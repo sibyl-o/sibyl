@@ -41,21 +41,15 @@ class TestRegimeTacticsConfig:
             RegimeTacticsConfig(bear_min_edge_mult=0.0)
 
     def test_kelly_scale_above_one_rejected(self):
-        with pytest.raises(
-            ValueError, match="bull_kelly_scale must be in"
-        ):
+        with pytest.raises(ValueError, match="bull_kelly_scale must be in"):
             RegimeTacticsConfig(bull_kelly_scale=1.5)
 
     def test_kelly_scale_zero_rejected(self):
-        with pytest.raises(
-            ValueError, match="bear_kelly_scale must be in"
-        ):
+        with pytest.raises(ValueError, match="bear_kelly_scale must be in"):
             RegimeTacticsConfig(bear_kelly_scale=0.0)
 
     def test_negative_kelly_scale_rejected(self):
-        with pytest.raises(
-            ValueError, match="neutral_kelly_scale must be in"
-        ):
+        with pytest.raises(ValueError, match="neutral_kelly_scale must be in"):
             RegimeTacticsConfig(neutral_kelly_scale=-0.1)
 
     def test_unknown_regime_mult_validation(self):
@@ -63,9 +57,7 @@ class TestRegimeTacticsConfig:
             RegimeTacticsConfig(unknown_regime_mult=0.0)
 
     def test_unknown_kelly_scale_validation(self):
-        with pytest.raises(
-            ValueError, match="unknown_kelly_scale must be in"
-        ):
+        with pytest.raises(ValueError, match="unknown_kelly_scale must be in"):
             RegimeTacticsConfig(unknown_kelly_scale=1.01)
 
 

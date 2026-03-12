@@ -104,9 +104,8 @@ class NHLEloRatings:
     def regress_to_mean(self) -> None:
         """Regress all ratings toward the mean (call between seasons)."""
         for team in list(self.ratings):
-            self.ratings[team] = (
-                DEFAULT_RATING * SEASON_REGRESSION
-                + self.ratings[team] * (1 - SEASON_REGRESSION)
+            self.ratings[team] = DEFAULT_RATING * SEASON_REGRESSION + self.ratings[team] * (
+                1 - SEASON_REGRESSION
             )
 
     def process_season(

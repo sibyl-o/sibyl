@@ -54,8 +54,7 @@ def _make_macro() -> dict[str, pd.DataFrame]:
 class TestCat6EconomicsFeatureNames:
     def test_new_features_in_names(self, extractor):
         names = extractor.feature_names()
-        for feat in ["fomc_pre_drift_24h", "tnote_2y_roc_12m",
-                      "market_price_of_risk", "lei_proxy"]:
+        for feat in ["fomc_pre_drift_24h", "tnote_2y_roc_12m", "market_price_of_risk", "lei_proxy"]:
             assert feat in names, f"{feat} missing"
 
     def test_feature_count_71(self, extractor):

@@ -15,18 +15,28 @@ class TestInterventionTracker:
         """Intervention older than 7 days gets evaluated."""
         state = SupervisorState()
         old_ts = (datetime.now(UTC) - timedelta(days=10)).isoformat()
-        state.record_intervention(Intervention(
-            timestamp=old_ts,
-            domain="crypto",
-            trigger="refit_accuracy",
-            action="retrain",
-            pre_metrics={"drawdown_pct": 0.10, "win_rate": 0.50},
-        ))
+        state.record_intervention(
+            Intervention(
+                timestamp=old_ts,
+                domain="crypto",
+                trigger="refit_accuracy",
+                action="retrain",
+                pre_metrics={"drawdown_pct": 0.10, "win_rate": 0.50},
+            )
+        )
 
         tracker = InterventionTracker()
-        evaluated = tracker.evaluate_pending(state, {
-            "crypto": {"drawdown_pct": 0.05, "win_rate": 0.55, "equity_cents": 100_000, "trade_count": 20},
-        })
+        evaluated = tracker.evaluate_pending(
+            state,
+            {
+                "crypto": {
+                    "drawdown_pct": 0.05,
+                    "win_rate": 0.55,
+                    "equity_cents": 100_000,
+                    "trade_count": 20,
+                },
+            },
+        )
 
         assert evaluated == 1
         assert state.interventions[0].outcome == "improved"
@@ -35,18 +45,23 @@ class TestInterventionTracker:
         """Intervention less than 7 days old stays pending."""
         state = SupervisorState()
         recent_ts = (datetime.now(UTC) - timedelta(days=2)).isoformat()
-        state.record_intervention(Intervention(
-            timestamp=recent_ts,
-            domain="crypto",
-            trigger="refit_accuracy",
-            action="retrain",
-            pre_metrics={"drawdown_pct": 0.10, "win_rate": 0.50},
-        ))
+        state.record_intervention(
+            Intervention(
+                timestamp=recent_ts,
+                domain="crypto",
+                trigger="refit_accuracy",
+                action="retrain",
+                pre_metrics={"drawdown_pct": 0.10, "win_rate": 0.50},
+            )
+        )
 
         tracker = InterventionTracker()
-        evaluated = tracker.evaluate_pending(state, {
-            "crypto": {"drawdown_pct": 0.05, "win_rate": 0.55},
-        })
+        evaluated = tracker.evaluate_pending(
+            state,
+            {
+                "crypto": {"drawdown_pct": 0.05, "win_rate": 0.55},
+            },
+        )
 
         assert evaluated == 0
         assert state.interventions[0].outcome == "pending"
@@ -55,18 +70,28 @@ class TestInterventionTracker:
         """Worse metrics → 'worsened' outcome."""
         state = SupervisorState()
         old_ts = (datetime.now(UTC) - timedelta(days=10)).isoformat()
-        state.record_intervention(Intervention(
-            timestamp=old_ts,
-            domain="crypto",
-            trigger="refit_accuracy",
-            action="retrain",
-            pre_metrics={"drawdown_pct": 0.05, "win_rate": 0.55},
-        ))
+        state.record_intervention(
+            Intervention(
+                timestamp=old_ts,
+                domain="crypto",
+                trigger="refit_accuracy",
+                action="retrain",
+                pre_metrics={"drawdown_pct": 0.05, "win_rate": 0.55},
+            )
+        )
 
         tracker = InterventionTracker()
-        tracker.evaluate_pending(state, {
-            "crypto": {"drawdown_pct": 0.12, "win_rate": 0.50, "equity_cents": 90_000, "trade_count": 20},
-        })
+        tracker.evaluate_pending(
+            state,
+            {
+                "crypto": {
+                    "drawdown_pct": 0.12,
+                    "win_rate": 0.50,
+                    "equity_cents": 90_000,
+                    "trade_count": 20,
+                },
+            },
+        )
 
         assert state.interventions[0].outcome == "worsened"
 
@@ -74,18 +99,28 @@ class TestInterventionTracker:
         """Similar metrics → 'neutral' outcome."""
         state = SupervisorState()
         old_ts = (datetime.now(UTC) - timedelta(days=10)).isoformat()
-        state.record_intervention(Intervention(
-            timestamp=old_ts,
-            domain="crypto",
-            trigger="refit_accuracy",
-            action="retrain",
-            pre_metrics={"drawdown_pct": 0.10, "win_rate": 0.50},
-        ))
+        state.record_intervention(
+            Intervention(
+                timestamp=old_ts,
+                domain="crypto",
+                trigger="refit_accuracy",
+                action="retrain",
+                pre_metrics={"drawdown_pct": 0.10, "win_rate": 0.50},
+            )
+        )
 
         tracker = InterventionTracker()
-        tracker.evaluate_pending(state, {
-            "crypto": {"drawdown_pct": 0.10, "win_rate": 0.51, "equity_cents": 100_000, "trade_count": 20},
-        })
+        tracker.evaluate_pending(
+            state,
+            {
+                "crypto": {
+                    "drawdown_pct": 0.10,
+                    "win_rate": 0.51,
+                    "equity_cents": 100_000,
+                    "trade_count": 20,
+                },
+            },
+        )
 
         assert state.interventions[0].outcome == "neutral"
 
@@ -93,13 +128,15 @@ class TestInterventionTracker:
         """Domain not in current metrics → 'neutral'."""
         state = SupervisorState()
         old_ts = (datetime.now(UTC) - timedelta(days=10)).isoformat()
-        state.record_intervention(Intervention(
-            timestamp=old_ts,
-            domain="nfl",
-            trigger="refit_accuracy",
-            action="retrain",
-            pre_metrics={"drawdown_pct": 0.05},
-        ))
+        state.record_intervention(
+            Intervention(
+                timestamp=old_ts,
+                domain="nfl",
+                trigger="refit_accuracy",
+                action="retrain",
+                pre_metrics={"drawdown_pct": 0.05},
+            )
+        )
 
         tracker = InterventionTracker()
         tracker.evaluate_pending(state, {})
@@ -121,9 +158,17 @@ class TestInterventionTracker:
         state.record_intervention(iv)
 
         tracker = InterventionTracker()
-        evaluated = tracker.evaluate_pending(state, {
-            "crypto": {"drawdown_pct": 0.20, "win_rate": 0.40, "equity_cents": 80_000, "trade_count": 20},
-        })
+        evaluated = tracker.evaluate_pending(
+            state,
+            {
+                "crypto": {
+                    "drawdown_pct": 0.20,
+                    "win_rate": 0.40,
+                    "equity_cents": 80_000,
+                    "trade_count": 20,
+                },
+            },
+        )
 
         assert evaluated == 0
         assert state.interventions[0].outcome == "improved"  # Unchanged
@@ -131,12 +176,27 @@ class TestInterventionTracker:
     def test_summarize_track_record(self):
         """Track record summary groups by trigger type."""
         interventions = [
-            Intervention(timestamp="t1", domain="crypto", trigger="refit_accuracy",
-                        action="retrain", outcome="improved"),
-            Intervention(timestamp="t2", domain="nfl", trigger="refit_accuracy",
-                        action="retrain", outcome="worsened"),
-            Intervention(timestamp="t3", domain="crypto", trigger="emergency_drawdown",
-                        action="pause", outcome="improved"),
+            Intervention(
+                timestamp="t1",
+                domain="crypto",
+                trigger="refit_accuracy",
+                action="retrain",
+                outcome="improved",
+            ),
+            Intervention(
+                timestamp="t2",
+                domain="nfl",
+                trigger="refit_accuracy",
+                action="retrain",
+                outcome="worsened",
+            ),
+            Intervention(
+                timestamp="t3",
+                domain="crypto",
+                trigger="emergency_drawdown",
+                action="pause",
+                outcome="improved",
+            ),
         ]
         record = InterventionTracker.summarize_track_record(interventions)
 

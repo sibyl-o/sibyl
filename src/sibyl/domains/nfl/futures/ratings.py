@@ -27,8 +27,8 @@ from dataclasses import dataclass, field
 # Elo parameters calibrated to NFL historical data
 DEFAULT_RATING = 1500
 K_FACTOR = 20
-HOME_ADVANTAGE = 48         # ~2.8 point spread / ~57% home win rate
-SEASON_REGRESSION = 1 / 3   # Regress 1/3 toward mean at season boundary
+HOME_ADVANTAGE = 48  # ~2.8 point spread / ~57% home win rate
+SEASON_REGRESSION = 1 / 3  # Regress 1/3 toward mean at season boundary
 
 
 @dataclass
@@ -39,7 +39,7 @@ class GameResult:
     away_team: str
     home_score: int
     away_score: int
-    game_type: str = "REG"   # REG, WC, DIV, CONF, SB
+    game_type: str = "REG"  # REG, WC, DIV, CONF, SB
 
 
 @dataclass
@@ -137,9 +137,8 @@ class EloRatings:
     def regress_to_mean(self) -> None:
         """Regress all ratings toward the mean (call between seasons)."""
         for team in list(self.ratings):
-            self.ratings[team] = (
-                DEFAULT_RATING * SEASON_REGRESSION
-                + self.ratings[team] * (1 - SEASON_REGRESSION)
+            self.ratings[team] = DEFAULT_RATING * SEASON_REGRESSION + self.ratings[team] * (
+                1 - SEASON_REGRESSION
             )
 
     def process_season(

@@ -231,7 +231,9 @@ class TestLiveTraderVPINPriceFeed:
         # Feed symmetric positive/negative changes (balanced flow)
         for i in range(200):
             pc = 2.0 if i % 2 == 0 else -2.0
-            est.update(price_cents=50000 + i, volume=1, side="buy" if pc > 0 else "sell", price_change=pc)
+            est.update(
+                price_cents=50000 + i, volume=1, side="buy" if pc > 0 else "sell", price_change=pc
+            )
 
         vpin = est.vpin
         assert vpin is not None and not (vpin != vpin), f"VPIN should be a number, got {vpin}"
@@ -255,7 +257,9 @@ class TestLiveTraderVPINPriceFeed:
 
         vpin = est.vpin
         assert vpin is not None and not (vpin != vpin), f"VPIN should be a number, got {vpin}"
-        assert vpin < 0.3, f"Regression: VPIN={vpin} still too high (should be ~0 for balanced flow)"
+        assert vpin < 0.3, (
+            f"Regression: VPIN={vpin} still too high (should be ~0 for balanced flow)"
+        )
 
 
 class TestLiveTraderVPINFeed:

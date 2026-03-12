@@ -35,8 +35,23 @@ class TestCityStations:
     """Station mapping coverage."""
 
     def test_all_15_cities(self) -> None:
-        expected = {"ATL", "BOS", "CHI", "DCA", "DEN", "DFW", "DTW",
-                    "LAX", "MIA", "MSP", "NYC", "PHX", "SEA", "SFO", "STL"}
+        expected = {
+            "ATL",
+            "BOS",
+            "CHI",
+            "DCA",
+            "DEN",
+            "DFW",
+            "DTW",
+            "LAX",
+            "MIA",
+            "MSP",
+            "NYC",
+            "PHX",
+            "SEA",
+            "SFO",
+            "STL",
+        }
         assert set(CITY_STATIONS.keys()) == expected
 
     def test_all_stations_are_icao(self) -> None:

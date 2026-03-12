@@ -92,10 +92,11 @@ class SignalCorrelationMonitor:
             report = self.report()
             if report.is_degraded:
                 logger.warning(
-                    "signal_correlation degraded: pearson_r=%.3f brier=%.4f "
-                    "accuracy=%.3f n=%d",
-                    report.pearson_r or 0.0, report.rolling_brier or 0.0,
-                    report.rolling_accuracy or 0.0, report.n_observations,
+                    "signal_correlation degraded: pearson_r=%.3f brier=%.4f accuracy=%.3f n=%d",
+                    report.pearson_r or 0.0,
+                    report.rolling_brier or 0.0,
+                    report.rolling_accuracy or 0.0,
+                    report.n_observations,
                 )
                 self._maybe_alert(report)
 
@@ -226,7 +227,5 @@ def _accuracy(preds: list[float], outcomes: list[float]) -> float | None:
     n = len(preds)
     if n == 0:
         return None
-    correct = sum(
-        1 for p, o in zip(preds, outcomes) if (p >= 0.5) == (o >= 0.5)
-    )
+    correct = sum(1 for p, o in zip(preds, outcomes) if (p >= 0.5) == (o >= 0.5))
     return correct / n

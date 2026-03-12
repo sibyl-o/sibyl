@@ -98,9 +98,7 @@ class TestComputeMeanAbsCorrelation:
         rng = np.random.RandomState(42)
         # Create 5 assets with a common factor
         factor = rng.randn(50)
-        returns = np.column_stack([
-            factor + 0.5 * rng.randn(50) for _ in range(5)
-        ])
+        returns = np.column_stack([factor + 0.5 * rng.randn(50) for _ in range(5)])
         result = compute_mean_abs_correlation(returns, window=50)
         # Should be moderate-to-high due to common factor
         assert 0.3 < result < 1.0
@@ -210,11 +208,13 @@ class TestCorrelationRegimeDetectorHMM:
         # 3 well-separated states: low=0.1, normal=0.45, high=0.85
         model.means_ = np.array([[0.1], [0.45], [0.85]])
         model.covars_ = np.array([[[0.0004]], [[0.0004]], [[0.0004]]])
-        model.transmat_ = np.array([
-            [0.90, 0.05, 0.05],
-            [0.05, 0.90, 0.05],
-            [0.05, 0.05, 0.90],
-        ])
+        model.transmat_ = np.array(
+            [
+                [0.90, 0.05, 0.05],
+                [0.05, 0.90, 0.05],
+                [0.05, 0.05, 0.90],
+            ]
+        )
         model.startprob_ = np.array([1 / 3, 1 / 3, 1 / 3])
 
         det._model = model

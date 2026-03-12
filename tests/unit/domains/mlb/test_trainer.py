@@ -19,6 +19,7 @@ import pytest
 # Synthetic data helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_games_df(n_per_season: int = 10, seasons: list[int] | None = None) -> pd.DataFrame:
     """Create a small synthetic mlb_games DataFrame.
 
@@ -32,22 +33,24 @@ def _make_games_df(n_per_season: int = 10, seasons: list[int] | None = None) -> 
         for i in range(n_per_season):
             home_score = 3 + (i % 5)
             away_score = 2 + ((i + 1) % 4)
-            rows.append({
-                "game_id": gid,
-                "season": season,
-                "game_date": f"{season}-06-{15 + i % 15:02d}",
-                "home_team": "NYY",
-                "away_team": "BOS",
-                "home_score": home_score,
-                "away_score": away_score,
-                "home_starter_id": 100 + i,
-                "away_starter_id": 200 + i,
-                "day_night": "D" if i % 2 == 0 else "N",
-                "doubleheader": "N",
-                "game_number": 1,
-                "series_game_number": (i % 3) + 1,
-                "series_length": 3,
-            })
+            rows.append(
+                {
+                    "game_id": gid,
+                    "season": season,
+                    "game_date": f"{season}-06-{15 + i % 15:02d}",
+                    "home_team": "NYY",
+                    "away_team": "BOS",
+                    "home_score": home_score,
+                    "away_score": away_score,
+                    "home_starter_id": 100 + i,
+                    "away_starter_id": 200 + i,
+                    "day_night": "D" if i % 2 == 0 else "N",
+                    "doubleheader": "N",
+                    "game_number": 1,
+                    "series_game_number": (i % 3) + 1,
+                    "series_length": 3,
+                }
+            )
             gid += 1
     return pd.DataFrame(rows)
 
@@ -95,6 +98,7 @@ class MockDB:
 # Fake XGBoost models
 # ---------------------------------------------------------------------------
 
+
 class FakeXGBModel:
     """Minimal XGBoost model stand-in for unit tests."""
 
@@ -140,6 +144,7 @@ class FakeXGBModule:
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
 
 class TestQueryCompletedGames:
     def test_returns_dataframe(self):
@@ -188,11 +193,13 @@ class TestCreateTargets:
     def test_correct_targets(self):
         from sibyl.domains.mlb.trainer import MLBModelTrainer
 
-        games = pd.DataFrame({
-            "game_id": [1, 2, 3],
-            "home_score": [5, 2, 7],
-            "away_score": [3, 4, 7],
-        })
+        games = pd.DataFrame(
+            {
+                "game_id": [1, 2, 3],
+                "home_score": [5, 2, 7],
+                "away_score": [3, 4, 7],
+            }
+        )
         trainer = MLBModelTrainer(db=MagicMock())
         targets = trainer._create_targets(games)
 
@@ -214,7 +221,10 @@ class TestTemporalSplit:
 
         trainer = MLBModelTrainer(db=MagicMock())
         X_train, X_val, y_train, y_val = trainer._temporal_split(
-            features, targets, games_df, val_season=2024,
+            features,
+            targets,
+            games_df,
+            val_season=2024,
         )
 
         assert len(X_train) == 10  # 2023 only
@@ -302,10 +312,11 @@ class TestTrainEndToEnd:
         trainer, output_dir = trainer_and_dir
 
         # Patch xgboost import inside train()
-        with patch.dict("sys.modules", {"xgboost": FakeXGBModule}), \
-             patch.object(trainer, "_extract_features_batch") as mock_extract, \
-             patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval:
-
+        with (
+            patch.dict("sys.modules", {"xgboost": FakeXGBModule}),
+            patch.object(trainer, "_extract_features_batch") as mock_extract,
+            patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval,
+        ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
             mock_extract.return_value = features
@@ -349,10 +360,11 @@ class TestTrainEndToEnd:
     def test_train_with_pruning(self, trainer_and_dir):
         trainer, output_dir = trainer_and_dir
 
-        with patch.dict("sys.modules", {"xgboost": FakeXGBModule}), \
-             patch.object(trainer, "_extract_features_batch") as mock_extract, \
-             patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval:
-
+        with (
+            patch.dict("sys.modules", {"xgboost": FakeXGBModule}),
+            patch.object(trainer, "_extract_features_batch") as mock_extract,
+            patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval,
+        ):
             games_df = _make_games_df()
             features = _make_features_df(games_df, n_features=20)
             mock_extract.return_value = features
@@ -369,7 +381,8 @@ class TestTrainEndToEnd:
             mock_eval.side_effect = _fake_eval
 
             metrics = trainer.train(
-                seasons=[2023, 2024], val_season=2024,
+                seasons=[2023, 2024],
+                val_season=2024,
                 min_feature_importance=0.06,
             )
 
@@ -385,11 +398,12 @@ class TestTrainEndToEnd:
     def test_train_with_tuning(self, trainer_and_dir):
         trainer, output_dir = trainer_and_dir
 
-        with patch.dict("sys.modules", {"xgboost": FakeXGBModule}), \
-             patch.object(trainer, "_extract_features_batch") as mock_extract, \
-             patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval, \
-             patch.object(trainer, "_tune_hyperparams") as mock_tune:
-
+        with (
+            patch.dict("sys.modules", {"xgboost": FakeXGBModule}),
+            patch.object(trainer, "_extract_features_batch") as mock_extract,
+            patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval,
+            patch.object(trainer, "_tune_hyperparams") as mock_tune,
+        ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
             mock_extract.return_value = features
@@ -407,7 +421,9 @@ class TestTrainEndToEnd:
             mock_eval.side_effect = _fake_eval
 
             metrics = trainer.train(
-                seasons=[2023, 2024], val_season=2024, tune=True,
+                seasons=[2023, 2024],
+                val_season=2024,
+                tune=True,
             )
 
         mock_tune.assert_called_once()
@@ -431,10 +447,11 @@ class TestTrainEndToEnd:
         trainer, output_dir = trainer_and_dir
         tracker = MagicMock()
 
-        with patch.dict("sys.modules", {"xgboost": FakeXGBModule}), \
-             patch.object(trainer, "_extract_features_batch") as mock_extract, \
-             patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval:
-
+        with (
+            patch.dict("sys.modules", {"xgboost": FakeXGBModule}),
+            patch.object(trainer, "_extract_features_batch") as mock_extract,
+            patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval,
+        ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
             mock_extract.return_value = features
@@ -451,7 +468,9 @@ class TestTrainEndToEnd:
             mock_eval.side_effect = _fake_eval
 
             trainer.train(
-                seasons=[2023, 2024], val_season=2024, tracker=tracker,
+                seasons=[2023, 2024],
+                val_season=2024,
+                tracker=tracker,
             )
 
         tracker.log_params.assert_called_once()
@@ -463,10 +482,11 @@ class TestTrainEndToEnd:
         trainer, _ = trainer_and_dir
         cb_calls = []
 
-        with patch.dict("sys.modules", {"xgboost": FakeXGBModule}), \
-             patch.object(trainer, "_extract_features_batch") as mock_extract, \
-             patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval:
-
+        with (
+            patch.dict("sys.modules", {"xgboost": FakeXGBModule}),
+            patch.object(trainer, "_extract_features_batch") as mock_extract,
+            patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval,
+        ):
             games_df = _make_games_df()
             features = _make_features_df(games_df)
             mock_extract.return_value = features
@@ -486,7 +506,9 @@ class TestTrainEndToEnd:
                 cb_calls.append((current, total))
 
             trainer.train(
-                seasons=[2023, 2024], val_season=2024, progress_cb=progress_cb,
+                seasons=[2023, 2024],
+                val_season=2024,
+                progress_cb=progress_cb,
             )
 
         # progress_cb is passed to _extract_features_batch, which we mocked,
@@ -502,10 +524,11 @@ class TestTrainEndToEnd:
         output_dir = tmp_path / "mlb_split"
         trainer = MLBModelTrainer(db=db, output_dir=str(output_dir))
 
-        with patch.dict("sys.modules", {"xgboost": FakeXGBModule}), \
-             patch.object(trainer, "_extract_features_batch") as mock_extract, \
-             patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval:
-
+        with (
+            patch.dict("sys.modules", {"xgboost": FakeXGBModule}),
+            patch.object(trainer, "_extract_features_batch") as mock_extract,
+            patch("sibyl.domains.mlb.trainer.MLBModelTrainer._evaluate_models") as mock_eval,
+        ):
             features = _make_features_df(games_df)
             mock_extract.return_value = features
 
@@ -548,9 +571,7 @@ class TestExtractFeaturesBatch:
         def _fake_extract(game, **kwargs):
             return {"feat_a": 1.0, "feat_b": 2.0}
 
-        with patch(
-            "sibyl.domains.mlb.trainer.MLBFeatureExtractor"
-        ) as MockExtractor:
+        with patch("sibyl.domains.mlb.trainer.MLBFeatureExtractor") as MockExtractor:
             instance = MockExtractor.return_value
             instance.extract.side_effect = _fake_extract
 
@@ -577,9 +598,7 @@ class TestExtractFeaturesBatch:
                 raise ValueError("boom")
             return {"feat_a": 1.0}
 
-        with patch(
-            "sibyl.domains.mlb.trainer.MLBFeatureExtractor"
-        ) as MockExtractor:
+        with patch("sibyl.domains.mlb.trainer.MLBFeatureExtractor") as MockExtractor:
             instance = MockExtractor.return_value
             instance.extract.side_effect = _sometimes_fail
 
@@ -611,7 +630,11 @@ class TestTuneHyperparams:
 
         with patch.dict("sys.modules", {"xgboost": FakeXGBModule}):
             result = trainer._tune_hyperparams(
-                features, targets, games_df, val_season=2024, sample_weights=sample_weights,
+                features,
+                targets,
+                games_df,
+                val_season=2024,
+                sample_weights=sample_weights,
             )
 
         assert isinstance(result, dict)
@@ -630,7 +653,12 @@ class TestFitWithEarlyStopping:
         y = pd.Series([0, 1, 0])
 
         MLBModelTrainer._fit_with_early_stopping(
-            model, X, y, X, y, "test",
+            model,
+            X,
+            y,
+            X,
+            y,
+            "test",
         )
         assert model._fitted
 
@@ -644,7 +672,12 @@ class TestFitWithEarlyStopping:
         y = pd.Series([0, 1, 0])
 
         MLBModelTrainer._fit_with_early_stopping(
-            model, X, y, X, y, "test",
+            model,
+            X,
+            y,
+            X,
+            y,
+            "test",
         )
         # First call with eval_set failed, second call without
         assert model.fit.call_count == 2

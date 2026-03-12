@@ -27,10 +27,12 @@ class TestComputeRegimeLabels:
         rng = np.random.RandomState(42)
         n = 200
         # Simulate returns with clear regimes (positive, then negative)
-        returns = np.concatenate([
-            rng.normal(0.02, 0.01, 100),  # Positive returns
-            rng.normal(-0.02, 0.03, 100),  # Negative returns
-        ])
+        returns = np.concatenate(
+            [
+                rng.normal(0.02, 0.01, 100),  # Positive returns
+                rng.normal(-0.02, 0.03, 100),  # Negative returns
+            ]
+        )
         df = pd.DataFrame({"ret_1d": returns})
         labels = trainer._compute_regime_labels(df)
         assert len(labels) == n
@@ -58,10 +60,12 @@ class TestComputeRegimeLabels:
         """NaN returns should be handled — non-NaN positions get labels."""
         trainer = self._make_trainer(tmp_path)
         rng = np.random.RandomState(42)
-        returns = np.concatenate([
-            rng.normal(0, 0.02, 100),
-            [float("nan")] * 20,
-        ])
+        returns = np.concatenate(
+            [
+                rng.normal(0, 0.02, 100),
+                [float("nan")] * 20,
+            ]
+        )
         df = pd.DataFrame({"ret_1d": returns})
         labels = trainer._compute_regime_labels(df)
         assert len(labels) == 120
@@ -91,12 +95,19 @@ class TestFitRegimeMOEStacker:
         y_val = rng.randint(0, 2, n)
         regime_labels = np.array([0] * 50 + [1] * 50 + [2] * 50, dtype=float)
 
-        val_df = pd.DataFrame({
-            "expiry_days": rng.choice([1, 3, 7, 14], n),
-        })
+        val_df = pd.DataFrame(
+            {
+                "expiry_days": rng.choice([1, 3, 7, 14], n),
+            }
+        )
 
         moe = trainer._fit_regime_moe_stacker(
-            ml_probs, bs_probs, y_val, None, val_df, regime_labels,
+            ml_probs,
+            bs_probs,
+            y_val,
+            None,
+            val_df,
+            regime_labels,
         )
         assert moe is not None
         assert moe.fitted
@@ -113,12 +124,19 @@ class TestFitRegimeMOEStacker:
         y_val = rng.randint(0, 2, n)
         regime_labels = np.full(n, float("nan"))
 
-        val_df = pd.DataFrame({
-            "expiry_days": rng.choice([1, 3, 7, 14], n),
-        })
+        val_df = pd.DataFrame(
+            {
+                "expiry_days": rng.choice([1, 3, 7, 14], n),
+            }
+        )
 
         moe = trainer._fit_regime_moe_stacker(
-            ml_probs, bs_probs, y_val, None, val_df, regime_labels,
+            ml_probs,
+            bs_probs,
+            y_val,
+            None,
+            val_df,
+            regime_labels,
         )
         # With all-NaN regimes, no per-regime stackers can be trained
         # but global stacker should still work

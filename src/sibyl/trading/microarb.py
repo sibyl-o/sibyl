@@ -26,15 +26,13 @@ logger = logging.getLogger(__name__)
 class MicroArbConfig(StrategyConfig):
     """Configuration for intra-market micro-arbitrage."""
 
-    min_arb_edge_cents: int = 2       # Minimum edge after fees to execute
-    max_contracts_per_arb: int = 20   # Max contracts per side
-    fee_per_contract_cents: int = 1   # Per-side fee assumption
+    min_arb_edge_cents: int = 2  # Minimum edge after fees to execute
+    max_contracts_per_arb: int = 20  # Max contracts per side
+    fee_per_contract_cents: int = 1  # Per-side fee assumption
 
     def __post_init__(self) -> None:
         if self.min_arb_edge_cents < 0:
-            raise ValueError(
-                f"min_arb_edge_cents must be >= 0, got {self.min_arb_edge_cents}"
-            )
+            raise ValueError(f"min_arb_edge_cents must be >= 0, got {self.min_arb_edge_cents}")
 
 
 class IntraMarketMicroArbStrategy(TradingStrategy):
@@ -82,7 +80,12 @@ class IntraMarketMicroArbStrategy(TradingStrategy):
 
         logger.info(
             "%s: micro-arb YES@%d + NO@%d = %d, edge=%d, qty=%d",
-            contract_id, yes_ask, no_ask, yes_ask + no_ask, arb_edge, quantity,
+            contract_id,
+            yes_ask,
+            no_ask,
+            yes_ask + no_ask,
+            arb_edge,
+            quantity,
         )
 
         metadata = {

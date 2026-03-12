@@ -124,8 +124,7 @@ class SHAPMonitor:
         """
         if current_shap.shape[1] != len(self.feature_names):
             raise ValueError(
-                f"Expected {len(self.feature_names)} features, "
-                f"got {current_shap.shape[1]}"
+                f"Expected {len(self.feature_names)} features, got {current_shap.shape[1]}"
             )
 
         drifted: list[str] = []

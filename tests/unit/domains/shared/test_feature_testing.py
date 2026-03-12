@@ -77,7 +77,11 @@ class TestTargetPermutationTest:
     def test_custom_significance_level(self, dataset):
         X, y, names = dataset
         result = target_permutation_test(
-            X, y, names, n_permutations=20, significance_level=0.10,
+            X,
+            y,
+            names,
+            n_permutations=20,
+            significance_level=0.10,
         )
         assert result.significance_level == 0.10
 
@@ -85,7 +89,11 @@ class TestTargetPermutationTest:
         X, y, names = dataset
         weights = rng.uniform(0.5, 1.5, size=len(y))
         result = target_permutation_test(
-            X, y, names, n_permutations=10, sample_weight=weights,
+            X,
+            y,
+            names,
+            n_permutations=10,
+            sample_weight=weights,
         )
         assert len(result.p_values) == 5
 
@@ -105,5 +113,8 @@ class TestTargetPermutationTest:
     def test_empty_features_raises(self):
         with pytest.raises(ValueError, match="features"):
             target_permutation_test(
-                np.array([]).reshape(0, 0), np.array([]), [], n_permutations=5,
+                np.array([]).reshape(0, 0),
+                np.array([]),
+                [],
+                n_permutations=5,
             )

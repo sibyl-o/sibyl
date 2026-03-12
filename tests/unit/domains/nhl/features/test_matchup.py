@@ -28,66 +28,78 @@ def games_df() -> pd.DataFrame:
     rows = []
     # H2H games (BOS vs TOR)
     for i in range(3):
-        rows.append({
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 1, i + 10),
+                "home_team": "BOS",
+                "away_team": "TOR",
+                "home_score": 4,
+                "away_score": 2,
+                "game_state": "FINAL",
+            }
+        )
+    rows.append(
+        {
             "season": 2025,
-            "game_date": date(2025, 1, i + 10),
-            "home_team": "BOS",
-            "away_team": "TOR",
-            "home_score": 4,
-            "away_score": 2,
-            "game_state": "FINAL",
-        })
-    rows.append({
-        "season": 2025,
-        "game_date": date(2025, 2, 5),
-        "home_team": "TOR",
-        "away_team": "BOS",
-        "home_score": 3,
-        "away_score": 1,
-        "game_state": "FINAL",
-    })
-    # BOS vs ATL division (BUF, DET, FLA, MTL, OTT, TBL)
-    for i, opp in enumerate(["BUF", "DET", "FLA"]):
-        rows.append({
-            "season": 2025,
-            "game_date": date(2025, 2, i + 10),
-            "home_team": "BOS",
-            "away_team": opp,
-            "home_score": 3,
-            "away_score": 2,
-            "game_state": "FINAL",
-        })
-    # BOS loses to OTT (division)
-    rows.append({
-        "season": 2025,
-        "game_date": date(2025, 2, 15),
-        "home_team": "OTT",
-        "away_team": "BOS",
-        "home_score": 4,
-        "away_score": 1,
-        "game_state": "FINAL",
-    })
-    # TOR vs ATL division
-    for i, opp in enumerate(["BUF", "MTL"]):
-        rows.append({
-            "season": 2025,
-            "game_date": date(2025, 2, i + 20),
+            "game_date": date(2025, 2, 5),
             "home_team": "TOR",
-            "away_team": opp,
-            "home_score": 5,
+            "away_team": "BOS",
+            "home_score": 3,
             "away_score": 1,
             "game_state": "FINAL",
-        })
+        }
+    )
+    # BOS vs ATL division (BUF, DET, FLA, MTL, OTT, TBL)
+    for i, opp in enumerate(["BUF", "DET", "FLA"]):
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 2, i + 10),
+                "home_team": "BOS",
+                "away_team": opp,
+                "home_score": 3,
+                "away_score": 2,
+                "game_state": "FINAL",
+            }
+        )
+    # BOS loses to OTT (division)
+    rows.append(
+        {
+            "season": 2025,
+            "game_date": date(2025, 2, 15),
+            "home_team": "OTT",
+            "away_team": "BOS",
+            "home_score": 4,
+            "away_score": 1,
+            "game_state": "FINAL",
+        }
+    )
+    # TOR vs ATL division
+    for i, opp in enumerate(["BUF", "MTL"]):
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 2, i + 20),
+                "home_team": "TOR",
+                "away_team": opp,
+                "home_score": 5,
+                "away_score": 1,
+                "game_state": "FINAL",
+            }
+        )
     # BOS vs MET conference opponent (different division, same conference)
-    rows.append({
-        "season": 2025,
-        "game_date": date(2025, 2, 25),
-        "home_team": "BOS",
-        "away_team": "NYR",
-        "home_score": 3,
-        "away_score": 1,
-        "game_state": "FINAL",
-    })
+    rows.append(
+        {
+            "season": 2025,
+            "game_date": date(2025, 2, 25),
+            "home_team": "BOS",
+            "away_team": "NYR",
+            "home_score": 3,
+            "away_score": 1,
+            "game_state": "FINAL",
+        }
+    )
     return pd.DataFrame(rows)
 
 
@@ -96,10 +108,14 @@ class TestMatchupFeatureExtractor:
         ext = MatchupFeatureExtractor()
         features = ext.extract(sample_game, games_df)
         expected = {
-            "h2h_home_win_pct", "h2h_games_played",
-            "same_division", "same_conference",
-            "home_div_win_pct", "away_div_win_pct",
-            "home_conf_win_pct", "away_conf_win_pct",
+            "h2h_home_win_pct",
+            "h2h_games_played",
+            "same_division",
+            "same_conference",
+            "home_div_win_pct",
+            "away_div_win_pct",
+            "home_conf_win_pct",
+            "away_conf_win_pct",
         }
         assert set(features.keys()) == expected
 
@@ -223,15 +239,17 @@ class TestMatchupFeatureExtractor:
 
     def test_excludes_future_games(self, sample_game):
         """Games on or after game_date excluded."""
-        df = pd.DataFrame({
-            "season": [2025, 2025],
-            "game_date": [date(2025, 3, 1), date(2025, 3, 20)],
-            "home_team": ["BOS", "BOS"],
-            "away_team": ["TOR", "TOR"],
-            "home_score": [3, 10],
-            "away_score": [2, 0],
-            "game_state": ["FINAL", "FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025, 2025],
+                "game_date": [date(2025, 3, 1), date(2025, 3, 20)],
+                "home_team": ["BOS", "BOS"],
+                "away_team": ["TOR", "TOR"],
+                "home_score": [3, 10],
+                "away_score": [2, 0],
+                "game_state": ["FINAL", "FINAL"],
+            }
+        )
         ext = MatchupFeatureExtractor()
         features = ext.extract(sample_game, df)
         # Only 1 H2H game before March 15
@@ -239,15 +257,17 @@ class TestMatchupFeatureExtractor:
 
     def test_season_filtering(self, sample_game):
         """Only games from matching season used."""
-        df = pd.DataFrame({
-            "season": [2025, 2024],
-            "game_date": [date(2025, 1, 10), date(2024, 1, 10)],
-            "home_team": ["BOS", "BOS"],
-            "away_team": ["TOR", "TOR"],
-            "home_score": [4, 10],
-            "away_score": [2, 0],
-            "game_state": ["FINAL", "FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025, 2024],
+                "game_date": [date(2025, 1, 10), date(2024, 1, 10)],
+                "home_team": ["BOS", "BOS"],
+                "away_team": ["TOR", "TOR"],
+                "home_score": [4, 10],
+                "away_score": [2, 0],
+                "game_state": ["FINAL", "FINAL"],
+            }
+        )
         ext = MatchupFeatureExtractor()
         features = ext.extract(sample_game, df)
         assert features["h2h_games_played"] == pytest.approx(1.0)
@@ -274,15 +294,17 @@ class TestMatchupFeatureExtractor:
             "game_date": date(2025, 3, 15),
         }
         # Only a cross-conference game
-        df = pd.DataFrame({
-            "season": [2025],
-            "game_date": [date(2025, 2, 1)],
-            "home_team": ["BOS"],
-            "away_team": ["EDM"],
-            "home_score": [3],
-            "away_score": [2],
-            "game_state": ["FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025],
+                "game_date": [date(2025, 2, 1)],
+                "home_team": ["BOS"],
+                "away_team": ["EDM"],
+                "home_score": [3],
+                "away_score": [2],
+                "game_state": ["FINAL"],
+            }
+        )
         ext = MatchupFeatureExtractor()
         features = ext.extract(game, df)
         # BOS has no ATL division games (EDM is PAC)

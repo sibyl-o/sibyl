@@ -28,14 +28,31 @@ import re
 from sibyl.domains.base import ContractMetadata, ContractParser
 
 ECONOMICS_PREFIXES = (
-    "KXCPI", "KXGDP", "KXRATECUTCOUNT", "KXPAYROLLS",
-    "KXRETAIL", "KXPCE", "KXUNEMPLOYMENT",
-    "KXFEDDECISION", "KXFEDCOMBO", "KXLCPIMAXYOY",
+    "KXCPI",
+    "KXGDP",
+    "KXRATECUTCOUNT",
+    "KXPAYROLLS",
+    "KXRETAIL",
+    "KXPCE",
+    "KXUNEMPLOYMENT",
+    "KXFEDDECISION",
+    "KXFEDCOMBO",
+    "KXLCPIMAXYOY",
 )
 
 _MONTH_MAP = {
-    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
-    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+    "JAN": 1,
+    "FEB": 2,
+    "MAR": 3,
+    "APR": 4,
+    "MAY": 5,
+    "JUN": 6,
+    "JUL": 7,
+    "AUG": 8,
+    "SEP": 9,
+    "OCT": 10,
+    "NOV": 11,
+    "DEC": 12,
 }
 
 # KXCPI-26FEB  or  KXCPI-26FEB-T3.5  (with threshold)
@@ -133,8 +150,13 @@ class EconomicsContractParser(ContractParser):
             direction = m.group(3)
             threshold = float(m.group(4)) if m.group(4) else None
             return self._make_metadata(
-                contract_id, "CPI", "cpi", year, month,
-                direction=direction, threshold=threshold,
+                contract_id,
+                "CPI",
+                "cpi",
+                year,
+                month,
+                direction=direction,
+                threshold=threshold,
             )
 
         # GDP contracts
@@ -147,8 +169,13 @@ class EconomicsContractParser(ContractParser):
             # Map quarter to ending month
             month = quarter * 3
             return self._make_metadata(
-                contract_id, "GDP", "gdp", year, month,
-                direction=direction, threshold=threshold,
+                contract_id,
+                "GDP",
+                "gdp",
+                year,
+                month,
+                direction=direction,
+                threshold=threshold,
                 extra_fields={"quarter": quarter},
             )
 
@@ -161,8 +188,13 @@ class EconomicsContractParser(ContractParser):
             direction = m.group(4)
             threshold = float(m.group(5)) if m.group(5) else None
             return self._make_metadata(
-                contract_id, "RATE_CUTS", "rate_cuts", year, month,
-                direction=direction, threshold=threshold,
+                contract_id,
+                "RATE_CUTS",
+                "rate_cuts",
+                year,
+                month,
+                direction=direction,
+                threshold=threshold,
                 extra_fields={"day": day},
             )
 
@@ -174,8 +206,13 @@ class EconomicsContractParser(ContractParser):
             direction = m.group(3)
             threshold = float(m.group(4)) if m.group(4) else None
             return self._make_metadata(
-                contract_id, "PAYROLLS", "payrolls", year, month,
-                direction=direction, threshold=threshold,
+                contract_id,
+                "PAYROLLS",
+                "payrolls",
+                year,
+                month,
+                direction=direction,
+                threshold=threshold,
             )
 
         # Retail sales contracts
@@ -186,8 +223,13 @@ class EconomicsContractParser(ContractParser):
             direction = m.group(3)
             threshold = float(m.group(4)) if m.group(4) else None
             return self._make_metadata(
-                contract_id, "RETAIL", "retail", year, month,
-                direction=direction, threshold=threshold,
+                contract_id,
+                "RETAIL",
+                "retail",
+                year,
+                month,
+                direction=direction,
+                threshold=threshold,
             )
 
         # PCE price index contracts
@@ -198,8 +240,13 @@ class EconomicsContractParser(ContractParser):
             direction = m.group(3)
             threshold = float(m.group(4)) if m.group(4) else None
             return self._make_metadata(
-                contract_id, "PCE", "pce", year, month,
-                direction=direction, threshold=threshold,
+                contract_id,
+                "PCE",
+                "pce",
+                year,
+                month,
+                direction=direction,
+                threshold=threshold,
             )
 
         # Unemployment rate contracts
@@ -210,8 +257,13 @@ class EconomicsContractParser(ContractParser):
             direction = m.group(3)
             threshold = float(m.group(4)) if m.group(4) else None
             return self._make_metadata(
-                contract_id, "UNEMPLOYMENT", "unemployment", year, month,
-                direction=direction, threshold=threshold,
+                contract_id,
+                "UNEMPLOYMENT",
+                "unemployment",
+                year,
+                month,
+                direction=direction,
+                threshold=threshold,
             )
 
         # Fed decision contracts (hold/cut/hike)
@@ -278,9 +330,12 @@ class EconomicsContractParser(ContractParser):
             prefix = m.group(1)
             suffix = m.group(2)
             indicator_map = {
-                "KXCPI": "CPI", "KXGDP": "GDP",
-                "KXRATECUTCOUNT": "RATE_CUTS", "KXPAYROLLS": "PAYROLLS",
-                "KXRETAIL": "RETAIL", "KXPCE": "PCE",
+                "KXCPI": "CPI",
+                "KXGDP": "GDP",
+                "KXRATECUTCOUNT": "RATE_CUTS",
+                "KXPAYROLLS": "PAYROLLS",
+                "KXRETAIL": "RETAIL",
+                "KXPCE": "PCE",
                 "KXUNEMPLOYMENT": "UNEMPLOYMENT",
                 "KXFEDDECISION": "FED_DECISION",
                 "KXFEDCOMBO": "FED_COMBO",

@@ -82,7 +82,8 @@ class TestWeibullWindModel:
     def test_basic_prediction(self, model: WeatherPredictionModel) -> None:
         """Weibull model returns valid probability."""
         result = model.predict_full(
-            "KXWIND-26JAN15-CHI-W25", self._meta(25),
+            "KXWIND-26JAN15-CHI-W25",
+            self._meta(25),
             wind_speed_max_mph=20.0,
         )
         assert 0.01 <= result["probability"] <= 0.99
@@ -91,7 +92,8 @@ class TestWeibullWindModel:
     def test_low_threshold_high_prob(self, model: WeatherPredictionModel) -> None:
         """Low wind threshold → high probability of exceeding it."""
         result = model.predict_full(
-            "KXWIND-26JAN15-CHI-W5", self._meta(5),
+            "KXWIND-26JAN15-CHI-W5",
+            self._meta(5),
             wind_speed_max_mph=20.0,
         )
         assert result["probability"] > 0.8
@@ -99,7 +101,8 @@ class TestWeibullWindModel:
     def test_high_threshold_low_prob(self, model: WeatherPredictionModel) -> None:
         """High wind threshold → low probability of exceeding it."""
         result = model.predict_full(
-            "KXWIND-26JAN15-CHI-W40", self._meta(40),
+            "KXWIND-26JAN15-CHI-W40",
+            self._meta(40),
             wind_speed_max_mph=15.0,
         )
         assert result["probability"] < 0.3
@@ -120,14 +123,16 @@ class TestWeibullWindModel:
     def test_no_wind_forecast(self, model: WeatherPredictionModel) -> None:
         """Missing wind forecast → no prediction."""
         result = model.predict_full(
-            "KXWIND-26JAN15-CHI-W25", self._meta(25),
+            "KXWIND-26JAN15-CHI-W25",
+            self._meta(25),
         )
         assert result["probability"] == 0.5
 
     def test_weibull_params_in_output(self, model: WeatherPredictionModel) -> None:
         """Output should include Weibull parameters."""
         result = model.predict_full(
-            "KXWIND-26JAN15-CHI-W25", self._meta(25),
+            "KXWIND-26JAN15-CHI-W25",
+            self._meta(25),
             wind_speed_max_mph=20.0,
         )
         assert "weibull_k" in result
@@ -137,7 +142,8 @@ class TestWeibullWindModel:
     def test_zero_threshold(self, model: WeatherPredictionModel) -> None:
         """Zero threshold → 0.99 probability."""
         result = model.predict_full(
-            "KXWIND-26JAN15-CHI-W0", self._meta(0),
+            "KXWIND-26JAN15-CHI-W0",
+            self._meta(0),
             wind_speed_max_mph=20.0,
         )
         assert result["probability"] == pytest.approx(0.99)
@@ -145,7 +151,8 @@ class TestWeibullWindModel:
     def test_confidence_lower_than_temp(self, model: WeatherPredictionModel) -> None:
         """Wind forecasts should have lower confidence than temperature."""
         result = model.predict_full(
-            "KXWIND-26JAN15-CHI-W25", self._meta(25),
+            "KXWIND-26JAN15-CHI-W25",
+            self._meta(25),
             wind_speed_max_mph=20.0,
         )
         assert result["confidence"] < 0.5

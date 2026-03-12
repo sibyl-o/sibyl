@@ -44,8 +44,7 @@ class PriceTargetFetcher:
     def _require_key(self) -> str:
         if not self._api_key:
             raise ValueError(
-                "FMP_API_KEY is required. "
-                "Get a key at https://financialmodelingprep.com"
+                "FMP_API_KEY is required. Get a key at https://financialmodelingprep.com"
             )
         return self._api_key
 

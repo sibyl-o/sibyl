@@ -53,9 +53,7 @@ class TestFetchTasks:
         mock_bars = [MagicMock() for _ in range(100)]
 
         with (
-            patch(
-                "sibyl.domains.crypto.data.fetcher.CryptoDataFetcher"
-            ) as MockFetcher,
+            patch("sibyl.domains.crypto.data.fetcher.CryptoDataFetcher") as MockFetcher,
             patch("sibyl.domains.crypto.data.store.CryptoDataStore") as MockStore,
         ):
             fetcher_instance = AsyncMock()
@@ -111,9 +109,7 @@ class TestFetchTasks:
         from sibyl.integrations.prefect_flows import _fetch_fear_greed_task
 
         with (
-            patch(
-                "sibyl.domains.crypto.data.fear_greed_fetcher.FearGreedFetcher"
-            ) as MockFetcher,
+            patch("sibyl.domains.crypto.data.fear_greed_fetcher.FearGreedFetcher") as MockFetcher,
             patch("sibyl.domains.crypto.data.store.CryptoDataStore") as MockStore,
         ):
             fetcher_instance = AsyncMock()
@@ -134,9 +130,7 @@ class TestFetchTasks:
         from sibyl.integrations.prefect_flows import _fetch_iv_task
 
         with (
-            patch(
-                "sibyl.domains.crypto.data.iv_fetcher.IVFetcher"
-            ) as MockFetcher,
+            patch("sibyl.domains.crypto.data.iv_fetcher.IVFetcher") as MockFetcher,
             patch("sibyl.domains.crypto.data.store.CryptoDataStore") as MockStore,
         ):
             fetcher_instance = AsyncMock()
@@ -156,15 +150,11 @@ class TestFetchTasks:
         from sibyl.integrations.prefect_flows import _fetch_macro_task
 
         with (
-            patch(
-                "sibyl.domains.crypto.data.macro_fetcher.MacroFetcher"
-            ) as MockFetcher,
+            patch("sibyl.domains.crypto.data.macro_fetcher.MacroFetcher") as MockFetcher,
             patch("sibyl.domains.crypto.data.store.CryptoDataStore") as MockStore,
         ):
             fetcher_instance = AsyncMock()
-            fetcher_instance.fetch_all = AsyncMock(
-                return_value={"VIXCLS": [], "DFF": []}
-            )
+            fetcher_instance.fetch_all = AsyncMock(return_value={"VIXCLS": [], "DFF": []})
             MockFetcher.return_value = fetcher_instance
 
             store_instance = MagicMock()
@@ -217,9 +207,7 @@ class TestCryptoDataFlow:
             ):
                 # Add .submit to the mocked functions
                 for m in (mock_ohlcv, mock_deriv, mock_iv, mock_macro, mock_fg):
-                    m.submit = lambda *a, _m=m, **kw: SimpleNamespace(
-                        result=lambda: _m(*a, **kw)
-                    )
+                    m.submit = lambda *a, _m=m, **kw: SimpleNamespace(result=lambda: _m(*a, **kw))
 
                 from sibyl.integrations.prefect_flows import crypto_data_flow
 
@@ -248,9 +236,7 @@ class TestCryptoTrainFlow:
                 "sibyl.integrations.prefect_flows.crypto_data_flow",
                 return_value={"BTC_ohlcv": 100},
             ),
-            patch(
-                "sibyl.domains.crypto.trainer.CryptoModelTrainer"
-            ) as MockTrainer,
+            patch("sibyl.domains.crypto.trainer.CryptoModelTrainer") as MockTrainer,
         ):
             trainer_instance = MagicMock()
             trainer_instance.train.return_value = {"accuracy": 0.8, "auc": 0.88}
@@ -320,9 +306,7 @@ class TestCryptoDailyFlow:
                 "sibyl.integrations.prefect_flows.crypto_data_flow",
                 return_value={"BTC_ohlcv": 100},
             ),
-            patch(
-                "sibyl.domains.crypto.trainer.CryptoModelTrainer"
-            ) as MockTrainer,
+            patch("sibyl.domains.crypto.trainer.CryptoModelTrainer") as MockTrainer,
         ):
             trainer_instance = MagicMock()
             trainer_instance.train.return_value = {"accuracy": 0.8}
@@ -354,9 +338,7 @@ class TestCryptoDailyFlow:
                 "sibyl.integrations.prefect_flows.crypto_data_flow",
                 return_value={"BTC_ohlcv": 100},
             ),
-            patch(
-                "sibyl.domains.crypto.trainer.CryptoModelTrainer"
-            ) as MockTrainer,
+            patch("sibyl.domains.crypto.trainer.CryptoModelTrainer") as MockTrainer,
         ):
             trainer_instance = MagicMock()
             trainer_instance.train.return_value = {"accuracy": 0.79}

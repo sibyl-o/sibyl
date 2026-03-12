@@ -1,4 +1,5 @@
 """Tests for A-S calibration (Item 5.1)."""
+
 import math
 import numpy as np
 import pytest
@@ -125,20 +126,29 @@ class TestBarPortion:
 
     def test_bullish_bar(self):
         bp = AvellanedaStoikov.bar_portion(
-            open_cents=50.0, high_cents=55.0, low_cents=48.0, close_cents=54.0,
+            open_cents=50.0,
+            high_cents=55.0,
+            low_cents=48.0,
+            close_cents=54.0,
         )
         assert bp > 0  # Close > open
         assert bp <= 1.0
 
     def test_bearish_bar(self):
         bp = AvellanedaStoikov.bar_portion(
-            open_cents=54.0, high_cents=55.0, low_cents=48.0, close_cents=49.0,
+            open_cents=54.0,
+            high_cents=55.0,
+            low_cents=48.0,
+            close_cents=49.0,
         )
         assert bp < 0
 
     def test_doji(self):
         bp = AvellanedaStoikov.bar_portion(
-            open_cents=50.0, high_cents=50.0, low_cents=50.0, close_cents=50.0,
+            open_cents=50.0,
+            high_cents=50.0,
+            low_cents=50.0,
+            close_cents=50.0,
         )
         assert bp == 0.0
 

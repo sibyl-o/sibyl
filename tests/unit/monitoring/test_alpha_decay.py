@@ -123,9 +123,7 @@ def _make_fills_df(
         fill_prices = [55] * n
     return pd.DataFrame(
         {
-            "timestamp": [
-                base + pd.Timedelta(minutes=i * 10 + delay_minutes[i]) for i in range(n)
-            ],
+            "timestamp": [base + pd.Timedelta(minutes=i * 10 + delay_minutes[i]) for i in range(n)],
             "contract_id": [f"KXBTC-{i:03d}" for i in range(n)],
             "side": ["yes"] * n,
             "price_cents": fill_prices,
@@ -160,9 +158,7 @@ class TestFitHalfLife:
 
         base = pd.Timestamp("2026-02-23T10:00:00Z")
         signal_timestamps = [base + pd.Timedelta(minutes=i * 15) for i in range(n)]
-        fill_timestamps = [
-            base + pd.Timedelta(minutes=i * 15 + delays[i]) for i in range(n)
-        ]
+        fill_timestamps = [base + pd.Timedelta(minutes=i * 15 + delays[i]) for i in range(n)]
 
         merged = pd.DataFrame(
             {
@@ -176,8 +172,7 @@ class TestFitHalfLife:
 
         initial_edges = merged["edge_cents"].abs().astype(float)
         edge_at_fill_series = (
-            (merged["model_prob"] * 100).astype(float)
-            - merged["price_cents_fill"].astype(float)
+            (merged["model_prob"] * 100).astype(float) - merged["price_cents_fill"].astype(float)
         ).abs()
 
         result = _fit_half_life(merged, initial_edges, edge_at_fill_series)
@@ -212,9 +207,7 @@ class TestFitHalfLife:
         merged = pd.DataFrame(
             {
                 "timestamp_signal": [base + pd.Timedelta(minutes=i * 5) for i in range(n)],
-                "timestamp_fill": [
-                    base + pd.Timedelta(minutes=i * 5 + 1) for i in range(n)
-                ],
+                "timestamp_fill": [base + pd.Timedelta(minutes=i * 5 + 1) for i in range(n)],
                 "edge_cents": [10.0] * n,
             }
         )

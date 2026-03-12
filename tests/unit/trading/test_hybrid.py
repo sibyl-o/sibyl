@@ -416,7 +416,8 @@ class TestBoundedKelly:
         hybrid = _hybrid(bankroll_cents=100_000)
         # Tight interval with large calibration_n avoids excessive shrinkage
         full_output = {
-            "prob_lower": 0.68, "prob_upper": 0.72,
+            "prob_lower": 0.68,
+            "prob_upper": 0.72,
             "calibration_n": 500,
         }
         qty = hybrid._compute_quantity(0.70, 50, 1.0, full_output=full_output)
@@ -483,12 +484,16 @@ class TestHybridUpdateBankroll:
         strat = HybridStrategy(config=config)
 
         qty_before = strat._compute_quantity(
-            model_prob=0.70, price_cents=55, meta_prob=1.0,
+            model_prob=0.70,
+            price_cents=55,
+            meta_prob=1.0,
         )
 
         strat.update_bankroll(20_000)
         qty_after = strat._compute_quantity(
-            model_prob=0.70, price_cents=55, meta_prob=1.0,
+            model_prob=0.70,
+            price_cents=55,
+            meta_prob=1.0,
         )
 
         assert qty_after > qty_before

@@ -12,12 +12,21 @@ from sibyl.domains.crypto.data.bar_aggregators import (
 
 
 def _make_bar(
-    start: float, end: float, buy_pct: float, dollar_vol: float = 1000.0,
+    start: float,
+    end: float,
+    buy_pct: float,
+    dollar_vol: float = 1000.0,
 ) -> AggregatedBar:
     return AggregatedBar(
-        start_ts=start, end_ts=end,
-        open=100.0, high=101.0, low=99.0, close=100.5,
-        volume=10.0, dollar_volume=dollar_vol, n_trades=5,
+        start_ts=start,
+        end_ts=end,
+        open=100.0,
+        high=101.0,
+        low=99.0,
+        close=100.5,
+        volume=10.0,
+        dollar_volume=dollar_vol,
+        n_trades=5,
         buy_volume_pct=buy_pct,
     )
 
@@ -34,10 +43,7 @@ class TestSCOFFeatures:
 
     def test_positive_autocorrelation(self):
         """Persistent buy flow → positive SCOF."""
-        bars = [
-            _make_bar(i * 10, (i + 1) * 10, 0.5 + 0.05 * i)
-            for i in range(10)
-        ]
+        bars = [_make_bar(i * 10, (i + 1) * 10, 0.5 + 0.05 * i) for i in range(10)]
         result = compute_scof_features(bars)
         assert result["scof_autocorr"] > 0.0
 

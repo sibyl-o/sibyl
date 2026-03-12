@@ -150,9 +150,7 @@ class MultiDomainBacktester:
             return MultiDomainResult()
 
         # Build domain configs lookup
-        config_map: dict[str, DomainBacktestConfig] = {
-            c.domain: c for c in domain_configs
-        }
+        config_map: dict[str, DomainBacktestConfig] = {c.domain: c for c in domain_configs}
 
         # Compute weights
         domains = list(predictions_by_domain.keys())
@@ -169,11 +167,16 @@ class MultiDomainBacktester:
             else:
                 cfg = config_map.get(domain, DomainBacktestConfig(domain=domain))
                 pnl_series = self._simulate_kelly_pnl(
-                    preds, labels, cfg.kelly_fraction,
+                    preds,
+                    labels,
+                    cfg.kelly_fraction,
                 )
 
             domain_results[domain] = self._compute_domain_result(
-                domain, preds, labels, pnl_series,
+                domain,
+                preds,
+                labels,
+                pnl_series,
             )
 
         # Portfolio aggregation
@@ -249,9 +252,7 @@ class MultiDomainBacktester:
             return DomainResult(domain=domain)
 
         # Accuracy
-        correct = sum(
-            1 for p, y in zip(predictions, labels) if (p >= 0.5) == (y == 1)
-        )
+        correct = sum(1 for p, y in zip(predictions, labels) if (p >= 0.5) == (y == 1))
         accuracy = correct / n if n > 0 else 0.0
 
         # Brier score
@@ -260,7 +261,7 @@ class MultiDomainBacktester:
         # Kelly ROI (cumulative return)
         cumulative = 1.0
         for pnl in pnl_series:
-            cumulative *= (1.0 + pnl)
+            cumulative *= 1.0 + pnl
         kelly_roi = cumulative - 1.0
 
         # Sharpe ratio (annualized, assuming daily observations)
@@ -309,9 +310,7 @@ class MultiDomainBacktester:
         # Weighted portfolio P&L
         portfolio_pnl: list[float] = []
         for i in range(max_len):
-            step_pnl = sum(
-                weights.get(d, 0.0) * padded[d][i] for d in domains
-            )
+            step_pnl = sum(weights.get(d, 0.0) * padded[d][i] for d in domains)
             portfolio_pnl.append(step_pnl)
 
         # Portfolio Sharpe
@@ -332,14 +331,8 @@ class MultiDomainBacktester:
         corr_matrix = _correlation_matrix(padded, domains)
 
         # Diversification ratio: weighted avg of individual Sharpes / portfolio Sharpe
-        weighted_avg_sharpe = sum(
-            weights.get(d, 0.0) * domain_results[d].sharpe for d in domains
-        )
-        div_ratio = (
-            weighted_avg_sharpe / portfolio_sharpe
-            if portfolio_sharpe != 0
-            else 1.0
-        )
+        weighted_avg_sharpe = sum(weights.get(d, 0.0) * domain_results[d].sharpe for d in domains)
+        div_ratio = weighted_avg_sharpe / portfolio_sharpe if portfolio_sharpe != 0 else 1.0
 
         n_total = sum(r.n_bets for r in domain_results.values())
 
@@ -368,7 +361,7 @@ def _max_drawdown(pnl_series: list[float]) -> float:
     max_dd = 0.0
 
     for pnl in pnl_series:
-        equity *= (1.0 + pnl)
+        equity *= 1.0 + pnl
         if equity > peak:
             peak = equity
         dd = (peak - equity) / peak if peak > 0 else 0.0

@@ -31,12 +31,42 @@ from sibyl.learning.bayesian_expert import BayesianExpert, _sigmoid  # noqa: F40
 logger = logging.getLogger(__name__)
 
 # All 32 NFL teams (used for validation, not required for inference)
-NFL_TEAMS = frozenset([
-    "ARI", "ATL", "BAL", "BUF", "CAR", "CHI", "CIN", "CLE",
-    "DAL", "DEN", "DET", "GB", "HOU", "IND", "JAX", "KC",
-    "LAC", "LAR", "LV", "MIA", "MIN", "NE", "NO", "NYG",
-    "NYJ", "PHI", "PIT", "SEA", "SF", "TB", "TEN", "WAS",
-])
+NFL_TEAMS = frozenset(
+    [
+        "ARI",
+        "ATL",
+        "BAL",
+        "BUF",
+        "CAR",
+        "CHI",
+        "CIN",
+        "CLE",
+        "DAL",
+        "DEN",
+        "DET",
+        "GB",
+        "HOU",
+        "IND",
+        "JAX",
+        "KC",
+        "LAC",
+        "LAR",
+        "LV",
+        "MIA",
+        "MIN",
+        "NE",
+        "NO",
+        "NYG",
+        "NYJ",
+        "PHI",
+        "PIT",
+        "SEA",
+        "SF",
+        "TB",
+        "TEN",
+        "WAS",
+    ]
+)
 
 
 class NFLBayesianExpert(BayesianExpert):
@@ -140,7 +170,6 @@ class NFLBayesianExpert(BayesianExpert):
         for group_var in ("home_team", "away_team"):
             group_data = self._random_effects.get(group_var, {})
             summary[group_var] = {
-                team: float(np.mean(draws))
-                for team, draws in sorted(group_data.items())
+                team: float(np.mean(draws)) for team, draws in sorted(group_data.items())
             }
         return summary

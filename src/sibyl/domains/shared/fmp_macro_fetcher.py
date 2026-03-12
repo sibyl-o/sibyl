@@ -32,9 +32,7 @@ except ImportError:
 
 
 _FMP_SECTOR_URL = "https://financialmodelingprep.com/stable/sector-performance-snapshot"
-_FMP_RISK_PREMIUM_URL = (
-    "https://financialmodelingprep.com/stable/market-risk-premium"
-)
+_FMP_RISK_PREMIUM_URL = "https://financialmodelingprep.com/stable/market-risk-premium"
 
 # Cache TTL: 1 hour (sector performance changes intraday)
 _CACHE_TTL = 3600
@@ -159,7 +157,8 @@ class FMPMacroFetcher:
             return None
 
     def compute_sector_rotation_score(
-        self, sectors: dict[str, float] | None,
+        self,
+        sectors: dict[str, float] | None,
     ) -> float | None:
         """Compute sector rotation score via Spearman rank correlation.
 
@@ -207,11 +206,12 @@ class FMPMacroFetcher:
         ret_ranks = rankdata(returns_list)
         wt_ranks = rankdata(weights_list)
         d = ret_ranks - wt_ranks
-        rho = 1.0 - 6.0 * float(np.sum(d ** 2)) / (n * (n ** 2 - 1))
+        rho = 1.0 - 6.0 * float(np.sum(d**2)) / (n * (n**2 - 1))
         return float(np.clip(rho, -1.0, 1.0))
 
     def compute_defensive_rotation(
-        self, sectors: dict[str, float] | None,
+        self,
+        sectors: dict[str, float] | None,
     ) -> float | None:
         """Ratio of defensive to cyclical sector returns.
 
@@ -237,7 +237,8 @@ class FMPMacroFetcher:
         return d - c
 
     def compute_sector_dispersion(
-        self, sectors: dict[str, float] | None,
+        self,
+        sectors: dict[str, float] | None,
     ) -> float | None:
         """Standard deviation of sector daily returns.
 

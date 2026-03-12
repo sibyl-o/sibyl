@@ -102,17 +102,17 @@ _NAN = float("nan")
 # Alternate key aliases: the fundamentals dict may come from the raw fetcher
 # (camelCase / short names) or from the extractor (snake_case / long names).
 _KEY_ALIASES: dict[str, list[str]] = {
-    "roic":           ["roic"],
-    "piotroski_f":    ["piotroski_f_score", "piotroski_f", "piotroskiScore"],
-    "pe":             ["pe_ratio", "pe"],
-    "fcf_yield":      ["fcf_yield"],
-    "altman_z":       ["altman_z_score", "altman_z", "altmanZScore"],
-    "current_ratio":  ["current_ratio"],
+    "roic": ["roic"],
+    "piotroski_f": ["piotroski_f_score", "piotroski_f", "piotroskiScore"],
+    "pe": ["pe_ratio", "pe"],
+    "fcf_yield": ["fcf_yield"],
+    "altman_z": ["altman_z_score", "altman_z", "altmanZScore"],
+    "current_ratio": ["current_ratio"],
     # Supporting metrics for compute_piotroski_f():
-    "roa":            ["roa"],
+    "roa": ["roa"],
     "revenue_growth_yoy": ["revenue_growth_yoy"],
     "debt_to_equity": ["debt_to_equity"],
-    "gross_margin":   ["gross_margin"],
+    "gross_margin": ["gross_margin"],
 }
 
 
@@ -197,9 +197,7 @@ class QualityScreen:
         if math.isnan(pf_raw):
             pf_raw = float(self.compute_piotroski_f(fundamentals))
         details["piotroski_f"] = pf_raw
-        criteria["piotroski_f"] = (
-            not math.isnan(pf_raw) and int(pf_raw) >= cfg.min_piotroski
-        )
+        criteria["piotroski_f"] = not math.isnan(pf_raw) and int(pf_raw) >= cfg.min_piotroski
 
         # --- 3. P/E vs sector median ---
         pe = _get(fundamentals, "pe")
@@ -214,9 +212,7 @@ class QualityScreen:
         else:
             # No sector median — use a market-level proxy (30× as fallback).
             if sector_median_pe is None:
-                logger.debug(
-                    "sector_median_pe not provided; using absolute P/E threshold"
-                )
+                logger.debug("sector_median_pe not provided; using absolute P/E threshold")
             absolute_cap = cfg.max_pe_vs_sector * 30.0
             criteria["pe_vs_sector"] = pe <= absolute_cap
 
@@ -233,9 +229,7 @@ class QualityScreen:
         # --- 6. Current ratio ---
         cr = _get(fundamentals, "current_ratio")
         details["current_ratio"] = cr
-        criteria["current_ratio"] = (
-            not math.isnan(cr) and cr >= cfg.min_current_ratio
-        )
+        criteria["current_ratio"] = not math.isnan(cr) and cr >= cfg.min_current_ratio
 
         passed = all(criteria.values())
         score = float(sum(criteria.values()))
@@ -273,7 +267,8 @@ class QualityScreen:
         sector_median_pes: dict[str, float] = {}
         if sector_map:
             sector_median_pes = self._compute_sector_medians(
-                ticker_fundamentals, sector_map,
+                ticker_fundamentals,
+                sector_map,
             )
 
         results: list[tuple[str, QualityResult]] = []
@@ -287,7 +282,8 @@ class QualityScreen:
         n_passed = sum(1 for _, r in results if r.passed)
         logger.info(
             "Quality screen: %d/%d tickers pass all criteria",
-            n_passed, len(results),
+            n_passed,
+            len(results),
         )
         return results
 
@@ -349,11 +345,7 @@ class QualityScreen:
             score += 1
 
         # F4: Cash flow > ROA (proxy: fcf_yield > roa)
-        if (
-            not math.isnan(fcf_yield)
-            and not math.isnan(roa)
-            and fcf_yield > roa
-        ):
+        if not math.isnan(fcf_yield) and not math.isnan(roa) and fcf_yield > roa:
             score += 1
 
         # F5: Delta leverage < 0 — unavailable without prior-period data
@@ -409,6 +401,7 @@ class QualityScreen:
                 result[sector] = median(pes)
 
         logger.debug(
-            "Computed sector P/E medians for %d sectors", len(result),
+            "Computed sector P/E medians for %d sectors",
+            len(result),
         )
         return result

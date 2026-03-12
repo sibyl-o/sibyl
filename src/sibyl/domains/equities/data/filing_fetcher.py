@@ -130,20 +130,24 @@ class FilingFetcher:
             accession = accessions[i].replace("-", "")
             doc_name = primary_docs[i] if i < len(primary_docs) else ""
             doc_url = (
-                f"https://www.sec.gov/Archives/edgar/data/"
-                f"{cik.lstrip('0')}/{accession}/{doc_name}"
+                f"https://www.sec.gov/Archives/edgar/data/{cik.lstrip('0')}/{accession}/{doc_name}"
             )
 
-            filings.append({
-                "accession_number": accessions[i],
-                "filing_date": dates[i] if i < len(dates) else "",
-                "form_type": form,
-                "primary_document_url": doc_url,
-            })
+            filings.append(
+                {
+                    "accession_number": accessions[i],
+                    "filing_date": dates[i] if i < len(dates) else "",
+                    "form_type": form,
+                    "primary_document_url": doc_url,
+                }
+            )
 
         logger.info(
             "Fetched %d %s filings for %s (CIK %s)",
-            len(filings), form_type, ticker, cik,
+            len(filings),
+            form_type,
+            ticker,
+            cik,
         )
         return filings
 
@@ -190,7 +194,7 @@ class FilingFetcher:
                 # Find the next Item heading or end of document.
                 next_item = re.search(
                     r"Item\s+\d+[A-Z]?\.?\s*[-—]",
-                    text[start_idx + len(match.group()):],
+                    text[start_idx + len(match.group()) :],
                     re.IGNORECASE,
                 )
                 if next_item:

@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 def _get_decorators() -> tuple[Any, Any]:
     """Import Prefect task/flow decorators."""
     from prefect import flow, task
+
     return task, flow
 
 
@@ -176,18 +177,12 @@ def crypto_data_flow(
     task, flow = _get_decorators()
 
     # Wrap tasks with Prefect decorators
-    ohlcv_task = task(retries=3, retry_delay_seconds=30, name="fetch-ohlcv")(
-        _fetch_ohlcv_task
-    )
+    ohlcv_task = task(retries=3, retry_delay_seconds=30, name="fetch-ohlcv")(_fetch_ohlcv_task)
     derivatives_task = task(retries=3, retry_delay_seconds=30, name="fetch-derivatives")(
         _fetch_derivatives_task
     )
-    iv_task = task(retries=3, retry_delay_seconds=30, name="fetch-iv")(
-        _fetch_iv_task
-    )
-    macro_task = task(retries=3, retry_delay_seconds=30, name="fetch-macro")(
-        _fetch_macro_task
-    )
+    iv_task = task(retries=3, retry_delay_seconds=30, name="fetch-iv")(_fetch_iv_task)
+    macro_task = task(retries=3, retry_delay_seconds=30, name="fetch-macro")(_fetch_macro_task)
     fg_task = task(retries=3, retry_delay_seconds=30, name="fetch-fear-greed")(
         _fetch_fear_greed_task
     )
@@ -248,6 +243,7 @@ def crypto_train_flow(
         tracker = None
         if mlflow_enabled:
             from sibyl.integrations.mlflow_tracking import SibylMLflowTracker
+
             tracker = SibylMLflowTracker(
                 experiment_name=experiment_name,
                 run_name=Path(output).name,
@@ -258,7 +254,9 @@ def crypto_train_flow(
         if tracker:
             with tracker:
                 return trainer.train(
-                    val_year=val_year, tune=tune, tracker=tracker,
+                    val_year=val_year,
+                    tune=tune,
+                    tracker=tracker,
                 )
         return trainer.train(val_year=val_year, tune=tune)
 
@@ -269,7 +267,12 @@ def crypto_train_flow(
 
         # Step 2: Train
         metrics = _train(
-            data_dir, output, val_year, tune, mlflow, experiment,
+            data_dir,
+            output,
+            val_year,
+            tune,
+            mlflow,
+            experiment,
         )
 
         logger.info("Training flow complete: %s", metrics)
@@ -297,6 +300,7 @@ def crypto_daily_flow(
             return True
 
         import json
+
         metrics_path = Path(model_dir) / "metrics.json"
         if metrics_path.exists():
             try:
@@ -311,6 +315,7 @@ def crypto_daily_flow(
                 pass
 
         import os
+
         mtime = os.path.getmtime(str(model_path))
         age_days = (datetime.now().timestamp() - mtime) / 86400
         stale = age_days > max_days
@@ -327,6 +332,7 @@ def crypto_daily_flow(
         is_stale = _check_staleness(model_dir, staleness_days)
         if is_stale:
             from sibyl.domains.crypto.trainer import CryptoModelTrainer
+
             trainer = CryptoModelTrainer(data_dir=data_dir, output_dir=model_dir)
             metrics = trainer.train()
             return {"fetched": fetch_results, "retrained": True, "metrics": metrics}

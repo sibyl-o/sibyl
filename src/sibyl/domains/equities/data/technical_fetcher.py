@@ -56,7 +56,10 @@ class TechnicalFetcher:
         return await self._fetch_indicator(ticker, "cci", period)
 
     async def _fetch_indicator(
-        self, ticker: str, indicator: str, period: int,
+        self,
+        ticker: str,
+        indicator: str,
+        period: int,
     ) -> float | None:
         """Generic FMP technical indicator fetch."""
         if not self._api_key:
@@ -81,7 +84,9 @@ class TechnicalFetcher:
                     return float(val)
         except Exception:
             logger.debug(
-                "FMP %s fetch failed for %s", indicator.upper(), ticker,
+                "FMP %s fetch failed for %s",
+                indicator.upper(),
+                ticker,
                 exc_info=True,
             )
         return None

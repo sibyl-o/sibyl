@@ -256,7 +256,9 @@ class VRPRegimeStrategy:
                 )
             logger.info(
                 "VRPRegimeStrategy: STRESSED, %s — VRP=%.2f >= %.2f",
-                action, vrp, cfg.vrp_threshold_stressed,
+                action,
+                vrp,
+                cfg.vrp_threshold_stressed,
             )
             return RegimeDecision(
                 action=action,
@@ -291,7 +293,8 @@ class VRPRegimeStrategy:
         )
         logger.info(
             "VRPRegimeStrategy: NORMAL, sell_put — VRP=%.2f >= %.2f",
-            vrp, cfg.vrp_threshold_normal,
+            vrp,
+            cfg.vrp_threshold_normal,
         )
         return RegimeDecision(
             action="sell_put",
@@ -352,7 +355,11 @@ class VRPRegimeStrategy:
 
         logger.debug(
             "select_strike: spy=%.2f delta=%.2f dte=%d → raw=%.2f rounded=%.2f",
-            spy_price, delta_target, dte, raw_strike, rounded,
+            spy_price,
+            delta_target,
+            dte,
+            raw_strike,
+            rounded,
         )
         return rounded
 

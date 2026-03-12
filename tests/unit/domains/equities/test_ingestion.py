@@ -18,21 +18,27 @@ from sibyl.domains.equities.ingestion import (
 @pytest.fixture
 def store(tmp_path):
     from sibyl.domains.equities.data.store import EquityDataStore
+
     return EquityDataStore(data_dir=str(tmp_path / "equities"))
 
 
 @pytest.fixture
 def universe():
     from sibyl.domains.equities.data.universe import EquityUniverse
+
     return EquityUniverse(tickers=["AAPL", "MSFT"])
 
 
 @pytest.fixture
 def ingestion(store, universe):
     return EquityIngestion(
-        store=store, universe=universe,
-        polygon_rate_delay=0, edgar_rate_delay=0, fmp_rate_delay=0,
-        alpaca_rate_delay=0, cache_max_age=0,
+        store=store,
+        universe=universe,
+        polygon_rate_delay=0,
+        edgar_rate_delay=0,
+        fmp_rate_delay=0,
+        alpaca_rate_delay=0,
+        cache_max_age=0,
     )
 
 
@@ -63,15 +69,17 @@ class TestSourceValidation:
 class TestPriceIngestion:
     @pytest.mark.asyncio
     async def test_ingest_prices_saves_to_store(self, ingestion, store):
-        price_df = pd.DataFrame({
-            "date": pd.to_datetime(["2026-01-01", "2026-01-02"], utc=True),
-            "open": [150.0, 151.0],
-            "high": [155.0, 156.0],
-            "low": [148.0, 149.0],
-            "close": [153.0, 154.0],
-            "volume": [1e6, 1.2e6],
-            "vwap": [152.0, 153.5],
-        })
+        price_df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01", "2026-01-02"], utc=True),
+                "open": [150.0, 151.0],
+                "high": [155.0, 156.0],
+                "low": [148.0, 149.0],
+                "close": [153.0, 154.0],
+                "volume": [1e6, 1.2e6],
+                "vwap": [152.0, 153.5],
+            }
+        )
 
         mock_fetcher = AsyncMock()
         mock_fetcher.fetch_daily = AsyncMock(return_value=price_df)
@@ -100,12 +108,16 @@ class TestFundamentalsIngestion:
     @pytest.mark.asyncio
     async def test_ingest_fundamentals(self, ingestion, store):
         mock_fetcher = AsyncMock()
-        mock_fetcher.fetch_ratios = AsyncMock(return_value=[
-            {"date": "2025-12-31", "priceToEarningsRatio": 25.0, "returnOnEquity": 0.3},
-        ])
-        mock_fetcher.fetch_key_metrics = AsyncMock(return_value=[
-            {"date": "2025-12-31", "evToEBITDA": 18.5},
-        ])
+        mock_fetcher.fetch_ratios = AsyncMock(
+            return_value=[
+                {"date": "2025-12-31", "priceToEarningsRatio": 25.0, "returnOnEquity": 0.3},
+            ]
+        )
+        mock_fetcher.fetch_key_metrics = AsyncMock(
+            return_value=[
+                {"date": "2025-12-31", "evToEBITDA": 18.5},
+            ]
+        )
         mock_fetcher.fetch_profile = AsyncMock(return_value={"pe": 25.0})
         # financial_growth is gated by default, so should NOT be called
         mock_fetcher.fetch_financial_growth = AsyncMock(return_value=[])
@@ -121,10 +133,12 @@ class TestFundamentalsIngestion:
     async def test_fundamentals_cache_skips_fresh(self, ingestion, store):
         """Tickers with fresh cache should be skipped entirely."""
         # Save some fundamentals first to create a fresh file
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2025-12-31"], utc=True),
-            "pe": [25.0],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2025-12-31"], utc=True),
+                "pe": [25.0],
+            }
+        )
         store.save_fundamentals("AAPL", df)
 
         # Set long cache max age so the file is considered fresh
@@ -148,13 +162,18 @@ class TestEarningsIngestion:
     @pytest.mark.asyncio
     async def test_ingest_earnings(self, ingestion, store):
         mock_fetcher = AsyncMock()
-        mock_fetcher.fetch_earnings_history = AsyncMock(return_value=[
-            {
-                "date": "2025-10-30", "eps_estimated": 1.5,
-                "eps_actual": 1.7, "surprise_pct": 13.3,
-                "revenue_estimated": 1e10, "revenue_actual": 1.05e10,
-            },
-        ])
+        mock_fetcher.fetch_earnings_history = AsyncMock(
+            return_value=[
+                {
+                    "date": "2025-10-30",
+                    "eps_estimated": 1.5,
+                    "eps_actual": 1.7,
+                    "surprise_pct": 13.3,
+                    "revenue_estimated": 1e10,
+                    "revenue_actual": 1.05e10,
+                },
+            ]
+        )
         ingestion._earnings_fetcher = mock_fetcher
 
         counts = await ingestion._ingest_earnings(["AAPL"])
@@ -170,13 +189,16 @@ class TestFilingsIngestion:
     @pytest.mark.asyncio
     async def test_ingest_filings(self, ingestion, store):
         mock_fetcher = AsyncMock()
-        mock_fetcher.fetch_recent_filings = AsyncMock(return_value=[
-            {
-                "filing_date": "2025-11-01", "form_type": "10-K",
-                "accession_number": "0001-23-456",
-                "primary_document_url": "https://example.com",
-            },
-        ])
+        mock_fetcher.fetch_recent_filings = AsyncMock(
+            return_value=[
+                {
+                    "filing_date": "2025-11-01",
+                    "form_type": "10-K",
+                    "accession_number": "0001-23-456",
+                    "primary_document_url": "https://example.com",
+                },
+            ]
+        )
         ingestion._filing_fetcher = mock_fetcher
 
         counts = await ingestion._ingest_filings(["AAPL"])
@@ -192,14 +214,20 @@ class TestInsiderIngestion:
     @pytest.mark.asyncio
     async def test_ingest_insider(self, ingestion, store):
         mock_fetcher = AsyncMock()
-        mock_fetcher.fetch_insider_txns = AsyncMock(return_value=[
-            {
-                "date": "2025-11-15", "insider_name": "Tim Cook",
-                "title": "CEO", "transaction_type": "sell",
-                "shares": 100_000, "price": 190.0,
-                "value": 19_000_000, "shares_owned_after": 500_000,
-            },
-        ])
+        mock_fetcher.fetch_insider_txns = AsyncMock(
+            return_value=[
+                {
+                    "date": "2025-11-15",
+                    "insider_name": "Tim Cook",
+                    "title": "CEO",
+                    "transaction_type": "sell",
+                    "shares": 100_000,
+                    "price": 190.0,
+                    "value": 19_000_000,
+                    "shares_owned_after": 500_000,
+                },
+            ]
+        )
         ingestion._insider_fetcher = mock_fetcher
 
         counts = await ingestion._ingest_insider(["AAPL"])
@@ -322,12 +350,14 @@ class TestPriceTargetIngestion:
     @pytest.mark.asyncio
     async def test_ingest_price_targets(self, ingestion, store):
         mock_fetcher = AsyncMock()
-        mock_fetcher.fetch_price_target_summary = AsyncMock(return_value={
-            "lastQuarterAvgPriceTarget": 200.0,
-            "lastYearHighEstimate": 250.0,
-            "lastYearLowEstimate": 150.0,
-            "lastQuarterCount": 15,
-        })
+        mock_fetcher.fetch_price_target_summary = AsyncMock(
+            return_value={
+                "lastQuarterAvgPriceTarget": 200.0,
+                "lastYearHighEstimate": 250.0,
+                "lastYearLowEstimate": 150.0,
+                "lastQuarterCount": 15,
+            }
+        )
         ingestion._price_target_fetcher = mock_fetcher
 
         counts = await ingestion._ingest_price_targets(["AAPL"])
@@ -409,11 +439,17 @@ class TestCacheFreshness:
         assert ingestion._is_fresh("ZZZZ", "prices") is False
 
     def test_is_fresh_with_data(self, ingestion, store):
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2025-12-31"], utc=True),
-            "open": [150.0], "high": [155.0], "low": [148.0],
-            "close": [153.0], "volume": [1e6], "vwap": [152.0],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2025-12-31"], utc=True),
+                "open": [150.0],
+                "high": [155.0],
+                "low": [148.0],
+                "close": [153.0],
+                "volume": [1e6],
+                "vwap": [152.0],
+            }
+        )
         store.save_prices("AAPL", df)
 
         # With cache_max_age=0, file should NOT be fresh
@@ -430,11 +466,17 @@ class TestCacheFreshness:
     @pytest.mark.asyncio
     async def test_prices_cache_skips_fresh(self, ingestion, store):
         """Tickers with fresh price cache should be skipped."""
-        df = pd.DataFrame({
-            "date": pd.to_datetime(["2025-12-31"], utc=True),
-            "open": [150.0], "high": [155.0], "low": [148.0],
-            "close": [153.0], "volume": [1e6], "vwap": [152.0],
-        })
+        df = pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2025-12-31"], utc=True),
+                "open": [150.0],
+                "high": [155.0],
+                "low": [148.0],
+                "close": [153.0],
+                "volume": [1e6],
+                "vwap": [152.0],
+            }
+        )
         store.save_prices("AAPL", df)
         ingestion._cache_max_age = 86400
 

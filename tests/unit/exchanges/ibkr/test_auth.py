@@ -63,12 +63,15 @@ class TestIBKRAuthFromEnv:
                 assert auth.client_id == 1
 
     def test_custom_from_env(self):
-        with patch.dict(os.environ, {
-            "IBKR_HOST": "192.168.1.100",
-            "IBKR_PORT": "4001",
-            "IBKR_CLIENT_ID": "5",
-            "IBKR_PAPER": "false",
-        }):
+        with patch.dict(
+            os.environ,
+            {
+                "IBKR_HOST": "192.168.1.100",
+                "IBKR_PORT": "4001",
+                "IBKR_CLIENT_ID": "5",
+                "IBKR_PAPER": "false",
+            },
+        ):
             auth = IBKRAuth.from_env()
             assert auth.host == "192.168.1.100"
             assert auth.port == 4001

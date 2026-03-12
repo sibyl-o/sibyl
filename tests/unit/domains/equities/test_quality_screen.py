@@ -21,24 +21,24 @@ from sibyl.domains.equities.quality_screen import (
 def _passing_fundamentals() -> dict:
     """Fundamentals that pass all 6 quality criteria with default config."""
     return {
-        "roic": 0.15,           # >= 0.12 ✓
-        "piotroski_f": 7,       # >= 6 ✓
-        "pe_ratio": 18.0,       # <= 30 (fallback) ✓
-        "fcf_yield": 0.05,      # > 0.0 ✓
-        "altman_z": 3.5,        # >= 2.5 ✓
-        "current_ratio": 1.5,   # >= 1.0 ✓
+        "roic": 0.15,  # >= 0.12 ✓
+        "piotroski_f": 7,  # >= 6 ✓
+        "pe_ratio": 18.0,  # <= 30 (fallback) ✓
+        "fcf_yield": 0.05,  # > 0.0 ✓
+        "altman_z": 3.5,  # >= 2.5 ✓
+        "current_ratio": 1.5,  # >= 1.0 ✓
     }
 
 
 def _failing_fundamentals() -> dict:
     """Fundamentals that fail all 6 quality criteria."""
     return {
-        "roic": 0.05,           # < 0.12 ✗
-        "piotroski_f": 3,       # < 6 ✗
-        "pe_ratio": 50.0,       # > 30 (fallback) ✗
-        "fcf_yield": -0.02,     # <= 0.0 ✗
-        "altman_z": 1.5,        # < 2.5 ✗
-        "current_ratio": 0.7,   # < 1.0 ✗
+        "roic": 0.05,  # < 0.12 ✗
+        "piotroski_f": 3,  # < 6 ✗
+        "pe_ratio": 50.0,  # > 30 (fallback) ✗
+        "fcf_yield": -0.02,  # <= 0.0 ✗
+        "altman_z": 1.5,  # < 2.5 ✗
+        "current_ratio": 0.7,  # < 1.0 ✗
     }
 
 
@@ -72,9 +72,9 @@ class TestQualityScreenConfig:
 class TestComputePiotroskiF:
     def test_all_positive_signals(self) -> None:
         fundamentals = {
-            "roa": 0.10,                  # F1: > 0 ✓
-            "fcf_yield": 0.15,            # F2: > 0 ✓ (proxy for CFO)
-            "revenue_growth_yoy": 0.05,   # F3: > 0 ✓ (proxy for delta ROA)
+            "roa": 0.10,  # F1: > 0 ✓
+            "fcf_yield": 0.15,  # F2: > 0 ✓ (proxy for CFO)
+            "revenue_growth_yoy": 0.05,  # F3: > 0 ✓ (proxy for delta ROA)
             # F4: fcf_yield > roa → 0.15 > 0.10 ✓
             # F5-F8: unavailable → 0
             # F9: revenue_growth_yoy > 0 ✓ (proxy for delta asset turnover)
@@ -151,12 +151,12 @@ class TestQualityScreenScreen:
 
     def test_partial_pass(self, screen: QualityScreen) -> None:
         fund = {
-            "roic": 0.15,           # pass
-            "piotroski_f": 7,       # pass
-            "pe_ratio": 50.0,       # fail (>30 fallback)
-            "fcf_yield": 0.03,      # pass
-            "altman_z": 1.0,        # fail (<2.5)
-            "current_ratio": 1.5,   # pass
+            "roic": 0.15,  # pass
+            "piotroski_f": 7,  # pass
+            "pe_ratio": 50.0,  # fail (>30 fallback)
+            "fcf_yield": 0.03,  # pass
+            "altman_z": 1.0,  # fail (<2.5)
+            "current_ratio": 1.5,  # pass
         }
         result = screen.screen(fund)
         assert result.passed is False
@@ -219,10 +219,10 @@ class TestQualityScreenScreen:
         # Test with alternate key names (camelCase from fetcher)
         fund = {
             "roic": 0.15,
-            "piotroskiScore": 7,       # alias for piotroski_f
-            "pe": 18.0,               # alias for pe_ratio
+            "piotroskiScore": 7,  # alias for piotroski_f
+            "pe": 18.0,  # alias for pe_ratio
             "fcf_yield": 0.05,
-            "altmanZScore": 3.5,       # alias for altman_z
+            "altmanZScore": 3.5,  # alias for altman_z
             "current_ratio": 1.5,
         }
         result = screen.screen(fund)

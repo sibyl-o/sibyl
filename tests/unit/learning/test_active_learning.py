@@ -147,11 +147,13 @@ class TestMinUncertaintyFilter:
     def test_query_filters_min_uncertainty(self):
         # Probabilities near 0 or 1 have low uncertainty; near 0.5 have high
         probs = np.array([0.01, 0.99, 0.5, 0.5, 0.02, 0.98])
-        learner = ActiveLearner(ActiveLearnerConfig(
-            strategy="margin",
-            query_budget=100,
-            min_uncertainty=0.9,
-        ))
+        learner = ActiveLearner(
+            ActiveLearnerConfig(
+                strategy="margin",
+                query_budget=100,
+                min_uncertainty=0.9,
+            )
+        )
         result = learner.query(probs)
         # Only p=0.5 samples have margin=1.0 >= 0.9
         assert len(result.indices) == 2
@@ -159,20 +161,24 @@ class TestMinUncertaintyFilter:
 
     def test_high_threshold_excludes_all(self):
         probs = np.array([0.0, 0.1, 0.9, 1.0])
-        learner = ActiveLearner(ActiveLearnerConfig(
-            strategy="least_confident",
-            min_uncertainty=0.99,
-        ))
+        learner = ActiveLearner(
+            ActiveLearnerConfig(
+                strategy="least_confident",
+                min_uncertainty=0.99,
+            )
+        )
         result = learner.query(probs)
         assert len(result.indices) == 0
 
     def test_zero_threshold_includes_all(self):
         rng = np.random.default_rng(99)
         probs = rng.uniform(0.0, 1.0, size=20)
-        learner = ActiveLearner(ActiveLearnerConfig(
-            query_budget=100,
-            min_uncertainty=0.0,
-        ))
+        learner = ActiveLearner(
+            ActiveLearnerConfig(
+                query_budget=100,
+                min_uncertainty=0.0,
+            )
+        )
         result = learner.query(probs)
         assert len(result.indices) == 20
 
@@ -210,9 +216,12 @@ class TestEdgeCases:
         rng = np.random.default_rng(7)
         probs = rng.uniform(0.0, 1.0, size=50)
         for strategy in ("entropy", "margin", "least_confident"):
-            learner = ActiveLearner(ActiveLearnerConfig(
-                strategy=strategy, min_uncertainty=0.0,  # type: ignore[arg-type]
-            ))
+            learner = ActiveLearner(
+                ActiveLearnerConfig(
+                    strategy=strategy,
+                    min_uncertainty=0.0,  # type: ignore[arg-type]
+                )
+            )
             result = learner.query(probs, budget=5)
             assert len(result.indices) == 5
             assert result.strategy_used == strategy

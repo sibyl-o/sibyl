@@ -157,56 +157,71 @@ class TestEdgeBoost:
     def test_at_zone_boundary_no_boost(self, engine: SettlementRuleEngine) -> None:
         """At zone boundary (4h remaining): multiplier = 1.0."""
         boost = engine.settlement_edge_boost(
-            hours_remaining=4.0, base_confidence=0.85,
+            hours_remaining=4.0,
+            base_confidence=0.85,
         )
         assert boost == pytest.approx(1.0)
 
     def test_at_settlement_max_boost(self, engine: SettlementRuleEngine) -> None:
         """At settlement (0h remaining): multiplier = 1.0 + boost_factor."""
         boost = engine.settlement_edge_boost(
-            hours_remaining=0.0, base_confidence=0.85, boost_factor=0.5,
+            hours_remaining=0.0,
+            base_confidence=0.85,
+            boost_factor=0.5,
         )
         assert boost == pytest.approx(1.5)
 
     def test_mid_zone_interpolation(self, engine: SettlementRuleEngine) -> None:
         """At midpoint (2h remaining in 4h zone): multiplier = 1.25."""
         boost = engine.settlement_edge_boost(
-            hours_remaining=2.0, base_confidence=0.85, boost_factor=0.5,
+            hours_remaining=2.0,
+            base_confidence=0.85,
+            boost_factor=0.5,
         )
         assert boost == pytest.approx(1.25)
 
     def test_low_confidence_no_boost(self, engine: SettlementRuleEngine) -> None:
         """Low confidence (0.5) → 1.0 regardless of proximity."""
         boost = engine.settlement_edge_boost(
-            hours_remaining=0.0, base_confidence=0.5, boost_factor=0.5,
+            hours_remaining=0.0,
+            base_confidence=0.5,
+            boost_factor=0.5,
         )
         assert boost == pytest.approx(1.0)
 
     def test_outside_zone_no_boost(self, engine: SettlementRuleEngine) -> None:
         """Outside zone (8h remaining in 4h zone) → 1.0."""
         boost = engine.settlement_edge_boost(
-            hours_remaining=8.0, base_confidence=0.85, boost_factor=0.5,
+            hours_remaining=8.0,
+            base_confidence=0.85,
+            boost_factor=0.5,
         )
         assert boost == pytest.approx(1.0)
 
     def test_custom_boost_factor(self, engine: SettlementRuleEngine) -> None:
         """Custom boost_factor = 1.0 → max multiplier = 2.0."""
         boost = engine.settlement_edge_boost(
-            hours_remaining=0.0, base_confidence=0.85, boost_factor=1.0,
+            hours_remaining=0.0,
+            base_confidence=0.85,
+            boost_factor=1.0,
         )
         assert boost == pytest.approx(2.0)
 
     def test_exactly_threshold_confidence_no_boost(self, engine: SettlementRuleEngine) -> None:
         """Confidence exactly 0.7 → no boost (must be strictly > 0.7)."""
         boost = engine.settlement_edge_boost(
-            hours_remaining=0.0, base_confidence=0.7, boost_factor=0.5,
+            hours_remaining=0.0,
+            base_confidence=0.7,
+            boost_factor=0.5,
         )
         assert boost == pytest.approx(1.0)
 
     def test_negative_hours_no_boost(self, engine: SettlementRuleEngine) -> None:
         """After settlement (negative hours) → 1.0."""
         boost = engine.settlement_edge_boost(
-            hours_remaining=-1.0, base_confidence=0.85, boost_factor=0.5,
+            hours_remaining=-1.0,
+            base_confidence=0.85,
+            boost_factor=0.5,
         )
         assert boost == pytest.approx(1.0)
 

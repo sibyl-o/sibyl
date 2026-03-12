@@ -26,13 +26,17 @@ class TestPatchTSTNetwork:
     """Unit tests for the raw nn.Module network."""
 
     def test_forward_shape(self) -> None:
-        net = _PatchTSTNetwork(input_dim=10, lookback=12, patch_size=6, d_model=16, n_heads=4, n_layers=1)
+        net = _PatchTSTNetwork(
+            input_dim=10, lookback=12, patch_size=6, d_model=16, n_heads=4, n_layers=1
+        )
         x = torch.randn(4, 12, 10)
         out = net(x)
         assert out.shape == (4, 1)
 
     def test_output_range(self) -> None:
-        net = _PatchTSTNetwork(input_dim=5, lookback=6, patch_size=3, d_model=8, n_heads=4, n_layers=1)
+        net = _PatchTSTNetwork(
+            input_dim=5, lookback=6, patch_size=3, d_model=8, n_heads=4, n_layers=1
+        )
         x = torch.randn(8, 6, 5)
         out = net(x)
         assert (out >= 0.0).all() and (out <= 1.0).all()
@@ -51,13 +55,17 @@ class TestPatchTSTNetwork:
         assert out.shape == (2, 1)
 
     def test_single_feature(self) -> None:
-        net = _PatchTSTNetwork(input_dim=1, lookback=6, patch_size=3, d_model=8, n_heads=4, n_layers=1)
+        net = _PatchTSTNetwork(
+            input_dim=1, lookback=6, patch_size=3, d_model=8, n_heads=4, n_layers=1
+        )
         x = torch.randn(2, 6, 1)
         out = net(x)
         assert out.shape == (2, 1)
 
     def test_nan_handling(self) -> None:
-        net = _PatchTSTNetwork(input_dim=5, lookback=6, patch_size=3, d_model=8, n_heads=4, n_layers=1)
+        net = _PatchTSTNetwork(
+            input_dim=5, lookback=6, patch_size=3, d_model=8, n_heads=4, n_layers=1
+        )
         x = torch.randn(2, 6, 5)
         x[0, 0, 0] = float("nan")
         x = torch.nan_to_num(x, nan=0.0)
@@ -65,7 +73,9 @@ class TestPatchTSTNetwork:
         assert not torch.isnan(out).any()
 
     def test_deterministic_eval(self) -> None:
-        net = _PatchTSTNetwork(input_dim=5, lookback=6, patch_size=3, d_model=8, n_heads=4, n_layers=1)
+        net = _PatchTSTNetwork(
+            input_dim=5, lookback=6, patch_size=3, d_model=8, n_heads=4, n_layers=1
+        )
         net.eval()
         x = torch.randn(2, 6, 5)
         with torch.no_grad():
@@ -75,7 +85,12 @@ class TestPatchTSTNetwork:
 
     def test_parameter_count(self) -> None:
         net = _PatchTSTNetwork(
-            input_dim=32, lookback=30, patch_size=6, d_model=32, n_heads=4, n_layers=3,
+            input_dim=32,
+            lookback=30,
+            patch_size=6,
+            d_model=32,
+            n_heads=4,
+            n_layers=3,
         )
         n_params = sum(p.numel() for p in net.parameters())
         assert 10_000 < n_params < 500_000
@@ -125,7 +140,9 @@ class TestPatchTSTModel:
         assert not np.isnan(p)
 
     def test_save_and_load(self, tmp_path: Path) -> None:
-        model = PatchTSTModel(input_dim=5, lookback=6, patch_size=3, d_model=16, n_heads=4, n_layers=1)
+        model = PatchTSTModel(
+            input_dim=5, lookback=6, patch_size=3, d_model=16, n_heads=4, n_layers=1
+        )
         model._fitted = True
 
         save_dir = tmp_path / "patch_tst"

@@ -55,7 +55,10 @@ def _make_signal(
 
 def _make_canonical() -> CanonicalContract:
     return CanonicalContract(
-        asset="BTC", strike=100000, expiry_date="2026-03-01", direction="above",
+        asset="BTC",
+        strike=100000,
+        expiry_date="2026-03-01",
+        direction="above",
     )
 
 
@@ -132,9 +135,7 @@ def _make_orchestrator(
 ) -> tuple[ArbOrchestrator, CrossExchangeArbStrategy, DualExchangeExecutor]:
     """Build an orchestrator with a real strategy and mocked executor."""
     config = ArbOrchestratorConfig(scan_interval_seconds=1.0, enable_unwind=enable_unwind)
-    strategy = CrossExchangeArbStrategy(
-        CrossExchangeArbConfig(unhedged_timeout_seconds=30.0)
-    )
+    strategy = CrossExchangeArbStrategy(CrossExchangeArbConfig(unhedged_timeout_seconds=30.0))
     dual = _mock_executor()
     registry = UnifiedContractRegistry()
     kalshi_scanner = MagicMock()
@@ -205,7 +206,9 @@ class TestAbortPairFixes:
         """Both unfilled legs should be cancelled."""
         strategy = CrossExchangeArbStrategy()
         pair = _make_pair(
-            kalshi_status="submitted", poly_status="pending", pair_status="pending",
+            kalshi_status="submitted",
+            poly_status="pending",
+            pair_status="pending",
         )
         strategy._active_pairs[pair.pair_id] = pair
 
@@ -238,7 +241,9 @@ class TestOrchestratorUnwind:
 
         # Inject a stale partial pair (kalshi filled, poly pending with order)
         pair = _make_pair(
-            kalshi_status="filled", poly_status="submitted", age_seconds=60,
+            kalshi_status="filled",
+            poly_status="submitted",
+            age_seconds=60,
         )
         pair.polymarket_leg.order_id = "ORD-POLY-123"
         strategy._active_pairs[pair.pair_id] = pair
@@ -256,8 +261,10 @@ class TestOrchestratorUnwind:
         orch, strategy, dual = _make_orchestrator(enable_unwind=True)
 
         pair = _make_pair(
-            kalshi_status="filled", poly_status="submitted",
-            kalshi_fill_price=40, age_seconds=60,
+            kalshi_status="filled",
+            poly_status="submitted",
+            kalshi_fill_price=40,
+            age_seconds=60,
         )
         pair.polymarket_leg.order_id = "ORD-P"
         strategy._active_pairs[pair.pair_id] = pair
@@ -280,7 +287,9 @@ class TestOrchestratorUnwind:
         orch, strategy, dual = _make_orchestrator(enable_unwind=False)
 
         pair = _make_pair(
-            kalshi_status="filled", poly_status="submitted", age_seconds=60,
+            kalshi_status="filled",
+            poly_status="submitted",
+            age_seconds=60,
         )
         pair.polymarket_leg.order_id = "ORD-P"
         strategy._active_pairs[pair.pair_id] = pair
@@ -298,7 +307,9 @@ class TestOrchestratorUnwind:
         orch, strategy, dual = _make_orchestrator()
 
         pair = _make_pair(
-            kalshi_status="filled", poly_status="pending", age_seconds=60,
+            kalshi_status="filled",
+            poly_status="pending",
+            age_seconds=60,
         )
         pair.polymarket_leg.order_id = ""  # Never submitted
         strategy._active_pairs[pair.pair_id] = pair
@@ -317,7 +328,9 @@ class TestOrchestratorUnwind:
         orch, strategy, dual = _make_orchestrator(alert_manager=alert_mgr)
 
         pair = _make_pair(
-            kalshi_status="filled", poly_status="submitted", age_seconds=60,
+            kalshi_status="filled",
+            poly_status="submitted",
+            age_seconds=60,
         )
         pair.polymarket_leg.order_id = "ORD-P"
         strategy._active_pairs[pair.pair_id] = pair
@@ -335,12 +348,15 @@ class TestOrchestratorUnwind:
         """Exception in cancel_all should not prevent unwind or alerting."""
         alert_mgr = MagicMock()
         orch, strategy, dual = _make_orchestrator(
-            enable_unwind=True, alert_manager=alert_mgr,
+            enable_unwind=True,
+            alert_manager=alert_mgr,
         )
         dual.cancel_all = AsyncMock(side_effect=Exception("network error"))
 
         pair = _make_pair(
-            kalshi_status="filled", poly_status="submitted", age_seconds=60,
+            kalshi_status="filled",
+            poly_status="submitted",
+            age_seconds=60,
         )
         pair.polymarket_leg.order_id = "ORD-P"
         strategy._active_pairs[pair.pair_id] = pair
@@ -359,7 +375,9 @@ class TestOrchestratorUnwind:
         dual.submit_signal = AsyncMock(side_effect=Exception("submit failed"))
 
         pair = _make_pair(
-            kalshi_status="filled", poly_status="submitted", age_seconds=60,
+            kalshi_status="filled",
+            poly_status="submitted",
+            age_seconds=60,
         )
         pair.polymarket_leg.order_id = "ORD-P"
         strategy._active_pairs[pair.pair_id] = pair
@@ -382,14 +400,20 @@ class TestAtomicRiskCheck:
         result.approved = approve_all
         result.layer = "all_passed" if approve_all else "position_limits"
         result.reason = "" if approve_all else "blocked"
-        rm.check_signal = MagicMock(side_effect=lambda sig: MagicMock(
-            approved=approve_all, signal=sig, layer=result.layer, reason=result.reason,
-        ))
+        rm.check_signal = MagicMock(
+            side_effect=lambda sig: MagicMock(
+                approved=approve_all,
+                signal=sig,
+                layer=result.layer,
+                reason=result.reason,
+            )
+        )
         return rm
 
     def _make_risk_manager_selective(self, block_exchange: str):
         """Block signals for a specific exchange, approve others."""
         rm = MagicMock()
+
         def check(sig):
             exchange = sig.metadata.get("target_exchange", "")
             approved = exchange != block_exchange
@@ -399,6 +423,7 @@ class TestAtomicRiskCheck:
                 layer="all_passed" if approved else "position_limits",
                 reason="" if approved else f"blocked {exchange}",
             )
+
         rm.check_signal = MagicMock(side_effect=check)
         return rm
 
@@ -410,8 +435,14 @@ class TestAtomicRiskCheck:
 
         signals = [
             _make_signal(target_exchange="kalshi", pair_id="p1", leg_id="l1"),
-            _make_signal(target_exchange="polymarket", pair_id="p1", leg_id="l2",
-                         contract_id="0xabc", side=Side.NO, price_cents=45),
+            _make_signal(
+                target_exchange="polymarket",
+                pair_id="p1",
+                leg_id="l2",
+                contract_id="0xabc",
+                side=Side.NO,
+                price_cents=45,
+            ),
         ]
 
         approved = orch._risk_check_pairs(signals)
@@ -424,14 +455,21 @@ class TestAtomicRiskCheck:
         orch, strategy, dual = _make_orchestrator(risk_manager=rm)
 
         # Register the pair in strategy so abort_pair can find it
-        pair = _make_pair(pair_id="p1", pair_status="pending",
-                         kalshi_status="pending", poly_status="pending")
+        pair = _make_pair(
+            pair_id="p1", pair_status="pending", kalshi_status="pending", poly_status="pending"
+        )
         strategy._active_pairs["p1"] = pair
 
         signals = [
             _make_signal(target_exchange="kalshi", pair_id="p1", leg_id="l1"),
-            _make_signal(target_exchange="polymarket", pair_id="p1", leg_id="l2",
-                         contract_id="0xabc", side=Side.NO, price_cents=45),
+            _make_signal(
+                target_exchange="polymarket",
+                pair_id="p1",
+                leg_id="l2",
+                contract_id="0xabc",
+                side=Side.NO,
+                price_cents=45,
+            ),
         ]
 
         approved = orch._risk_check_pairs(signals)
@@ -459,19 +497,19 @@ class TestAtomicRiskCheck:
         orch, strategy, dual = _make_orchestrator(risk_manager=rm)
 
         # Pair 1: has polymarket leg → will be blocked
-        pair1 = _make_pair(pair_id="p1", pair_status="pending",
-                          kalshi_status="pending", poly_status="pending")
+        pair1 = _make_pair(
+            pair_id="p1", pair_status="pending", kalshi_status="pending", poly_status="pending"
+        )
         strategy._active_pairs["p1"] = pair1
 
         # Pair 2: both kalshi legs → will pass (no polymarket)
         signals = [
             _make_signal(target_exchange="kalshi", pair_id="p1", leg_id="l1"),
-            _make_signal(target_exchange="polymarket", pair_id="p1", leg_id="l2",
-                         contract_id="0xabc"),
-            _make_signal(target_exchange="kalshi", pair_id="p2", leg_id="l3",
-                         contract_id="K2"),
-            _make_signal(target_exchange="kalshi", pair_id="p2", leg_id="l4",
-                         contract_id="K3"),
+            _make_signal(
+                target_exchange="polymarket", pair_id="p1", leg_id="l2", contract_id="0xabc"
+            ),
+            _make_signal(target_exchange="kalshi", pair_id="p2", leg_id="l3", contract_id="K2"),
+            _make_signal(target_exchange="kalshi", pair_id="p2", leg_id="l4", contract_id="K3"),
         ]
 
         approved = orch._risk_check_pairs(signals)
@@ -511,12 +549,12 @@ class TestPendingOrphans:
 
     def test_pending_pair_detected_after_timeout(self):
         """Pending pair older than timeout should be found."""
-        strategy = CrossExchangeArbStrategy(
-            CrossExchangeArbConfig(unhedged_timeout_seconds=30.0)
-        )
+        strategy = CrossExchangeArbStrategy(CrossExchangeArbConfig(unhedged_timeout_seconds=30.0))
         pair = _make_pair(
-            pair_status="pending", kalshi_status="pending",
-            poly_status="pending", age_seconds=60,
+            pair_status="pending",
+            kalshi_status="pending",
+            poly_status="pending",
+            age_seconds=60,
         )
         strategy._active_pairs[pair.pair_id] = pair
 
@@ -526,12 +564,12 @@ class TestPendingOrphans:
 
     def test_pending_pair_within_timeout_not_detected(self):
         """Recent pending pair should not be stale."""
-        strategy = CrossExchangeArbStrategy(
-            CrossExchangeArbConfig(unhedged_timeout_seconds=30.0)
-        )
+        strategy = CrossExchangeArbStrategy(CrossExchangeArbConfig(unhedged_timeout_seconds=30.0))
         pair = _make_pair(
-            pair_status="pending", kalshi_status="pending",
-            poly_status="pending", age_seconds=5,
+            pair_status="pending",
+            kalshi_status="pending",
+            poly_status="pending",
+            age_seconds=5,
         )
         strategy._active_pairs[pair.pair_id] = pair
 
@@ -540,12 +578,12 @@ class TestPendingOrphans:
 
     def test_partial_still_detected(self):
         """Partial pairs are still detected (backward compat)."""
-        strategy = CrossExchangeArbStrategy(
-            CrossExchangeArbConfig(unhedged_timeout_seconds=30.0)
-        )
+        strategy = CrossExchangeArbStrategy(CrossExchangeArbConfig(unhedged_timeout_seconds=30.0))
         pair = _make_pair(
-            pair_status="partial", kalshi_status="filled",
-            poly_status="submitted", age_seconds=60,
+            pair_status="partial",
+            kalshi_status="filled",
+            poly_status="submitted",
+            age_seconds=60,
         )
         strategy._active_pairs[pair.pair_id] = pair
 
@@ -554,9 +592,7 @@ class TestPendingOrphans:
 
     def test_filled_not_detected(self):
         """Fully filled pairs are never stale."""
-        strategy = CrossExchangeArbStrategy(
-            CrossExchangeArbConfig(unhedged_timeout_seconds=30.0)
-        )
+        strategy = CrossExchangeArbStrategy(CrossExchangeArbConfig(unhedged_timeout_seconds=30.0))
         pair = _make_pair(pair_status="filled", age_seconds=9999)
         strategy._active_pairs[pair.pair_id] = pair
 
@@ -565,9 +601,7 @@ class TestPendingOrphans:
 
     def test_aborted_not_detected(self):
         """Already-aborted pairs are never stale."""
-        strategy = CrossExchangeArbStrategy(
-            CrossExchangeArbConfig(unhedged_timeout_seconds=30.0)
-        )
+        strategy = CrossExchangeArbStrategy(CrossExchangeArbConfig(unhedged_timeout_seconds=30.0))
         pair = _make_pair(pair_status="aborted", age_seconds=9999)
         strategy._active_pairs[pair.pair_id] = pair
 
@@ -576,23 +610,31 @@ class TestPendingOrphans:
 
     def test_mixed_statuses(self):
         """Only pending and partial pairs are detected, not filled/aborted."""
-        strategy = CrossExchangeArbStrategy(
-            CrossExchangeArbConfig(unhedged_timeout_seconds=30.0)
-        )
+        strategy = CrossExchangeArbStrategy(CrossExchangeArbConfig(unhedged_timeout_seconds=30.0))
 
         strategy._active_pairs["p1"] = _make_pair(
-            pair_id="p1", pair_status="pending", age_seconds=60,
-            kalshi_status="pending", poly_status="pending",
+            pair_id="p1",
+            pair_status="pending",
+            age_seconds=60,
+            kalshi_status="pending",
+            poly_status="pending",
         )
         strategy._active_pairs["p2"] = _make_pair(
-            pair_id="p2", pair_status="partial", age_seconds=60,
-            kalshi_status="filled", poly_status="submitted",
+            pair_id="p2",
+            pair_status="partial",
+            age_seconds=60,
+            kalshi_status="filled",
+            poly_status="submitted",
         )
         strategy._active_pairs["p3"] = _make_pair(
-            pair_id="p3", pair_status="filled", age_seconds=60,
+            pair_id="p3",
+            pair_status="filled",
+            age_seconds=60,
         )
         strategy._active_pairs["p4"] = _make_pair(
-            pair_id="p4", pair_status="aborted", age_seconds=60,
+            pair_id="p4",
+            pair_status="aborted",
+            age_seconds=60,
         )
 
         stale = strategy.get_stale_pairs()
@@ -614,8 +656,10 @@ class TestStaleToUnwindFlow:
         orch, strategy, dual = _make_orchestrator(enable_unwind=True)
 
         pair = _make_pair(
-            kalshi_status="filled", kalshi_fill_price=40,
-            poly_status="submitted", pair_status="partial",
+            kalshi_status="filled",
+            kalshi_fill_price=40,
+            poly_status="submitted",
+            pair_status="partial",
             age_seconds=60,
         )
         pair.polymarket_leg.order_id = "ORD-POLY"
@@ -643,8 +687,10 @@ class TestStaleToUnwindFlow:
         orch, strategy, dual = _make_orchestrator(enable_unwind=True)
 
         pair = _make_pair(
-            kalshi_status="submitted", poly_status="submitted",
-            pair_status="pending", age_seconds=60,
+            kalshi_status="submitted",
+            poly_status="submitted",
+            pair_status="pending",
+            age_seconds=60,
         )
         pair.kalshi_leg.order_id = "ORD-K"
         pair.polymarket_leg.order_id = "ORD-P"

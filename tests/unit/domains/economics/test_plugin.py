@@ -134,9 +134,16 @@ class TestFeatureGroups:
     def test_all_groups_present(self, plugin):
         groups = plugin.get_feature_groups()
         expected = {
-            "rates", "volatility", "calendar", "trend",
-            "leading", "inflation_expectations", "nowcast",
-            "prior_actuals", "fedwatch", "fed_llm",
+            "rates",
+            "volatility",
+            "calendar",
+            "trend",
+            "leading",
+            "inflation_expectations",
+            "nowcast",
+            "prior_actuals",
+            "fedwatch",
+            "fed_llm",
         }
         assert set(groups.keys()) == expected
 

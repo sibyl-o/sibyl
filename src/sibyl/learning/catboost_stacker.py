@@ -38,14 +38,14 @@ logger = logging.getLogger(__name__)
 
 # Meta-features that capture expert reliability context
 _STACKER_FEATURES = [
-    "ml_prob",           # ML expert prediction
-    "bs_prob",           # Black-Scholes expert prediction
-    "options_prob",      # Options-implied expert (frequently NaN)
-    "ensemble_std",      # Epistemic uncertainty from ensemble
-    "interval_width",    # Venn-ABERS or conformal interval width
-    "time_to_expiry",    # TTE in years
-    "vol",               # Realized or implied volatility
-    "hmm_regime",        # HMM regime state (0/1/2 or NaN)
+    "ml_prob",  # ML expert prediction
+    "bs_prob",  # Black-Scholes expert prediction
+    "options_prob",  # Options-implied expert (frequently NaN)
+    "ensemble_std",  # Epistemic uncertainty from ensemble
+    "interval_width",  # Venn-ABERS or conformal interval width
+    "time_to_expiry",  # TTE in years
+    "vol",  # Realized or implied volatility
+    "hmm_regime",  # HMM regime state (0/1/2 or NaN)
 ]
 
 
@@ -165,7 +165,8 @@ class CatBoostMetaStacker:
         # Convert to DataFrame if needed
         if not isinstance(meta_features_df, pd.DataFrame):
             meta_features_df = pd.DataFrame(
-                meta_features_df, columns=self._feature_names,
+                meta_features_df,
+                columns=self._feature_names,
             )
 
         # Ensure columns match expected features
@@ -203,7 +204,8 @@ class CatBoostMetaStacker:
 
         logger.info(
             "CatBoostMetaStacker fitted: %d samples, %d features, %d trees",
-            len(y), len(self._feature_names),
+            len(y),
+            len(self._feature_names),
             self._model.tree_count_,
         )
 
@@ -249,7 +251,8 @@ class CatBoostMetaStacker:
 
         if not isinstance(meta_features_df, pd.DataFrame):
             meta_features_df = pd.DataFrame(
-                meta_features_df, columns=self._feature_names,
+                meta_features_df,
+                columns=self._feature_names,
             )
 
         for col in self._feature_names:

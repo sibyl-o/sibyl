@@ -169,28 +169,28 @@ class FlashCrashDetector:
         # Compute signal checks once and reuse
         vpin_elevated = self._check_vpin()
         spread_blowout = self._check_spread_blowout()
-        active = (
-            int(self._cusum_break_active)
-            + int(vpin_elevated)
-            + int(spread_blowout)
-        )
+        active = int(self._cusum_break_active) + int(vpin_elevated) + int(spread_blowout)
         level = self._level_from_count(active)
 
         # Log level changes
         if level == FlashCrashLevel.CRITICAL:
             logger.critical(
-                "flash_crash CRITICAL: %d/3 signals active "
-                "(cusum=%s vpin=%s spread=%s) price=%d¢",
-                active, self._cusum_break_active, vpin_elevated,
-                spread_blowout, price_cents,
+                "flash_crash CRITICAL: %d/3 signals active (cusum=%s vpin=%s spread=%s) price=%d¢",
+                active,
+                self._cusum_break_active,
+                vpin_elevated,
+                spread_blowout,
+                price_cents,
             )
             self._last_critical_time = time.monotonic()
         elif level == FlashCrashLevel.WARNING:
             logger.warning(
-                "flash_crash WARNING: %d/3 signals active "
-                "(cusum=%s vpin=%s spread=%s) price=%d¢",
-                active, self._cusum_break_active, vpin_elevated,
-                spread_blowout, price_cents,
+                "flash_crash WARNING: %d/3 signals active (cusum=%s vpin=%s spread=%s) price=%d¢",
+                active,
+                self._cusum_break_active,
+                vpin_elevated,
+                spread_blowout,
+                price_cents,
             )
 
         return FlashCrashStatus(
@@ -231,7 +231,8 @@ class FlashCrashDetector:
         still_in = elapsed < self._config.cooldown_seconds
         if not still_in:
             logger.info(
-                "flash_crash cooldown expired after %.1fs", elapsed,
+                "flash_crash cooldown expired after %.1fs",
+                elapsed,
             )
             self._last_critical_time = None
         return still_in

@@ -126,8 +126,11 @@ class AutoencoderDriftDetector:
         # Initialize weights (He initialization for ReLU)
         rng = np.random.RandomState(self._seed)
         layer_dims = [
-            n_features, self._hidden_dim, self._latent_dim,
-            self._hidden_dim, n_features,
+            n_features,
+            self._hidden_dim,
+            self._latent_dim,
+            self._hidden_dim,
+            n_features,
         ]
 
         self._weights = []
@@ -152,25 +155,23 @@ class AutoencoderDriftDetector:
 
             epoch_loss = 0.0
             for batch_start in range(0, n_samples, self._batch_size):
-                batch = X_shuffled[batch_start:batch_start + self._batch_size]
+                batch = X_shuffled[batch_start : batch_start + self._batch_size]
                 loss, grads_w, grads_b = self._forward_backward(batch)
                 epoch_loss += loss
 
                 # SGD + momentum update
                 for j in range(len(self._weights)):
-                    velocity_w[j] = (
-                        self._momentum * velocity_w[j] - self._lr * grads_w[j]
-                    )
-                    velocity_b[j] = (
-                        self._momentum * velocity_b[j] - self._lr * grads_b[j]
-                    )
+                    velocity_w[j] = self._momentum * velocity_w[j] - self._lr * grads_w[j]
+                    velocity_b[j] = self._momentum * velocity_b[j] - self._lr * grads_b[j]
                     self._weights[j] += velocity_w[j]
                     self._biases[j] += velocity_b[j]
 
             if (epoch + 1) % 50 == 0:
                 logger.debug(
                     "AE epoch %d/%d: loss=%.6f",
-                    epoch + 1, self._n_epochs, epoch_loss / n_batches,
+                    epoch + 1,
+                    self._n_epochs,
+                    epoch_loss / n_batches,
                 )
 
         # Compute reconstruction errors on training data for threshold
@@ -183,8 +184,12 @@ class AutoencoderDriftDetector:
         logger.info(
             "AutoencoderDrift fitted: %d features → %d latent, "
             "threshold=%.6f (mean=%.6f + %.1f*std=%.6f)",
-            n_features, self._latent_dim,
-            self._threshold, mean_err, self._threshold_k, std_err,
+            n_features,
+            self._latent_dim,
+            self._threshold,
+            mean_err,
+            self._threshold_k,
+            std_err,
         )
 
     def check(self, features: np.ndarray) -> AutoencoderDriftResult:
@@ -297,7 +302,7 @@ class AutoencoderDriftDetector:
 
         # MSE loss
         residual = output - X
-        loss = float(np.mean(residual ** 2))
+        loss = float(np.mean(residual**2))
 
         # Backprop
         n_layers = len(self._weights)
@@ -322,5 +327,5 @@ class AutoencoderDriftDetector:
         """Per-sample reconstruction error (MSE)."""
         output, _ = self._forward(X_norm)
         residual = X_norm - output
-        result: np.ndarray = np.mean(residual ** 2, axis=1)
+        result: np.ndarray = np.mean(residual**2, axis=1)
         return result

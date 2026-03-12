@@ -138,7 +138,8 @@ class PolymarketCryptoScanner:
 
         logger.info(
             "Polymarket crypto scan: %d events, %d markets",
-            summary.events_searched, summary.markets_found,
+            summary.events_searched,
+            summary.markets_found,
         )
         return summary
 
@@ -180,7 +181,9 @@ class PolymarketCryptoScanner:
         return [e for e in all_events if slug_prefix in e.get("slug", "")]
 
     def _parse_market(
-        self, market: dict[str, Any], event: dict[str, Any],
+        self,
+        market: dict[str, Any],
+        event: dict[str, Any],
     ) -> PolymarketCryptoScanResult | None:
         """Parse a single Gamma market dict into a scan result."""
         question = market.get("question", event.get("title", ""))
@@ -230,6 +233,7 @@ class PolymarketCryptoScanner:
             # Sometimes JSON string: "[0.65, 0.35]"
             try:
                 import json
+
                 out_price = json.loads(out_price)
             except (json.JSONDecodeError, TypeError):
                 out_price = None

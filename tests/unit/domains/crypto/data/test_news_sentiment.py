@@ -188,11 +188,13 @@ class TestNewsSentimentAnalyzerFetch:
 
     def test_fetch_returns_snapshot(self):
         """Successful fetch returns a populated snapshot."""
-        data = {"Data": [
-            _recent_article("Bitcoin rally surges to new high"),
-            _recent_article("Market holds steady"),
-            _recent_article("Bearish outlook as crash looms"),
-        ]}
+        data = {
+            "Data": [
+                _recent_article("Bitcoin rally surges to new high"),
+                _recent_article("Market holds steady"),
+                _recent_article("Bearish outlook as crash looms"),
+            ]
+        }
         mock_client = _make_mock_client(data)
 
         analyzer = NewsSentimentAnalyzer()
@@ -218,7 +220,9 @@ class TestNewsSentimentAnalyzerFetch:
         mock_client = MagicMock()
         mock_resp = MagicMock()
         mock_resp.raise_for_status.side_effect = httpx.HTTPStatusError(
-            "500", request=MagicMock(), response=MagicMock(),
+            "500",
+            request=MagicMock(),
+            response=MagicMock(),
         )
         mock_client.get.return_value = mock_resp
         mock_client.__enter__ = MagicMock(return_value=mock_client)

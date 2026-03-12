@@ -64,40 +64,89 @@ class TestScanResult:
 
 class TestScanSummary:
     def test_by_indicator(self):
-        summary = EconomicsScanSummary(markets=[
-            EconomicsScanResult(
-                ticker="KXCPI-26MAR", event_ticker="", title="", status="active",
-                market_type="", yes_bid=0, yes_ask=0, last_price=0,
-                volume=0, open_interest=0, expiry=None, indicator_group="cpi",
-            ),
-            EconomicsScanResult(
-                ticker="KXGDP-26Q1", event_ticker="", title="", status="active",
-                market_type="", yes_bid=0, yes_ask=0, last_price=0,
-                volume=0, open_interest=0, expiry=None, indicator_group="gdp",
-            ),
-            EconomicsScanResult(
-                ticker="KXCPI-26APR", event_ticker="", title="", status="active",
-                market_type="", yes_bid=0, yes_ask=0, last_price=0,
-                volume=0, open_interest=0, expiry=None, indicator_group="cpi",
-            ),
-        ])
+        summary = EconomicsScanSummary(
+            markets=[
+                EconomicsScanResult(
+                    ticker="KXCPI-26MAR",
+                    event_ticker="",
+                    title="",
+                    status="active",
+                    market_type="",
+                    yes_bid=0,
+                    yes_ask=0,
+                    last_price=0,
+                    volume=0,
+                    open_interest=0,
+                    expiry=None,
+                    indicator_group="cpi",
+                ),
+                EconomicsScanResult(
+                    ticker="KXGDP-26Q1",
+                    event_ticker="",
+                    title="",
+                    status="active",
+                    market_type="",
+                    yes_bid=0,
+                    yes_ask=0,
+                    last_price=0,
+                    volume=0,
+                    open_interest=0,
+                    expiry=None,
+                    indicator_group="gdp",
+                ),
+                EconomicsScanResult(
+                    ticker="KXCPI-26APR",
+                    event_ticker="",
+                    title="",
+                    status="active",
+                    market_type="",
+                    yes_bid=0,
+                    yes_ask=0,
+                    last_price=0,
+                    volume=0,
+                    open_interest=0,
+                    expiry=None,
+                    indicator_group="cpi",
+                ),
+            ]
+        )
         by_ind = summary.by_indicator
         assert len(by_ind["cpi"]) == 2
         assert len(by_ind["gdp"]) == 1
 
     def test_active_filter(self):
-        summary = EconomicsScanSummary(markets=[
-            EconomicsScanResult(
-                ticker="KXCPI-26MAR", event_ticker="", title="", status="active",
-                market_type="", yes_bid=0, yes_ask=0, last_price=0,
-                volume=0, open_interest=0, expiry=None, indicator_group="cpi",
-            ),
-            EconomicsScanResult(
-                ticker="KXCPI-25DEC", event_ticker="", title="", status="closed",
-                market_type="", yes_bid=0, yes_ask=0, last_price=0,
-                volume=0, open_interest=0, expiry=None, indicator_group="cpi",
-            ),
-        ])
+        summary = EconomicsScanSummary(
+            markets=[
+                EconomicsScanResult(
+                    ticker="KXCPI-26MAR",
+                    event_ticker="",
+                    title="",
+                    status="active",
+                    market_type="",
+                    yes_bid=0,
+                    yes_ask=0,
+                    last_price=0,
+                    volume=0,
+                    open_interest=0,
+                    expiry=None,
+                    indicator_group="cpi",
+                ),
+                EconomicsScanResult(
+                    ticker="KXCPI-25DEC",
+                    event_ticker="",
+                    title="",
+                    status="closed",
+                    market_type="",
+                    yes_bid=0,
+                    yes_ask=0,
+                    last_price=0,
+                    volume=0,
+                    open_interest=0,
+                    expiry=None,
+                    indicator_group="cpi",
+                ),
+            ]
+        )
         assert len(summary.active) == 1
 
     def test_empty_summary(self):
@@ -167,18 +216,32 @@ class TestClassifyIndicator:
     def test_from_ticker_prefix(self):
         assert EconomicsMarketScanner._classify_indicator("KXCPI-26MAR", "", None) == "cpi"
         assert EconomicsMarketScanner._classify_indicator("KXGDP-26Q1", "", None) == "gdp"
-        assert EconomicsMarketScanner._classify_indicator("KXRATECUTCOUNT-26DEC31", "", None) == "rate_cuts"
-        assert EconomicsMarketScanner._classify_indicator("KXPAYROLLS-26MAR", "", None) == "payrolls"
-        assert EconomicsMarketScanner._classify_indicator("KXUNEMPLOYMENT-26MAR", "", None) == "unemployment"
+        assert (
+            EconomicsMarketScanner._classify_indicator("KXRATECUTCOUNT-26DEC31", "", None)
+            == "rate_cuts"
+        )
+        assert (
+            EconomicsMarketScanner._classify_indicator("KXPAYROLLS-26MAR", "", None) == "payrolls"
+        )
+        assert (
+            EconomicsMarketScanner._classify_indicator("KXUNEMPLOYMENT-26MAR", "", None)
+            == "unemployment"
+        )
         assert EconomicsMarketScanner._classify_indicator("KXPCE-26MAR", "", None) == "pce"
         assert EconomicsMarketScanner._classify_indicator("KXRETAIL-26MAR", "", None) == "retail"
 
     def test_from_title_fallback(self):
-        assert EconomicsMarketScanner._classify_indicator("UNKNOWN-123", "CPI release", None) == "cpi"
-        assert EconomicsMarketScanner._classify_indicator("UNKNOWN-123", "GDP growth", None) == "gdp"
+        assert (
+            EconomicsMarketScanner._classify_indicator("UNKNOWN-123", "CPI release", None) == "cpi"
+        )
+        assert (
+            EconomicsMarketScanner._classify_indicator("UNKNOWN-123", "GDP growth", None) == "gdp"
+        )
 
     def test_unknown(self):
-        assert EconomicsMarketScanner._classify_indicator("UNKNOWN-123", "something", None) == "other"
+        assert (
+            EconomicsMarketScanner._classify_indicator("UNKNOWN-123", "something", None) == "other"
+        )
 
 
 class TestAutoDiscover:
@@ -193,8 +256,12 @@ class TestAutoDiscover:
                 "title": "CPI above 3.5%",
                 "status": "active",
                 "market_type": "binary",
-                "yes_bid": 40, "yes_ask": 45, "last_price": 42,
-                "volume": 200, "open_interest": 100, "expiry": "2026-03-15",
+                "yes_bid": 40,
+                "yes_ask": 45,
+                "last_price": 42,
+                "volume": 200,
+                "open_interest": 100,
+                "expiry": "2026-03-15",
             },
         ]
         tickers = await scanner.auto_discover()

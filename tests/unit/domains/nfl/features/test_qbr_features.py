@@ -39,8 +39,12 @@ class TestFeatureKeys:
         # Sequence: _compute_rolling → _compute_consistency
         mock_db.fetch_all.side_effect = [
             # _compute_rolling_features (Rolling QBR data)
-            [(2024, 9, 78.2, 15.3, True), (2024, 8, 72.1, 10.5, True),
-             (2024, 7, 75.0, 12.0, True), (2024, 6, 80.0, 18.0, True)],
+            [
+                (2024, 9, 78.2, 15.3, True),
+                (2024, 8, 72.1, 10.5, True),
+                (2024, 7, 75.0, 12.0, True),
+                (2024, 6, 80.0, 18.0, True),
+            ],
             # _compute_consistency (QBR values only)
             [(78.2,), (72.1,), (75.0,), (80.0,)],
         ]
@@ -54,9 +58,16 @@ class TestFeatureKeys:
 
         # Check key features exist
         expected_keys = {
-            "qbr_4wk_avg", "qbr_pts_added_4wk", "qbr_season_avg", "qbr_season_pts_added",
-            "qbr_pass_component_4wk", "qbr_run_component_4wk", "qbr_sack_component_4wk",
-            "qbr_consistency", "qb_any_a_4wk", "qb_qualified",
+            "qbr_4wk_avg",
+            "qbr_pts_added_4wk",
+            "qbr_season_avg",
+            "qbr_season_pts_added",
+            "qbr_pass_component_4wk",
+            "qbr_run_component_4wk",
+            "qbr_sack_component_4wk",
+            "qbr_consistency",
+            "qb_any_a_4wk",
+            "qb_qualified",
         }
         assert expected_keys.issubset(features.keys())
 
@@ -215,6 +226,7 @@ class TestQBRConsistency:
 
         # std([90, 30, 80, 40]) ≈ 26.5 → 1 / (1 + 26.5) ≈ 0.036
         import numpy as np
+
         expected_std = np.std(qbr_values)
         expected_consistency = 1.0 / (1.0 + expected_std)
         assert features["qbr_consistency"] == pytest.approx(expected_consistency, abs=0.01)
@@ -262,8 +274,12 @@ class TestFullExtraction:
         # Mock rolling features (4 weeks)
         mock_db.fetch_all.side_effect = [
             # Rolling QBR (Weeks 6-9)
-            [(2024, 9, 80.1, 16.0, True), (2024, 8, 75.3, 12.5, True),
-             (2024, 7, 78.0, 15.0, True), (2024, 6, 76.5, 14.0, True)],
+            [
+                (2024, 9, 80.1, 16.0, True),
+                (2024, 8, 75.3, 12.5, True),
+                (2024, 7, 78.0, 15.0, True),
+                (2024, 6, 76.5, 14.0, True),
+            ],
             # Consistency (QBR values)
             [(80.1,), (75.3,), (78.0,), (76.5,)],
         ]
@@ -288,6 +304,7 @@ class TestFullExtraction:
 
         # Consistency: 1 / (1 + std([80.1, 75.3, 78.0, 76.5]))
         import numpy as np
+
         qbr_vals = [80.1, 75.3, 78.0, 76.5]
         expected_consistency = 1.0 / (1.0 + np.std(qbr_vals))
         assert features["qbr_consistency"] == pytest.approx(expected_consistency, abs=0.01)

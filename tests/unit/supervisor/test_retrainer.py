@@ -15,7 +15,16 @@ from sibyl.supervisor.state import PendingRefit, SupervisorState
 class TestGetTrainCommand:
     def test_crypto_command(self):
         cmd = _get_train_command("crypto", "/tmp/output")
-        assert cmd == ["uv", "run", "sibyl", "train", "crypto", "--consensus", "--output", "/tmp/output"]
+        assert cmd == [
+            "uv",
+            "run",
+            "sibyl",
+            "train",
+            "crypto",
+            "--consensus",
+            "--output",
+            "/tmp/output",
+        ]
 
     def test_nfl_command(self):
         cmd = _get_train_command("nfl", "/tmp/output")
@@ -45,14 +54,16 @@ class TestSupervisorRetrainer:
         """Dry run shows command but doesn't execute."""
         state_path = tmp_path / "state.json"
         state = SupervisorState()
-        state.add_pending_refit(PendingRefit(
-            domain="crypto",
-            reason="low accuracy",
-            confidence=0.8,
-            accuracy_posterior=0.48,
-            n_observations=50,
-            queued_at="2026-03-08T00:00:00+00:00",
-        ))
+        state.add_pending_refit(
+            PendingRefit(
+                domain="crypto",
+                reason="low accuracy",
+                confidence=0.8,
+                accuracy_posterior=0.48,
+                n_observations=50,
+                queued_at="2026-03-08T00:00:00+00:00",
+            )
+        )
         state.save(state_path)
 
         config = SupervisorConfig(
@@ -91,16 +102,26 @@ class TestSupervisorRetrainer:
         """Processes highest-confidence refit first."""
         state_path = tmp_path / "state.json"
         state = SupervisorState()
-        state.add_pending_refit(PendingRefit(
-            domain="nfl", reason="low acc", confidence=0.3,
-            accuracy_posterior=0.5, n_observations=40,
-            queued_at="2026-03-08T00:00:00+00:00",
-        ))
-        state.add_pending_refit(PendingRefit(
-            domain="crypto", reason="drift", confidence=0.9,
-            accuracy_posterior=0.45, n_observations=60,
-            queued_at="2026-03-08T00:00:00+00:00",
-        ))
+        state.add_pending_refit(
+            PendingRefit(
+                domain="nfl",
+                reason="low acc",
+                confidence=0.3,
+                accuracy_posterior=0.5,
+                n_observations=40,
+                queued_at="2026-03-08T00:00:00+00:00",
+            )
+        )
+        state.add_pending_refit(
+            PendingRefit(
+                domain="crypto",
+                reason="drift",
+                confidence=0.9,
+                accuracy_posterior=0.45,
+                n_observations=60,
+                queued_at="2026-03-08T00:00:00+00:00",
+            )
+        )
         state.save(state_path)
 
         config = SupervisorConfig(
@@ -123,11 +144,16 @@ class TestModelDeployment:
         """Successful train + validation → deploy + cooldown set."""
         state_path = tmp_path / "state.json"
         state = SupervisorState()
-        state.add_pending_refit(PendingRefit(
-            domain="crypto", reason="low accuracy", confidence=0.8,
-            accuracy_posterior=0.48, n_observations=50,
-            queued_at="2026-03-08T00:00:00+00:00",
-        ))
+        state.add_pending_refit(
+            PendingRefit(
+                domain="crypto",
+                reason="low accuracy",
+                confidence=0.8,
+                accuracy_posterior=0.48,
+                n_observations=50,
+                queued_at="2026-03-08T00:00:00+00:00",
+            )
+        )
         state.save(state_path)
 
         config = SupervisorConfig(
@@ -144,8 +170,10 @@ class TestModelDeployment:
         mock_entry.version = 11
         mock_reg.get_production.return_value = mock_entry
 
-        with patch("sibyl.models.registry.ModelRegistry", return_value=mock_reg), \
-             patch("subprocess.run", return_value=mock_result):
+        with (
+            patch("sibyl.models.registry.ModelRegistry", return_value=mock_reg),
+            patch("subprocess.run", return_value=mock_result),
+        ):
             retrainer = SupervisorRetrainer(config=config)
             result = retrainer.process_queue()
 

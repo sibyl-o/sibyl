@@ -176,8 +176,7 @@ class CorrelationRegimeDetector:
 
         self._fitted = True
         logger.info(
-            "CorrelationRegimeDetector fitted: %d states, %d observations, "
-            "mean_corr_per_state=%s",
+            "CorrelationRegimeDetector fitted: %d states, %d observations, mean_corr_per_state=%s",
             self._config.n_components,
             len(X),
             [f"{self._model.means_[s, 0]:.4f}" for s in self._state_order],
@@ -297,10 +296,10 @@ class CorrelationRegimeDetector:
 # ---------------------------------------------------------------------------
 # VIX × COR quadrant classifier (Item 2.1)
 # ---------------------------------------------------------------------------
-QUADRANT_CALM = 0           # Low VIX + Low COR
-QUADRANT_HERDING = 1        # Low VIX + High COR
-QUADRANT_IDIO_STRESS = 2    # High VIX + Low COR
-QUADRANT_PANIC = 3          # High VIX + High COR
+QUADRANT_CALM = 0  # Low VIX + Low COR
+QUADRANT_HERDING = 1  # Low VIX + High COR
+QUADRANT_IDIO_STRESS = 2  # High VIX + Low COR
+QUADRANT_PANIC = 3  # High VIX + High COR
 
 
 @dataclass(frozen=True)

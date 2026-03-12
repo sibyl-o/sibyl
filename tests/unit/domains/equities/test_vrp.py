@@ -61,8 +61,9 @@ class TestVRPState:
             state.vrp = 10.0  # type: ignore[misc]
 
     def test_fields(self) -> None:
-        state = VRPState(vrp=6.0, vix=22.0, realized_vol=16.0,
-                         vrp_percentile=0.75, is_premium_fat=True)
+        state = VRPState(
+            vrp=6.0, vix=22.0, realized_vol=16.0, vrp_percentile=0.75, is_premium_fat=True
+        )
         assert state.vrp == 6.0
         assert state.vix == 22.0
         assert state.realized_vol == 16.0
@@ -199,11 +200,14 @@ class TestComputeVRPHistory:
 class TestFromMacroProvider:
     def test_normal_case(self) -> None:
         from datetime import UTC, datetime
+
         spy = _noisy_prices(n=50)
-        vix_df = pd.DataFrame({
-            "timestamp": pd.date_range("2026-01-01", periods=50, freq="B"),
-            "value": [20.0] * 50,
-        })
+        vix_df = pd.DataFrame(
+            {
+                "timestamp": pd.date_range("2026-01-01", periods=50, freq="B"),
+                "value": [20.0] * 50,
+            }
+        )
         macro = {"VIXCLS": vix_df}
         as_of = datetime(2026, 3, 15, tzinfo=UTC)
         result = VRPCalculator.from_macro_provider(macro, spy, as_of)
@@ -212,12 +216,14 @@ class TestFromMacroProvider:
 
     def test_missing_vixcls_returns_none(self) -> None:
         from datetime import UTC, datetime
+
         spy = _noisy_prices(n=50)
         result = VRPCalculator.from_macro_provider({}, spy, datetime(2026, 3, 15, tzinfo=UTC))
         assert result is None
 
     def test_empty_vix_df_returns_none(self) -> None:
         from datetime import UTC, datetime
+
         spy = _noisy_prices(n=50)
         macro = {"VIXCLS": pd.DataFrame()}
         result = VRPCalculator.from_macro_provider(macro, spy, datetime(2026, 3, 15, tzinfo=UTC))
@@ -367,8 +373,10 @@ class TestSelectStrike:
 class TestCheckExitConditions:
     def test_crisis_regime_exits(self, strategy: VRPRegimeStrategy) -> None:
         result = strategy.check_exit_conditions(
-            entry_premium=2.0, current_premium=1.5,
-            dte_remaining=30, current_regime="crisis",
+            entry_premium=2.0,
+            current_premium=1.5,
+            dte_remaining=30,
+            current_regime="crisis",
         )
         assert isinstance(result, ExitDecision)
         assert result.should_exit is True
@@ -378,8 +386,10 @@ class TestCheckExitConditions:
         # Entry 2.0, profit target = 2.0 * (1 - 0.50) = 1.0
         # Current premium 0.8 <= 1.0 → take profit
         result = strategy.check_exit_conditions(
-            entry_premium=2.0, current_premium=0.8,
-            dte_remaining=25, current_regime="normal",
+            entry_premium=2.0,
+            current_premium=0.8,
+            dte_remaining=25,
+            current_regime="normal",
         )
         assert result.should_exit is True
         assert "take_profit" in result.reason
@@ -388,23 +398,28 @@ class TestCheckExitConditions:
         # Entry 1.0, stop = 1.0 * (1 + 2.0) = 3.0
         # Current premium 3.5 >= 3.0 → stop loss
         result = strategy.check_exit_conditions(
-            entry_premium=1.0, current_premium=3.5,
-            dte_remaining=25, current_regime="normal",
+            entry_premium=1.0,
+            current_premium=3.5,
+            dte_remaining=25,
+            current_regime="normal",
         )
         assert result.should_exit is True
         assert "stop_loss" in result.reason
 
     def test_roll_at_14_dte(self, strategy: VRPRegimeStrategy) -> None:
         result = strategy.check_exit_conditions(
-            entry_premium=2.0, current_premium=1.5,
-            dte_remaining=14, current_regime="normal",
+            entry_premium=2.0,
+            current_premium=1.5,
+            dte_remaining=14,
+            current_regime="normal",
         )
         assert result.should_exit is True
         assert "roll_dte" in result.reason
 
     def test_hold_when_no_conditions_met(self, strategy: VRPRegimeStrategy) -> None:
         result = strategy.check_exit_conditions(
-            entry_premium=2.0, current_premium=1.5,  # 25% profit, < 50% target
+            entry_premium=2.0,
+            current_premium=1.5,  # 25% profit, < 50% target
             dte_remaining=25,  # > roll_dte=14
             current_regime="normal",
         )
@@ -413,16 +428,20 @@ class TestCheckExitConditions:
 
     def test_non_positive_entry_premium_holds(self, strategy: VRPRegimeStrategy) -> None:
         result = strategy.check_exit_conditions(
-            entry_premium=0.0, current_premium=1.5,
-            dte_remaining=25, current_regime="normal",
+            entry_premium=0.0,
+            current_premium=1.5,
+            dte_remaining=25,
+            current_regime="normal",
         )
         assert result.should_exit is False
 
     def test_crisis_overrides_profit_target(self, strategy: VRPRegimeStrategy) -> None:
         # Even if profitable, crisis → close
         result = strategy.check_exit_conditions(
-            entry_premium=2.0, current_premium=0.5,  # very profitable
-            dte_remaining=25, current_regime="crisis",
+            entry_premium=2.0,
+            current_premium=0.5,  # very profitable
+            dte_remaining=25,
+            current_regime="crisis",
         )
         assert result.should_exit is True
         assert "crisis" in result.reason
@@ -431,8 +450,10 @@ class TestCheckExitConditions:
         # All conditions met: crisis + profit + stop + roll
         # Crisis should win (checked first)
         result = strategy.check_exit_conditions(
-            entry_premium=1.0, current_premium=5.0,
-            dte_remaining=5, current_regime="crisis",
+            entry_premium=1.0,
+            current_premium=5.0,
+            dte_remaining=5,
+            current_regime="crisis",
         )
         assert "crisis" in result.reason
 

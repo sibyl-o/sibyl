@@ -57,9 +57,7 @@ class RegimeMOEConfig:
     lr: float = 0.03
     seed: int = 42
     l2_leaf_reg: float = 3.0
-    regime_alphas: dict[int, float] = field(
-        default_factory=lambda: {0: 1.0, 1: 1.0, 2: 1.0}
-    )
+    regime_alphas: dict[int, float] = field(default_factory=lambda: {0: 1.0, 1: 1.0, 2: 1.0})
 
 
 class RegimeMOEStacker:
@@ -146,9 +144,7 @@ class RegimeMOEStacker:
                 )
                 continue
 
-            regime_df = meta_features_df.loc[mask, _REGIME_FEATURES].reset_index(
-                drop=True
-            )
+            regime_df = meta_features_df.loc[mask, _REGIME_FEATURES].reset_index(drop=True)
             regime_labels_subset = labels_arr[mask]
 
             stacker = CatBoostMetaStacker(
@@ -181,15 +177,11 @@ class RegimeMOEStacker:
         if not (isinstance(hmm_regime, float) and math.isnan(hmm_regime)):
             regime_id = int(hmm_regime)
             if regime_id in self._regime_stackers:
-                regime_feats = {
-                    k: meta_features.get(k, float("nan")) for k in _REGIME_FEATURES
-                }
+                regime_feats = {k: meta_features.get(k, float("nan")) for k in _REGIME_FEATURES}
                 return float(self._regime_stackers[regime_id].predict(regime_feats))
 
         # Fallback to global stacker
-        global_feats = {
-            k: meta_features.get(k, float("nan")) for k in _GLOBAL_FEATURES
-        }
+        global_feats = {k: meta_features.get(k, float("nan")) for k in _GLOBAL_FEATURES}
         return float(self._global_stacker.predict(global_feats))
 
     # -- Persistence ----------------------------------------------------------
@@ -218,9 +210,7 @@ class RegimeMOEStacker:
             "l2_leaf_reg": self._config.l2_leaf_reg,
             "regime_ids": sorted(self._regime_stackers.keys()),
         }
-        (base_path / "regime_moe_config.json").write_text(
-            json.dumps(config_data, indent=2)
-        )
+        (base_path / "regime_moe_config.json").write_text(json.dumps(config_data, indent=2))
 
         # Save global stacker
         self._global_stacker.save(base_path / "global_stacker")
@@ -255,9 +245,7 @@ class RegimeMOEStacker:
         moe = cls(config=config)
 
         # Load global stacker
-        moe._global_stacker = CatBoostMetaStacker.load(
-            base_path / "global_stacker"
-        )
+        moe._global_stacker = CatBoostMetaStacker.load(base_path / "global_stacker")
 
         # Load per-regime stackers
         regime_ids = config_data.get("regime_ids", [])

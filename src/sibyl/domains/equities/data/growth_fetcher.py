@@ -40,8 +40,7 @@ class GrowthFetcher:
     def _require_key(self) -> str:
         if not self._api_key:
             raise ValueError(
-                "FMP_API_KEY is required. "
-                "Get a key at https://financialmodelingprep.com"
+                "FMP_API_KEY is required. Get a key at https://financialmodelingprep.com"
             )
         return self._api_key
 
@@ -88,17 +87,19 @@ class GrowthFetcher:
 
         results = []
         for entry in data:
-            results.append({
-                "date": entry.get("date", ""),
-                "revenue_growth": entry.get("revenueGrowth"),
-                "eps_growth": entry.get("epsgrowth"),
-                "net_income_growth": entry.get("netIncomeGrowth"),
-                "gross_profit_growth": entry.get("grossProfitGrowth"),
-                "operating_income_growth": entry.get("operatingIncomeGrowth"),
-                "fcf_growth": entry.get("freeCashFlowGrowth"),
-                "rd_expense_growth": entry.get("rdExpenseGrowth"),
-                "sga_growth": entry.get("sgaExpenseGrowth"),
-            })
+            results.append(
+                {
+                    "date": entry.get("date", ""),
+                    "revenue_growth": entry.get("revenueGrowth"),
+                    "eps_growth": entry.get("epsgrowth"),
+                    "net_income_growth": entry.get("netIncomeGrowth"),
+                    "gross_profit_growth": entry.get("grossProfitGrowth"),
+                    "operating_income_growth": entry.get("operatingIncomeGrowth"),
+                    "fcf_growth": entry.get("freeCashFlowGrowth"),
+                    "rd_expense_growth": entry.get("rdExpenseGrowth"),
+                    "sga_growth": entry.get("sgaExpenseGrowth"),
+                }
+            )
 
         logger.info("Fetched %d financial growth records for %s", len(results), ticker)
         return results
@@ -170,9 +171,7 @@ class GrowthFetcher:
                     margin_diffs.append(float(oi) - float(rv))
                 except (TypeError, ValueError):
                     continue
-        margin_expansion_rate = (
-            sum(margin_diffs) / len(margin_diffs) if margin_diffs else 0.0
-        )
+        margin_expansion_rate = sum(margin_diffs) / len(margin_diffs) if margin_diffs else 0.0
 
         # Growth stability: 1 - (std / mean) of revenue growth rates
         rev_rates: list[float] = []
@@ -189,7 +188,7 @@ class GrowthFetcher:
             mean_r = sum(rev_rates) / len(rev_rates)
             if mean_r != 0.0:
                 variance = sum((r - mean_r) ** 2 for r in rev_rates) / len(rev_rates)
-                std_r = variance ** 0.5
+                std_r = variance**0.5
                 growth_stability = 1.0 - (std_r / abs(mean_r))
 
         # Growth acceleration: most recent quarter minus average

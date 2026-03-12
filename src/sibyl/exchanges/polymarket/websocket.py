@@ -206,7 +206,8 @@ class PolymarketWebSocket:
 
             if reconnect_count > self._max_reconnects:
                 logger.error(
-                    "Max reconnect attempts (%d) exceeded", self._max_reconnects,
+                    "Max reconnect attempts (%d) exceeded",
+                    self._max_reconnects,
                 )
                 self._running = False
                 break
@@ -216,7 +217,9 @@ class PolymarketWebSocket:
 
             logger.info(
                 "Reconnecting in %.1fs (attempt %d/%d)",
-                self._reconnect_delay, reconnect_count, self._max_reconnects,
+                self._reconnect_delay,
+                reconnect_count,
+                self._max_reconnects,
             )
             await asyncio.sleep(self._reconnect_delay)
 
@@ -227,11 +230,13 @@ class PolymarketWebSocket:
     async def subscribe_tickers(self, token_ids: list[str]) -> None:
         """Subscribe to price updates for given tokens."""
         self._ticker_tokens = list(set(self._ticker_tokens + token_ids))
-        await self._send({
-            "type": "subscribe",
-            "channel": "market",
-            "assets_id": token_ids,
-        })
+        await self._send(
+            {
+                "type": "subscribe",
+                "channel": "market",
+                "assets_id": token_ids,
+            }
+        )
         logger.debug("Subscribed to tickers: %s", token_ids)
 
     async def subscribe_orderbooks(self, token_ids: list[str]) -> None:
@@ -240,11 +245,13 @@ class PolymarketWebSocket:
         for token_id in token_ids:
             if token_id not in self._orderbooks:
                 self._orderbooks[token_id] = LocalOrderBook(contract_id=token_id)
-        await self._send({
-            "type": "subscribe",
-            "channel": "book",
-            "assets_id": token_ids,
-        })
+        await self._send(
+            {
+                "type": "subscribe",
+                "channel": "book",
+                "assets_id": token_ids,
+            }
+        )
         logger.debug("Subscribed to orderbooks: %s", token_ids)
 
     async def _send(self, msg: dict) -> None:

@@ -67,10 +67,24 @@ class TestFetchDaily:
         mock_response.raise_for_status = MagicMock()
         mock_response.json.return_value = {
             "bars": [
-                {"t": "2024-01-01T05:00:00Z", "o": 150.0, "h": 155.0, "l": 148.0,
-                 "c": 153.0, "v": 1000000, "vw": 152.0},
-                {"t": "2024-01-02T05:00:00Z", "o": 153.0, "h": 157.0, "l": 151.0,
-                 "c": 155.0, "v": 1200000, "vw": 154.0},
+                {
+                    "t": "2024-01-01T05:00:00Z",
+                    "o": 150.0,
+                    "h": 155.0,
+                    "l": 148.0,
+                    "c": 153.0,
+                    "v": 1000000,
+                    "vw": 152.0,
+                },
+                {
+                    "t": "2024-01-02T05:00:00Z",
+                    "o": 153.0,
+                    "h": 157.0,
+                    "l": 151.0,
+                    "c": 155.0,
+                    "v": 1200000,
+                    "vw": 154.0,
+                },
             ],
             "next_page_token": None,
         }
@@ -130,8 +144,15 @@ class TestFetchDaily:
         page1.raise_for_status = MagicMock()
         page1.json.return_value = {
             "bars": [
-                {"t": "2024-01-01T05:00:00Z", "o": 150.0, "h": 155.0, "l": 148.0,
-                 "c": 153.0, "v": 1000000, "vw": 152.0},
+                {
+                    "t": "2024-01-01T05:00:00Z",
+                    "o": 150.0,
+                    "h": 155.0,
+                    "l": 148.0,
+                    "c": 153.0,
+                    "v": 1000000,
+                    "vw": 152.0,
+                },
             ],
             "next_page_token": "token123",
         }
@@ -139,8 +160,15 @@ class TestFetchDaily:
         page2.raise_for_status = MagicMock()
         page2.json.return_value = {
             "bars": [
-                {"t": "2024-01-02T05:00:00Z", "o": 153.0, "h": 157.0, "l": 151.0,
-                 "c": 155.0, "v": 1200000, "vw": 154.0},
+                {
+                    "t": "2024-01-02T05:00:00Z",
+                    "o": 153.0,
+                    "h": 157.0,
+                    "l": 151.0,
+                    "c": 155.0,
+                    "v": 1200000,
+                    "vw": 154.0,
+                },
             ],
             "next_page_token": None,
         }
@@ -171,8 +199,14 @@ class TestFetchDaily:
         mock_response.raise_for_status = MagicMock()
         mock_response.json.return_value = {
             "bars": [
-                {"t": "2024-01-01T05:00:00Z", "o": 150.0, "h": 155.0, "l": 148.0,
-                 "c": 153.0, "v": 1000000},
+                {
+                    "t": "2024-01-01T05:00:00Z",
+                    "o": 150.0,
+                    "h": 155.0,
+                    "l": 148.0,
+                    "c": 153.0,
+                    "v": 1000000,
+                },
             ],
             "next_page_token": None,
         }

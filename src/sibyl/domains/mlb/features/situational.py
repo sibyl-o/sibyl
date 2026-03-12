@@ -19,16 +19,44 @@ _DEADLINE_DAY = 31
 _DEADLINE_CAP_DAYS = 90
 
 # Regex-free league detection: American League and National League teams.
-_AL_TEAMS = frozenset({
-    "BAL", "BOS", "NYY", "TBR", "TOR",
-    "CWS", "CLE", "DET", "KCR", "MIN",
-    "HOU", "LAA", "OAK", "SEA", "TEX",
-})
-_NL_TEAMS = frozenset({
-    "ATL", "MIA", "NYM", "PHI", "WSN",
-    "CHC", "CIN", "MIL", "PIT", "STL",
-    "ARI", "COL", "LAD", "SDP", "SFG",
-})
+_AL_TEAMS = frozenset(
+    {
+        "BAL",
+        "BOS",
+        "NYY",
+        "TBR",
+        "TOR",
+        "CWS",
+        "CLE",
+        "DET",
+        "KCR",
+        "MIN",
+        "HOU",
+        "LAA",
+        "OAK",
+        "SEA",
+        "TEX",
+    }
+)
+_NL_TEAMS = frozenset(
+    {
+        "ATL",
+        "MIA",
+        "NYM",
+        "PHI",
+        "WSN",
+        "CHC",
+        "CIN",
+        "MIL",
+        "PIT",
+        "STL",
+        "ARI",
+        "COL",
+        "LAD",
+        "SDP",
+        "SFG",
+    }
+)
 
 
 def _parse_game_date(game: dict) -> date | None:
@@ -112,8 +140,7 @@ class SituationalFeatureExtractor:
         if games_df is not None and not games_df.empty and game_date is not None:
             season = game.get("season")
             features.update(
-                self._win_pct_features(game, games_df, season, game_date,
-                                       home_team, away_team)
+                self._win_pct_features(game, games_df, season, game_date, home_team, away_team)
             )
 
         # --- Standings features (games_back) ---
@@ -148,9 +175,11 @@ class SituationalFeatureExtractor:
             df = df[df["season"] == season]
 
         # Only completed games before this game
-        completed = df[
-            (df["status"].str.upper() == "FINAL") & (df[gd_col] < game_date)
-        ] if "status" in df.columns else df[df[gd_col] < game_date]
+        completed = (
+            df[(df["status"].str.upper() == "FINAL") & (df[gd_col] < game_date)]
+            if "status" in df.columns
+            else df[df[gd_col] < game_date]
+        )
 
         def _wpct(team: str, home_only: bool = False, away_only: bool = False) -> float | None:
             if home_only:
@@ -174,11 +203,13 @@ class SituationalFeatureExtractor:
                     return nan
                 h_wins = (
                     (h_games["home_score"] > h_games["away_score"]).sum()
-                    if not h_games.empty else 0
+                    if not h_games.empty
+                    else 0
                 )
                 a_wins = (
                     (a_games["away_score"] > a_games["home_score"]).sum()
-                    if not a_games.empty else 0
+                    if not a_games.empty
+                    else 0
                 )
                 total = len(h_games) + len(a_games)
                 return float(h_wins + a_wins) / total if total > 0 else nan

@@ -21,6 +21,7 @@ NAN = float("nan")
 def _has_hmmlearn() -> bool:
     try:
         import hmmlearn  # noqa: F401
+
         return True
     except ImportError:
         return False
@@ -28,20 +29,23 @@ def _has_hmmlearn() -> bool:
 
 # -- fixtures --
 
+
 def _make_prices(n: int = 500, start_price: float = 100.0, seed: int = 42) -> pd.DataFrame:
     """Generate synthetic price data."""
     rng = np.random.default_rng(seed)
     dates = pd.date_range("2020-01-01", periods=n, freq="B", tz=UTC)
     returns = rng.normal(0.0005, 0.015, n)
     closes = start_price * np.exp(np.cumsum(returns))
-    return pd.DataFrame({
-        "date": dates,
-        "open": closes * (1 - rng.uniform(0, 0.01, n)),
-        "high": closes * (1 + rng.uniform(0, 0.02, n)),
-        "low": closes * (1 - rng.uniform(0, 0.02, n)),
-        "close": closes,
-        "volume": rng.integers(1_000_000, 50_000_000, n),
-    })
+    return pd.DataFrame(
+        {
+            "date": dates,
+            "open": closes * (1 - rng.uniform(0, 0.01, n)),
+            "high": closes * (1 + rng.uniform(0, 0.02, n)),
+            "low": closes * (1 - rng.uniform(0, 0.02, n)),
+            "close": closes,
+            "volume": rng.integers(1_000_000, 50_000_000, n),
+        }
+    )
 
 
 def _make_sector_etf_prices(n: int = 500, seed: int = 42) -> dict[str, pd.DataFrame]:
@@ -53,6 +57,7 @@ def _make_sector_etf_prices(n: int = 500, seed: int = 42) -> dict[str, pd.DataFr
 
 
 # -- unit tests --
+
 
 class TestEquitiesRegimeFeatureProvider:
     """Test the regime feature provider."""
@@ -72,14 +77,15 @@ class TestEquitiesRegimeFeatureProvider:
         provider = EquitiesRegimeFeatureProvider()
         result = provider.compute_at_date(_make_prices(), {}, datetime(2023, 1, 1, tzinfo=UTC))
         expected_keys = {
-            "regime_state", "regime_prob_bull", "regime_prob_bear",
-            "regime_duration_days", "correlation_regime",
+            "regime_state",
+            "regime_prob_bull",
+            "regime_prob_bear",
+            "regime_duration_days",
+            "correlation_regime",
         }
         assert expected_keys == set(result.keys())
 
-    @pytest.mark.skipif(
-        not _has_hmmlearn(), reason="hmmlearn not installed"
-    )
+    @pytest.mark.skipif(not _has_hmmlearn(), reason="hmmlearn not installed")
     def test_fit_and_compute(self):
         spy = _make_prices(n=500)
         etfs = _make_sector_etf_prices(n=500)
@@ -99,9 +105,7 @@ class TestEquitiesRegimeFeatureProvider:
         # correlation regime should be 0, 1, or 2
         assert result["correlation_regime"] in (0.0, 1.0, 2.0)
 
-    @pytest.mark.skipif(
-        not _has_hmmlearn(), reason="hmmlearn not installed"
-    )
+    @pytest.mark.skipif(not _has_hmmlearn(), reason="hmmlearn not installed")
     def test_point_in_time_safety(self):
         """Regime at date T should only use data up to T."""
         spy = _make_prices(n=300)

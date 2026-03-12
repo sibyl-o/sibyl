@@ -35,8 +35,7 @@ def _check_torch() -> None:
     """Raise ImportError if torch is not available."""
     if torch is None:
         raise ImportError(
-            "AttentionFeatureSelector requires PyTorch. "
-            "Install with: pip install 'sibyl[deep]'"
+            "AttentionFeatureSelector requires PyTorch. Install with: pip install 'sibyl[deep]'"
         )
 
 
@@ -124,13 +123,9 @@ class _AttentionNetwork(_BaseModule):  # type: ignore[valid-type, misc]
             self.bns.append(nn.BatchNorm1d(n_features))
 
         # Per-step output heads
-        self.step_heads = nn.ModuleList(
-            [nn.Linear(n_features, 1) for _ in range(n_steps)]
-        )
+        self.step_heads = nn.ModuleList([nn.Linear(n_features, 1) for _ in range(n_steps)])
 
-    def forward(
-        self, x: torch.Tensor
-    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, list[torch.Tensor]]:
         """Return (logits, masks) where masks is a list of per-step masks."""
         batch = x.size(0)
         prior_scales = torch.ones(batch, self.n_features, device=x.device)

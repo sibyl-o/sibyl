@@ -246,19 +246,28 @@ class TestContractProbability:
 
     def test_total_over_and_under_complement(self, model: NHLPredictionModel) -> None:
         p_over = model._contract_probability(
-            "total", home_win_prob=0.5, home_spread=0.0, total_goals=6.5,
+            "total",
+            home_win_prob=0.5,
+            home_spread=0.0,
+            total_goals=6.5,
             extra={"line": 6.0, "direction": "over"},
         )
         p_under = model._contract_probability(
-            "total", home_win_prob=0.5, home_spread=0.0, total_goals=6.5,
+            "total",
+            home_win_prob=0.5,
+            home_spread=0.0,
+            total_goals=6.5,
             extra={"line": 6.0, "direction": "under"},
         )
         assert p_over + p_under == pytest.approx(1.0, abs=0.01)
 
     def test_unknown_type_returns_half(self, model: NHLPredictionModel) -> None:
         prob = model._contract_probability(
-            "stanley_cup", home_win_prob=0.5, home_spread=0.0,
-            total_goals=6.0, extra={},
+            "stanley_cup",
+            home_win_prob=0.5,
+            home_spread=0.0,
+            total_goals=6.0,
+            extra={},
         )
         assert prob == pytest.approx(0.5)
 
@@ -266,8 +275,11 @@ class TestContractProbability:
         for ct in ("moneyline", "puck_line", "total"):
             extra = {"line": 6.0, "direction": "over", "is_home": True}
             prob = model._contract_probability(
-                ct, home_win_prob=0.5, home_spread=0.0,
-                total_goals=6.0, extra=extra,
+                ct,
+                home_win_prob=0.5,
+                home_spread=0.0,
+                total_goals=6.0,
+                extra=extra,
             )
             assert 0.01 <= prob <= 0.99, f"Out of bounds for {ct}: {prob}"
 

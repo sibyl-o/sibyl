@@ -30,35 +30,41 @@ def games_df() -> pd.DataFrame:
     """BOS wins 5 at home, loses 5 away. TOR wins all 10."""
     rows = []
     for i in range(5):
-        rows.append({
-            "season": 2025,
-            "game_date": date(2025, 3, i + 1),
-            "home_team": "BOS",
-            "away_team": "MTL",
-            "home_score": 4,
-            "away_score": 2,
-            "game_state": "FINAL",
-        })
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 3, i + 1),
+                "home_team": "BOS",
+                "away_team": "MTL",
+                "home_score": 4,
+                "away_score": 2,
+                "game_state": "FINAL",
+            }
+        )
     for i in range(5):
-        rows.append({
-            "season": 2025,
-            "game_date": date(2025, 3, i + 6),
-            "home_team": "MTL",
-            "away_team": "BOS",
-            "home_score": 4,
-            "away_score": 1,
-            "game_state": "FINAL",
-        })
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 3, i + 6),
+                "home_team": "MTL",
+                "away_team": "BOS",
+                "home_score": 4,
+                "away_score": 1,
+                "game_state": "FINAL",
+            }
+        )
     for i in range(10):
-        rows.append({
-            "season": 2025,
-            "game_date": date(2025, 3, i + 1),
-            "home_team": "TOR" if i < 5 else "OTT",
-            "away_team": "OTT" if i < 5 else "TOR",
-            "home_score": 5 if i < 5 else 1,
-            "away_score": 2 if i < 5 else 3,
-            "game_state": "FINAL",
-        })
+        rows.append(
+            {
+                "season": 2025,
+                "game_date": date(2025, 3, i + 1),
+                "home_team": "TOR" if i < 5 else "OTT",
+                "away_team": "OTT" if i < 5 else "TOR",
+                "home_score": 5 if i < 5 else 1,
+                "away_score": 2 if i < 5 else 3,
+                "game_state": "FINAL",
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -87,11 +93,16 @@ class TestMomentumFeatureExtractor:
         ext = MomentumFeatureExtractor()
         features = ext.extract(sample_game, games_df)
         expected = {
-            "home_win_streak", "away_win_streak",
-            "home_goal_diff_7g", "away_goal_diff_7g",
-            "home_goal_diff_14g", "away_goal_diff_14g",
-            "home_pythagorean_wpct", "away_pythagorean_wpct",
-            "home_scoring_trend_7g", "away_scoring_trend_7g",
+            "home_win_streak",
+            "away_win_streak",
+            "home_goal_diff_7g",
+            "away_goal_diff_7g",
+            "home_goal_diff_14g",
+            "away_goal_diff_14g",
+            "home_pythagorean_wpct",
+            "away_pythagorean_wpct",
+            "home_scoring_trend_7g",
+            "away_scoring_trend_7g",
         }
         assert set(features.keys()) == expected
 
@@ -134,8 +145,8 @@ class TestMomentumFeatureExtractor:
         ext = MomentumFeatureExtractor()
         features = ext.extract(sample_game, games_df)
         # BOS: GF = 5*4 + 5*1 = 25, GA = 5*2 + 5*4 = 30
-        gf_p = 25.0 ** _PYTH_EXP
-        ga_p = 30.0 ** _PYTH_EXP
+        gf_p = 25.0**_PYTH_EXP
+        ga_p = 30.0**_PYTH_EXP
         expected = gf_p / (gf_p + ga_p)
         assert features["home_pythagorean_wpct"] == pytest.approx(expected, rel=1e-4)
 
@@ -143,8 +154,8 @@ class TestMomentumFeatureExtractor:
         ext = MomentumFeatureExtractor()
         features = ext.extract(sample_game, games_df)
         # TOR: GF = 5*5 + 5*3 = 40, GA = 5*2 + 5*1 = 15
-        gf_p = 40.0 ** _PYTH_EXP
-        ga_p = 15.0 ** _PYTH_EXP
+        gf_p = 40.0**_PYTH_EXP
+        ga_p = 15.0**_PYTH_EXP
         expected = gf_p / (gf_p + ga_p)
         assert features["away_pythagorean_wpct"] == pytest.approx(expected, rel=1e-4)
 
@@ -156,15 +167,17 @@ class TestMomentumFeatureExtractor:
             "season": 2025,
             "game_date": date(2025, 3, 15),
         }
-        df = pd.DataFrame({
-            "season": [2025, 2025],
-            "game_date": [date(2025, 3, 1), date(2025, 3, 2)],
-            "home_team": ["BOS", "TOR"],
-            "away_team": ["TOR", "BOS"],
-            "home_score": [3, 2],
-            "away_score": [2, 1],
-            "game_state": ["FINAL", "FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025, 2025],
+                "game_date": [date(2025, 3, 1), date(2025, 3, 2)],
+                "home_team": ["BOS", "TOR"],
+                "away_team": ["TOR", "BOS"],
+                "home_score": [3, 2],
+                "away_score": [2, 1],
+                "game_state": ["FINAL", "FINAL"],
+            }
+        )
         ext = MomentumFeatureExtractor()
         features = ext.extract(game, df)
         assert math.isnan(features["home_pythagorean_wpct"])
@@ -190,30 +203,34 @@ class TestMomentumFeatureExtractor:
 
     def test_no_game_date_returns_nan(self):
         game = {"home_team": "BOS", "away_team": "TOR", "season": 2025}
-        df = pd.DataFrame({
-            "season": [2025],
-            "game_date": [date(2025, 3, 1)],
-            "home_team": ["BOS"],
-            "away_team": ["TOR"],
-            "home_score": [3],
-            "away_score": [2],
-            "game_state": ["FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025],
+                "game_date": [date(2025, 3, 1)],
+                "home_team": ["BOS"],
+                "away_team": ["TOR"],
+                "home_score": [3],
+                "away_score": [2],
+                "game_state": ["FINAL"],
+            }
+        )
         ext = MomentumFeatureExtractor()
         features = ext.extract(game, df)
         for val in features.values():
             assert val is None or math.isnan(val)
 
     def test_team_not_in_games_df(self, sample_game):
-        df = pd.DataFrame({
-            "season": [2025],
-            "game_date": [date(2025, 3, 1)],
-            "home_team": ["NYR"],
-            "away_team": ["NYI"],
-            "home_score": [3],
-            "away_score": [2],
-            "game_state": ["FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025],
+                "game_date": [date(2025, 3, 1)],
+                "home_team": ["NYR"],
+                "away_team": ["NYI"],
+                "home_score": [3],
+                "away_score": [2],
+                "game_state": ["FINAL"],
+            }
+        )
         ext = MomentumFeatureExtractor()
         features = ext.extract(sample_game, df)
         assert math.isnan(features["home_win_streak"])
@@ -229,15 +246,17 @@ class TestMomentumFeatureExtractor:
         }
         rows = []
         for i in range(6):
-            rows.append({
-                "season": 2025,
-                "game_date": date(2025, 3, i + 1),
-                "home_team": "BOS",
-                "away_team": "MTL",
-                "home_score": 3 if i % 2 == 0 else 1,
-                "away_score": 1 if i % 2 == 0 else 3,
-                "game_state": "FINAL",
-            })
+            rows.append(
+                {
+                    "season": 2025,
+                    "game_date": date(2025, 3, i + 1),
+                    "home_team": "BOS",
+                    "away_team": "MTL",
+                    "home_score": 3 if i % 2 == 0 else 1,
+                    "away_score": 1 if i % 2 == 0 else 3,
+                    "game_state": "FINAL",
+                }
+            )
         df = pd.DataFrame(rows)
         ext = MomentumFeatureExtractor()
         features = ext.extract(game, df)
@@ -246,15 +265,17 @@ class TestMomentumFeatureExtractor:
 
     def test_excludes_future_games(self, sample_game):
         """Games on or after game_date excluded."""
-        df = pd.DataFrame({
-            "season": [2025, 2025],
-            "game_date": [date(2025, 3, 1), date(2025, 3, 20)],
-            "home_team": ["BOS", "BOS"],
-            "away_team": ["MTL", "MTL"],
-            "home_score": [3, 10],
-            "away_score": [2, 0],
-            "game_state": ["FINAL", "FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025, 2025],
+                "game_date": [date(2025, 3, 1), date(2025, 3, 20)],
+                "home_team": ["BOS", "BOS"],
+                "away_team": ["MTL", "MTL"],
+                "home_score": [3, 10],
+                "away_score": [2, 0],
+                "game_state": ["FINAL", "FINAL"],
+            }
+        )
         ext = MomentumFeatureExtractor()
         features = ext.extract(sample_game, df)
         # Only 1 game for BOS: goal_diff_7g = 3-2 = 1
@@ -262,18 +283,22 @@ class TestMomentumFeatureExtractor:
 
     def test_season_filtering(self, sample_game):
         """Only games from the matching season."""
-        df = pd.DataFrame({
-            "season": [2025, 2024, 2024, 2024],
-            "game_date": [
-                date(2025, 3, 1), date(2024, 3, 1),
-                date(2024, 3, 2), date(2024, 3, 3),
-            ],
-            "home_team": ["BOS", "BOS", "BOS", "BOS"],
-            "away_team": ["TOR", "TOR", "TOR", "TOR"],
-            "home_score": [3, 10, 10, 10],
-            "away_score": [2, 0, 0, 0],
-            "game_state": ["FINAL", "FINAL", "FINAL", "FINAL"],
-        })
+        df = pd.DataFrame(
+            {
+                "season": [2025, 2024, 2024, 2024],
+                "game_date": [
+                    date(2025, 3, 1),
+                    date(2024, 3, 1),
+                    date(2024, 3, 2),
+                    date(2024, 3, 3),
+                ],
+                "home_team": ["BOS", "BOS", "BOS", "BOS"],
+                "away_team": ["TOR", "TOR", "TOR", "TOR"],
+                "home_score": [3, 10, 10, 10],
+                "away_score": [2, 0, 0, 0],
+                "game_state": ["FINAL", "FINAL", "FINAL", "FINAL"],
+            }
+        )
         ext = MomentumFeatureExtractor()
         features = ext.extract(sample_game, df)
         # Only 1 game in 2025 for BOS

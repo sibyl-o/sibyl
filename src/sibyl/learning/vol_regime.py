@@ -81,10 +81,9 @@ class VolPercentileRegime:
         if n_vols < 1:
             return nan_result
 
-        rolling_vols = np.array([
-            np.std(log_returns[i : i + self._vol_window]) * np.sqrt(365)
-            for i in range(n_vols)
-        ])
+        rolling_vols = np.array(
+            [np.std(log_returns[i : i + self._vol_window]) * np.sqrt(365) for i in range(n_vols)]
+        )
 
         current_vol = rolling_vols[-1]
 

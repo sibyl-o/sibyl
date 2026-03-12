@@ -131,17 +131,14 @@ class NHLPredictionModel(PredictionModel):
             if meta_path.exists():
                 with open(meta_path) as f:
                     metadata = json.load(f)
-                self._puck_std = float(
-                    metadata.get("puck_uncertainty", _DEFAULT_PUCK_STD)
-                )
-                self._total_std = float(
-                    metadata.get("total_uncertainty", _DEFAULT_TOTAL_STD)
-                )
+                self._puck_std = float(metadata.get("puck_uncertainty", _DEFAULT_PUCK_STD))
+                self._total_std = float(metadata.get("total_uncertainty", _DEFAULT_TOTAL_STD))
 
             # Load Venn-ABERS calibrator if available
             venn_path = model_path / "venn_abers.json"
             if venn_path.exists():
                 from sibyl.learning.venn_abers import VennAbersCalibrator
+
                 self._venn_abers = VennAbersCalibrator.load(venn_path)
                 logger.info("Venn-ABERS calibrator loaded from %s", venn_path)
             else:
@@ -151,6 +148,7 @@ class NHLPredictionModel(PredictionModel):
             beta_path = model_path / "beta_cal.json"
             if beta_path.exists():
                 from sibyl.learning.beta_calibration import BetaCalibrator
+
                 self._beta_cal = BetaCalibrator.load(beta_path)
                 logger.info("Beta calibrator loaded from %s", beta_path)
 
@@ -159,6 +157,7 @@ class NHLPredictionModel(PredictionModel):
             if (bayesian_dir / "posterior.json").exists():
                 try:
                     from sibyl.domains.nhl.bayesian_expert import NHLBayesianExpert
+
                     self._bayesian_expert = NHLBayesianExpert.load(bayesian_dir)
                     logger.info("NHL Bayesian expert loaded from %s", bayesian_dir)
                 except Exception:
@@ -222,11 +221,7 @@ class NHLPredictionModel(PredictionModel):
 
         # Feature extraction: requires games_df + team identifiers at minimum.
         games_df = context.get("games_df")
-        extracted = (
-            games_df is not None
-            and game["home_team"]
-            and game["away_team"]
-        )
+        extracted = games_df is not None and game["home_team"] and game["away_team"]
 
         if extracted:
             try:
@@ -265,7 +260,8 @@ class NHLPredictionModel(PredictionModel):
                 bay_features["_goalie_home"] = game.get("home_starter_id", "")
                 bay_features["_goalie_away"] = game.get("away_starter_id", "")
                 bayesian_prob = self._bayesian_expert.predict_single(
-                    bay_features, self._bayesian_expert.feature_names,
+                    bay_features,
+                    self._bayesian_expert.feature_names,
                 )
                 home_win_prob = 0.6 * home_win_prob + 0.4 * bayesian_prob
             except Exception:
@@ -314,6 +310,7 @@ class NHLPredictionModel(PredictionModel):
         """
         if self._feature_extractor is None:
             from sibyl.domains.nhl.features.extractor import NHLFeatureExtractor
+
             self._feature_extractor = NHLFeatureExtractor(self._db)
 
         return self._feature_extractor.extract(

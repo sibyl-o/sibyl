@@ -18,7 +18,8 @@ from sibyl.domains.crypto.data.store import CryptoDataStore
 
 
 def _generate_price_data(
-    n: int = 800, start_price: float = 50000.0,
+    n: int = 800,
+    start_price: float = 50000.0,
 ) -> list[PriceBar]:
     """Generate synthetic daily price data spanning multiple years."""
     rng = np.random.default_rng(42)
@@ -27,14 +28,16 @@ def _generate_price_data(
     for i in range(n):
         ret = rng.normal(0.001, 0.02)
         price *= 1 + ret
-        bars.append(PriceBar(
-            timestamp=datetime(2022, 1, 1, tzinfo=UTC) + timedelta(days=i),
-            open=price * (1 + rng.normal(0, 0.003)),
-            high=price * (1 + abs(rng.normal(0, 0.01))),
-            low=price * (1 - abs(rng.normal(0, 0.01))),
-            close=price,
-            volume=float(rng.uniform(100, 1000)),
-        ))
+        bars.append(
+            PriceBar(
+                timestamp=datetime(2022, 1, 1, tzinfo=UTC) + timedelta(days=i),
+                open=price * (1 + rng.normal(0, 0.003)),
+                high=price * (1 + abs(rng.normal(0, 0.01))),
+                low=price * (1 - abs(rng.normal(0, 0.01))),
+                close=price,
+                volume=float(rng.uniform(100, 1000)),
+            )
+        )
     return bars
 
 

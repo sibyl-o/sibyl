@@ -24,7 +24,9 @@ class TestPairStateSpreadModes:
 
     def test_log_price_mode(self, pair_def):
         state = PairState(
-            definition=pair_def, price_a=60, price_b=40,
+            definition=pair_def,
+            price_a=60,
+            price_b=40,
             spread_mode="log_price",
         )
         expected = math.log(60) - math.log(40)
@@ -33,7 +35,9 @@ class TestPairStateSpreadModes:
     def test_log_price_zero_guard(self, pair_def):
         """Zero or negative prices return None in log mode."""
         state = PairState(
-            definition=pair_def, price_a=0, price_b=40,
+            definition=pair_def,
+            price_a=0,
+            price_b=40,
             spread_mode="log_price",
         )
         assert state.current_spread is None

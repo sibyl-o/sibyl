@@ -209,7 +209,11 @@ class WeatherStraddleStrategy(TradingStrategy):
 
         logger.info(
             "%s: straddle leg %s qty=%d edge=%d¢ (disagree=%.1f°F)",
-            contract_id, side.value, quantity, edge_cents, nwp_disagreement,
+            contract_id,
+            side.value,
+            quantity,
+            edge_cents,
+            nwp_disagreement,
         )
         return [signal]
 

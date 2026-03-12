@@ -132,8 +132,10 @@ class AvellanedaStoikov:
 
     @staticmethod
     def bar_portion(
-        open_cents: float, high_cents: float,
-        low_cents: float, close_cents: float,
+        open_cents: float,
+        high_cents: float,
+        low_cents: float,
+        close_cents: float,
     ) -> float:
         """Bar Portion signal: BP = (close - open) / (high - low).
 
@@ -225,7 +227,9 @@ class AvellanedaStoikov:
         tau_frac = (T - t) / T if T > 0 else 0.0
 
         reservation = self.reservation_price(
-            mid_cents, inventory, elapsed_seconds,
+            mid_cents,
+            inventory,
+            elapsed_seconds,
             bar_portion_signal=bar_portion_signal,
         )
         spread = self.optimal_spread(elapsed_seconds)
@@ -266,6 +270,7 @@ def _clamp_price(price: float) -> int | None:
 @dataclass
 class FillBucket:
     """Fill-rate observation at a given price distance from mid."""
+
     distance_cents: float
     fill_rate: float
     n_observations: int
@@ -366,6 +371,7 @@ class AdverseSelectionSkew:
 
     def __init__(self, window: int = 50) -> None:
         from collections import deque
+
         self._buys: deque[float] = deque(maxlen=window)
         self._sells: deque[float] = deque(maxlen=window)
 

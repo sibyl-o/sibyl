@@ -195,10 +195,12 @@ class TestUnparseable:
                 pass
 
         bt = EconomicsBacktester(model=FakeModel())
-        events = [EconomicsBacktestEvent(
-            contract_id="INVALID-TICKER",
-            outcome=1,
-            event_date=datetime(2025, 1, 1, tzinfo=UTC),
-        )]
+        events = [
+            EconomicsBacktestEvent(
+                contract_id="INVALID-TICKER",
+                outcome=1,
+                event_date=datetime(2025, 1, 1, tzinfo=UTC),
+            )
+        ]
         result = bt.run(events)
         assert result.n_events == 0

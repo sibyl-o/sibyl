@@ -1,4 +1,5 @@
 """Tests for IS-Zero execution algorithm (Item 5.2)."""
+
 import numpy as np
 import pytest
 
@@ -26,9 +27,13 @@ class TestISZeroExecutor:
 
     def test_wide_spreads_pause(self):
         """Wide spreads → zero allocation."""
-        ex = ISZeroExecutor(ISZeroConfig(
-            n_steps=5, base_spread_cents=4.0, spread_pause_threshold=2.0,
-        ))
+        ex = ISZeroExecutor(
+            ISZeroConfig(
+                n_steps=5,
+                base_spread_cents=4.0,
+                spread_pause_threshold=2.0,
+            )
+        )
         spreads = [4.0, 4.0, 10.0, 4.0, 4.0]
         slices = ex.schedule(50, spread_profile=spreads)
         assert slices[2].quantity == 0.0
@@ -49,9 +54,13 @@ class TestISZeroExecutor:
 
     def test_all_paused_fallback(self):
         """All steps paused → last step gets everything."""
-        ex = ISZeroExecutor(ISZeroConfig(
-            n_steps=3, base_spread_cents=2.0, spread_pause_threshold=1.5,
-        ))
+        ex = ISZeroExecutor(
+            ISZeroConfig(
+                n_steps=3,
+                base_spread_cents=2.0,
+                spread_pause_threshold=1.5,
+            )
+        )
         spreads = [10.0, 10.0, 10.0]
         slices = ex.schedule(10, spread_profile=spreads)
         assert sum(s.quantity for s in slices) == 10

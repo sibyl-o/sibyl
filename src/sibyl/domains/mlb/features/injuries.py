@@ -87,8 +87,12 @@ class InjuryFeatureExtractor:
 
         features["il_count_diff"] = (
             (away_il - home_il)
-            if (home_il is not None and away_il is not None
-                and not pd.isna(home_il) and not pd.isna(away_il))
+            if (
+                home_il is not None
+                and away_il is not None
+                and not pd.isna(home_il)
+                and not pd.isna(away_il)
+            )
             else nan
         )
 

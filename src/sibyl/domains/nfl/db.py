@@ -110,7 +110,9 @@ class NFLDatabase:
             pool.putconn(conn)
 
     def fetch_all(
-        self, query: str, params: tuple[Any, ...] | None = None,
+        self,
+        query: str,
+        params: tuple[Any, ...] | None = None,
     ) -> list[tuple[Any, ...]]:
         pool = self._get_pool()
         conn = pool.getconn()
@@ -122,7 +124,9 @@ class NFLDatabase:
             pool.putconn(conn)
 
     def fetch_one(
-        self, query: str, params: tuple[Any, ...] | None = None,
+        self,
+        query: str,
+        params: tuple[Any, ...] | None = None,
     ) -> tuple[Any, ...] | None:
         pool = self._get_pool()
         conn = pool.getconn()
@@ -135,7 +139,9 @@ class NFLDatabase:
             pool.putconn(conn)
 
     def fetch_dataframe(
-        self, query: str, params: tuple[Any, ...] | None = None,
+        self,
+        query: str,
+        params: tuple[Any, ...] | None = None,
     ) -> Any:
         """Execute query and return pandas DataFrame."""
         pool = self._get_pool()

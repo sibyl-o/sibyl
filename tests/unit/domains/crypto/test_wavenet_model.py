@@ -42,13 +42,14 @@ class TestCausalConv1d:
 
         for dilation in [1, 2, 4, 8]:
             conv = _CausalConv1d(
-                in_channels=16, out_channels=16, kernel_size=2, dilation=dilation,
+                in_channels=16,
+                out_channels=16,
+                kernel_size=2,
+                dilation=dilation,
             )
             x = torch.randn(2, 16, 30)
             out = conv(x)
-            assert out.shape == x.shape, (
-                f"dilation={dilation}: expected {x.shape}, got {out.shape}"
-            )
+            assert out.shape == x.shape, f"dilation={dilation}: expected {x.shape}, got {out.shape}"
 
     def test_causal_no_future_leakage(self):
         """Changing future input should not affect past output."""
@@ -67,7 +68,10 @@ class TestCausalConv1d:
 
         # First 5 time steps should be unaffected (receptive field = (2-1)*2 = 2)
         torch.testing.assert_close(
-            out_orig[:, :, :5], out_mod[:, :, :5], atol=1e-6, rtol=1e-6,
+            out_orig[:, :, :5],
+            out_mod[:, :, :5],
+            atol=1e-6,
+            rtol=1e-6,
         )
 
 
@@ -79,8 +83,12 @@ class TestWaveNetNetwork:
         from sibyl.domains.crypto.wavenet_model import WaveNetConfig, _WaveNetNetwork
 
         cfg = WaveNetConfig(
-            lookback=30, residual_channels=16, skip_channels=16,
-            n_blocks=1, n_layers=2, kernel_size=2,
+            lookback=30,
+            residual_channels=16,
+            skip_channels=16,
+            n_blocks=1,
+            n_layers=2,
+            kernel_size=2,
         )
         net = _WaveNetNetwork(input_dim=10, config=cfg)
         x = torch.randn(16, 30, 10)
@@ -91,8 +99,12 @@ class TestWaveNetNetwork:
         from sibyl.domains.crypto.wavenet_model import WaveNetConfig, _WaveNetNetwork
 
         cfg = WaveNetConfig(
-            lookback=30, residual_channels=16, skip_channels=16,
-            n_blocks=1, n_layers=2, kernel_size=2,
+            lookback=30,
+            residual_channels=16,
+            skip_channels=16,
+            n_blocks=1,
+            n_layers=2,
+            kernel_size=2,
         )
         net = _WaveNetNetwork(input_dim=10, config=cfg)
         x = torch.randn(1, 30, 10)
@@ -103,8 +115,12 @@ class TestWaveNetNetwork:
         from sibyl.domains.crypto.wavenet_model import WaveNetConfig, _WaveNetNetwork
 
         cfg = WaveNetConfig(
-            lookback=20, residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2, kernel_size=2,
+            lookback=20,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
+            kernel_size=2,
         )
         net = _WaveNetNetwork(input_dim=5, config=cfg)
         x = torch.randn(8, 20, 5)
@@ -121,8 +137,11 @@ class TestWaveNetCryptoModel:
         from sibyl.domains.crypto.wavenet_model import WaveNetConfig, WaveNetCryptoModel
 
         cfg = WaveNetConfig(
-            lookback=30, residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2,
+            lookback=30,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
         )
         model = WaveNetCryptoModel(input_dim=10, config=cfg)
         model._fitted = True
@@ -136,8 +155,11 @@ class TestWaveNetCryptoModel:
         from sibyl.domains.crypto.wavenet_model import WaveNetConfig, WaveNetCryptoModel
 
         cfg = WaveNetConfig(
-            lookback=30, residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2,
+            lookback=30,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
         )
         model = WaveNetCryptoModel(input_dim=10, config=cfg)
         model._fitted = True
@@ -151,8 +173,11 @@ class TestWaveNetCryptoModel:
         from sibyl.domains.crypto.wavenet_model import WaveNetConfig, WaveNetCryptoModel
 
         cfg = WaveNetConfig(
-            lookback=20, residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2,
+            lookback=20,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
         )
         model = WaveNetCryptoModel(input_dim=5, config=cfg)
         model._fitted = True
@@ -172,8 +197,11 @@ class TestWaveNetCryptoModel:
         from sibyl.domains.crypto.wavenet_model import WaveNetConfig, WaveNetCryptoModel
 
         cfg = WaveNetConfig(
-            lookback=10, residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2,
+            lookback=10,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
         )
         model = WaveNetCryptoModel(input_dim=5, config=cfg)
         model._fitted = True
@@ -186,8 +214,11 @@ class TestWaveNetCryptoModel:
         from sibyl.domains.crypto.wavenet_model import WaveNetConfig, WaveNetCryptoModel
 
         cfg = WaveNetConfig(
-            lookback=10, residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2,
+            lookback=10,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
         )
         model = WaveNetCryptoModel(input_dim=5, config=cfg)
         model._fitted = True
@@ -208,8 +239,11 @@ class TestWaveNetCryptoModel:
         from sibyl.domains.crypto.wavenet_model import WaveNetConfig, WaveNetCryptoModel
 
         cfg = WaveNetConfig(
-            lookback=10, residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2,
+            lookback=10,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
         )
         model = WaveNetCryptoModel(input_dim=5, config=cfg)
         model._fitted = True
@@ -227,8 +261,11 @@ class TestWaveNetPersistence:
         from sibyl.domains.crypto.wavenet_model import WaveNetConfig, WaveNetCryptoModel
 
         cfg = WaveNetConfig(
-            lookback=10, residual_channels=8, skip_channels=8,
-            n_blocks=1, n_layers=2,
+            lookback=10,
+            residual_channels=8,
+            skip_channels=8,
+            n_blocks=1,
+            n_layers=2,
         )
         model = WaveNetCryptoModel(input_dim=10, config=cfg)
         model._fitted = True
@@ -253,8 +290,13 @@ class TestWaveNetPersistence:
         from sibyl.domains.crypto.wavenet_model import WaveNetConfig, WaveNetCryptoModel
 
         cfg = WaveNetConfig(
-            lookback=20, residual_channels=64, skip_channels=48,
-            n_blocks=3, n_layers=5, kernel_size=3, dropout=0.2,
+            lookback=20,
+            residual_channels=64,
+            skip_channels=48,
+            n_blocks=3,
+            n_layers=5,
+            kernel_size=3,
+            dropout=0.2,
         )
         model = WaveNetCryptoModel(input_dim=15, config=cfg)
         model.save(str(tmp_path / "model"))

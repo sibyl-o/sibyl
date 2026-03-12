@@ -70,7 +70,7 @@ def _cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
 def _zscore(pattern: np.ndarray) -> np.ndarray:
     """Per-pattern z-score normalization."""
     std = pattern.std()
-    return (pattern - pattern.mean()) / (std + 1e-8)
+    return np.asarray((pattern - pattern.mean()) / (std + 1e-8))
 
 
 class FinancialPatternRetriever:
@@ -84,10 +84,10 @@ class FinancialPatternRetriever:
 
     def __init__(self, config: RetrieverConfig | None = None) -> None:
         self.config = config or RetrieverConfig()
-        self._embeddings: np.ndarray | None = None   # (N, embedding_dim)
-        self._outcomes: np.ndarray | None = None      # (N,)
-        self._patterns: np.ndarray | None = None      # (N, window_size)
-        self._pca_mean: np.ndarray | None = None      # (window_size,)
+        self._embeddings: np.ndarray | None = None  # (N, embedding_dim)
+        self._outcomes: np.ndarray | None = None  # (N,)
+        self._patterns: np.ndarray | None = None  # (N, window_size)
+        self._pca_mean: np.ndarray | None = None  # (window_size,)
         self._pca_components: np.ndarray | None = None  # (embedding_dim, window_size)
         self._built = False
 
@@ -109,9 +109,7 @@ class FinancialPatternRetriever:
         outcomes = np.asarray(outcomes, dtype=np.float64)
 
         if len(prices) < cfg.window_size:
-            raise ValueError(
-                f"prices length {len(prices)} < window_size {cfg.window_size}"
-            )
+            raise ValueError(f"prices length {len(prices)} < window_size {cfg.window_size}")
 
         # 1. Extract sliding windows
         starts = list(range(0, len(prices) - cfg.window_size + 1, cfg.stride))
@@ -179,9 +177,7 @@ class FinancialPatternRetriever:
             q_emb = q_centered
 
         # Cosine similarity against all embeddings
-        similarities = np.array(
-            [_cosine_similarity(q_emb, e) for e in self._embeddings]
-        )
+        similarities = np.array([_cosine_similarity(q_emb, e) for e in self._embeddings])
 
         # Filter by min_similarity
         mask = similarities >= self.config.min_similarity
@@ -250,7 +246,7 @@ class FinancialPatternRetriever:
         if self._pca_components is not None:
             arrays["pca_components"] = self._pca_components
 
-        np.savez(out / "index.npz", **arrays)
+        np.savez(str(out / "index.npz"), **arrays)  # type: ignore[arg-type]
 
         with open(out / "config.json", "w") as f:
             json.dump(asdict(self.config), f, indent=2)
@@ -273,9 +269,7 @@ class FinancialPatternRetriever:
         retriever._outcomes = data["outcomes"]
         retriever._patterns = data["patterns"]
         retriever._pca_mean = data["pca_mean"]
-        retriever._pca_components = (
-            data["pca_components"] if "pca_components" in data else None
-        )
+        retriever._pca_components = data["pca_components"] if "pca_components" in data else None
         retriever._built = True
 
         logger.info(

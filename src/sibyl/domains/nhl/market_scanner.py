@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 # Series tickers known to carry NHL markets on Kalshi.
 NHL_SERIES_TICKERS: list[str] = [
     "KXNHLGAME",  # Game-level (moneyline, puck line, totals)
-    "KXNHL",      # Futures (Stanley Cup, conference, division)
+    "KXNHL",  # Futures (Stanley Cup, conference, division)
 ]
 
 
@@ -46,7 +46,7 @@ class NHLScanResult:
     volume: int
     open_interest: int
     expiry: str | None
-    market_group: str           # "game", "futures", "unknown"
+    market_group: str  # "game", "futures", "unknown"
     parsed: ContractMetadata | None = None  # Set if parser can handle it
 
 
@@ -135,7 +135,8 @@ class NHLMarketScanner:
                     )
                 except Exception:
                     logger.warning(
-                        "Failed to get markets for event %s", event_ticker,
+                        "Failed to get markets for event %s",
+                        event_ticker,
                         exc_info=True,
                     )
                     continue
@@ -148,7 +149,9 @@ class NHLMarketScanner:
 
                     mkt_status = mkt.get("status", "")
                     if not include_inactive and mkt_status not in (
-                        "active", "open", "initialized",
+                        "active",
+                        "open",
+                        "initialized",
                     ):
                         continue
 

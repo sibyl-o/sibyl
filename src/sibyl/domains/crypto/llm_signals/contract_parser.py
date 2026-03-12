@@ -56,18 +56,61 @@ class ContractParserConfig:
 
 # Heuristic keyword → domain mapping
 _DOMAIN_KEYWORDS: dict[str, list[str]] = {
-    "crypto": ["bitcoin", "btc", "ethereum", "eth", "crypto", "defi",
-               "token", "blockchain", "solana", "sol"],
-    "nfl": ["nfl", "football", "quarterback", "touchdown", "chiefs",
-            "eagles", "super bowl", "yards"],
-    "mlb": ["mlb", "baseball", "home run", "pitcher", "batting",
-            "yankees", "dodgers", "world series"],
-    "nhl": ["nhl", "hockey", "goal", "puck", "stanley cup",
-            "bruins", "rangers"],
-    "weather": ["temperature", "weather", "rain", "snow", "degrees",
-                "fahrenheit", "celsius", "precipitation", "wind"],
-    "economics": ["gdp", "inflation", "cpi", "fed", "interest rate",
-                  "unemployment", "jobs", "fomc", "treasury"],
+    "crypto": [
+        "bitcoin",
+        "btc",
+        "ethereum",
+        "eth",
+        "crypto",
+        "defi",
+        "token",
+        "blockchain",
+        "solana",
+        "sol",
+    ],
+    "nfl": [
+        "nfl",
+        "football",
+        "quarterback",
+        "touchdown",
+        "chiefs",
+        "eagles",
+        "super bowl",
+        "yards",
+    ],
+    "mlb": [
+        "mlb",
+        "baseball",
+        "home run",
+        "pitcher",
+        "batting",
+        "yankees",
+        "dodgers",
+        "world series",
+    ],
+    "nhl": ["nhl", "hockey", "goal", "puck", "stanley cup", "bruins", "rangers"],
+    "weather": [
+        "temperature",
+        "weather",
+        "rain",
+        "snow",
+        "degrees",
+        "fahrenheit",
+        "celsius",
+        "precipitation",
+        "wind",
+    ],
+    "economics": [
+        "gdp",
+        "inflation",
+        "cpi",
+        "fed",
+        "interest rate",
+        "unemployment",
+        "jobs",
+        "fomc",
+        "treasury",
+    ],
 }
 
 _ASSET_PATTERNS: list[tuple[str, str]] = [
@@ -93,18 +136,16 @@ class ClaudeContractParser:
     ) -> None:
         self._config = config or ContractParserConfig()
         self._budget = budget
-        self._use_llm = (
-            self._config.enabled
-            and _HAS_ANTHROPIC
-            and bool(self._config.api_key)
-        )
+        self._use_llm = self._config.enabled and _HAS_ANTHROPIC and bool(self._config.api_key)
         self._client = None
         if self._use_llm:
             self._client = anthropic.Anthropic(api_key=self._config.api_key)
         self._cache: dict[str, ContractMetadata] = {}
 
     def parse(
-        self, description: str, contract_id: str,
+        self,
+        description: str,
+        contract_id: str,
     ) -> ContractMetadata:
         """Parse a contract description into structured metadata.
 
@@ -123,7 +164,8 @@ class ClaudeContractParser:
                 except Exception:
                     logger.warning(
                         "Claude contract parsing failed for %s, using heuristic",
-                        contract_id, exc_info=True,
+                        contract_id,
+                        exc_info=True,
                     )
 
         result = self._parse_heuristic(description, contract_id)
@@ -161,7 +203,9 @@ class ClaudeContractParser:
             )
 
     def _parse_llm(
-        self, description: str, contract_id: str,
+        self,
+        description: str,
+        contract_id: str,
     ) -> ContractMetadata:
         """Parse via Claude API."""
         prompt = (
@@ -189,7 +233,9 @@ class ClaudeContractParser:
                 response.usage.output_tokens,
             )
             self._budget.record_spend(
-                cost, module="contract_parser", model=self._config.model,
+                cost,
+                module="contract_parser",
+                model=self._config.model,
                 tokens_in=response.usage.input_tokens,
                 tokens_out=response.usage.output_tokens,
             )
@@ -208,7 +254,9 @@ class ClaudeContractParser:
         )
 
     def _parse_heuristic(
-        self, description: str, contract_id: str,
+        self,
+        description: str,
+        contract_id: str,
     ) -> ContractMetadata:
         """Keyword-based fallback parsing."""
         desc_lower = description.lower()

@@ -57,8 +57,7 @@ class FatigueFeatureExtractor:
         # Only completed games before this date
         if "game_state" in df.columns:
             completed = df[
-                df["game_state"].str.upper().isin(["FINAL", "OFF"])
-                & (df["game_date"] < game_date)
+                df["game_state"].str.upper().isin(["FINAL", "OFF"]) & (df["game_date"] < game_date)
             ]
         else:
             completed = df[df["game_date"] < game_date]
@@ -66,10 +65,7 @@ class FatigueFeatureExtractor:
         completed = completed.sort_values("game_date")
 
         def _team_games(team: str) -> pd.DataFrame:
-            return completed[
-                (completed["home_team"] == team)
-                | (completed["away_team"] == team)
-            ]
+            return completed[(completed["home_team"] == team) | (completed["away_team"] == team)]
 
         def _games_last_n_days(team: str, n: int) -> float:
             """Number of games played in the last *n* calendar days."""

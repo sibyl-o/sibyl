@@ -103,7 +103,8 @@ class SpreadDecomposition:
     """
 
     def __init__(
-        self, config: SpreadDecompositionConfig | None = None,
+        self,
+        config: SpreadDecompositionConfig | None = None,
     ) -> None:
         self._config = config or SpreadDecompositionConfig()
         self._buffer: deque[SpreadObservation] = deque(
@@ -165,7 +166,7 @@ class SpreadDecomposition:
         if len(directions) > 1:
             # Serial covariance of trade directions
             dir_autocov = float(np.mean(directions[:-1] * directions[1:]))
-            dir_var = float(np.mean(directions ** 2))
+            dir_var = float(np.mean(directions**2))
             if abs(dir_var) > 1e-10:
                 rho = dir_autocov / dir_var
                 # In Huang-Stoll, inventory = -(1 + rho) / 2

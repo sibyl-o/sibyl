@@ -192,12 +192,16 @@ class TestExplainBatch:
     def test_batch_returns_same_length(self):
         contexts = [
             AnomalyContext(
-                anomaly_type="psi_drift", feature_name="f1",
-                current_value=0.3, threshold=0.25,
+                anomaly_type="psi_drift",
+                feature_name="f1",
+                current_value=0.3,
+                threshold=0.25,
             ),
             AnomalyContext(
-                anomaly_type="cusum_break", feature_name="f2",
-                current_value=6.0, threshold=5.0,
+                anomaly_type="cusum_break",
+                feature_name="f2",
+                current_value=6.0,
+                threshold=5.0,
             ),
             AnomalyContext(anomaly_type="vpin_toxic", current_value=0.8, threshold=0.7),
         ]
@@ -244,8 +248,10 @@ class TestLLMDisabled:
     def test_template_returned_when_llm_disabled(self):
         """Even if api_key is set, template is returned when use_llm=False."""
         ctx = AnomalyContext(
-            anomaly_type="psi_drift", feature_name="f1",
-            current_value=0.3, threshold=0.25,
+            anomaly_type="psi_drift",
+            feature_name="f1",
+            current_value=0.3,
+            threshold=0.25,
         )
         explainer = AnomalyExplainer(use_llm=False, api_key="sk-test")
         result = explainer.explain(ctx)

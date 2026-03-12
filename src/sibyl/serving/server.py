@@ -62,9 +62,7 @@ class ModelServingServer:
     ) -> bool:
         """Load a model into serving."""
         try:
-            handle = self._loader.load_model(
-                domain, model_name, version, device or "cpu"
-            )
+            handle = self._loader.load_model(domain, model_name, version, device or "cpu")
             key = f"{domain}/{model_name}"
             self._models[key] = handle
             return True

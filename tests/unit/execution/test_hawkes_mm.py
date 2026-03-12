@@ -75,7 +75,7 @@ class TestHawkesMarketMaker:
     def test_spread_clamping(self):
         """Spread must stay within [min_spread_bps, max_spread_bps]."""
         cfg = HawkesMMConfig(
-            base_spread_bps=5.0,   # very small base
+            base_spread_bps=5.0,  # very small base
             min_spread_bps=20.0,
             max_spread_bps=100.0,
             intensity_scale=10.0,  # aggressive scaling

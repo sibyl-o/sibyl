@@ -143,6 +143,7 @@ class TestHRRRCache:
             # Write stale cache
             cache_path = Path(tmpdir) / "hrrr_CHI_2026-01-15.json"
             from dataclasses import asdict
+
             data = ForecastData(city="CHI", target_date="2026-01-15", forecast_high_f=99.9)
             cache_path.write_text(json.dumps(asdict(data)))
 

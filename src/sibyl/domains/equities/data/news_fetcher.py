@@ -40,10 +40,7 @@ class EquityNewsFetcher:
 
     def _require_key(self) -> str:
         if not self._api_key:
-            raise ValueError(
-                "POLYGON_API_KEY is required. "
-                "Get a free key at https://polygon.io"
-            )
+            raise ValueError("POLYGON_API_KEY is required. Get a free key at https://polygon.io")
         return self._api_key
 
     async def fetch_news(
@@ -65,9 +62,7 @@ class EquityNewsFetcher:
         """
         key = self._require_key()
         ticker = ticker.upper()
-        cutoff = (datetime.now(UTC) - timedelta(days=days_back)).strftime(
-            "%Y-%m-%d"
-        )
+        cutoff = (datetime.now(UTC) - timedelta(days=days_back)).strftime("%Y-%m-%d")
 
         try:
             resp = await self._client.get(
@@ -107,20 +102,20 @@ class EquityNewsFetcher:
             if pub:
                 # Normalize to date string.
                 try:
-                    pub = datetime.fromisoformat(pub.replace("Z", "+00:00")).strftime(
-                        "%Y-%m-%d"
-                    )
+                    pub = datetime.fromisoformat(pub.replace("Z", "+00:00")).strftime("%Y-%m-%d")
                 except (ValueError, AttributeError):
                     pass
 
-            articles.append({
-                "date": pub,
-                "title": article.get("title", ""),
-                "source": article.get("publisher", {}).get("name", ""),
-                "description": (article.get("description", "") or "")[:500],
-                "sentiment": sentiment,
-                "keywords": ",".join(article.get("keywords", []) or []),
-            })
+            articles.append(
+                {
+                    "date": pub,
+                    "title": article.get("title", ""),
+                    "source": article.get("publisher", {}).get("name", ""),
+                    "description": (article.get("description", "") or "")[:500],
+                    "sentiment": sentiment,
+                    "keywords": ",".join(article.get("keywords", []) or []),
+                }
+            )
 
         logger.info("Fetched %d news articles for %s", len(articles), ticker)
         return articles

@@ -112,9 +112,7 @@ class ESSVIParams:
 def _svi_total_variance(k: float | np.ndarray, params: SVIParams) -> float | np.ndarray:
     """Evaluate SVI total variance w(k) at log-moneyness k."""
     diff = k - params.m
-    return params.a + params.b * (
-        params.rho * diff + np.sqrt(diff**2 + params.sigma**2)
-    )
+    return params.a + params.b * (params.rho * diff + np.sqrt(diff**2 + params.sigma**2))
 
 
 class VolSurfaceFitter:
@@ -134,7 +132,8 @@ class VolSurfaceFitter:
         """
         # Filter invalid points
         valid = [
-            p for p in options
+            p
+            for p in options
             if (
                 math.isfinite(p.iv)
                 and p.iv > 0
@@ -166,11 +165,11 @@ class VolSurfaceFitter:
 
         # Bounds: a > 0, b > 0, -0.999 < rho < 0.999, m free, sigma > 0
         bounds = [
-            (1e-8, None),       # a
-            (1e-8, None),       # b
-            (-0.999, 0.999),    # rho
-            (None, None),       # m
-            (1e-8, None),       # sigma
+            (1e-8, None),  # a
+            (1e-8, None),  # b
+            (-0.999, 0.999),  # rho
+            (None, None),  # m
+            (1e-8, None),  # sigma
         ]
 
         def objective(x: np.ndarray) -> float:
@@ -205,7 +204,10 @@ class VolSurfaceFitter:
         )
 
     def interpolate_vol(
-        self, params: SVIParams, log_moneyness: float, tte: float,
+        self,
+        params: SVIParams,
+        log_moneyness: float,
+        tte: float,
     ) -> float:
         """Interpolate implied volatility at arbitrary (k, tte).
 
@@ -334,9 +336,7 @@ class ESSVIFitter:
 
         # Filter slices with enough strikes
         valid_slices = {
-            tte: pts
-            for tte, pts in slices.items()
-            if len(pts) >= self.MIN_STRIKES_PER_SLICE
+            tte: pts for tte, pts in slices.items() if len(pts) >= self.MIN_STRIKES_PER_SLICE
         }
 
         if len(valid_slices) < self.MIN_SLICES:
@@ -366,9 +366,9 @@ class ESSVIFitter:
         # Optimize (eta, rho, gamma)
         x0 = np.array([1.0, -0.3, 0.5])  # eta, rho, gamma
         bounds = [
-            (0.01, 10.0),      # eta
-            (-0.999, 0.999),   # rho
-            (0.01, 0.99),      # gamma
+            (0.01, 10.0),  # eta
+            (-0.999, 0.999),  # rho
+            (0.01, 0.99),  # gamma
         ]
 
         def objective(x: np.ndarray) -> float:

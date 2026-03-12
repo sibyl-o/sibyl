@@ -39,9 +39,7 @@ _BaseModule = nn.Module if nn is not None else object
 
 def _check_torch() -> None:
     if torch is None:
-        raise ImportError(
-            "PatchTSTModel requires PyTorch. Install with: pip install 'sibyl[deep]'"
-        )
+        raise ImportError("PatchTSTModel requires PyTorch. Install with: pip install 'sibyl[deep]'")
 
 
 class _PatchTSTNetwork(_BaseModule):  # type: ignore[valid-type, misc]
@@ -84,7 +82,8 @@ class _PatchTSTNetwork(_BaseModule):  # type: ignore[valid-type, misc]
             activation="gelu",
         )
         self.encoder = nn.TransformerEncoder(
-            encoder_layer, num_layers=n_layers,
+            encoder_layer,
+            num_layers=n_layers,
         )
 
         # Channel aggregation -> binary output
@@ -188,9 +187,7 @@ class PatchTSTModel:
         _check_torch()
 
         if not self._fitted:
-            raise RuntimeError(
-                "PatchTSTModel has not been trained. Call train() first."
-            )
+            raise RuntimeError("PatchTSTModel has not been trained. Call train() first.")
 
         single = X_seq.ndim == 2
         if single:

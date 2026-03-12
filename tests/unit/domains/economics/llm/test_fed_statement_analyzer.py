@@ -150,15 +150,17 @@ class TestLLMAnalysis:
         """Test that a mocked Claude response is correctly parsed."""
         mock_response = MagicMock()
         mock_block = MagicMock()
-        mock_block.text = json.dumps({
-            "hawkish_score": 0.4,
-            "confidence": 0.85,
-            "dissent_count": 1,
-            "data_dependent": 0.3,
-            "stance_shift": 0.1,
-            "risk_tilt": 0.2,
-            "key_phrases": ["elevated inflation", "strong labor market"],
-        })
+        mock_block.text = json.dumps(
+            {
+                "hawkish_score": 0.4,
+                "confidence": 0.85,
+                "dissent_count": 1,
+                "data_dependent": 0.3,
+                "stance_shift": 0.1,
+                "risk_tilt": 0.2,
+                "key_phrases": ["elevated inflation", "strong labor market"],
+            }
+        )
         mock_response.content = [mock_block]
 
         mock_client = MagicMock()
@@ -192,14 +194,16 @@ class TestLLMAnalysis:
         """Values outside bounds should be clamped."""
         mock_response = MagicMock()
         mock_block = MagicMock()
-        mock_block.text = json.dumps({
-            "hawkish_score": 5.0,  # Should clamp to 1.0
-            "confidence": -0.5,    # Should clamp to 0.0
-            "dissent_count": 100,  # Should clamp to 10
-            "data_dependent": 2.0, # Should clamp to 1.0
-            "stance_shift": -5.0,  # Should clamp to -1.0
-            "risk_tilt": 3.0,      # Should clamp to 1.0
-        })
+        mock_block.text = json.dumps(
+            {
+                "hawkish_score": 5.0,  # Should clamp to 1.0
+                "confidence": -0.5,  # Should clamp to 0.0
+                "dissent_count": 100,  # Should clamp to 10
+                "data_dependent": 2.0,  # Should clamp to 1.0
+                "stance_shift": -5.0,  # Should clamp to -1.0
+                "risk_tilt": 3.0,  # Should clamp to 1.0
+            }
+        )
         mock_response.content = [mock_block]
 
         mock_client = MagicMock()

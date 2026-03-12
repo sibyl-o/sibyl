@@ -114,7 +114,9 @@ class CryptoMarketScanner:
 
         logger.info(
             "Crypto scan: %d events, %d markets (%d parsed)",
-            summary.events_searched, summary.markets_found, summary.markets_parsed,
+            summary.events_searched,
+            summary.markets_found,
+            summary.markets_parsed,
         )
         return summary
 
@@ -123,7 +125,8 @@ class CryptoMarketScanner:
         results: list[CryptoScanResult] = []
         try:
             events = await self._client.get_events(
-                series_ticker=series_ticker, status="open",
+                series_ticker=series_ticker,
+                status="open",
             )
         except Exception:
             logger.warning("Failed to fetch events for %s", series_ticker)

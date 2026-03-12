@@ -88,37 +88,49 @@ class TestClassifyGroup:
 
     def test_game_level(self):
         group = NFLMarketScanner._classify_group(
-            "KXNFL-26-WIN-KC", "KXNFL", "",
+            "KXNFL-26-WIN-KC",
+            "KXNFL",
+            "",
         )
         assert group == "game"
 
     def test_prepack_is_parlay(self):
         group = NFLMarketScanner._classify_group(
-            "KXNFLPREPACK-123", "KXNFLPREPACK", "",
+            "KXNFLPREPACK-123",
+            "KXNFLPREPACK",
+            "",
         )
         assert group == "parlay"
 
     def test_multigame_is_parlay(self):
         group = NFLMarketScanner._classify_group(
-            "KXMVESPORTSMULTIGAMEEXTENDED-abc", "KXMVE", "",
+            "KXMVESPORTSMULTIGAMEEXTENDED-abc",
+            "KXMVE",
+            "",
         )
         assert group == "parlay"
 
     def test_title_fallback_futures(self):
         group = NFLMarketScanner._classify_group(
-            "UNKNOWN-TICKER", "UNKNOWN", "Win Super Bowl LXII",
+            "UNKNOWN-TICKER",
+            "UNKNOWN",
+            "Win Super Bowl LXII",
         )
         assert group == "futures"
 
     def test_title_fallback_game(self):
         group = NFLMarketScanner._classify_group(
-            "UNKNOWN-TICKER", "UNKNOWN", "KC -3.5 spread vs BUF",
+            "UNKNOWN-TICKER",
+            "UNKNOWN",
+            "KC -3.5 spread vs BUF",
         )
         assert group == "game"
 
     def test_unknown_fallback(self):
         group = NFLMarketScanner._classify_group(
-            "UNKNOWN-TICKER", "UNKNOWN", "Something else",
+            "UNKNOWN-TICKER",
+            "UNKNOWN",
+            "Something else",
         )
         assert group == "unknown"
 
@@ -153,16 +165,16 @@ class TestIsNFLMarket:
 class TestScan:
     @pytest.mark.asyncio
     async def test_scan_aggregates_across_series(
-        self, mock_client, scanner,
+        self,
+        mock_client,
+        scanner,
     ):
         """Scan searches all known series tickers."""
         sb_event = _make_event("KXSB-25", "KXSB")
         sb_market = _make_market("KXSB-25-KC", "KXSB-25")
 
         mock_client.get_events = AsyncMock(
-            side_effect=lambda **kw: (
-                [sb_event] if kw.get("series_ticker") == "KXSB" else []
-            ),
+            side_effect=lambda **kw: [sb_event] if kw.get("series_ticker") == "KXSB" else [],
         )
         mock_client.get_markets = AsyncMock(return_value=[sb_market])
 
@@ -295,9 +307,7 @@ class TestScanSummary:
             _make_market("KXSB-25-PHI", volume=200),
         ]
         mock_client.get_events = AsyncMock(
-            side_effect=lambda **kw: (
-                [event] if kw.get("series_ticker") == "KXSB" else []
-            ),
+            side_effect=lambda **kw: [event] if kw.get("series_ticker") == "KXSB" else [],
         )
         mock_client.get_markets = AsyncMock(return_value=markets)
 

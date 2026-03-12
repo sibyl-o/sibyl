@@ -247,7 +247,9 @@ class TestSmartOrderRouterRouting:
         poly = _make_executor("polymarket")
 
         router = SmartOrderRouter(
-            kalshi, poly, SmartRouterConfig(use_smart_routing=False),
+            kalshi,
+            poly,
+            SmartRouterConfig(use_smart_routing=False),
         )
         signal = _make_signal(target_exchange="polymarket")
         await router.submit_signal(signal)
@@ -351,7 +353,8 @@ class TestPriceDiscoveryTiebreak:
         mock_pd.compute.return_value = mock_result
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(min_price_advantage_cents=5),
             price_discovery=mock_pd,
         )
@@ -379,7 +382,8 @@ class TestPriceDiscoveryTiebreak:
         mock_pd.compute.return_value = mock_result
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(min_price_advantage_cents=5),
             price_discovery=mock_pd,
         )
@@ -406,7 +410,8 @@ class TestPriceDiscoveryTiebreak:
         mock_pd.compute.return_value = mock_result
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(min_price_advantage_cents=5, min_is_advantage=0.10),
             price_discovery=mock_pd,
         )
@@ -428,7 +433,8 @@ class TestPriceDiscoveryTiebreak:
         poly._client.get_orderbook.return_value = ob
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(
                 min_price_advantage_cents=5,
                 use_price_discovery_tiebreak=False,
@@ -456,7 +462,8 @@ class TestPriceDiscoveryTiebreak:
         mock_pd.compute.return_value = mock_result
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(min_price_advantage_cents=5),
             price_discovery=mock_pd,
         )
@@ -480,7 +487,8 @@ class TestPriceDiscoveryTiebreak:
         mock_pd.compute.return_value = None
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(min_price_advantage_cents=5),
             price_discovery=mock_pd,
         )
@@ -508,7 +516,8 @@ class TestOrderbookCache:
         poly._client.get_orderbook.return_value = _make_orderbook(best_bid=45, best_ask=55)
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(cache_ttl_seconds=10.0, min_price_advantage_cents=1),
         )
 
@@ -531,7 +540,8 @@ class TestOrderbookCache:
         poly._client.get_orderbook.return_value = _make_orderbook(best_bid=45, best_ask=55)
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(cache_ttl_seconds=0.0, min_price_advantage_cents=1),
         )
 
@@ -636,7 +646,8 @@ class TestLatencyAdjustment:
         mock_tracker.estimated_cost_bps.return_value = 5.0  # 5 bps
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(use_latency_adjustment=True),
             latency_tracker=mock_tracker,
         )
@@ -649,7 +660,8 @@ class TestLatencyAdjustment:
         poly = _make_executor("polymarket")
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(use_latency_adjustment=False),
         )
 
@@ -661,7 +673,8 @@ class TestLatencyAdjustment:
         poly = _make_executor("polymarket")
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(use_latency_adjustment=True),
             latency_tracker=None,
         )
@@ -691,7 +704,8 @@ class TestLatencyAdjustment:
         mock_tracker.estimated_cost_bps.side_effect = cost_by_exchange
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(use_latency_adjustment=True, min_price_advantage_cents=1),
             latency_tracker=mock_tracker,
         )
@@ -790,7 +804,8 @@ class TestDiagnostics:
         poly._client.get_orderbook.return_value = _make_orderbook(best_bid=53, best_ask=55)
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(min_price_advantage_cents=1, cache_ttl_seconds=0.0),
         )
 
@@ -820,7 +835,8 @@ class TestDiagnostics:
         poly._client.get_orderbook.return_value = _make_orderbook(best_bid=54, best_ask=56)
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(min_price_advantage_cents=1, cache_ttl_seconds=0.0),
         )
 
@@ -843,7 +859,8 @@ class TestDiagnostics:
         poly._client.get_orderbook.return_value = _make_orderbook(best_bid=54, best_ask=56)
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(min_price_advantage_cents=1, cache_ttl_seconds=0.0),
         )
 
@@ -864,16 +881,19 @@ class TestSchemaIntegration:
 
     def test_schema_has_smart_router(self):
         from sibyl.config.schema import SibylConfig
+
         cfg = SibylConfig()
         assert hasattr(cfg, "smart_router")
 
     def test_schema_default_disabled(self):
         from sibyl.config.schema import SibylConfig
+
         cfg = SibylConfig()
         assert cfg.smart_router.enabled is False
 
     def test_schema_smart_router_fields(self):
         from sibyl.config.schema import SmartRouterConfig as SchemaCfg
+
         cfg = SchemaCfg()
         assert cfg.min_price_advantage_cents == 1
         assert cfg.cache_ttl_seconds == 5.0
@@ -901,7 +921,8 @@ class TestSignalMetadata:
         poly._client.get_orderbook.return_value = _make_orderbook(best_bid=54, best_ask=56)
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(min_price_advantage_cents=1),
         )
 
@@ -925,7 +946,8 @@ class TestSignalMetadata:
         poly._client.get_orderbook.return_value = _make_orderbook(best_bid=54, best_ask=56)
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(min_price_advantage_cents=1),
         )
 
@@ -955,7 +977,8 @@ class TestEdgeCases:
         poly._client.get_orderbook.return_value = _make_orderbook(best_bid=49, best_ask=51)
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(min_price_advantage_cents=1),
         )
 
@@ -980,7 +1003,8 @@ class TestEdgeCases:
         poly._client.get_orderbook.return_value = ob
 
         router = SmartOrderRouter(
-            kalshi, poly,
+            kalshi,
+            poly,
             SmartRouterConfig(min_price_advantage_cents=1),
         )
 
@@ -998,7 +1022,9 @@ class TestEdgeCases:
         poly = _make_executor("polymarket")
 
         cost_model = DynamicCostModel(
-            slippage_cents=1, impact_coefficient=1.0, min_depth_for_estimate=5,
+            slippage_cents=1,
+            impact_coefficient=1.0,
+            min_depth_for_estimate=5,
         )
         router = SmartOrderRouter(kalshi, poly, cost_model_kalshi=cost_model)
 
@@ -1017,7 +1043,9 @@ class TestEdgeCases:
         kalshi = _make_executor("kalshi")
         poly = _make_executor("polymarket")
         router = SmartOrderRouter(
-            kalshi, poly, SmartRouterConfig(cache_ttl_seconds=0.0),
+            kalshi,
+            poly,
+            SmartRouterConfig(cache_ttl_seconds=0.0),
         )
 
         ob = _make_orderbook()

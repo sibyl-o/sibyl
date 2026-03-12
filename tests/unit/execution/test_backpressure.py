@@ -178,8 +178,11 @@ class TestLiveTraderBackpressure:
         executor.sweep_stale_orders = AsyncMock(return_value=[])
         executor.submit_signal = AsyncMock(
             return_value=Order(
-                order_id="o1", contract_id="TEST-1",
-                side=Side.YES, price_cents=55, quantity=10,
+                order_id="o1",
+                contract_id="TEST-1",
+                side=Side.YES,
+                price_cents=55,
+                quantity=10,
                 status=OrderStatus.FILLED,
             ),
         )

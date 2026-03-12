@@ -75,9 +75,7 @@ class TestFitTransform:
 
     def test_fit_returns_result(self) -> None:
         X, y = self._make_data()
-        selector = AttentionFeatureSelector(
-            AttentionSelectorConfig(n_epochs=30)
-        )
+        selector = AttentionFeatureSelector(AttentionSelectorConfig(n_epochs=30))
         result = selector.fit(X, y)
 
         assert isinstance(result, AttentionResult)
@@ -89,9 +87,7 @@ class TestFitTransform:
 
     def test_transform_reduces_features(self) -> None:
         X, y = self._make_data()
-        selector = AttentionFeatureSelector(
-            AttentionSelectorConfig(n_epochs=30, top_k=5)
-        )
+        selector = AttentionFeatureSelector(AttentionSelectorConfig(n_epochs=30, top_k=5))
         selector.fit(X, y)
         X_out = selector.transform(X)
 

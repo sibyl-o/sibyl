@@ -99,7 +99,10 @@ class NeuralStacker:
         )
 
     def _forward(
-        self, x: np.ndarray, training: bool = False, rng: np.random.Generator | None = None,
+        self,
+        x: np.ndarray,
+        training: bool = False,
+        rng: np.random.Generator | None = None,
     ) -> np.ndarray:
         """Forward pass through MLP.
 
@@ -221,7 +224,9 @@ class NeuralStacker:
         self._fitted = True
         logger.info(
             "NeuralStacker fitted: %d experts, %d samples, loss=%.4f",
-            len(self._expert_names), n, best_loss,
+            len(self._expert_names),
+            n,
+            best_loss,
         )
 
     def combine(

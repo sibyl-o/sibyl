@@ -48,7 +48,7 @@ class TestFillProcessing:
         """
         tracker = PnLTracker(initial_equity_cents=100_000)
         tracker.record_fill("KXNFL-KC", Side.YES, 60, 10)  # Buy YES@60
-        tracker.record_fill("KXNFL-KC", Side.NO, 30, 10)   # Close: NO@30 → YES=70
+        tracker.record_fill("KXNFL-KC", Side.NO, 30, 10)  # Close: NO@30 → YES=70
         assert tracker.realized_pnl_cents == 100  # (70-60)*10
         assert tracker.trade_count == 1
         assert tracker.win_rate == 1.0
@@ -100,9 +100,7 @@ class TestPositionUpdate:
     def test_unrealized_pnl_no_position(self):
         """NO position unrealized P&L uses (100 - YES_price) as current NO price."""
         tracker = PnLTracker(initial_equity_cents=100_000)
-        positions = [
-            Position(contract_id="KC", side=Side.NO, quantity=10, avg_entry_cents=40)
-        ]
+        positions = [Position(contract_id="KC", side=Side.NO, quantity=10, avg_entry_cents=40)]
         tracker.update_positions(positions, {"KC": 30})  # YES=30 → NO=70
         assert tracker.unrealized_pnl_cents == 300  # ((100-30)-40)*10
 
@@ -282,9 +280,9 @@ class TestWinRate:
     def test_mixed(self):
         tracker = PnLTracker(initial_equity_cents=100_000)
         tracker.record_fill("A", Side.YES, 50, 5)
-        tracker.record_fill("A", Side.NO, 60, 5)   # exit=40, loss (40<50)
+        tracker.record_fill("A", Side.NO, 60, 5)  # exit=40, loss (40<50)
         tracker.record_fill("B", Side.YES, 40, 5)
-        tracker.record_fill("B", Side.NO, 30, 5)   # exit=70, win (70>40)
+        tracker.record_fill("B", Side.NO, 30, 5)  # exit=70, win (70>40)
         assert tracker.win_rate == pytest.approx(0.5)
 
 
@@ -471,7 +469,9 @@ class TestCrashRecoveryCheckpoint:
         dd_state = {"peak_equity_cents": 100_000, "max_drawdown_pct": 0.0}
         path = tmp_path / "state.json"
         tracker.save_checkpoint(
-            path, kill_switch_state=ks_state, drawdown_state=dd_state,
+            path,
+            kill_switch_state=ks_state,
+            drawdown_state=dd_state,
         )
 
         restored = PnLTracker.from_checkpoint(path)

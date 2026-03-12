@@ -66,7 +66,9 @@ class TestDomainFiltering:
 class TestRefitDetection:
     def test_triggers_on_poor_nfl_accuracy(self):
         trigger = EloRefitTrigger(
-            domain="nfl", min_observations=10, prior_strength=1.0,
+            domain="nfl",
+            min_observations=10,
+            prior_strength=1.0,
         )
         # 20% accuracy — well below 55% threshold
         for _ in range(2):
@@ -77,7 +79,9 @@ class TestRefitDetection:
 
     def test_no_trigger_on_good_nfl_accuracy(self):
         trigger = EloRefitTrigger(
-            domain="nfl", min_observations=10, prior_strength=1.0,
+            domain="nfl",
+            min_observations=10,
+            prior_strength=1.0,
         )
         for _ in range(18):
             trigger.on_settlement(_event(predicted_prob=0.7, outcome=True))
@@ -93,7 +97,9 @@ class TestRefitDetection:
 class TestResetAfterRefit:
     def test_reset_clears_state(self):
         trigger = EloRefitTrigger(
-            domain="nfl", min_observations=5, prior_strength=2.0,
+            domain="nfl",
+            min_observations=5,
+            prior_strength=2.0,
         )
         for _ in range(10):
             trigger.on_settlement(_event(predicted_prob=0.7, outcome=False))

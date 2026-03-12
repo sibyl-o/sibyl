@@ -22,12 +22,8 @@ def _make_expert(
     rng = np.random.RandomState(42)
     feature_names = [f"f{i}" for i in range(n_features)]
 
-    regime_coef_draws = [
-        rng.randn(n_draws, n_features) * 0.1 for _ in range(2)
-    ]
-    regime_intercept_draws = [
-        rng.randn(n_draws) * 0.1 for _ in range(2)
-    ]
+    regime_coef_draws = [rng.randn(n_draws, n_features) * 0.1 for _ in range(2)]
+    regime_intercept_draws = [rng.randn(n_draws) * 0.1 for _ in range(2)]
     transition_matrix = np.array([[0.95, 0.05], [0.05, 0.95]])
 
     kwargs: dict = {
@@ -45,7 +41,8 @@ def _make_expert(
             rng.randn(n_draws, n_features) * 0.05 for _ in range(2)
         ]
         kwargs["regime_sigma_intercept_draws"] = [
-            rng.randn(n_draws) * 0.1 - 1.0 for _ in range(2)  # Negative → small sigma
+            rng.randn(n_draws) * 0.1 - 1.0
+            for _ in range(2)  # Negative → small sigma
         ]
         kwargs["is_distributional"] = True
         kwargs["model_type"] = "stan_regime_switching_distributional"
@@ -60,7 +57,8 @@ class TestBasicFunctionality:
 
     def test_not_fitted_empty(self):
         expert = EconomicsBayesianExpert(
-            model_type="stan_regime_switching", domain="economics",
+            model_type="stan_regime_switching",
+            domain="economics",
         )
         assert not expert.is_fitted
 
@@ -90,7 +88,8 @@ class TestPredictSingle:
 
     def test_unfitted_raises(self):
         expert = EconomicsBayesianExpert(
-            model_type="stan_regime_switching", domain="economics",
+            model_type="stan_regime_switching",
+            domain="economics",
         )
         with pytest.raises(ValueError, match="not been loaded"):
             expert.predict_single({"f0": 1.0}, ["f0"])
@@ -204,7 +203,8 @@ class TestOnObservation:
 
     def test_unfitted_noop(self):
         expert = EconomicsBayesianExpert(
-            model_type="stan_regime_switching", domain="economics",
+            model_type="stan_regime_switching",
+            domain="economics",
         )
         expert.on_observation(observed=1.0, predicted=0.5)
         # Should not crash
@@ -245,7 +245,8 @@ class TestSaveLoad:
 
     def test_save_unfitted_raises(self, tmp_path):
         expert = EconomicsBayesianExpert(
-            model_type="stan_regime_switching", domain="economics",
+            model_type="stan_regime_switching",
+            domain="economics",
         )
         with pytest.raises(ValueError, match="Cannot save unfitted"):
             expert.save(tmp_path / "bayesian")
@@ -285,7 +286,8 @@ class TestBatchPrediction:
 
     def test_predict_proba_unfitted_raises(self):
         expert = EconomicsBayesianExpert(
-            model_type="stan_regime_switching", domain="economics",
+            model_type="stan_regime_switching",
+            domain="economics",
         )
         with pytest.raises(ValueError):
             expert.predict_proba(np.array([[1.0, 2.0, 3.0]]))

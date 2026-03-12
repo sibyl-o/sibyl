@@ -99,9 +99,7 @@ class DeepHedgeTrainer:
 
         for t in range(n_steps):
             z1 = np.random.standard_normal(n_paths)
-            z2 = rho * z1 + math.sqrt(1.0 - rho * rho) * np.random.standard_normal(
-                n_paths
-            )
+            z2 = rho * z1 + math.sqrt(1.0 - rho * rho) * np.random.standard_normal(n_paths)
 
             v_pos = np.maximum(vols[:, t], 0.0)
             sqrt_v = np.sqrt(v_pos)
@@ -113,9 +111,7 @@ class DeepHedgeTrainer:
 
             # Variance: CIR with full truncation
             vols[:, t + 1] = (
-                vols[:, t]
-                + kappa * (theta - v_pos) * dt
-                + sigma * sqrt_v * sqrt_dt * z2
+                vols[:, t] + kappa * (theta - v_pos) * dt + sigma * sqrt_v * sqrt_dt * z2
             )
 
         return spots, vols
@@ -175,11 +171,14 @@ class DeepHedgeTrainer:
                 10.0,
             )
             # Feature 6: vega proxy
-            tick_features[:, t, 5] = np.clip(
-                s_t * math.sqrt(remaining_tte) * 0.3989,  # phi(0) ≈ 0.3989
-                0.0,
-                1e6,
-            ) / 1e5  # normalize to O(1)
+            tick_features[:, t, 5] = (
+                np.clip(
+                    s_t * math.sqrt(remaining_tte) * 0.3989,  # phi(0) ≈ 0.3989
+                    0.0,
+                    1e6,
+                )
+                / 1e5
+            )  # normalize to O(1)
             # Feature 7: regime (neutral)
             tick_features[:, t, 6] = 0.5
             # Feature 8: spread
@@ -192,9 +191,7 @@ class DeepHedgeTrainer:
                 src_t = t - w
                 if src_t >= 0:
                     start_col = w * n_features
-                    windowed[:, t, start_col : start_col + n_features] = tick_features[
-                        :, src_t, :
-                    ]
+                    windowed[:, t, start_col : start_col + n_features] = tick_features[:, src_t, :]
                 # else: zero-padded (cold start)
 
         return windowed
@@ -241,9 +238,7 @@ class DeepHedgeTrainer:
         return pnl
 
     @staticmethod
-    def cvar_loss(
-        pnl: torch.Tensor, alpha: float = 0.95
-    ) -> torch.Tensor:
+    def cvar_loss(pnl: torch.Tensor, alpha: float = 0.95) -> torch.Tensor:
         """Differentiable CVaR loss (Rockafellar-Uryasev formulation).
 
         Minimizes the expected shortfall at confidence level alpha.
@@ -295,14 +290,23 @@ class DeepHedgeTrainer:
 
         logger.info(
             "Simulating %d Heston paths (%d steps, dt=%.4f)",
-            n_paths, n_steps, dt,
+            n_paths,
+            n_steps,
+            dt,
         )
 
         # Simulate paths
         spots, vols = self.simulate_heston_paths(
-            n_paths=n_paths, n_steps=n_steps, spot=spot,
-            v0=v0, kappa=kappa, theta=theta, sigma=sigma,
-            rho=rho, rate=rate, dt=dt,
+            n_paths=n_paths,
+            n_steps=n_steps,
+            spot=spot,
+            v0=v0,
+            kappa=kappa,
+            theta=theta,
+            sigma=sigma,
+            rho=rho,
+            rate=rate,
+            dt=dt,
         )
 
         # Initialize policy
@@ -311,7 +315,9 @@ class DeepHedgeTrainer:
 
         # Training loop: differentiable simulation
         logger.info(
-            "Training deep hedge policy (%d epochs, device=%s)", n_epochs, device,
+            "Training deep hedge policy (%d epochs, device=%s)",
+            n_epochs,
+            device,
         )
         best_cvar = float("inf")
         positions_np = np.zeros((n_paths, n_steps))
@@ -319,7 +325,14 @@ class DeepHedgeTrainer:
         for epoch in range(n_epochs):
             # Build features from current positions
             features = self.build_features(
-                spots, vols, positions_np, strike, tte, max_lots, window_size, dt,
+                spots,
+                vols,
+                positions_np,
+                strike,
+                tte,
+                max_lots,
+                window_size,
+                dt,
             )
 
             # Convert to tensors
@@ -344,15 +357,10 @@ class DeepHedgeTrainer:
             hedge_gains = (positions_tensor[:, :-1] * price_changes).sum(dim=1)
 
             pos_changes = torch.abs(torch.diff(positions_tensor, dim=1))
-            initial_cost = (
-                torch.abs(positions_tensor[:, 0])
-                * spots_t[:, 1]
-                * cost_bps
-                / 10000.0
+            initial_cost = torch.abs(positions_tensor[:, 0]) * spots_t[:, 1] * cost_bps / 10000.0
+            subsequent_costs = (pos_changes * spots_t[:, 2 : n_steps + 1] * cost_bps / 10000.0).sum(
+                dim=1
             )
-            subsequent_costs = (
-                pos_changes * spots_t[:, 2 : n_steps + 1] * cost_bps / 10000.0
-            ).sum(dim=1)
 
             pnl = -option_payoff + hedge_gains - initial_cost - subsequent_costs
 
@@ -373,7 +381,10 @@ class DeepHedgeTrainer:
             if (epoch + 1) % 10 == 0:
                 logger.info(
                     "Epoch %d/%d: CVaR=%.2f (best=%.2f)",
-                    epoch + 1, n_epochs, cvar_val, best_cvar,
+                    epoch + 1,
+                    n_epochs,
+                    cvar_val,
+                    best_cvar,
                 )
 
         # Export weights
@@ -384,18 +395,30 @@ class DeepHedgeTrainer:
 
         # Compute feature statistics for normalization
         final_features = self.build_features(
-            spots, vols, positions_np, strike, tte, max_lots, window_size, dt,
+            spots,
+            vols,
+            positions_np,
+            strike,
+            tte,
+            max_lots,
+            window_size,
+            dt,
         )
         feature_means = np.mean(final_features.reshape(-1, input_dim), axis=0)
         feature_stds = np.std(final_features.reshape(-1, input_dim), axis=0)
 
         self.export_weights(
-            policy, weights_path, normalizer_path, feature_means, feature_stds,
+            policy,
+            weights_path,
+            normalizer_path,
+            feature_means,
+            feature_stds,
         )
 
         logger.info(
             "Deep hedge training complete: CVaR=%.2f, weights=%s",
-            best_cvar, weights_path,
+            best_cvar,
+            weights_path,
         )
 
         return {
@@ -434,22 +457,26 @@ class DeepHedgeTrainer:
                 if pending_linear is not None:
                     w = pending_linear.weight.detach().cpu().numpy()
                     b = pending_linear.bias.detach().cpu().numpy()
-                    layers.append({
-                        "weights": w.tolist(),
-                        "biases": b.tolist(),
-                        "activation": activation_map[type(module).__name__],
-                    })
+                    layers.append(
+                        {
+                            "weights": w.tolist(),
+                            "biases": b.tolist(),
+                            "activation": activation_map[type(module).__name__],
+                        }
+                    )
                     pending_linear = None
 
         # Handle trailing linear without explicit activation (treat as linear)
         if pending_linear is not None:
             w = pending_linear.weight.detach().cpu().numpy()
             b = pending_linear.bias.detach().cpu().numpy()
-            layers.append({
-                "weights": w.tolist(),
-                "biases": b.tolist(),
-                "activation": "linear",
-            })
+            layers.append(
+                {
+                    "weights": w.tolist(),
+                    "biases": b.tolist(),
+                    "activation": "linear",
+                }
+            )
 
         weights_json = {"layers": layers}
 

@@ -121,7 +121,10 @@ class TestConfidenceFiltering:
         contracts = [_mock_contract()]
         gen = OptionsSignalGenerator(client=_mock_client(contracts))
         result = await gen.generate_signals(
-            "AAPL", direction=1, confidence=0.5, spot_price=150.0,
+            "AAPL",
+            direction=1,
+            confidence=0.5,
+            spot_price=150.0,
         )
         assert len(result) == 1
 
@@ -137,7 +140,10 @@ class TestDirectionMapping:
         contracts = [_mock_contract(option_type="call")]
         gen = OptionsSignalGenerator(client=_mock_client(contracts))
         result = await gen.generate_signals(
-            "AAPL", direction=1, confidence=0.7, spot_price=150.0,
+            "AAPL",
+            direction=1,
+            confidence=0.7,
+            spot_price=150.0,
         )
         assert len(result) == 1
         assert result[0].option_type == "call"
@@ -147,7 +153,10 @@ class TestDirectionMapping:
         contracts = [_mock_contract(option_type="put")]
         gen = OptionsSignalGenerator(client=_mock_client(contracts))
         result = await gen.generate_signals(
-            "AAPL", direction=-1, confidence=0.7, spot_price=150.0,
+            "AAPL",
+            direction=-1,
+            confidence=0.7,
+            spot_price=150.0,
         )
         assert len(result) == 1
         assert result[0].option_type == "put"
@@ -164,7 +173,10 @@ class TestQuantityScaling:
         contracts = [_mock_contract()]
         gen = OptionsSignalGenerator(client=_mock_client(contracts))
         result = await gen.generate_signals(
-            "AAPL", direction=1, confidence=0.5, spot_price=150.0,
+            "AAPL",
+            direction=1,
+            confidence=0.5,
+            spot_price=150.0,
         )
         assert result[0].quantity == 1
 
@@ -173,7 +185,11 @@ class TestQuantityScaling:
         contracts = [_mock_contract()]
         gen = OptionsSignalGenerator(client=_mock_client(contracts))
         result = await gen.generate_signals(
-            "AAPL", direction=1, confidence=1.0, spot_price=150.0, max_contracts=5,
+            "AAPL",
+            direction=1,
+            confidence=1.0,
+            spot_price=150.0,
+            max_contracts=5,
         )
         assert result[0].quantity == 5
 
@@ -182,7 +198,11 @@ class TestQuantityScaling:
         contracts = [_mock_contract()]
         gen = OptionsSignalGenerator(client=_mock_client(contracts))
         result = await gen.generate_signals(
-            "AAPL", direction=1, confidence=0.75, spot_price=150.0, max_contracts=5,
+            "AAPL",
+            direction=1,
+            confidence=0.75,
+            spot_price=150.0,
+            max_contracts=5,
         )
         # qty = max(1, int((0.75-0.5)*2*5 + 0.5)) = max(1, int(3.0)) = 3
         assert result[0].quantity == 3
@@ -203,7 +223,10 @@ class TestATMContractSelection:
         ]
         gen = OptionsSignalGenerator(client=_mock_client(contracts))
         result = await gen.generate_signals(
-            "AAPL", direction=1, confidence=0.7, spot_price=151.0,
+            "AAPL",
+            direction=1,
+            confidence=0.7,
+            spot_price=151.0,
         )
         assert result[0].symbol == "ATM"
         assert result[0].strike_price == 150.0
@@ -216,7 +239,10 @@ class TestATMContractSelection:
         ]
         gen = OptionsSignalGenerator(client=_mock_client(contracts))
         result = await gen.generate_signals(
-            "AAPL", direction=1, confidence=0.7, spot_price=150.0,
+            "AAPL",
+            direction=1,
+            confidence=0.7,
+            spot_price=150.0,
         )
         assert result[0].symbol == "ACTIVE"
 
@@ -227,7 +253,10 @@ class TestATMContractSelection:
         ]
         gen = OptionsSignalGenerator(client=_mock_client(contracts))
         result = await gen.generate_signals(
-            "AAPL", direction=1, confidence=0.7, spot_price=150.0,
+            "AAPL",
+            direction=1,
+            confidence=0.7,
+            spot_price=150.0,
         )
         assert result == []
 
@@ -240,7 +269,9 @@ class TestATMContractSelection:
         ]
         gen = OptionsSignalGenerator(client=_mock_client(contracts))
         result = await gen.generate_signals(
-            "AAPL", direction=1, confidence=0.7,
+            "AAPL",
+            direction=1,
+            confidence=0.7,
         )
         assert result[0].symbol == "FIRST"
 
@@ -263,7 +294,10 @@ class TestClientEdgeCases:
         client.get_options_chain = AsyncMock(side_effect=RuntimeError("API down"))
         gen = OptionsSignalGenerator(client=client)
         result = await gen.generate_signals(
-            "AAPL", direction=1, confidence=0.7, spot_price=150.0,
+            "AAPL",
+            direction=1,
+            confidence=0.7,
+            spot_price=150.0,
         )
         assert result == []
 
@@ -271,7 +305,10 @@ class TestClientEdgeCases:
     async def test_empty_chain_returns_empty(self) -> None:
         gen = OptionsSignalGenerator(client=_mock_client([]))
         result = await gen.generate_signals(
-            "AAPL", direction=1, confidence=0.7, spot_price=150.0,
+            "AAPL",
+            direction=1,
+            confidence=0.7,
+            spot_price=150.0,
         )
         assert result == []
 
@@ -341,7 +378,10 @@ class TestSignalMetadata:
         contracts = [_mock_contract()]
         gen = OptionsSignalGenerator(client=_mock_client(contracts))
         result = await gen.generate_signals(
-            "AAPL", direction=1, confidence=0.7, spot_price=150.0,
+            "AAPL",
+            direction=1,
+            confidence=0.7,
+            spot_price=150.0,
             source="claude_analyst",
         )
         assert result[0].source == "claude_analyst"
@@ -351,6 +391,9 @@ class TestSignalMetadata:
         contracts = [_mock_contract()]
         gen = OptionsSignalGenerator(client=_mock_client(contracts))
         result = await gen.generate_signals(
-            "AAPL", direction=1, confidence=0.7, spot_price=150.0,
+            "AAPL",
+            direction=1,
+            confidence=0.7,
+            spot_price=150.0,
         )
         assert result[0].source == "equities_model"

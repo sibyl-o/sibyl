@@ -160,6 +160,7 @@ def _sample_skater_stats(team: str = "TOR", season: int = 2026) -> list[dict[str
 # Construction
 # ---------------------------------------------------------------------------
 
+
 class TestConstruction:
     def test_stores_db_reference(self) -> None:
         db = _make_mock_db()
@@ -182,6 +183,7 @@ class TestConstruction:
 # ---------------------------------------------------------------------------
 # _delete_season
 # ---------------------------------------------------------------------------
+
 
 class TestDeleteSeason:
     def test_executes_delete_with_correct_params(self) -> None:
@@ -221,6 +223,7 @@ class TestDeleteSeason:
 # ---------------------------------------------------------------------------
 # _ingest_games
 # ---------------------------------------------------------------------------
+
 
 class TestIngestGames:
     def test_returns_count_of_inserted_rows(self) -> None:
@@ -349,6 +352,7 @@ class TestIngestGames:
 # _ingest_standings
 # ---------------------------------------------------------------------------
 
+
 class TestIngestStandings:
     def test_returns_count_of_inserted_rows(self) -> None:
         db = _make_mock_db()
@@ -426,6 +430,7 @@ class TestIngestStandings:
 # ---------------------------------------------------------------------------
 # _ingest_rosters
 # ---------------------------------------------------------------------------
+
 
 class TestIngestRosters:
     def test_returns_total_roster_count(self) -> None:
@@ -519,6 +524,7 @@ class TestIngestRosters:
 # ---------------------------------------------------------------------------
 # _ingest_goalie_stats
 # ---------------------------------------------------------------------------
+
 
 class TestIngestGoalieStats:
     def test_returns_total_goalie_count(self) -> None:
@@ -623,6 +629,7 @@ class TestIngestGoalieStats:
 # _ingest_skater_stats
 # ---------------------------------------------------------------------------
 
+
 class TestIngestSkaterStats:
     def test_returns_total_skater_count(self) -> None:
         db = _make_mock_db()
@@ -715,6 +722,7 @@ class TestIngestSkaterStats:
 # ingest_season -- end-to-end with mocks
 # ---------------------------------------------------------------------------
 
+
 class TestIngestSeason:
     def test_returns_dict_with_all_table_keys(self) -> None:
         db = _make_mock_db()
@@ -769,12 +777,13 @@ class TestIngestSeason:
         fetcher = _make_mock_fetcher()
         ingestion = NHLIngestion(db=db, fetcher=fetcher)
 
-        with patch.object(ingestion, "_ingest_games", return_value=10) as m_games, \
-             patch.object(ingestion, "_ingest_standings", return_value=32) as m_stand, \
-             patch.object(ingestion, "_ingest_rosters", return_value=128) as m_rost, \
-             patch.object(ingestion, "_ingest_goalie_stats", return_value=64) as m_goal, \
-             patch.object(ingestion, "_ingest_skater_stats", return_value=160) as m_skat:
-
+        with (
+            patch.object(ingestion, "_ingest_games", return_value=10) as m_games,
+            patch.object(ingestion, "_ingest_standings", return_value=32) as m_stand,
+            patch.object(ingestion, "_ingest_rosters", return_value=128) as m_rost,
+            patch.object(ingestion, "_ingest_goalie_stats", return_value=64) as m_goal,
+            patch.object(ingestion, "_ingest_skater_stats", return_value=160) as m_skat,
+        ):
             counts = ingestion.ingest_season(2026)
 
         m_games.assert_called_once_with(2026)

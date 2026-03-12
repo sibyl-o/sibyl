@@ -41,9 +41,7 @@ class ActiveLearnerConfig:
         if self.query_budget < 1:
             raise ValueError(f"query_budget must be >= 1, got {self.query_budget}")
         if self.min_uncertainty < 0.0:
-            raise ValueError(
-                f"min_uncertainty must be >= 0, got {self.min_uncertainty}"
-            )
+            raise ValueError(f"min_uncertainty must be >= 0, got {self.min_uncertainty}")
 
 
 @dataclass(frozen=True)
@@ -68,8 +66,7 @@ class ActiveLearner:
         self.config = config or ActiveLearnerConfig()
         if self.config.strategy not in self._STRATEGIES:
             raise ValueError(
-                f"Unknown strategy '{self.config.strategy}', "
-                f"must be one of {self._STRATEGIES}"
+                f"Unknown strategy '{self.config.strategy}', must be one of {self._STRATEGIES}"
             )
 
     # -- Public API -----------------------------------------------------------
@@ -133,7 +130,7 @@ class ActiveLearner:
         Returns 0 for p=0 and p=1, maximum ln(2) ~ 0.693 at p=0.5.
         """
         p = np.clip(probs, _EPSILON, 1.0 - _EPSILON)
-        return -(p * np.log(p) + (1.0 - p) * np.log(1.0 - p))
+        return -(p * np.log(p) + (1.0 - p) * np.log(1.0 - p))  # type: ignore[no-any-return]
 
     def margin_sampling(self, probs: np.ndarray) -> np.ndarray:
         """Margin uncertainty: ``1 - |2p - 1|``.
@@ -147,7 +144,7 @@ class ActiveLearner:
 
         Returns 0.5 at p=0.5 (maximum uncertainty), 0.0 at p=0 or p=1.
         """
-        return 1.0 - np.maximum(probs, 1.0 - probs)
+        return 1.0 - np.maximum(probs, 1.0 - probs)  # type: ignore[no-any-return]
 
     # -- Internal -------------------------------------------------------------
 

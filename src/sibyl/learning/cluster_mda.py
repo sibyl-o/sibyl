@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class ClusterMDAConfig:
     """Configuration for cluster-based MDA selection."""
+
     n_clusters: int = 10
     n_permutations: int = 5
     random_state: int = 42
@@ -28,6 +29,7 @@ class ClusterMDAConfig:
 @dataclass
 class ClusterMDAResult:
     """Result of cluster-based MDA feature selection."""
+
     cluster_labels: np.ndarray
     cluster_importances: dict[int, float]
     selected_features: list[str]
@@ -121,7 +123,9 @@ class ClusterMDASelector:
 
         # Select features from top clusters by importance
         sorted_clusters = sorted(
-            importances.keys(), key=lambda c: importances[c], reverse=True,
+            importances.keys(),
+            key=lambda c: importances[c],
+            reverse=True,
         )
         selected: list[str] = []
         for cluster_id in sorted_clusters:
@@ -132,7 +136,9 @@ class ClusterMDASelector:
 
         logger.info(
             "cMDA: baseline AUC=%.4f, %d clusters, %d features selected",
-            baseline, n_clusters, len(selected),
+            baseline,
+            n_clusters,
+            len(selected),
         )
 
         return ClusterMDAResult(
@@ -157,7 +163,11 @@ class ClusterMDASelector:
                 verbosity=0,
             )
             scores = cross_val_score(
-                model, X, y, cv=3, scoring="roc_auc",
+                model,
+                X,
+                y,
+                cv=3,
+                scoring="roc_auc",
             )
             return float(scores.mean())
         except Exception:

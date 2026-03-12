@@ -33,18 +33,37 @@ HRRR_BASE = "https://api.open-meteo.com/v1/forecast"
 HRRR_HISTORICAL_BASE = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 
 # HRRR daily variables — same structure as GFS/ECMWF
-_HRRR_DAILY_VARS = ",".join([
-    "temperature_2m_max", "temperature_2m_min",
-    "wind_speed_10m_max", "wind_gusts_10m_max",
-    "wind_direction_10m_dominant",
-    "precipitation_sum", "snowfall_sum",
-    "apparent_temperature_max", "apparent_temperature_min",
-])
+_HRRR_DAILY_VARS = ",".join(
+    [
+        "temperature_2m_max",
+        "temperature_2m_min",
+        "wind_speed_10m_max",
+        "wind_gusts_10m_max",
+        "wind_direction_10m_dominant",
+        "precipitation_sum",
+        "snowfall_sum",
+        "apparent_temperature_max",
+        "apparent_temperature_min",
+    ]
+)
 
 # HRRR is US CONUS only — these cities are supported
 _HRRR_CITIES = {
-    "ATL", "BOS", "CHI", "DCA", "DEN", "DFW", "DTW",
-    "LAX", "MIA", "MSP", "NYC", "PHX", "SEA", "SFO", "STL",
+    "ATL",
+    "BOS",
+    "CHI",
+    "DCA",
+    "DEN",
+    "DFW",
+    "DTW",
+    "LAX",
+    "MIA",
+    "MSP",
+    "NYC",
+    "PHX",
+    "SEA",
+    "SFO",
+    "STL",
 }
 
 
@@ -113,18 +132,21 @@ class HRRRFetcher:
         lat, lon = coords
 
         try:
-            resp = await self._client.get(HRRR_BASE, params={
-                "latitude": lat,
-                "longitude": lon,
-                "daily": _HRRR_DAILY_VARS,
-                "models": "ncep_hrrr_conus",
-                "temperature_unit": "fahrenheit",
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "start_date": target_date,
-                "end_date": target_date,
-                "timezone": "America/New_York",
-            })
+            resp = await self._client.get(
+                HRRR_BASE,
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "daily": _HRRR_DAILY_VARS,
+                    "models": "ncep_hrrr_conus",
+                    "temperature_unit": "fahrenheit",
+                    "wind_speed_unit": "mph",
+                    "precipitation_unit": "inch",
+                    "start_date": target_date,
+                    "end_date": target_date,
+                    "timezone": "America/New_York",
+                },
+            )
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
@@ -158,18 +180,21 @@ class HRRRFetcher:
         lat, lon = coords
 
         try:
-            resp = await self._client.get(HRRR_HISTORICAL_BASE, params={
-                "latitude": lat,
-                "longitude": lon,
-                "daily": _HRRR_DAILY_VARS,
-                "models": "ncep_hrrr_conus",
-                "temperature_unit": "fahrenheit",
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "start_date": target_date,
-                "end_date": target_date,
-                "timezone": "America/New_York",
-            })
+            resp = await self._client.get(
+                HRRR_HISTORICAL_BASE,
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "daily": _HRRR_DAILY_VARS,
+                    "models": "ncep_hrrr_conus",
+                    "temperature_unit": "fahrenheit",
+                    "wind_speed_unit": "mph",
+                    "precipitation_unit": "inch",
+                    "start_date": target_date,
+                    "end_date": target_date,
+                    "timezone": "America/New_York",
+                },
+            )
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:

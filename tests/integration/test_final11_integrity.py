@@ -89,9 +89,7 @@ def test_file_exists_with_min_lines(path: str, min_lines: int) -> None:
     full = ROOT / path
     assert full.exists(), f"{path} does not exist"
     lines = full.read_text().splitlines()
-    assert len(lines) >= min_lines, (
-        f"{path}: expected >= {min_lines} lines, got {len(lines)}"
-    )
+    assert len(lines) >= min_lines, f"{path}: expected >= {min_lines} lines, got {len(lines)}"
 
 
 # ---------------------------------------------------------------------------
@@ -425,9 +423,9 @@ class TestCrossModuleWiring:
         dev = get_device()
         assert dev is not None
         dev_str = str(dev)
-        assert any(
-            tok in dev_str for tok in ("cpu", "cuda", "rocm", "hip")
-        ), f"Unexpected device: {dev_str}"
+        assert any(tok in dev_str for tok in ("cpu", "cuda", "rocm", "hip")), (
+            f"Unexpected device: {dev_str}"
+        )
 
     def test_existing_trainers_import_device(self) -> None:
         """All DL trainer modules use get_device from device.py."""
@@ -461,9 +459,7 @@ class TestCrossModuleWiring:
             "fincast_expert",
             "gnn_model",
         ]:
-            assert expert in src, (
-                f"CryptoPredictionModel missing loading block for {expert}"
-            )
+            assert expert in src, f"CryptoPredictionModel missing loading block for {expert}"
 
     def test_crypto_trainer_has_new_expert_flags(self) -> None:
         """CryptoModelTrainer source references all 4 new trainer/expert classes."""
@@ -581,22 +577,15 @@ def test_research_registry_final11_items() -> None:
         items = list(data.values()) if isinstance(data, dict) else data
         for item in items:
             # Both key variants occur in the registry
-            session = item.get("implemented_session", "") or item.get(
-                "implemented_in_session", ""
-            )
+            session = item.get("implemented_session", "") or item.get("implemented_in_session", "")
             if session == "Final-11":
                 found.append(item)
                 assert item.get("status") == "implemented", (
-                    f"Item '{item.get('title', '?')}' is Final-11 but status="
-                    f"{item.get('status')}"
+                    f"Item '{item.get('title', '?')}' is Final-11 but status={item.get('status')}"
                 )
                 # Verify code_targets reference real files
                 for target in item.get("code_targets", []):
-                    file_path = (
-                        target.get("file", target)
-                        if isinstance(target, dict)
-                        else target
-                    )
+                    file_path = target.get("file", target) if isinstance(target, dict) else target
                     if isinstance(file_path, str) and file_path.endswith(".py"):
                         assert (ROOT / file_path).exists(), (
                             f"code_target '{file_path}' does not exist "
@@ -604,8 +593,7 @@ def test_research_registry_final11_items() -> None:
                         )
 
     assert len(found) == 11, (
-        f"Expected 11 Final-11 items, found {len(found)}: "
-        f"{[i.get('title', '?') for i in found]}"
+        f"Expected 11 Final-11 items, found {len(found)}: {[i.get('title', '?') for i in found]}"
     )
 
 
@@ -740,12 +728,8 @@ class TestDLSmoke:
         """MultiTask: fit with 2 domains → predict each → floats in [0,1]."""
         from sibyl.learning.multi_task import MultiTaskConfig, MultiTaskModel
 
-        cfg = MultiTaskConfig(
-            shared_dim=16, n_layers=1, n_heads=2, n_epochs=2, batch_size=16
-        )
-        model = MultiTaskModel(
-            domain_dims={"crypto": 5, "nfl": 8}, config=cfg
-        )
+        cfg = MultiTaskConfig(shared_dim=16, n_layers=1, n_heads=2, n_epochs=2, batch_size=16)
+        model = MultiTaskModel(domain_dims={"crypto": 5, "nfl": 8}, config=cfg)
         assert not model.is_fitted
 
         domain_data = {
@@ -826,9 +810,7 @@ def test_ocaml_exotic_combinator_build_and_test() -> None:
 
     # Run full test suite (dune test runs all registered test executables)
     result = _opam_run(["dune", "test", "--force"])
-    assert result.returncode == 0, (
-        f"dune test failed:\n{result.stderr}\n{result.stdout}"
-    )
+    assert result.returncode == 0, f"dune test failed:\n{result.stderr}\n{result.stdout}"
 
     # Verify test files exist and are non-trivial
     for test_file in ["test/test_combinator.ml", "test/test_exotic.ml"]:

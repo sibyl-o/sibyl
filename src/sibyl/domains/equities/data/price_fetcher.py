@@ -48,10 +48,12 @@ class EquityPriceFetcher:
         self._polygon_key = polygon_api_key or os.environ.get("POLYGON_API_KEY", "")
 
         self._alpaca_client = httpx.AsyncClient(
-            base_url=alpaca_base_url, timeout=timeout,
+            base_url=alpaca_base_url,
+            timeout=timeout,
         )
         self._polygon_client = httpx.AsyncClient(
-            base_url=polygon_base_url, timeout=timeout,
+            base_url=polygon_base_url,
+            timeout=timeout,
         )
 
     async def close(self) -> None:
@@ -154,20 +156,25 @@ class EquityPriceFetcher:
                 dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
             else:
                 dt = datetime.fromtimestamp(ts / 1000, tz=UTC)
-            rows.append({
-                "date": dt,
-                "open": float(bar["o"]),
-                "high": float(bar["h"]),
-                "low": float(bar["l"]),
-                "close": float(bar["c"]),
-                "volume": float(bar["v"]),
-                "vwap": float(bar.get("vw", 0.0)),
-            })
+            rows.append(
+                {
+                    "date": dt,
+                    "open": float(bar["o"]),
+                    "high": float(bar["h"]),
+                    "low": float(bar["l"]),
+                    "close": float(bar["c"]),
+                    "volume": float(bar["v"]),
+                    "vwap": float(bar.get("vw", 0.0)),
+                }
+            )
 
         df = pd.DataFrame(rows)
         logger.info(
             "Fetched %d daily bars for %s (%s to %s) via Alpaca IEX",
-            len(df), ticker, start, end,
+            len(df),
+            ticker,
+            start,
+            end,
         )
         return df
 
@@ -196,11 +203,13 @@ class EquityPriceFetcher:
         results = data.get("results", [])
         splits = []
         for r in results:
-            splits.append({
-                "execution_date": r.get("execution_date", ""),
-                "split_from": r.get("split_from", 0),
-                "split_to": r.get("split_to", 0),
-            })
+            splits.append(
+                {
+                    "execution_date": r.get("execution_date", ""),
+                    "split_from": r.get("split_from", 0),
+                    "split_to": r.get("split_to", 0),
+                }
+            )
 
         logger.info("Fetched %d splits for %s", len(splits), ticker)
         return splits
@@ -229,13 +238,15 @@ class EquityPriceFetcher:
         results = data.get("results", [])
         dividends = []
         for r in results:
-            dividends.append({
-                "ex_dividend_date": r.get("ex_dividend_date", ""),
-                "cash_amount": float(r.get("cash_amount", 0.0)),
-                "declaration_date": r.get("declaration_date", ""),
-                "pay_date": r.get("pay_date", ""),
-                "frequency": int(r.get("frequency", 0)),
-            })
+            dividends.append(
+                {
+                    "ex_dividend_date": r.get("ex_dividend_date", ""),
+                    "cash_amount": float(r.get("cash_amount", 0.0)),
+                    "declaration_date": r.get("declaration_date", ""),
+                    "pay_date": r.get("pay_date", ""),
+                    "frequency": int(r.get("frequency", 0)),
+                }
+            )
 
         logger.info("Fetched %d dividends for %s", len(dividends), ticker)
         return dividends

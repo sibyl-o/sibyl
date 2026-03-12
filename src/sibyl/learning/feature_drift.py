@@ -84,13 +84,9 @@ class PCADriftDetector:
                 self._n_components = int(
                     np.searchsorted(cumulative_ratio, self._n_components_param) + 1
                 )
-                self._n_components = min(
-                    self._n_components, min(n_samples, n_features)
-                )
+                self._n_components = min(self._n_components, min(n_samples, n_features))
         else:
-            self._n_components = min(
-                int(self._n_components_param), min(n_samples, n_features)
-            )
+            self._n_components = min(int(self._n_components_param), min(n_samples, n_features))
 
         self._components = vt[: self._n_components]
 

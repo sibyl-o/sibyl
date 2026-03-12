@@ -179,8 +179,17 @@ class TestGenerateSignals:
         """Output contains all 11 sector ETFs."""
         signals = gen.generate_signals(high_cut_fedwatch)
         expected_etfs = {
-            "XLK", "XLF", "XLV", "XLY", "XLP",
-            "XLE", "XLI", "XLB", "XLRE", "XLU", "XLC",
+            "XLK",
+            "XLF",
+            "XLV",
+            "XLY",
+            "XLP",
+            "XLE",
+            "XLI",
+            "XLB",
+            "XLRE",
+            "XLU",
+            "XLC",
         }
         assert expected_etfs == set(signals.keys())
 
@@ -201,9 +210,7 @@ class TestGenerateSignals:
 
 
 class TestComputeProbabilityMomentum:
-    def test_positive_change(
-        self, gen: KalshiSectorSignalGenerator
-    ) -> None:
+    def test_positive_change(self, gen: KalshiSectorSignalGenerator) -> None:
         """Increasing cut probability → positive momentum."""
         prev = _make_fedwatch(0.40)
         curr = _make_fedwatch(0.70)

@@ -129,9 +129,7 @@ class DrawdownMonitor:
     # Core API
     # ------------------------------------------------------------------
 
-    def record_equity(
-        self, equity_cents: int, timestamp: datetime | None = None
-    ) -> None:
+    def record_equity(self, equity_cents: int, timestamp: datetime | None = None) -> None:
         """Record an equity snapshot.
 
         Call this on every fill, settlement, or periodic equity update.

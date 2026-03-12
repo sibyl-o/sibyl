@@ -60,9 +60,7 @@ class TestVPINEstimator:
     def test_check_approved_low_vpin(self, estimator):
         """Low VPIN should approve."""
         for i in range(50):
-            estimator.update(
-                price_cents=50, volume=1, side="buy" if i % 2 == 0 else "sell"
-            )
+            estimator.update(price_cents=50, volume=1, side="buy" if i % 2 == 0 else "sell")
         result = estimator.check()
         assert result.approved
         assert result.scale == 1.0

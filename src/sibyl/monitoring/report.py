@@ -38,7 +38,9 @@ def load_checkpoint(path: str | Path) -> dict[str, Any]:
 
 
 def load_trade_log(
-    path: str | Path, *, last_n: int = 0,
+    path: str | Path,
+    *,
+    last_n: int = 0,
 ) -> list[dict[str, Any]]:
     """Load JSONL trade log entries.
 
@@ -135,12 +137,14 @@ def _compute_daily_pnl(
             )
 
         cumulative += daily_return
-        days.append({
-            "date": date_str,
-            "equity_cents": last_equity,
-            "daily_return_pct": round(daily_return, 3),
-            "cumulative_return_pct": round(cumulative, 3),
-        })
+        days.append(
+            {
+                "date": date_str,
+                "equity_cents": last_equity,
+                "daily_return_pct": round(daily_return, 3),
+                "cumulative_return_pct": round(cumulative, 3),
+            }
+        )
         prev_equity = last_equity
 
     return days
@@ -182,12 +186,14 @@ def _compute_calibration(
         mean_pred = sum(p for p, _ in pairs) / n
         mean_actual = sum(o for _, o in pairs) / n
         total_ece += n * abs(mean_pred - mean_actual)
-        bucket_stats.append({
-            "bucket": label,
-            "count": n,
-            "mean_predicted": round(mean_pred, 4),
-            "mean_actual": round(mean_actual, 4),
-        })
+        bucket_stats.append(
+            {
+                "bucket": label,
+                "count": n,
+                "mean_predicted": round(mean_pred, 4),
+                "mean_actual": round(mean_actual, 4),
+            }
+        )
 
     ece = total_ece / total_n if total_n > 0 else 0.0
 
@@ -274,11 +280,7 @@ def summarize(
     result["risk_breach_count"] = len(risk_breaches)
 
     # Compute average win/loss from fill PnL data
-    pnl_fills = [
-        f["data"]["pnl_cents"]
-        for f in fills
-        if f.get("data", {}).get("pnl_cents")
-    ]
+    pnl_fills = [f["data"]["pnl_cents"] for f in fills if f.get("data", {}).get("pnl_cents")]
     if pnl_fills:
         wins = [p for p in pnl_fills if p > 0]
         losses = [p for p in pnl_fills if p < 0]
@@ -349,10 +351,7 @@ def format_report(summary: dict[str, Any]) -> str:
 
     trade_count = summary.get("trade_count", 0)
     win_rate = summary.get("win_rate", 0.0)
-    lines.append(
-        f"Trades:     {trade_count}  "
-        f"Win rate: {win_rate:.1%}"
-    )
+    lines.append(f"Trades:     {trade_count}  Win rate: {win_rate:.1%}")
     lines.append(
         f"Fills:      {summary.get('fill_count', 0)}  "
         f"Signals: {summary.get('signal_count', 0)}  "
@@ -362,10 +361,7 @@ def format_report(summary: dict[str, Any]) -> str:
     avg_win = summary.get("avg_win_cents", 0.0)
     avg_loss = summary.get("avg_loss_cents", 0.0)
     if avg_win or avg_loss:
-        lines.append(
-            f"Avg win:    {avg_win / 100:+.2f}  "
-            f"Avg loss: {avg_loss / 100:+.2f}"
-        )
+        lines.append(f"Avg win:    {avg_win / 100:+.2f}  Avg loss: {avg_loss / 100:+.2f}")
 
     # Per-asset P&L
     per_asset = summary.get("per_asset", {})
@@ -406,8 +402,9 @@ def format_report(summary: dict[str, Any]) -> str:
     calibration = summary.get("calibration")
     if calibration:
         lines.append("-" * 50)
-        lines.append(f"Calibration (ECE: {calibration['ece']:.4f}, "
-                      f"n={calibration['total_settlements']}):")
+        lines.append(
+            f"Calibration (ECE: {calibration['ece']:.4f}, n={calibration['total_settlements']}):"
+        )
         lines.append(f"  {'Bucket':<10s} {'Count':>5s} {'Predicted':>10s} {'Actual':>8s}")
         for b in calibration["buckets"]:
             lines.append(

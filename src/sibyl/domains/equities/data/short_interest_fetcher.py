@@ -43,8 +43,7 @@ class ShortInterestFetcher:
     def _require_key(self) -> str:
         if not self._api_key:
             raise ValueError(
-                "FMP_API_KEY is required. "
-                "Get a key at https://financialmodelingprep.com"
+                "FMP_API_KEY is required. Get a key at https://financialmodelingprep.com"
             )
         return self._api_key
 
@@ -79,7 +78,9 @@ class ShortInterestFetcher:
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
             logger.debug(
-                "FMP shares-float fetch failed for %s: %s", ticker, exc,
+                "FMP shares-float fetch failed for %s: %s",
+                ticker,
+                exc,
             )
             return []
 
@@ -100,15 +101,17 @@ class ShortInterestFetcher:
                 si = entry.get("shortInterest", 0) or 0
                 short_pct = si / float_shares * 100 if float_shares > 0 else 0.0
 
-            results.append({
-                "date": entry.get("date", ""),
-                "short_interest": entry.get("shortInterest", 0) or 0,
-                "short_pct_float": round(short_pct, 4),
-                "days_to_cover": float(entry.get("daysToCover", 0) or 0),
-                "short_change_pct": 0.0,  # Single snapshot — no change data
-                "float_shares": float_shares,
-                "outstanding_shares": outstanding,
-            })
+            results.append(
+                {
+                    "date": entry.get("date", ""),
+                    "short_interest": entry.get("shortInterest", 0) or 0,
+                    "short_pct_float": round(short_pct, 4),
+                    "days_to_cover": float(entry.get("daysToCover", 0) or 0),
+                    "short_change_pct": 0.0,  # Single snapshot — no change data
+                    "float_shares": float_shares,
+                    "outstanding_shares": outstanding,
+                }
+            )
 
         logger.info("Fetched %d short interest records for %s", len(results), ticker)
         return results

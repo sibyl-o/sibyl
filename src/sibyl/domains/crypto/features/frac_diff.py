@@ -66,9 +66,7 @@ try:
     _HAS_STATSMODELS = True
 except ImportError:
     _HAS_STATSMODELS = False
-    logger.debug(
-        "statsmodels not available; using autocorrelation fallback for stationarity test"
-    )
+    logger.debug("statsmodels not available; using autocorrelation fallback for stationarity test")
 
 # ---------------------------------------------------------------------------
 # Features targeted for fractional differencing.
@@ -313,8 +311,7 @@ class FractionalDifferentiator:
         """
         if not self._fitted:
             raise RuntimeError(
-                "FractionalDifferentiator.transform() called before fit(). "
-                "Call fit() first."
+                "FractionalDifferentiator.transform() called before fit(). Call fit() first."
             )
 
         result = X.copy()

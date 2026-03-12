@@ -23,11 +23,11 @@ from sibyl.domains.shared.fomc_analysis import FOMCMinutesAnalyzer
 class RoBERTaSentiment:
     """Sentence-level aggregated FOMC sentiment."""
 
-    hawkish_score: float      # fraction of sentences classified hawkish
-    dovish_score: float       # fraction classified dovish
-    net_sentiment: float      # hawkish - dovish, [-1, 1]
+    hawkish_score: float  # fraction of sentences classified hawkish
+    dovish_score: float  # fraction classified dovish
+    net_sentiment: float  # hawkish - dovish, [-1, 1]
     n_sentences: int
-    model_used: str           # "roberta" or "keyword"
+    model_used: str  # "roberta" or "keyword"
 
 
 class FOMCRoBERTaAnalyzer:
@@ -80,8 +80,11 @@ class FOMCRoBERTaAnalyzer:
         sentences = self._split_sentences(text)
         if not sentences:
             return RoBERTaSentiment(
-                hawkish_score=0.0, dovish_score=0.0,
-                net_sentiment=0.0, n_sentences=0, model_used="roberta",
+                hawkish_score=0.0,
+                dovish_score=0.0,
+                net_sentiment=0.0,
+                n_sentences=0,
+                model_used="roberta",
             )
 
         hawkish_count = 0
@@ -89,7 +92,7 @@ class FOMCRoBERTaAnalyzer:
 
         for sent in sentences:
             try:
-                results = self._pipeline(sent[:512])
+                results = self._pipeline(sent[:512])  # type: ignore[misc]
                 if isinstance(results, list) and results:
                     labels = results[0] if isinstance(results[0], list) else results
                     top_label = max(labels, key=lambda x: x["score"])

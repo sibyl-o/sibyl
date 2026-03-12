@@ -52,10 +52,7 @@ class TestSettlementUpdatesStackerWeights:
         assert stacker.n_updates == 1
 
         # At least one weight should change after the update
-        changed = any(
-            abs(weights_after[k] - weights_before[k]) > 1e-6
-            for k in weights_before
-        )
+        changed = any(abs(weights_after[k] - weights_before[k]) > 1e-6 for k in weights_before)
         assert changed, "Stacker weights did not change after settlement"
 
     def test_multiple_settlements_shift_weights(self) -> None:

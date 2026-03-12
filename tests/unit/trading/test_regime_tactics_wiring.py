@@ -262,7 +262,9 @@ class TestRegimeTacticsEntryGating:
     def _inject_prediction(strat, prob, confidence, regime):
         """Inject a fake prediction into the strategy."""
         strat._get_prediction = lambda cid: type(
-            "P", (), {
+            "P",
+            (),
+            {
                 "probability": prob,
                 "confidence": confidence,
                 "full_output": {"hmm_regime": regime, "model_type": "test"},

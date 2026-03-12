@@ -33,11 +33,11 @@ COINMETRICS_BASE = "https://community-api.coinmetrics.io/v4"
 
 # Coin Metrics community-tier metric codes
 COINMETRICS_METRICS = [
-    "AdrActCnt",    # Active addresses
-    "NVTAdj",       # NVT signal (adjusted)
-    "SplyActPct",   # Supply active percentage (1 year)
-    "CapRealUSD",   # Realized capitalization
-    "CapMVRVCur",   # MVRV ratio
+    "AdrActCnt",  # Active addresses
+    "NVTAdj",  # NVT signal (adjusted)
+    "SplyActPct",  # Supply active percentage (1 year)
+    "CapRealUSD",  # Realized capitalization
+    "CapMVRVCur",  # MVRV ratio
 ]
 
 # Assets to fetch by default
@@ -96,7 +96,8 @@ class CoinMetricsFetcher:
         with log_timing(logger, "coinmetrics_fetch", asset=asset, metric=metric):
             try:
                 resp = await self._client.get(
-                    "/timeseries/asset-metrics", params=params,
+                    "/timeseries/asset-metrics",
+                    params=params,
                 )
                 resp.raise_for_status()
                 data = resp.json()
@@ -120,7 +121,9 @@ class CoinMetricsFetcher:
             points.sort(key=lambda p: p.timestamp)
             logger.info(
                 "Coin Metrics: fetched %d observations for %s/%s",
-                len(points), asset, metric,
+                len(points),
+                asset,
+                metric,
             )
             return points
 
@@ -144,7 +147,9 @@ class CoinMetricsFetcher:
             result[asset] = {}
             for metric in COINMETRICS_METRICS:
                 result[asset][metric] = await self.fetch_metric(
-                    metric, asset,
-                    start_time=start_time, frequency=frequency,
+                    metric,
+                    asset,
+                    start_time=start_time,
+                    frequency=frequency,
                 )
         return result

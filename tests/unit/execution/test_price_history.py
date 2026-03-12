@@ -23,8 +23,12 @@ class TestPriceStats:
 
     def test_frozen(self):
         stats = PriceStats(
-            mean=50.0, std=5.0, z_score=1.0,
-            velocity=2.0, acceleration=0.5, observation_count=10,
+            mean=50.0,
+            std=5.0,
+            z_score=1.0,
+            velocity=2.0,
+            acceleration=0.5,
+            observation_count=10,
         )
         with pytest.raises(AttributeError):
             stats.mean = 99.0  # type: ignore[misc]
@@ -34,8 +38,12 @@ class TestPriceStats:
 
     def test_fields(self):
         stats = PriceStats(
-            mean=50.0, std=5.0, z_score=None,
-            velocity=None, acceleration=None, observation_count=3,
+            mean=50.0,
+            std=5.0,
+            z_score=None,
+            velocity=None,
+            acceleration=None,
+            observation_count=3,
         )
         assert stats.mean == 50.0
         assert stats.std == 5.0
@@ -80,7 +88,9 @@ class TestTrackerInit:
 
     def test_custom_params(self):
         tracker = PriceHistoryTracker(
-            lookback_window=100, velocity_lookback=10, min_observations=5,
+            lookback_window=100,
+            velocity_lookback=10,
+            min_observations=5,
         )
         assert tracker._lookback_window == 100
         assert tracker._velocity_lookback == 10

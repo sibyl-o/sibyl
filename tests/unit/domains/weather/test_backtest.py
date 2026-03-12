@@ -131,7 +131,8 @@ class TestContractGeneration:
         """All 4 contract types generated when data available."""
         bt = WeatherBacktester(model=_make_model())
         obs = _make_observation(
-            observed_precip_in=0.5, observed_snowfall_in=1.0,
+            observed_precip_in=0.5,
+            observed_snowfall_in=1.0,
         )
         contracts = bt._generate_contracts(obs)
         types = {c["contract_type"] for c in contracts}
@@ -168,9 +169,12 @@ class TestBacktestRun:
         model.predict_full.side_effect = predict_full
         bt = WeatherBacktester(model=model, contract_types=["daily_high"])
 
-        obs = [_make_observation(
-            forecast_high_f=50.0, observed_high_f=55.0,
-        )]
+        obs = [
+            _make_observation(
+                forecast_high_f=50.0,
+                observed_high_f=55.0,
+            )
+        ]
         result = bt.run(obs)
 
         assert result.n_contracts > 0
@@ -215,9 +219,12 @@ class TestPnLCalculation:
         bt = WeatherBacktester(model=model, min_edge_cents=3, contract_types=["daily_high"])
 
         # observed_high=60, threshold=50 → outcome=1
-        obs = [_make_observation(
-            forecast_high_f=50.0, observed_high_f=60.0,
-        )]
+        obs = [
+            _make_observation(
+                forecast_high_f=50.0,
+                observed_high_f=60.0,
+            )
+        ]
         result = bt.run(obs, market_prob=0.5)
 
         # At least one trade should have been made
@@ -232,9 +239,12 @@ class TestPnLCalculation:
         bt = WeatherBacktester(model=model, min_edge_cents=3, contract_types=["daily_high"])
 
         # observed_high=45, threshold=50 → outcome=0
-        obs = [_make_observation(
-            forecast_high_f=50.0, observed_high_f=45.0,
-        )]
+        obs = [
+            _make_observation(
+                forecast_high_f=50.0,
+                observed_high_f=45.0,
+            )
+        ]
         result = bt.run(obs, market_prob=0.5)
 
         no_trades = [t for t in result.trades if t["outcome"] == 0]
@@ -279,9 +289,12 @@ class TestByTypeBreakdown:
         model = _make_model(prob=0.7)
         bt = WeatherBacktester(model=model)
 
-        obs = [_make_observation(
-            observed_precip_in=0.5, observed_snowfall_in=1.0,
-        )]
+        obs = [
+            _make_observation(
+                observed_precip_in=0.5,
+                observed_snowfall_in=1.0,
+            )
+        ]
         result = bt.run(obs)
 
         assert "daily_high" in result.by_type
@@ -293,9 +306,12 @@ class TestByTypeBreakdown:
         model = _make_model(prob=0.7)
         bt = WeatherBacktester(model=model)
 
-        obs = [_make_observation(
-            observed_precip_in=0.5, observed_snowfall_in=1.0,
-        )]
+        obs = [
+            _make_observation(
+                observed_precip_in=0.5,
+                observed_snowfall_in=1.0,
+            )
+        ]
         result = bt.run(obs)
 
         for stats in result.by_type.values():
@@ -375,9 +391,12 @@ class TestPredictionFailure:
             model=_make_model(),
             contract_types=["precipitation"],
         )
-        obs = [_make_observation(
-            observed_precip_in=0.5, observed_snowfall_in=1.0,
-        )]
+        obs = [
+            _make_observation(
+                observed_precip_in=0.5,
+                observed_snowfall_in=1.0,
+            )
+        ]
         result = bt.run(obs)
 
         # Only precipitation contracts

@@ -51,7 +51,8 @@ class TestWSRebootLoop:
     async def test_reboot_resets_reconnect_count(self):
         """After reboot sleep, reconnect count should reset to 0."""
         trader, ws = _make_streaming_trader(
-            max_reconnect=1, reboot_interval=0.02,
+            max_reconnect=1,
+            reboot_interval=0.02,
         )
 
         call_count = 0
@@ -78,7 +79,8 @@ class TestWSRebootLoop:
     async def test_reboot_disabled_breaks(self):
         """With reboot_interval=0, WS loop should exit after max retries."""
         trader, ws = _make_streaming_trader(
-            max_reconnect=1, reboot_interval=0,
+            max_reconnect=1,
+            reboot_interval=0,
         )
 
         call_count = 0

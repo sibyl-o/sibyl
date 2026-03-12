@@ -86,9 +86,11 @@ class TestMultiVenueRouterInit:
             MultiVenueRouter({})
 
     def test_initializes_stats(self):
-        router = MultiVenueRouter({
-            "kalshi": VenueConfig(executor=MagicMock()),
-        })
+        router = MultiVenueRouter(
+            {
+                "kalshi": VenueConfig(executor=MagicMock()),
+            }
+        )
         assert router.routing_stats["total_routes"] == 0
         assert router.venue_routes["kalshi"] == 0
 
@@ -113,40 +115,51 @@ class TestDomainEligibility:
     """Test _eligible_venues filtering."""
 
     def test_all_domains_venue_matches_any_signal(self):
-        router = MultiVenueRouter({
-            "kalshi": VenueConfig(executor=MagicMock(), domains=ALL_DOMAINS),
-        })
+        router = MultiVenueRouter(
+            {
+                "kalshi": VenueConfig(executor=MagicMock(), domains=ALL_DOMAINS),
+            }
+        )
         eligible = router._eligible_venues("nfl")
         assert "kalshi" in eligible
 
     def test_restricted_domain_matches_only_target(self):
-        router = MultiVenueRouter({
-            "kalshi": VenueConfig(executor=MagicMock(), domains=ALL_DOMAINS),
-            "forecastex": VenueConfig(
-                executor=MagicMock(), domains=frozenset({"economics", "weather"}),
-            ),
-        })
+        router = MultiVenueRouter(
+            {
+                "kalshi": VenueConfig(executor=MagicMock(), domains=ALL_DOMAINS),
+                "forecastex": VenueConfig(
+                    executor=MagicMock(),
+                    domains=frozenset({"economics", "weather"}),
+                ),
+            }
+        )
         assert "forecastex" in router._eligible_venues("economics")
         assert "forecastex" in router._eligible_venues("weather")
         assert "forecastex" not in router._eligible_venues("nfl")
 
     def test_empty_domain_returns_all(self):
         """Signals without a domain match all venues."""
-        router = MultiVenueRouter({
-            "kalshi": VenueConfig(executor=MagicMock()),
-            "kraken": VenueConfig(
-                executor=MagicMock(), domains=frozenset({"crypto"}),
-            ),
-        })
+        router = MultiVenueRouter(
+            {
+                "kalshi": VenueConfig(executor=MagicMock()),
+                "kraken": VenueConfig(
+                    executor=MagicMock(),
+                    domains=frozenset({"crypto"}),
+                ),
+            }
+        )
         eligible = router._eligible_venues("")
         assert len(eligible) == 2
 
     def test_case_insensitive(self):
-        router = MultiVenueRouter({
-            "kraken": VenueConfig(
-                executor=MagicMock(), domains=frozenset({"crypto"}),
-            ),
-        })
+        router = MultiVenueRouter(
+            {
+                "kraken": VenueConfig(
+                    executor=MagicMock(),
+                    domains=frozenset({"crypto"}),
+                ),
+            }
+        )
         assert "kraken" in router._eligible_venues("CRYPTO")
         assert "kraken" in router._eligible_venues("Crypto")
 
@@ -217,16 +230,18 @@ class TestSmartRouting:
     async def test_single_eligible_venue(self):
         """When only one venue matches the domain, route there directly."""
         ob = _make_orderbook()
-        router = MultiVenueRouter({
-            "kalshi": VenueConfig(
-                executor=_make_executor(ob),
-                domains=ALL_DOMAINS,
-            ),
-            "kraken": VenueConfig(
-                executor=_make_executor(ob),
-                domains=frozenset({"crypto"}),
-            ),
-        })
+        router = MultiVenueRouter(
+            {
+                "kalshi": VenueConfig(
+                    executor=_make_executor(ob),
+                    domains=ALL_DOMAINS,
+                ),
+                "kraken": VenueConfig(
+                    executor=_make_executor(ob),
+                    domains=frozenset({"crypto"}),
+                ),
+            }
+        )
 
         signal = _make_signal(domain="nfl")  # Only Kalshi handles NFL
         await router.submit_signal(signal)
@@ -473,10 +488,12 @@ class TestDiagnostics:
         assert len(router.last_decisions) <= 100
 
     def test_venue_routes_tracking(self):
-        router = MultiVenueRouter({
-            "kalshi": VenueConfig(executor=MagicMock()),
-            "kraken": VenueConfig(executor=MagicMock()),
-        })
+        router = MultiVenueRouter(
+            {
+                "kalshi": VenueConfig(executor=MagicMock()),
+                "kraken": VenueConfig(executor=MagicMock()),
+            }
+        )
         assert router.venue_routes["kalshi"] == 0
         assert router.venue_routes["kraken"] == 0
 

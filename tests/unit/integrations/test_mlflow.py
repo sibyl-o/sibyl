@@ -13,6 +13,7 @@ import pytest
 class TestHasMLflow:
     def test_has_mlflow_when_installed(self):
         from sibyl.integrations import has_mlflow
+
         # We can't guarantee mlflow is installed, just test the function runs
         result = has_mlflow()
         assert isinstance(result, bool)
@@ -21,6 +22,7 @@ class TestHasMLflow:
         with patch.dict("sys.modules", {"mlflow": None}):
             # Force reimport
             from sibyl.integrations import has_mlflow
+
             # When module is None, import will fail
             # But the cached function may still return True if mlflow was imported earlier
             # Just test it returns a bool
@@ -167,21 +169,28 @@ class TestTrainerMLflowIntegration:
         for i in range(500):
             ret = rng.normal(0.001, 0.02)
             price *= 1 + ret
-            bars.append(PriceBar(
-                timestamp=datetime(2023, 1, 1, tzinfo=UTC) + timedelta(days=i),
-                open=price, high=price * 1.01,
-                low=price * 0.99, close=price,
-                volume=float(rng.uniform(100, 1000)),
-            ))
+            bars.append(
+                PriceBar(
+                    timestamp=datetime(2023, 1, 1, tzinfo=UTC) + timedelta(days=i),
+                    open=price,
+                    high=price * 1.01,
+                    low=price * 0.99,
+                    close=price,
+                    volume=float(rng.uniform(100, 1000)),
+                )
+            )
         store.save("BTC", "1d", bars)
 
         mock_tracker = MagicMock()
         trainer = CryptoModelTrainer(
-            data_dir=str(data_dir), output_dir=str(output_dir),
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
         )
         trainer.train(
-            assets=["BTC"], val_year=2024,
-            strike_pcts=[0.95, 1.05], expiry_days=[7],
+            assets=["BTC"],
+            val_year=2024,
+            strike_pcts=[0.95, 1.05],
+            expiry_days=[7],
             min_feature_importance=0,
             tracker=mock_tracker,
         )

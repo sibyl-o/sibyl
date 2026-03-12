@@ -199,7 +199,10 @@ class TestImpliedProb:
     def test_zscore_only(self, calc: OptionsImpliedCalculator) -> None:
         """IV available → Z-score + BAW American + BEM methods."""
         result = calc.implied_prob(
-            spot=60000, target=65000, iv=0.60, days_to_expiry=7,
+            spot=60000,
+            target=65000,
+            iv=0.60,
+            days_to_expiry=7,
         )
         assert result.n_methods == 3  # z-score + BAW american + BEM
         assert result.zscore_prob is not None
@@ -218,8 +221,11 @@ class TestImpliedProb:
             underlying=60000.0,
         )
         result = calc.implied_prob(
-            spot=60000, target=65000,
-            chain_summaries=chain, iv=0.60, days_to_expiry=7,
+            spot=60000,
+            target=65000,
+            chain_summaries=chain,
+            iv=0.60,
+            days_to_expiry=7,
         )
         assert result.n_methods >= 2  # At least Z-score + touch
         assert result.zscore_prob is not None
@@ -228,13 +234,16 @@ class TestImpliedProb:
     def test_no_data_returns_0_5(self, calc: OptionsImpliedCalculator) -> None:
         """No chain, no IV → consensus = 0.5 (uninformative)."""
         result = calc.implied_prob(
-            spot=60000, target=65000, days_to_expiry=7,
+            spot=60000,
+            target=65000,
+            days_to_expiry=7,
         )
         assert result.n_methods == 0
         assert result.consensus == 0.5
 
     def test_consensus_is_weighted_average(
-        self, calc: OptionsImpliedCalculator,
+        self,
+        calc: OptionsImpliedCalculator,
     ) -> None:
         """Consensus should be between all individual method estimates."""
         chain = _make_call_chain(
@@ -244,11 +253,15 @@ class TestImpliedProb:
             underlying=60000.0,
         )
         result = calc.implied_prob(
-            spot=60000, target=65000,
-            chain_summaries=chain, iv=0.60, days_to_expiry=7,
+            spot=60000,
+            target=65000,
+            chain_summaries=chain,
+            iv=0.60,
+            days_to_expiry=7,
         )
         active_probs = [
-            p for p in [
+            p
+            for p in [
                 result.zscore_prob,
                 result.vertical_spread_prob,
                 result.touch_prob,
@@ -268,7 +281,9 @@ class TestGracefulFallback:
     def test_empty_chain_no_iv(self, calc: OptionsImpliedCalculator) -> None:
         """No options data → uninformative result."""
         result = calc.implied_prob(
-            spot=60000, target=65000, days_to_expiry=7,
+            spot=60000,
+            target=65000,
+            days_to_expiry=7,
         )
         assert result.n_methods == 0
         assert result.consensus == 0.5
@@ -277,13 +292,18 @@ class TestGracefulFallback:
         """Chain with only puts → no vertical spread or touch."""
         puts = [
             MockOptionSummary(
-                strike=55000.0, option_type="put",
-                mark_price=0.02, delta=-0.2,
+                strike=55000.0,
+                option_type="put",
+                mark_price=0.02,
+                delta=-0.2,
             ),
         ]
         result = calc.implied_prob(
-            spot=60000, target=65000,
-            chain_summaries=puts, iv=0.60, days_to_expiry=7,
+            spot=60000,
+            target=65000,
+            chain_summaries=puts,
+            iv=0.60,
+            days_to_expiry=7,
         )
         # Z-score works, but vertical spread and touch need calls
         assert result.zscore_prob is not None
@@ -298,31 +318,46 @@ class TestGracefulFallback:
 class TestBinaryExpectedMove:
     def test_atm_near_half(self, calc: OptionsImpliedCalculator) -> None:
         prob = calc._binary_expected_move(
-            spot=60000, strike=60000, expiry_hours=168, iv=0.60,
+            spot=60000,
+            strike=60000,
+            expiry_hours=168,
+            iv=0.60,
         )
         assert prob is not None
         assert 0.40 <= prob <= 0.55
 
     def test_deep_itm(self, calc: OptionsImpliedCalculator) -> None:
         prob = calc._binary_expected_move(
-            spot=70000, strike=50000, expiry_hours=168, iv=0.60,
+            spot=70000,
+            strike=50000,
+            expiry_hours=168,
+            iv=0.60,
         )
         assert prob is not None
         assert prob > 0.8
 
     def test_deep_otm(self, calc: OptionsImpliedCalculator) -> None:
         prob = calc._binary_expected_move(
-            spot=50000, strike=70000, expiry_hours=168, iv=0.60,
+            spot=50000,
+            strike=70000,
+            expiry_hours=168,
+            iv=0.60,
         )
         assert prob is not None
         assert prob < 0.2
 
     def test_event_scaling(self, calc: OptionsImpliedCalculator) -> None:
         short = calc._binary_expected_move(
-            spot=60000, strike=65000, expiry_hours=1, iv=0.60,
+            spot=60000,
+            strike=65000,
+            expiry_hours=1,
+            iv=0.60,
         )
         long = calc._binary_expected_move(
-            spot=60000, strike=65000, expiry_hours=720, iv=0.60,
+            spot=60000,
+            strike=65000,
+            expiry_hours=720,
+            iv=0.60,
         )
         assert short is not None and long is not None
         assert long > short
@@ -349,15 +384,22 @@ class TestBreedenLitzenberger:
         strikes = [55000.0, 57500.0, 60000.0, 62500.0, 65000.0]
         call_prices = [6000.0, 4500.0, 3000.0, 1800.0, 800.0]
         prob = calc._breeden_litzenberger(
-            strikes, call_prices, spot=60000, rate=0.05, tau=0.25,
+            strikes,
+            call_prices,
+            spot=60000,
+            rate=0.05,
+            tau=0.25,
         )
         assert prob is not None
         assert 0.01 <= prob <= 0.99
 
     def test_too_few_strikes(self, calc: OptionsImpliedCalculator) -> None:
         prob = calc._breeden_litzenberger(
-            [55000.0, 65000.0], [6000.0, 800.0],
-            spot=60000, rate=0.05, tau=0.25,
+            [55000.0, 65000.0],
+            [6000.0, 800.0],
+            spot=60000,
+            rate=0.05,
+            tau=0.25,
         )
         assert prob is None
 
@@ -365,7 +407,11 @@ class TestBreedenLitzenberger:
         strikes = [55000.0, 60000.0, 65000.0]
         call_prices = [3000.0, 5000.0, 1000.0]
         prob = calc._breeden_litzenberger(
-            strikes, call_prices, spot=60000, rate=0.05, tau=0.25,
+            strikes,
+            call_prices,
+            spot=60000,
+            rate=0.05,
+            tau=0.25,
         )
         assert prob is None
 
@@ -373,7 +419,11 @@ class TestBreedenLitzenberger:
         strikes = [55000.0, 60000.0, 65000.0]
         call_prices = [6000.0, 3000.0, 800.0]
         prob = calc._breeden_litzenberger(
-            strikes, call_prices, spot=60000, rate=0.05, tau=0.0,
+            strikes,
+            call_prices,
+            spot=60000,
+            rate=0.05,
+            tau=0.0,
         )
         assert prob is None
 
@@ -386,24 +436,35 @@ class TestBreedenLitzenberger:
 class TestConsensusShrinkage:
     def test_no_shrinkage_when_agree(self, calc: OptionsImpliedCalculator) -> None:
         result = calc.implied_prob(
-            spot=60000, target=60000, iv=0.60, days_to_expiry=7,
+            spot=60000,
+            target=60000,
+            iv=0.60,
+            days_to_expiry=7,
         )
         assert result.disagreement_std < 0.20
 
     def test_disagreement_std_populated(self, calc: OptionsImpliedCalculator) -> None:
         result = calc.implied_prob(
-            spot=60000, target=65000, iv=0.60, days_to_expiry=7,
+            spot=60000,
+            target=65000,
+            iv=0.60,
+            days_to_expiry=7,
         )
         assert isinstance(result.disagreement_std, float)
 
     def test_bem_field_populated(self, calc: OptionsImpliedCalculator) -> None:
         result = calc.implied_prob(
-            spot=60000, target=65000, iv=0.60, days_to_expiry=7,
+            spot=60000,
+            target=65000,
+            iv=0.60,
+            days_to_expiry=7,
         )
         assert result.bem is not None
 
     def test_no_data_no_disagreement(self, calc: OptionsImpliedCalculator) -> None:
         result = calc.implied_prob(
-            spot=60000, target=65000, days_to_expiry=7,
+            spot=60000,
+            target=65000,
+            days_to_expiry=7,
         )
         assert result.disagreement_std == 0.0

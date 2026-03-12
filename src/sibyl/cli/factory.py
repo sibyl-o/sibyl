@@ -114,7 +114,8 @@ def create_settlement_subscribers(
             from sibyl.learning.refit_trigger import BayesianRefitTrigger
 
             refit_trigger = BayesianRefitTrigger(
-                domain=domain, model_name=f"{domain}_model",
+                domain=domain,
+                model_name=f"{domain}_model",
             )
             bus.subscribe(refit_trigger)
             subscribers.append(refit_trigger)
@@ -128,7 +129,8 @@ def create_settlement_subscribers(
 
     logger.info(
         "Settlement bus created with %d subscribers for domains: %s",
-        bus.subscriber_count, domain_names,
+        bus.subscriber_count,
+        domain_names,
     )
     return bus, subscribers
 
@@ -192,8 +194,7 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
         return IBKRClient(auth=ibkr_auth)
 
     raise ValueError(
-        f"Unknown exchange: {exchange!r}. "
-        "Valid: kalshi, polymarket, alpaca, kraken, ibkr"
+        f"Unknown exchange: {exchange!r}. Valid: kalshi, polymarket, alpaca, kraken, ibkr"
     )
 
 
@@ -273,7 +274,8 @@ def create_domain_plugin(
         forecast_svc = None
         if domain_cfg:
             cache_dir = domain_cfg.extra.get(
-                "cache_dir", "data/weather/forecast_cache",
+                "cache_dir",
+                "data/weather/forecast_cache",
             )
             from sibyl.domains.weather.data.forecast_service import (
                 WeatherForecastService,
@@ -326,15 +328,14 @@ def create_domain_registry(
 
     if domains is None:
         # Auto-discover from config: register all enabled domains
-        domains = [
-            name for name, dcfg in config.domains.items()
-            if dcfg.enabled
-        ]
+        domains = [name for name, dcfg in config.domains.items() if dcfg.enabled]
 
     for domain_name in domains:
         try:
             plugin = create_domain_plugin(
-                domain_name, config, price_service=price_service,
+                domain_name,
+                config,
+                price_service=price_service,
             )
             registry.register(plugin)
         except ValueError:
@@ -616,8 +617,11 @@ def create_strategy(
                         break
 
         strategy: TradingStrategy = DirectionalStrategy(
-            config=dc, registry=registry, allocator=allocator,
-            event_calendar=event_calendar, meta_classifier=meta_classifier,
+            config=dc,
+            registry=registry,
+            allocator=allocator,
+            event_calendar=event_calendar,
+            meta_classifier=meta_classifier,
         )
 
         # Auto-wrap: when mean_reversion is also enabled, combine both
@@ -708,7 +712,9 @@ def create_strategy(
         ens_cfg = config.strategies.ensemble
         child_strategies = [
             create_strategy(
-                child_name, config, registry=registry,
+                child_name,
+                config,
+                registry=registry,
                 _skip_ensemble_wrap=True,
             )
             for child_name in ens_cfg.strategies
@@ -743,11 +749,7 @@ def _build_group_resolver(registry: DomainRegistry | None) -> Any:
         metadata = registry.parse_contract(contract_id)
         if metadata is None:
             return None
-        return (
-            metadata.extra.get("asset")
-            or metadata.extra.get("team")
-            or metadata.domain
-        )
+        return metadata.extra.get("asset") or metadata.extra.get("team") or metadata.domain
 
     return resolve
 
@@ -827,8 +829,10 @@ def create_risk_manager(
         )
         logger.info(
             "VPIN gate enabled (bucket=%d, n=%d, threshold=%.2f, classification=%s)",
-            risk.vpin_bucket_volume, risk.vpin_n_buckets,
-            risk.vpin_toxicity_threshold, risk.vpin_classification,
+            risk.vpin_bucket_volume,
+            risk.vpin_n_buckets,
+            risk.vpin_toxicity_threshold,
+            risk.vpin_classification,
         )
 
     group_resolver = _build_group_resolver(registry)
@@ -923,27 +927,33 @@ def create_live_trader(
             from sibyl.domains.crypto.data.derivatives_fetcher import (
                 DerivativesFetcher,
             )
+
             derivatives_fetcher = DerivativesFetcher()
         except Exception:
             logger.debug("DerivativesFetcher unavailable", exc_info=True)
         try:
             from sibyl.domains.crypto.data.iv_fetcher import IVFetcher
+
             iv_fetcher = IVFetcher()
         except Exception:
             logger.debug("IVFetcher unavailable", exc_info=True)
         try:
             from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
+
             macro_fetcher = MacroFetcher()
         except Exception:
             logger.debug("MacroFetcher unavailable", exc_info=True)
         try:
             from sibyl.domains.crypto.data.fear_greed_fetcher import FearGreedFetcher
+
             fear_greed_fetcher = FearGreedFetcher()
         except Exception:
             logger.debug("FearGreedFetcher unavailable", exc_info=True)
 
         crypto_price_service = CryptoPriceService(
-            store, fetcher=fetcher, interval=interval,
+            store,
+            fetcher=fetcher,
+            interval=interval,
             derivatives_fetcher=derivatives_fetcher,
             iv_fetcher=iv_fetcher,
             macro_fetcher=macro_fetcher,
@@ -965,11 +975,15 @@ def create_live_trader(
                         logger.warning(
                             "Bootstrap fetch failed for %s (%s interval). "
                             "Trader will attempt recovery via contract refresh loop.",
-                            asset, interval, exc_info=True,
+                            asset,
+                            interval,
+                            exc_info=True,
                         )
 
     registry = create_domain_registry(
-        config, domain_names, price_service=crypto_price_service,
+        config,
+        domain_names,
+        price_service=crypto_price_service,
     )
 
     # Register Polymarket parser for crypto domain when using polymarket exchange
@@ -1006,7 +1020,8 @@ def create_live_trader(
 
     # Online learning: settlement bus + domain-specific refit triggers
     settlement_bus, learning_subscribers = create_settlement_subscribers(
-        domain_names, alert_manager=alert_manager,
+        domain_names,
+        alert_manager=alert_manager,
     )
 
     # Strategy selector: contextual bandit (learns from settlements)
@@ -1022,8 +1037,11 @@ def create_live_trader(
             strategy_names = [strategy]  # Primary strategy always included
             # Add other enabled strategies for multi-armed selection
             for candidate in (
-                "directional", "market_maker", "hybrid",
-                "longshot_fader", "mean_reversion",
+                "directional",
+                "market_maker",
+                "hybrid",
+                "longshot_fader",
+                "mean_reversion",
             ):
                 if candidate != strategy and candidate not in strategy_names:
                     strategy_names.append(candidate)
@@ -1040,12 +1058,13 @@ def create_live_trader(
             )
             settlement_bus.subscribe(strategy_selector)
             logger.info(
-                "Contextual strategy selector subscribed to settlement bus "
-                "(strategies: %s)", strategy_names,
+                "Contextual strategy selector subscribed to settlement bus (strategies: %s)",
+                strategy_names,
             )
         except Exception:
             logger.warning(
-                "Failed to create contextual strategy selector", exc_info=True,
+                "Failed to create contextual strategy selector",
+                exc_info=True,
             )
 
     # Subscribe Dirichlet stacker to settlement bus for online weight updates
@@ -1130,7 +1149,8 @@ def create_live_trader(
                 logger.info("Loaded autoencoder drift detector from %s", ae_path)
             except Exception:
                 logger.debug(
-                    "Failed to load autoencoder drift detector from %s", ae_path,
+                    "Failed to load autoencoder drift detector from %s",
+                    ae_path,
                 )
 
     # Drawdown predictor (opt-in, scales Kelly via strategy — NOT a risk layer)
@@ -1176,9 +1196,14 @@ def create_live_trader(
 
     # Risk
     risk_mgr, vpin_estimator = create_risk_manager(
-        config, feature_groups, drift_gate=drift_gate, cvar_gate=cvar_gate,
-        pca_detector=pca_detector, pca_feature_names=pca_feature_names,
-        autoencoder_detector=ae_detector, autoencoder_feature_names=ae_feature_names,
+        config,
+        feature_groups,
+        drift_gate=drift_gate,
+        cvar_gate=cvar_gate,
+        pca_detector=pca_detector,
+        pca_feature_names=pca_feature_names,
+        autoencoder_detector=ae_detector,
+        autoencoder_feature_names=ae_feature_names,
         registry=registry,
         online_selector=online_selector,
     )
@@ -1246,7 +1271,8 @@ def create_live_trader(
                     )
                 except Exception:
                     logger.warning(
-                        "Failed to load propagator model from %s", prop_path,
+                        "Failed to load propagator model from %s",
+                        prop_path,
                         exc_info=True,
                     )
                 break  # Use first found
@@ -1255,6 +1281,7 @@ def create_live_trader(
 
     # Reconciliation
     from sibyl.execution.reconciliation import Reconciler
+
     reconciler = Reconciler(
         client,
         local_balance_cents=bankroll,
@@ -1311,6 +1338,7 @@ def create_live_trader(
                         if not p.empty:
                             spots[a] = float(p["close"].iloc[-1])
                     return generate_paper_contracts(spots) if spots else []
+
                 return _refresh
 
             contract_refresher = _make_refresher(crypto_price_service)
@@ -1325,7 +1353,8 @@ def create_live_trader(
         if econ_contracts:
             contract_ids = contract_ids + econ_contracts
             logger.info(
-                "Auto-generated %d economics paper contracts", len(econ_contracts),
+                "Auto-generated %d economics paper contracts",
+                len(econ_contracts),
             )
 
     # Auto-generate weather contracts if enabled
@@ -1339,7 +1368,8 @@ def create_live_trader(
         wx_domain_cfg = config.domains.get("weather")
         if wx_domain_cfg:
             cache_dir = wx_domain_cfg.extra.get(
-                "cache_dir", "data/weather/forecast_cache",
+                "cache_dir",
+                "data/weather/forecast_cache",
             )
             from sibyl.domains.weather.data.forecast_service import (
                 WeatherForecastService,
@@ -1348,6 +1378,7 @@ def create_live_trader(
             wx_forecast_svc = WeatherForecastService(cache_dir=cache_dir)
             try:
                 import asyncio
+
                 loop = asyncio.get_event_loop()
                 if not loop.is_running():
                     loop.run_until_complete(wx_forecast_svc.refresh())
@@ -1359,7 +1390,8 @@ def create_live_trader(
         if wx_contracts:
             contract_ids = contract_ids + wx_contracts
             logger.info(
-                "Auto-generated %d weather paper contracts", len(wx_contracts),
+                "Auto-generated %d weather paper contracts",
+                len(wx_contracts),
             )
 
         # Weather price feed — raw GFS CDF (no bias correction)
@@ -1369,7 +1401,9 @@ def create_live_trader(
             from sibyl.execution.price_feed import WeatherPaperPriceFeed
 
             weather_price_feed = WeatherPaperPriceFeed(
-                client, wx_forecast_svc, registry,
+                client,
+                wx_forecast_svc,
+                registry,
             )
 
             # Compose crypto + weather price feeds
@@ -1456,14 +1490,13 @@ def create_live_trader(
             # Let price feed set real prices immediately
             if price_feed is not None:
                 import asyncio
+
                 try:
                     loop = asyncio.get_event_loop()
                     if loop.is_running():
                         pass  # Will update on first poll cycle
                     else:
-                        loop.run_until_complete(
-                            price_feed.update(trader_config.contract_ids)
-                        )
+                        loop.run_until_complete(price_feed.update(trader_config.contract_ids))
                 except RuntimeError:
                     pass  # No event loop — prices update on first poll
 
@@ -1531,12 +1564,8 @@ def create_live_trader(
                         if pos_state.quantity <= 0:
                             continue
                         # Compute weighted average entry price from FIFO
-                        total_cost = sum(
-                            p * q for p, q in pos_state.fills_fifo
-                        )
-                        total_qty = sum(
-                            q for _, q in pos_state.fills_fifo
-                        )
+                        total_cost = sum(p * q for p, q in pos_state.fills_fifo)
+                        total_qty = sum(q for _, q in pos_state.fills_fifo)
                         avg_entry = total_cost // total_qty if total_qty > 0 else 0
                         # Set position in paper client
                         client._positions[cid] = Position(
@@ -1551,9 +1580,9 @@ def create_live_trader(
                         # authoritative source after checkpoint restore)
                         client._balance_cents = pnl_tracker._cash_cents
                         logger.info(
-                            "Restored %d positions to paper client "
-                            "(balance: %d¢)",
-                            restored_count, client._balance_cents,
+                            "Restored %d positions to paper client (balance: %d¢)",
+                            restored_count,
+                            client._balance_cents,
                         )
         except FileNotFoundError:
             logger.info("No checkpoint at %s, starting fresh", trader_config.checkpoint_path)
@@ -1567,7 +1596,8 @@ def create_live_trader(
                 signal_registry = json.loads(reg_path.read_text())
                 logger.info(
                     "Loaded signal registry (%d entries) from %s",
-                    len(signal_registry), reg_path,
+                    len(signal_registry),
+                    reg_path,
                 )
             except Exception:
                 logger.warning("Failed to load signal registry", exc_info=True)
@@ -1735,14 +1765,18 @@ def create_live_trader(
         try:
             from sibyl.execution.hawkes_process import HawkesEstimator, HawkesParams
 
-            trader._hawkes_estimator = HawkesEstimator(HawkesParams(
-                mu=config.hawkes.mu,
-                alpha=config.hawkes.alpha,
-                beta=config.hawkes.beta,
-            ))
+            trader._hawkes_estimator = HawkesEstimator(
+                HawkesParams(
+                    mu=config.hawkes.mu,
+                    alpha=config.hawkes.alpha,
+                    beta=config.hawkes.beta,
+                )
+            )
             logger.info(
                 "Hawkes estimator enabled (mu=%.2f, alpha=%.2f, beta=%.2f)",
-                config.hawkes.mu, config.hawkes.alpha, config.hawkes.beta,
+                config.hawkes.mu,
+                config.hawkes.alpha,
+                config.hawkes.beta,
             )
         except Exception:
             logger.warning("Failed to create Hawkes estimator", exc_info=True)
@@ -1825,8 +1859,7 @@ def create_arb_trader(
     has_poly = bool(os.environ.get("POLYMARKET_API_KEY")) or paper
     if not (has_kalshi and has_poly):
         logger.warning(
-            "Cross-exchange arb requires both exchange credentials. "
-            "Running single-exchange only.",
+            "Cross-exchange arb requires both exchange credentials. Running single-exchange only.",
         )
         return trader, None
 
@@ -1863,8 +1896,10 @@ def create_arb_trader(
             cost_model_kalshi=KALSHI_DYNAMIC_COSTS,
             cost_model_poly=POLYMARKET_DYNAMIC_COSTS,
         )
-        logger.info("Smart order routing enabled (min_advantage=%d cents)",
-                     config.smart_router.min_price_advantage_cents)
+        logger.info(
+            "Smart order routing enabled (min_advantage=%d cents)",
+            config.smart_router.min_price_advantage_cents,
+        )
     else:
         dual_executor = DualExchangeExecutor(kalshi_executor, poly_executor)  # type: ignore[assignment]
 
@@ -2007,7 +2042,8 @@ def create_streaming_trader(
 
 
 def _wire_economics_macro(
-    registry: DomainRegistry, config: SibylConfig,
+    registry: DomainRegistry,
+    config: SibylConfig,
 ) -> None:
     """Load FRED macro data and inject into the economics plugin.
 

@@ -10,6 +10,7 @@ import pytest
 
 try:
     import torch  # noqa: F401
+
     HAS_TORCH = True
 except ImportError:
     HAS_TORCH = False
@@ -39,11 +40,15 @@ class TestTFTTrainer:
     def test_train_returns_model(self):
         """train() should return a fitted TFTCryptoModel."""
         from sibyl.domains.crypto.tft_trainer import TFTTrainer
+
         df, feat_cols = _make_sample_df(100)
         trainer = TFTTrainer()
         model = trainer.train(
-            df=df, feature_cols=feat_cols,
-            lookback=10, n_epochs=3, patience=2,
+            df=df,
+            feature_cols=feat_cols,
+            lookback=10,
+            n_epochs=3,
+            patience=2,
         )
         assert model.is_fitted
         assert model.input_dim == len(feat_cols)
@@ -51,11 +56,14 @@ class TestTFTTrainer:
     def test_train_produces_predictions(self):
         """Trained model should produce valid predictions."""
         from sibyl.domains.crypto.tft_trainer import TFTTrainer
+
         df, feat_cols = _make_sample_df(100)
         trainer = TFTTrainer()
         model = trainer.train(
-            df=df, feature_cols=feat_cols,
-            lookback=10, n_epochs=3,
+            df=df,
+            feature_cols=feat_cols,
+            lookback=10,
+            n_epochs=3,
         )
 
         X = np.random.randn(5, 10, len(feat_cols)).astype(np.float32)
@@ -66,33 +74,44 @@ class TestTFTTrainer:
     def test_early_stopping(self):
         """Training should stop early if val loss doesn't improve."""
         from sibyl.domains.crypto.tft_trainer import TFTTrainer
+
         df, feat_cols = _make_sample_df(100)
         trainer = TFTTrainer()
         # Very aggressive patience should stop quickly
         model = trainer.train(
-            df=df, feature_cols=feat_cols,
-            lookback=10, n_epochs=100, patience=2,
+            df=df,
+            feature_cols=feat_cols,
+            lookback=10,
+            n_epochs=100,
+            patience=2,
         )
         assert model.is_fitted
 
     def test_insufficient_data_raises(self):
         """Should raise ValueError with too few samples."""
         from sibyl.domains.crypto.tft_trainer import TFTTrainer
+
         df, feat_cols = _make_sample_df(5)  # Only 5 rows
         trainer = TFTTrainer()
         with pytest.raises(ValueError, match="sequences"):
             trainer.train(
-                df=df, feature_cols=feat_cols,
-                lookback=10, n_epochs=3,
+                df=df,
+                feature_cols=feat_cols,
+                lookback=10,
+                n_epochs=3,
             )
 
     def test_build_sequences(self):
         """_build_sequences should produce correct shapes."""
         from sibyl.domains.crypto.tft_trainer import TFTTrainer
+
         df, feat_cols = _make_sample_df(50)
         trainer = TFTTrainer()
         X_seq, y_seq = trainer._build_sequences(
-            df, feat_cols, "label", lookback=10,
+            df,
+            feat_cols,
+            "label",
+            lookback=10,
         )
         # 50 rows, lookback=10 → 40 sequences
         assert X_seq.shape == (40, 10, len(feat_cols))
@@ -101,10 +120,14 @@ class TestTFTTrainer:
     def test_build_sequences_too_short(self):
         """Should return empty arrays if data shorter than lookback."""
         from sibyl.domains.crypto.tft_trainer import TFTTrainer
+
         df, feat_cols = _make_sample_df(5)
         trainer = TFTTrainer()
         X_seq, y_seq = trainer._build_sequences(
-            df, feat_cols, "label", lookback=10,
+            df,
+            feat_cols,
+            "label",
+            lookback=10,
         )
         assert X_seq.shape[0] == 0
         assert y_seq.shape[0] == 0
@@ -112,24 +135,30 @@ class TestTFTTrainer:
     def test_custom_lookback(self):
         """Different lookback values should change sequence length."""
         from sibyl.domains.crypto.tft_trainer import TFTTrainer
+
         df, feat_cols = _make_sample_df(100)
         trainer = TFTTrainer()
         model = trainer.train(
-            df=df, feature_cols=feat_cols,
-            lookback=5, n_epochs=2,
+            df=df,
+            feature_cols=feat_cols,
+            lookback=5,
+            n_epochs=2,
         )
         assert model.lookback == 5
 
     def test_nan_in_features(self):
         """NaN in features should be handled without crashing."""
         from sibyl.domains.crypto.tft_trainer import TFTTrainer
+
         df, feat_cols = _make_sample_df(100)
         # Inject NaN
         df.loc[10:15, "feat_3"] = np.nan
         trainer = TFTTrainer()
         model = trainer.train(
-            df=df, feature_cols=feat_cols,
-            lookback=10, n_epochs=3,
+            df=df,
+            feature_cols=feat_cols,
+            lookback=10,
+            n_epochs=3,
         )
         assert model.is_fitted
 
@@ -141,8 +170,10 @@ class TestTFTTrainer:
         df, feat_cols = _make_sample_df(100)
         trainer = TFTTrainer()
         model = trainer.train(
-            df=df, feature_cols=feat_cols,
-            lookback=10, n_epochs=3,
+            df=df,
+            feature_cols=feat_cols,
+            lookback=10,
+            n_epochs=3,
         )
 
         save_path = str(tmp_path / "tft")

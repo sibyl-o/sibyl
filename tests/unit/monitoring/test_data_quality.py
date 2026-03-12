@@ -202,7 +202,9 @@ class TestStaleness:
         assert any("stale" in i.lower() for i in report.issues)
 
     def test_no_timestamp_column_fallback_mtime(
-        self, monitor: DataQualityMonitor, tmp_path: Path,
+        self,
+        monitor: DataQualityMonitor,
+        tmp_path: Path,
     ) -> None:
         """When no datetime column exists, fall back to file mtime."""
         path = tmp_path / "no_ts.parquet"
@@ -240,7 +242,9 @@ class TestStaleness:
 
 class TestCompleteness:
     def test_full_data_completeness(
-        self, monitor: DataQualityMonitor, tmp_path: Path,
+        self,
+        monitor: DataQualityMonitor,
+        tmp_path: Path,
     ) -> None:
         """Continuous hourly data should have completeness ~1.0."""
         path = _make_hourly_parquet(tmp_path / "full.parquet", hours=200)
@@ -248,11 +252,15 @@ class TestCompleteness:
         assert report.completeness >= 0.99
 
     def test_half_gap_completeness(
-        self, monitor: DataQualityMonitor, tmp_path: Path,
+        self,
+        monitor: DataQualityMonitor,
+        tmp_path: Path,
     ) -> None:
         """Dropping ~50% of rows should yield completeness ~0.5."""
         path = _make_hourly_parquet(
-            tmp_path / "gaps.parquet", hours=200, drop_frac=0.5,
+            tmp_path / "gaps.parquet",
+            hours=200,
+            drop_frac=0.5,
         )
         report = monitor.check_parquet(path, expected_freq="1h")
         assert 0.3 <= report.completeness <= 0.7
@@ -260,33 +268,43 @@ class TestCompleteness:
         assert any("completeness" in i.lower() for i in report.issues)
 
     def test_single_row_clamped(
-        self, monitor: DataQualityMonitor, tmp_path: Path,
+        self,
+        monitor: DataQualityMonitor,
+        tmp_path: Path,
     ) -> None:
         """A single-row file should have completeness clamped to 1.0."""
         path = tmp_path / "single.parquet"
-        df = pd.DataFrame({
-            "timestamp": [pd.Timestamp.now(tz="UTC")],
-            "close": [100.0],
-        })
+        df = pd.DataFrame(
+            {
+                "timestamp": [pd.Timestamp.now(tz="UTC")],
+                "close": [100.0],
+            }
+        )
         df.to_parquet(path, index=False)
         report = monitor.check_parquet(path, expected_freq="1h")
         assert report.completeness == 1.0
 
     def test_completeness_clamped_above_one(
-        self, monitor: DataQualityMonitor, tmp_path: Path,
+        self,
+        monitor: DataQualityMonitor,
+        tmp_path: Path,
     ) -> None:
         """Completeness should never exceed 1.0 even with duplicate timestamps."""
         path = tmp_path / "dup.parquet"
         ts = pd.date_range(
-            end=pd.Timestamp.now(tz="UTC"), periods=200, freq="1h",
+            end=pd.Timestamp.now(tz="UTC"),
+            periods=200,
+            freq="1h",
         )
         # Duplicate each row -> 400 rows for 200 expected => would be 2.0 unclamped
         ts_dup = ts.append(ts)
         rng = np.random.RandomState(0)
-        df = pd.DataFrame({
-            "timestamp": ts_dup,
-            "close": rng.randn(400) * 10 + 100,
-        })
+        df = pd.DataFrame(
+            {
+                "timestamp": ts_dup,
+                "close": rng.randn(400) * 10 + 100,
+            }
+        )
         df.to_parquet(path, index=False)
         report = monitor.check_parquet(path, expected_freq="1h")
         assert report.completeness <= 1.0
@@ -299,7 +317,9 @@ class TestCompleteness:
 
 class TestAnomalies:
     def test_normal_data_zero_anomalies(
-        self, monitor: DataQualityMonitor, tmp_path: Path,
+        self,
+        monitor: DataQualityMonitor,
+        tmp_path: Path,
     ) -> None:
         """Normal random data should produce zero anomalies at z=4."""
         path = _make_hourly_parquet(tmp_path / "normal.parquet", hours=500)
@@ -319,17 +339,21 @@ class TestAnomalies:
         assert report.anomaly_count >= 1
 
     def test_constant_column_zero_anomalies(
-        self, monitor: DataQualityMonitor, tmp_path: Path,
+        self,
+        monitor: DataQualityMonitor,
+        tmp_path: Path,
     ) -> None:
         """A constant column (std=0) should produce zero anomalies."""
         path = tmp_path / "const.parquet"
         n = 200
         ts = pd.date_range(end=pd.Timestamp.now(tz="UTC"), periods=n, freq="1h")
-        df = pd.DataFrame({
-            "timestamp": ts,
-            "close": [42.0] * n,
-            "volume": [100.0] * n,
-        })
+        df = pd.DataFrame(
+            {
+                "timestamp": ts,
+                "close": [42.0] * n,
+                "volume": [100.0] * n,
+            }
+        )
         df.to_parquet(path, index=False)
         report = monitor.check_parquet(path)
         assert report.anomaly_count == 0
@@ -342,7 +366,9 @@ class TestAnomalies:
 
 class TestNanRatio:
     def test_clean_data_zero_nan(
-        self, monitor: DataQualityMonitor, tmp_path: Path,
+        self,
+        monitor: DataQualityMonitor,
+        tmp_path: Path,
     ) -> None:
         """No NaN values should yield nan_ratio = 0.0."""
         path = _make_hourly_parquet(tmp_path / "clean.parquet", hours=200)
@@ -352,7 +378,9 @@ class TestNanRatio:
     def test_ten_percent_nan(self, tmp_path: Path) -> None:
         """10% NaN insertion should yield nan_ratio ~0.1."""
         path = _make_hourly_parquet(
-            tmp_path / "nan10.parquet", hours=200, include_nans=0.1,
+            tmp_path / "nan10.parquet",
+            hours=200,
+            include_nans=0.1,
         )
         mon = DataQualityMonitor(DataQualityConfig(nan_ratio_threshold=0.05))
         report = mon.check_parquet(path)
@@ -365,11 +393,13 @@ class TestNanRatio:
         path = tmp_path / "allnan.parquet"
         n = 100
         ts = pd.date_range(end=pd.Timestamp.now(tz="UTC"), periods=n, freq="1h")
-        df = pd.DataFrame({
-            "timestamp": ts,
-            "close": [np.nan] * n,
-            "volume": [np.nan] * n,
-        })
+        df = pd.DataFrame(
+            {
+                "timestamp": ts,
+                "close": [np.nan] * n,
+                "volume": [np.nan] * n,
+            }
+        )
         df.to_parquet(path, index=False)
         mon = DataQualityMonitor()
         report = mon.check_parquet(path)
@@ -383,7 +413,9 @@ class TestNanRatio:
 
 class TestIsHealthy:
     def test_all_pass_healthy(
-        self, monitor: DataQualityMonitor, tmp_path: Path,
+        self,
+        monitor: DataQualityMonitor,
+        tmp_path: Path,
     ) -> None:
         """Fresh, complete, clean data should be healthy."""
         path = _make_hourly_parquet(tmp_path / "good.parquet", hours=200)
@@ -478,7 +510,9 @@ class TestCheckAll:
 
 class TestSummary:
     def test_summary_aggregation(
-        self, monitor: DataQualityMonitor, tmp_path: Path,
+        self,
+        monitor: DataQualityMonitor,
+        tmp_path: Path,
     ) -> None:
         """Summary should aggregate report counts and worst values."""
         _make_hourly_parquet(tmp_path / "a.parquet", hours=200)
@@ -541,7 +575,9 @@ class TestEdgeCases:
         assert any("row" in i.lower() for i in report.issues)
 
     def test_missing_numeric_columns(
-        self, monitor: DataQualityMonitor, tmp_path: Path,
+        self,
+        monitor: DataQualityMonitor,
+        tmp_path: Path,
     ) -> None:
         """A file with only a timestamp column should still work."""
         path = tmp_path / "ts_only.parquet"
@@ -553,7 +589,9 @@ class TestEdgeCases:
         assert report.nan_ratio == 0.0
 
     def test_source_is_filename(
-        self, monitor: DataQualityMonitor, tmp_path: Path,
+        self,
+        monitor: DataQualityMonitor,
+        tmp_path: Path,
     ) -> None:
         """report.source should be the file name, not the full path."""
         path = _make_hourly_parquet(tmp_path / "BTC_1h.parquet", hours=200)
@@ -561,7 +599,9 @@ class TestEdgeCases:
         assert report.source == "BTC_1h.parquet"
 
     def test_row_count_correct(
-        self, monitor: DataQualityMonitor, tmp_path: Path,
+        self,
+        monitor: DataQualityMonitor,
+        tmp_path: Path,
     ) -> None:
         """row_count should reflect the actual number of rows."""
         path = _make_hourly_parquet(tmp_path / "counted.parquet", hours=200)

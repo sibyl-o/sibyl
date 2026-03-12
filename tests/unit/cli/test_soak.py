@@ -16,16 +16,20 @@ class TestSoakCommand:
         # since the CLI wraps asyncio.run() which can't be nested.
 
         checkpoint = tmp_path / "state.json"
-        checkpoint.write_text(json.dumps({
-            "initial_equity_cents": 10000,
-            "cash_cents": 10000,
-            "realized_pnl_cents": 0,
-            "unrealized_pnl_cents": 0,
-            "day_start_equity_cents": 10000,
-            "trade_count": 0,
-            "winning_trades": 0,
-            "positions": {},
-        }))
+        checkpoint.write_text(
+            json.dumps(
+                {
+                    "initial_equity_cents": 10000,
+                    "cash_cents": 10000,
+                    "realized_pnl_cents": 0,
+                    "unrealized_pnl_cents": 0,
+                    "day_start_equity_cents": 10000,
+                    "trade_count": 0,
+                    "winning_trades": 0,
+                    "positions": {},
+                }
+            )
+        )
 
         trader = MagicMock()
         trader.start = AsyncMock()
@@ -57,16 +61,20 @@ class TestSoakCommand:
     def test_soak_periodic_report(self, tmp_path):
         """Periodic report fires at intervals."""
         checkpoint = tmp_path / "state.json"
-        checkpoint.write_text(json.dumps({
-            "initial_equity_cents": 10000,
-            "cash_cents": 10000,
-            "realized_pnl_cents": 50,
-            "unrealized_pnl_cents": 0,
-            "day_start_equity_cents": 10000,
-            "trade_count": 1,
-            "winning_trades": 1,
-            "positions": {},
-        }))
+        checkpoint.write_text(
+            json.dumps(
+                {
+                    "initial_equity_cents": 10000,
+                    "cash_cents": 10000,
+                    "realized_pnl_cents": 50,
+                    "unrealized_pnl_cents": 0,
+                    "day_start_equity_cents": 10000,
+                    "trade_count": 1,
+                    "winning_trades": 1,
+                    "positions": {},
+                }
+            )
+        )
 
         from sibyl.monitoring import report as rpt
 
@@ -99,16 +107,20 @@ class TestSoakCommand:
         from sibyl.monitoring import report as rpt
 
         checkpoint = tmp_path / "state.json"
-        checkpoint.write_text(json.dumps({
-            "initial_equity_cents": 10000,
-            "cash_cents": 9500,
-            "realized_pnl_cents": 200,
-            "unrealized_pnl_cents": -50,
-            "day_start_equity_cents": 10000,
-            "trade_count": 5,
-            "winning_trades": 3,
-            "positions": {},
-        }))
+        checkpoint.write_text(
+            json.dumps(
+                {
+                    "initial_equity_cents": 10000,
+                    "cash_cents": 9500,
+                    "realized_pnl_cents": 200,
+                    "unrealized_pnl_cents": -50,
+                    "day_start_equity_cents": 10000,
+                    "trade_count": 5,
+                    "winning_trades": 3,
+                    "positions": {},
+                }
+            )
+        )
 
         cp = rpt.load_checkpoint(str(checkpoint))
         summary = rpt.summarize(cp, [])

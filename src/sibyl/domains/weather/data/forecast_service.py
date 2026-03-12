@@ -89,15 +89,10 @@ class WeatherForecastService:
             hrrr_cache = self._cache_dir / "hrrr"
             self._hrrr_fetcher = HRRRFetcher(cache_dir=hrrr_cache)
 
-        target_cities = cities or [
-            c for c in CITY_COORDS if c not in _SKIP_CITIES
-        ]
+        target_cities = cities or [c for c in CITY_COORDS if c not in _SKIP_CITIES]
 
         today = datetime.now(UTC).date()
-        dates = [
-            (today + timedelta(days=d)).isoformat()
-            for d in range(self._horizon_days)
-        ]
+        dates = [(today + timedelta(days=d)).isoformat() for d in range(self._horizon_days)]
 
         count = 0
         for city in target_cities:
@@ -120,7 +115,8 @@ class WeatherForecastService:
                     if self._ecmwf_fetcher is not None:
                         try:
                             ecmwf = await self._ecmwf_fetcher.fetch_forecast(
-                                city, target_date,
+                                city,
+                                target_date,
                             )
                             if ecmwf.forecast_high_f is not None:
                                 self._ecmwf[key] = ecmwf
@@ -138,7 +134,8 @@ class WeatherForecastService:
                         if lead_days <= 1 and self._hrrr_fetcher.is_supported(city):
                             try:
                                 hrrr = await self._hrrr_fetcher.fetch_forecast(
-                                    city, target_date,
+                                    city,
+                                    target_date,
                                 )
                                 if hrrr.forecast_high_f is not None:
                                     self._hrrr[key] = hrrr
@@ -146,7 +143,9 @@ class WeatherForecastService:
                                 pass
                 except Exception:
                     logger.warning(
-                        "Failed to fetch forecast for %s/%s", city, target_date,
+                        "Failed to fetch forecast for %s/%s",
+                        city,
+                        target_date,
                         exc_info=True,
                     )
                 if self._rate_limit_delay > 0:
@@ -155,8 +154,10 @@ class WeatherForecastService:
         self._last_refresh = datetime.now(UTC)
         logger.info(
             "Weather forecast refresh: %d/%d successful (%d cities x %d days)",
-            count, len(target_cities) * len(dates),
-            len(target_cities), len(dates),
+            count,
+            len(target_cities) * len(dates),
+            len(target_cities),
+            len(dates),
         )
         return count
 

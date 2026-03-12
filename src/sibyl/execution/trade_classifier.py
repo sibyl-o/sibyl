@@ -130,10 +130,7 @@ class TradeClassifier:
             raise ValueError(
                 "trade_prices, bids, and asks must have the same length",
             )
-        return [
-            self.classify(p, b, a)
-            for p, b, a in zip(trade_prices, bids, asks)
-        ]
+        return [self.classify(p, b, a) for p, b, a in zip(trade_prices, bids, asks)]
 
     def reset(self) -> None:
         """Reset the classifier state."""

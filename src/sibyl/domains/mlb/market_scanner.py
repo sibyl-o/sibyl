@@ -42,7 +42,7 @@ class MLBScanResult:
     volume: int
     open_interest: int
     expiry: str | None
-    market_group: str           # "game", "futures", "unknown"
+    market_group: str  # "game", "futures", "unknown"
     parsed: ContractMetadata | None = None
 
 
@@ -130,7 +130,8 @@ class MLBMarketScanner:
                     )
                 except Exception:
                     logger.warning(
-                        "Failed to get markets for event %s", event_ticker,
+                        "Failed to get markets for event %s",
+                        event_ticker,
                         exc_info=True,
                     )
                     continue
@@ -143,7 +144,9 @@ class MLBMarketScanner:
 
                     mkt_status = mkt.get("status", "")
                     if not include_inactive and mkt_status not in (
-                        "active", "open", "initialized",
+                        "active",
+                        "open",
+                        "initialized",
                     ):
                         continue
 

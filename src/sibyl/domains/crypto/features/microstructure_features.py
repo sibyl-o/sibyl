@@ -98,7 +98,9 @@ class MicrostructureFeatureExtractor:
     # ------------------------------------------------------------------
 
     def _kyle_lambda_features(
-        self, close: np.ndarray, volume: np.ndarray,
+        self,
+        close: np.ndarray,
+        volume: np.ndarray,
     ) -> dict[str, float]:
         """Kyle's Lambda from bar-level price impact.
 
@@ -123,8 +125,8 @@ class MicrostructureFeatureExtractor:
         lambdas = []
         for i in range(max(0, len(price_changes) - window), len(price_changes)):
             start = max(0, i - window + 1)
-            dp = price_changes[start:i + 1]
-            sv = signed_vol[start:i + 1]
+            dp = price_changes[start : i + 1]
+            sv = signed_vol[start : i + 1]
             lam = self._ols_slope(dp, sv)
             if lam is not None:
                 lambdas.append(lam)
@@ -217,7 +219,9 @@ class MicrostructureFeatureExtractor:
     # ------------------------------------------------------------------
 
     def _trade_imbalance(
-        self, close: np.ndarray, volume: np.ndarray,
+        self,
+        close: np.ndarray,
+        volume: np.ndarray,
     ) -> dict[str, float]:
         """Buy volume / total volume using tick test classification.
 
@@ -229,7 +233,7 @@ class MicrostructureFeatureExtractor:
         if n < window + 1:
             return {"micro_trade_imbalance": float("nan")}
 
-        changes = np.diff(close[-window - 1:])
+        changes = np.diff(close[-window - 1 :])
         vol_window = volume[-window:]
 
         buy_vol = float(np.sum(vol_window[changes > 0]))
@@ -274,17 +278,13 @@ class MicrostructureFeatureExtractor:
             beta = np.log(h / lo) ** 2
         # 2-bar high-low estimator
         beta_sum = beta[:-1] + beta[1:]
-        gamma = np.log(
-            np.maximum(h[:-1], h[1:]) / np.minimum(lo[:-1], lo[1:])
-        ) ** 2
+        gamma = np.log(np.maximum(h[:-1], h[1:]) / np.minimum(lo[:-1], lo[1:])) ** 2
 
         valid = np.isfinite(beta_sum) & np.isfinite(gamma) & (beta_sum > 0)
         if not np.any(valid):
             return {"micro_spread_info_share": nan}
 
-        alpha_cs = (
-            np.sqrt(2 * beta_sum[valid]) - np.sqrt(beta_sum[valid])
-        ) / (3 - 2 * np.sqrt(2))
+        alpha_cs = (np.sqrt(2 * beta_sum[valid]) - np.sqrt(beta_sum[valid])) / (3 - 2 * np.sqrt(2))
         alpha_cs = np.maximum(alpha_cs, 0)
 
         # Median spread estimate
@@ -307,7 +307,9 @@ class MicrostructureFeatureExtractor:
     # ------------------------------------------------------------------
 
     def _vpin_features(
-        self, close: np.ndarray, volume: np.ndarray,
+        self,
+        close: np.ndarray,
+        volume: np.ndarray,
     ) -> dict[str, float]:
         """VPIN from bar-level volume bucketing.
 
@@ -323,7 +325,7 @@ class MicrostructureFeatureExtractor:
         if n < window + 1:
             return {"micro_vpin": nan}
 
-        changes = np.diff(close[-window - 1:])
+        changes = np.diff(close[-window - 1 :])
         vol_window = volume[-window:]
 
         total_vol = float(np.sum(vol_window))

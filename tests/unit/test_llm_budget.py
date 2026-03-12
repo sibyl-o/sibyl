@@ -150,8 +150,10 @@ class TestLLMBudgetTracker:
 
     def test_remaining_never_negative(self, budget_file: str) -> None:
         config = LLMBudgetConfig(
-            total_budget_usd=1.00, daily_limit_usd=0.50,
-            monthly_limit_usd=1.00, budget_file=budget_file,
+            total_budget_usd=1.00,
+            daily_limit_usd=0.50,
+            monthly_limit_usd=1.00,
+            budget_file=budget_file,
         )
         tracker = LLMBudgetTracker(config)
         tracker.record_spend(2.00, module="test")  # over budget
@@ -163,14 +165,14 @@ class TestLLMBudgetTracker:
 
     def test_persistence_roundtrip(self, budget_file: str) -> None:
         config = LLMBudgetConfig(
-            total_budget_usd=25.00, daily_limit_usd=1.00,
-            monthly_limit_usd=20.00, budget_file=budget_file,
+            total_budget_usd=25.00,
+            daily_limit_usd=1.00,
+            monthly_limit_usd=20.00,
+            budget_file=budget_file,
         )
         t1 = LLMBudgetTracker(config)
-        t1.record_spend(0.50, module="news_analyzer", model="haiku",
-                        tokens_in=500, tokens_out=200)
-        t1.record_spend(0.30, module="fed_statement", model="haiku",
-                        tokens_in=1000, tokens_out=300)
+        t1.record_spend(0.50, module="news_analyzer", model="haiku", tokens_in=500, tokens_out=200)
+        t1.record_spend(0.30, module="fed_statement", model="haiku", tokens_in=1000, tokens_out=300)
 
         # Create new tracker from same file
         t2 = LLMBudgetTracker(config)
@@ -216,8 +218,7 @@ class TestLLMBudgetTracker:
     # -- usage_report -------------------------------------------------------
 
     def test_usage_report_format(self, tracker: LLMBudgetTracker) -> None:
-        tracker.record_spend(0.05, module="test", model="haiku",
-                             tokens_in=100, tokens_out=50)
+        tracker.record_spend(0.05, module="test", model="haiku", tokens_in=100, tokens_out=50)
         report = tracker.usage_report()
 
         assert "total_spent_usd" in report

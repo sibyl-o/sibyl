@@ -43,7 +43,9 @@ class TestCryptoTrainerPipeline:
         assert len(samples) >= 100, f"Too few samples: {len(samples)}"
 
     def test_four_way_val_split_sizes(
-        self, crypto_data_dir: Path, tmp_path: Path,
+        self,
+        crypto_data_dir: Path,
+        tmp_path: Path,
     ) -> None:
         """Train and verify the 4-way validation split ratios (60/28/12)."""
         trainer = CryptoModelTrainer(
@@ -60,16 +62,16 @@ class TestCryptoTrainerPipeline:
         assert "n_val_cal_calibrate" in metrics
 
         total_val = (
-            metrics["n_val_es"]
-            + metrics["n_val_cal_prune"]
-            + metrics["n_val_cal_calibrate"]
+            metrics["n_val_es"] + metrics["n_val_cal_prune"] + metrics["n_val_cal_calibrate"]
         )
         assert abs(metrics["n_val_es"] / total_val - 0.60) < 0.05
         assert abs(metrics["n_val_cal_prune"] / total_val - 0.28) < 0.05
         assert abs(metrics["n_val_cal_calibrate"] / total_val - 0.12) < 0.05
 
     def test_train_save_load_predict(
-        self, crypto_data_dir: Path, tmp_path: Path,
+        self,
+        crypto_data_dir: Path,
+        tmp_path: Path,
     ) -> None:
         """Full pipeline: train → save → load → predict."""
         from sibyl.domains.base import ContractMetadata
@@ -106,13 +108,17 @@ class TestCryptoTrainerPipeline:
         prices = store.load("BTC", "1d")
 
         result = model.predict_full(
-            "KXBTC-270615-T100000", metadata, prices=prices,
+            "KXBTC-270615-T100000",
+            metadata,
+            prices=prices,
         )
         assert "probability" in result
         assert 0.0 < result["probability"] < 1.0
 
     def test_feature_pruning_reduces_features(
-        self, crypto_data_dir: Path, tmp_path: Path,
+        self,
+        crypto_data_dir: Path,
+        tmp_path: Path,
     ) -> None:
         """Feature pruning should reduce feature count below full extractor output."""
         trainer = CryptoModelTrainer(
@@ -129,12 +135,12 @@ class TestCryptoTrainerPipeline:
         assert features_path.exists()
         features = json.loads(features_path.read_text())
         # Full extractor has 80 features; pruned should be fewer
-        assert len(features) < 80, (
-            f"Expected pruning to reduce features, got {len(features)}"
-        )
+        assert len(features) < 80, f"Expected pruning to reduce features, got {len(features)}"
 
     def test_multi_asset_training(
-        self, crypto_data_dir: Path, tmp_path: Path,
+        self,
+        crypto_data_dir: Path,
+        tmp_path: Path,
     ) -> None:
         """Train on both BTC and ETH — more samples, same pipeline."""
         trainer = CryptoModelTrainer(
