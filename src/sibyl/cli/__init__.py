@@ -3681,6 +3681,78 @@ def research_categories() -> None:
     console.print(table)
 
 
+@research_app.command("scout")
+def research_scout(
+    run: bool = typer.Option(False, "--run", help="Execute a sweep of due sources"),
+    status: bool = typer.Option(False, "--status", help="Show last sweep timestamps"),
+    sources: bool = typer.Option(False, "--sources", help="List configured sources"),
+) -> None:
+    """Research source scout — discover new research URLs."""
+    from sibyl.research.scout import ResearchScout
+
+    scout = ResearchScout()
+
+    if sources:
+        if not scout.sources:
+            console.print("[yellow]No sources configured.[/]")
+            return
+        table = Table(title="Configured Sources")
+        table.add_column("Name", style="cyan")
+        table.add_column("Type")
+        table.add_column("Access")
+        table.add_column("Interval (d)", justify="right")
+        table.add_column("Domains")
+        for s in scout.sources:
+            table.add_row(
+                s.name, s.type, s.access_method,
+                str(s.check_interval_days),
+                ", ".join(s.domain_focus),
+            )
+        console.print(table)
+        return
+
+    if status:
+        if not scout._state:
+            console.print("[yellow]No sweep history found.[/]")
+            return
+        table = Table(title="Scout Sweep History")
+        table.add_column("Source", style="cyan")
+        table.add_column("Last Checked")
+        for name, ts in sorted(scout._state.items()):
+            table.add_row(name, ts)
+        console.print(table)
+        return
+
+    if run:
+        due = scout.sources_due()
+        if not due:
+            console.print("[green]All sources are up to date.[/]")
+            return
+        console.print(f"[bold]Scanning {len(due)} due source(s)...[/]")
+        results = scout.run_sweep()
+        out = scout.write_pending(results)
+        # Summary table
+        table = Table(title="Scout Sweep Results")
+        table.add_column("Source", style="cyan")
+        table.add_column("URLs", justify="right")
+        table.add_column("Domains")
+        table.add_column("Status")
+        for r in results:
+            if r.error:
+                table.add_row(r.source, "0", "", f"[red]{r.error}[/]")
+            else:
+                table.add_row(
+                    r.source, str(len(r.urls)),
+                    ", ".join(r.domain_focus), "[green]OK[/]",
+                )
+        console.print(table)
+        console.print(f"\n[dim]Results written to {out}[/]")
+        return
+
+    # Default: show help
+    console.print("[yellow]Use --run, --status, or --sources. See --help.[/]")
+
+
 # ---------------------------------------------------------------------------
 # Model registry commands
 # ---------------------------------------------------------------------------

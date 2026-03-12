@@ -29,7 +29,7 @@ The three models currently serving live predictions:
 | **Sub-models** | 1 (binary classifier) | 3 (win_prob, spread, total) | 2-regime HMM |
 | **Calibration** | Platt + Beta + Venn-ABERS | -- | -- |
 | **Ensemble** | XGBoost x5 | 5-seed XGB | -- |
-| **Stacking** | DirichletStacker (up to 11 experts) | -- | -- |
+| **Stacking** | DirichletStacker (up to 12 experts) | -- | -- |
 | **PBO** | 0.838 | -- | -- |
 | **MCMC** | -- | -- | Rhat 1.004, ESS 1757, 0 divergences |
 | **Description** | +LLM signals, iTransformer, HMM passthrough, Boruta pruning | 3 sub-models, 418 features | Improved MCMC + per-indicator CPI K=1 model |
@@ -357,7 +357,7 @@ Production models are augmented at load time with components stored alongside or
 | `min_child_weight` | 10 | Conservative leaf splits |
 | `n_features` | 31 | Boruta-pruned from 129 original |
 | `val_year` | 2025 | Temporal holdout |
-| `stacker` | DirichletStacker (up to 11) | ML, BS, Options, TabPFN, TFT, ChronosLite, PatchTST, Mamba, iTransformer, KAN, Bayesian |
+| `stacker` | DirichletStacker (up to 12) | ML, BS, Options, TabPFN, TFT, ChronosLite, PatchTST, Mamba, iTransformer, KAN, WaveNet, Bayesian |
 
 ### NFL v3
 

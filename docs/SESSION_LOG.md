@@ -2,12 +2,12 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (as of 2026-03-11)
+## Summary Stats (as of 2026-03-12)
 
 > Note: Per-session entries below are complete through Phase 5. Sessions after Phase 5 (Phase 6, equities training, sector ETF, NHL audit, MLB v3, crypto alpha overhaul, etc.) are tracked in MEMORY.md session history.
 
-- 512 source files (464 Python + 39 R + 4 SQL + 5 Stan) + 84 OCaml lib + 36 deploy files, ~151K LOC src, ~147K LOC tests
-- 10201 unit tests + 113 integration tests (all passing, 113 deselected)
+- 564 source files (516 Python + 39 R + 4 SQL + 5 Stan) + 87 OCaml lib + 39 deploy files, ~166K LOC src, ~159K LOC tests
+- 11001 unit tests + 205 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 7 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based + Bayesian HMM, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS + GFS Ensemble), Equities (Claude LLM analyst, XGBoost outperformance, Polygon/FMP/SEC EDGAR data, Alpaca brokerage)
@@ -19,7 +19,7 @@
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination; ClaudeTradeReviewer post-settlement analysis
 - Portfolio: PortfolioOrchestrator (HRP + EntropyPooling + CorrelationRegime → allocation.json), BlackLitterman allocator, `sibyl allocate` CLI
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 193 ML enhancement items tracked (171 implemented, 21 proposed, 1 superseded) across 17 categories, `sibyl research` CLI
+- Research registry: 193 ML enhancement items tracked (192 implemented, 0 proposed, 1 superseded) across 17 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 

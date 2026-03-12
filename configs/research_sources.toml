@@ -1,0 +1,133 @@
+# Research source configuration for the ResearchScout.
+#
+# Each [[sources]] entry configures a source that the scout checks on a
+# schedule.  The scout produces `research/scout-pending.md` with URLs and
+# titles for human review — it does NOT auto-ingest.
+
+[scout]
+output_file = "research/scout-pending.md"
+state_file = "research/scout-state.json"
+
+# ---------------------------------------------------------------------------
+# ArXiv sources (free, unlimited, ArXiv API)
+# ---------------------------------------------------------------------------
+
+[[sources]]
+name = "arxiv-qfin-pm"
+type = "arxiv"
+access_method = "webfetch_api"
+query = "cat:q-fin.PM AND (equity OR factor OR cross-sectional)"
+max_results = 15
+check_interval_days = 14
+domain_focus = ["equities"]
+
+[[sources]]
+name = "arxiv-qfin-tr"
+type = "arxiv"
+access_method = "webfetch_api"
+query = "cat:q-fin.TR AND (prediction market OR binary contract OR Kelly)"
+max_results = 10
+check_interval_days = 14
+domain_focus = ["crypto", "economics"]
+
+[[sources]]
+name = "arxiv-sports"
+type = "arxiv"
+access_method = "webfetch_api"
+query = "cat:stat.AP AND (sports OR prediction OR betting OR NFL OR MLB)"
+max_results = 10
+check_interval_days = 14
+domain_focus = ["nfl", "mlb", "nhl"]
+
+[[sources]]
+name = "arxiv-tabular-ml"
+type = "arxiv"
+access_method = "webfetch_api"
+query = "cat:cs.LG AND (tabular OR XGBoost OR gradient boosting OR time series forecasting)"
+max_results = 10
+check_interval_days = 30
+domain_focus = ["crypto", "equities"]
+
+# ---------------------------------------------------------------------------
+# Reddit sources (native MCP, always reliable)
+# ---------------------------------------------------------------------------
+
+[[sources]]
+name = "r-sportsbook"
+type = "reddit"
+access_method = "reddit_mcp"
+subreddit = "sportsbook"
+sort = "top"
+timeframe = "week"
+min_score = 50
+check_interval_days = 7
+domain_focus = ["nfl", "mlb", "nhl"]
+
+[[sources]]
+name = "r-options"
+type = "reddit"
+access_method = "reddit_mcp"
+subreddit = "options"
+sort = "top"
+timeframe = "week"
+min_score = 30
+check_interval_days = 7
+domain_focus = ["equities"]
+
+[[sources]]
+name = "r-securityanalysis"
+type = "reddit"
+access_method = "reddit_mcp"
+subreddit = "SecurityAnalysis"
+sort = "top"
+timeframe = "month"
+min_score = 20
+check_interval_days = 30
+domain_focus = ["equities"]
+
+[[sources]]
+name = "r-quant"
+type = "reddit"
+access_method = "reddit_mcp"
+subreddit = "quant"
+sort = "top"
+timeframe = "month"
+min_score = 30
+check_interval_days = 30
+domain_focus = ["equities", "crypto"]
+
+# ---------------------------------------------------------------------------
+# Web sources (WebFetch first, Tavily/Firecrawl fallback)
+# ---------------------------------------------------------------------------
+
+[[sources]]
+name = "aqr-research"
+type = "web"
+access_method = "webfetch"
+url = "https://www.aqr.com/Insights/Research"
+check_interval_days = 30
+domain_focus = ["equities"]
+
+[[sources]]
+name = "fangraphs-library"
+type = "web"
+access_method = "webfetch"
+url = "https://library.fangraphs.com/"
+check_interval_days = 60
+domain_focus = ["mlb"]
+
+[[sources]]
+name = "pinnacle-resources"
+type = "web"
+access_method = "firecrawl"
+url = "https://www.pinnacle.com/betting-resources/betting-strategy"
+check_interval_days = 30
+domain_focus = ["nfl", "mlb", "nhl"]
+
+[[sources]]
+name = "hudson-thames"
+type = "web"
+access_method = "tavily_advanced"
+url = "https://hudsonthames.org/blog/"
+check_interval_days = 60
+domain_focus = ["crypto", "equities"]

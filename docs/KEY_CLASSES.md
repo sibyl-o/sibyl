@@ -325,3 +325,37 @@
 - `Analyst` (`analyst.py`) — daily Claude Haiku diagnosis + meta-learning
 - `InterventionTracker` (`intervention_tracker.py`) — meta-learning from supervisor actions
 - `ValidationGate` (`validation.py`) — model validation gates for supervisor-driven retraining
+
+## Final-11: DL Architecture Expansion + gRPC Serving
+
+### Learning Infrastructure
+- `DeviceManager` (`learning/device.py`) — GPU/CPU auto-detection with memory tracking, ROCm/CUDA/MPS support, singleton pattern, memory_stats() reporting
+- `TemporalContrastiveEncoder` (`learning/temporal_contrastive.py`) — TS2Vec hierarchical contrastive learning: multi-scale temporal + instance-level contrastive loss, timestamp masking, variable-length input, encode() for representation extraction
+- `TransformerExpert` (`learning/transformer_expert.py`) — TransformerXL autoregressive forecasting expert: segment-level recurrence (memory cache), relative positional encoding, DirichletStacker-compatible predict_proba/predict_single
+- `TransformerTrainer` (`learning/transformer_trainer.py`) — trains TransformerExpert on sliding-window sequences: temporal val split, BCE loss, early stopping, memory warmup
+- `MultiTaskLearner` (`learning/multi_task.py`) — shared-trunk multi-head joint training: configurable shared backbone + per-task heads, task-weighted loss combination, shared representation learning across prediction targets
+- `MultiTaskTrainer` (`learning/multi_task_trainer.py`) — trains MultiTaskLearner: multi-objective optimization, per-task metrics tracking, shared feature extraction
+
+### Crypto DL Experts
+- `DiffusionModel` (`domains/crypto/diffusion_model.py`) — denoising diffusion probabilistic model for time-series forecasting: forward noise process, learned reverse denoising, configurable noise schedule, predict_proba() via sample averaging
+- `DiffusionTrainer` (`domains/crypto/diffusion_trainer.py`) — trains DiffusionModel: MSE denoising loss, noise schedule annealing, early stopping
+- `FinCastExpert` (`domains/crypto/fincast_expert.py`) — multi-horizon temporal fusion forecasting: variable selection, temporal attention, multi-step prediction with quantile outputs
+- `GNNModel` (`domains/crypto/gnn_model.py`) — graph neural network for cross-asset dependency modeling: asset-to-asset correlation graph, message passing, node-level prediction aggregation
+- `GNNTrainer` (`domains/crypto/gnn_trainer.py`) — trains GNNModel: graph construction from correlation matrix, BCE loss, early stopping
+- `RAGAssistant` (`domains/crypto/rag_assistant.py`) — retrieval-augmented generation for market research: document ingestion, semantic search, LLM-powered synthesis
+- `RAGRetriever` (`domains/crypto/rag_retriever.py`) — vector store retriever: TF-IDF + optional transformer embeddings, similarity search, relevance scoring
+- `ChartVisionAnalyzer` (`domains/crypto/chart_vision.py`) — CNN-based chart pattern recognition: OHLCV-to-image rendering, pattern classification, confidence scoring
+- `OnChainLLMAnalyzer` (`domains/crypto/onchain_llm.py`) — LLM-powered on-chain flow analysis: whale tracking, exchange flow interpretation, structured JSON output
+
+### TFT v2 Improvements
+- `TFTModel` v2 (`domains/crypto/tft_model.py`) — enhanced Temporal Fusion Transformer: improved variable selection, interpretable attention, multi-horizon forecasting
+
+### gRPC Model Serving
+- `SibylServingServer` (`serving/server.py`) — gRPC model serving: load/predict/health endpoints, concurrent model management
+- `SibylServingClient` (`serving/client.py`) — async gRPC client: predict(), health_check(), model listing
+- `ModelManifest` (`serving/manifest.py`) — model artifact packaging: metadata, dependencies, versioning
+- `ModelLoader` (`serving/model_loader.py`) — dynamic model loading: artifact unpacking, class instantiation, GPU placement
+
+### OCaml Extensions
+- `Exotic` module (`ocaml/lib/pricing/exotic.ml`) — exotic option pricing: barrier, Asian, lookback, digital options
+- `Combinator` module (`ocaml/lib/contract/combinator.ml`) — contract combinator algebra: composable payoff structures

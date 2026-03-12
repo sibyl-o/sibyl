@@ -16,7 +16,8 @@ VALID_CATEGORIES = frozenset(
     {"calibration", "ensemble", "sizing", "drift", "regime", "execution",
      "risk", "feature_selection", "feature_engineering", "backtesting",
      "monitoring", "portfolio", "strategy",
-     "deep_learning", "microstructure", "llm_signals"}
+     "deep_learning", "microstructure", "llm_signals", "weather",
+     "equities", "sports"}
 )
 VALID_EFFORTS = frozenset({"low", "medium", "medium-high", "high"})
 VALID_EV_IMPACTS = frozenset({"marginal", "moderate", "significant"})
@@ -329,15 +330,23 @@ class ResearchRegistry:
             self._save_index()
 
     def _save_index(self) -> None:
-        """Write/update index.json with category→filename mappings."""
+        """Write/update index.json with category→filename mappings and stats."""
         assert self._registry_dir is not None
         index_path = self._registry_dir / "index.json"
         self._registry_dir.mkdir(parents=True, exist_ok=True)
-        index_data = {
+        index_data: dict[str, Any] = {
             "categories": {
                 cat: cat_path.name
                 for cat, cat_path in sorted(self._category_files.items())
             },
+        }
+        # Auto-compute stats from entries
+        status_counts: dict[str, int] = {}
+        for entry in self._entries.values():
+            status_counts[entry.status] = status_counts.get(entry.status, 0) + 1
+        index_data["stats"] = {
+            "total": len(self._entries),
+            **{s: c for s, c in sorted(status_counts.items())},
         }
         tmp = index_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(index_data, indent=2) + "\n")

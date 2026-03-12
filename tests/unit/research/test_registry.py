@@ -449,12 +449,25 @@ class TestNewCategories:
             registry.register(entry)
             assert registry.get(f"{cat}-test").category == cat
 
-    def test_valid_categories_has_16(self):
-        """16 total categories after P5 additions."""
-        assert len(VALID_CATEGORIES) == 16
+    def test_equities_category_accepted(self, registry: ResearchRegistry):
+        entry = _make_entry(item_id="eq-test", category="equities")
+        registry.register(entry)
+        assert registry.get("eq-test").category == "equities"
+
+    def test_sports_category_accepted(self, registry: ResearchRegistry):
+        entry = _make_entry(item_id="sp-test", category="sports")
+        registry.register(entry)
+        assert registry.get("sp-test").category == "sports"
+
+    def test_valid_categories_has_19(self):
+        """19 total categories after equities + sports addition."""
+        assert len(VALID_CATEGORIES) == 19
         assert "deep_learning" in VALID_CATEGORIES
         assert "microstructure" in VALID_CATEGORIES
         assert "llm_signals" in VALID_CATEGORIES
+        assert "weather" in VALID_CATEGORIES
+        assert "equities" in VALID_CATEGORIES
+        assert "sports" in VALID_CATEGORIES
 
 
 # ---------------------------------------------------------------------------
