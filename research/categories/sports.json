@@ -2,7 +2,7 @@
   "bayesian-matchup-win-probability": {
     "title": "Bayesian Matchup Win Probability",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium-high",
     "ev_impact": "significant",
@@ -38,8 +38,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:21:52.977721+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave6",
     "benchmark": null
   },
   "boltzmann-energy-informed-kelly-criterion": {
@@ -210,7 +210,7 @@
   "elo-extended-point-spread-distributions": {
     "title": "Elo-Extended Point Spread Distributions",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium-high",
     "ev_impact": "significant",
@@ -246,8 +246,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:16:12.395295+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave6",
     "benchmark": null
   },
   "expected-value-and-volume-vs-selectivity": {
@@ -411,7 +411,7 @@
   "hockey-expected-goals-momentum-model": {
     "title": "Hockey Expected Goals Momentum Model",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -439,8 +439,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:21:52.977680+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave6",
     "benchmark": null
   },
   "llm-pitch-sequence-prediction": {
@@ -524,7 +524,7 @@
   "market-efficiency-testing-framework": {
     "title": "Market Efficiency Testing Framework",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -554,8 +554,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:09:04.453733+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave6",
     "benchmark": null
   },
   "mlb-factor-model-uncorrelated-strategies": {
@@ -659,7 +659,7 @@
   "nfl-win-probability-calibration-benchmark": {
     "title": "NFL Win Probability Calibration Benchmark",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -687,8 +687,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:21:52.977730+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave6",
     "benchmark": null
   },
   "park-factor-personnel-adjustment": {
@@ -723,7 +723,7 @@
   "pitch-type-prediction-from-biomechanics": {
     "title": "Pitch Type Prediction from Biomechanics",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -751,8 +751,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:21:52.977710+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave6",
     "benchmark": null
   },
   "quantitative-sports-model-building-methodology": {
