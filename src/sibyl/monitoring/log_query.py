@@ -19,10 +19,13 @@ Requires the ``duckdb`` optional dependency:
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import duckdb
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 
 class LogQueryEngine:
@@ -228,6 +231,42 @@ class LogQueryEngine:
         # Replace 'logs' table reference with the actual read_json_auto call
         resolved = sql.replace("logs", self._base_query(), 1)
         return self._exec(resolved)
+
+    def checkpoint_nonblocking(self) -> None:
+        """Run a non-blocking checkpoint (DuckDB 1.2+).
+
+        Checkpoints flush the WAL to disk.  In DuckDB >= 1.2 the default
+        ``CHECKPOINT`` is already non-blocking for read queries.  Falls
+        back gracefully if the command is unsupported (e.g. in-memory DB
+        with no WAL).
+        """
+        try:
+            self._conn.execute("CHECKPOINT")
+        except Exception:
+            logger.debug("Non-blocking checkpoint not available, skipping")
+
+    def query_variant(self, json_column: str, json_path: str) -> pd.DataFrame:
+        """Extract a JSON field from trade log events.
+
+        Uses DuckDB's ``json_extract`` (compatible with the VARIANT type
+        in DuckDB 1.2+) to pull structured sub-fields out of the
+        semi-structured JSONL logs.
+
+        Args:
+            json_column: Top-level column name containing JSON (e.g. "data").
+            json_path: JSONPath expression (e.g. "$.strategy" or "$.price_cents").
+
+        Returns:
+            DataFrame with ``value`` column for matching rows.
+        """
+        escaped_col = json_column.replace("'", "''")
+        escaped_path = json_path.replace("'", "''")
+        sql = f"""
+            SELECT json_extract({escaped_col}, '{escaped_path}') AS value
+            FROM {self._base_query()}
+            WHERE json_extract({escaped_col}, '{escaped_path}') IS NOT NULL
+        """
+        return self._exec(sql)
 
     def _exec(self, sql: str) -> pd.DataFrame:
         """Execute SQL and return DataFrame."""

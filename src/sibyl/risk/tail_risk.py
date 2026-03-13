@@ -31,6 +31,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.stats import genpareto
 
+from sibyl.risk.adaptive_window import AdaptiveWindowSelector
 from sibyl.trading.signal import Signal
 
 logger = logging.getLogger(__name__)
@@ -420,7 +421,11 @@ class CVaRGate:
     Call ``update(daily_returns)`` daily before checking signals.
     """
 
-    def __init__(self, config: TailRiskConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: TailRiskConfig | None = None,
+        window_selector: AdaptiveWindowSelector | None = None,
+    ) -> None:
         self.config = config or TailRiskConfig()
         self._estimator = TailRiskEstimator(self.config)
         self._refit_interval = self.config.refit_interval_trades
@@ -429,6 +434,7 @@ class CVaRGate:
         self._trade_count: int = 0
         self._timestamps: list[float] = []
         self._daily_returns: list[float] = []
+        self._window_selector = window_selector
 
     @property
     def estimator(self) -> TailRiskEstimator:
@@ -439,6 +445,9 @@ class CVaRGate:
         self,
         daily_returns: list[float],
         timestamps: list[float] | None = None,
+        *,
+        regime: str | None = None,
+        vol_percentile: float | None = None,
     ) -> None:
         """Store returns, refit only every ``refit_interval`` calls.
 
@@ -448,6 +457,8 @@ class CVaRGate:
         Args:
             daily_returns: Full history of daily returns (will be windowed internally).
             timestamps: Optional POSIX timestamps aligned 1:1 with *daily_returns*.
+            regime: Current regime label for adaptive window (e.g. ``"bull"``, ``"bear"``).
+            vol_percentile: Volatility percentile in [0, 1] for adaptive window.
         """
         self._daily_returns = daily_returns
         if timestamps is not None:
@@ -458,14 +469,24 @@ class CVaRGate:
         if self._estimator.fitted and self._trade_count % self._refit_interval != 0:
             return  # Skip refit this cycle
 
+        # Determine effective window size
+        if self._window_selector is not None:
+            rec = self._window_selector.recommend(
+                regime=regime,
+                vol_percentile=vol_percentile,
+            )
+            effective_window = rec.window_size
+        else:
+            effective_window = self.config.window_days
+
         # Trim to rolling window
-        window = daily_returns[-self.config.window_days :]
+        window = daily_returns[-effective_window:]
 
         if len(window) < self._min_refit_obs:
             return  # Not enough data to refit
 
         if self._ewma_halflife > 0:
-            ts_window = self._timestamps[-self.config.window_days :] if self._timestamps else None
+            ts_window = self._timestamps[-effective_window:] if self._timestamps else None
             self._estimator.fit_weighted(window, ts_window)
         else:
             self._estimator.fit(window)

@@ -414,7 +414,7 @@
   "event-impact-measurement-jaccard-dedup": {
     "title": "T+0 Event Impact Measurement Framework via Jaccard Dedup",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": "P3",
     "effort": "medium",
     "ev_impact": "medium",

@@ -287,6 +287,7 @@ class NHLModelTrainer:
         tracker: Any = None,
         min_feature_importance: float = 0.0,
         tune: bool = False,
+        use_multi_target: bool = False,
     ) -> dict[str, Any]:
         """Run the full training pipeline.
 
@@ -298,6 +299,8 @@ class NHLModelTrainer:
             tracker: Optional MLflow tracker for experiment logging.
             min_feature_importance: Prune features below this threshold.
             tune: Run hyperparameter grid search with temporal CV.
+            use_multi_target: Use XGBoost 3.2+ multi-target vector leaf trees
+                to train a single joint model instead of 3 separate models.
 
         Returns:
             Dictionary with evaluation metrics.
@@ -392,34 +395,59 @@ class NHLModelTrainer:
             params = {**params, **best_params}
             logger.info("Best params from tuning: %s", best_params)
 
-        # Step 6: Train 3 models (early stopping on val_es)
+        # Step 6: Train models (early stopping on val_es)
         logger.info("Step 6/6: Training models...")
         metrics: dict[str, Any] = {}
+        multi_target_result = None
 
-        spread_model, total_model, win_prob_model = self._train_three_models(
-            xgb,
-            params,
-            X_train,
-            X_val_es,
-            y_train,
-            y_val_es,
-            sample_weights,
-        )
+        if use_multi_target:
+            from sibyl.learning.multi_target import MultiTargetConfig, MultiTargetTrainer
 
-        # Evaluate on val_cal (held out from early stopping)
-        self._evaluate_models(
-            spread_model,
-            total_model,
-            win_prob_model,
-            X_val_cal,
-            y_val_cal,
-            metrics,
-        )
+            mt_trainer = MultiTargetTrainer(MultiTargetConfig(compare_strategies=True))
+            multi_target_result = mt_trainer.train(
+                X_train, y_train[["home_win", "spread", "total"]],
+                X_val_es, y_val_es[["home_win", "spread", "total"]],
+                xgb_params=params,
+                sample_weights=sample_weights,
+                target_types={"home_win": "classification"},
+            )
+            mt_eval = mt_trainer.evaluate(
+                multi_target_result.model,
+                X_val_cal,
+                y_val_cal[["home_win", "spread", "total"]],
+                target_types={"home_win": "classification"},
+            )
+            for target_name, target_metrics in mt_eval.items():
+                for metric_name, metric_val in target_metrics.items():
+                    metrics[f"multi_target_{target_name}_{metric_name}"] = metric_val
+            metrics["multi_target_strategy"] = multi_target_result.strategy_used
+            feature_importance = multi_target_result.feature_importances
+            spread_model = total_model = win_prob_model = None
+        else:
+            spread_model, total_model, win_prob_model = self._train_three_models(
+                xgb,
+                params,
+                X_train,
+                X_val_es,
+                y_train,
+                y_val_es,
+                sample_weights,
+            )
 
-        # Collect feature importance from win_prob model (primary)
-        feature_importance = {
-            f: float(v) for f, v in zip(feature_names, win_prob_model.feature_importances_)
-        }
+            # Evaluate on val_cal (held out from early stopping)
+            self._evaluate_models(
+                spread_model,
+                total_model,
+                win_prob_model,
+                X_val_cal,
+                y_val_cal,
+                metrics,
+            )
+
+            # Collect feature importance from win_prob model (primary)
+            feature_importance = {
+                f: float(v) for f, v in zip(feature_names, win_prob_model.feature_importances_)
+            }
 
         # Feature importance pruning
         pruned_features = feature_names
@@ -478,7 +506,17 @@ class NHLModelTrainer:
         # Fit Venn-ABERS on val_cal predictions (never seen during ES)
         pruning_retrained = n_pruned > 0 and len(pruned_features) >= 5
         X_val_cal_final = X_val_cal[pruned_features] if pruning_retrained else X_val_cal
-        win_probs_va = win_prob_model.predict_proba(X_val_cal_final)[:, 1]
+        if multi_target_result is not None:
+            from sibyl.learning.multi_target import MultiTargetTrainer
+
+            mt_preds = MultiTargetTrainer().predict(
+                multi_target_result.model, X_val_cal_final,
+                target_types={"home_win": "classification"},
+                target_names=["home_win", "spread", "total"],
+            )
+            win_probs_va = mt_preds["home_win"]
+        else:
+            win_probs_va = win_prob_model.predict_proba(X_val_cal_final)[:, 1]
         venn_abers = self._fit_venn_abers(win_probs_va, y_val_cal["home_win"].values)
 
         # Fit beta calibration (3-param) on val_cal predictions
@@ -505,9 +543,14 @@ class NHLModelTrainer:
         # Save artifacts
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
-        spread_model.save_model(str(self.output_dir / "spread_model.json"))
-        total_model.save_model(str(self.output_dir / "total_model.json"))
-        win_prob_model.save_model(str(self.output_dir / "win_prob_model.json"))
+        if multi_target_result is not None:
+            multi_target_result.model.save_model(
+                str(self.output_dir / "multi_target_model.json")
+            )
+        else:
+            spread_model.save_model(str(self.output_dir / "spread_model.json"))
+            total_model.save_model(str(self.output_dir / "total_model.json"))
+            win_prob_model.save_model(str(self.output_dir / "win_prob_model.json"))
 
         with open(self.output_dir / "feature_names.json", "w") as f:
             json.dump(pruned_features, f, indent=2)

@@ -36,7 +36,7 @@ nfl = [
     "pandas>=2.0",
 ]
 prefect = ["prefect>=3.0"]
-duckdb = ["duckdb>=1.1"]
+duckdb = ["duckdb>=1.2"]
 mlb = ["pybaseball>=2.2"]
 crypto-ml = ["hmmlearn>=0.3", "lightgbm>=4.0", "catboost>=1.2", "shap>=0.43"]
 deep = ["torch>=2.5", "pytorch-triton-rocm>=3.5; sys_platform == 'linux'"]

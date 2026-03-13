@@ -607,3 +607,57 @@ class TestEdgeCases:
         path = _make_hourly_parquet(tmp_path / "counted.parquet", hours=200)
         report = monitor.check_parquet(path)
         assert report.row_count > 190  # ~201 rows for 200 hours
+
+
+class TestEventImpactQuality:
+    """Tests for DataQualityMonitor.check_event_impact_quality()."""
+
+    def test_healthy_with_enough_complete_events(self) -> None:
+        from sibyl.domains.shared.event_impact import EventImpactConfig, EventImpactTracker
+
+        cfg = EventImpactConfig(
+            measurement_offsets_seconds=(0,),
+            measurement_labels=("T+0",),
+        )
+        tracker = EventImpactTracker(cfg)
+        for i in range(15):
+            tracker.record_event(f"Event {i}", "src", "crypto", 100.0)
+
+        result = DataQualityMonitor.check_event_impact_quality(
+            tracker, min_events=10, min_completeness=0.80,
+        )
+        assert result["is_healthy"] is True
+        assert result["n_events"] == 15
+        assert result["completeness"] == 1.0
+
+    def test_unhealthy_too_few_events(self) -> None:
+        from sibyl.domains.shared.event_impact import EventImpactTracker
+
+        tracker = EventImpactTracker()
+        tracker.record_event("A", "src", "crypto", 100.0)
+        result = DataQualityMonitor.check_event_impact_quality(
+            tracker, min_events=10,
+        )
+        assert result["is_healthy"] is False
+        assert any("Too few" in issue for issue in result["issues"])
+
+    def test_unhealthy_low_completeness(self) -> None:
+        from sibyl.domains.shared.event_impact import EventImpactTracker
+
+        tracker = EventImpactTracker()
+        for i in range(20):
+            tracker.record_event(f"Event {i}", "src", "crypto", 100.0)
+        # All have pending T+15m/1h/2h → completeness = 0
+        result = DataQualityMonitor.check_event_impact_quality(
+            tracker, min_events=10, min_completeness=0.80,
+        )
+        assert result["is_healthy"] is False
+        assert result["completeness"] == 0.0
+
+    def test_empty_tracker(self) -> None:
+        from sibyl.domains.shared.event_impact import EventImpactTracker
+
+        tracker = EventImpactTracker()
+        result = DataQualityMonitor.check_event_impact_quality(tracker)
+        assert result["is_healthy"] is False
+        assert result["n_events"] == 0

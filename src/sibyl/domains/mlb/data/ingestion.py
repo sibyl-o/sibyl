@@ -440,15 +440,16 @@ class MLBIngestion:
             client.close()
 
         # Bulk insert pitching lines.
+        # Map Python dict keys to schema column names.
         if all_pitching:
             pitching_query = """
                 INSERT INTO mlb_game_pitching (
-                    game_id, season, game_date, player_id, team, is_home,
-                    is_starter, ip, hits, runs, earned_runs, walks,
-                    strikeouts, home_runs, pitches_thrown
+                    game_id, season, game_date, player_id, team,
+                    is_starter, ip, hits_allowed, runs_allowed, earned_runs,
+                    walks, strikeouts, hr_allowed, pitches_thrown
                 ) VALUES (
                     %(game_id)s, %(season)s, %(game_date)s, %(player_id)s,
-                    %(team)s, %(is_home)s, %(is_starter)s, %(ip)s, %(hits)s,
+                    %(team)s, %(is_starter)s, %(ip)s, %(hits)s,
                     %(runs)s, %(earned_runs)s, %(walks)s, %(strikeouts)s,
                     %(home_runs)s, %(pitches_thrown)s
                 )
@@ -461,12 +462,11 @@ class MLBIngestion:
         if all_batting:
             batting_query = """
                 INSERT INTO mlb_game_batting (
-                    game_id, season, game_date, player_id, team, is_home,
-                    at_bats, hits, home_runs, rbi, walks, strikeouts,
-                    plate_appearances
+                    game_id, season, game_date, player_id, team,
+                    ab, hits, hr, rbi, bb, so, pa
                 ) VALUES (
                     %(game_id)s, %(season)s, %(game_date)s, %(player_id)s,
-                    %(team)s, %(is_home)s, %(at_bats)s, %(hits)s,
+                    %(team)s, %(at_bats)s, %(hits)s,
                     %(home_runs)s, %(rbi)s, %(walks)s, %(strikeouts)s,
                     %(plate_appearances)s
                 )

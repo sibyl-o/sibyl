@@ -3143,7 +3143,7 @@ requires-dist = [
     { name = "anthropic", marker = "extra == 'claude'", specifier = ">=0.40" },
     { name = "catboost", marker = "extra == 'crypto-ml'", specifier = ">=1.2" },
     { name = "cryptography", specifier = ">=43.0" },
-    { name = "duckdb", marker = "extra == 'duckdb'", specifier = ">=1.1" },
+    { name = "duckdb", marker = "extra == 'duckdb'", specifier = ">=1.2" },
     { name = "faiss-cpu", marker = "extra == 'rag'", specifier = ">=1.7" },
     { name = "fastapi", marker = "extra == 'dashboard'", specifier = ">=0.115" },
     { name = "grpcio", marker = "extra == 'serving'", specifier = ">=1.60" },

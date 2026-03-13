@@ -1174,3 +1174,70 @@ class TestDynamicEdgeCases:
         gate = CVaRGate(config=config)
         gate.update(make_fat_tailed_returns(n=200))
         assert gate.estimator.fitted is True
+
+
+class TestCVaRGateAdaptiveWindow:
+    """Integration: CVaRGate + AdaptiveWindowSelector."""
+
+    def test_selector_none_uses_fixed_window(self):
+        """Without window_selector, gate uses config.window_days."""
+        config = TailRiskConfig(
+            window_days=200, refit_interval_trades=1,
+            min_observations=10, min_refit_observations=10,
+            threshold_quantile=0.70,
+        )
+        gate = CVaRGate(config=config, window_selector=None)
+        returns = make_fat_tailed_returns(n=300)
+        gate.update(returns)
+        # Should work exactly as before
+        assert gate.estimator.fitted is True
+
+    def test_selector_bear_contracts_window(self):
+        """Bear regime → smaller window via AdaptiveWindowSelector."""
+        from sibyl.risk.adaptive_window import AdaptiveWindowConfig, AdaptiveWindowSelector
+
+        aw_cfg = AdaptiveWindowConfig(base_window=60, transition_regime_mult=0.5)
+        selector = AdaptiveWindowSelector(aw_cfg)
+        config = TailRiskConfig(
+            window_days=60, refit_interval_trades=1,
+            min_observations=5, threshold_quantile=0.70,
+        )
+        gate = CVaRGate(config=config, window_selector=selector)
+        returns = make_fat_tailed_returns(n=300)
+        gate.update(returns, regime="bear")
+        assert gate.estimator.fitted is True
+
+    def test_selector_bull_expands_window(self):
+        """Bull regime → larger window."""
+        from sibyl.risk.adaptive_window import AdaptiveWindowSelector
+
+        selector = AdaptiveWindowSelector()
+        config = TailRiskConfig(
+            window_days=60, refit_interval_trades=1,
+            min_observations=5, threshold_quantile=0.70,
+        )
+        gate = CVaRGate(config=config, window_selector=selector)
+        returns = make_fat_tailed_returns(n=300)
+        gate.update(returns, regime="bull")
+        assert gate.estimator.fitted is True
+
+    def test_regime_and_vol_combined(self):
+        """Both regime + vol_percentile passed through to selector."""
+        from sibyl.risk.adaptive_window import AdaptiveWindowConfig, AdaptiveWindowSelector
+
+        # Use wide config so even contracted window is big enough to fit
+        aw_cfg = AdaptiveWindowConfig(
+            base_window=100, min_window=30, max_window=200,
+            transition_regime_mult=0.5, vol_high_mult=0.8,
+        )
+        selector = AdaptiveWindowSelector(aw_cfg)
+        config = TailRiskConfig(
+            window_days=100, refit_interval_trades=1,
+            min_observations=10, min_refit_observations=10,
+            threshold_quantile=0.70,
+        )
+        gate = CVaRGate(config=config, window_selector=selector)
+        returns = make_fat_tailed_returns(n=300)
+        gate.update(returns, regime="bear", vol_percentile=0.90)
+        # bear(0.5) * high_vol(0.8) = 0.4 → 100*0.4=40 > min_refit_obs=10
+        assert gate.estimator.fitted is True

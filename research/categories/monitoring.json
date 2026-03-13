@@ -153,7 +153,7 @@
   "live-line-range-bet-quality-metric": {
     "title": "Live Line Range as Post-Bet Quality Metric",
     "category": "monitoring",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "small",
     "ev_impact": "low",
@@ -230,7 +230,7 @@
   "prediction-market-manipulation-detection": {
     "title": "Prediction Market Manipulation Detection",
     "category": "monitoring",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",

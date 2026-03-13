@@ -40,6 +40,33 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass
+class TemporalTierConfig:
+    """Temporal tier assignments for causal discovery constraints.
+
+    Features in lower tiers CANNOT be caused by features in higher tiers.
+    This encodes the assumption that slow-moving variables (e.g. macro
+    indicators) cannot be caused by fast-moving variables (e.g. intraday
+    microstructure).
+
+    Typical tier assignments:
+        - Tier 0: macro / slow-moving (e.g. FRED series, VIX regime)
+        - Tier 1: daily features (e.g. returns, volume)
+        - Tier 2: intraday / microstructure (e.g. VPIN, spread)
+        - Tier 3: target variable (always highest tier)
+
+    Attributes:
+        feature_tiers: Mapping from feature name to tier number.
+            Features not in the mapping are assigned ``default_tier``.
+        default_tier: Tier for features not explicitly assigned.
+        target_tier: Tier for the target variable (must be >= all others).
+    """
+
+    feature_tiers: dict[str, int] = field(default_factory=dict)
+    default_tier: int = 1
+    target_tier: int = 3
+
+
+@dataclass
 class CausalSelectorConfig:
     """Configuration for PC-algorithm causal feature selection.
 
@@ -49,11 +76,15 @@ class CausalSelectorConfig:
         max_cond_set_size: Maximum size of conditioning sets in CI tests.
             Larger values are more thorough but exponentially slower.
         min_samples: Minimum number of samples required to run.
+        temporal_tiers: Optional temporal tier constraints.  When set,
+            edges violating the tier ordering (high→low) are removed
+            after orientation.  None = no tier constraints.
     """
 
     alpha: float = 0.05
     max_cond_set_size: int = 3
     min_samples: int = 50
+    temporal_tiers: TemporalTierConfig | None = None
 
     def __post_init__(self) -> None:
         if self.alpha <= 0.0 or self.alpha >= 1.0:
@@ -279,6 +310,10 @@ class CausalFeatureSelector:
 
         # --- Phase 3: Apply Meek's rules ---
         dag = self._apply_meek_rules(dag, n_vars)
+
+        # --- Phase 3b: Enforce temporal tier constraints ---
+        if self._config.temporal_tiers is not None:
+            dag = self._enforce_temporal_tiers(dag, all_names)
 
         # --- Phase 4: Classify features ---
         target_idx = n_vars - 1
@@ -542,3 +577,72 @@ class CausalFeatureSelector:
             if dag[a, b] == 0 and dag[b, a] == 0:
                 return True
         return False
+
+    def _enforce_temporal_tiers(
+        self,
+        dag: np.ndarray,
+        all_names: list[str],
+    ) -> np.ndarray:
+        """Phase 3b: Remove edges that violate temporal tier ordering.
+
+        For each directed edge A → B, if tier(A) > tier(B), the edge
+        is removed (a fast variable cannot cause a slow variable).
+
+        For undirected edges A — B where tier(A) > tier(B), orient as
+        B → A (slow causes fast is plausible).
+
+        This implements the "forbidden ancestor" constraint from tiered
+        background knowledge (Meek 1995, Spirtes et al. 2000).
+        """
+        tiers = self._config.temporal_tiers
+        assert tiers is not None
+        n_vars = dag.shape[0]
+
+        def _tier(idx: int) -> int:
+            name = all_names[idx]
+            # Target is always the last variable
+            if idx == n_vars - 1:
+                return tiers.target_tier
+            return tiers.feature_tiers.get(name, tiers.default_tier)
+
+        removed = 0
+        oriented = 0
+        for i in range(n_vars):
+            for j in range(n_vars):
+                if i == j:
+                    continue
+                ti, tj = _tier(i), _tier(j)
+
+                # Directed edge i → j where tier(i) > tier(j): forbidden
+                if dag[i, j] == 1 and dag[j, i] == 0 and ti > tj:
+                    dag[i, j] = 0
+                    removed += 1
+                    logger.debug(
+                        "Temporal tier: removed %s (tier %d) -> %s (tier %d)",
+                        all_names[i],
+                        ti,
+                        all_names[j],
+                        tj,
+                    )
+
+                # Undirected edge i — j where tier(i) > tier(j): orient j → i
+                elif dag[i, j] == 1 and dag[j, i] == 1 and ti > tj:
+                    dag[i, j] = 0  # Remove i → j direction
+                    # dag[j, i] stays 1 → directed j → i
+                    oriented += 1
+                    logger.debug(
+                        "Temporal tier: oriented %s (tier %d) -> %s (tier %d)",
+                        all_names[j],
+                        tj,
+                        all_names[i],
+                        ti,
+                    )
+
+        if removed > 0 or oriented > 0:
+            logger.info(
+                "Temporal tiers: removed %d forbidden edges, oriented %d edges",
+                removed,
+                oriented,
+            )
+
+        return dag

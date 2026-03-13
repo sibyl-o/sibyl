@@ -234,3 +234,52 @@ class TestVolTargetLeverage:
             vt.on_settlement(_event(pnl))
         lev = vt.vol_target_leverage(target_vol=0.10, max_leverage=5.0)
         assert lev >= 0.0
+
+
+class TestVolatilityTrackerAdaptiveWindow:
+    """Integration: VolatilityTracker + AdaptiveWindowSelector."""
+
+    def test_selector_none_noop(self) -> None:
+        """Without selector, update_window returns config window."""
+        vt = VolatilityTracker(config=VolatilityTrackerConfig(window=50))
+        result = vt.update_window(regime="bear")
+        assert result == 50
+
+    def test_effective_window_property(self) -> None:
+        vt = VolatilityTracker(config=VolatilityTrackerConfig(window=50))
+        assert vt.effective_window == 50
+
+    def test_update_window_resizes(self) -> None:
+        from sibyl.risk.adaptive_window import AdaptiveWindowConfig, AdaptiveWindowSelector
+
+        cfg = AdaptiveWindowConfig(base_window=50, min_window=20, max_window=200)
+        sel = AdaptiveWindowSelector(cfg)
+        vt = VolatilityTracker(
+            config=VolatilityTrackerConfig(window=50),
+            window_selector=sel,
+        )
+        # Feed some data first
+        for pnl in [100, -100, 50, -50, 200]:
+            vt.on_settlement(_event(pnl))
+
+        # Bull → expand
+        new_size = vt.update_window(regime="bull")
+        assert new_size == 75  # 50 * 1.5
+        assert vt.effective_window == 75
+
+    def test_update_window_preserves_data(self) -> None:
+        from sibyl.risk.adaptive_window import AdaptiveWindowConfig, AdaptiveWindowSelector
+
+        cfg = AdaptiveWindowConfig(base_window=50, min_window=10, max_window=200)
+        sel = AdaptiveWindowSelector(cfg)
+        vt = VolatilityTracker(
+            config=VolatilityTrackerConfig(window=50),
+            window_selector=sel,
+        )
+        for pnl in [100, -100, 50, -50, 200]:
+            vt.on_settlement(_event(pnl))
+        n_before = len(vt._pnl_history)
+
+        vt.update_window(regime="bull")  # expand
+        # All original data preserved
+        assert len(vt._pnl_history) == n_before

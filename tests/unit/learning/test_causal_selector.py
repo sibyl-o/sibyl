@@ -10,10 +10,10 @@ from sibyl.learning.causal_selector import (
     CausalFeatureSelector,
     CausalResult,
     CausalSelectorConfig,
+    TemporalTierConfig,
     fisher_z_test,
     partial_correlation,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -460,3 +460,239 @@ class TestEdgeCases:
         selector = CausalFeatureSelector(CausalSelectorConfig(min_samples=50))
         result = selector.select(X, y)
         assert isinstance(result, CausalResult)
+
+
+# ===========================================================================
+# Temporal tier config
+# ===========================================================================
+
+
+class TestTemporalTierConfig:
+    def test_defaults(self) -> None:
+        cfg = TemporalTierConfig()
+        assert cfg.default_tier == 1
+        assert cfg.target_tier == 3
+        assert cfg.feature_tiers == {}
+
+    def test_custom_tiers(self) -> None:
+        cfg = TemporalTierConfig(
+            feature_tiers={"vix": 0, "returns": 1, "vpin": 2},
+            target_tier=3,
+        )
+        assert cfg.feature_tiers["vix"] == 0
+        assert cfg.feature_tiers["vpin"] == 2
+
+
+# ===========================================================================
+# Temporal tier enforcement
+# ===========================================================================
+
+
+class TestTemporalTierEnforcement:
+    """Test that temporal tiers correctly constrain the learned DAG."""
+
+    def test_no_tiers_identity(self) -> None:
+        """Without temporal_tiers, results should be identical."""
+        X, y = _make_causal_data()
+        sel_no_tier = CausalFeatureSelector(CausalSelectorConfig(alpha=0.05))
+        sel_with_none = CausalFeatureSelector(
+            CausalSelectorConfig(alpha=0.05, temporal_tiers=None)
+        )
+        r1 = sel_no_tier.select(X, y)
+        r2 = sel_with_none.select(X, y)
+        assert r1.causal_features == r2.causal_features
+        np.testing.assert_array_equal(r1.adjacency_matrix, r2.adjacency_matrix)
+
+    def test_high_tier_cannot_cause_low_tier(self) -> None:
+        """An intraday feature (tier 2) should not cause a macro feature (tier 0)."""
+        rng = np.random.default_rng(42)
+        n = 500
+        # macro → target, intraday → target, but we'll constrain intraday
+        macro = rng.standard_normal(n)
+        intraday = rng.standard_normal(n)
+        target = 0.8 * macro + 0.6 * intraday + rng.standard_normal(n) * 0.1
+
+        X = pd.DataFrame({"macro": macro, "intraday": intraday})
+        y = pd.Series(target, name="target")
+
+        tiers = TemporalTierConfig(
+            feature_tiers={"macro": 0, "intraday": 2},
+            target_tier=3,
+        )
+        selector = CausalFeatureSelector(
+            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
+        )
+        result = selector.select(X, y)
+
+        # Both should still be causal to target (tier 0→3 and 2→3 are valid)
+        assert "macro" in result.causal_features
+        assert "intraday" in result.causal_features
+
+        # No edge from intraday (tier 2) → macro (tier 0) should exist
+        for src, dst in result.dag_edges:
+            src_tier = tiers.feature_tiers.get(src, tiers.default_tier)
+            dst_tier = tiers.feature_tiers.get(dst, tiers.default_tier)
+            if dst == "target":
+                dst_tier = tiers.target_tier
+            assert src_tier <= dst_tier, (
+                f"Tier violation: {src} (tier {src_tier}) -> {dst} (tier {dst_tier})"
+            )
+
+    def test_target_always_highest_tier(self) -> None:
+        """Target should always be the highest tier — no edges from target."""
+        X, y = _make_simple_data(n=300)
+        tiers = TemporalTierConfig(
+            feature_tiers={"cause": 1, "noise": 1},
+            target_tier=3,
+        )
+        selector = CausalFeatureSelector(
+            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
+        )
+        result = selector.select(X, y)
+
+        # No directed edge FROM target to any feature
+        target_name = "target"
+        for src, dst in result.dag_edges:
+            assert src != target_name, f"Target should not cause {dst}"
+
+    def test_same_tier_edges_preserved(self) -> None:
+        """Edges between features in the same tier should not be removed."""
+        rng = np.random.default_rng(42)
+        n = 500
+        x1 = rng.standard_normal(n)
+        x2 = x1 + rng.standard_normal(n) * 0.2  # correlated with x1
+        target = 0.5 * x1 + 0.5 * x2 + rng.standard_normal(n) * 0.1
+
+        X = pd.DataFrame({"x1": x1, "x2": x2})
+        y = pd.Series(target, name="target")
+
+        tiers = TemporalTierConfig(
+            feature_tiers={"x1": 1, "x2": 1},  # same tier
+            target_tier=3,
+        )
+        selector = CausalFeatureSelector(
+            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
+        )
+        result = selector.select(X, y)
+        # Should not crash; features in same tier can have edges either way
+        assert isinstance(result, CausalResult)
+
+    def test_default_tier_used_for_unlisted_features(self) -> None:
+        """Features not in feature_tiers should use default_tier."""
+        X, y = _make_simple_data(n=300)
+        tiers = TemporalTierConfig(
+            feature_tiers={"cause": 1},  # "noise" not listed
+            default_tier=1,
+            target_tier=3,
+        )
+        selector = CausalFeatureSelector(
+            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
+        )
+        result = selector.select(X, y)
+        # Should work fine with default tier assignment
+        assert isinstance(result, CausalResult)
+        assert "cause" in result.causal_features
+
+    def test_tier_zero_feature_not_removed_as_causal(self) -> None:
+        """Tier 0 (macro) feature with genuine causal effect should survive."""
+        rng = np.random.default_rng(42)
+        n = 500
+        macro = rng.standard_normal(n)
+        target = 2.0 * macro + rng.standard_normal(n) * 0.1
+
+        X = pd.DataFrame({"macro": macro})
+        y = pd.Series(target, name="target")
+
+        tiers = TemporalTierConfig(
+            feature_tiers={"macro": 0},
+            target_tier=3,
+        )
+        selector = CausalFeatureSelector(
+            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
+        )
+        result = selector.select(X, y)
+        # Tier 0 → tier 3 is valid (low → high)
+        assert "macro" in result.causal_features
+
+    def test_forbidden_edge_removed_in_dag_edges(self) -> None:
+        """After tier enforcement, dag_edges should not contain violations."""
+        rng = np.random.default_rng(42)
+        n = 500
+        slow = rng.standard_normal(n)
+        fast = rng.standard_normal(n)
+        target = slow + fast + rng.standard_normal(n) * 0.1
+
+        X = pd.DataFrame({"slow": slow, "fast": fast})
+        y = pd.Series(target, name="target")
+
+        tiers = TemporalTierConfig(
+            feature_tiers={"slow": 0, "fast": 2},
+            target_tier=3,
+        )
+        selector = CausalFeatureSelector(
+            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
+        )
+        result = selector.select(X, y)
+
+        # Verify no tier violation in directed edges
+        for src, dst in result.dag_edges:
+            src_tier = tiers.feature_tiers.get(src, 1)
+            dst_tier = tiers.feature_tiers.get(dst, 1)
+            if dst == "target":
+                dst_tier = tiers.target_tier
+            if src == "target":
+                src_tier = tiers.target_tier
+            assert src_tier <= dst_tier
+
+    def test_many_features_different_tiers(self) -> None:
+        """Stress test with 6 features across 3 tiers."""
+        rng = np.random.default_rng(42)
+        n = 500
+        macro1 = rng.standard_normal(n)
+        macro2 = rng.standard_normal(n)
+        daily1 = rng.standard_normal(n)
+        daily2 = rng.standard_normal(n)
+        intra1 = rng.standard_normal(n)
+        intra2 = rng.standard_normal(n)
+        target = macro1 + daily1 + intra1 + rng.standard_normal(n) * 0.1
+
+        X = pd.DataFrame({
+            "macro1": macro1, "macro2": macro2,
+            "daily1": daily1, "daily2": daily2,
+            "intra1": intra1, "intra2": intra2,
+        })
+        y = pd.Series(target, name="target")
+
+        tiers = TemporalTierConfig(
+            feature_tiers={
+                "macro1": 0, "macro2": 0,
+                "daily1": 1, "daily2": 1,
+                "intra1": 2, "intra2": 2,
+            },
+            target_tier=3,
+        )
+        selector = CausalFeatureSelector(
+            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
+        )
+        result = selector.select(X, y)
+        assert isinstance(result, CausalResult)
+        # No tier violations
+        for src, dst in result.dag_edges:
+            src_t = tiers.feature_tiers.get(src, 1)
+            dst_t = tiers.feature_tiers.get(dst, 1)
+            if dst == "target":
+                dst_t = tiers.target_tier
+            if src == "target":
+                src_t = tiers.target_tier
+            assert src_t <= dst_t
+
+    def test_backward_compatible_none_tiers(self) -> None:
+        """Config with temporal_tiers=None should work identically to no config."""
+        X, y = _make_causal_data()
+        sel_default = CausalFeatureSelector()
+        sel_none = CausalFeatureSelector(
+            CausalSelectorConfig(temporal_tiers=None)
+        )
+        r1 = sel_default.select(X, y)
+        r2 = sel_none.select(X, y)
+        assert r1.causal_features == r2.causal_features

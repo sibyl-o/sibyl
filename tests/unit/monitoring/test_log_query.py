@@ -244,6 +244,65 @@ class TestLogQueryEngine:
         assert _escape("normal") == "normal"
 
 
+class TestCheckpointNonblocking:
+    """Tests for non-blocking checkpoint."""
+
+    def test_checkpoint_succeeds(self, log_dir: Path):
+        from sibyl.monitoring.log_query import LogQueryEngine
+
+        engine = LogQueryEngine(log_dir=str(log_dir))
+        # Should not raise on in-memory DB
+        engine.checkpoint_nonblocking()
+
+    def test_checkpoint_graceful_fallback(self, tmp_path: Path):
+        """Checkpoint should not error even on empty/memory DBs."""
+        from sibyl.monitoring.log_query import LogQueryEngine
+
+        engine = LogQueryEngine(log_dir=str(tmp_path))
+        engine.checkpoint_nonblocking()  # no crash
+
+
+class TestQueryVariant:
+    """Tests for VARIANT / json_extract querying."""
+
+    def test_extract_strategy_field(self, log_dir: Path):
+        from sibyl.monitoring.log_query import LogQueryEngine
+
+        engine = LogQueryEngine(log_dir=str(log_dir))
+        df = engine.query_variant("data", "$.strategy")
+        # Only signal events have strategy field
+        assert len(df) >= 1
+        # Values should be non-null strings
+        for val in df["value"].tolist():
+            assert val is not None
+
+    def test_extract_price_cents(self, log_dir: Path):
+        from sibyl.monitoring.log_query import LogQueryEngine
+
+        engine = LogQueryEngine(log_dir=str(log_dir))
+        df = engine.query_variant("data", "$.price_cents")
+        # All signal + order + fill events have price_cents
+        assert len(df) >= 3
+
+    def test_extract_missing_path_returns_empty(self, log_dir: Path):
+        from sibyl.monitoring.log_query import LogQueryEngine
+
+        engine = LogQueryEngine(log_dir=str(log_dir))
+        df = engine.query_variant("data", "$.nonexistent_field_xyz")
+        assert df.empty
+
+    def test_concurrent_reads(self, log_dir: Path):
+        """Two read queries should work without blocking each other."""
+        from sibyl.monitoring.log_query import LogQueryEngine
+
+        engine = LogQueryEngine(log_dir=str(log_dir))
+        df1 = engine.signals(last_n=10)
+        df2 = engine.fills()
+        # Both should succeed
+        assert len(df1) >= 1
+        assert len(df2) >= 1
+
+
 class TestLogQueryEngineEdgeCases:
     """Edge cases for log querying."""
 

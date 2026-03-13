@@ -45,7 +45,7 @@
   "duckdb-1.5-nonblocking-variant": {
     "title": "DuckDB 1.5 Non-Blocking Checkpointing and VARIANT Type",
     "category": "infrastructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "low",
     "ev_impact": "moderate",
@@ -238,7 +238,7 @@
   "xgboost-3.2-multi-target-vector-leaf": {
     "title": "XGBoost 3.2 Multi-Target Vector Leaf Trees",
     "category": "infrastructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",

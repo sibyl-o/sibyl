@@ -41,6 +41,8 @@ class DomainBacktestConfig:
     data_dir: str = ""
     weight: float = 0.0  # 0.0 = equal-weight
     kelly_fraction: float = 0.10
+    lob_data_dir: str | None = None  # PMXT LOB data directory
+    use_lob_replay: bool = False  # Use LOB-based fill simulation
 
 
 @dataclass

@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from sibyl.learning.settlement_bus import SettlementEvent
+from sibyl.risk.adaptive_window import AdaptiveWindowSelector
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +54,13 @@ class VolatilityTracker:
         Tunable thresholds.  ``None`` → sensible defaults.
     """
 
-    def __init__(self, config: VolatilityTrackerConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: VolatilityTrackerConfig | None = None,
+        window_selector: AdaptiveWindowSelector | None = None,
+    ) -> None:
         self._config = config or VolatilityTrackerConfig()
+        self._window_selector = window_selector
 
         # Decay factor for EWMA: alpha = 1 - exp(-ln2 / halflife)
         hl = max(self._config.halflife, 1.0)
@@ -169,6 +175,45 @@ class VolatilityTracker:
     def is_active(self) -> bool:
         """True when enough data has accumulated for meaningful estimates."""
         return self._n_updates >= 2 and self._config.enabled
+
+    @property
+    def effective_window(self) -> int:
+        """Current effective window size (may differ from config if adaptive)."""
+        return self._pnl_history.maxlen or self._config.window
+
+    def update_window(
+        self,
+        *,
+        regime: str | None = None,
+        vol_percentile: float | None = None,
+        data_age_days: float | None = None,
+    ) -> int:
+        """Dynamically resize the PnL deque based on adaptive window recommendation.
+
+        Returns the new effective window size.  No-op if no window_selector
+        is configured.
+        """
+        if self._window_selector is None:
+            return self._pnl_history.maxlen or self._config.window
+
+        rec = self._window_selector.recommend(
+            regime=regime,
+            vol_percentile=vol_percentile,
+            data_age_days=data_age_days,
+        )
+        new_size = rec.window_size
+
+        if new_size != self._pnl_history.maxlen:
+            old_data = list(self._pnl_history)
+            self._pnl_history = deque(old_data, maxlen=new_size)
+            logger.debug(
+                "VolatilityTracker window resized %d → %d (%s)",
+                len(old_data),
+                new_size,
+                rec.reason,
+            )
+
+        return new_size
 
     # -- EGARCH asymmetric vol (Cat 12.1) -----------------------------------
 

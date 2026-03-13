@@ -82,7 +82,7 @@
   "causal-discovery-temporal-tiers": {
     "title": "Causal Discovery with Temporal Tiered Knowledge (causalDisco)",
     "category": "feature_selection",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",

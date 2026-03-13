@@ -12,6 +12,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 
 _STOPWORDS = frozenset(
     {
@@ -112,21 +113,25 @@ class JaccardDedup:
         self,
         threshold: float = 0.65,
         window_seconds: int = 600,
+        on_new_event: Callable[[str, frozenset[str]], None] | None = None,
     ) -> None:
         self._threshold = threshold
         self._window = window_seconds
         self._cache: deque[tuple[float, frozenset[str]]] = deque()
         self._lock = threading.Lock()
+        self._on_new_event = on_new_event
 
     def is_duplicate(self, text: str) -> bool:
         """Check if text is similar to a recent entry.
 
-        If not duplicate, the text is added to the cache.
+        If not duplicate, the text is added to the cache and the
+        ``on_new_event`` callback (if set) is fired **outside** the lock.
         Returns True if Jaccard similarity with any cached entry
         exceeds the threshold.
         """
         tokens = self._tokenize(text)
         now = time.monotonic()
+        is_new = False
 
         with self._lock:
             # Expire old entries
@@ -140,7 +145,13 @@ class JaccardDedup:
 
             # Add to cache
             self._cache.append((now, tokens))
-            return False
+            is_new = True
+
+        # Fire callback outside lock to avoid deadlocks
+        if is_new and self._on_new_event is not None:
+            self._on_new_event(text, tokens)
+
+        return False
 
     @staticmethod
     def _tokenize(text: str) -> frozenset[str]:

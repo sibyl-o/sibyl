@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from sibyl.trading.calendar_overlay import CalendarOverlay, CalendarOverlayConfig
+from sibyl.trading.calendar_overlay import CalendarOverlay
 
 
 @pytest.fixture()
@@ -178,10 +178,145 @@ def test_composite_tilt_in_range(overlay: CalendarOverlay) -> None:
 def test_composite_tilt_zero_when_nothing_active(overlay: CalendarOverlay) -> None:
     # July 8 2026 12:00 UTC (Wednesday): no FOMC nearby (Jul 29 is 21d away),
     # not TOM (day 8), not OpEx (3rd Friday = Jul 17, different ISO week),
-    # no holiday tomorrow, not in seasonal months, not Asia open, no blackout.
+    # no holiday tomorrow, not in seasonal months, not Asia open, no blackout,
+    # no expiry cluster (default 0), no settlement drift (None), not weekend.
     as_of = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
     effects = overlay.get_effects(as_of)
     active_names = [e.name for e in effects if e.active]
     assert active_names == [], f"Unexpected active effects: {active_names}"
     tilt = overlay.composite_tilt(as_of)
     assert tilt == 0.0
+
+
+# ------------------------------------------------------------------
+# 16. Expiry cluster active when >= threshold contracts expire
+# ------------------------------------------------------------------
+def test_expiry_cluster_active(overlay: CalendarOverlay) -> None:
+    as_of = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
+    effects = overlay.get_effects(as_of, expiring_contracts=10)
+    expiry = next(e for e in effects if e.name == "expiry_cluster")
+    assert expiry.active is True
+    assert expiry.tilt < 0  # negative: reduce exposure
+
+
+# ------------------------------------------------------------------
+# 17. Expiry cluster NOT active below threshold
+# ------------------------------------------------------------------
+def test_expiry_cluster_not_active_below_threshold(overlay: CalendarOverlay) -> None:
+    as_of = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
+    effects = overlay.get_effects(as_of, expiring_contracts=3)
+    expiry = next(e for e in effects if e.name == "expiry_cluster")
+    assert expiry.active is False
+
+
+# ------------------------------------------------------------------
+# 18. Settlement drift active within 48h of expiry
+# ------------------------------------------------------------------
+def test_settlement_drift_active(overlay: CalendarOverlay) -> None:
+    as_of = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
+    effects = overlay.get_effects(as_of, hours_to_expiry=12.0)
+    drift = next(e for e in effects if e.name == "settlement_drift")
+    assert drift.active is True
+    assert drift.tilt > 0  # positive: momentum toward settlement
+
+
+# ------------------------------------------------------------------
+# 19. Settlement drift NOT active when expiry far away
+# ------------------------------------------------------------------
+def test_settlement_drift_not_active_far_expiry(overlay: CalendarOverlay) -> None:
+    as_of = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
+    effects = overlay.get_effects(as_of, hours_to_expiry=100.0)
+    drift = next(e for e in effects if e.name == "settlement_drift")
+    assert drift.active is False
+
+
+# ------------------------------------------------------------------
+# 20. Settlement drift NOT active when None
+# ------------------------------------------------------------------
+def test_settlement_drift_not_active_none(overlay: CalendarOverlay) -> None:
+    as_of = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
+    effects = overlay.get_effects(as_of, hours_to_expiry=None)
+    drift = next(e for e in effects if e.name == "settlement_drift")
+    assert drift.active is False
+
+
+# ------------------------------------------------------------------
+# 21. Settlement drift tilt scales with proximity
+# ------------------------------------------------------------------
+def test_settlement_drift_tilt_scaling(overlay: CalendarOverlay) -> None:
+    as_of = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
+    # Close to expiry → stronger tilt
+    effects_close = overlay.get_effects(as_of, hours_to_expiry=1.0)
+    drift_close = next(e for e in effects_close if e.name == "settlement_drift")
+    # Far from expiry (but within window) → weaker tilt
+    effects_far = overlay.get_effects(as_of, hours_to_expiry=40.0)
+    drift_far = next(e for e in effects_far if e.name == "settlement_drift")
+    assert drift_close.tilt > drift_far.tilt
+
+
+# ------------------------------------------------------------------
+# 22. Weekend liquidity active on Saturday
+# ------------------------------------------------------------------
+def test_weekend_liquidity_active_saturday(overlay: CalendarOverlay) -> None:
+    # 2026-01-10 is a Saturday
+    as_of = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
+    assert as_of.weekday() == 5  # Saturday
+    effects = overlay.get_effects(as_of)
+    wknd = next(e for e in effects if e.name == "weekend_liquidity")
+    assert wknd.active is True
+    assert wknd.tilt < 0  # negative: wider spreads
+
+
+# ------------------------------------------------------------------
+# 23. Weekend liquidity active on Sunday
+# ------------------------------------------------------------------
+def test_weekend_liquidity_active_sunday(overlay: CalendarOverlay) -> None:
+    # 2026-01-11 is a Sunday
+    as_of = datetime(2026, 1, 11, 12, 0, tzinfo=UTC)
+    assert as_of.weekday() == 6  # Sunday
+    effects = overlay.get_effects(as_of)
+    wknd = next(e for e in effects if e.name == "weekend_liquidity")
+    assert wknd.active is True
+
+
+# ------------------------------------------------------------------
+# 24. Weekend liquidity NOT active on Wednesday
+# ------------------------------------------------------------------
+def test_weekend_liquidity_not_active_weekday(overlay: CalendarOverlay) -> None:
+    as_of = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)  # Wednesday
+    effects = overlay.get_effects(as_of)
+    wknd = next(e for e in effects if e.name == "weekend_liquidity")
+    assert wknd.active is False
+
+
+# ------------------------------------------------------------------
+# 25. All 10 effects returned
+# ------------------------------------------------------------------
+def test_ten_effects_returned(overlay: CalendarOverlay) -> None:
+    as_of = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
+    effects = overlay.get_effects(as_of)
+    assert len(effects) == 10
+    names = {e.name for e in effects}
+    expected = {
+        "fomc_pre_drift", "turn_of_month", "opex_week", "pre_holiday",
+        "seasonal_nov_apr", "btc_asia_open", "fomc_blackout",
+        "expiry_cluster", "settlement_drift", "weekend_liquidity",
+    }
+    assert names == expected
+
+
+# ------------------------------------------------------------------
+# 26. composite_tilt includes new effects
+# ------------------------------------------------------------------
+def test_composite_tilt_includes_new_effects(overlay: CalendarOverlay) -> None:
+    # Saturday + heavy expiry cluster → both negative effects active
+    as_of = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)  # Saturday
+    tilt = overlay.composite_tilt(
+        as_of,
+        expiring_contracts=10,
+        hours_to_expiry=12.0,
+    )
+    # At least weekend_liquidity and expiry_cluster are active (negative tilt)
+    # settlement_drift is also active (positive tilt)
+    # The composite should be non-zero
+    assert tilt != 0.0

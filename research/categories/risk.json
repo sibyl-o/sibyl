@@ -2,7 +2,7 @@
   "adaptive-window-selection-for-risk-metrics": {
     "title": "Adaptive Window Selection for Risk Metrics",
     "category": "risk",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",

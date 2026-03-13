@@ -1,6 +1,6 @@
 """Calendar anomaly composite overlay for portfolio allocation.
 
-Aggregates 7 calendar effects into directional tilt signals:
+Aggregates 10 calendar effects into directional tilt signals:
   1. FOMC pre-drift  (equities tend to rise 24h before FOMC)
   2. Turn-of-month   (positive drift last day through +3 of new month)
   3. OpEx week        (3rd-Friday expiration week: elevated vol / mean reversion)
@@ -8,8 +8,12 @@ Aggregates 7 calendar effects into directional tilt signals:
   5. Nov-Apr seasonal (Sell-in-May inverse: long bias Nov through Apr)
   6. BTC Asia open    (crypto momentum during Asia session 23:00-07:00 UTC)
   7. FOMC blackout    (reduced flow 14d before FOMC: lower vol regime)
+  8. Expiry cluster   (heavy settlement days cause vol spike: negative tilt)
+  9. Settlement drift (contracts drift toward 0/100 in final 48h: positive tilt)
+ 10. Weekend liquidity (PM spreads widen Sat-Sun: negative tilt)
 
-Reference: Research Digest Items 6.2, 6.6, 6.7, 6.11, 6.12.
+References: Research Digest Items 6.2, 6.6, 6.7, 6.11, 6.12;
+            calendar-anomalies-in-prediction-markets (Wave 3).
 
 Usage:
     from sibyl.trading.calendar_overlay import CalendarOverlay
@@ -47,12 +51,17 @@ class CalendarOverlayConfig:
     asia_open_start_hour_utc: int = 23
     asia_open_end_hour_utc: int = 7
     fomc_blackout_days: int = 14
+    # Prediction-market-specific effects (effects 8-10)
+    expiry_cluster_threshold: int = 5
+    expiry_cluster_window_hours: float = 24.0
+    settlement_drift_hours: float = 48.0
+    weekend_liquidity_penalty: float = -0.3
 
 
 class CalendarOverlay:
     """Composite calendar anomaly overlay.
 
-    Evaluates 7 calendar effects and produces a weighted composite tilt
+    Evaluates 10 calendar effects and produces a weighted composite tilt
     in [-1, +1] for portfolio allocation adjustments.
     """
 
@@ -123,8 +132,10 @@ class CalendarOverlay:
         self,
         as_of: datetime,
         btc_at_5d_high: bool = False,
+        expiring_contracts: int = 0,
+        hours_to_expiry: float | None = None,
     ) -> list[CalendarEffect]:
-        """Evaluate all 7 calendar effects at *as_of* timestamp.
+        """Evaluate all 10 calendar effects at *as_of* timestamp.
 
         Parameters
         ----------
@@ -133,10 +144,17 @@ class CalendarOverlay:
         btc_at_5d_high:
             Whether BTC is near its 5-day high — gates the pre-holiday
             crypto momentum effect.
+        expiring_contracts:
+            Number of contracts expiring within the next
+            ``expiry_cluster_window_hours``.  Used for the expiry
+            clustering effect.
+        hours_to_expiry:
+            Hours until the nearest tracked contract expires.  Used for
+            the settlement drift effect.
 
         Returns
         -------
-        List of 7 ``CalendarEffect`` instances (one per anomaly).
+        List of 10 ``CalendarEffect`` instances (one per anomaly).
         """
         return [
             self._fomc_pre_drift(as_of),
@@ -146,19 +164,29 @@ class CalendarOverlay:
             self._seasonal(as_of),
             self._btc_asia_open(as_of),
             self._fomc_blackout(as_of),
+            self._expiry_cluster(expiring_contracts),
+            self._settlement_drift(hours_to_expiry),
+            self._weekend_liquidity(as_of),
         ]
 
     def composite_tilt(
         self,
         as_of: datetime,
         btc_at_5d_high: bool = False,
+        expiring_contracts: int = 0,
+        hours_to_expiry: float | None = None,
     ) -> float:
         """Weighted average tilt across active effects, clamped to [-1, +1].
 
         Inactive effects contribute zero.  If no effects are active the
         composite is 0.0.
         """
-        effects = self.get_effects(as_of, btc_at_5d_high=btc_at_5d_high)
+        effects = self.get_effects(
+            as_of,
+            btc_at_5d_high=btc_at_5d_high,
+            expiring_contracts=expiring_contracts,
+            hours_to_expiry=hours_to_expiry,
+        )
         numerator = 0.0
         denominator = 0.0
         for e in effects:
@@ -331,3 +359,46 @@ class CalendarOverlay:
         # Active if within blackout window but NOT in the pre-drift zone
         active = hours is not None and hours <= blackout_hours and hours > pre_drift_hours
         return CalendarEffect(name="fomc_blackout", active=active, tilt=-0.1, weight=0.15)
+
+    # ------------------------------------------------------------------
+    # Prediction-market-specific effects (8-10)
+    # ------------------------------------------------------------------
+
+    def _expiry_cluster(self, expiring_contracts: int) -> CalendarEffect:
+        """Contract expiry clustering: heavy settlement days cause vol spike.
+
+        Active when ``expiring_contracts`` within the configured window
+        exceeds the cluster threshold.  Tilt is negative (reduce
+        exposure during clustered settlement volatility).
+        """
+        active = expiring_contracts >= self.config.expiry_cluster_threshold
+        return CalendarEffect(name="expiry_cluster", active=active, tilt=-0.3, weight=0.10)
+
+    def _settlement_drift(self, hours_to_expiry: float | None) -> CalendarEffect:
+        """Settlement day drift: contracts drift toward 0/100 in final hours.
+
+        Active when a held contract expires within ``settlement_drift_hours``.
+        The drift toward extreme values is reliable momentum — positive tilt.
+        Tilt scales linearly: stronger as expiry approaches.
+        """
+        active = (
+            hours_to_expiry is not None
+            and hours_to_expiry <= self.config.settlement_drift_hours
+        )
+        if active and hours_to_expiry is not None:
+            # Stronger as expiry nears: 0.2 at edge, 0.5 at expiry
+            progress = 1.0 - hours_to_expiry / self.config.settlement_drift_hours
+            tilt = 0.2 + 0.3 * progress
+        else:
+            tilt = 0.0
+        return CalendarEffect(name="settlement_drift", active=active, tilt=tilt, weight=0.10)
+
+    def _weekend_liquidity(self, as_of: datetime) -> CalendarEffect:
+        """Weekend liquidity decay: PM spreads widen on Sat/Sun.
+
+        Active on Saturday (weekday=5) and Sunday (weekday=6).  Negative
+        tilt reflects wider spreads and higher execution cost.
+        """
+        active = as_of.weekday() >= 5  # Saturday=5, Sunday=6
+        tilt = self.config.weekend_liquidity_penalty if active else 0.0
+        return CalendarEffect(name="weekend_liquidity", active=active, tilt=tilt, weight=0.10)

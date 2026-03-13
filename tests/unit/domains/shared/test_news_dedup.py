@@ -46,3 +46,45 @@ class TestJaccardDedup:
         assert "over" not in tokens
         assert "quick" in tokens
         assert "brown" in tokens
+
+    def test_on_new_event_callback_fires_for_new(self):
+        """Callback fires when text is NOT a duplicate."""
+        received: list[tuple[str, frozenset[str]]] = []
+
+        def cb(text: str, tokens: frozenset[str]) -> None:
+            received.append((text, tokens))
+
+        dedup = JaccardDedup(threshold=0.65, on_new_event=cb)
+        dedup.is_duplicate("BTC drops 5% after SEC ruling")
+        assert len(received) == 1
+        assert received[0][0] == "BTC drops 5% after SEC ruling"
+        assert isinstance(received[0][1], frozenset)
+
+    def test_on_new_event_callback_not_fired_for_duplicate(self):
+        """Callback does NOT fire when text IS a duplicate."""
+        received: list[tuple[str, frozenset[str]]] = []
+
+        def cb(text: str, tokens: frozenset[str]) -> None:
+            received.append((text, tokens))
+
+        dedup = JaccardDedup(threshold=0.65, on_new_event=cb)
+        dedup.is_duplicate("BTC drops 5% after SEC ruling")
+        dedup.is_duplicate("BTC drops 5% after SEC ruling")
+        assert len(received) == 1  # Only first call fires
+
+    def test_on_new_event_none_default(self):
+        """No callback by default — no error."""
+        dedup = JaccardDedup()
+        dedup.is_duplicate("Test headline")  # Should not raise
+
+    def test_callback_receives_correct_tokens(self):
+        """Tokens passed to callback match _tokenize output."""
+        received_tokens: list[frozenset[str]] = []
+
+        def cb(text: str, tokens: frozenset[str]) -> None:
+            received_tokens.append(tokens)
+
+        dedup = JaccardDedup(on_new_event=cb)
+        dedup.is_duplicate("Bitcoin crashes dramatically today")
+        expected = JaccardDedup._tokenize("Bitcoin crashes dramatically today")
+        assert received_tokens[0] == expected

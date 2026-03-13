@@ -222,6 +222,58 @@ class DataQualityMonitor:
             "worst_completeness": min(r.completeness for r in reports),
         }
 
+    # ---- event impact quality ------------------------------------------------
+
+    @staticmethod
+    def check_event_impact_quality(
+        tracker: Any,
+        *,
+        min_events: int = 10,
+        min_completeness: float = 0.80,
+    ) -> dict[str, Any]:
+        """Check quality of an EventImpactTracker's data.
+
+        Parameters
+        ----------
+        tracker : EventImpactTracker
+            The tracker instance to audit.
+        min_events : int
+            Minimum number of events required for a healthy rating.
+        min_completeness : float
+            Minimum fraction of events with all horizons filled.
+
+        Returns
+        -------
+        dict with keys: is_healthy, n_events, n_complete, completeness,
+        n_pending, issues.
+        """
+        summary = tracker.compute_summary()
+        issues: list[str] = []
+
+        if summary.n_events < min_events:
+            issues.append(
+                f"Too few events: {summary.n_events} < {min_events} minimum"
+            )
+
+        completeness = (
+            summary.n_complete / summary.n_events
+            if summary.n_events > 0
+            else 0.0
+        )
+        if summary.n_events >= min_events and completeness < min_completeness:
+            issues.append(
+                f"Low completeness: {completeness:.1%} < {min_completeness:.1%} threshold"
+            )
+
+        return {
+            "is_healthy": len(issues) == 0,
+            "n_events": summary.n_events,
+            "n_complete": summary.n_complete,
+            "completeness": completeness,
+            "n_pending": tracker.n_pending,
+            "issues": issues,
+        }
+
     # ---- exchange mismatch ------------------------------------------------
 
     @staticmethod

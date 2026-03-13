@@ -2,7 +2,7 @@
   "calendar-anomalies-in-prediction-markets": {
     "title": "Calendar Anomalies in Prediction Markets",
     "category": "strategy",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -207,7 +207,7 @@
   "label-horizon-optimization-for-financial-forecasting": {
     "title": "Label Horizon Optimization for Financial Forecasting",
     "category": "strategy",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
