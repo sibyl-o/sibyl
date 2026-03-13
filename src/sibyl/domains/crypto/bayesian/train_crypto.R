@@ -126,16 +126,26 @@ if (test_mode) {
   df <- data$df
   feature_names <- data$feature_names
 } else {
-  cat("Loading crypto training data...\n")
-  data <- load_crypto_data()
-  # NOTE: Full data pipeline integration requires the Python trainer to
-  # export a training CSV/parquet with features + outcome. For now the
-  # R script demonstrates the brms model specification. Run with --test
-  # for pipeline validation.
-  cat("Full data integration pending. Use --test for pipeline validation.\n")
-  data <- generate_synthetic_data(n = 500)
-  df <- data$df
-  feature_names <- data$feature_names
+  # Try exported parquet first (from scripts/export_crypto_bayesian_data.py)
+  bayesian_parquet <- "data/crypto/bayesian_training.parquet"
+  if (file.exists(bayesian_parquet)) {
+    cat(sprintf("Loading exported training data: %s\n", bayesian_parquet))
+    df <- read_parquet(bayesian_parquet)
+    feature_names <- setdiff(colnames(df), "outcome")
+    cat(sprintf("Loaded %d rows, %d features from parquet\n",
+                nrow(df), length(feature_names)))
+  } else {
+    # Fall back to features.json + BTC parquet (original path)
+    cat("Loading crypto training data...\n")
+    data <- load_crypto_data()
+    # load_crypto_data returns raw BTC prices + feature names but cannot
+    # extract features itself. Export parquet first:
+    #   python scripts/export_crypto_bayesian_data.py --model-dir models/crypto_v11
+    stop(
+      "Pre-exported training data not found at ", bayesian_parquet, "\n",
+      "Run: python scripts/export_crypto_bayesian_data.py --model-dir <model_dir>"
+    )
+  }
 }
 
 cat(sprintf("Training data: %d rows, %d features\n", nrow(df), length(feature_names)))
