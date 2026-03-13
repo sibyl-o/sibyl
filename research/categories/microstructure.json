@@ -356,7 +356,7 @@
   "prediction-market-lp-underwriting-economics": {
     "title": "Prediction Market LP Microstructure: Underwriting Not Market Making",
     "category": "microstructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": "P2",
     "effort": "medium",
     "ev_impact": "high",
@@ -380,8 +380,8 @@
     "notes_file": "",
     "proposed_at": "",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave7",
     "benchmark": null
   },
   "price-discovery-share": {

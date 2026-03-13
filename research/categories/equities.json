@@ -387,7 +387,7 @@
   "fundamental-momentum-interaction-features": {
     "title": "Fundamental-Momentum Interaction Features",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -409,8 +409,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998137+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave7",
     "benchmark": null
   },
   "gu-kelly-xiu-94-firm-characteristics": {
@@ -620,7 +620,7 @@
   "macro-factor-feature-engineering-via-fred-api": {
     "title": "Macro Factor Feature Engineering via FRED API",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -654,8 +654,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998204+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave7",
     "benchmark": null
   },
   "missing-value-handling-for-ml-portfolios": {
@@ -731,7 +731,7 @@
   "regularized-long-short-portfolio-with-transaction-costs": {
     "title": "Regularized Long-Short Portfolio with Transaction Costs",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",
@@ -759,8 +759,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998127+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave7",
     "benchmark": null
   },
   "sector-rotation-via-cross-sectional-momentum": {

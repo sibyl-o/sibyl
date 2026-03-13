@@ -207,7 +207,7 @@
   "conformal-prediction-for-gradient-boosted-trees": {
     "title": "Conformal Prediction for Gradient Boosted Trees",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium-high",
     "ev_impact": "significant",
@@ -239,8 +239,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:09:04.453690+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave7",
     "benchmark": null
   },
   "contextual-bandits": {

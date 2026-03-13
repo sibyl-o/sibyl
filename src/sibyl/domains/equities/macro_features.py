@@ -112,15 +112,23 @@ class MacroFeatureCalculator:
 
         # Regime flags
         if slope is not None:
-            dgs10_arr = self._history(macro_data.get("DGS10", pd.DataFrame()), ts, self.config.z_score_lookback)
-            dgs2_arr = self._history(macro_data.get("DGS2", pd.DataFrame()), ts, self.config.z_score_lookback)
+            lookback = self.config.z_score_lookback
+            dgs10_arr = self._history(
+                macro_data.get("DGS10", pd.DataFrame()), ts, lookback,
+            )
+            dgs2_arr = self._history(
+                macro_data.get("DGS2", pd.DataFrame()), ts, lookback,
+            )
             if dgs10_arr is not None and dgs2_arr is not None:
                 min_len = min(len(dgs10_arr), len(dgs2_arr))
                 slope_history = dgs10_arr[-min_len:] - dgs2_arr[-min_len:]
                 result.regime_flags["yield_curve"] = self.regime_indicator(slope, slope_history)
 
         if cs is not None:
-            cs_arr = self._history(macro_data.get("BAMLH0A0HYM2", pd.DataFrame()), ts, self.config.z_score_lookback)
+            cs_arr = self._history(
+                macro_data.get("BAMLH0A0HYM2", pd.DataFrame()),
+                ts, self.config.z_score_lookback,
+            )
             if cs_arr is not None:
                 result.regime_flags["credit"] = self.regime_indicator(cs, cs_arr)
 

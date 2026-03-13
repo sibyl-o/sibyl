@@ -290,7 +290,7 @@
   "fangraphs-sabermetric-feature-integration": {
     "title": "FanGraphs Sabermetric Feature Integration",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium-high",
     "ev_impact": "significant",
@@ -318,8 +318,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:02:19.388033+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave7",
     "benchmark": null
   },
   "gnn-intransitive-competitive-relationships": {
@@ -758,7 +758,7 @@
   "quantitative-sports-model-building-methodology": {
     "title": "Quantitative Sports Model Building Methodology",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium-high",
     "ev_impact": "significant",
@@ -794,14 +794,14 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:21:52.977747+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave7",
     "benchmark": null
   },
   "skill-adjusted-expected-goals-for-nhl": {
     "title": "Skill-Adjusted Expected Goals for NHL",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium-high",
     "ev_impact": "significant",
@@ -829,8 +829,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T16:03:33.491138+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-13",
+    "implemented_in_session": "wave7",
     "benchmark": null
   },
   "sos-adjusted-ordinal-regression-for-sports-prediction": {
