@@ -502,6 +502,9 @@ def create_strategy(
             longshot_edge_multiplier=strat_cfg.longshot_edge_multiplier,
             favorite_threshold_cents=strat_cfg.favorite_threshold_cents,
             favorite_edge_multiplier=strat_cfg.favorite_edge_multiplier,
+            # 7-bucket price regime edge multipliers
+            price_bucket_edges=strat_cfg.price_bucket_edges,
+            domain_price_bucket_overrides=strat_cfg.domain_price_bucket_overrides,
             # YES/NO asymmetry correction
             yes_lowprice_threshold_cents=strat_cfg.yes_lowprice_threshold_cents,
             yes_lowprice_edge_multiplier=strat_cfg.yes_lowprice_edge_multiplier,

@@ -1,5 +1,8 @@
 # Sibyl -- Crypto-Only Paper Trading Config
 # Usage: uv run sibyl run --paper --config configs/paper_crypto.toml --domain crypto
+#
+# Cost model: KALSHI_COSTS is hardcoded in factory.py create_strategy().
+# Edge gate runs on NET edge (gross - RT cost). No TOML override needed.
 
 paper_mode = true
 
@@ -16,21 +19,41 @@ enforce_position_limits = true
 
 [strategy.directional]
 enabled = true
-min_edge_cents = 8                 # Survive 4¢ round-trip + margin
+min_edge_cents = 8                 # NET edge after Kalshi variable fees + slippage
 max_contracts_per_signal = 100
 kelly_fraction_cap = 0.15
 use_meta_labeling = true
-min_meta_prob = 0.40
+min_meta_prob = 0.30               # Was 0.40 — accept more signals, cost model provides base protection
 prediction_cache_seconds = 60      # 1 min cache
 cooldown_seconds = 30              # Paper mode: 1 cycle cooldown
-# Correlation-aware Kelly
-group_kelly_cap = 0.12             # Max 12% per underlying
-portfolio_kelly_cap = 0.20         # Max 20% across all
+# Correlation-aware Kelly — relaxed for paper mode learning
+group_kelly_cap = 0.20             # Was 0.12 — allow larger per-underlying positions
+portfolio_kelly_cap = 0.30         # Was 0.20 — allow more total exposure in paper
 cross_group_correlation = 0.70     # BTC/ETH ~0.6-0.8
 # Wasserstein-Kelly DRO sizing
 use_wasserstein_kelly = true
 wasserstein_default_radius = 0.05
 wasserstein_min_radius = 0.01
+# Regime execution tactics: scale min_edge and Kelly by HMM regime
+use_regime_tactics = true
+bull_min_edge_mult = 1.25          # Require more edge in bull (overconfidence trap)
+neutral_min_edge_mult = 1.0
+bear_min_edge_mult = 0.75          # Accept less edge in bear (value opportunities)
+bull_kelly_scale = 0.8
+neutral_kelly_scale = 1.0
+bear_kelly_scale = 0.6
+
+# Crypto-specific price bucket multipliers: reduced from code defaults.
+# Cost model already deducts RT fees (~3-5.5¢), so aggressive bucket
+# multipliers cause redundant filtering. These halve the longshot penalties.
+[strategy.directional.price_bucket_edges]
+"0-5" = 2.5      # Was 4.0 — extreme longshots still penalized but tradeable
+"5-15" = 1.5     # Was 2.2 — longshots: cost model provides base protection
+"15-30" = 1.2    # Was 1.4 — low-mid
+"30-70" = 1.0    # Mid-range: standard
+"70-85" = 0.6    # Favorites: structurally underpriced
+"85-95" = 0.8    # Strong favorites
+"95-100" = 1.5   # Near-certainties: wide spreads
 
 [monitoring]
 log_trades = true
@@ -38,7 +61,7 @@ log_dir = "logs/trading"
 
 [domains.crypto]
 enabled = true
-model_dir = "models/crypto_v6"
+model_dir = "models/crypto_v11"    # Was crypto_v6 — stale experimental model
 price_interval = "1h"
 
 [trader]

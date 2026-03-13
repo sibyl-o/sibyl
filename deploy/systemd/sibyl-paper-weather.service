@@ -1,0 +1,36 @@
+[Unit]
+Description=Sibyl weather paper trader (ForecastEx GFS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/opt/sibyl/current
+ExecStart=/opt/sibyl/current/.venv/bin/python scripts/paper_weather_fx.py \
+    --model-dir models/weather_v2 \
+    --horizon 7 \
+    --min-edge 5.0 \
+    --poll-interval 1800
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=30
+RestartMaxDelaySec=300
+RestartSteps=5
+MemoryMax=1G
+CPUWeight=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/sibyl/shared/logs /opt/sibyl/shared/data /opt/sibyl/shared/models
+ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-paper-weather
+
+[Install]
+WantedBy=multi-user.target
