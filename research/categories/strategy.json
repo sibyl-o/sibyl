@@ -38,7 +38,7 @@
   "cross-asset-tail-convexity-score": {
     "title": "Cross-Asset Tail Convexity Score (Tail Richness Ratio Screening)",
     "category": "strategy",
-    "status": "proposed",
+    "status": "implemented",
     "priority": "P2",
     "effort": "medium",
     "ev_impact": "high",

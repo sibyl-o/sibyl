@@ -898,7 +898,7 @@
   "walk-forward-analysis-oos-protocol": {
     "title": "Walk-Forward Analysis OOS Protocol",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",

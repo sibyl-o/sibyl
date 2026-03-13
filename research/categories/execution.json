@@ -615,7 +615,7 @@
   "friction-aware-regime-kelly-sizing": {
     "title": "Friction-Aware Regime Kelly Sizing (cost-adjusted + ATR exits)",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "medium",

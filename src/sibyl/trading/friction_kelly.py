@@ -102,7 +102,8 @@ class FrictionKellyDamper:
             return 1.0
         if spread_cents >= cfg.spread_heavy_cents:
             return cfg.spread_min_damper
-        frac = (spread_cents - cfg.spread_base_cents) / (cfg.spread_heavy_cents - cfg.spread_base_cents)
+        span = cfg.spread_heavy_cents - cfg.spread_base_cents
+        frac = (spread_cents - cfg.spread_base_cents) / span
         return max(cfg.spread_min_damper, 1.0 - frac * (1.0 - cfg.spread_min_damper))
 
     def _fill_damper(self, fill_probability: float | None) -> float:
@@ -134,5 +135,6 @@ class FrictionKellyDamper:
             return 1.0
         if impact_bps >= cfg.impact_heavy_bps:
             return 0.20
-        frac = (impact_bps - cfg.impact_bps_per_lot) / (cfg.impact_heavy_bps - cfg.impact_bps_per_lot)
+        span = cfg.impact_heavy_bps - cfg.impact_bps_per_lot
+        frac = (impact_bps - cfg.impact_bps_per_lot) / span
         return max(0.20, 1.0 - frac * 0.80)

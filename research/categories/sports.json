@@ -118,7 +118,7 @@
   "closing-line-value-as-skill-signal": {
     "title": "Closing Line Value as Skill Signal",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium",
     "ev_impact": "significant",

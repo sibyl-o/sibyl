@@ -2,7 +2,7 @@
   "autonomy-level-supervisor-gates": {
     "title": "Anthropic Agent Autonomy Measurement Framework for Supervisor",
     "category": "infrastructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -114,7 +114,7 @@
   "pandas-3.0-cow-migration": {
     "title": "Pandas 3.0 Copy-on-Write Migration Audit",
     "category": "infrastructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium-high",
     "ev_impact": "moderate",

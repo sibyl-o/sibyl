@@ -168,10 +168,14 @@ class CLVTracker:
             "threshold": cfg.negative_clv_threshold,
         }
 
-    def get_records(self, *, domain: str | None = None, last_n: int | None = None) -> list[CLVRecord]:
+    def get_records(
+        self, *, domain: str | None = None, last_n: int | None = None,
+    ) -> list[CLVRecord]:
         return self._filter_records(domain=domain, last_n=last_n)
 
-    def _filter_records(self, *, domain: str | None = None, last_n: int | None = None) -> list[CLVRecord]:
+    def _filter_records(
+        self, *, domain: str | None = None, last_n: int | None = None,
+    ) -> list[CLVRecord]:
         records = self._records
         if domain is not None:
             records = [r for r in records if r.domain == domain]
