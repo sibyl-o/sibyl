@@ -161,6 +161,7 @@ class ArchitectDaemon:
         rows = self._knowledge_graph.ingest_snapshot(snapshot)
         result["domains_scanned"] = list(snapshot.domains.keys())
         result["rows_ingested"] = rows
+        result["snapshot"] = snapshot
 
         # 2. Deterministic checks (wraps existing watcher)
         if self._watcher is not None:
@@ -322,24 +323,41 @@ class ArchitectDaemon:
                 if emergencies:
                     console.print(f"[red]Emergencies: {emergencies}[/]")
 
-                # Domain metrics table
-                dm = ws.get("domain_metrics", {})
-                if dm:
-                    table = Table(title="Domain Metrics")
-                    table.add_column("Domain")
-                    table.add_column("Equity", justify="right")
-                    table.add_column("Drawdown", justify="right")
-                    table.add_column("Trades", justify="right")
-                    table.add_column("Win Rate", justify="right")
-                    for domain, metrics in dm.items():
-                        table.add_row(
-                            domain,
-                            f"${metrics.get('equity_cents', 0) / 100:.0f}",
-                            f"{metrics.get('drawdown_pct', 0):.1%}",
-                            str(metrics.get("trade_count", 0)),
-                            f"{metrics.get('win_rate', 0):.1%}",
-                        )
-                    console.print(table)
+            # Domain metrics table (from snapshot — richer than watcher dict)
+            snapshot = result.get("snapshot")
+            if snapshot and snapshot.domains:
+                table = Table(title="Domain Metrics")
+                table.add_column("Domain")
+                table.add_column("Equity", justify="right")
+                table.add_column("Drawdown", justify="right")
+                table.add_column("Trades", justify="right")
+                table.add_column("Win Rate", justify="right")
+                table.add_column("Unreal P&L", justify="right")
+                table.add_column("Positions", justify="right")
+                for name, ds in sorted(snapshot.domains.items()):
+                    # Show N/A for win rate when all trades are unsettled
+                    if ds.trade_count > 0 and ds.winning_trades == 0 and ds.n_positions > 0:
+                        wr_str = "[dim]N/A[/]"
+                    else:
+                        wr_str = f"{ds.win_rate:.1%}"
+                    # Color unrealized P&L
+                    upnl = ds.unrealized_pnl_cents
+                    if upnl > 0:
+                        upnl_str = f"[green]+${upnl / 100:.0f}[/]"
+                    elif upnl < 0:
+                        upnl_str = f"[red]-${abs(upnl) / 100:.0f}[/]"
+                    else:
+                        upnl_str = "$0"
+                    table.add_row(
+                        name,
+                        f"${ds.equity_cents / 100:.0f}",
+                        f"{ds.drawdown_pct:.1%}",
+                        str(ds.trade_count),
+                        wr_str,
+                        upnl_str,
+                        str(ds.n_positions),
+                    )
+                console.print(table)
 
             # Cross-domain
             cross = result.get("cross_domain", {})

@@ -48,6 +48,8 @@ class DomainSnapshot:
     winning_trades: int = 0
     win_rate: float = 0.0
     n_positions: int = 0
+    realized_pnl_cents: int = 0
+    unrealized_pnl_cents: int = 0
     kill_switch: bool = False
     state_files: list[str] = field(default_factory=list)
 
@@ -150,6 +152,7 @@ class StateCollector:
         initial = data.get("initial_equity_cents", 100_000)
         cash = data.get("cash_cents", initial)
         unrealized = data.get("unrealized_pnl_cents", 0)
+        realized = data.get("realized_pnl_cents", 0)
         equity = cash + unrealized
         trade_count = data.get("trade_count", 0)
         winning = data.get("winning_trades", 0)
@@ -169,6 +172,8 @@ class StateCollector:
             existing.trade_count += trade_count
             existing.winning_trades += winning
             existing.n_positions += len(positions)
+            existing.realized_pnl_cents += realized
+            existing.unrealized_pnl_cents += unrealized
             existing.kill_switch = existing.kill_switch or kill_switch
             existing.state_files.append(filename)
         else:
@@ -181,6 +186,8 @@ class StateCollector:
                 winning_trades=winning,
                 win_rate=win_rate,
                 n_positions=len(positions),
+                realized_pnl_cents=realized,
+                unrealized_pnl_cents=unrealized,
                 kill_switch=kill_switch,
                 state_files=[filename],
             )

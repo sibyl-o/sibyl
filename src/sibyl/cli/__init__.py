@@ -5200,7 +5200,10 @@ def architect(
     """
     import asyncio
 
-    import tomli
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib  # type: ignore[no-redef]
 
     from sibyl.architect.config import ArchitectConfig
     from sibyl.architect.daemon import ArchitectDaemon
@@ -5210,7 +5213,7 @@ def architect(
     config_file = Path(config_path)
     if config_file.exists():
         with config_file.open("rb") as f:
-            toml_data = tomli.load(f)
+            toml_data = tomllib.load(f)
         arch_section = toml_data.get("architect", {})
         if arch_section:
             cfg = ArchitectConfig.from_dict(dict(arch_section))
