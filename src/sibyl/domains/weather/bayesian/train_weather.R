@@ -134,12 +134,19 @@ cat(sprintf("\nModel saved to %s\n", file.path(output_dir, "brms_weather_bias.rd
 # -- Export posterior draws --------------------------------------------------
 # Delegate to export_posterior.R for clean JSON artifact generation
 
-export_script <- file.path(dirname(data_path), "..", "src", "sibyl", "domains",
-                           "weather", "bayesian", "export_posterior.R")
-# Fallback: look in the same directory as this script
+# Try multiple paths to find export_posterior.R
+export_script <- "src/sibyl/domains/weather/bayesian/export_posterior.R"
 if (!file.exists(export_script)) {
-  export_script <- file.path(dirname(sys.frame(1)$ofile %||% "."),
-                             "export_posterior.R")
+  # Fallback: same directory as this script
+  this_dir <- tryCatch(
+    dirname(sys.frame(1)$ofile),
+    error = function(e) dirname(commandArgs(trailingOnly = FALSE)[
+      grep("--file=", commandArgs(trailingOnly = FALSE))])
+  )
+  if (!is.null(this_dir) && nchar(this_dir) > 0) {
+    this_dir <- sub("^--file=", "", this_dir)
+    export_script <- file.path(this_dir, "export_posterior.R")
+  }
 }
 
 if (file.exists(export_script)) {

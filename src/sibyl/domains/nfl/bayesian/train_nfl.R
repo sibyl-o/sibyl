@@ -53,14 +53,14 @@ SELECT
     g.home_team,
     g.away_team,
     CASE WHEN g.home_score > g.away_score THEN 1 ELSE 0 END AS win,
-    COALESCE(g.spread_line, 0) AS spread_diff,
+    COALESCE(g.spread_close, 0) AS spread_diff,
     COALESCE(
         EXTRACT(EPOCH FROM g.kickoff - LAG(g.kickoff) OVER (
             PARTITION BY g.home_team ORDER BY g.season, g.week
         )) / 86400.0,
         7.0
     ) AS rest_days,
-    COALESCE(hil.injury_load, 0) AS injury_load
+    COALESCE(hil.injury_severity_index, 0) AS injury_load
 FROM games g
 LEFT JOIN team_injury_load hil
     ON g.season = hil.season
@@ -137,6 +137,10 @@ fit <- brm(
 
 cat("Model fitted.\n")
 
+# Save model to disk
+saveRDS(fit, file.path(output_dir, "brms_nfl_bias.rds"))
+cat(sprintf("Model saved to %s\n", file.path(output_dir, "brms_nfl_bias.rds")))
+
 # -- Diagnostics ---------------------------------------------------------------
 
 cat("\n=== Model Summary ===\n")
@@ -154,7 +158,19 @@ cat(sprintf("LOO-ELPD: %.2f (SE: %.2f)\n",
 # -- Export Posterior ----------------------------------------------------------
 
 cat("\nExporting posterior draws...\n")
-source(file.path(dirname(sys.frame(1)$ofile %||% "."), "export_posterior.R"))
+# Try multiple paths to find export_posterior.R
+export_script <- "src/sibyl/domains/nfl/bayesian/export_posterior.R"
+if (!file.exists(export_script)) {
+  this_dir <- tryCatch(
+    dirname(sys.frame(1)$ofile),
+    error = function(e) {
+      f <- grep("--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+      if (length(f) > 0) dirname(sub("^--file=", "", f[1])) else "."
+    }
+  )
+  export_script <- file.path(this_dir, "export_posterior.R")
+}
+source(export_script)
 export_posterior(fit, output_dir, scaling)
 
 cat("\nDone. Artifacts saved to:", output_dir, "\n")

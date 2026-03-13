@@ -391,8 +391,7 @@ prepare_stan_data <- function(data) {
 # --- Model fitting with cmdstanr ---
 fit_model <- function(stan_data) {
   # Locate Stan model file
-  script_dir <- dirname(sys.frame(1)$ofile %||% ".")
-  stan_file <- file.path(script_dir, "mlb_hierarchical.stan")
+  stan_file <- "src/sibyl/domains/mlb/bayesian/mlb_hierarchical.stan"
 
   if (!file.exists(stan_file)) {
     # Try relative to working directory
@@ -500,7 +499,23 @@ if (max(rhat_vals) > 1.01) {
 
 # Export posterior
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
-source(file.path(dirname(sys.frame(1)$ofile %||% "."), "export_posterior.R"))
+# Save CmdStan fit object
+fit$save_object(file.path(output_dir, "cmdstan_mlb_fit.rds"))
+cat(sprintf("Model saved to %s\n", file.path(output_dir, "cmdstan_mlb_fit.rds")))
+
+# Try multiple paths to find export_posterior.R
+export_script <- "src/sibyl/domains/mlb/bayesian/export_posterior.R"
+if (!file.exists(export_script)) {
+  this_dir <- tryCatch(
+    dirname(sys.frame(1)$ofile),
+    error = function(e) {
+      f <- grep("--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+      if (length(f) > 0) dirname(sub("^--file=", "", f[1])) else "."
+    }
+  )
+  export_script <- file.path(this_dir, "export_posterior.R")
+}
+source(export_script)
 export_mlb_posterior(fit, output_dir, ROLLING_FEATURES, stan_data)
 
 cat("\nDone! Artifacts saved to: ", output_dir, "\n")

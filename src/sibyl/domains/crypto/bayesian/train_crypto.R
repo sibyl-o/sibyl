@@ -202,6 +202,10 @@ fit <- brm(
 
 cat("Model fitted.\n\n")
 
+# Save model to disk
+saveRDS(fit, file.path(output_dir, "brms_crypto_bias.rds"))
+cat(sprintf("Model saved to %s\n\n", file.path(output_dir, "brms_crypto_bias.rds")))
+
 # -- Diagnostics ---------------------------------------------------------------
 
 cat("=== Model Summary ===\n")
@@ -222,7 +226,20 @@ tryCatch({
 # -- Export Posterior -----------------------------------------------------------
 
 cat("\nExporting posterior draws...\n")
-source(file.path(dirname(sys.frame(1)$ofile %||% "."), "export_posterior.R"))
+# Try multiple paths to find export_posterior.R
+export_script <- "src/sibyl/domains/crypto/bayesian/export_posterior.R"
+if (!file.exists(export_script)) {
+  # Fallback: same directory as this script
+  this_dir <- tryCatch(
+    dirname(sys.frame(1)$ofile),
+    error = function(e) {
+      f <- grep("--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+      if (length(f) > 0) dirname(sub("^--file=", "", f[1])) else "."
+    }
+  )
+  export_script <- file.path(this_dir, "export_posterior.R")
+}
+source(export_script)
 export_crypto_posterior(fit, output_dir, feature_names, scaling)
 
 cat("\nDone. Artifacts saved to:", output_dir, "\n")

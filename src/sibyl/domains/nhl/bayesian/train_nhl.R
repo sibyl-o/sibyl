@@ -133,6 +133,27 @@ build_feature_matrix <- function(nhl_data) {
   games$game_date <- as.Date(games$game_date)
   games <- games[order(games$season, games$game_date), ]
   games$home_win <- as.integer(games$home_score > games$away_score)
+
+  # Assign starting goalies -- if per-game starter IDs are missing,
+  # use the team's primary starter (most games_started) that season
+  if (all(is.na(games$home_starter_id))) {
+    cat("  Per-game starter IDs not available, using season-primary goalies...\n")
+    goalies <- nhl_data$goalies
+    # Pre-allocate as integer to avoid logical coercion from all-NA columns
+    games$home_starter_id <- as.integer(games$home_starter_id)
+    games$away_starter_id <- as.integer(games$away_starter_id)
+    for (i in seq_len(nrow(games))) {
+      s <- games$season[i]
+      ht <- games$home_team[i]
+      at <- games$away_team[i]
+      hg <- goalies[goalies$season == s & goalies$team == ht, ]
+      ag <- goalies[goalies$season == s & goalies$team == at, ]
+      if (nrow(hg) > 0) games$home_starter_id[i] <- as.integer(hg$player_id[which.max(hg$games_started)])
+      if (nrow(ag) > 0) games$away_starter_id[i] <- as.integer(ag$player_id[which.max(ag$games_started)])
+    }
+  }
+
+  # Set goalie columns AFTER assignment
   games$goalie_home <- as.character(games$home_starter_id)
   games$goalie_away <- as.character(games$away_starter_id)
 
@@ -371,7 +392,18 @@ fit_model <- function(df) {
 
 # --- Export ---
 export_posterior_from_fit <- function(fit, output_dir) {
-  source(file.path(dirname(sys.frame(1)$ofile %||% "."), "export_posterior.R"))
+  export_script <- "src/sibyl/domains/nhl/bayesian/export_posterior.R"
+  if (!file.exists(export_script)) {
+    this_dir <- tryCatch(
+      dirname(sys.frame(1)$ofile),
+      error = function(e) {
+        f <- grep("--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+        if (length(f) > 0) dirname(sub("^--file=", "", f[1])) else "."
+      }
+    )
+    export_script <- file.path(this_dir, "export_posterior.R")
+  }
+  source(export_script)
   export_nhl_posterior(fit, output_dir, FEATURE_NAMES)
 }
 
@@ -405,8 +437,12 @@ fit <- fit_model(df)
 cat("\n--- Model Summary ---\n")
 print(summary(fit))
 
-# Export
+# Save model
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+saveRDS(fit, file.path(output_dir, "brms_nhl_fit.rds"))
+cat(sprintf("Model saved to %s\n", file.path(output_dir, "brms_nhl_fit.rds")))
+
+# Export
 export_posterior_from_fit(fit, output_dir)
 
 cat("\nDone! Artifact saved to: ", output_dir, "\n")

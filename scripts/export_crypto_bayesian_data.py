@@ -53,7 +53,7 @@ def export_bayesian_data(
     )
 
     print("Generating labeled training samples (this may take a few minutes)...")
-    samples_df = trainer._generate_labeled_samples(
+    samples_df = trainer._generate_samples(
         assets=["BTC", "ETH"],
         strike_pcts=[1.0],
         expiry_days=[1],
