@@ -51,7 +51,7 @@ _TRAIN_COMMANDS: dict[str, list[str]] = {
     "weather": ["uv", "run", "sibyl", "train", "weather"],
     "equities": ["uv", "run", "sibyl", "train", "equities"],
     # Economics uses Bayesian recalibration, not XGBoost retrain
-    "economics": ["uv", "run", "sibyl", "train", "economics"],
+    "economics": ["uv", "run", "sibyl", "train", "economics", "--bayesian"],
 }
 
 

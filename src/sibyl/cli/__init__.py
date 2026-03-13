@@ -1067,7 +1067,7 @@ def db(
 @app.command()
 def train(
     domain: str = typer.Argument(
-        "nfl", help="Domain to train (nfl, crypto, mlb, nhl, weather, equities)"
+        "nfl", help="Domain to train (nfl, crypto, mlb, nhl, weather, equities, economics)"
     ),
     seasons: str = typer.Option("2022,2023,2024", help="Comma-separated training seasons (NFL)"),
     val_season: int = typer.Option(2025, help="Validation season/year (temporal holdout)"),
@@ -1231,8 +1231,31 @@ def train(
         "--feature-allowlist-file",
         help="Path to feature allowlist file (equities, one feature per line)",
     ),
+    bayesian: bool = typer.Option(
+        False,
+        "--bayesian",
+        help="Train Bayesian expert via R/Stan (requires R + cmdstanr)",
+    ),
+    bayesian_test: bool = typer.Option(
+        False,
+        "--bayesian-test",
+        help="Run Bayesian training in test mode (synthetic data, fast)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
+    # --bayesian-test implies --bayesian
+    if bayesian_test:
+        bayesian = True
+
+    # Economics is Bayesian-only (no XGBoost model)
+    if domain == "economics":
+        if not bayesian:
+            console.print("[yellow]Economics only supports --bayesian training[/]")
+            console.print("Usage: sibyl train economics --bayesian")
+            raise typer.Exit(1)
+        _train_bayesian("economics", output_dir=output, test_mode=bayesian_test)
+        return
+
     if domain == "crypto":
         _train_crypto(
             val_year=val_season,
@@ -1270,6 +1293,8 @@ def train(
             nan_filter=nan_filter,
             use_consensus=use_consensus,
         )
+        if bayesian:
+            _train_bayesian("crypto", output_dir=output, test_mode=bayesian_test)
         return
 
     if domain == "mlb":
@@ -1281,6 +1306,8 @@ def train(
             experiment=experiment,
             tune=tune,
         )
+        if bayesian:
+            _train_bayesian("mlb", output_dir=output, test_mode=bayesian_test)
         return
 
     if domain == "nhl":
@@ -1292,10 +1319,14 @@ def train(
             experiment=experiment,
             tune=tune,
         )
+        if bayesian:
+            _train_bayesian("nhl", output_dir=output, test_mode=bayesian_test)
         return
 
     if domain == "weather":
         _train_weather(output=output, xgboost=tune, tune=tune)
+        if bayesian:
+            _train_bayesian("weather", output_dir=output, test_mode=bayesian_test)
         return
 
     if domain == "equities":
@@ -1306,10 +1337,12 @@ def train(
             universe_file=universe_file,
             feature_allowlist_file=feature_allowlist_file,
         )
+        if bayesian:
+            _train_bayesian("equities", output_dir=output, test_mode=bayesian_test)
         return
 
     if domain != "nfl":
-        valid = "nfl, crypto, mlb, nhl, weather, equities"
+        valid = "nfl, crypto, mlb, nhl, weather, equities, economics"
         console.print(f"[red]Unknown domain: {domain}. Valid: {valid}[/]")
         raise typer.Exit(1)
 
@@ -1416,6 +1449,213 @@ def train(
 
     # Auto-register in model registry
     _auto_register_model(output_dir, "nfl", metrics)
+
+    if bayesian:
+        _train_bayesian("nfl", output_dir=output, test_mode=bayesian_test)
+
+
+# -- Bayesian R/Stan training dispatch ----------------------------------------
+
+# Per-domain R script resolution and CLI arg conventions
+_BAYESIAN_SCRIPTS: dict[str, dict[str, Any]] = {
+    "nfl": {
+        "script": "train_nfl.R",
+        "arg_style": "positional",  # Rscript train_nfl.R <output_dir>
+        "has_test": False,
+    },
+    "crypto": {
+        "script": "train_crypto.R",
+        "arg_style": "positional",  # Rscript train_crypto.R <output_dir> [--test]
+        "has_test": True,
+    },
+    "mlb": {
+        "script": "train_mlb.R",
+        "arg_style": "named",  # --output <dir> [--test]
+        "has_test": True,
+    },
+    "nhl": {
+        "script": "train_nhl.R",
+        "arg_style": "named",
+        "has_test": True,
+    },
+    "weather": {
+        "script": "train_weather.R",
+        "arg_style": "weather",  # --data <csv> --output <dir>
+        "has_test": False,
+    },
+    "equities": {
+        "script": "train_equities_bayesian.R",
+        "arg_style": "named",
+        "has_test": True,
+    },
+    "economics": {
+        "script": "train_economics_v3.R",
+        "arg_style": "named",
+        "has_test": True,
+    },
+}
+
+_BAYESIAN_DEFAULT_OUTPUTS: dict[str, str] = {
+    "nfl": "models/nfl_bayesian_v1/bayesian",
+    "crypto": "models/crypto_bayesian_v1/bayesian",
+    "mlb": "models/mlb_bayesian_v1/bayesian",
+    "nhl": "models/nhl_bayesian_v1/bayesian",
+    "weather": "models/weather_bayesian_v1/bayesian",
+    "equities": "models/equities_bayesian_v1/bayesian",
+    "economics": "models/economics_bayesian_v3/bayesian",
+}
+
+
+def _train_bayesian(
+    domain: str,
+    output_dir: str | None = None,
+    test_mode: bool = False,
+) -> None:
+    """Train a Bayesian expert via R/Stan subprocess.
+
+    Resolves the domain-specific R script, builds the command with the
+    correct arg convention, runs it, and validates the posterior.json output.
+    """
+    import subprocess
+
+    spec = _BAYESIAN_SCRIPTS.get(domain)
+    if spec is None:
+        console.print(f"[red]No Bayesian training script for domain '{domain}'[/]")
+        raise typer.Exit(1)
+
+    # Resolve script path
+    script_dir = Path(__file__).resolve().parent.parent / "domains" / domain / "bayesian"
+    script_path = script_dir / spec["script"]
+    if not script_path.exists():
+        console.print(f"[red]R script not found: {script_path}[/]")
+        raise typer.Exit(1)
+
+    # Resolve output directory
+    out = output_dir or _BAYESIAN_DEFAULT_OUTPUTS[domain]
+    # For non-economics domains with XGBoost + Bayesian, nest under bayesian/
+    if output_dir and not output_dir.endswith("/bayesian"):
+        out = str(Path(output_dir) / "bayesian")
+
+    # Build command based on arg convention
+    cmd: list[str] = ["Rscript", str(script_path)]
+    arg_style = spec["arg_style"]
+
+    if arg_style == "positional":
+        cmd.append(out)
+    elif arg_style == "named":
+        cmd.extend(["--output", out])
+    elif arg_style == "weather":
+        data_path = "data/weather/training_residuals.csv"
+        if test_mode:
+            # Generate minimal synthetic CSV for smoke test
+            _generate_weather_test_csv(data_path)
+        elif not Path(data_path).exists():
+            console.print(
+                f"[red]Weather training data not found: {data_path}[/]\n"
+                "Run: python scripts/generate_weather_residuals.py"
+            )
+            raise typer.Exit(1)
+        cmd.extend(["--data", data_path, "--output", out])
+
+    if test_mode and spec["has_test"]:
+        cmd.append("--test")
+
+    console.print(f"[bold green]Sibyl Train[/] -- {domain.upper()} Bayesian expert (R/Stan)")
+    console.print(f"  Script:   [cyan]{script_path.name}[/]")
+    console.print(f"  Output:   [cyan]{out}[/]")
+    console.print(f"  Test:     [cyan]{test_mode}[/]")
+    console.print(f"  Command:  [dim]{' '.join(cmd)}[/]")
+    console.print()
+
+    # Run R subprocess
+    try:
+        subprocess.run(
+            cmd,
+            check=True,
+            capture_output=False,
+            timeout=7200,  # 2 hours max for MCMC
+        )
+    except FileNotFoundError:
+        console.print(
+            "[red]Rscript not found. Install R:[/]\n"
+            "  pacman -S r\n"
+            '  Rscript -e "renv::restore()"\n'
+            '  Rscript -e "cmdstanr::install_cmdstan()"'
+        )
+        raise typer.Exit(1)
+    except subprocess.CalledProcessError as e:
+        console.print(f"[red]Bayesian training failed (exit {e.returncode})[/]")
+        raise typer.Exit(1) from e
+    except subprocess.TimeoutExpired:
+        console.print("[red]Bayesian training timed out (2h limit)[/]")
+        raise typer.Exit(1)
+
+    # Validate output
+    posterior_path = Path(out) / "posterior.json"
+    if not posterior_path.exists():
+        console.print(f"[yellow]Warning: posterior.json not found at {posterior_path}[/]")
+        console.print("[yellow]Training may have succeeded but export step was skipped.[/]")
+        return
+
+    posterior = json.loads(posterior_path.read_text())
+    diagnostics = posterior.get("diagnostics", {})
+    max_rhat = diagnostics.get("max_rhat", float("inf"))
+    min_ess = diagnostics.get("min_ess_bulk", 0)
+    n_draws = posterior.get("n_draws", 0)
+    n_features = len(posterior.get("feature_names", []))
+
+    # Validate convergence
+    if max_rhat > 1.01:
+        console.print(f"[red]Convergence check FAILED: max Rhat = {max_rhat:.4f} > 1.01[/]")
+        console.print("[red]Model may not have converged. Inspect diagnostics.[/]")
+    else:
+        console.print(f"[green]Convergence OK: max Rhat = {max_rhat:.4f}[/]")
+
+    # Summary table
+    table = Table(title=f"{domain.upper()} Bayesian Training Summary")
+    table.add_column("Metric", style="cyan")
+    table.add_column("Value", justify="right")
+    table.add_row("Max Rhat", f"{max_rhat:.4f}")
+    table.add_row("Min ESS (bulk)", str(min_ess))
+    table.add_row("Draws", str(n_draws))
+    table.add_row("Features", str(n_features))
+    table.add_row("Output", out)
+    console.print(table)
+
+
+def _generate_weather_test_csv(path: str) -> None:
+    """Generate a minimal synthetic weather CSV for --bayesian-test smoke tests."""
+    import csv
+
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    cities = ["NYC", "LAX", "ORD", "DFW"]
+    seasons = ["winter", "summer"]
+    rows = []
+    import random
+
+    rng = random.Random(42)
+    for city in cities:
+        bias = {"NYC": 1.5, "LAX": -0.5, "ORD": 2.0, "DFW": -1.0}[city]
+        for season in seasons:
+            seasonal = 1.0 if season == "summer" else -0.5
+            for _ in range(25):
+                forecast = rng.gauss(70.0, 15.0)
+                observed = forecast - bias - seasonal + rng.gauss(0, 2.0)
+                rows.append(
+                    {
+                        "city": city,
+                        "season": season,
+                        "forecast_temp": round(forecast, 1),
+                        "observed_temp": round(observed, 1),
+                    }
+                )
+
+    with open(path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["city", "season", "forecast_temp", "observed_temp"])
+        writer.writeheader()
+        writer.writerows(rows)
+
+    console.print(f"[dim]Generated synthetic weather CSV: {path} ({len(rows)} rows)[/]")
 
 
 def _train_crypto(
