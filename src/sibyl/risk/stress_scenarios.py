@@ -1,0 +1,432 @@
+"""Multi-asset stress scenario generator.
+
+Generates correlated stress scenarios via three methods:
+    1. **Historical replay** — selects worst N-day windows from observed returns.
+    2. **Gaussian copula** — fits rank correlations, stresses them toward 1,
+       then generates synthetic correlated returns via empirical marginals.
+    3. **Tail scenarios** — isolates extreme loss days and amplifies them.
+
+Used by risk management to estimate portfolio drawdowns under adverse conditions
+and to size positions conservatively when tail risk is elevated.
+
+References:
+    Embrechts, McNeil & Straumann (2002). "Correlation and dependence in
+    risk management: properties and pitfalls."
+    Cherubini, Luciano & Vecchiato (2004). "Copula Methods in Finance."
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+# Known historical crisis approximate window sizes (trading days).
+# Used as fallback window lengths when replaying named events.
+_HISTORICAL_WINDOWS: dict[str, int] = {
+    "covid": 20,
+    "gfc": 30,
+    "dot_com": 25,
+}
+
+
+@dataclass(frozen=True)
+class StressConfig:
+    """Configuration for the stress scenario generator."""
+
+    n_scenarios: int = 1000
+    tail_percentile: float = 0.01  # 1 % tail
+    correlation_stress: float = 0.5  # blend toward perfect correlation
+    historical_events: tuple[str, ...] = ("covid", "gfc", "dot_com")
+    generator: str = "copula"  # "copula", "historical", "tail"
+
+    def __post_init__(self) -> None:
+        if self.n_scenarios < 1:
+            raise ValueError(f"n_scenarios must be >= 1, got {self.n_scenarios}")
+        if not (0.0 < self.tail_percentile < 1.0):
+            raise ValueError(
+                f"tail_percentile must be in (0, 1), got {self.tail_percentile}"
+            )
+        if not (0.0 <= self.correlation_stress <= 1.0):
+            raise ValueError(
+                f"correlation_stress must be in [0, 1], got {self.correlation_stress}"
+            )
+
+
+@dataclass
+class StressScenario:
+    """A single stress scenario with per-asset returns and metadata."""
+
+    returns: np.ndarray  # (n_assets,) stressed return vector
+    probability: float
+    scenario_type: str  # "historical", "synthetic", "tail"
+    severity: float  # 0-1 severity score
+    label: str
+
+    def __post_init__(self) -> None:
+        self.severity = float(np.clip(self.severity, 0.0, 1.0))
+
+
+class StressScenarioGenerator:
+    """Generate correlated multi-asset stress scenarios.
+
+    Example::
+
+        gen = StressScenarioGenerator(StressConfig(n_scenarios=500))
+        scenarios = gen.generate(historical_returns, asset_names)
+        impact = gen.portfolio_impact(scenarios, weights={"BTC": 0.6, "ETH": 0.4})
+    """
+
+    def __init__(self, config: StressConfig | None = None) -> None:
+        self.config = config or StressConfig()
+        self._rng = np.random.default_rng(42)
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def generate(
+        self,
+        historical_returns: np.ndarray,
+        asset_names: list[str],
+    ) -> list[StressScenario]:
+        """Generate stress scenarios using the configured method.
+
+        Args:
+            historical_returns: (n_days, n_assets) matrix of daily returns.
+            asset_names: Asset name for each column.
+
+        Returns:
+            List of :class:`StressScenario` instances.
+        """
+        if historical_returns.size == 0:
+            return []
+
+        returns = np.asarray(historical_returns, dtype=np.float64)
+        if returns.ndim == 1:
+            returns = returns.reshape(-1, 1)
+
+        method = self.config.generator
+        if method == "historical":
+            return self.historical_replay(returns)
+        if method == "tail":
+            return self.tail_scenarios(returns, self.config.tail_percentile)
+        # default: copula
+        return self.copula_scenarios(returns, self.config.n_scenarios)
+
+    def historical_replay(
+        self,
+        returns: np.ndarray,
+        event: str | None = None,
+    ) -> list[StressScenario]:
+        """Select worst rolling windows from history as stress scenarios.
+
+        For each named event in ``config.historical_events`` (or a specific
+        *event*), the worst window of the appropriate length is selected.  The
+        window with the lowest cumulative portfolio return (equal-weight) is
+        chosen.
+
+        Args:
+            returns: (n_days, n_assets) return matrix.
+            event: If given, replay only this event name.
+
+        Returns:
+            List of :class:`StressScenario` (one per event).
+        """
+        if returns.size == 0:
+            return []
+
+        returns = np.asarray(returns, dtype=np.float64)
+        if returns.ndim == 1:
+            returns = returns.reshape(-1, 1)
+
+        events = (event,) if event else self.config.historical_events
+        n_days = returns.shape[0]
+        scenarios: list[StressScenario] = []
+
+        for ev in events:
+            window = _HISTORICAL_WINDOWS.get(ev, 20)
+            if n_days < window:
+                window = n_days
+
+            # Equal-weight portfolio return per day
+            port_returns = returns.mean(axis=1)
+
+            worst_start = 0
+            worst_sum = np.inf
+            for start in range(n_days - window + 1):
+                cum = port_returns[start : start + window].sum()
+                if cum < worst_sum:
+                    worst_sum = cum
+                    worst_start = start
+
+            # Average daily return vector over the worst window
+            window_returns = returns[worst_start : worst_start + window].mean(axis=0)
+
+            # Severity: normalise by overall std
+            overall_std = returns.std()
+            if overall_std > 0:
+                severity = float(
+                    np.clip(abs(window_returns.mean()) / (3.0 * overall_std), 0.0, 1.0)
+                )
+            else:
+                severity = 0.0
+
+            scenarios.append(
+                StressScenario(
+                    returns=window_returns,
+                    probability=1.0 / max(len(events), 1),
+                    scenario_type="historical",
+                    severity=severity,
+                    label=f"historical_{ev}",
+                )
+            )
+
+        return scenarios
+
+    def copula_scenarios(
+        self,
+        returns: np.ndarray,
+        n: int,
+    ) -> list[StressScenario]:
+        """Generate synthetic scenarios via Gaussian copula.
+
+        Steps:
+            1. Compute Spearman rank correlations.
+            2. Stress the correlation matrix toward 1.
+            3. Draw correlated standard normals.
+            4. Back-transform via empirical marginals (quantile mapping).
+
+        Args:
+            returns: (n_days, n_assets) return matrix.
+            n: Number of scenarios to generate.
+
+        Returns:
+            List of :class:`StressScenario`.
+        """
+        if returns.size == 0:
+            return []
+
+        returns = np.asarray(returns, dtype=np.float64)
+        if returns.ndim == 1:
+            returns = returns.reshape(-1, 1)
+
+        n_days, n_assets = returns.shape
+
+        # 1. Rank correlation (Spearman) — fall back to identity for 1 asset
+        if n_assets == 1:
+            corr = np.array([[1.0]])
+        else:
+            # Rank each column
+            ranks = np.empty_like(returns)
+            for j in range(n_assets):
+                order = returns[:, j].argsort().argsort()
+                ranks[:, j] = order / max(n_days - 1, 1)
+            corr = np.corrcoef(ranks, rowvar=False)
+            # Ensure symmetry
+            corr = (corr + corr.T) / 2.0
+            np.fill_diagonal(corr, 1.0)
+
+        # 2. Stress correlation toward 1
+        stressed_corr = self._stress_correlation(corr, self.config.correlation_stress)
+
+        # 3. Cholesky decomposition (with jitter for numerical stability)
+        jitter = 1e-8
+        for _ in range(5):
+            try:
+                L = np.linalg.cholesky(stressed_corr + jitter * np.eye(n_assets))
+                break
+            except np.linalg.LinAlgError:
+                jitter *= 10
+        else:
+            # Last resort: use identity
+            L = np.eye(n_assets)
+
+        # Draw correlated standard normals
+        z = self._rng.standard_normal((n, n_assets))
+        correlated_z = z @ L.T  # (n, n_assets)
+
+        # 4. Back-transform via empirical marginals
+        # Map standard normal quantiles to empirical return quantiles
+        from scipy.stats import norm  # local import to keep top-level lightweight
+
+        uniform = norm.cdf(correlated_z)  # (n, n_assets) in [0, 1]
+        sorted_returns = np.sort(returns, axis=0)  # (n_days, n_assets)
+
+        synthetic = np.empty((n, n_assets), dtype=np.float64)
+        for j in range(n_assets):
+            indices = np.clip(
+                (uniform[:, j] * n_days).astype(int), 0, n_days - 1
+            )
+            synthetic[:, j] = sorted_returns[indices, j]
+
+        # Build scenarios
+        overall_std = returns.std()
+        scenarios: list[StressScenario] = []
+        for i in range(n):
+            ret = synthetic[i]
+            if overall_std > 0:
+                severity = float(
+                    np.clip(abs(ret.mean()) / (3.0 * overall_std), 0.0, 1.0)
+                )
+            else:
+                severity = 0.0
+            scenarios.append(
+                StressScenario(
+                    returns=ret,
+                    probability=1.0 / n,
+                    scenario_type="synthetic",
+                    severity=severity,
+                    label=f"copula_{i}",
+                )
+            )
+
+        return scenarios
+
+    def tail_scenarios(
+        self,
+        returns: np.ndarray,
+        percentile: float,
+    ) -> list[StressScenario]:
+        """Extract and amplify extreme loss days as stress scenarios.
+
+        Selects days where the equal-weight portfolio return falls below the
+        given percentile, then scales each by a severity multiplier (2x).
+
+        Args:
+            returns: (n_days, n_assets) return matrix.
+            percentile: Tail percentile threshold (e.g. 0.01 = worst 1%).
+
+        Returns:
+            List of :class:`StressScenario`.
+        """
+        if returns.size == 0:
+            return []
+
+        returns = np.asarray(returns, dtype=np.float64)
+        if returns.ndim == 1:
+            returns = returns.reshape(-1, 1)
+
+        port_returns = returns.mean(axis=1)
+        threshold = np.percentile(port_returns, percentile * 100)
+
+        tail_mask = port_returns <= threshold
+        tail_days = returns[tail_mask]
+
+        if len(tail_days) == 0:
+            return []
+
+        severity_multiplier = 2.0
+        overall_std = returns.std()
+        scenarios: list[StressScenario] = []
+
+        for i, day_returns in enumerate(tail_days):
+            stressed = day_returns * severity_multiplier
+            if overall_std > 0:
+                severity = float(
+                    np.clip(abs(stressed.mean()) / (3.0 * overall_std), 0.0, 1.0)
+                )
+            else:
+                severity = 0.0
+            scenarios.append(
+                StressScenario(
+                    returns=stressed,
+                    probability=1.0 / max(len(tail_days), 1),
+                    scenario_type="tail",
+                    severity=severity,
+                    label=f"tail_{i}",
+                )
+            )
+
+        return scenarios
+
+    def _stress_correlation(
+        self,
+        corr: np.ndarray,
+        stress: float,
+    ) -> np.ndarray:
+        """Push a correlation matrix toward perfect correlation.
+
+        ``corr_stressed = (1 - stress) * corr + stress * ones``
+
+        where ``ones`` is a matrix of all 1s (perfect positive correlation).
+        The diagonal remains 1.
+
+        Args:
+            corr: (n, n) correlation matrix.
+            stress: Blending weight in [0, 1].  0 = no change, 1 = all correlations = 1.
+
+        Returns:
+            Stressed correlation matrix (n, n).
+        """
+        n = corr.shape[0]
+        ones = np.ones((n, n))
+        stressed = (1.0 - stress) * corr + stress * ones
+        # Ensure diagonal is exactly 1
+        np.fill_diagonal(stressed, 1.0)
+        return stressed
+
+    def portfolio_impact(
+        self,
+        scenarios: list[StressScenario],
+        weights: dict[str, float],
+    ) -> dict[str, float]:
+        """Compute portfolio-level impact statistics across scenarios.
+
+        Args:
+            scenarios: List of stress scenarios.
+            weights: Asset name -> portfolio weight.  Weights are applied
+                positionally (first weight to first asset column, etc.).
+
+        Returns:
+            Dict with keys: ``worst_case``, ``expected_shortfall``,
+            ``var_95``, ``mean_loss``.
+        """
+        if not scenarios:
+            return {
+                "worst_case": 0.0,
+                "expected_shortfall": 0.0,
+                "var_95": 0.0,
+                "mean_loss": 0.0,
+            }
+
+        w = np.array(list(weights.values()), dtype=np.float64)
+
+        # Compute portfolio return for each scenario
+        port_returns: list[float] = []
+        for sc in scenarios:
+            ret = sc.returns
+            # If weight vector is longer/shorter, truncate to min length
+            n = min(len(w), len(ret))
+            port_ret = float(np.dot(w[:n], ret[:n]))
+            port_returns.append(port_ret)
+
+        arr = np.array(port_returns)
+        sorted_arr = np.sort(arr)
+
+        # Worst case
+        worst_case = float(sorted_arr[0])
+
+        # VaR at 95 % (5th percentile of returns)
+        var_95 = float(np.percentile(arr, 5))
+
+        # Expected shortfall = mean of returns below VaR_95
+        tail_mask = arr <= var_95
+        if tail_mask.any():
+            expected_shortfall = float(arr[tail_mask].mean())
+        else:
+            expected_shortfall = worst_case
+
+        # Mean loss (mean of all negative returns, or 0 if none negative)
+        negatives = arr[arr < 0]
+        mean_loss = float(negatives.mean()) if len(negatives) > 0 else 0.0
+
+        return {
+            "worst_case": worst_case,
+            "expected_shortfall": expected_shortfall,
+            "var_95": var_95,
+            "mean_loss": mean_loss,
+        }
