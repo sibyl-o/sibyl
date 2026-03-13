@@ -914,7 +914,20 @@ def _ingest_mlb(
     db = MLBDatabase()
     db.ensure_schema()
     ingestion = MLBIngestion(db)
-    season_list = [int(s.strip()) for s in seasons_str.split(",")] if seasons_str else [2024]
+    if seasons_str:
+        season_list = [int(s.strip()) for s in seasons_str.split(",")]
+    elif include_boxscores:
+        season_list = [2022, 2023, 2024, 2025]
+        console.print(
+            "[yellow]No --seasons specified, defaulting to 2022-2025 for boxscore ingestion[/]"
+        )
+        est_mins = len(season_list) * 13
+        console.print(
+            f"[yellow]Estimated time: ~{est_mins} minutes "
+            f"({len(season_list)} seasons × ~2400 games × 0.33s rate limit)[/]"
+        )
+    else:
+        season_list = [2024]
     extras = []
     if include_boxscores:
         extras.append("boxscores")
@@ -924,11 +937,13 @@ def _ingest_mlb(
     console.print(f"[bold green]Ingesting[/] MLB data for seasons {season_list}{label}")
     for s in season_list:
         console.print(f"  Ingesting season {s}...")
-        ingestion.ingest_season(
+        counts = ingestion.ingest_season(
             s,
             include_boxscores=include_boxscores,
             include_statcast=include_statcast,
         )
+        for table_name, count in counts.items():
+            console.print(f"    {table_name}: [cyan]{count}[/] rows")
     console.print("[green]MLB ingestion complete[/]")
     db.close()
 
@@ -5359,8 +5374,34 @@ def architect(
         engine = ReasoningEngine(config=cfg.llm, budget=budget)
         result = engine.reason_manual(query, snapshot, kg)
 
-        console.print(f"\n[bold]Reasoning result:[/]")
-        console.print(json.dumps(result, indent=2, default=str))
+        if result.get("llm_used"):
+            console.print(f"\n[bold]Model:[/] {result.get('llm_model', '?')}")
+            if result.get("diagnosis"):
+                console.print(f"\n[bold]Diagnosis:[/]\n{result['diagnosis']}")
+            if result.get("summary"):
+                console.print(f"\n[bold]Summary:[/]\n{result['summary']}")
+            actions = result.get("actions", [])
+            if actions:
+                console.print(f"\n[bold]Recommended actions ({len(actions)}):[/]")
+                for a in actions:
+                    conf = a.get("confidence", 0)
+                    console.print(
+                        f"  [{conf:.0%}] {a.get('type', '?')} → "
+                        f"{a.get('domain', '?')}: {a.get('reasoning', '')}"
+                    )
+            confounders = result.get("confounders", [])
+            if confounders:
+                console.print(f"\n[bold]Confounders:[/]")
+                for c in confounders:
+                    console.print(f"  • {c}")
+            if result.get("follow_up_in_hours"):
+                console.print(
+                    f"\n[dim]Suggested re-check: "
+                    f"{result['follow_up_in_hours']}h[/]"
+                )
+        else:
+            console.print(f"\n[bold]Reasoning result (heuristic):[/]")
+            console.print(json.dumps(result, indent=2, default=str))
         kg.close()
 
     else:

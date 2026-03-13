@@ -64,15 +64,39 @@ def _build_snapshot_summary(snapshot: Any) -> str:
     """Build compact summary for LLM context window."""
     lines = []
     for domain, ds in snapshot.domains.items():
-        wr = f"{ds.win_rate:.1%}" if ds.trade_count > 0 else "N/A"
+        if ds.trade_count > 0 and ds.winning_trades == 0 and ds.n_positions > 0:
+            wr = "N/A (unsettled)"
+        elif ds.trade_count > 0:
+            wr = f"{ds.win_rate:.1%}"
+        else:
+            wr = "N/A"
         equity_usd = ds.equity_cents / 100
+        unrealized = getattr(ds, "unrealized_pnl_cents", 0) / 100
+        realized = getattr(ds, "realized_pnl_cents", 0) / 100
         lines.append(
             f"{domain}: equity=${equity_usd:.0f} "
             f"drawdown={ds.drawdown_pct:.1%} "
             f"trades={ds.trade_count} wr={wr} "
             f"positions={ds.n_positions} "
+            f"realized_pnl=${realized:+.0f} unrealized_pnl=${unrealized:+.0f} "
             f"kill_switch={'ON' if ds.kill_switch else 'off'}"
         )
+
+    # Model registry
+    if snapshot.model_registry:
+        lines.append("\nModels:")
+        for m in snapshot.model_registry:
+            status = m.get("status", "unknown")
+            mid = m.get("model_id", "?")
+            domain = m.get("domain", "?")
+            acc = m.get("accuracy")
+            auc = m.get("auc")
+            metrics = []
+            if acc is not None:
+                metrics.append(f"acc={acc}")
+            if auc is not None:
+                metrics.append(f"auc={auc}")
+            lines.append(f"  {mid} ({domain}, {status}) {' '.join(metrics)}")
 
     # LLM budget
     budget = snapshot.llm_budget
@@ -80,7 +104,7 @@ def _build_snapshot_summary(snapshot: Any) -> str:
         total = budget.get("total_spend", 0)
         lines.append(f"\nLLM spend: ${total:.2f}")
 
-    return "\n".join(lines)[:1500]
+    return "\n".join(lines)[:3000]
 
 
 class ReasoningEngine:
@@ -135,6 +159,7 @@ class ReasoningEngine:
             {},
             knowledge_graph,
             concern=query,
+            max_tokens=4096,
         )
 
     # -- Tier 1: Routine analysis --------------------------------------------
@@ -181,6 +206,7 @@ class ReasoningEngine:
         cross_domain: dict[str, Any],
         knowledge_graph: Any,
         concern: str = "",
+        max_tokens: int = 800,
     ) -> dict[str, Any]:
         """Deep Sonnet analysis with full context."""
         if not self._use_llm or self._client is None:
@@ -208,7 +234,7 @@ class ReasoningEngine:
             return self._call_llm(
                 prompt,
                 model=self._config.tier3_model,
-                max_tokens=800,
+                max_tokens=max_tokens,
                 module="architect_tier3",
             )
         except Exception:
@@ -254,7 +280,28 @@ class ReasoningEngine:
         if text.startswith("```"):
             text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
 
-        result: dict[str, Any] = json.loads(text)
+        try:
+            result: dict[str, Any] = json.loads(text)
+        except json.JSONDecodeError:
+            # Truncated response — try to recover by closing open strings/arrays
+            repaired = text.rstrip()
+            # Close any unterminated string
+            if repaired.count('"') % 2 == 1:
+                repaired += '"'
+            # Close open arrays/objects
+            open_brackets = repaired.count("[") - repaired.count("]")
+            open_braces = repaired.count("{") - repaired.count("}")
+            repaired += "]" * max(0, open_brackets)
+            repaired += "}" * max(0, open_braces)
+            try:
+                result = json.loads(repaired)
+            except json.JSONDecodeError:
+                # Last resort: return the raw text as summary
+                result = {
+                    "summary": text[:2000],
+                    "actions": [],
+                    "parse_error": True,
+                }
         result["llm_used"] = True
         result["llm_model"] = model
         return result
