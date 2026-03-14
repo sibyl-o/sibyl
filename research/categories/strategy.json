@@ -67,7 +67,7 @@
   "drawdown-resistant-vol-mr-negative-result": {
     "title": "Drawdown-Resistant Vol Mean Reversion: Empirical Negative Result",
     "category": "strategy",
-    "status": "proposed",
+    "status": "implemented",
     "priority": "P4",
     "effort": "small",
     "ev_impact": "low",
@@ -88,8 +88,8 @@
     "notes_file": "",
     "proposed_at": "",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "favorite-longshot-bias": {
@@ -170,7 +170,7 @@
   "kelly-vix-hybrid-sizing": {
     "title": "Kelly-VIX Hybrid Sizing",
     "category": "strategy",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -200,8 +200,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:15:49.950576+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "label-horizon-optimization-for-financial-forecasting": {
@@ -322,7 +322,7 @@
   "volga-surface-vrp-position-sizing": {
     "title": "Volga Surface Modeling for VRP Position Sizing",
     "category": "strategy",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -351,8 +351,8 @@
     "notes_file": "research/scout-digest-batch11.md",
     "proposed_at": "2026-03-12T16:45:42.907080+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   }
 }

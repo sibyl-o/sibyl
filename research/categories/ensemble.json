@@ -265,7 +265,7 @@
   "hardware-aware-ensemble-pruning": {
     "title": "Hardware-Aware Post-Hoc Ensemble Pruning (HAPEns)",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium",
     "ev_impact": "marginal",
@@ -300,8 +300,8 @@
     "notes_file": "research/scout-digest-batch10.md",
     "proposed_at": "2026-03-12T16:35:23.815830+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "model-distillation": {
@@ -635,7 +635,7 @@
   "xgenboost-synthetic-augmentation": {
     "title": "XGenBoost: XGBoost-Native Synthetic Data for Augmentation",
     "category": "ensemble",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium",
     "ev_impact": "marginal",
@@ -671,8 +671,8 @@
     "notes_file": "research/scout-digest-batch10.md",
     "proposed_at": "2026-03-12T16:35:23.815830+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   }
 }

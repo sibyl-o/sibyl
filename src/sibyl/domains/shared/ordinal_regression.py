@@ -21,7 +21,7 @@ Journal of the Royal Statistical Society, Series B, 42(2), 109-142.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 import structlog
@@ -284,7 +284,6 @@ class OrdinalRegressionModel:
         """
         assert self._thresholds is not None and self._beta is not None
         n = X.shape[0]
-        K = len(self.config.categories)
         eps = 1e-15
         nll = 0.0
 

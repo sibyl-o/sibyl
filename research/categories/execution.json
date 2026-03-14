@@ -1106,7 +1106,7 @@
   "polymarket-pmxt-open-orderbook-data": {
     "title": "Polymarket PMXT Open Orderbook Data",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -1134,8 +1134,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:09:04.453728+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "polymarket-wash-discount": {

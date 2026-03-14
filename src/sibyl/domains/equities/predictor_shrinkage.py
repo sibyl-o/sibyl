@@ -24,7 +24,7 @@ Usage::
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 
 import structlog
 
@@ -36,7 +36,7 @@ logger = structlog.get_logger(__name__)
 # ---------------------------------------------------------------------------
 
 
-class PredictorCategory(str, Enum):
+class PredictorCategory(StrEnum):
     """Classification of a feature by its academic provenance."""
 
     PEER_REVIEWED = "peer_reviewed"

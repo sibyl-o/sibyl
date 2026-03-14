@@ -82,7 +82,7 @@
   "causal-hangover-effect-on-spread-coverage": {
     "title": "Causal Hangover Effect on Spread Coverage",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -111,8 +111,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T16:03:33.491144+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "closing-line-value-as-skill-signal": {
@@ -253,7 +253,7 @@
   "expected-value-and-volume-vs-selectivity": {
     "title": "Expected Value and Volume vs Selectivity",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -283,8 +283,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:09:04.453738+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "fangraphs-sabermetric-feature-integration": {
@@ -561,7 +561,7 @@
   "mlb-factor-model-uncorrelated-strategies": {
     "title": "MLB as Factor Model: Uncorrelated Strategy Portfolio",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "medium",
@@ -582,14 +582,14 @@
     "notes_file": "",
     "proposed_at": "",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "mlb-strikeout-pitcher-hitter-matchup-distribution": {
     "title": "MLB K Props: Pitcher\u00d7Hitter Matchup Distribution Model",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": "P3",
     "effort": "medium",
     "ev_impact": "medium",
@@ -609,8 +609,8 @@
     "notes_file": "",
     "proposed_at": "",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "network-hierarchy-as-alternative-to-elo": {
@@ -694,7 +694,7 @@
   "park-factor-personnel-adjustment": {
     "title": "Park Factor Personnel Adjustment",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -716,8 +716,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:21:52.977725+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "pitch-type-prediction-from-biomechanics": {
@@ -836,7 +836,7 @@
   "sos-adjusted-ordinal-regression-for-sports-prediction": {
     "title": "SOS-Adjusted Ordinal Regression for Sports Prediction",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -865,14 +865,14 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:21:52.977736+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "win-strength-metrics-for-calibrated-betting": {
     "title": "Win Strength Metrics for Calibrated Betting",
     "category": "sports",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -907,8 +907,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T16:03:33.491151+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   }
 }

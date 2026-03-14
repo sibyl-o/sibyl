@@ -166,7 +166,7 @@ class TokenizedTransformerPipeline:
         self,
         X: np.ndarray,
         y: np.ndarray,
-    ) -> "TokenizedTransformerPipeline":
+    ) -> TokenizedTransformerPipeline:
         """Fit the full pipeline: tokenizer, transformer, calibration.
 
         Parameters
@@ -202,7 +202,7 @@ class TokenizedTransformerPipeline:
 
         # 4) Build and train transformer
         self._build_model(tokens.shape[1])
-        train_logits = self._train_model(train_tokens, train_y)
+        self._train_model(train_tokens, train_y)
 
         # 5) Calibrate temperature on validation set
         if len(val_tokens) > 0 and self.config.calibration_method != "none":

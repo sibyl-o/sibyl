@@ -237,7 +237,7 @@
   "llm-semantic-market-clustering": {
     "title": "LLM Semantic Market Clustering for Relationship Discovery",
     "category": "llm_signals",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "medium",
@@ -260,14 +260,14 @@
     "notes_file": "",
     "proposed_at": "",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "market-conditioned-llm-prompting-for-prediction-markets": {
     "title": "Market-Conditioned LLM Prompting for Prediction Markets",
     "category": "llm_signals",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -296,8 +296,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T16:03:33.491197+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "multimodal-chart": {

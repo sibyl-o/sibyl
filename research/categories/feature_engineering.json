@@ -685,7 +685,7 @@
   "pinnacle-odds-movement-prediction": {
     "title": "Sharp Odds Movement Prediction (Pinnacle line dynamics)",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "medium",
@@ -708,14 +708,14 @@
     "notes_file": "",
     "proposed_at": "",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "put-call-skew-shift-hedging-signal": {
     "title": "Put/Call Skew Shift as Institutional Hedging Demand Signal",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": "P3",
     "effort": "small",
     "ev_impact": "medium",
@@ -737,8 +737,8 @@
     "notes_file": "",
     "proposed_at": "",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "rough-volatility": {
@@ -1043,7 +1043,7 @@
   "tabpfn-feature-generator-gbdt": {
     "title": "TabPFN as Feature Generator for GBDT Ensembles",
     "category": "feature_engineering",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -1072,8 +1072,8 @@
     "notes_file": "research/scout-digest-batch10.md",
     "proposed_at": "2026-03-12T16:38:53.639299+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "variance-ratio-test": {

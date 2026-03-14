@@ -37,7 +37,7 @@
   "analyst-forecast-dispersion-as-uncertainty-signal": {
     "title": "Analyst Forecast Dispersion as Uncertainty Signal",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -65,8 +65,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998164+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "attention-based-temporal-fusion-for-stock-prediction": {
@@ -142,7 +142,7 @@
   "buy-the-dip-strategy-underperformance": {
     "title": "Buy-the-Dip Strategy Underperformance",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "low",
     "ev_impact": "marginal",
@@ -164,8 +164,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:02:19.388097+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "causal-regime-aware-portfolio-construction": {
@@ -486,7 +486,7 @@
   "idiosyncratic-volatility-puzzle-signal": {
     "title": "Idiosyncratic Volatility Puzzle Signal",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium",
     "ev_impact": "marginal",
@@ -508,8 +508,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998172+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "implied-volatility-skew-as-return-predictor": {
@@ -585,7 +585,7 @@
   "llm-zero-shot-stock-movement-prediction": {
     "title": "LLM Zero-Shot Stock Movement Prediction",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -613,8 +613,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:09:04.453680+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "macro-factor-feature-engineering-via-fred-api": {
@@ -696,7 +696,7 @@
   "peer-reviewed-vs-data-mined-predictors": {
     "title": "Peer-Reviewed vs Data-Mined Predictors",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -724,8 +724,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:15:49.950549+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "regularized-long-short-portfolio-with-transaction-costs": {
@@ -766,7 +766,7 @@
   "sector-rotation-via-cross-sectional-momentum": {
     "title": "Sector Rotation via Cross-Sectional Momentum",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -794,8 +794,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998143+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "short-interest-and-institutional-ownership-signals": {
@@ -836,7 +836,7 @@
   "sparse-graphical-portfolio-via-dependence-screening": {
     "title": "Sparse Graphical Portfolio via Dependence Screening",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -864,14 +864,14 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T16:03:33.491112+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "volume-anomaly-sector-context-signal": {
     "title": "Volume Anomaly + Sector Participation as Equity Entry Signal",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": "P3",
     "effort": "small",
     "ev_impact": "medium",
@@ -891,8 +891,8 @@
     "notes_file": "",
     "proposed_at": "",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "walk-forward-analysis-oos-protocol": {
@@ -934,7 +934,7 @@
   "xgboost-overreaction-detection-via-sentiment": {
     "title": "XGBoost Overreaction Detection via Sentiment",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -962,8 +962,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T16:03:33.491104+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   }
 }

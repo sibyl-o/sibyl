@@ -208,7 +208,10 @@ class OverreactionDetector:
 
         # Use at most ``lookback`` observations ending just before the
         # recent window.
-        history = clean[-(lookback + window): -window] if len(clean) > lookback + window else clean[:-window]
+        if len(clean) > lookback + window:
+            history = clean[-(lookback + window): -window]
+        else:
+            history = clean[:-window]
 
         if len(history) == 0:
             return 0.0

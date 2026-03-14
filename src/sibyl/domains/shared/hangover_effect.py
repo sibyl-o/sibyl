@@ -26,7 +26,7 @@ the WNBA Betting Market"
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 import structlog
@@ -246,7 +246,10 @@ class HangoverEffectModel:
                 scores[i] = 1.0
             elif margin >= big_win:
                 # Linear interpolation between big_win and blowout
-                scores[i] = 0.5 * (margin - big_win) / (blowout - big_win) + 0.5 if blowout > big_win else 0.5
+                if blowout > big_win:
+                    scores[i] = 0.5 * (margin - big_win) / (blowout - big_win) + 0.5
+                else:
+                    scores[i] = 0.5
             elif margin > 0:
                 # Small wins: minor contribution
                 scores[i] = 0.2 * margin / big_win if big_win > 0 else 0.0

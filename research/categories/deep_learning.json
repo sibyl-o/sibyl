@@ -140,7 +140,7 @@
   "discrete-tokenization-calibrated-transformer": {
     "title": "Discrete Tokenization for Calibrated Tabular Transformers",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -175,8 +175,8 @@
     "notes_file": "research/scout-digest-batch10.md",
     "proposed_at": "2026-03-12T16:35:23.815830+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "foundation-model-finetune": {
@@ -707,7 +707,7 @@
   "regime-aware-volatility-forecasting-via-in-context-learning": {
     "title": "Regime-Aware Volatility Forecasting via In-Context Learning",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -735,8 +735,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T16:03:33.491210+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "self-supervised-pretraining": {

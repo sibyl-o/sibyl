@@ -250,8 +250,6 @@ class PersonnelParkAdjuster:
             # Rich path: use split factors.
             lhb_benefit = park_lhb_factor - neutral
             rhb_benefit = park_rhb_factor - neutral
-            # Switch hitters split evenly across both sides.
-            shb_pct = 1.0 - lhb_pct - max(0.0, 1.0 - lhb_pct)
             # Compute via actual pcts (lhb_pct already excludes switch
             # from rhb; rhb_pct = 1 - lhb_pct - shb_pct in caller).
             interaction = lhb_pct * lhb_benefit + (1.0 - lhb_pct) * rhb_benefit

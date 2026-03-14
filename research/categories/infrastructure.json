@@ -197,7 +197,7 @@
   "unix-style-agent-supervisor": {
     "title": "Unix-Style Single-Run Agent Architecture for Supervisor",
     "category": "infrastructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium",
     "ev_impact": "moderate",
@@ -231,8 +231,8 @@
     "notes_file": "research/scout-digest-batch9.md",
     "proposed_at": "2026-03-12T16:29:00.681932+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T22:20:50.188119+00:00",
+    "implemented_in_session": "Wave9",
     "benchmark": null
   },
   "xgboost-3.2-multi-target-vector-leaf": {
