@@ -134,7 +134,7 @@
   "kelly-estimation-risk-mitigation-via-options": {
     "title": "Kelly Estimation Risk Mitigation via Options",
     "category": "strategy",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -163,8 +163,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:15:49.950568+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "kelly-vix-hybrid-sizing": {

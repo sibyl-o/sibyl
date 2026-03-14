@@ -82,7 +82,7 @@
   "ocaml-algebraic-effects-exchange": {
     "title": "OCaml Algebraic Effects for Concurrent Exchange Handlers",
     "category": "infrastructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "high",
     "ev_impact": "moderate",
@@ -107,8 +107,8 @@
     "notes_file": "research/scout-digest-batch9.md",
     "proposed_at": "2026-03-12T16:29:00.681932+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "pandas-3.0-cow-migration": {
@@ -160,7 +160,7 @@
   "structured-concurrency-livetrader": {
     "title": "Structured Concurrency for LiveTrader WebSocket Lifecycle",
     "category": "infrastructure",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -190,8 +190,8 @@
     "notes_file": "research/scout-digest-batch9.md",
     "proposed_at": "2026-03-12T16:29:00.681932+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "unix-style-agent-supervisor": {

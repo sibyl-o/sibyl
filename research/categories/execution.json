@@ -380,7 +380,7 @@
   "discrete-tokenization-for-tabular-transformers": {
     "title": "Discrete Tokenization for Tabular Transformers",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -409,8 +409,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:09:04.453708+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "event-driven-calendar": {
@@ -1345,7 +1345,7 @@
   "reinforcement-learning-for-optimal-order-execution-scheduling": {
     "title": "Reinforcement Learning for Optimal Order Execution Scheduling",
     "category": "execution",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -1374,8 +1374,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998210+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "rl-adaptive-execution": {

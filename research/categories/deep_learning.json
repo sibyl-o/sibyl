@@ -233,7 +233,7 @@
   "generative-time-series-imputation": {
     "title": "Generative Time Series Imputation",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 4,
     "effort": "high",
     "ev_impact": "marginal",
@@ -256,8 +256,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:15:49.950596+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "graph-neural-market": {
@@ -358,7 +358,7 @@
   "kan-mlp-hybrid-for-large-scale-tabular": {
     "title": "KAN-MLP Hybrid for Large-Scale Tabular",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -387,8 +387,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:09:04.453743+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "kan-predictor": {
@@ -438,7 +438,7 @@
   "lstm-sequence-model-for-sports-outcomes": {
     "title": "LSTM Sequence Model for Sports Outcomes",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "high",
     "ev_impact": "moderate",
@@ -474,8 +474,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:02:19.388129+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "mamba-ssm": {
@@ -792,7 +792,7 @@
   "tabnet-for-interpretable-financial-prediction": {
     "title": "TabNet for Interpretable Financial Prediction",
     "category": "deep_learning",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -821,8 +821,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998178+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "temporal-contrastive": {

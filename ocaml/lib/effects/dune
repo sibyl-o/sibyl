@@ -1,0 +1,6 @@
+(library
+ (name sibyl_effects)
+ (public_name sibyl_dx.effects)
+ (libraries core core_unix)
+ (preprocess
+  (pps ppx_jane)))

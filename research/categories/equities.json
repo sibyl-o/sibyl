@@ -2,7 +2,7 @@
   "active-extension-long-short-framework": {
     "title": "Active Extension Long-Short Framework",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -30,8 +30,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:02:19.388077+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "analyst-forecast-dispersion-as-uncertainty-signal": {
@@ -72,7 +72,7 @@
   "attention-based-temporal-fusion-for-stock-prediction": {
     "title": "Attention-Based Temporal Fusion for Stock Prediction",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -100,14 +100,14 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998120+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "bayesian-parametric-portfolio-policies": {
     "title": "Bayesian Parametric Portfolio Policies",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -135,8 +135,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:02:19.387942+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "buy-the-dip-strategy-underperformance": {
@@ -171,7 +171,7 @@
   "causal-regime-aware-portfolio-construction": {
     "title": "Causal Regime-Aware Portfolio Construction",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "high",
     "ev_impact": "significant",
@@ -199,14 +199,14 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:02:19.387850+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "conditional-autoencoder-for-cross-sectional-asset-pricing": {
     "title": "Conditional Autoencoder for Cross-Sectional Asset Pricing",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "medium-high",
     "ev_impact": "significant",
@@ -234,14 +234,14 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998079+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "cross-asset-spillover-signals-via-sdf": {
     "title": "Cross-Asset Spillover Signals via SDF",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -269,14 +269,14 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:02:19.387910+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "deep-learning-factor-alpha-generation": {
     "title": "Deep Learning Factor Alpha Generation",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "high",
     "ev_impact": "significant",
@@ -304,8 +304,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998111+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "earnings-surprise-drift-signal": {
@@ -346,7 +346,7 @@
   "factor-timing-via-macro-regime-signals": {
     "title": "Factor Timing via Macro Regime Signals",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -380,8 +380,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998132+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "fundamental-momentum-interaction-features": {
@@ -416,7 +416,7 @@
   "gu-kelly-xiu-94-firm-characteristics": {
     "title": "Gu-Kelly-Xiu 94 Firm Characteristics",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 2,
     "effort": "high",
     "ev_impact": "significant",
@@ -444,8 +444,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:09:04.453663+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "ibs-mean-reversion-signal": {
@@ -515,7 +515,7 @@
   "implied-volatility-skew-as-return-predictor": {
     "title": "Implied Volatility Skew as Return Predictor",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -543,8 +543,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998159+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "learn-to-rank-for-long-short-portfolio-construction": {
@@ -801,7 +801,7 @@
   "short-interest-and-institutional-ownership-signals": {
     "title": "Short Interest and Institutional Ownership Signals",
     "category": "equities",
-    "status": "proposed",
+    "status": "implemented",
     "priority": 3,
     "effort": "medium-high",
     "ev_impact": "moderate",
@@ -829,8 +829,8 @@
     "notes_file": "",
     "proposed_at": "2026-03-12T15:58:21.998153+00:00",
     "evaluated_at": null,
-    "implemented_at": null,
-    "implemented_in_session": null,
+    "implemented_at": "2026-03-14T00:09:56.672899+00:00",
+    "implemented_in_session": "Wave8",
     "benchmark": null
   },
   "sparse-graphical-portfolio-via-dependence-screening": {

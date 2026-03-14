@@ -77,7 +77,8 @@
   test_covered_call
   test_mm_calibration
   test_combinator
-  test_exotic)
+  test_exotic
+  test_effects_handler)
  (libraries
   alcotest
   core
@@ -100,6 +101,7 @@
   sibyl_ipc
   sibyl_backtesting
   sibyl_monitoring
-  sibyl_nn)
+  sibyl_nn
+  sibyl_effects)
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))
