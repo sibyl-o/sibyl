@@ -230,15 +230,16 @@ class OddsMovementTracker:
         )
 
         for i in range(1, len(snapshots)):
-            # Look back from index i to find qualifying windows
-            for j in range(i):
+            # Look back from index i — scan from most recent anchor first
+            # (rolling window, not cumulative from open).
+            for j in range(i - 1, -1, -1):
                 dt = times[i] - times[j]
                 if dt < min_window:
-                    continue
+                    continue  # too recent, keep looking back
                 delta = prices[i] - prices[j]
                 if abs(delta) >= threshold:
                     moves.append((i, float(delta)))
-                    break  # one detection per target index
+                break  # only check nearest qualifying window
 
         return moves
 

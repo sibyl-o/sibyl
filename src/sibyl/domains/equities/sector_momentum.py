@@ -192,19 +192,15 @@ class SectorMomentumModel:
         skip = _TRADING_DAYS_PER_MONTH if self._config.skip_last_month else 0
 
         total_needed = n_days + skip
-        if len(returns) < total_needed:
-            # Fall back: use whatever is available (no skip if not enough)
-            if len(returns) < n_days:
-                if len(returns) == 0:
-                    return 0.0
-                # Use all available data
-                window = returns
-            else:
-                # Enough for the window but not the skip — just use window
-                if skip > 0 and len(returns) >= n_days + skip:
-                    window = returns.iloc[-(n_days + skip) : -skip]
-                else:
-                    window = returns.iloc[-n_days:]
+        if len(returns) == 0:
+            return 0.0
+
+        if len(returns) < n_days:
+            # Not enough data for even the base window — use all available.
+            window = returns
+        elif len(returns) < total_needed:
+            # Enough for the window but not the skip — use window without skip.
+            window = returns.iloc[-n_days:]
         else:
             if skip > 0:
                 window = returns.iloc[-(n_days + skip) : -skip]

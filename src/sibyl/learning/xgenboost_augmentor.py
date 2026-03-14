@@ -42,6 +42,7 @@ class XGenBoostConfig:
     max_depth: int = 4
     n_estimators: int = 50
     min_samples_per_leaf: int = 5
+    random_seed: int = 42
 
 
 @dataclass
@@ -164,7 +165,7 @@ class XGenBoostAugmentor:
         leaf_probs = leaf_sizes / leaf_sizes.sum()
 
         # Draw leaf assignments for each synthetic sample
-        rng = np.random.default_rng()
+        rng = np.random.default_rng(self.config.random_seed)
         chosen_leaves = rng.choice(
             len(leaf_ids_list), size=n_samples, p=leaf_probs
         )
@@ -310,7 +311,7 @@ class XGenBoostAugmentor:
         tuple[np.ndarray, np.ndarray]
             ``(synthetic_X, synthetic_y)``
         """
-        rng = np.random.default_rng()
+        rng = np.random.default_rng(self.config.random_seed)
         indices = rng.integers(0, len(leaf_X), size=n)
         base_X = leaf_X[indices].copy()
         base_y = leaf_y[indices].copy()

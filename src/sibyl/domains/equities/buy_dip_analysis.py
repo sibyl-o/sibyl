@@ -187,7 +187,9 @@ class BuyDipAnalyzer:
             return []
 
         rolling_high = self._compute_rolling_high(prices)
-        pct_change = (prices - rolling_high) / rolling_high * 100.0
+        # Guard against division by zero (e.g. prices starting at 0).
+        safe_high = np.where(rolling_high == 0, np.finfo(float).eps, rolling_high)
+        pct_change = (prices - safe_high) / safe_high * 100.0
 
         threshold = self._config.dip_threshold_pct
         dip_mask = pct_change <= threshold

@@ -200,8 +200,10 @@ class TokenizedTransformerPipeline:
         train_tokens, val_tokens = tokens[:split], tokens[split:]
         train_y, val_y = y[:split], y[split:]
 
-        # 4) Build and train transformer
-        self._build_model(tokens.shape[1])
+        # 4) Build and train transformer — use max of actual feature count
+        #    and config.sequence_length so pos_embedding is always large enough.
+        self._n_features = tokens.shape[1]
+        self._build_model(max(tokens.shape[1], self.config.sequence_length))
         self._train_model(train_tokens, train_y)
 
         # 5) Calibrate temperature on validation set

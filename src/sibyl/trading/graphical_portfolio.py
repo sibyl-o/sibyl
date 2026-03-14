@@ -249,22 +249,23 @@ class GraphicalPortfolioOptimizer:
                 final_diff=float(diff),
             )
 
-        # Compute precision from final W
-        # Theta_jj = 1 / (W_jj - w_12^T beta)
-        # Theta_j,-j = -beta * Theta_jj
+        # Compute precision from final W using cached betas from the
+        # last convergence sweep (Friedman et al. 2008, eq. 9-11).
+        # Re-solve each column using the converged W_11 as Gram matrix
+        # and the converged w_12 as target (not S).
         Theta = np.zeros((p, p))
         for j in range(p):
             idx = list(range(j)) + list(range(j + 1, p))
             W_11 = W[np.ix_(idx, idx)]
-            s_12 = S[idx, j]
+            w_12 = W[idx, j]
 
+            # Use converged w_12 as target (not raw S column).
             beta = self._coordinate_descent_lasso(
-                W_11, s_12, alpha
+                W_11, w_12, alpha
             )
 
-            w_12 = W[idx, j]
-            theta_jj = 1.0 / (W[j, j] - w_12 @ beta)
-            theta_jj = max(theta_jj, 1e-10)  # numerical floor
+            denom = W[j, j] - w_12 @ beta
+            theta_jj = 1.0 / max(denom, 1e-10)  # numerical floor
             Theta[j, j] = theta_jj
             Theta[idx, j] = -beta * theta_jj
             Theta[j, idx] = -beta * theta_jj
@@ -299,7 +300,9 @@ class GraphicalPortfolioOptimizer:
         q = len(s_12)
         beta = np.zeros(q)
 
-        for _ in range(self._config.max_iter):
+        # Inner loop: cap at 200 iterations (independent of outer max_iter).
+        max_inner = min(200, self._config.max_iter)
+        for _ in range(max_inner):
             beta_old = beta.copy()
             for k in range(q):
                 # Partial residual
@@ -331,13 +334,17 @@ class GraphicalPortfolioOptimizer:
         """
         row_sums = precision.sum(axis=1)
 
-        # Handle edge case where row sums are all non-positive
-        if np.all(row_sums <= 0):
+        # Handle negative row sums: fall back to equal weights with warning.
+        # Negative row sums indicate the long-only MV approximation is invalid.
+        if np.any(row_sums < 0) or np.all(row_sums <= 0):
             p = len(row_sums)
             weights = np.ones(p) / p
+            logger.warning(
+                "negative_precision_row_sums",
+                n_negative=int(np.sum(row_sums < 0)),
+                msg="falling back to equal weights",
+            )
         else:
-            # Set negative row sums to zero before normalization
-            row_sums = np.maximum(row_sums, 0.0)
             total = row_sums.sum()
             if total < 1e-12:
                 weights = np.ones(len(row_sums)) / len(row_sums)

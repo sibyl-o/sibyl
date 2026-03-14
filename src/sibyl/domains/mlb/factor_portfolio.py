@@ -289,7 +289,7 @@ class MLBFactorPortfolio:
 
         port_var = float(w_arr @ cov @ w_arr)
 
-        if port_var < 1e-18:
+        if port_var <= 0:
             return 1.0
 
         port_vol = float(np.sqrt(port_var))

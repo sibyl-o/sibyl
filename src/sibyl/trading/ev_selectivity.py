@@ -272,10 +272,10 @@ class EVSelectivityAnalyzer:
             if effective_edge <= 0.0:
                 continue
 
-            # Kelly-sized stake
-            if opp.odds <= 0.0:
+            # Kelly-sized stake: f* = edge / (odds - 1) for decimal odds
+            if opp.odds <= 1.0:
                 continue
-            kelly_stake = cfg.kelly_fraction * cfg.bankroll * effective_edge / opp.odds
+            kelly_stake = cfg.kelly_fraction * cfg.bankroll * effective_edge / (opp.odds - 1.0)
 
             # EV of this bet = stake * (prob * odds - 1)
             # But use the effective (decayed) edge for the profit calc

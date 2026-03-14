@@ -174,8 +174,9 @@ class VolumeAnomalyDetector:
             return 0.0
 
         current = float(volumes[-1])
-        lookback = volumes[-self.config.lookback_days :] if len(volumes) > 1 else volumes
-        avg = float(np.mean(lookback))
+        # Exclude current bar from the baseline to avoid self-inclusion bias.
+        history = volumes[-(self.config.lookback_days + 1) : -1] if len(volumes) > 1 else volumes
+        avg = float(np.mean(history)) if len(history) > 0 else 0.0
 
         if avg == 0.0:
             return 0.0
@@ -190,10 +191,11 @@ class VolumeAnomalyDetector:
         if len(volumes) < 2:
             return 0.0
 
-        lookback = volumes[-self.config.lookback_days :]
+        # Exclude current bar from baseline to avoid self-inclusion bias.
+        history = volumes[-(self.config.lookback_days + 1) : -1] if len(volumes) > 2 else volumes[:-1]
         current = float(volumes[-1])
-        mean = float(np.mean(lookback))
-        std = float(np.std(lookback, ddof=1))
+        mean = float(np.mean(history))
+        std = float(np.std(history, ddof=1)) if len(history) > 1 else 0.0
 
         if std == 0.0:
             return 0.0
@@ -222,8 +224,9 @@ class VolumeAnomalyDetector:
 
             total_count += 1
             current = float(arr[-1])
-            lookback = arr[-self.config.lookback_days :]
-            avg = float(np.mean(lookback))
+            # Exclude current bar from baseline.
+            history = arr[-(self.config.lookback_days + 1) : -1] if len(arr) > 1 else arr
+            avg = float(np.mean(history)) if len(history) > 0 else 0.0
 
             if avg > 0.0 and current > avg:
                 above_count += 1

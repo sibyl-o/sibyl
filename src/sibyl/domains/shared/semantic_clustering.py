@@ -255,7 +255,7 @@ class SemanticMarketClusterer:
         # Compute IDF
         idf = np.zeros(n_features, dtype=np.float64)
         for term, idx in vocab.items():
-            idf[idx] = math.log(n_docs / df_counter[term])
+            idf[idx] = math.log((1 + n_docs) / (1 + df_counter[term])) + 1.0
 
         # Compute TF-IDF matrix
         matrix = np.zeros((n_docs, n_features), dtype=np.float64)

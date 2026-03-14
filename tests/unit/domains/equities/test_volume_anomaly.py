@@ -85,7 +85,10 @@ class TestDetect:
 
     def test_spike(self) -> None:
         """Volume spike should trigger anomaly."""
-        vols = np.array([1_000_000] * 20 + [5_000_000])
+        # Use varied history so std > 0 for meaningful z-score.
+        rng = np.random.default_rng(42)
+        history = rng.normal(1_000_000, 100_000, size=20).astype(int)
+        vols = np.append(history, 5_000_000)
         detector = VolumeAnomalyDetector()
         signal = detector.detect(vols)
 
@@ -95,7 +98,9 @@ class TestDetect:
 
     def test_low_volume(self) -> None:
         """Very low volume should also be anomalous if z exceeds threshold."""
-        vols = np.array([1_000_000] * 20 + [100])
+        rng = np.random.default_rng(42)
+        history = rng.normal(1_000_000, 100_000, size=20).astype(int)
+        vols = np.append(history, 100)
         detector = VolumeAnomalyDetector()
         signal = detector.detect(vols)
 
@@ -112,12 +117,13 @@ class TestDetect:
 class TestDetectWithSector:
     def test_broad_sector_activity(self) -> None:
         """All sector stocks spiking → high breadth."""
-        base = np.array([1_000_000] * 20)
+        rng = np.random.default_rng(42)
+        base = rng.normal(1_000_000, 100_000, size=20).astype(int)
         spike = np.append(base, 3_000_000)
         sector = {
-            "AAPL": spike.copy(),
-            "MSFT": spike.copy(),
-            "GOOG": spike.copy(),
+            "AAPL": np.append(rng.normal(1_000_000, 100_000, 20).astype(int), 3_000_000),
+            "MSFT": np.append(rng.normal(1_000_000, 100_000, 20).astype(int), 3_000_000),
+            "GOOG": np.append(rng.normal(1_000_000, 100_000, 20).astype(int), 3_000_000),
         }
         detector = VolumeAnomalyDetector()
         signal = detector.detect_with_sector(spike, sector)
@@ -128,8 +134,9 @@ class TestDetectWithSector:
 
     def test_narrow_sector_activity(self) -> None:
         """Only target stock spiking, rest normal → low breadth."""
-        base = np.array([1_000_000] * 21)
-        spike = np.array([1_000_000] * 20 + [5_000_000])
+        rng = np.random.default_rng(42)
+        base = rng.normal(1_000_000, 100_000, size=21).astype(int)
+        spike = np.append(rng.normal(1_000_000, 100_000, 20).astype(int), 5_000_000)
         sector = {
             "AAPL": base.copy(),
             "MSFT": base.copy(),
@@ -211,7 +218,8 @@ class TestEdgeCases:
 
     def test_custom_z_threshold(self) -> None:
         """Higher z_threshold means spike is no longer anomalous."""
-        vols = np.array([1_000_000] * 20 + [2_500_000])
+        rng = np.random.default_rng(42)
+        vols = np.append(rng.normal(1_000_000, 100_000, 20).astype(int), 2_500_000)
         # Default threshold=2.0 should flag it
         default_det = VolumeAnomalyDetector()
         sig_default = default_det.detect(vols)

@@ -138,6 +138,7 @@ class PersonnelParkAdjuster:
             lhb_pct,
             park_lhb_factor,
             park_rhb_factor,
+            rhb_pct=rhb_pct,
         )
 
         adjustment = self._compute_adjustment(interaction)
@@ -220,6 +221,7 @@ class PersonnelParkAdjuster:
         lhb_pct: float,
         park_lhb_factor: float | None,
         park_rhb_factor: float | None,
+        rhb_pct: float = 0.0,
     ) -> float:
         """Compute park-handedness interaction term.
 
@@ -250,9 +252,9 @@ class PersonnelParkAdjuster:
             # Rich path: use split factors.
             lhb_benefit = park_lhb_factor - neutral
             rhb_benefit = park_rhb_factor - neutral
-            # Compute via actual pcts (lhb_pct already excludes switch
-            # from rhb; rhb_pct = 1 - lhb_pct - shb_pct in caller).
-            interaction = lhb_pct * lhb_benefit + (1.0 - lhb_pct) * rhb_benefit
+            # Use actual rhb_pct (not 1-lhb_pct) to correctly handle
+            # switch hitters who should not inflate the RHB weight.
+            interaction = lhb_pct * lhb_benefit + rhb_pct * rhb_benefit
             return interaction
 
         # Fallback: no split factors — use overall park factor and

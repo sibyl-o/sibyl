@@ -191,8 +191,10 @@ class VolgaSizer:
         damping = self._compute_damping(volga)
         adjusted = base_size * damping
 
-        # Clamp to configured bounds
-        adjusted = max(adjusted, self._config.min_position_pct)
+        # Clamp to configured bounds — only enforce min when base_size
+        # is at or above min_position_pct (avoid inflating tiny positions).
+        if base_size >= self._config.min_position_pct:
+            adjusted = max(adjusted, self._config.min_position_pct)
         adjusted = min(adjusted, self._config.max_position_pct)
 
         logger.debug(

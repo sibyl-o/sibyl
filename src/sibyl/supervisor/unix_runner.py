@@ -18,6 +18,7 @@ References
 from __future__ import annotations
 
 import time
+import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -438,7 +439,7 @@ class PipelineRunner:
             future = executor.submit(fn, input)
             try:
                 return future.result(timeout=timeout_s)
-            except TimeoutError:
+            except (TimeoutError, concurrent.futures.TimeoutError):
                 return RunResult(
                     success=False,
                     output={},

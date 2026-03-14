@@ -200,9 +200,18 @@ class OverreactionDetector:
             )
             return 0.0
 
-        # Strip NaN from the tail (recent) end — keep as much history as
-        # possible.
-        clean = values[~np.isnan(values)]
+        # Replace NaN with forward-fill to preserve temporal ordering,
+        # then use non-NaN mask for the recent window only.
+        clean = values.copy()
+        # Forward-fill NaN: each NaN takes the previous value.
+        for i in range(1, len(clean)):
+            if np.isnan(clean[i]):
+                clean[i] = clean[i - 1]
+        # If leading values are still NaN (no prior value), drop them.
+        first_valid = 0
+        while first_valid < len(clean) and np.isnan(clean[first_valid]):
+            first_valid += 1
+        clean = clean[first_valid:]
         if len(clean) < window + 1:
             return 0.0
 

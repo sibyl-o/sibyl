@@ -156,6 +156,16 @@ class HardwareAwareEnsemblePruner:
                 kept_profiles=[],
             )
 
+        # If y_val is provided, backfill individual accuracy from predictions
+        # so that value scoring uses real accuracy instead of the 0.0 default.
+        if y_val is not None:
+            y_arr = np.asarray(y_val).ravel()
+            for e in experts:
+                if e.accuracy == 0.0 and e.predictions is not None:
+                    preds = np.asarray(e.predictions).ravel()
+                    if len(preds) == len(y_arr):
+                        e.accuracy = float(np.mean(preds == y_arr))
+
         original_latency = sum(e.latency_ms for e in experts)
         original_accuracy = self._compute_ensemble_accuracy(experts, y_val)
 
@@ -224,10 +234,18 @@ class HardwareAwareEnsemblePruner:
             samples=n_samples,
         )
 
+        # Compute accuracy from predictions + y_val if available.
+        acc = 0.0
+        if predictions is not None and hasattr(X, '__len__'):
+            # predictions are the model's output; accuracy requires labels
+            # which profile_expert doesn't have — leave at 0.0.
+            # Callers should set accuracy on the returned profile if known.
+            pass
+
         return ExpertProfile(
             name=name,
             latency_ms=avg_ms,
-            accuracy=0.0,
+            accuracy=acc,
             predictions=predictions,
         )
 
