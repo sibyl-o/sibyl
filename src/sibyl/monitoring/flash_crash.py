@@ -96,6 +96,7 @@ class FlashCrashStatus:
     cusum_triggered: bool
     vpin_elevated: bool
     spread_blowout: bool
+    spread_collapsed: bool = False
 
 
 class FlashCrashDetector:
@@ -169,27 +170,37 @@ class FlashCrashDetector:
         # Compute signal checks once and reuse
         vpin_elevated = self._check_vpin()
         spread_blowout = self._check_spread_blowout()
-        active = int(self._cusum_break_active) + int(vpin_elevated) + int(spread_blowout)
+        spread_collapsed = self._check_spread_collapse()
+        active = (
+            int(self._cusum_break_active)
+            + int(vpin_elevated)
+            + int(spread_blowout)
+            + int(spread_collapsed)
+        )
         level = self._level_from_count(active)
 
         # Log level changes
         if level == FlashCrashLevel.CRITICAL:
             logger.critical(
-                "flash_crash CRITICAL: %d/3 signals active (cusum=%s vpin=%s spread=%s) price=%d¢",
+                "flash_crash CRITICAL: %d/4 signals active "
+                "(cusum=%s vpin=%s spread_blow=%s spread_collapse=%s) price=%d¢",
                 active,
                 self._cusum_break_active,
                 vpin_elevated,
                 spread_blowout,
+                spread_collapsed,
                 price_cents,
             )
             self._last_critical_time = time.monotonic()
         elif level == FlashCrashLevel.WARNING:
             logger.warning(
-                "flash_crash WARNING: %d/3 signals active (cusum=%s vpin=%s spread=%s) price=%d¢",
+                "flash_crash WARNING: %d/4 signals active "
+                "(cusum=%s vpin=%s spread_blow=%s spread_collapse=%s) price=%d¢",
                 active,
                 self._cusum_break_active,
                 vpin_elevated,
                 spread_blowout,
+                spread_collapsed,
                 price_cents,
             )
 
@@ -199,6 +210,7 @@ class FlashCrashDetector:
             cusum_triggered=self._cusum_break_active,
             vpin_elevated=vpin_elevated,
             spread_blowout=spread_blowout,
+            spread_collapsed=spread_collapsed,
         )
 
     def update_spread(self, spread_cents: float) -> None:
@@ -285,6 +297,18 @@ class FlashCrashDetector:
         current_spread = self._spread_history[-1]
         threshold = self._spread_baseline * self._config.spread_multiplier
         return current_spread > threshold
+
+    def _check_spread_collapse(self) -> bool:
+        """Check if the spread collapsed below baseline / 3.
+
+        A sudden spread collapse may indicate a market halt, stale quotes,
+        or crossed book — all conditions where new entries are risky.
+        """
+        if not self._spread_history or self._spread_baseline <= 0:
+            return False
+        current_spread = self._spread_history[-1]
+        collapse_threshold = self._spread_baseline / 3.0
+        return current_spread < collapse_threshold
 
     @staticmethod
     def _level_from_count(active: int) -> FlashCrashLevel:

@@ -143,7 +143,10 @@ def configure_logging(
             logging.getLogger(logger_name).setLevel(domain_numeric)
 
     # Suppress noisy third-party loggers
-    for noisy in ("httpx", "httpcore", "websockets", "hpack", "urllib3"):
+    for noisy in (
+        "httpx", "httpcore", "websockets", "hpack", "urllib3",
+        "pandas", "numpy", "numba", "matplotlib", "PIL",
+    ):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 

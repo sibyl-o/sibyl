@@ -15,15 +15,26 @@
  (depends
   (ocaml
    (>= 5.1))
-  core
-  core_unix
-  async
-  async_websocket
-  yojson
-  digestif
-  uri
-  cohttp-async
-  ppx_yojson_conv
-  ppx_sexp_message
-  ppx_compare
+  (core
+   (>= 0.17.0))
+  (core_unix
+   (>= 0.17.0))
+  (async
+   (>= 0.17.0))
+  (async_websocket
+   (>= 0.17.0))
+  (yojson
+   (>= 3.0.0))
+  (digestif
+   (>= 1.2.0))
+  (uri
+   (>= 4.4.0))
+  (cohttp-async
+   (>= 6.0.0))
+  (ppx_yojson_conv
+   (>= 0.17.0))
+  (ppx_sexp_message
+   (>= 0.17.0))
+  (ppx_compare
+   (>= 0.17.0))
   (alcotest :with-test)))

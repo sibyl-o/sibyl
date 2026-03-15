@@ -38,12 +38,23 @@ class CUSUMConfig:
             which converge to 0/1 at settlement, breaking raw-price
             stationarity.  Log-odds increments are the prediction market
             analogue of log returns for equities (Quant SE #1, Item 6.5).
+        adaptive_threshold: When True, threshold is computed as
+            ``adaptive_multiplier * observed_std`` after a warmup period.
+            Falls back to the fixed ``threshold`` until warmup completes.
+        adaptive_multiplier: Multiplier *k* for adaptive threshold
+            (threshold = k * std).  Only used when ``adaptive_threshold``
+            is True.
+        adaptive_warmup: Minimum observations before adaptive threshold
+            takes effect.
     """
 
     threshold: float = 5.0
     drift: float = 0.5
     cooldown_seconds: int = 300  # 5 minutes
     use_logit: bool = False
+    adaptive_threshold: bool = False
+    adaptive_multiplier: float = 5.0
+    adaptive_warmup: int = 20
 
 
 class CUSUMDetector:
@@ -68,6 +79,7 @@ class CUSUMDetector:
         self._pos: float = 0.0  # Positive CUSUM statistic (upward shift)
         self._neg: float = 0.0  # Negative CUSUM statistic (downward shift)
         self._mean: float | None = None  # Running mean (Welford)
+        self._m2: float = 0.0  # Welford M2 for online variance
         self._n: int = 0
         self._last_break_time: float | None = None  # monotonic time of last break
 
@@ -104,22 +116,27 @@ class CUSUMDetector:
         # Deviation from running mean
         delta = value - self._mean
 
-        # Update Welford running mean
+        # Update Welford running mean and variance
         self._mean += delta / self._n
+        delta2 = value - self._mean
+        self._m2 += delta * delta2
 
         # Two-sided CUSUM accumulation
         self._pos = max(0.0, self._pos + delta - self._config.drift)
         self._neg = max(0.0, self._neg - delta - self._config.drift)
 
+        # Determine effective threshold (adaptive or fixed)
+        effective_threshold = self._effective_threshold
+
         # Check threshold
-        if self._pos > self._config.threshold or self._neg > self._config.threshold:
+        if self._pos > effective_threshold or self._neg > effective_threshold:
             direction = "up" if self._pos > self._neg else "down"
             statistic = max(self._pos, self._neg)
             logger.warning(
                 "cusum_break detected: direction=%s statistic=%.2f threshold=%.2f n=%d",
                 direction,
                 statistic,
-                self._config.threshold,
+                effective_threshold,
                 self._n,
             )
             # Reset accumulators so detection starts fresh
@@ -155,6 +172,7 @@ class CUSUMDetector:
         self._pos = 0.0
         self._neg = 0.0
         self._mean = None
+        self._m2 = 0.0
         self._n = 0
         self._last_break_time = None
 
@@ -179,3 +197,24 @@ class CUSUMDetector:
     def running_mean(self) -> float | None:
         """Current Welford running mean (None if no observations)."""
         return self._mean
+
+    @property
+    def observed_std(self) -> float | None:
+        """Current observed standard deviation (None if < 2 observations)."""
+        if self._n < 2:
+            return None
+        import math
+
+        return math.sqrt(self._m2 / (self._n - 1))
+
+    @property
+    def _effective_threshold(self) -> float:
+        """Return the active threshold, adaptive or fixed."""
+        if (
+            self._config.adaptive_threshold
+            and self._n >= self._config.adaptive_warmup
+        ):
+            std = self.observed_std
+            if std is not None and std > 0:
+                return self._config.adaptive_multiplier * std
+        return self._config.threshold

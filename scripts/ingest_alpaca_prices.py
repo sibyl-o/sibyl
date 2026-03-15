@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 ALPACA_DATA_URL = "https://data.alpaca.markets"
 START_DATE = "2020-01-01"
-END_DATE = "2026-03-02"
+END_DATE = datetime.now(UTC).date().isoformat()
 DATA_DIR = "data/equities/prices"
 RATE_DELAY = 0.35  # ~170 req/min, well under 200/min limit
 

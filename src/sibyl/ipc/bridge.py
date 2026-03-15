@@ -20,6 +20,7 @@ import logging
 import os
 import stat
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -140,6 +141,41 @@ class DXBridge:
         except FileNotFoundError:
             return None
         return json.loads(data)  # type: ignore[no-any-return]
+
+    # ── Stale file cleanup ──────────────────────────────────
+
+    def cleanup_stale(self, max_age_s: float = 300.0) -> int:
+        """Remove .json files in base_dir older than *max_age_s* seconds.
+
+        Returns the number of files removed.  Called automatically on init
+        to prevent stale IPC state from previous runs.
+        """
+        now = time.monotonic()
+        removed = 0
+        try:
+            for entry in self.base_dir.iterdir():
+                if entry.suffix != ".json":
+                    continue
+                try:
+                    age = time.time() - entry.stat().st_mtime
+                    if age > max_age_s:
+                        entry.unlink()
+                        logger.info(
+                            "IPC cleanup: removed stale file %s (age %.0fs > %.0fs)",
+                            entry.name,
+                            age,
+                            max_age_s,
+                        )
+                        removed += 1
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    logger.warning(
+                        "IPC cleanup: error checking %s: %s", entry.name, exc
+                    )
+        except OSError as exc:
+            logger.warning("IPC cleanup: error listing %s: %s", self.base_dir, exc)
+        return removed
 
     # ── Signals (Python writes, OCaml reads) ──────────────
 

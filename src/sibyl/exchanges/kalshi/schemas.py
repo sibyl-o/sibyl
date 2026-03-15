@@ -74,6 +74,28 @@ def _parse_timestamp(ts: str | int | None) -> datetime:
     return datetime.now(UTC)
 
 
+def _dollar_to_cents(data: dict, field: str) -> int:
+    """Read a price field, falling back from legacy cents to dollar-string."""
+    val = data.get(field, 0)
+    if val == 0 and f"{field}_dollars" in data:
+        try:
+            val = int(float(data[f"{field}_dollars"]) * 100)
+        except (ValueError, TypeError):
+            pass
+    return val
+
+
+def _fp_to_int(data: dict, field: str) -> int:
+    """Read a quantity field, falling back from legacy int to fp-string."""
+    val = data.get(field, 0)
+    if val == 0 and f"{field}_fp" in data:
+        try:
+            val = int(float(data[f"{field}_fp"]))
+        except (ValueError, TypeError):
+            pass
+    return val
+
+
 # ---------------------------------------------------------------------------
 # Order parsing
 # ---------------------------------------------------------------------------
@@ -359,10 +381,10 @@ def parse_contract(data: dict) -> Contract:
             if data.get("expected_expiration_time")
             else None
         ),
-        last_price_cents=data.get("last_price", 0),
-        volume=data.get("volume", 0),
-        open_interest=data.get("open_interest", 0),
-        is_active=status in ("active", "initialized"),
+        last_price_cents=_dollar_to_cents(data, "last_price"),
+        volume=_fp_to_int(data, "volume"),
+        open_interest=_fp_to_int(data, "open_interest"),
+        is_active=status in ("active", "initialized", "open"),
     )
 
 
@@ -392,19 +414,57 @@ def parse_market_listing(data: dict) -> dict:
     """Convert Kalshi market JSON to a lightweight dict for scanning.
 
     Includes key fields for contract discovery without full Contract parsing.
+    Handles both legacy cents-integer fields and new dollar-string fields.
     """
     ticker = data.get("ticker", "")
+
+    # Price fields: prefer legacy cents, fall back to dollar-string × 100
+    yes_bid = data.get("yes_bid", 0)
+    if yes_bid == 0 and "yes_bid_dollars" in data:
+        try:
+            yes_bid = int(float(data["yes_bid_dollars"]) * 100)
+        except (ValueError, TypeError):
+            pass
+
+    yes_ask = data.get("yes_ask", 0)
+    if yes_ask == 0 and "yes_ask_dollars" in data:
+        try:
+            yes_ask = int(float(data["yes_ask_dollars"]) * 100)
+        except (ValueError, TypeError):
+            pass
+
+    last_price = data.get("last_price", 0)
+    if last_price == 0 and "last_price_dollars" in data:
+        try:
+            last_price = int(float(data["last_price_dollars"]) * 100)
+        except (ValueError, TypeError):
+            pass
+
+    volume = data.get("volume", 0)
+    if volume == 0 and "volume_fp" in data:
+        try:
+            volume = int(float(data["volume_fp"]))
+        except (ValueError, TypeError):
+            pass
+
+    oi = data.get("open_interest", 0)
+    if oi == 0 and "open_interest_fp" in data:
+        try:
+            oi = int(float(data["open_interest_fp"]))
+        except (ValueError, TypeError):
+            pass
+
     return {
         "ticker": ticker,
         "event_ticker": data.get("event_ticker", ""),
         "title": data.get("title", data.get("subtitle", "")),
         "status": data.get("status", ""),
         "market_type": data.get("market_type", ""),
-        "yes_bid": data.get("yes_bid", 0),
-        "yes_ask": data.get("yes_ask", 0),
-        "last_price": data.get("last_price", 0),
-        "volume": data.get("volume", 0),
-        "open_interest": data.get("open_interest", 0),
+        "yes_bid": yes_bid,
+        "yes_ask": yes_ask,
+        "last_price": last_price,
+        "volume": volume,
+        "open_interest": oi,
         "expiry": data.get("expected_expiration_time"),
         "domain": _infer_domain(ticker),
     }

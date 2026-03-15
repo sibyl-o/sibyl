@@ -16,7 +16,7 @@ let default_base_dir = "/tmp/sibyl-dx"
 
 (** Create bridge, ensuring base_dir exists.
     Security: rejects symlinks and enforces owner-only (0o700) permissions. *)
-let create ?(base_dir = default_base_dir) () =
+let rec create ?(base_dir = default_base_dir) () =
   (* Check for symlink before mkdir — prevents redirection attacks *)
   if Sys_unix.file_exists_exn base_dir then begin
     let st = Core_unix.lstat base_dir in
@@ -42,7 +42,41 @@ let create ?(base_dir = default_base_dir) () =
     Core_unix.mkdir_p base_dir;
     Core_unix.chmod base_dir ~perm:0o700
   end;
+  (* Clean up stale IPC files before use *)
+  cleanup_stale ~base_dir ~max_age_s:300.0;
   { base_dir; source = "dx" }
+
+(* ── Stale file cleanup ──────────────────────── *)
+
+(** Remove .json files in base_dir older than max_age_s seconds.
+    Called from [create] to prevent stale IPC state from previous runs. *)
+and cleanup_stale ~base_dir ~max_age_s =
+  try
+    let now = Time_float.now () in
+    let entries = Sys_unix.ls_dir base_dir in
+    List.iter entries ~f:(fun name ->
+      if String.is_suffix name ~suffix:".json" then begin
+        let path = base_dir ^/ name in
+        try
+          let st = Core_unix.stat path in
+          let mtime = Time_float.of_span_since_epoch
+            (Time_float.Span.of_sec st.st_mtime) in
+          let age_s = Time_float.Span.to_sec (Time_float.diff now mtime) in
+          if Float.(age_s > max_age_s) then begin
+            Core_unix.unlink path;
+            eprintf "IPC cleanup: removed stale file %s (age %.0fs > %.0fs)\n%!"
+              name age_s max_age_s
+          end
+        with
+        | Core_unix.Unix_error (Core_unix.ENOENT, _, _) -> ()
+        | exn ->
+          eprintf "IPC cleanup: error checking %s: %s\n%!"
+            name (Exn.to_string exn)
+      end)
+  with
+  | exn ->
+    eprintf "IPC cleanup: error listing %s: %s\n%!"
+      base_dir (Exn.to_string exn)
 
 (* ── Internal helpers ────────────────────────── *)
 
@@ -177,6 +211,23 @@ let check_sibyl_alive t ~max_age_s =
         with _ -> false)
      | None -> false)
   | _ -> false
+
+(* ── Partner liveness ──────────────────────── *)
+
+(** Check if Sibyl (Python) is alive; if stale, write a halt sentinel
+    with reason "sibyl heartbeat stale" and return false.
+    Threshold defaults to 60 seconds. *)
+let check_partner_or_halt ?(max_age_s = 60.0) t =
+  let alive = check_sibyl_alive t ~max_age_s in
+  if not alive then begin
+    let reason = sprintf "sibyl heartbeat stale (threshold=%.0fs)" max_age_s in
+    (match write_halt t ~reason with
+     | Ok () ->
+       eprintf "IPC: partner dead — wrote halt sentinel: %s\n%!" reason
+     | Error e ->
+       eprintf "IPC: partner dead but failed to write halt: %s\n%!" e);
+  end;
+  alive
 
 (* ── Regime state ──────────────────────────── *)
 

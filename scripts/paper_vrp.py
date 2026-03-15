@@ -73,7 +73,7 @@ def _fetch_vix3m() -> float | None:
     - Backwardation (VIX3M < VIX): stress regime → VRP uncertain
     """
     cached = _vix3m_cache.get("vix3m")
-    if cached and (time.time() - cached[1]) < 300:  # 5-min cache
+    if cached and (time.monotonic() - cached[1]) < 300:  # 5-min cache
         return cached[0]
 
     try:
@@ -82,7 +82,7 @@ def _fetch_vix3m() -> float | None:
         hist = vix3m.history(period="5d")
         if not hist.empty:
             val = float(hist["Close"].iloc[-1])
-            _vix3m_cache["vix3m"] = (val, time.time())
+            _vix3m_cache["vix3m"] = (val, time.monotonic())
             return val
     except Exception:
         pass

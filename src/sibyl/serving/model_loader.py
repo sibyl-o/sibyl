@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 import time
 from dataclasses import dataclass
@@ -101,6 +102,12 @@ class ModelLoader:
         # Load the model
         model = self._load_by_framework(model_dir, framework, model_name, device)
 
+        # Clean up transient allocation from deserialization
+        gc.collect()
+
+        # Check available memory and warn if low
+        self._check_available_memory(domain, model_name)
+
         elapsed_ms = int((time.monotonic() - start) * 1000)
         logger.info(
             "Loaded %s/%s (%s) on %s in %dms",
@@ -120,6 +127,28 @@ class ModelLoader:
             device=device,
             load_time_ms=elapsed_ms,
         )
+
+    @staticmethod
+    def _check_available_memory(domain: str, model_name: str) -> None:
+        """Log a warning if available system memory is below 500 MB."""
+        try:
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    if line.startswith("MemAvailable:"):
+                        # Value is in kB
+                        avail_kb = int(line.split()[1])
+                        avail_mb = avail_kb / 1024
+                        if avail_mb < 500:
+                            logger.warning(
+                                "Low memory after loading %s/%s: %.0f MB available",
+                                domain,
+                                model_name,
+                                avail_mb,
+                            )
+                        break
+        except Exception:
+            # /proc/meminfo may not exist on non-Linux; silently skip
+            pass
 
     def _resolve_dir(self, domain: str, model_name: str, version: str) -> Path:
         """Resolve model directory path."""

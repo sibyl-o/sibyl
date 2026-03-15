@@ -201,6 +201,10 @@ class AnomalyExplainer:
         """
         prompt = (
             "You are a trading system monitoring assistant. "
+            "This is a Sibyl prediction market trading system. "
+            "Contracts trade at 1-99 cents representing implied probability. "
+            "Anomalies may indicate regime changes, data feed issues, "
+            "or genuine market events.\n\n"
             "Given the following anomaly detected by our automated monitors, "
             "provide a concise, actionable explanation for the human operator.\n\n"
             f"Anomaly type: {context.anomaly_type}\n"

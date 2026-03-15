@@ -10,7 +10,9 @@ Requires: ``pip install 'sibyl[serving]'``
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from typing import Any
 
 from sibyl.serving.model_loader import ModelHandle, ModelLoader
@@ -44,11 +46,13 @@ class ModelServingServer:
         model_dir: str = "models",
         port: int = 50051,
         max_workers: int = 4,
+        predict_timeout_seconds: float = 10.0,
     ) -> None:
         _check_grpc()
         self._model_dir = model_dir
         self._port = port
         self._max_workers = max_workers
+        self._predict_timeout = predict_timeout_seconds
         self._loader = ModelLoader(model_dir)
         self._models: dict[str, ModelHandle] = {}  # "domain/name" -> handle
         self._server: Any = None
@@ -88,12 +92,68 @@ class ModelServingServer:
         lookback: int = 0,
         n_features: int = 0,
     ) -> float:
-        """Run prediction on a loaded model."""
+        """Run prediction on a loaded model.
+
+        Raises ``TimeoutError`` if prediction exceeds ``predict_timeout_seconds``.
+        """
         key = f"{domain}/{model_name}"
         handle = self._models.get(key)
         if handle is None:
             raise KeyError(f"Model not loaded: {key}")
-        return handle.predict(features, sequence, lookback, n_features)
+
+        start = time.monotonic()
+        result = handle.predict(features, sequence, lookback, n_features)
+        elapsed = time.monotonic() - start
+
+        if elapsed > self._predict_timeout:
+            logger.error(
+                "Prediction for %s took %.2fs (limit %.1fs)",
+                key,
+                elapsed,
+                self._predict_timeout,
+            )
+            raise TimeoutError(
+                f"Prediction for {key} took {elapsed:.2f}s, "
+                f"exceeding {self._predict_timeout:.1f}s limit"
+            )
+
+        return result
+
+    async def predict_async(
+        self,
+        domain: str,
+        model_name: str,
+        features: list[float] | None = None,
+        sequence: list[float] | None = None,
+        lookback: int = 0,
+        n_features: int = 0,
+    ) -> float:
+        """Async prediction with ``asyncio.wait_for`` timeout.
+
+        Useful in the gRPC async handler context.  Wraps the synchronous
+        ``predict`` call and enforces the timeout via ``asyncio.wait_for``.
+        """
+        loop = asyncio.get_running_loop()
+        try:
+            return await asyncio.wait_for(
+                loop.run_in_executor(
+                    None,
+                    lambda: self.predict(
+                        domain, model_name, features, sequence, lookback, n_features
+                    ),
+                ),
+                timeout=self._predict_timeout,
+            )
+        except asyncio.TimeoutError:
+            key = f"{domain}/{model_name}"
+            logger.error(
+                "Async prediction for %s timed out after %.1fs",
+                key,
+                self._predict_timeout,
+            )
+            raise TimeoutError(
+                f"Prediction for {key} timed out after {self._predict_timeout:.1f}s"
+            )
 
     def ensemble_predict(
         self,
