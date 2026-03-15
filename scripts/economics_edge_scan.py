@@ -124,8 +124,12 @@ async def _scan(args: argparse.Namespace, console: Console) -> None:
             continue
 
         gross_edge = model_prob_cents - mid_cents
-        fees = kalshi_fee_cents(int(mid_cents))
-        net_edge = gross_edge - fees
+        if gross_edge >= 0:
+            fees = kalshi_fee_cents(int(mid_cents))
+            net_edge = gross_edge - fees
+        else:
+            fees = kalshi_fee_cents(int(100 - mid_cents))
+            net_edge = -(abs(gross_edge) - fees)
 
         # Signal: BUY YES if positive edge, BUY NO if negative
         if abs(net_edge) < args.min_edge:

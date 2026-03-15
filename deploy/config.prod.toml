@@ -51,7 +51,7 @@ model_dir = "/opt/sibyl/shared/models/game_outcome_v2"
 
 [domains.crypto]
 enabled = false
-model_dir = "/opt/sibyl/shared/models/crypto_v6"
+model_dir = "/opt/sibyl/shared/models/crypto_v11"
 
 [monitoring]
 log_dir = "/opt/sibyl/shared/logs"

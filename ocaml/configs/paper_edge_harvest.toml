@@ -19,11 +19,11 @@ exit_edge_cents = 0
 scan_stale_seconds = 1800.0
 
 [risk]
-max_abs_delta = 100.0
+max_abs_delta = 10.0
 max_daily_loss_pct = 0.10
 max_drawdown_pct = 0.20
 max_consecutive_errors = 10
-initial_balance_cents = 1000000
+initial_balance_cents = 10000           # $100 bankroll (matches edge_harvester.bankroll_cents)
 
 [general]
 instruments = ["KXBTC-PLACEHOLDER"]

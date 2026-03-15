@@ -7,7 +7,7 @@ name = "sibyl"
 version = "0.1.0"
 description = "Domain-agnostic prediction market trading system"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 license = "MIT"
 authors = [{ name = "dro" }]
 

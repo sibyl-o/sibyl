@@ -29,13 +29,19 @@ cat("Output directory:", output_dir, "\n")
 
 # -- Database Connection -------------------------------------------------------
 
+pg_user <- Sys.getenv("PGUSER")
+pg_pass <- Sys.getenv("PGPASSWORD")
+if (nchar(pg_user) == 0 || nchar(pg_pass) == 0) {
+  stop("PGUSER and PGPASSWORD environment variables are required")
+}
+
 con <- dbConnect(
   Postgres(),
   dbname   = "devdb01",
   host     = "localhost",
   port     = 5544,
-  user     = Sys.getenv("PGUSER", "postgres"),
-  password = Sys.getenv("PGPASSWORD", "postgres")
+  user     = pg_user,
+  password = pg_pass
 )
 
 cat("Connected to PostgreSQL\n")

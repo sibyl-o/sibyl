@@ -533,7 +533,7 @@ ingest_participation <- function(seasons) {
 # ============================================================
 
 # Default seasons by table availability
-default_seasons <- 2016:2025
+default_seasons <- 2016:as.integer(format(Sys.Date(), "%Y"))
 
 if (!is.null(seasons_arg)) {
   target_seasons <- seasons_arg

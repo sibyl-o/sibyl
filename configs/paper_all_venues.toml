@@ -100,7 +100,7 @@ venues = ["kalshi", "forecastex"]
 
 [domains.equities]
 enabled = true
-model_dir = "models/equities_v1"
+model_dir = ""  # No trained equities model yet
 venues = ["alpaca"]
 
 # ---------------------------------------------------------------------------
