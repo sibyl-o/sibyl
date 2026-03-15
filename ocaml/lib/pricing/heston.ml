@@ -87,8 +87,13 @@ let char_fn (p : params) ~(r : float) ~(tau : float) (u : C.t) : C.t =
   let b = mul s2 (add iu u2) in
   (* d = sqrt(a^2 + b) *)
   let d = sqrt (add (mul a a) b) in
-  (* g = (a - d) / (a + d) *)
-  let g = div (sub a d) (add a d) in
+  (* g = (a - d) / (a + d), guarded against division by zero *)
+  let a_plus_d = add a d in
+  let g =
+    if Float.(C.norm a_plus_d < 1e-15)
+    then c_of_float 0.0  (* degenerate: treat g as 0 *)
+    else div (sub a d) a_plus_d
+  in
   (* exp(-d * tau) *)
   let e_dt = exp (neg (mul d (c_of_float tau))) in
   (* D = ((a - d) / sigma^2) * (1 - exp(-d*tau)) / (1 - g*exp(-d*tau)) *)

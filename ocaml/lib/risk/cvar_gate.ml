@@ -107,7 +107,7 @@ let fit_gpd (exceedances : float array) : gpd_params option =
     else
       (* Method of moments for GPD *)
       let shape = 0.5 *. (mean *. mean /. var -. 1.0) in
-      let scale = mean *. (1.0 +. shape) /. 2.0 in
+      let scale = 0.5 *. mean *. (mean *. mean /. var +. 1.0) in
       (* Clamp shape to reasonable range *)
       let shape = Float.max (-0.5) (Float.min 2.0 shape) in
       let scale = Float.max 1e-10 scale in

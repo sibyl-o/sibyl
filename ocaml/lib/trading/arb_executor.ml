@@ -115,7 +115,9 @@ let execute_single
       >>= function
       | `Done (k, p) -> return (k, p)
       | `Timeout ->
-        (* On timeout, attempt to cancel both and return errors *)
+        (* On timeout, cancel any open orders on both exchanges *)
+        let _ = kalshi_cancel k_order.id in
+        let _ = poly_cancel p_order.id in
         return (Error "Kalshi leg timeout", Error "Polymarket leg timeout")
     in
     match k_result, p_result with

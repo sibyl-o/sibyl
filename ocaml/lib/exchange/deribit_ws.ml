@@ -292,6 +292,14 @@ let close t =
    | None -> ());
   t.ws_read <- None;
   t.ws_write <- None;
+  (* Fill all pending Ivars with error before clearing — otherwise callers
+     suspend indefinitely waiting for responses that will never arrive *)
+  Hashtbl.iter t.pending ~f:(fun ivar ->
+    Ivar.fill_if_empty ivar
+      { Deribit_jsonrpc.id = -1
+      ; result = None
+      ; error = Some { code = -1; message = "WebSocket disconnected" }
+      });
   Hashtbl.clear t.pending;
   return ()
 

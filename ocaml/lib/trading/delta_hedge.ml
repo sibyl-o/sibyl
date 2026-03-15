@@ -112,7 +112,7 @@ let whalley_wilmott_bandwidth ~(cost : float) ~(gamma : float) ~(spot : float) ~
   else
     let numerator = 3.0 *. cost *. gamma *. spot in
     let denominator = 2.0 *. risk_aversion in
-    Float.(numerator /. denominator ** (1.0 /. 3.0))
+    Float.((numerator /. denominator) ** (1.0 /. 3.0))
 
 (** Generate hedge signals from current portfolio state.
     Returns signals and updated state. *)

@@ -37,17 +37,33 @@ let atomic_write ~path ~content =
   with
   | exn -> Error (sprintf "atomic write to %s failed: %s" path (Exn.to_string exn))
 
-(** Read and parse JSON from file. Returns None if missing, Error on corrupt. *)
+(** Read and parse JSON from file. Returns None if missing, Error on corrupt.
+    Retries once on ENOENT to handle TOCTOU race with atomic writes
+    (Python does write-tmp + rename; OCaml can hit the moment between
+    unlink-of-old and rename-of-new). *)
 let read_json ~path ~of_yojson =
-  if not (Sys_unix.file_exists_exn path)
-  then Ok None
-  else
-    try
-      let content = In_channel.read_all path in
-      let json = Yojson.Safe.from_string content in
-      Ok (Some (of_yojson json))
-    with
-    | exn -> Error (sprintf "read %s failed: %s" path (Exn.to_string exn))
+  let try_read () =
+    if not (Sys_unix.file_exists_exn path)
+    then Ok None
+    else
+      try
+        let content = In_channel.read_all path in
+        let json = Yojson.Safe.from_string content in
+        Ok (Some (of_yojson json))
+      with
+      | Core_unix.Unix_error (Core_unix.ENOENT, _, _) -> Error `Enoent
+      | exn -> Error (`Other (sprintf "read %s failed: %s" path (Exn.to_string exn)))
+  in
+  match try_read () with
+  | Ok v -> Ok v
+  | Error `Enoent ->
+    (* Retry once after brief sleep — atomic rename may be in flight *)
+    ignore (Core_unix.nanosleep 0.01);
+    (match try_read () with
+     | Ok v -> Ok v
+     | Error `Enoent -> Ok None
+     | Error (`Other msg) -> Error msg)
+  | Error (`Other msg) -> Error msg
 
 (* ── Position ledger ─────────────────────────── *)
 

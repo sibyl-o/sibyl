@@ -35,11 +35,11 @@ let implied_vol params ~f ~k ~tte =
     (* ATM case: K ≈ F — use limit form to avoid 0/0 *)
     if Float.(Float.abs log_fk < 1e-10)
     then (
-      (* σ_ATM = α * [1 + ((2 - 3ρ²)/24 * ν² + ρνα/4/F + α²/24/F²) * T] *)
+      (* σ_ATM = α * [1 + ((2 - 3ρ²)/24 * ν² + ρνα/(4F)) * T]
+         Standard Hagan β=1 formula — no α²/(24F²) term for lognormal backbone *)
       let correction =
         ((2.0 -. 3.0 *. rho *. rho) /. 24.0 *. nu *. nu)
         +. (rho *. nu *. alpha /. (4.0 *. f))
-        +. (alpha *. alpha /. (24.0 *. f *. f))
       in
       Some (alpha *. (1.0 +. correction *. tte)))
     else (
@@ -53,10 +53,10 @@ let implied_vol params ~f ~k ~tte =
       then Some alpha  (* degenerate — fall back to ATM *)
       else (
         let z_over_xz = z /. x_z in
+        (* Standard Hagan β=1 correction — no α²(2-3ρ²)/(24FK) term for lognormal *)
         let correction =
           ((2.0 -. 3.0 *. rho *. rho) /. 24.0 *. nu *. nu)
           +. (rho *. nu *. alpha /. (4.0 *. sqrt_fk))
-          +. (alpha *. alpha *. (2.0 -. 3.0 *. rho *. rho) /. (24.0 *. fk))
         in
         Some (alpha *. z_over_xz *. (1.0 +. correction *. tte)))))
 

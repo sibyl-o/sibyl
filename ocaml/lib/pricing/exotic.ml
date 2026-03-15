@@ -321,6 +321,7 @@ let rate_of_model = function
     With antithetic variates, each path also generates a mirror path
     with negated Brownian increments, doubling effective sample count. *)
 let price_monte_carlo
+    ?(tte : float option)
     (contract : Combinator.contract)
     ~(spot : float)
     ~(model : pricing_model)
@@ -328,7 +329,7 @@ let price_monte_carlo
   : float
   =
   let rate = rate_of_model model in
-  let tte = Float.of_int config.n_steps /. 252.0 in
+  let tte = Option.value tte ~default:(Float.of_int config.n_steps /. 252.0) in
   let dt = tte /. Float.of_int config.n_steps in
   let rng =
     match config.seed with
@@ -405,6 +406,7 @@ let price_monte_carlo
 (** Price a contract and also return the standard error of the Monte Carlo
     estimate. Standard error = std / sqrt(n). *)
 let price_with_stderr
+    ?(tte : float option)
     (contract : Combinator.contract)
     ~(spot : float)
     ~(model : pricing_model)
@@ -412,7 +414,7 @@ let price_with_stderr
   : float * float
   =
   let rate = rate_of_model model in
-  let tte = Float.of_int config.n_steps /. 252.0 in
+  let tte = Option.value tte ~default:(Float.of_int config.n_steps /. 252.0) in
   let dt = tte /. Float.of_int config.n_steps in
   let rng =
     match config.seed with

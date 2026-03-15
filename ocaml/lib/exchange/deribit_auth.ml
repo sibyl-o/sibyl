@@ -59,7 +59,7 @@ let refresh (ws : Deribit_ws.t) (tok : token)
     Deribit_ws.call ws
       ~method_:"public/auth"
       ~params:
-        [ "grant_type", `String "client_credentials"
+        [ "grant_type", `String "refresh_token"
         ; "refresh_token", `String tok.refresh_token
         ]
       ()
