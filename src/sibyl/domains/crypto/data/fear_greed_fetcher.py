@@ -22,6 +22,7 @@ import httpx
 
 from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import FearGreedPoint
+from sibyl.domains.crypto.data.validation import FearGreedEntry, validate_rows
 
 logger = logging.getLogger(__name__)
 
@@ -67,22 +68,29 @@ class FearGreedFetcher:
             logger.exception("Unexpected error fetching Fear & Greed")
             return []
 
+        validated, stats = validate_rows(
+            data, FearGreedEntry, source="fear_greed",
+        )
+        self._last_validation_stats = stats
+
         points: list[FearGreedPoint] = []
-        for entry in data:
-            try:
-                ts = datetime.fromtimestamp(int(entry["timestamp"]), tz=UTC)
-                value = int(entry["value"])
-                classification = entry.get("value_classification", "")
-                points.append(
-                    FearGreedPoint(
-                        timestamp=ts,
-                        value=value,
-                        classification=classification,
-                    )
+        for entry in validated:
+            ts = datetime.fromtimestamp(int(entry.timestamp), tz=UTC)
+            points.append(
+                FearGreedPoint(
+                    timestamp=ts,
+                    value=int(entry.value),
+                    classification=entry.value_classification,
                 )
-            except (ValueError, KeyError, TypeError):
-                continue
+            )
 
         points.sort(key=lambda p: p.timestamp)
-        logger.info("Fear & Greed: fetched %d observations", len(points))
+        logger.info(
+            "Fear & Greed: fetched %d observations "
+            "[validated: %d/%d, invalid: %d]",
+            len(points),
+            stats.valid_rows,
+            stats.total_rows,
+            stats.invalid_rows,
+        )
         return points

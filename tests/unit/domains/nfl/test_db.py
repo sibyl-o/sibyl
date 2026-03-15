@@ -90,7 +90,7 @@ class TestNFLDatabase:
     """Tests for NFLDatabase."""
 
     def test_dsn_string(self) -> None:
-        """Test DSN string generation (includes connect_timeout)."""
+        """Test DSN string excludes password for log safety."""
         config = NFLDatabaseConfig(
             host="testhost",
             port=5432,
@@ -99,8 +99,9 @@ class TestNFLDatabase:
             password="testpass",
         )
         db = NFLDatabase(config)
-        expected = "host=testhost port=5432 dbname=testdb user=testuser password=testpass connect_timeout=10"
+        expected = "host=testhost port=5432 dbname=testdb user=testuser connect_timeout=10"
         assert db.dsn == expected
+        assert "password" not in db.dsn
 
     def test_default_config(self) -> None:
         """Test that NFLDatabase uses default config when none provided."""
@@ -326,7 +327,7 @@ class TestNFLDatabase:
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
     def test_pool_created_with_correct_params(self, mock_pool_class: MagicMock) -> None:
-        """Test that pool is created with correct connection parameters."""
+        """Test that pool is created with DSN and password passed separately."""
         config = NFLDatabaseConfig(
             host="testhost",
             port=5432,
@@ -339,8 +340,10 @@ class TestNFLDatabase:
         db = NFLDatabase(config)
         db._get_pool()
 
-        expected_dsn = "host=testhost port=5432 dbname=testdb user=testuser password=testpass connect_timeout=10"
-        mock_pool_class.assert_called_once_with(2, 20, expected_dsn)
+        expected_dsn = "host=testhost port=5432 dbname=testdb user=testuser connect_timeout=10"
+        mock_pool_class.assert_called_once_with(
+            2, 20, expected_dsn, password="testpass",
+        )
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
     def test_close(self, mock_pool_class: MagicMock) -> None:

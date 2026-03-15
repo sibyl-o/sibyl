@@ -615,6 +615,35 @@ class DeviceManagerConfig:
 
 
 @dataclass
+class KrakenExchangeConfig:
+    """Kraken exchange connection settings."""
+
+    api_key: str = ""
+    api_secret: str = ""
+    base_url: str = "https://api.kraken.com"
+
+
+@dataclass
+class IBKRExchangeConfig:
+    """Interactive Brokers TWS/Gateway connection settings."""
+
+    host: str = "localhost"
+    port: int = 4002
+    client_id: int = 1
+    paper: bool = True
+
+
+@dataclass
+class AlpacaExchangeConfig:
+    """Alpaca exchange connection settings."""
+
+    api_key: str = ""
+    api_secret: str = ""
+    base_url: str = "https://paper-api.alpaca.markets"
+    feed: str = "iex"
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
@@ -646,6 +675,9 @@ class SibylConfig:
 
     exchange_kalshi: KalshiExchangeConfig = field(default_factory=KalshiExchangeConfig)
     exchange_polymarket: PolymarketExchangeConfig = field(default_factory=PolymarketExchangeConfig)
+    exchange_kraken: KrakenExchangeConfig = field(default_factory=KrakenExchangeConfig)
+    exchange_ibkr: IBKRExchangeConfig = field(default_factory=IBKRExchangeConfig)
+    exchange_alpaca: AlpacaExchangeConfig = field(default_factory=AlpacaExchangeConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
     strategies: StrategyConfigs = field(default_factory=StrategyConfigs)
     monitoring: MonitoringConfig = field(default_factory=MonitoringConfig)

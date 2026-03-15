@@ -17,6 +17,13 @@ import httpx
 
 from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import FundingRate, OpenInterestBar
+from sibyl.domains.crypto.data.validation import (
+    BybitFundingRateEntry,
+    BybitOpenInterestEntry,
+    OKXFundingRateEntry,
+    OKXOpenInterestEntry,
+    validate_rows,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -103,13 +110,25 @@ class DerivativesFetcher:
         resp.raise_for_status()
         data = resp.json().get("data", [])
 
+        validated, stats = validate_rows(
+            data, OKXFundingRateEntry, source=f"okx_funding_{asset}",
+        )
+        self._last_validation_stats = stats
+
         rates: list[FundingRate] = []
-        for item in data:
-            ts = datetime.fromtimestamp(int(item["fundingTime"]) / 1000, tz=UTC)
-            rates.append(FundingRate(timestamp=ts, rate=float(item["fundingRate"])))
+        for item in validated:
+            ts = datetime.fromtimestamp(int(item.fundingTime) / 1000, tz=UTC)
+            rates.append(FundingRate(timestamp=ts, rate=float(item.fundingRate)))
 
         rates.sort(key=lambda r: r.timestamp)
-        logger.info("OKX: fetched %d funding rates for %s", len(rates), asset)
+        logger.info(
+            "OKX: fetched %d funding rates for %s [validated: %d/%d, invalid: %d]",
+            len(rates),
+            asset,
+            stats.valid_rows,
+            stats.total_rows,
+            stats.invalid_rows,
+        )
         return rates
 
     async def _fetch_okx_oi(
@@ -141,14 +160,25 @@ class DerivativesFetcher:
         resp.raise_for_status()
         data = resp.json().get("data", [])
 
+        validated, stats = validate_rows(
+            data, OKXOpenInterestEntry, source=f"okx_oi_{asset}", from_raw=True,
+        )
+        self._last_validation_stats = stats
+
         bars: list[OpenInterestBar] = []
-        for item in data:
-            # item is [ts_ms, oi_contracts, oi_coins, notional_value]
-            ts = datetime.fromtimestamp(int(item[0]) / 1000, tz=UTC)
-            bars.append(OpenInterestBar(timestamp=ts, oi=float(item[1])))
+        for item in validated:
+            ts = datetime.fromtimestamp(item.timestamp_ms / 1000, tz=UTC)
+            bars.append(OpenInterestBar(timestamp=ts, oi=item.oi_contracts))
 
         bars.sort(key=lambda b: b.timestamp)
-        logger.info("OKX: fetched %d OI bars for %s", len(bars), asset)
+        logger.info(
+            "OKX: fetched %d OI bars for %s [validated: %d/%d, invalid: %d]",
+            len(bars),
+            asset,
+            stats.valid_rows,
+            stats.total_rows,
+            stats.invalid_rows,
+        )
         return bars
 
     # ── Bybit ──────────────────────────────────────────────
@@ -187,13 +217,27 @@ class DerivativesFetcher:
         resp.raise_for_status()
         items = resp.json().get("result", {}).get("list", [])
 
+        validated, stats = validate_rows(
+            items, BybitFundingRateEntry, source=f"bybit_funding_{asset}",
+        )
+        self._last_validation_stats = stats
+
         rates: list[FundingRate] = []
-        for item in items:
-            ts = datetime.fromtimestamp(int(item["fundingRateTimestamp"]) / 1000, tz=UTC)
-            rates.append(FundingRate(timestamp=ts, rate=float(item["fundingRate"])))
+        for item in validated:
+            ts = datetime.fromtimestamp(
+                int(item.fundingRateTimestamp) / 1000, tz=UTC,
+            )
+            rates.append(FundingRate(timestamp=ts, rate=float(item.fundingRate)))
 
         rates.sort(key=lambda r: r.timestamp)
-        logger.info("Bybit: fetched %d funding rates for %s", len(rates), asset)
+        logger.info(
+            "Bybit: fetched %d funding rates for %s [validated: %d/%d, invalid: %d]",
+            len(rates),
+            asset,
+            stats.valid_rows,
+            stats.total_rows,
+            stats.invalid_rows,
+        )
         return rates
 
     async def _fetch_bybit_oi(
@@ -231,11 +275,23 @@ class DerivativesFetcher:
         resp.raise_for_status()
         items = resp.json().get("result", {}).get("list", [])
 
+        validated, stats = validate_rows(
+            items, BybitOpenInterestEntry, source=f"bybit_oi_{asset}",
+        )
+        self._last_validation_stats = stats
+
         bars: list[OpenInterestBar] = []
-        for item in items:
-            ts = datetime.fromtimestamp(int(item["timestamp"]) / 1000, tz=UTC)
-            bars.append(OpenInterestBar(timestamp=ts, oi=float(item["openInterest"])))
+        for item in validated:
+            ts = datetime.fromtimestamp(int(item.timestamp) / 1000, tz=UTC)
+            bars.append(OpenInterestBar(timestamp=ts, oi=float(item.openInterest)))
 
         bars.sort(key=lambda b: b.timestamp)
-        logger.info("Bybit: fetched %d OI bars for %s", len(bars), asset)
+        logger.info(
+            "Bybit: fetched %d OI bars for %s [validated: %d/%d, invalid: %d]",
+            len(bars),
+            asset,
+            stats.valid_rows,
+            stats.total_rows,
+            stats.invalid_rows,
+        )
         return bars

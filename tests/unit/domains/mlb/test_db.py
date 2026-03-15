@@ -46,7 +46,7 @@ class TestConstruction:
         assert "port=1234" in dsn
         assert "dbname=db" in dsn
         assert "user=u" in dsn
-        assert "password=p" in dsn
+        assert "password" not in dsn  # password excluded from DSN for log safety
         assert "connect_timeout=10" in dsn
 
 

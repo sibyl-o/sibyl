@@ -70,10 +70,10 @@ class MLBDatabase:
 
     @property
     def dsn(self) -> str:
-        """Return the libpq DSN string."""
+        """Return the libpq DSN string (excludes password for log safety)."""
         return (
             f"host={self._host} port={self._port} dbname={self._dbname} "
-            f"user={self._user} password={self._password} connect_timeout=10"
+            f"user={self._user} connect_timeout=10"
         )
 
     def _get_pool(self) -> psycopg2.pool.ThreadedConnectionPool:
@@ -86,6 +86,7 @@ class MLBDatabase:
                         1,
                         4,
                         self.dsn,
+                        password=self._password,
                     )
                     logger.debug(
                         "MLB connection pool created: %s:%d/%s",

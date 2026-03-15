@@ -26,6 +26,7 @@ import httpx
 
 from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import CoinMetricsPoint
+from sibyl.domains.crypto.data.validation import CoinMetricsRow, ValidationStats, validate_rows
 from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
@@ -116,23 +117,39 @@ class CoinMetricsFetcher:
 
             rows = data.get("data", [])
 
+            validated, stats = validate_rows(
+                rows,
+                CoinMetricsRow,
+                source=f"coinmetrics_{asset}_{metric}",
+                from_raw=True,
+                from_raw_kwargs={"metric_key": metric},
+            )
+            self._last_validation_stats = stats
+
             points: list[CoinMetricsPoint] = []
-            for row in rows:
+            for row in validated:
+                if row.metric_value is None:
+                    continue
                 try:
-                    ts = datetime.fromisoformat(row["time"].replace("Z", "+00:00"))
-                    val = row.get(metric)
-                    if val is None:
-                        continue
-                    points.append(CoinMetricsPoint(timestamp=ts, value=float(val)))
-                except (ValueError, KeyError, TypeError):
+                    ts = datetime.fromisoformat(
+                        row.time.replace("Z", "+00:00"),
+                    )
+                    points.append(
+                        CoinMetricsPoint(timestamp=ts, value=float(row.metric_value)),
+                    )
+                except (ValueError, TypeError):
                     continue
 
             points.sort(key=lambda p: p.timestamp)
             logger.info(
-                "Coin Metrics: fetched %d observations for %s/%s",
+                "Coin Metrics: fetched %d observations for %s/%s "
+                "[validated: %d/%d, invalid: %d]",
                 len(points),
                 asset,
                 metric,
+                stats.valid_rows,
+                stats.total_rows,
+                stats.invalid_rows,
             )
             return points
 

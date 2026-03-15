@@ -30,6 +30,7 @@ import httpx
 
 from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import MacroPoint
+from sibyl.domains.crypto.data.validation import FREDObservation, ValidationStats, validate_rows
 
 logger = logging.getLogger(__name__)
 
@@ -114,19 +115,30 @@ class MacroFetcher:
             logger.warning("FRED fetch failed for %s: %s", series_id, exc)
             return []
 
+        validated, stats = validate_rows(
+            observations, FREDObservation, source=f"fred_{series_id}",
+        )
+        self._last_validation_stats = stats
+
         points: list[MacroPoint] = []
-        for obs in observations:
-            val_str = obs.get("value", ".")
-            if val_str == ".":
+        for obs in validated:
+            if obs.is_missing:
                 continue  # FRED uses '.' for missing data
             try:
-                ts = datetime.strptime(obs["date"], "%Y-%m-%d").replace(tzinfo=UTC)
-                points.append(MacroPoint(timestamp=ts, value=float(val_str)))
+                ts = datetime.strptime(obs.date, "%Y-%m-%d").replace(tzinfo=UTC)
+                points.append(MacroPoint(timestamp=ts, value=float(obs.value)))
             except (ValueError, KeyError):
                 continue
 
         points.sort(key=lambda p: p.timestamp)
-        logger.info("FRED: fetched %d observations for %s", len(points), series_id)
+        logger.info(
+            "FRED: fetched %d observations for %s [validated: %d/%d, invalid: %d]",
+            len(points),
+            series_id,
+            stats.valid_rows,
+            stats.total_rows,
+            stats.invalid_rows,
+        )
         return points
 
     async def fetch_all(

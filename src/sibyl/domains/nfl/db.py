@@ -97,10 +97,11 @@ class NFLDatabase:
 
     @property
     def dsn(self) -> str:
+        """Return the libpq DSN string (excludes password for log safety)."""
         c = self.config
         return (
             f"host={c.host} port={c.port} dbname={c.dbname} "
-            f"user={c.user} password={c.password} connect_timeout=10"
+            f"user={c.user} connect_timeout=10"
         )
 
     def _get_pool(self) -> psycopg2.pool.ThreadedConnectionPool:
@@ -116,6 +117,7 @@ class NFLDatabase:
                         self.config.min_connections,
                         self.config.max_connections,
                         self.dsn,
+                        password=self.config.password,
                     )
         return self._pool
 

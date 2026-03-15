@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -218,3 +220,180 @@ class TestMacroStorage:
         df = store.load_macro("VIXCLS")
         assert len(df) == 2
         assert df.iloc[0]["value"] == pytest.approx(13.5)
+
+
+# ── Staleness / freshness tests ─────────────────────────
+
+
+class TestLoadWithMetadata:
+    """Tests for load_with_metadata() method."""
+
+    def test_returns_all_keys(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        bars = [PriceBar(datetime(2024, 1, 1, tzinfo=UTC), 100, 110, 90, 105, 500)]
+        store.save("BTC", "1d", bars)
+
+        result = store.load_with_metadata("BTC", "1d")
+        assert "df" in result
+        assert "fetched_at" in result
+        assert "age_seconds" in result
+        assert "is_stale" in result
+        assert "row_count" in result
+
+    def test_fresh_data_not_stale(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        bars = [PriceBar(datetime(2024, 1, 1, tzinfo=UTC), 100, 110, 90, 105, 500)]
+        store.save("BTC", "1d", bars)
+
+        result = store.load_with_metadata("BTC", "1d", max_age_seconds=7200.0)
+        assert result["is_stale"] is False
+        assert result["age_seconds"] < 10.0  # just written
+        assert result["row_count"] == 1
+        assert result["fetched_at"] is not None
+        assert len(result["df"]) == 1
+
+    def test_stale_data_detected(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        bars = [PriceBar(datetime(2024, 1, 1, tzinfo=UTC), 100, 110, 90, 105, 500)]
+        store.save("BTC", "1d", bars)
+
+        # Set mtime to 2 hours ago
+        path = store._path("BTC", "1d")
+        old_time = time.time() - 7201
+        os.utime(path, (old_time, old_time))
+
+        result = store.load_with_metadata("BTC", "1d", max_age_seconds=7200.0)
+        assert result["is_stale"] is True
+        assert result["age_seconds"] > 7200.0
+
+    def test_missing_file_is_stale(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+
+        result = store.load_with_metadata("BTC", "1d")
+        assert result["is_stale"] is True
+        assert result["fetched_at"] is None
+        assert result["age_seconds"] == float("inf")
+        assert result["row_count"] == 0
+        assert result["df"].empty
+
+    def test_custom_threshold(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        bars = [PriceBar(datetime(2024, 1, 1, tzinfo=UTC), 100, 110, 90, 105, 500)]
+        store.save("BTC", "1d", bars)
+
+        # Set mtime to 5 seconds ago
+        path = store._path("BTC", "1d")
+        old_time = time.time() - 5
+        os.utime(path, (old_time, old_time))
+
+        # 3-second threshold -> stale
+        result = store.load_with_metadata("BTC", "1d", max_age_seconds=3.0)
+        assert result["is_stale"] is True
+
+        # 60-second threshold -> fresh
+        result = store.load_with_metadata("BTC", "1d", max_age_seconds=60.0)
+        assert result["is_stale"] is False
+
+    def test_date_filtering_works(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        bars = [
+            PriceBar(datetime(2024, 1, 1, tzinfo=UTC), 100, 110, 90, 105, 500),
+            PriceBar(datetime(2024, 6, 1, tzinfo=UTC), 200, 210, 190, 205, 600),
+            PriceBar(datetime(2024, 12, 1, tzinfo=UTC), 300, 310, 290, 305, 700),
+        ]
+        store.save("BTC", "1d", bars)
+
+        result = store.load_with_metadata(
+            "BTC", "1d",
+            start=datetime(2024, 3, 1, tzinfo=UTC),
+            end=datetime(2024, 9, 1, tzinfo=UTC),
+        )
+        # Only the June bar matches the filter
+        assert result["row_count"] == 1
+        assert len(result["df"]) == 1
+
+
+class TestCheckFreshness:
+    """Tests for check_freshness() method."""
+
+    def test_returns_all_keys(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        bars = [PriceBar(datetime(2024, 1, 1, tzinfo=UTC), 100, 110, 90, 105, 500)]
+        store.save("BTC", "1d", bars)
+
+        result = store.check_freshness("BTC", "1d")
+        assert "exists" in result
+        assert "fetched_at" in result
+        assert "age_seconds" in result
+        assert "is_stale" in result
+        assert "row_count" in result
+        assert "path" in result
+
+    def test_fresh_file(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        bars = [
+            PriceBar(datetime(2024, 1, 1, tzinfo=UTC), 100, 110, 90, 105, 500),
+            PriceBar(datetime(2024, 1, 2, tzinfo=UTC), 105, 115, 95, 110, 600),
+        ]
+        store.save("BTC", "1d", bars)
+
+        result = store.check_freshness("BTC", "1d", max_age_seconds=7200.0)
+        assert result["exists"] is True
+        assert result["is_stale"] is False
+        assert result["row_count"] == 2
+        assert result["age_seconds"] < 10.0
+        assert result["fetched_at"] is not None
+        assert "BTC_1d.parquet" in result["path"]
+
+    def test_stale_file(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        bars = [PriceBar(datetime(2024, 1, 1, tzinfo=UTC), 100, 110, 90, 105, 500)]
+        store.save("BTC", "1d", bars)
+
+        # Set mtime to 3 hours ago
+        path = store._path("BTC", "1d")
+        old_time = time.time() - 10800
+        os.utime(path, (old_time, old_time))
+
+        result = store.check_freshness("BTC", "1d", max_age_seconds=7200.0)
+        assert result["exists"] is True
+        assert result["is_stale"] is True
+        assert result["age_seconds"] > 7200.0
+        assert result["row_count"] == 1
+
+    def test_missing_file(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+
+        result = store.check_freshness("BTC", "1d")
+        assert result["exists"] is False
+        assert result["is_stale"] is True
+        assert result["fetched_at"] is None
+        assert result["age_seconds"] == float("inf")
+        assert result["row_count"] == 0
+
+    def test_custom_threshold(self, tmp_path):
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        bars = [PriceBar(datetime(2024, 1, 1, tzinfo=UTC), 100, 110, 90, 105, 500)]
+        store.save("BTC", "1d", bars)
+
+        # Set mtime to 30 seconds ago
+        path = store._path("BTC", "1d")
+        old_time = time.time() - 30
+        os.utime(path, (old_time, old_time))
+
+        # 10-second threshold -> stale
+        result = store.check_freshness("BTC", "1d", max_age_seconds=10.0)
+        assert result["is_stale"] is True
+
+        # 120-second threshold -> fresh
+        result = store.check_freshness("BTC", "1d", max_age_seconds=120.0)
+        assert result["is_stale"] is False
+
+    def test_does_not_return_dataframe(self, tmp_path):
+        """check_freshness should be lightweight — no DataFrame in result."""
+        store = CryptoDataStore(data_dir=tmp_path / "crypto")
+        bars = [PriceBar(datetime(2024, 1, 1, tzinfo=UTC), 100, 110, 90, 105, 500)]
+        store.save("BTC", "1d", bars)
+
+        result = store.check_freshness("BTC", "1d")
+        assert "df" not in result

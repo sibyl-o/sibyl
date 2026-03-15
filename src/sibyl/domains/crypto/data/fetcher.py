@@ -15,6 +15,7 @@ import httpx
 
 from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import PriceBar
+from sibyl.domains.crypto.data.validation import BinanceKline, ValidationStats, validate_rows
 from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ class CryptoDataFetcher:
         end_ms = int(end.timestamp() * 1000)
 
         all_bars: list[PriceBar] = []
+        cumulative_stats = ValidationStats()
         cursor_ms = start_ms
 
         with log_timing(logger, "binance_klines", asset=asset, interval=interval):
@@ -100,14 +102,24 @@ class CryptoDataFetcher:
                 if not data:
                     break
 
-                for kline in data:
+                validated, stats = validate_rows(
+                    data, BinanceKline, source="binance_klines", from_raw=True,
+                )
+                cumulative_stats.total_rows += stats.total_rows
+                cumulative_stats.valid_rows += stats.valid_rows
+                cumulative_stats.invalid_rows += stats.invalid_rows
+                cumulative_stats.error_details.extend(stats.error_details)
+
+                for kline in validated:
                     bar = PriceBar(
-                        timestamp=datetime.fromtimestamp(kline[0] / 1000, tz=UTC),
-                        open=float(kline[1]),
-                        high=float(kline[2]),
-                        low=float(kline[3]),
-                        close=float(kline[4]),
-                        volume=float(kline[5]),
+                        timestamp=datetime.fromtimestamp(
+                            kline.timestamp_ms / 1000, tz=UTC,
+                        ),
+                        open=kline.open,
+                        high=kline.high,
+                        low=kline.low,
+                        close=kline.close,
+                        volume=kline.volume,
                     )
                     all_bars.append(bar)
 
@@ -118,11 +130,16 @@ class CryptoDataFetcher:
                 cursor_ms = last_ts_ms + 1
 
         logger.info(
-            "Fetched %d %s klines for %s (%s to %s)",
+            "Fetched %d %s klines for %s (%s to %s) "
+            "[validated: %d/%d, invalid: %d]",
             len(all_bars),
             interval,
             asset,
             start.strftime("%Y-%m-%d"),
             end.strftime("%Y-%m-%d"),
+            cumulative_stats.valid_rows,
+            cumulative_stats.total_rows,
+            cumulative_stats.invalid_rows,
         )
+        self._last_validation_stats = cumulative_stats
         return all_bars

@@ -590,15 +590,18 @@ def validate(
     console.print(result_table)
 
 
-@app.command("config")
-def show_config(
-    show: bool = typer.Option(True, help="Show current configuration"),
-    path: str | None = typer.Option(None, help="Path to config file"),
+config_app = typer.Typer(name="config", help="Configuration management")
+app.add_typer(config_app, name="config")
+
+
+@config_app.command("show")
+def config_show(
+    config: str | None = typer.Option(None, "--config", "-c", help="Config file path"),
 ) -> None:
     """Show current configuration."""
     from sibyl.config.loader import load_config
 
-    cfg = load_config(path)
+    cfg = load_config(config)
 
     console.print("[bold green]Sibyl Configuration[/]")
     table = Table(title="Active Config")
@@ -624,6 +627,143 @@ def show_config(
     table.add_row("Trader", "contract_ids", str(len(cfg.trader.contract_ids)))
 
     console.print(table)
+
+
+@config_app.command("validate")
+def config_validate(
+    config: str | None = typer.Option(None, "--config", "-c", help="Config file path"),
+    strict: bool = typer.Option(False, "--strict", help="Reject unknown keys"),
+) -> None:
+    """Validate configuration and report issues.
+
+    Checks config sources, exchange credentials, domain model paths,
+    and risk thresholds. With --strict, unknown TOML keys cause an error.
+    """
+    from sibyl.config.loader import config_sources, load_config
+
+    warnings: list[str] = []
+
+    # --- 1. Show config sources ---
+    console.print("[bold green]Config Sources[/]")
+    sources_table = Table()
+    sources_table.add_column("Source", style="cyan")
+    sources_table.add_column("Path")
+    sources_table.add_column("Status")
+    for label, path, exists in config_sources():
+        status = "[green]found[/]" if exists else "[dim]not found[/]"
+        sources_table.add_row(label, str(path), status)
+    if config:
+        sources_table.add_row("explicit", config, "[green]specified[/]")
+    console.print(sources_table)
+    console.print()
+
+    # --- 2. Load config (strict mode raises on unknown keys) ---
+    try:
+        cfg = load_config(config, strict=strict)
+    except ValueError as exc:
+        console.print(f"[red]Strict validation error:[/] {exc}")
+        raise typer.Exit(1)
+
+    # --- 3. Check exchange credentials ---
+    console.print("[bold green]Exchange Credentials[/]")
+    exchange_table = Table()
+    exchange_table.add_column("Exchange", style="cyan")
+    exchange_table.add_column("Status")
+
+    # Kalshi
+    kalshi_ok = bool(cfg.exchange_kalshi.api_key)
+    exchange_table.add_row(
+        "Kalshi",
+        "[green]configured[/]" if kalshi_ok else "[yellow]not configured[/]",
+    )
+    if not kalshi_ok:
+        warnings.append("Kalshi API key is empty")
+
+    # Polymarket
+    poly_ok = bool(cfg.exchange_polymarket.api_key)
+    exchange_table.add_row(
+        "Polymarket",
+        "[green]configured[/]" if poly_ok else "[yellow]not configured[/]",
+    )
+    if not poly_ok:
+        warnings.append("Polymarket API key is empty")
+
+    # Kraken
+    kraken_ok = bool(cfg.exchange_kraken.api_key)
+    exchange_table.add_row(
+        "Kraken",
+        "[green]configured[/]" if kraken_ok else "[yellow]not configured[/]",
+    )
+    if not kraken_ok:
+        warnings.append("Kraken API key is empty")
+
+    # IBKR (socket-based — just note connection target)
+    ibkr_info = f"{cfg.exchange_ibkr.host}:{cfg.exchange_ibkr.port}"
+    ibkr_label = f"[green]{ibkr_info}[/]"
+    if cfg.exchange_ibkr.paper:
+        ibkr_label += " [dim](paper)[/]"
+    exchange_table.add_row("IBKR", ibkr_label)
+
+    # Alpaca
+    alpaca_ok = bool(cfg.exchange_alpaca.api_key)
+    exchange_table.add_row(
+        "Alpaca",
+        "[green]configured[/]" if alpaca_ok else "[yellow]not configured[/]",
+    )
+    if not alpaca_ok:
+        warnings.append("Alpaca API key is empty")
+
+    console.print(exchange_table)
+    console.print()
+
+    # --- 4. Check domain model_dir paths ---
+    if cfg.domains:
+        console.print("[bold green]Domain Model Paths[/]")
+        domain_table = Table()
+        domain_table.add_column("Domain", style="cyan")
+        domain_table.add_column("Enabled")
+        domain_table.add_column("model_dir")
+        domain_table.add_column("Status")
+        from pathlib import Path
+
+        for name, dcfg in cfg.domains.items():
+            enabled_str = "[green]yes[/]" if dcfg.enabled else "[dim]no[/]"
+            if dcfg.enabled and dcfg.model_dir:
+                exists = Path(dcfg.model_dir).exists()
+                status = "[green]exists[/]" if exists else "[red]missing[/]"
+                if not exists:
+                    warnings.append(f"Domain {name}: model_dir {dcfg.model_dir!r} does not exist")
+            elif dcfg.enabled and not dcfg.model_dir:
+                status = "[yellow]not set[/]"
+            else:
+                status = "[dim]--[/]"
+            domain_table.add_row(name, enabled_str, dcfg.model_dir or "(default)", status)
+        console.print(domain_table)
+        console.print()
+
+    # --- 5. Risk thresholds summary ---
+    console.print("[bold green]Risk Thresholds[/]")
+    risk_table = Table()
+    risk_table.add_column("Parameter", style="cyan")
+    risk_table.add_column("Value")
+    risk_table.add_row("bankroll_cents", f"${cfg.risk.bankroll_cents / 100:,.2f}")
+    risk_table.add_row("max_daily_loss_pct", f"{cfg.risk.max_daily_loss_pct:.0%}")
+    risk_table.add_row("max_drawdown_pct", f"{cfg.risk.max_drawdown_pct:.0%}")
+    risk_table.add_row("max_total_exposure_pct", f"{cfg.risk.max_total_exposure_pct:.0%}")
+    risk_table.add_row("kill_switch", str(cfg.risk.enforce_kill_switch))
+    risk_table.add_row("cvar_gate", str(cfg.risk.enforce_cvar_gate))
+    risk_table.add_row("vpin_gate", str(cfg.risk.enforce_vpin_gate))
+    risk_table.add_row("flash_crash", str(cfg.risk.enforce_flash_crash))
+    console.print(risk_table)
+    console.print()
+
+    # --- 6. Summary ---
+    if warnings:
+        console.print(f"[yellow]Config has {len(warnings)} warning(s):[/]")
+        for w in warnings:
+            console.print(f"  [yellow]- {w}[/]")
+    else:
+        console.print("[green]Config valid[/]")
 
 
 @app.command()

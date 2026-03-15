@@ -31,6 +31,7 @@ from typing import Any
 
 from sibyl.config.schema import (
     AllocationConfig,
+    AlpacaExchangeConfig,
     ArbitrageStrategyConfig,
     CharacterRegimeConfig,
     ClaudeValidatorConfig,
@@ -46,7 +47,9 @@ from sibyl.config.schema import (
     ExecutionQualityConfig,
     ExecutionTimingConfig,
     HawkesConfig,
+    IBKRExchangeConfig,
     KalshiExchangeConfig,
+    KrakenExchangeConfig,
     LoggingConfig,
     MakerTakerConfig,
     MarketMakerStrategyConfig,
@@ -78,15 +81,25 @@ _USER_CONFIG = Path.home() / ".config" / "sibyl" / "config.toml"
 _PROJECT_CONFIG = Path("sibyl.toml")
 
 
-def load_config(path: str | Path | None = None) -> SibylConfig:
+def load_config(
+    path: str | Path | None = None,
+    *,
+    strict: bool = False,
+) -> SibylConfig:
     """Load and merge configuration from all sources.
 
     Args:
         path: Explicit config file path. If None, auto-discovers
               from user and project locations.
+        strict: If True, raise ValueError on unknown config keys
+                instead of warning and dropping them.
 
     Returns:
         Fully resolved SibylConfig with env vars interpolated.
+
+    Raises:
+        FileNotFoundError: If an explicit path does not exist.
+        ValueError: If strict=True and unknown keys are found.
     """
     raw: dict[str, Any] = {}
 
@@ -128,7 +141,21 @@ def load_config(path: str | Path | None = None) -> SibylConfig:
     _apply_env_overrides(raw)
 
     # Build typed config
-    return _build_config(raw)
+    return _build_config(raw, strict=strict)
+
+
+def config_sources() -> list[tuple[str, Path, bool]]:
+    """Return list of (label, path, exists) for all config file locations."""
+    sources: list[tuple[str, Path, bool]] = [
+        ("system", _SYSTEM_CONFIG, _SYSTEM_CONFIG.exists()),
+        ("user", _USER_CONFIG, _USER_CONFIG.exists()),
+        ("project", _PROJECT_CONFIG, _PROJECT_CONFIG.exists()),
+    ]
+    env_config = os.environ.get("SIBYL_CONFIG")
+    if env_config:
+        p = Path(env_config)
+        sources.append(("env (SIBYL_CONFIG)", p, p.exists()))
+    return sources
 
 
 def _load_toml(path: Path) -> dict[str, Any]:
@@ -171,6 +198,14 @@ def _apply_env_overrides(raw: dict[str, Any]) -> None:
         "POLYMARKET_API_SECRET": ("exchange", "polymarket", "api_secret"),
         "POLYMARKET_PASSPHRASE": ("exchange", "polymarket", "passphrase"),
         "POLYMARKET_ADDRESS": ("exchange", "polymarket", "address"),
+        "KRAKEN_API_KEY": ("exchange", "kraken", "api_key"),
+        "KRAKEN_API_SECRET": ("exchange", "kraken", "api_secret"),
+        "IBKR_HOST": ("exchange", "ibkr", "host"),
+        "IBKR_PORT": ("exchange", "ibkr", "port"),
+        "IBKR_CLIENT_ID": ("exchange", "ibkr", "client_id"),
+        "IBKR_PAPER": ("exchange", "ibkr", "paper"),
+        "ALPACA_API_KEY": ("exchange", "alpaca", "api_key"),
+        "ALPACA_API_SECRET": ("exchange", "alpaca", "api_secret"),
         "SIBYL_BANKROLL_CENTS": ("risk", "bankroll_cents"),
         "SIBYL_PAPER_MODE": ("paper_mode",),
         "SIBYL_LOG_LEVEL": ("logging", "level"),
@@ -214,55 +249,89 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
-def _build_config(raw: dict[str, Any]) -> SibylConfig:
+def _build_config(raw: dict[str, Any], *, strict: bool = False) -> SibylConfig:
     """Build typed SibylConfig from raw dict."""
     exchange_raw = raw.get("exchange", {})
-    exchange_kalshi = _build_dataclass(KalshiExchangeConfig, exchange_raw.get("kalshi", {}))
-    exchange_polymarket = _build_dataclass(
-        PolymarketExchangeConfig, exchange_raw.get("polymarket", {})
+    exchange_kalshi = _build_dataclass(
+        KalshiExchangeConfig, exchange_raw.get("kalshi", {}), strict=strict
     )
-    risk = _build_dataclass(RiskConfig, raw.get("risk", {}))
-    monitoring = _build_dataclass(MonitoringConfig, raw.get("monitoring", {}))
-    logging_cfg = _build_dataclass(LoggingConfig, raw.get("logging", {}))
-    claude = _build_dataclass(ClaudeValidatorConfig, raw.get("claude_validator", {}))
-    trader = _build_dataclass(TraderConfig, raw.get("trader", {}))
-    monitor = _build_dataclass(MonitorConfig, raw.get("monitor", {}))
-    ppo_tuner = _build_dataclass(PPOTunerConfig, raw.get("ppo_tuner", {}))
-    smart_router = _build_dataclass(SmartRouterConfig, raw.get("smart_router", {}))
-    streaming = _build_dataclass(StreamingConfig, raw.get("streaming", {}))
-    dx_bridge = _build_dataclass(DXBridgeConfig, raw.get("dx_bridge", {}))
-    execution_quality = _build_dataclass(ExecutionQualityConfig, raw.get("execution_quality", {}))
-    hawkes = _build_dataclass(HawkesConfig, raw.get("hawkes", {}))
-    execution_timing = _build_dataclass(ExecutionTimingConfig, raw.get("execution_timing", {}))
-    maker_taker = _build_dataclass(MakerTakerConfig, raw.get("maker_taker", {}))
-    execution_ml = _build_dataclass(ExecutionMLConfig, raw.get("execution_ml", {}))
-    llm_budget = _build_dataclass(LLMBudgetConfig, raw.get("llm_budget", {}))
-    allocation = _build_dataclass(AllocationConfig, raw.get("allocation", {}))
-    consensus_filter = _build_dataclass(ConsensusFilterConfig, raw.get("consensus_filter", {}))
-    serving = _build_dataclass(ServingConfig, raw.get("serving", {}))
-    device = _build_dataclass(DeviceManagerConfig, raw.get("device", {}))
-    character_regime = _build_dataclass(CharacterRegimeConfig, raw.get("character_regime", {}))
+    exchange_polymarket = _build_dataclass(
+        PolymarketExchangeConfig, exchange_raw.get("polymarket", {}), strict=strict
+    )
+    exchange_kraken = _build_dataclass(
+        KrakenExchangeConfig, exchange_raw.get("kraken", {}), strict=strict
+    )
+    exchange_ibkr = _build_dataclass(
+        IBKRExchangeConfig, exchange_raw.get("ibkr", {}), strict=strict
+    )
+    exchange_alpaca = _build_dataclass(
+        AlpacaExchangeConfig, exchange_raw.get("alpaca", {}), strict=strict
+    )
+    risk = _build_dataclass(RiskConfig, raw.get("risk", {}), strict=strict)
+    monitoring = _build_dataclass(MonitoringConfig, raw.get("monitoring", {}), strict=strict)
+    logging_cfg = _build_dataclass(LoggingConfig, raw.get("logging", {}), strict=strict)
+    claude = _build_dataclass(ClaudeValidatorConfig, raw.get("claude_validator", {}), strict=strict)
+    trader = _build_dataclass(TraderConfig, raw.get("trader", {}), strict=strict)
+    monitor = _build_dataclass(MonitorConfig, raw.get("monitor", {}), strict=strict)
+    ppo_tuner = _build_dataclass(PPOTunerConfig, raw.get("ppo_tuner", {}), strict=strict)
+    smart_router = _build_dataclass(SmartRouterConfig, raw.get("smart_router", {}), strict=strict)
+    streaming = _build_dataclass(StreamingConfig, raw.get("streaming", {}), strict=strict)
+    dx_bridge = _build_dataclass(DXBridgeConfig, raw.get("dx_bridge", {}), strict=strict)
+    execution_quality = _build_dataclass(
+        ExecutionQualityConfig, raw.get("execution_quality", {}), strict=strict
+    )
+    hawkes = _build_dataclass(HawkesConfig, raw.get("hawkes", {}), strict=strict)
+    execution_timing = _build_dataclass(
+        ExecutionTimingConfig, raw.get("execution_timing", {}), strict=strict
+    )
+    maker_taker = _build_dataclass(MakerTakerConfig, raw.get("maker_taker", {}), strict=strict)
+    execution_ml = _build_dataclass(ExecutionMLConfig, raw.get("execution_ml", {}), strict=strict)
+    llm_budget = _build_dataclass(LLMBudgetConfig, raw.get("llm_budget", {}), strict=strict)
+    allocation = _build_dataclass(AllocationConfig, raw.get("allocation", {}), strict=strict)
+    consensus_filter = _build_dataclass(
+        ConsensusFilterConfig, raw.get("consensus_filter", {}), strict=strict
+    )
+    serving = _build_dataclass(ServingConfig, raw.get("serving", {}), strict=strict)
+    device = _build_dataclass(DeviceManagerConfig, raw.get("device", {}), strict=strict)
+    character_regime = _build_dataclass(
+        CharacterRegimeConfig, raw.get("character_regime", {}), strict=strict
+    )
 
     # Strategies
     strat_raw = raw.get("strategy", {})
     strategies = StrategyConfigs(
-        directional=_build_dataclass(DirectionalStrategyConfig, strat_raw.get("directional", {})),
-        arbitrage=_build_dataclass(ArbitrageStrategyConfig, strat_raw.get("arbitrage", {})),
-        stat_arb=_build_dataclass(StatArbStrategyConfig, strat_raw.get("stat_arb", {})),
-        market_maker=_build_dataclass(MarketMakerStrategyConfig, strat_raw.get("market_maker", {})),
+        directional=_build_dataclass(
+            DirectionalStrategyConfig, strat_raw.get("directional", {}), strict=strict
+        ),
+        arbitrage=_build_dataclass(
+            ArbitrageStrategyConfig, strat_raw.get("arbitrage", {}), strict=strict
+        ),
+        stat_arb=_build_dataclass(
+            StatArbStrategyConfig, strat_raw.get("stat_arb", {}), strict=strict
+        ),
+        market_maker=_build_dataclass(
+            MarketMakerStrategyConfig, strat_raw.get("market_maker", {}), strict=strict
+        ),
         cross_exchange_arb=_build_dataclass(
             CrossExchangeArbStrategyConfig,
             strat_raw.get("cross_exchange_arb", {}),
+            strict=strict,
         ),
-        ensemble=_build_dataclass(EnsembleStrategyConfig, strat_raw.get("ensemble", {})),
+        ensemble=_build_dataclass(
+            EnsembleStrategyConfig, strat_raw.get("ensemble", {}), strict=strict
+        ),
         contextual_bandit=_build_dataclass(
             ContextualBanditStrategyConfig,
             strat_raw.get("contextual_bandit", {}),
+            strict=strict,
         ),
-        portfolio=_build_dataclass(PortfolioAllocatorConfig, strat_raw.get("portfolio", {})),
+        portfolio=_build_dataclass(
+            PortfolioAllocatorConfig, strat_raw.get("portfolio", {}), strict=strict
+        ),
         mean_reversion=_build_dataclass(
             MeanReversionStrategyConfig,
             strat_raw.get("mean_reversion", {}),
+            strict=strict,
         ),
     )
 
@@ -275,6 +344,9 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
     return SibylConfig(
         exchange_kalshi=exchange_kalshi,
         exchange_polymarket=exchange_polymarket,
+        exchange_kraken=exchange_kraken,
+        exchange_ibkr=exchange_ibkr,
+        exchange_alpaca=exchange_alpaca,
         risk=risk,
         strategies=strategies,
         monitoring=monitoring,
@@ -311,17 +383,34 @@ def _build_domain_config(data: dict[str, Any]) -> DomainConfig:
     )
 
 
-def _build_dataclass(cls: type, data: dict[str, Any]) -> Any:
-    """Build a dataclass from a dict, warning on unknown keys."""
+def _build_dataclass(cls: type, data: dict[str, Any], *, strict: bool = False) -> Any:
+    """Build a dataclass from a dict, warning on unknown keys.
+
+    Args:
+        cls: The dataclass type to instantiate.
+        data: Raw dict of config values.
+        strict: If True, raise ValueError on unknown keys instead of
+                warning and dropping them.
+
+    Raises:
+        ValueError: If strict=True and unknown keys are present.
+    """
     import dataclasses
 
     field_names = {f.name for f in dataclasses.fields(cls)}
     unknown = set(data.keys()) - field_names
     if unknown:
+        sorted_unknown = sorted(unknown)
+        if strict:
+            sorted_valid = sorted(field_names)
+            raise ValueError(
+                f"Config {cls.__name__}: unknown keys {sorted_unknown}. "
+                f"Valid fields: {sorted_valid}"
+            )
         logger.warning(
             "Config %s: unknown keys ignored: %s",
             cls.__name__,
-            ", ".join(sorted(unknown)),
+            ", ".join(sorted_unknown),
         )
     filtered = {k: v for k, v in data.items() if k in field_names}
     return cls(**filtered)

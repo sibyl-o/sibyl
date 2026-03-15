@@ -12,9 +12,11 @@ Usage:
 from __future__ import annotations
 
 import fcntl
+import json
 import logging
+import time
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -83,6 +85,145 @@ class CryptoDataStore:
     def _path(self, asset: str, interval: str) -> Path:
         return self._dir / f"{asset.upper()}_{interval}.parquet"
 
+    # ── Schema versioning ─────────────────────────────────
+
+    @staticmethod
+    def _schema_path_for(parquet_path: Path) -> Path:
+        """Return the schema JSON path adjacent to a parquet file.
+
+        E.g. ``data/crypto/BTC_1d.parquet`` -> ``data/crypto/BTC_1d.schema.json``.
+        """
+        return parquet_path.with_suffix(".schema.json")
+
+    def _schema_path(self, asset: str, interval: str) -> Path:
+        """Return the schema metadata path for a price-bar parquet file."""
+        return self._schema_path_for(self._path(asset, interval))
+
+    def schema_version(self, asset: str, interval: str) -> int | None:
+        """Return the current schema version for an asset/interval, or None."""
+        return self._read_schema_version(self._schema_path(asset, interval))
+
+    @staticmethod
+    def _read_schema_version(schema_path: Path) -> int | None:
+        """Read the version number from a schema file, or *None* if absent."""
+        if not schema_path.exists():
+            return None
+        try:
+            meta = json.loads(schema_path.read_text())
+            return int(meta.get("version", 1))
+        except (json.JSONDecodeError, ValueError, OSError):
+            return None
+
+    @staticmethod
+    def _load_schema(schema_path: Path) -> dict[str, Any] | None:
+        """Load the full schema metadata dict, or *None* if absent/corrupt."""
+        if not schema_path.exists():
+            return None
+        try:
+            return json.loads(schema_path.read_text())
+        except (json.JSONDecodeError, OSError):
+            return None
+
+    @staticmethod
+    def _write_schema(
+        schema_path: Path,
+        columns: list[str],
+        dtypes: dict[str, str],
+        row_count: int,
+        version: int = 1,
+        created_at: str | None = None,
+    ) -> None:
+        """Write (or overwrite) a schema metadata file."""
+        now = datetime.now(timezone.utc).isoformat()
+        meta = {
+            "version": version,
+            "columns": columns,
+            "dtypes": dtypes,
+            "created_at": created_at or now,
+            "updated_at": now,
+            "row_count": row_count,
+        }
+        schema_path.write_text(json.dumps(meta, indent=2) + "\n")
+
+    @classmethod
+    def _reconcile_schema(
+        cls,
+        new_df: pd.DataFrame,
+        schema_path: Path,
+    ) -> pd.DataFrame:
+        """Compare *new_df* columns against an existing schema and reconcile.
+
+        * If no schema exists yet, this is a no-op (schema will be created on write).
+        * If new columns appeared: log INFO, schema version will be bumped on write.
+        * If old columns are missing from *new_df*: log WARNING, add them as NaN.
+
+        Returns a (possibly augmented) *new_df*.
+        """
+        existing = cls._load_schema(schema_path)
+        if existing is None:
+            return new_df
+
+        old_cols = set(existing.get("columns", []))
+        new_cols = set(new_df.columns)
+
+        added = new_cols - old_cols
+        removed = old_cols - new_cols
+
+        if added:
+            logger.info(
+                "Schema %s: %d new column(s) added: %s",
+                schema_path.name,
+                len(added),
+                sorted(added),
+            )
+
+        if removed:
+            logger.warning(
+                "Schema %s: %d column(s) missing from new data, "
+                "filling with NaN: %s",
+                schema_path.name,
+                len(removed),
+                sorted(removed),
+            )
+            new_df = new_df.copy()
+            for col in sorted(removed):
+                new_df[col] = float("nan")
+
+        return new_df
+
+    @classmethod
+    def _update_schema_file(
+        cls,
+        schema_path: Path,
+        combined: pd.DataFrame,
+    ) -> None:
+        """Create or update the schema file after a successful write."""
+        columns = list(combined.columns)
+        dtypes = {col: str(combined[col].dtype) for col in columns}
+        row_count = len(combined)
+
+        existing = cls._load_schema(schema_path)
+        if existing is None:
+            # First write — version 1
+            cls._write_schema(schema_path, columns, dtypes, row_count, version=1)
+            return
+
+        old_cols = set(existing.get("columns", []))
+        new_cols = set(columns)
+        if old_cols != new_cols:
+            version = existing.get("version", 1) + 1
+        else:
+            version = existing.get("version", 1)
+
+        cls._write_schema(
+            schema_path,
+            columns,
+            dtypes,
+            row_count,
+            version=version,
+            created_at=existing.get("created_at"),
+        )
+
     def save(self, asset: str, interval: str, bars: list[PriceBar]) -> int:
         """Save price bars to parquet, merging with existing data.
 
@@ -105,6 +246,11 @@ class CryptoDataStore:
         new_df["timestamp"] = pd.to_datetime(new_df["timestamp"], utc=True)
 
         path = self._path(asset, interval)
+        schema_path = self._schema_path_for(path)
+
+        # Reconcile columns against existing schema
+        new_df = self._reconcile_schema(new_df, schema_path)
+
         with _file_lock(path):
             if path.exists():
                 existing = pd.read_parquet(path)
@@ -115,6 +261,7 @@ class CryptoDataStore:
                 combined = new_df.sort_values("timestamp").reset_index(drop=True)
 
             combined.to_parquet(path, index=False)
+            self._update_schema_file(schema_path, combined)
         logger.info("Saved %d rows to %s", len(combined), path)
         return len(combined)
 
@@ -167,6 +314,102 @@ class CryptoDataStore:
             return 0
         return len(pd.read_parquet(path))
 
+    # ── Staleness / freshness helpers ─────────────────────
+
+    def _file_metadata(self, path: Path) -> dict[str, Any]:
+        """Return mtime-based metadata for a parquet file.
+
+        Returns dict with fetched_at (UTC datetime), age_seconds (float),
+        and exists (bool).  If the file does not exist, age_seconds is inf
+        and fetched_at is None.
+        """
+        if not path.exists():
+            return {
+                "exists": False,
+                "fetched_at": None,
+                "age_seconds": float("inf"),
+            }
+        mtime = path.stat().st_mtime
+        fetched_at = datetime.fromtimestamp(mtime, tz=timezone.utc)
+        age_seconds = time.time() - mtime
+        return {
+            "exists": True,
+            "fetched_at": fetched_at,
+            "age_seconds": age_seconds,
+        }
+
+    def load_with_metadata(
+        self,
+        asset: str,
+        interval: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+        max_age_seconds: float = 7200.0,
+    ) -> dict[str, Any]:
+        """Load price data and return it alongside staleness metadata.
+
+        Returns a dict with keys:
+            df: pd.DataFrame — the loaded data (empty if file missing).
+            fetched_at: datetime | None — file mtime as UTC datetime.
+            age_seconds: float — seconds since last write (inf if missing).
+            is_stale: bool — True if age > max_age_seconds or file missing.
+            row_count: int — number of rows in the returned DataFrame.
+        """
+        path = self._path(asset, interval)
+        meta = self._file_metadata(path)
+        df = self.load(asset, interval, start=start, end=end)
+
+        return {
+            "df": df,
+            "fetched_at": meta["fetched_at"],
+            "age_seconds": meta["age_seconds"],
+            "is_stale": meta["age_seconds"] > max_age_seconds,
+            "row_count": len(df),
+        }
+
+    def check_freshness(
+        self,
+        asset: str,
+        interval: str,
+        max_age_seconds: float = 7200.0,
+    ) -> dict[str, Any]:
+        """Check data freshness without loading the full DataFrame.
+
+        Reads only file metadata (stat) and parquet row-group metadata,
+        making it cheap enough for dashboards to poll frequently.
+
+        Returns a dict with keys:
+            exists: bool — whether the parquet file exists.
+            fetched_at: datetime | None — file mtime as UTC datetime.
+            age_seconds: float — seconds since last write (inf if missing).
+            is_stale: bool — True if age > max_age_seconds or file missing.
+            row_count: int — number of stored rows (0 if missing).
+            path: str — absolute path to the parquet file.
+        """
+        path = self._path(asset, interval)
+        meta = self._file_metadata(path)
+
+        # Get row count from parquet metadata without reading the full file
+        rows = 0
+        if meta["exists"]:
+            try:
+                import pyarrow.parquet as pq
+
+                pf = pq.ParquetFile(path)
+                rows = pf.metadata.num_rows
+            except Exception:
+                # Fallback: read full file (slower but always works)
+                rows = len(pd.read_parquet(path))
+
+        return {
+            "exists": meta["exists"],
+            "fetched_at": meta["fetched_at"],
+            "age_seconds": meta["age_seconds"],
+            "is_stale": meta["age_seconds"] > max_age_seconds,
+            "row_count": rows,
+            "path": str(path),
+        }
+
     # ── Generic parquet helpers ────────────────────────────
 
     def _save_df(
@@ -181,6 +424,9 @@ class CryptoDataStore:
 
         new_df[timestamp_col] = pd.to_datetime(new_df[timestamp_col], utc=True)
 
+        schema_path = self._schema_path_for(path)
+        new_df = self._reconcile_schema(new_df, schema_path)
+
         with _file_lock(path):
             if path.exists():
                 existing = pd.read_parquet(path)
@@ -191,6 +437,7 @@ class CryptoDataStore:
                 combined = new_df.sort_values(timestamp_col).reset_index(drop=True)
 
             combined.to_parquet(path, index=False)
+            self._update_schema_file(schema_path, combined)
         logger.info("Saved %d rows to %s", len(combined), path)
         return len(combined)
 
