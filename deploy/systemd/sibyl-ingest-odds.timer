@@ -4,6 +4,7 @@ Description=Sibyl NFL odds ingestion timer (every 15 minutes)
 [Timer]
 OnCalendar=*-*-* *:00/15:00
 Persistent=true
+AccuracySec=10s
 RandomizedDelaySec=30
 
 [Install]

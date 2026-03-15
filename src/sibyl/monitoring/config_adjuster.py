@@ -36,7 +36,27 @@ class ConfigAdjuster:
         }
 
     The factory loads TOML first, then patches with these overrides.
+
+    Only keys listed in :attr:`ALLOWED_KEYS` are accepted by :meth:`set`.
+    This prevents typos (e.g. ``min_edege_cents``) from silently creating
+    new fields that are never read.
     """
+
+    ALLOWED_KEYS: frozenset[str] = frozenset(
+        {
+            # Strategy parameters (DirectionalConfig / StrategyConfig)
+            "min_edge_cents",
+            "kelly_fraction_cap",
+            "cooldown_seconds",
+            "max_contracts_per_signal",
+            "min_confidence",
+            "enabled",
+            # Paper trading
+            "paper_spread_cents",
+            # Kill switch (supervisor / architect pause/resume)
+            "kill_switch_active",
+        }
+    )
 
     def __init__(self, path: str | Path = "data/monitor_overrides.json") -> None:
         self._path = Path(path)
@@ -82,7 +102,24 @@ class ConfigAdjuster:
 
         Returns:
             True if value was changed, False if clamped to existing value.
+
+        Raises:
+            ValueError: If *key* is not in :attr:`ALLOWED_KEYS`.
         """
+        if key not in self.ALLOWED_KEYS:
+            logger.warning(
+                "Rejected unknown config key %r (value=%r, reason=%r). "
+                "Allowed keys: %s",
+                key,
+                value,
+                reason,
+                ", ".join(sorted(self.ALLOWED_KEYS)),
+            )
+            raise ValueError(
+                f"Unknown config key {key!r}. "
+                f"Allowed keys: {', '.join(sorted(self.ALLOWED_KEYS))}"
+            )
+
         if bounds is not None:
             lo, hi = bounds
             value = max(lo, min(hi, value))

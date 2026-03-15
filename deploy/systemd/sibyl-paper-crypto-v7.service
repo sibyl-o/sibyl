@@ -1,7 +1,7 @@
 [Unit]
 Description=Sibyl crypto paper trader (v7 A/B experiment)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target sibyl-dx-paper.service
+Wants=network-online.target sibyl-dx-paper.service
 
 [Service]
 Type=notify

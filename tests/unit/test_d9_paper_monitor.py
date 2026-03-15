@@ -247,7 +247,7 @@ class TestConfigAdjuster:
 
     def test_clear_removes_file(self, tmp_path):
         adj = ConfigAdjuster(tmp_path / "overrides.json")
-        adj.set("x", 1)
+        adj.set("min_edge_cents", 1, bounds=(1, 20))
         assert (tmp_path / "overrides.json").exists()
         adj.clear()
         assert not (tmp_path / "overrides.json").exists()
@@ -263,10 +263,30 @@ class TestConfigAdjuster:
 
     def test_multiple_sets_increment_cycle_count(self, tmp_path):
         adj = ConfigAdjuster(tmp_path / "overrides.json")
-        adj.set("a", 1)
-        adj.set("b", 2)
+        adj.set("min_edge_cents", 1, bounds=(1, 20))
+        adj.set("kelly_fraction_cap", 0.10)
         full = adj.load_full()
         assert full["cycle_count"] == 2
+
+    def test_set_rejects_unknown_key(self, tmp_path):
+        adj = ConfigAdjuster(tmp_path / "overrides.json")
+        with pytest.raises(ValueError, match="Unknown config key"):
+            adj.set("min_edege_cents", 10, reason="typo")
+        # File should not have been created
+        assert not (tmp_path / "overrides.json").exists()
+
+    def test_set_rejects_arbitrary_key(self, tmp_path):
+        adj = ConfigAdjuster(tmp_path / "overrides.json")
+        with pytest.raises(ValueError, match="Unknown config key"):
+            adj.set("totally_bogus", 42)
+
+    def test_all_allowed_keys_accepted(self, tmp_path):
+        """Every key in ALLOWED_KEYS should be accepted without error."""
+        adj = ConfigAdjuster(tmp_path / "overrides.json")
+        for key in ConfigAdjuster.ALLOWED_KEYS:
+            adj.set(key, 1, reason="whitelist test")
+        overrides = adj.load()
+        assert set(overrides.keys()) == ConfigAdjuster.ALLOWED_KEYS
 
 
 # ─── MonitorConfig ────────────────────────────────────────────────────

@@ -30,10 +30,14 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.config.schema import (
+    AllocationConfig,
     ArbitrageStrategyConfig,
+    CharacterRegimeConfig,
     ClaudeValidatorConfig,
+    ConsensusFilterConfig,
     ContextualBanditStrategyConfig,
     CrossExchangeArbStrategyConfig,
+    DeviceManagerConfig,
     DirectionalStrategyConfig,
     DomainConfig,
     DXBridgeConfig,
@@ -53,6 +57,7 @@ from sibyl.config.schema import (
     PortfolioAllocatorConfig,
     PPOTunerConfig,
     RiskConfig,
+    ServingConfig,
     SibylConfig,
     SmartRouterConfig,
     StatArbStrategyConfig,
@@ -232,6 +237,11 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
     maker_taker = _build_dataclass(MakerTakerConfig, raw.get("maker_taker", {}))
     execution_ml = _build_dataclass(ExecutionMLConfig, raw.get("execution_ml", {}))
     llm_budget = _build_dataclass(LLMBudgetConfig, raw.get("llm_budget", {}))
+    allocation = _build_dataclass(AllocationConfig, raw.get("allocation", {}))
+    consensus_filter = _build_dataclass(ConsensusFilterConfig, raw.get("consensus_filter", {}))
+    serving = _build_dataclass(ServingConfig, raw.get("serving", {}))
+    device = _build_dataclass(DeviceManagerConfig, raw.get("device", {}))
+    character_regime = _build_dataclass(CharacterRegimeConfig, raw.get("character_regime", {}))
 
     # Strategies
     strat_raw = raw.get("strategy", {})
@@ -283,6 +293,11 @@ def _build_config(raw: dict[str, Any]) -> SibylConfig:
         maker_taker=maker_taker,
         execution_ml=execution_ml,
         llm_budget=llm_budget,
+        allocation=allocation,
+        consensus_filter=consensus_filter,
+        serving=serving,
+        device=device,
+        character_regime=character_regime,
         paper_mode=raw.get("paper_mode", True),
     )
 

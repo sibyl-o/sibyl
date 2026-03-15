@@ -669,6 +669,7 @@ class SibylConfig:
     serving: ServingConfig = field(default_factory=ServingConfig)
     device: DeviceManagerConfig = field(default_factory=DeviceManagerConfig)
     consensus_filter: ConsensusFilterConfig = field(default_factory=ConsensusFilterConfig)
+    character_regime: CharacterRegimeConfig = field(default_factory=CharacterRegimeConfig)
     supervisor: dict = field(default_factory=dict)  # Loaded via configs/supervisor.toml
     architect: ArchitectConfig = field(default_factory=ArchitectConfig)
     paper_mode: bool = True  # Default to paper trading (safe)
