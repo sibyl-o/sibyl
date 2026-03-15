@@ -340,6 +340,17 @@ def build_create_order_body(order: Order) -> dict:
 
     Note: This builds the outer request body. The actual signed order
     (EIP-712) must be constructed separately by the client.
+
+    Side mapping:
+        - Side.YES  -> "BUY"  (buying the YES outcome token)
+        - Side.NO   -> "SELL" (selling / closing a YES position)
+
+    IMPORTANT: "SELL" on the YES token means *closing* an existing YES
+    position — it does NOT open a new NO position. To take the NO side,
+    you must BUY the complementary NO outcome token (separate token ID).
+
+    TODO: Add NO token support — requires looking up the complementary
+    token ID from the Gamma API condition_id → tokens mapping.
     """
     return {
         "tokenID": order.contract_id,

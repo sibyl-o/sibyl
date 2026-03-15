@@ -175,6 +175,9 @@ class KalshiWebSocket:
         # Local orderbook state per contract
         self._orderbooks: dict[str, LocalOrderBook] = {}
 
+        # Background tasks that must not be garbage collected
+        self._pending_tasks: set[asyncio.Task] = set()
+
         # Tickers we're subscribed to
         self._ticker_markets: list[str] = []
         self._orderbook_markets: list[str] = []
@@ -370,7 +373,9 @@ class KalshiWebSocket:
         if not ok:
             # Seq gap — need fresh snapshot. Resubscribe triggers one.
             logger.warning("Seq gap for %s — resubscribing for fresh snapshot", ticker)
-            asyncio.create_task(self.subscribe_orderbooks([ticker]))
+            task = asyncio.create_task(self.subscribe_orderbooks([ticker]))
+            self._pending_tasks.add(task)
+            task.add_done_callback(self._pending_tasks.discard)
             return
 
         if self.on_orderbook:

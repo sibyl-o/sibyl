@@ -89,6 +89,7 @@ class _TokenBucket:
     """Token bucket rate limiter.
 
     Allows bursts up to `capacity` then enforces `rate` tokens/second.
+    Uses an asyncio.Lock to prevent concurrent acquires from going negative.
     """
 
     def __init__(self, rate: float, capacity: int | None = None):
@@ -96,16 +97,18 @@ class _TokenBucket:
         self.capacity = capacity or int(rate)
         self._tokens = float(self.capacity)
         self._last_refill = time.monotonic()
+        self._lock = asyncio.Lock()
 
     async def acquire(self, tokens: int = 1) -> None:
         """Wait until `tokens` are available, then consume them."""
         while True:
-            self._refill()
-            if self._tokens >= tokens:
-                self._tokens -= tokens
-                return
-            # Sleep until enough tokens accumulate
-            needed = tokens - self._tokens
+            async with self._lock:
+                self._refill()
+                if self._tokens >= tokens:
+                    self._tokens -= tokens
+                    return
+                needed = tokens - self._tokens
+            # Sleep outside the lock so other coroutines can proceed
             wait = needed / self.rate
             await asyncio.sleep(wait)
 
@@ -455,14 +458,26 @@ class KalshiClient(MarketClient):
         """Cancel all open orders, optionally filtered by contract.
 
         Uses Kalshi's batch cancel for efficiency (0.2 tx per cancel).
+        Paginates through all open orders using cursor (mirrors get_positions).
         """
-        # First get all open orders
-        params: dict = {"status": "resting"}
-        if contract_id:
-            params["ticker"] = contract_id
+        # Collect all open order IDs with pagination
+        order_ids: list[str] = []
+        cursor: str | None = None
 
-        data = await self._request("GET", "/portfolio/orders", params=params)
-        order_ids = [o["order_id"] for o in data.get("orders", [])]
+        while True:
+            params: dict = {"status": "resting", "limit": 200}
+            if contract_id:
+                params["ticker"] = contract_id
+            if cursor:
+                params["cursor"] = cursor
+
+            data = await self._request("GET", "/portfolio/orders", params=params)
+            for o in data.get("orders", []):
+                order_ids.append(o["order_id"])
+
+            cursor = data.get("cursor")
+            if not cursor or not data.get("orders"):
+                break
 
         if not order_ids:
             return 0

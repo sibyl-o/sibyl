@@ -121,22 +121,28 @@ def _alpaca_to_side(alpaca_side: str) -> Side:
 
 
 class _TokenBucket:
-    """Token bucket rate limiter."""
+    """Token bucket rate limiter.
+
+    Uses an asyncio.Lock to prevent concurrent acquires from going negative.
+    """
 
     def __init__(self, rate: float, capacity: int | None = None):
         self.rate = rate
         self.capacity = capacity or int(rate)
         self._tokens = float(self.capacity)
         self._last_refill = time.monotonic()
+        self._lock = asyncio.Lock()
 
     async def acquire(self, tokens: int = 1) -> None:
         """Wait until tokens are available, then consume them."""
         while True:
-            self._refill()
-            if self._tokens >= tokens:
-                self._tokens -= tokens
-                return
-            needed = tokens - self._tokens
+            async with self._lock:
+                self._refill()
+                if self._tokens >= tokens:
+                    self._tokens -= tokens
+                    return
+                needed = tokens - self._tokens
+            # Sleep outside the lock so other coroutines can proceed
             wait = needed / self.rate
             await asyncio.sleep(wait)
 
@@ -388,7 +394,7 @@ class AlpacaClient(MarketClient):
         if price_cents < 1:
             price_cents = 1
 
-        qty = max(1, int(float(alpaca_order.qty)))
+        qty = int(float(alpaca_order.qty)) or 1
         filled_qty = int(float(alpaca_order.filled_qty))
         avg_fill = (
             _dollars_to_cents(alpaca_order.filled_avg_price) if alpaca_order.filled_avg_price else 0
@@ -429,8 +435,14 @@ class AlpacaClient(MarketClient):
             if qty_float < 0.0001:
                 continue
 
+            # Skip fractional positions (qty < 1 share) — clamping to 1
+            # would inflate risk calculations. These are sub-share positions
+            # that can't be meaningfully represented as int quantity.
+            if qty_float < 1.0:
+                continue
+
             side = Side.BUY if ap.side == "long" else Side.SELL
-            qty_int = max(1, int(qty_float))
+            qty_int = int(qty_float)
             avg_entry_cents = _dollars_to_cents(ap.avg_entry_price)
 
             positions.append(

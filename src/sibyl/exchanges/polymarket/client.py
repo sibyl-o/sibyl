@@ -91,6 +91,7 @@ class _TokenBucket:
     """Token bucket rate limiter.
 
     Allows bursts up to `capacity` then enforces `rate` tokens/second.
+    Uses an asyncio.Lock to prevent concurrent acquires from going negative.
     """
 
     def __init__(self, rate: float, capacity: int | None = None):
@@ -98,15 +99,18 @@ class _TokenBucket:
         self.capacity = capacity or int(rate)
         self._tokens = float(self.capacity)
         self._last_refill = time.monotonic()
+        self._lock = asyncio.Lock()
 
     async def acquire(self, tokens: int = 1) -> None:
         """Wait until `tokens` are available, then consume them."""
         while True:
-            self._refill()
-            if self._tokens >= tokens:
-                self._tokens -= tokens
-                return
-            needed = tokens - self._tokens
+            async with self._lock:
+                self._refill()
+                if self._tokens >= tokens:
+                    self._tokens -= tokens
+                    return
+                needed = tokens - self._tokens
+            # Sleep outside the lock so other coroutines can proceed
             wait = needed / self.rate
             await asyncio.sleep(wait)
 
@@ -226,19 +230,26 @@ class PolymarketClient(MarketClient):
 
         http = client or self._clob_http
 
+        # Serialize body once to ensure auth signature and request payload
+        # use identical bytes (httpx re-serializing via json= can differ in
+        # key ordering / spacing, breaking the HMAC signature).
+        serialized_body: bytes | None = None
+        if json_body is not None:
+            serialized_body = json.dumps(json_body).encode("utf-8")
+
         for attempt in range(self._config.max_retries + 1):
             headers: dict[str, str] = {}
             if authenticated:
-                body_str = json.dumps(json_body) if json_body is not None else ""
+                body_str = serialized_body.decode("utf-8") if serialized_body else ""
                 headers = self._auth.sign(method, path, body=body_str)
-            if json_body is not None:
+            if serialized_body is not None:
                 headers["Content-Type"] = "application/json"
 
             try:
                 response = await http.request(
                     method,
                     path,
-                    json=json_body,
+                    content=serialized_body,
                     params=params,
                     headers=headers,
                 )

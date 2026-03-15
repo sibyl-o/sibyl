@@ -243,7 +243,8 @@ class TestPrivateRequests:
 
     @pytest.mark.asyncio()
     async def test_get_fills(self, client: KrakenClient):
-        mock_response = httpx.Response(
+        # First page returns trades, second page returns empty (pagination end)
+        page1 = httpx.Response(
             200,
             json={
                 "error": [],
@@ -262,8 +263,12 @@ class TestPrivateRequests:
                 },
             },
         )
+        page2 = httpx.Response(
+            200,
+            json={"error": [], "result": {"trades": {}}},
+        )
         client._http = AsyncMock()
-        client._http.post = AsyncMock(return_value=mock_response)
+        client._http.post = AsyncMock(side_effect=[page1, page2])
 
         fills = await client.get_fills()
         assert len(fills) == 1
@@ -271,7 +276,7 @@ class TestPrivateRequests:
 
     @pytest.mark.asyncio()
     async def test_get_fills_filtered_by_order(self, client: KrakenClient):
-        mock_response = httpx.Response(
+        page1 = httpx.Response(
             200,
             json={
                 "error": [],
@@ -299,12 +304,67 @@ class TestPrivateRequests:
                 },
             },
         )
+        page2 = httpx.Response(
+            200,
+            json={"error": [], "result": {"trades": {}}},
+        )
         client._http = AsyncMock()
-        client._http.post = AsyncMock(return_value=mock_response)
+        client._http.post = AsyncMock(side_effect=[page1, page2])
 
         fills = await client.get_fills(order_id="O1")
         assert len(fills) == 1
         assert fills[0].order_id == "O1"
+
+    @pytest.mark.asyncio()
+    async def test_get_fills_paginates(self, client: KrakenClient):
+        """get_fills fetches multiple pages via ofs parameter."""
+        page1 = httpx.Response(
+            200,
+            json={
+                "error": [],
+                "result": {
+                    "trades": {
+                        "T1": {
+                            "ordertxid": "O1",
+                            "pair": "XXBTZUSD",
+                            "type": "buy",
+                            "price": "50000",
+                            "vol": "1",
+                            "fee": "0",
+                            "time": 0,
+                        },
+                    }
+                },
+            },
+        )
+        page2 = httpx.Response(
+            200,
+            json={
+                "error": [],
+                "result": {
+                    "trades": {
+                        "T2": {
+                            "ordertxid": "O2",
+                            "pair": "XETHZUSD",
+                            "type": "sell",
+                            "price": "3000",
+                            "vol": "2",
+                            "fee": "0",
+                            "time": 0,
+                        },
+                    }
+                },
+            },
+        )
+        page3 = httpx.Response(
+            200,
+            json={"error": [], "result": {"trades": {}}},
+        )
+        client._http = AsyncMock()
+        client._http.post = AsyncMock(side_effect=[page1, page2, page3])
+
+        fills = await client.get_fills()
+        assert len(fills) == 2
 
     @pytest.mark.asyncio()
     async def test_cancel_all(self, client: KrakenClient):

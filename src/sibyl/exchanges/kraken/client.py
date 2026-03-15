@@ -80,21 +80,27 @@ INITIAL_BACKOFF_MS = 200
 
 
 class _TokenBucket:
-    """Token bucket rate limiter."""
+    """Token bucket rate limiter.
+
+    Uses an asyncio.Lock to prevent concurrent acquires from going negative.
+    """
 
     def __init__(self, rate: float, capacity: int | None = None):
         self.rate = rate
         self.capacity = capacity or int(rate * 3)  # 3-second burst
         self._tokens = float(self.capacity)
         self._last_refill = time.monotonic()
+        self._lock = asyncio.Lock()
 
     async def acquire(self, tokens: int = 1) -> None:
         while True:
-            self._refill()
-            if self._tokens >= tokens:
-                self._tokens -= tokens
-                return
-            needed = tokens - self._tokens
+            async with self._lock:
+                self._refill()
+                if self._tokens >= tokens:
+                    self._tokens -= tokens
+                    return
+                needed = tokens - self._tokens
+            # Sleep outside the lock so other coroutines can proceed
             wait = needed / self.rate
             await asyncio.sleep(wait)
 
@@ -193,6 +199,24 @@ class KrakenClient(MarketClient):
                     continue
                 raise MarketConnectionError(str(e)) from e
 
+            # Check HTTP status before parsing JSON body
+            if response.status_code >= 400:
+                if response.status_code == 429:
+                    if attempt < self._config.max_retries:
+                        await asyncio.sleep(self._backoff_ms(attempt, 1000) / 1000)
+                        continue
+                    raise RateLimitError(retry_after_ms=2000)
+                if response.status_code >= 500:
+                    if attempt < self._config.max_retries:
+                        await asyncio.sleep(self._backoff_ms(attempt) / 1000)
+                        continue
+                    raise MarketError(
+                        f"HTTP {response.status_code}: {response.text}"
+                    )
+                raise MarketError(
+                    f"HTTP {response.status_code}: {response.text}"
+                )
+
             data = response.json()
             errors = data.get("error", [])
             if errors:
@@ -247,6 +271,24 @@ class KrakenClient(MarketClient):
                     await asyncio.sleep(backoff / 1000)
                     continue
                 raise MarketConnectionError(str(e)) from e
+
+            # Check HTTP status before parsing JSON body
+            if response.status_code >= 400:
+                if response.status_code == 429:
+                    if attempt < self._config.max_retries:
+                        await asyncio.sleep(self._backoff_ms(attempt, 1000) / 1000)
+                        continue
+                    raise RateLimitError(retry_after_ms=2000)
+                if response.status_code >= 500:
+                    if attempt < self._config.max_retries:
+                        await asyncio.sleep(self._backoff_ms(attempt) / 1000)
+                        continue
+                    raise MarketError(
+                        f"HTTP {response.status_code}: {response.text}"
+                    )
+                raise MarketError(
+                    f"HTTP {response.status_code}: {response.text}"
+                )
 
             resp_data = response.json()
             errors = resp_data.get("error", [])
@@ -388,12 +430,26 @@ class KrakenClient(MarketClient):
     # -------------------------------------------------------------------
 
     async def get_fills(self, order_id: str | None = None) -> list[Fill]:
-        """Get trade history, optionally filtered by order."""
-        result = await self._private_request("/TradesHistory")
-        trades = result.get("trades", {})
+        """Get trade history with pagination, optionally filtered by order.
+
+        Kraken paginates via the ``ofs`` (offset) parameter. We loop until
+        an empty page is returned.
+        """
+        all_trades: dict[str, dict] = {}
+        ofs = 0
+
+        while True:
+            result = await self._private_request(
+                "/TradesHistory", data={"ofs": str(ofs)}
+            )
+            trades = result.get("trades", {})
+            if not trades:
+                break
+            all_trades.update(trades)
+            ofs += len(trades)
 
         fills = []
-        for tid, trade_data in trades.items():
+        for tid, trade_data in all_trades.items():
             if order_id and trade_data.get("ordertxid") != order_id:
                 continue
             fills.append(parse_fill(tid, trade_data))
