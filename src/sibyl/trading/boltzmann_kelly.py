@@ -72,7 +72,7 @@ class BoltzmannKellyCalculator:
     def compute(
         self,
         edge: float,
-        odds: float,
+        cost: float,
         pnl_history: np.ndarray,
     ) -> BoltzmannKellyResult:
         """Full computation: Kelly fraction with optional Boltzmann adjustment.
@@ -81,8 +81,10 @@ class BoltzmannKellyCalculator:
         ----------
         edge : float
             Predicted edge (model_prob - market_prob), in [0, 1] range.
-        odds : float
-            Decimal odds for the bet (e.g. 2.0 for even money).
+        cost : float
+            Market implied price / probability, in (0, 1) range.
+            For prediction markets, this is the contract price as a
+            fraction (e.g. 0.50 for a 50-cent contract).
         pnl_history : np.ndarray
             Array of realised PnL values (raw, not cumulative).
 
@@ -92,7 +94,7 @@ class BoltzmannKellyCalculator:
             Contains both the raw and adjusted Kelly fractions, plus
             diagnostic statistics.
         """
-        kelly = self.kelly_fraction(edge, odds)
+        kelly = self.kelly_fraction(edge, cost)
 
         # Not enough history for tail estimation
         if (
@@ -127,14 +129,18 @@ class BoltzmannKellyCalculator:
             tail_index=tail,
         )
 
-    def kelly_fraction(self, edge: float, odds: float) -> float:
-        """Standard Kelly fraction, capped at ``base_kelly_cap``.
+    def kelly_fraction(self, edge: float, cost: float) -> float:
+        """Prediction-market Kelly fraction, capped at ``base_kelly_cap``.
 
-        Kelly = edge / odds.  Negative or zero edge returns 0.
+        For binary prediction markets where prices are probabilities:
+            Kelly = (p - c) / (1 - c) = edge / (1 - cost)
+
+        where p = model probability, c = market price (cost), and
+        edge = p - c.  Negative or zero edge returns 0.
         """
-        if edge <= 0.0 or odds <= 0.0:
+        if edge <= 0.0 or cost <= 0.0 or cost >= 1.0:
             return 0.0
-        raw = edge / odds
+        raw = edge / (1.0 - cost)
         return min(raw, self._config.base_kelly_cap)
 
     def boltzmann_adjustment(

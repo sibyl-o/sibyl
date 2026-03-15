@@ -1150,11 +1150,12 @@ class DirectionalStrategy(TradingStrategy):
             # Exit when edge drops to/below threshold.
             if edge_cents <= threshold:
                 sell_price = market_price_cents
+                no_price = 100 - sell_price
                 logger.info(
-                    "Exit: SELL YES %s %dx @%d¢ (edge=%d¢ <= %d¢)",
+                    "Exit: SELL YES %s %dx @%d¢ NO (edge=%d¢ <= %d¢)",
                     contract_id,
                     held_pos.quantity,
-                    sell_price,
+                    no_price,
                     edge_cents,
                     threshold,
                 )
@@ -1164,7 +1165,7 @@ class DirectionalStrategy(TradingStrategy):
                     contract_id=contract_id,
                     side=Side.NO,  # Selling YES = buying NO
                     quantity=held_pos.quantity,
-                    price_cents=100 - sell_price,
+                    price_cents=no_price,
                     edge_cents=abs(edge_cents),
                     model_prob=prediction.probability,
                     confidence=prediction.confidence,

@@ -205,9 +205,11 @@ class HRPAllocator:
                 left_var = HRPAllocator._cluster_var(cov, left)
                 right_var = HRPAllocator._cluster_var(cov, right)
 
-                # Inverse-variance allocation
-                total_inv = 1.0 / left_var + 1.0 / right_var
-                alpha = (1.0 / left_var) / total_inv
+                # Inverse-variance allocation (guard against zero variance)
+                left_inv = 1.0 / left_var if left_var > 1e-12 else 1e12
+                right_inv = 1.0 / right_var if right_var > 1e-12 else 1e12
+                total_inv = left_inv + right_inv
+                alpha = left_inv / total_inv
 
                 weights[left] *= alpha
                 weights[right] *= 1.0 - alpha

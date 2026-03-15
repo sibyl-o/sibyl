@@ -77,26 +77,30 @@ class TestBoltzmannKellyConfig:
 
 class TestKellyFraction:
     def test_basic(self, calculator: BoltzmannKellyCalculator) -> None:
-        # edge=0.10, odds=2.0 → kelly = 0.05
-        assert calculator.kelly_fraction(0.10, 2.0) == pytest.approx(0.05)
+        # edge=0.10, cost=0.50 → kelly = 0.10 / (1 - 0.50) = 0.20
+        assert calculator.kelly_fraction(0.10, 0.50) == pytest.approx(0.20)
 
     def test_capped_at_base(self, calculator: BoltzmannKellyCalculator) -> None:
-        # edge=0.80, odds=1.5 → raw = 0.533 → capped at 0.25
-        result = calculator.kelly_fraction(0.80, 1.5)
+        # edge=0.30, cost=0.40 → raw = 0.30 / 0.60 = 0.50 → capped at 0.25
+        result = calculator.kelly_fraction(0.30, 0.40)
         assert result == pytest.approx(0.25)
 
     def test_zero_edge(self, calculator: BoltzmannKellyCalculator) -> None:
-        assert calculator.kelly_fraction(0.0, 2.0) == 0.0
+        assert calculator.kelly_fraction(0.0, 0.50) == 0.0
 
     def test_negative_edge(self, calculator: BoltzmannKellyCalculator) -> None:
-        assert calculator.kelly_fraction(-0.05, 2.0) == 0.0
+        assert calculator.kelly_fraction(-0.05, 0.50) == 0.0
 
-    def test_zero_odds(self, calculator: BoltzmannKellyCalculator) -> None:
+    def test_zero_cost(self, calculator: BoltzmannKellyCalculator) -> None:
         assert calculator.kelly_fraction(0.10, 0.0) == 0.0
 
+    def test_cost_at_one(self, calculator: BoltzmannKellyCalculator) -> None:
+        # cost=1.0 means contract is at 100c, no room for profit
+        assert calculator.kelly_fraction(0.10, 1.0) == 0.0
+
     def test_custom_cap(self, conservative_calculator: BoltzmannKellyCalculator) -> None:
-        # With base_kelly_cap=0.15, raw=0.80/1.5=0.533 → capped at 0.15
-        result = conservative_calculator.kelly_fraction(0.80, 1.5)
+        # With base_kelly_cap=0.15, edge=0.30, cost=0.40 → raw=0.50 → capped at 0.15
+        result = conservative_calculator.kelly_fraction(0.30, 0.40)
         assert result == pytest.approx(0.15)
 
 
@@ -228,7 +232,7 @@ class TestWealthEntropy:
 class TestCompute:
     def test_not_enough_trades(self, calculator: BoltzmannKellyCalculator) -> None:
         short_history = np.array([0.01, 0.02, -0.01])
-        result = calculator.compute(0.10, 2.0, short_history)
+        result = calculator.compute(0.10, 0.50, short_history)
         assert result.kelly_fraction == result.adjusted_fraction
         assert result.tail_index == 0.0
         assert result.wealth_entropy == 0.0
@@ -236,8 +240,9 @@ class TestCompute:
     def test_enough_trades_adjusts(
         self, calculator: BoltzmannKellyCalculator, normal_pnl: np.ndarray,
     ) -> None:
-        result = calculator.compute(0.10, 2.0, normal_pnl)
-        assert result.kelly_fraction == pytest.approx(0.05)
+        # edge=0.10, cost=0.50 → kelly = 0.10 / 0.50 = 0.20
+        result = calculator.compute(0.10, 0.50, normal_pnl)
+        assert result.kelly_fraction == pytest.approx(0.20)
         assert result.adjusted_fraction <= result.kelly_fraction
         assert result.adjusted_fraction > 0.0
         assert result.tail_index > 0.0
@@ -247,27 +252,28 @@ class TestCompute:
         config = BoltzmannKellyConfig(tail_adjustment=False)
         calc = BoltzmannKellyCalculator(config=config)
         pnl = np.random.default_rng(42).normal(0.01, 0.05, size=200)
-        result = calc.compute(0.10, 2.0, pnl)
+        result = calc.compute(0.10, 0.50, pnl)
         assert result.kelly_fraction == result.adjusted_fraction
 
     def test_zero_edge_compute(
         self, calculator: BoltzmannKellyCalculator, normal_pnl: np.ndarray,
     ) -> None:
-        result = calculator.compute(0.0, 2.0, normal_pnl)
+        result = calculator.compute(0.0, 0.50, normal_pnl)
         assert result.kelly_fraction == 0.0
         assert result.adjusted_fraction == 0.0
 
     def test_negative_edge_compute(
         self, calculator: BoltzmannKellyCalculator, normal_pnl: np.ndarray,
     ) -> None:
-        result = calculator.compute(-0.05, 2.0, normal_pnl)
+        result = calculator.compute(-0.05, 0.50, normal_pnl)
         assert result.kelly_fraction == 0.0
         assert result.adjusted_fraction == 0.0
 
     def test_all_losses(self, calculator: BoltzmannKellyCalculator) -> None:
         losses = np.full(50, -0.05)
-        result = calculator.compute(0.10, 2.0, losses)
-        assert result.kelly_fraction == pytest.approx(0.05)
+        # edge=0.10, cost=0.50 → kelly = 0.20
+        result = calculator.compute(0.10, 0.50, losses)
+        assert result.kelly_fraction == pytest.approx(0.20)
         # Should still produce valid adjusted fraction
         assert result.adjusted_fraction >= 0.0
         assert result.adjusted_fraction <= result.kelly_fraction
@@ -277,7 +283,7 @@ class TestCompute:
         calc = BoltzmannKellyCalculator(config=config)
         rng = np.random.default_rng(99)
         pnl = rng.normal(0.01, 0.05, size=200)
-        result = calc.compute(0.10, 2.0, pnl)
+        result = calc.compute(0.10, 0.50, pnl)
         # Should produce valid output using last 30 observations
         assert result.adjusted_fraction > 0.0
         assert result.adjusted_fraction <= result.kelly_fraction
@@ -285,7 +291,7 @@ class TestCompute:
     def test_result_has_correct_temperature(
         self, calculator: BoltzmannKellyCalculator, normal_pnl: np.ndarray,
     ) -> None:
-        result = calculator.compute(0.10, 2.0, normal_pnl)
+        result = calculator.compute(0.10, 0.50, normal_pnl)
         assert result.temperature == 1.0
 
     def test_heavy_tails_more_conservative_sizing(
@@ -294,6 +300,6 @@ class TestCompute:
         normal_pnl: np.ndarray,
         heavy_tail_pnl: np.ndarray,
     ) -> None:
-        result_normal = calculator.compute(0.10, 2.0, normal_pnl)
-        result_heavy = calculator.compute(0.10, 2.0, heavy_tail_pnl)
+        result_normal = calculator.compute(0.10, 0.50, normal_pnl)
+        result_heavy = calculator.compute(0.10, 0.50, heavy_tail_pnl)
         assert result_heavy.adjusted_fraction < result_normal.adjusted_fraction

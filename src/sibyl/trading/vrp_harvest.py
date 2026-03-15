@@ -135,6 +135,9 @@ class VRPHarvestStrategy(TradingStrategy):
         # GARCH vol direction gate (Item 1.6)
         self._garch_vol_increasing: bool = False
 
+        # Cooldown tracking (contract_id → last signal time)
+        self._last_signal_time: dict[str, datetime] = {}
+
         # Composite regime state for regime gating
         self._regime_state: RegimeState | None = None
 

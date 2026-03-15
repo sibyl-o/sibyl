@@ -91,6 +91,7 @@ class SignalEnsembleStrategy(TradingStrategy):
         """Collect signals from all children and combine via majority vote."""
         # 1. Collect signals from all children concurrently (5s timeout per child)
         all_signals: list[Signal] = []
+        n_succeeded = 0
         coros = [
             strat.on_market_data(contract_id, market_data, orderbook, positions)
             for strat in self._strategies
@@ -105,6 +106,7 @@ class SignalEnsembleStrategy(TradingStrategy):
                     result,
                 )
             elif isinstance(result, list):
+                n_succeeded += 1
                 all_signals.extend(result)
 
         if not all_signals:
@@ -116,11 +118,13 @@ class SignalEnsembleStrategy(TradingStrategy):
             groups[(sig.contract_id, sig.side)].append(sig)
 
         # 3. For each group, check majority agreement
+        #    Denominator is strategies that ran successfully (not errored),
+        #    since errored strategies couldn't participate in the vote.
         combined: list[Signal] = []
-        n_strategies = len(self._strategies)
+        n_denominator = n_succeeded if n_succeeded > 0 else len(self._strategies)
 
         for (cid, side), sigs in groups.items():
-            agreement = len(sigs) / n_strategies
+            agreement = len(sigs) / n_denominator
             if agreement <= self._config.min_agreement:
                 continue
 

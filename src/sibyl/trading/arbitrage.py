@@ -206,13 +206,14 @@ class ArbitrageStrategy(TradingStrategy):
                 pair.no_price_cents = 100 - orderbook.yes_bids[0].price_cents
                 pair.no_quantity = orderbook.yes_bids[0].quantity
         else:
-            # Fall back to market data
+            # Fall back to market data — cap quantity since depth is unknown
+            fallback_qty = self._config.max_contracts_per_signal // 4
             if market_data.yes_ask_cents and 1 <= market_data.yes_ask_cents <= 99:
                 pair.yes_price_cents = market_data.yes_ask_cents
-                pair.yes_quantity = self._config.max_contracts_per_signal
+                pair.yes_quantity = fallback_qty
             if market_data.yes_bid_cents and 1 <= market_data.yes_bid_cents <= 99:
                 pair.no_price_cents = 100 - market_data.yes_bid_cents
-                pair.no_quantity = self._config.max_contracts_per_signal
+                pair.no_quantity = fallback_qty
 
         pair.updated_at = datetime.now(UTC)
         self._pairs[contract_id] = pair
