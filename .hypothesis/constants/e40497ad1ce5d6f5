@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/equities/parser.py
+# hypothesis_version: 6.151.9
+
+['INX', 'INXD', 'INXW', 'KX', 'KXBTC', 'KXECON', 'KXETH', 'KXMLB', 'KXNFL', 'KXNHL', 'KXSB', 'KXWX', 'asset_class', 'cache_key', 'equities', 'equity', 'outperformance', 'ticker']

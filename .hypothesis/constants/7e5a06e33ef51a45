@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/exchanges/kalshi/websocket.py
+# hypothesis_version: 6.151.9
+
+[5.0, 100, '/trade-api/ws/v2', '?', 'WebSocket closed: %s', 'WebSocket error: %s', 'channel', 'channels', 'cmd', 'code', 'delta', 'error', 'fill', 'id', 'market_ticker', 'market_tickers', 'msg', 'orderbook_delta', 'orderbook_snapshot', 'params', 'price', 'seq', 'sid', 'side', 'subscribe', 'subscribed', 'ticker', 'ticker_v2', 'type', 'yes']

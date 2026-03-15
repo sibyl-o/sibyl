@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/parser.py
+# hypothesis_version: 6.151.9
+
+[2000, 'APR', 'AUG', 'DEC', 'FEB', 'JAN', 'JUL', 'JUN', 'KXNHL-', 'KXNHLGAME', 'MAR', 'MAY', 'NOV', 'O', 'OCT', 'SEP', 'away_team', 'conference', 'direction', 'division', 'game_date', 'game_key', 'home_team', 'is_home', 'line', 'moneyline', 'nhl', 'over', 'puck_line', 'season', 'stanley_cup', 'team', 'total', 'under']

@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/features/batting.py
+# hypothesis_version: 6.151.9
+
+[0.0, 'ab', 'avg', 'away_avg_exit_velo', 'away_barrel_pct', 'away_hard_hit_pct', 'away_team', 'away_team_avg', 'away_team_bb_rate', 'away_team_hr_rate', 'away_team_iso', 'away_team_obp', 'away_team_ops', 'away_team_slg', 'away_team_so_rate', 'away_team_xwoba', 'away_xwoba_diff', 'barrel_pct', 'bb', 'bb_rate', 'exit_velocity_avg', 'hard_hit_pct', 'home_avg_exit_velo', 'home_barrel_pct', 'home_hard_hit_pct', 'home_team', 'home_team_avg', 'home_team_bb_rate', 'home_team_hr_rate', 'home_team_iso', 'home_team_obp', 'home_team_ops', 'home_team_slg', 'home_team_so_rate', 'home_team_xwoba', 'home_xwoba_diff', 'hr', 'hr_rate', 'iso', 'iso_diff', 'nan', 'obp', 'ops', 'ops_diff', 'pa', 'player_id', 'season', 'slg', 'so', 'so_rate', 'team', 'xwoba']

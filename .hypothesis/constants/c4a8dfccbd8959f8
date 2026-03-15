@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/weather/contract_generator.py
+# hypothesis_version: 6.151.9
+
+[0.1, 0.25, 0.5, 1.0, 40.0, 100, '%Y-%m-%d', 'APR', 'ATL', 'AUG', 'BOS', 'CHI', 'DCA', 'DEC', 'DEN', 'DFW', 'DTW', 'FEB', 'JAN', 'JUL', 'JUN', 'KXHIGH', 'KXLOW', 'LAX', 'MAR', 'MAY', 'MIA', 'MSP', 'NOV', 'NYC', 'OCT', 'PHX', 'SEA', 'SEP', 'STL']

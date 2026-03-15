@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/risk/liquidity_gate.py
+# hypothesis_version: 6.151.9
+
+[0.0, 0.08, 0.15, 0.5, 1.0, 100, 'liquid', 'no_orderbook', 'no_quotes', 'polymarket', 'zero_mid_price']

@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/nfl/__init__.py
+# hypothesis_version: 6.151.9
+
+['NFLContractParser', 'NFLDomainPlugin', 'NFLPredictionModel', 'NFL_FEATURE_GROUPS']

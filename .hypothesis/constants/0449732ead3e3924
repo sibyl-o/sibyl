@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/features/momentum.py
+# hypothesis_version: 6.151.9
+
+[0.0, 2.0, 2.15, 'FINAL', 'OFF', 'away_goal_diff_14g', 'away_goal_diff_7g', 'away_score', 'away_team', 'away_win_streak', 'ga', 'game_date', 'game_state', 'gf', 'home_goal_diff_14g', 'home_goal_diff_7g', 'home_score', 'home_team', 'home_win_streak', 'nan', 'season', 'win']

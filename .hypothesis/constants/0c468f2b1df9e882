@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/weather/plugin.py
+# hypothesis_version: 6.151.9
+
+['Open-Meteo GFS API', 'apparent_temp_max_f', 'apparent_temp_min_f', 'bias', 'bias_mean', 'bias_std', 'city', 'corrected_', 'critical', 'daylight_duration_s', 'ecmwf', 'ensemble', 'forecast', 'forecast_date', 'forecast_high', 'forecast_high_f', 'forecast_low', 'forecast_low_f', 'hrrr', 'min_count', 'model_dir', 'precip_', 'precip_hours', 'precip_sum_in', 'precipitation', 'prefixes', 'rain_', 'sigma', 'snowfall_', 'snowfall_sum_in', 'source', 'sunshine_duration_s', 'target_date', 'weather', 'wind', 'wind_direction', 'wind_gusts', 'wind_gusts_max_mph', 'wind_speed', 'wind_speed_max_mph']

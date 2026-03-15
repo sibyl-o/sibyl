@@ -661,3 +661,110 @@ class TestEventImpactQuality:
         result = DataQualityMonitor.check_event_impact_quality(tracker)
         assert result["is_healthy"] is False
         assert result["n_events"] == 0
+
+
+# ---------------------------------------------------------------------------
+# AlertManager integration
+# ---------------------------------------------------------------------------
+
+
+class TestAlertManagerIntegration:
+    """Tests that DataQualityMonitor fires alerts when alert_manager is set."""
+
+    def test_staleness_alert_sent(self, tmp_path: Path) -> None:
+        """Stale data should trigger a 'Data Stale' alert."""
+        from unittest.mock import MagicMock
+
+        alert_mgr = MagicMock()
+        old_end = pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=10)
+        path = _make_hourly_parquet(tmp_path / "stale.parquet", hours=200, end=old_end)
+        mon = DataQualityMonitor(
+            DataQualityConfig(max_staleness_hours=2.0),
+            alert_manager=alert_mgr,
+        )
+        mon.check_parquet(path)
+        # Should have called alert with "Data Stale"
+        alert_mgr.alert.assert_any_call(
+            pytest.approx(alert_mgr.alert.call_args_list[0][0][0], abs=0),  # noqa: dummy
+            "Data Stale",
+            pytest.approx(alert_mgr.alert.call_args_list[0][0][2], abs=0),
+        )
+        # Simpler: just check title appeared
+        titles = [call[0][1] for call in alert_mgr.alert.call_args_list]
+        assert "Data Stale" in titles
+
+    def test_nan_alert_sent(self, tmp_path: Path) -> None:
+        """High NaN ratio should trigger a 'Data Quality' alert."""
+        from unittest.mock import MagicMock
+
+        alert_mgr = MagicMock()
+        path = _make_hourly_parquet(
+            tmp_path / "nan.parquet", hours=200, include_nans=0.5,
+        )
+        mon = DataQualityMonitor(
+            DataQualityConfig(nan_ratio_threshold=0.05),
+            alert_manager=alert_mgr,
+        )
+        mon.check_parquet(path)
+        titles = [call[0][1] for call in alert_mgr.alert.call_args_list]
+        assert "Data Quality" in titles
+
+    def test_anomaly_alert_sent(self, tmp_path: Path) -> None:
+        """Anomalous data should trigger a 'Data Anomaly' alert."""
+        from unittest.mock import MagicMock
+
+        alert_mgr = MagicMock()
+        path = _make_hourly_parquet(
+            tmp_path / "spike.parquet",
+            hours=500,
+            spike_col="close",
+            spike_value=1e9,
+        )
+        mon = DataQualityMonitor(
+            DataQualityConfig(anomaly_zscore=4.0),
+            alert_manager=alert_mgr,
+        )
+        mon.check_parquet(path)
+        titles = [call[0][1] for call in alert_mgr.alert.call_args_list]
+        assert "Data Anomaly" in titles
+
+    def test_no_alerts_when_alert_manager_is_none(self, tmp_path: Path) -> None:
+        """When alert_manager is None, no errors should occur (no alerts sent)."""
+        old_end = pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=10)
+        path = _make_hourly_parquet(tmp_path / "stale.parquet", hours=200, end=old_end)
+        mon = DataQualityMonitor(DataQualityConfig(max_staleness_hours=2.0))
+        # Should not raise — just appends issues as before
+        report = mon.check_parquet(path)
+        assert not report.is_healthy
+
+    def test_no_alerts_when_data_healthy(self, tmp_path: Path) -> None:
+        """When data is healthy, no alerts should fire."""
+        from unittest.mock import MagicMock
+
+        alert_mgr = MagicMock()
+        path = _make_hourly_parquet(tmp_path / "good.parquet", hours=200)
+        mon = DataQualityMonitor(DataQualityConfig(), alert_manager=alert_mgr)
+        report = mon.check_parquet(path)
+        assert report.is_healthy
+        alert_mgr.alert.assert_not_called()
+
+    def test_multiple_alerts_for_multiple_issues(self, tmp_path: Path) -> None:
+        """Multiple quality issues should each fire their own alert."""
+        from unittest.mock import MagicMock
+
+        alert_mgr = MagicMock()
+        old_end = pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=10)
+        path = _make_hourly_parquet(
+            tmp_path / "bad.parquet",
+            hours=200,
+            end=old_end,
+            include_nans=0.5,
+        )
+        mon = DataQualityMonitor(
+            DataQualityConfig(max_staleness_hours=2.0, nan_ratio_threshold=0.05),
+            alert_manager=alert_mgr,
+        )
+        mon.check_parquet(path)
+        titles = [call[0][1] for call in alert_mgr.alert.call_args_list]
+        assert "Data Stale" in titles
+        assert "Data Quality" in titles

@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/weather/market_scanner.py
+# hypothesis_version: 6.151.9
+
+['?', 'KXHIGH', 'KXLOW', 'KXRAIN', 'KXSNOW', 'city', 'event_ticker', 'open', 'open_interest', 'subtitle', 'target_date', 'threshold', 'ticker', 'title', 'volume', 'yes_ask', 'yes_bid']

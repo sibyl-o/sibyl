@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/learning/feature_drift.py
+# hypothesis_version: 6.151.9
+
+[0.0, 0.95, 3.0, 'components', 'mean', 'n_components', 'n_components_param', 'n_features', 'threshold', 'threshold_k']

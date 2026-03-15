@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/learning/catboost_stacker.py
+# hypothesis_version: 6.151.9
+
+[0.01, 0.03, 0.99, 3.0, 100, 200, '.cbm', '.meta.json', 'Logloss', 'bs_prob', 'conformal_lower', 'conformal_upper', 'ensemble_std', 'features', 'hmm_regime', 'interval_width', 'l2_leaf_reg', 'lr', 'max_depth', 'meta_features', 'ml_prob', 'n_estimators', 'nan', 'options_prob', 'outcome', 'prob_lower', 'prob_upper', 'retrain_threshold', 'seed', 'time_to_expiry', 'tte_years', 'type', 'vol']

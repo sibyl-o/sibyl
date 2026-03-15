@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/features/injuries.py
+# hypothesis_version: 6.151.9
+
+[0.0, 1.0, 'ACTIVE', 'IL', 'away_il_count', 'away_starter_healthy', 'away_starter_id', 'away_team', 'home_il_count', 'home_starter_healthy', 'home_starter_id', 'home_team', 'il_count_diff', 'nan', 'player_id', 'season', 'status', 'team']

@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/features/rest.py
+# hypothesis_version: 6.151.9
+
+[0.0, 1.0, 'FINAL', 'away_back_to_back', 'away_days_rest', 'away_games_last_7d', 'away_team', 'fatigue_flag', 'game_date', 'home_back_to_back', 'home_days_rest', 'home_games_last_7d', 'home_team', 'nan', 'rest_advantage', 'season', 'status']

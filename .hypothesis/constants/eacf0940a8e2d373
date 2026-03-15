@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/crypto/parser.py
+# hypothesis_version: 6.151.9
+
+[2000, 'APR', 'AUG', 'BTC', 'BTCD', 'DEC', 'FEB', 'JAN', 'JUL', 'JUN', 'KX(BTCD?|ETH)-(.+)$', 'KXBTC', 'KXETH', 'MAR', 'MAY', 'NOV', 'OCT', 'SEP', 'T', 'above', 'asset', 'below', 'cache_key', 'crypto', 'direction', 'expiry_day', 'expiry_month', 'expiry_year', 'generic', 'price_above', 'price_below', 'strike', 'suffix']

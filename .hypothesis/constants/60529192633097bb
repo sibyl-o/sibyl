@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/risk/drawdown_predictor.py
+# hypothesis_version: 6.151.9
+
+[0.0, 0.05, 0.3, 0.5, 1.0, 100, 'consecutive_losses', 'daily_pnl_pct', 'history_length', 'hmm_regime', 'is_trained', 'last_train_day', 'logloss', 'max_dd_7d', 'realized_vol_30d', 'sharpe_7d', 'sortino_7d', 'vpin_toxicity', 'win_rate_30d']

@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/risk/kill_switch.py
+# hypothesis_version: 6.151.9
+
+[0.0, 0.1, 0.2, 100, '%Y-%m-%d', 'consecutive_errors', 'current_day', 'current_equity_cents', 'daily_loss', 'daily_pnl_pct', 'drawdown', 'drawdown_pct', 'manual', 'peak_equity_cents', 'total_events', 'trigger_reason', 'triggered', 'unknown']

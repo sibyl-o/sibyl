@@ -908,6 +908,18 @@ wheels = [
 ]
 
 [[package]]
+name = "hypothesis"
+version = "6.151.9"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "sortedcontainers", marker = "sys_platform == 'linux'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/19/e1/ef365ff480903b929d28e057f57b76cae51a30375943e33374ec9a165d9c/hypothesis-6.151.9.tar.gz", hash = "sha256:2f284428dda6c3c48c580de0e18470ff9c7f5ef628a647ee8002f38c3f9097ca", size = 463534, upload-time = "2026-02-16T22:59:23.09Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c4/f7/5cc291d701094754a1d327b44d80a44971e13962881d9a400235726171da/hypothesis-6.151.9-py3-none-any.whl", hash = "sha256:7b7220585c67759b1b1ef839b1e6e9e3d82ed468cfc1ece43c67184848d7edd9", size = 529307, upload-time = "2026-02-16T22:59:20.443Z" },
+]
+
+[[package]]
 name = "ib-async"
 version = "2.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2594,11 +2606,16 @@ dashboard = [
     { name = "fastapi", marker = "sys_platform == 'linux'" },
     { name = "uvicorn", extra = ["standard"], marker = "sys_platform == 'linux'" },
 ]
+db = [
+    { name = "alembic", marker = "sys_platform == 'linux'" },
+    { name = "sqlalchemy", marker = "sys_platform == 'linux'" },
+]
 deep = [
     { name = "pytorch-triton-rocm", marker = "sys_platform == 'linux'" },
     { name = "torch", marker = "sys_platform == 'linux'" },
 ]
 dev = [
+    { name = "hypothesis", marker = "sys_platform == 'linux'" },
     { name = "mypy", marker = "sys_platform == 'linux'" },
     { name = "numpy", marker = "sys_platform == 'linux'" },
     { name = "pandas", marker = "sys_platform == 'linux'" },
@@ -2666,6 +2683,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "alembic", marker = "extra == 'db'", specifier = ">=1.13" },
     { name = "anthropic", marker = "extra == 'claude'", specifier = ">=0.40" },
     { name = "catboost", marker = "extra == 'crypto-ml'", specifier = ">=1.2" },
     { name = "cryptography", specifier = ">=43.0" },
@@ -2677,6 +2695,7 @@ requires-dist = [
     { name = "gymnasium", marker = "extra == 'rl'", specifier = ">=0.28" },
     { name = "hmmlearn", marker = "extra == 'crypto-ml'", specifier = ">=0.3" },
     { name = "httpx", extras = ["http2"], specifier = ">=0.27" },
+    { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.100" },
     { name = "ib-async", marker = "extra == 'ibkr'", specifier = ">=1.0" },
     { name = "lightgbm", marker = "extra == 'crypto-ml'", specifier = ">=4.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.13" },
@@ -2702,6 +2721,7 @@ requires-dist = [
     { name = "shap", marker = "extra == 'crypto-ml'", specifier = ">=0.43" },
     { name = "sibyl", extras = ["nfl"], marker = "extra == 'dev'" },
     { name = "sibyl", extras = ["nfl", "claude"], marker = "extra == 'prod'" },
+    { name = "sqlalchemy", marker = "extra == 'db'", specifier = ">=2.0" },
     { name = "stable-baselines3", marker = "extra == 'rl'", specifier = ">=2.0" },
     { name = "structlog", specifier = ">=24.1.0" },
     { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0" },
@@ -2714,7 +2734,7 @@ requires-dist = [
     { name = "xgboost", marker = "extra == 'nfl'", specifier = ">=2.0" },
     { name = "yfinance", specifier = ">=1.2.0" },
 ]
-provides-extras = ["claude", "nfl", "prefect", "duckdb", "mlb", "crypto-ml", "deep", "fomc-nlp", "rl", "dashboard", "ibkr", "serving", "rag", "prod", "dev"]
+provides-extras = ["claude", "nfl", "prefect", "duckdb", "mlb", "crypto-ml", "deep", "fomc-nlp", "rl", "dashboard", "ibkr", "db", "serving", "rag", "prod", "dev"]
 
 [package.metadata.requires-dev]
 dev = [

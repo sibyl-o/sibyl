@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/features/glicko.py
+# hypothesis_version: 6.151.9
+
+[0.0, 0.5, 1.0, 1500.0, 'FINAL', 'away_glicko_rating', 'away_glicko_rd', 'away_score', 'away_team', 'game_date', 'game_id', 'glicko_rating_diff', 'glicko_rd_diff', 'glicko_win_prob', 'home_glicko_rating', 'home_glicko_rd', 'home_score', 'home_team', 'nan', 'season', 'status']

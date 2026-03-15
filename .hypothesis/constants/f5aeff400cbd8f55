@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/exchanges/kalshi/client.py
+# hypothesis_version: 6.151.9
+
+[30.0, 100, 200, 201, 400, 403, 404, 429, 500, 1000, ',', '/events', '/exchange/status', '/markets', '/portfolio/balance', '/portfolio/fills', '/portfolio/orders', '/portfolio/positions', 'Content-Type', 'DELETE', 'Exhausted retries', 'GET', 'POST', 'application/json', 'balance', 'code', 'cursor', 'error', 'event', 'event_ticker', 'events', 'fills', 'insufficient', 'limit', 'market', 'market_positions', 'markets', 'message', 'order', 'order_id', 'orders', 'resting', 'series_ticker', 'status', 'ticker', 'tickers']

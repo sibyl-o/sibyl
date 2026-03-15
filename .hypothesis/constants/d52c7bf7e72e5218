@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/data/ingestion.py
+# hypothesis_version: 6.151.9
+
+['%Y-%m-%d', ', ', 'game_id', 'nhl_games', 'nhl_goalie_stats', 'nhl_rosters', 'nhl_skater_stats', 'nhl_standings']

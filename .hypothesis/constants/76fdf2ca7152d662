@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/learning/autoencoder_drift.py
+# hypothesis_version: 6.151.9
+
+[0.0, 1e-08, 0.001, 0.9, 1.0, 2.0, 3.0, 100, 'batch_size', 'biases', 'hidden_dim', 'hidden_dim_param', 'latent_dim', 'latent_dim_param', 'lr', 'mean', 'momentum', 'n_epochs', 'n_features', 'seed', 'std', 'threshold', 'threshold_k', 'weights']

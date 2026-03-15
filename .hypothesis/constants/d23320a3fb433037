@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/learning/elo_refit_trigger.py
+# hypothesis_version: 6.151.9
+
+[0.52, 0.53, 0.55, 'mlb', 'nfl', 'nhl']

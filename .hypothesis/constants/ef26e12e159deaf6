@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/features/extractor.py
+# hypothesis_version: 6.151.9
+
+['away_avg_exit_velo', 'away_barrel_pct', 'away_games_back', 'away_hard_hit_pct', 'away_team_xwoba', 'away_xwoba_diff', 'batting', 'current_line', 'current_total', 'glicko', 'home_avg_exit_velo', 'home_barrel_pct', 'home_games_back', 'home_hard_hit_pct', 'home_team_xwoba', 'home_xwoba_diff', 'humidity_pct', 'implied_home_prob', 'injuries', 'line_movement', 'line_movement_pct', 'market', 'momentum', 'opening_line', 'opening_total', 'park', 'pitching', 'platoon', 'precip_prob', 'rest', 'rolling', 'situational', 'temperature_f', 'total_movement', 'weather', 'wind_hr_component', 'wind_speed_mph']

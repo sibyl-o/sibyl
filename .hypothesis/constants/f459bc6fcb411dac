@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/weather/data/bias_correction.py
+# hypothesis_version: 6.151.9
+
+[0.0, 1.0, 3.5, 4.0, 4.5, 5.0, '-', 'ATL', 'BOS', 'CHI', 'DCA', 'DEN', 'DFW', 'DTW', 'LAX', 'MIA', 'MSP', 'NYC', 'PHX', 'SEA', 'SFO', 'STL', 'fall', 'spring', 'summer', 'winter']

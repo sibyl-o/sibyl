@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/market_scanner.py
+# hypothesis_version: 6.151.9
+
+['-', 'KXNHL', 'KXNHLGAME', 'PL-', 'TOTAL-', 'active', 'conference', 'division', 'event_ticker', 'expiry', 'futures', 'game', 'initialized', 'last_price', 'market_type', 'markets', 'moneyline', 'open', 'open_interest', 'over', 'puck line', 'stanley cup', 'status', 'ticker', 'title', 'under', 'unknown', 'unparsed', 'volume', 'yes_ask', 'yes_bid']

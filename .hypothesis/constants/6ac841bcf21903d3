@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/learning/bayesian_expert.py
+# hypothesis_version: 6.151.9
+
+[-500.0, 0.0, 0.05, 0.1, 1.0, 1.05, 500.0, 100, 'diagnostics', 'domain', 'ess_bulk_min', 'feature_names', 'fixed_effects', 'intercept', 'max_rhat', 'min_ess_ratio', 'model_type', 'n_draws', 'posterior.json', 'random_effects', 'rhat_max', 'version', 'w']

@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/db.py
+# hypothesis_version: 6.151.9
+
+[0.5, 1.0, 2.0, '5544', 'DB_HOST', 'DB_NAME', 'DB_PASSWORD', 'DB_PORT', 'DB_USER', '_pool', '_used', 'dbname', 'devdb01', 'dro', 'game_id', 'host', 'localhost', 'max_connections', 'min_connections', 'password', 'player_id', 'port', 'schema.sql', 'season', 'used_connections', 'user']

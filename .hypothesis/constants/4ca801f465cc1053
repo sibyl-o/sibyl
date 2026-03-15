@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/crypto/plugin.py
+# hypothesis_version: 6.151.9
+
+[-1.0, 0.0, 1.0, 3600, '1d', 'BTC', 'DFF', 'DGS10', 'DGS2', 'DTWEXBGS', 'ETH', 'FRED API', 'OHLCV derived', 'OHLCV price data', 'VIXCLS', '_ohlcv_sequence', 'as_of', 'asset', 'close', 'contract_specific', 'critical', 'cross_asset_prices', 'crypto', 'data_freshness', 'days_to_', 'derivatives', 'drawdown_', 'dxy', 'event_calendar', 'fear_greed', 'funding_rate', 'funding_rates', 'high', 'implied_vol', 'is_fomc_', 'iv_rv_gap', 'low', 'macro', 'min_count', 'model_dir', 'momentum', 'moneyness', 'norm_distance', 'oi_change_', 'open', 'open_interest', 'options_chain', 'post_fomc_', 'prefixes', 'price_interval', 'prices', 'regime', 'ret_', 'rsi_', 'source', 'spot_price', 'trend_strength', 'tte_days', 'vix', 'vol_', 'volatility', 'volume', 'yield_']

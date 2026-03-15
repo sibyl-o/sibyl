@@ -48,6 +48,7 @@ rl = [
 ]
 dashboard = ["fastapi>=0.115", "uvicorn[standard]>=0.34"]
 ibkr = ["ib_async>=1.0"]
+db = ["alembic>=1.13", "sqlalchemy>=2.0"]
 serving = ["grpcio>=1.60", "grpcio-tools>=1.60", "protobuf>=4.25"]
 rag = ["faiss-cpu>=1.7", "sentence-transformers>=2.2"]
 prod = [
@@ -58,6 +59,7 @@ dev = [
     "pytest-asyncio>=0.24",
     "pytest-timeout>=2.3",
     "pytest-xdist>=3.5",
+    "hypothesis>=6.100",
     "ruff>=0.8",
     "mypy>=1.13",
     "sibyl[nfl]",

@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/features/momentum.py
+# hypothesis_version: 6.151.9
+
+[0.0, 1.83, 2.0, 'FINAL', 'away_run_diff_14g', 'away_run_diff_7g', 'away_score', 'away_team', 'away_win_streak', 'game_date', 'home_run_diff_14g', 'home_run_diff_7g', 'home_score', 'home_team', 'home_win_streak', 'nan', 'ra', 'rs', 'season', 'status', 'win']

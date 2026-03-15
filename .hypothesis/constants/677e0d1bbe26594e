@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/nfl/parser.py
+# hypothesis_version: 6.151.9
+
+[2000, 'AFC', 'KXAFC', 'KXNFC', 'KXNFL', 'KXSB', 'NFC', 'O', 'afc_championship', 'away_team', 'conference', 'direction', 'division', 'game_key', 'home_team', 'line', 'mvp', 'nfc_championship', 'nfl', 'over', 'player_slug', 'season', 'spread', 'super_bowl', 'team', 'total', 'under', 'win', 'win_total']

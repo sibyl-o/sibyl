@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/learning/model_tracker.py
+# hypothesis_version: 6.151.9
+
+[0.0, 0.4, 0.5, 5.0, 'alpha', 'beta', 'brier_sum', 'domain', 'domains', 'n_correct', 'n_predictions', 'prior_strength', 'realized_pnl_cents', 'unknown', 'warning']

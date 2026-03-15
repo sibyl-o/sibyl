@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/learning/macro_regime.py
+# hypothesis_version: 6.151.9
+
+[0.0, 'BAMLH0A0HYM2', 'DGS10', 'DGS2', 'GDPC1', 'T10YIE', 'VIXCLS', 'config', 'covariances', 'macro_regime', 'macro_regime_prob', 'means', 'min_observations', 'n_components', 'random_state', 'state_order', 'weights']

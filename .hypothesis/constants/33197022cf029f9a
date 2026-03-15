@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/learning/economics_refit_trigger.py
+# hypothesis_version: 6.151.9
+
+[0.0, 0.48, 0.5, 1.0, 3.0, 'KXCPI', 'KXGDP', 'KXPAYROLLS', 'KXRATECUTCOUNT', 'accuracy_threshold', 'alpha', 'beta', 'cpi', 'economics', 'gdp', 'indicators', 'min_observations', 'n_observations', 'payrolls', 'prior_strength', 'rate_cuts']

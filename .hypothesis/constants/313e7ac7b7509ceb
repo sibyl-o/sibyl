@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/nfl/model.py
+# hypothesis_version: 6.151.9
+
+[0.0, 0.01, 0.1, 0.4, 0.5, 0.6, 0.99, 1.0, 13.1, 13.5, 20.0, 2026, '_away_team', '_home_team', 'away_team', 'bayesian', 'bayesian_prob', 'beta_cal.json', 'confidence', 'ensemble_std', 'ensemble_uncertainty', 'feature_names.json', 'game_outcome_v2', 'home_spread', 'home_team', 'home_win_probability', 'line', 'metadata.json', 'models', 'nan', 'posterior.json', 'prob_lower', 'prob_upper', 'probability', 'season', 'spread', 'spread_model.json', 'spread_std', 'spread_uncertainty', 'total', 'total_model.json', 'total_points', 'total_std', 'total_uncertainty', 'venn_abers.json', 'week', 'win', 'win_prob_model.json']

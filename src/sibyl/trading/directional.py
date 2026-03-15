@@ -1679,7 +1679,10 @@ class DirectionalStrategy(TradingStrategy):
         """
         if edge <= 0 or n_effective <= 0:
             return 0.0
-        shrinkage = max(0.0, 1.0 - 1.0 / (n_effective * edge * edge))
+        denom = n_effective * edge * edge
+        if denom < 1e-300:
+            return 0.0  # edge underflows — full shrinkage
+        shrinkage = max(0.0, 1.0 - 1.0 / denom)
         return kelly_frac * shrinkage
 
     def _get_n_effective(self, full_output: dict[str, Any] | None) -> float:

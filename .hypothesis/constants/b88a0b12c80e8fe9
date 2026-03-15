@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/features/goaltending.py
+# hypothesis_version: 6.151.9
+
+[0.0, 0.906, 1.0, 'FINAL', 'OFF', 'away_backup_gaa', 'away_score', 'away_shots', 'away_starter_gaa', 'away_starter_gaa_6g', 'away_starter_gsaa', 'away_starter_id', 'away_starter_sv_pct', 'away_starter_trend', 'away_team', 'gaa', 'game_date', 'game_state', 'games_started', 'goals_against', 'gsaa', 'home_backup_gaa', 'home_score', 'home_shots', 'home_starter_gaa', 'home_starter_gaa_6g', 'home_starter_gsaa', 'home_starter_id', 'home_starter_sv_pct', 'home_starter_trend', 'home_team', 'ignore', 'last', 'nan', 'player_id', 'save_pct', 'saves', 'season', 'shots_against', 'shutout', 'shutouts', 'starter_gaa_diff', 'starter_gsaa_diff', 'starter_sv_pct_diff', 'sv_pct', 'team', 'trend']

@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/features/market.py
+# hypothesis_version: 6.151.9
+
+[100.0, 'away_team', 'current_line', 'current_ml', 'current_total', 'game_id', 'home_team', 'implied_home_prob', 'line_movement', 'line_movement_pct', 'nan', 'open_ml', 'open_total', 'opening_line', 'opening_total', 'season', 'total_movement']

@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/features/fatigue.py
+# hypothesis_version: 6.151.9
+
+[0.0, 1.0, 'FINAL', 'OFF', 'away_fatigue_score', 'away_games_last_14d', 'away_games_last_7d', 'away_team', 'fatigue_advantage', 'fatigue_flag', 'game_date', 'game_state', 'home_fatigue_score', 'home_games_last_14d', 'home_games_last_7d', 'home_team', 'nan', 'season']

@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/economics/parser.py
+# hypothesis_version: 6.151.9
+
+[2000, 'APR', 'AUG', 'C', 'CPI', 'CPI_MAX_YOY', 'DEC', 'FEB', 'FED_COMBO', 'FED_DECISION', 'GDP', 'H', 'I', 'JAN', 'JUL', 'JUN', 'KXCPI', 'KXFEDCOMBO', 'KXFEDDECISION', 'KXGDP', 'KXLCPIMAXYOY', 'KXPAYROLLS', 'KXPCE', 'KXRATECUTCOUNT', 'KXRETAIL', 'KXUNEMPLOYMENT', 'MAR', 'MAY', 'NOV', 'OCT', 'PAYROLLS', 'PCE', 'RATE_CUTS', 'RETAIL', 'SEP', 'T', 'UNEMPLOYMENT', 'above', 'action', 'basis_points', 'below', 'cpi', 'cpi_max_yoy', 'cut', 'day', 'direction', 'dissent_threshold', 'economics', 'fed_combo', 'fed_decision', 'gdp', 'generic', 'hike', 'hold', 'indicator', 'month', 'payrolls', 'pce', 'quarter', 'rate_change', 'rate_cuts', 'retail', 'suffix', 'threshold', 'unemployment', 'year']

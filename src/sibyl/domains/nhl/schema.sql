@@ -1,3 +1,6 @@
+-- NOTE: Schema changes should be made via Alembic migrations in migrations/versions/
+-- This file is the reference schema; run `alembic -c migrations/alembic.ini upgrade head` to apply.
+
 CREATE TABLE IF NOT EXISTS nhl_games (
     game_id         BIGINT PRIMARY KEY,
     season          SMALLINT NOT NULL,

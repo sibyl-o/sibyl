@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/exchanges/kalshi/schemas.py
+# hypothesis_version: 6.151.9
+
+[100, '+00:00', 'MLB', 'NBA', 'NFL', 'NHL', 'Z', '_strategy', 'action', 'active', 'binary', 'buy', 'canceled', 'category', 'client_order_id', 'count', 'created_time', 'domain', 'event_ticker', 'executed', 'expiry', 'fee_cost', 'fill_count', 'fill_id', 'initial_count', 'initialized', 'last_price', 'last_price_dollars', 'last_update_time', 'limit', 'maker_fill_cost', 'market_count', 'market_exposure', 'market_ticker', 'market_type', 'markets', 'mlb', 'nba', 'nfl', 'nhl', 'no', 'no_price', 'open', 'open_interest', 'open_interest_fp', 'order_id', 'orderbook', 'orders', 'position', 'price', 'resting', 'scalar', 'series_ticker', 'side', 'status', 'subtitle', 'taker_fill_cost', 'ticker', 'title', 'trade_id', 'type', 'volume', 'volume_24h', 'volume_fp', 'yes', 'yes_ask', 'yes_ask_dollars', 'yes_bid', 'yes_bid_dollars', 'yes_price']

@@ -90,8 +90,13 @@ class QualityReport:
 class DataQualityMonitor:
     """Check parquet data files for staleness, gaps, anomalies, and NaN pollution."""
 
-    def __init__(self, config: DataQualityConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: DataQualityConfig | None = None,
+        alert_manager: Any | None = None,
+    ) -> None:
         self._config = config or DataQualityConfig()
+        self._alert_manager = alert_manager
 
     # ---- single file -------------------------------------------------------
 
@@ -124,11 +129,28 @@ class DataQualityMonitor:
         # -- anomalies -------------------------------------------------------
         anomaly_count = self._count_anomalies(df, cfg.anomaly_zscore)
 
+        if anomaly_count > 0 and self._alert_manager is not None:
+            from sibyl.monitoring.alert_manager import AlertLevel
+
+            self._alert_manager.alert(
+                AlertLevel.WARNING,
+                "Data Anomaly",
+                f"{path.name} outlier: {anomaly_count} values exceed {cfg.anomaly_zscore}x z-score",
+            )
+
         # -- threshold checks ------------------------------------------------
         if staleness_hours > cfg.max_staleness_hours:
             issues.append(
                 f"Stale: {staleness_hours:.1f}h > {cfg.max_staleness_hours:.1f}h threshold"
             )
+            if self._alert_manager is not None:
+                from sibyl.monitoring.alert_manager import AlertLevel
+
+                self._alert_manager.alert(
+                    AlertLevel.WARNING,
+                    "Data Stale",
+                    f"{path.name} data is {staleness_hours:.1f}h old",
+                )
 
         if completeness < cfg.min_completeness:
             issues.append(
@@ -139,6 +161,14 @@ class DataQualityMonitor:
             issues.append(
                 f"High NaN ratio: {nan_ratio:.2%} > {cfg.nan_ratio_threshold:.2%} threshold"
             )
+            if self._alert_manager is not None:
+                from sibyl.monitoring.alert_manager import AlertLevel
+
+                self._alert_manager.alert(
+                    AlertLevel.WARNING,
+                    "Data Quality",
+                    f"{path.name} has {nan_ratio:.0%} NaN",
+                )
 
         if row_count < cfg.min_rows:
             issues.append(f"Too few rows: {row_count} < {cfg.min_rows} minimum")

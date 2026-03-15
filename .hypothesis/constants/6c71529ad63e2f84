@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/features/rolling.py
+# hypothesis_version: 6.151.9
+
+[9.0, 'ab', 'away', 'away_starter_era_14g', 'away_starter_era_30g', 'away_starter_id', 'away_starter_kbb_14g', 'away_starter_kbb_30g', 'away_team', 'away_team_iso_14g', 'away_team_ops_14g', 'away_team_ops_30g', 'bb', 'earned_runs', 'first', 'game_date', 'game_id', 'hits', 'hits_allowed', 'home', 'home_starter_era_14g', 'home_starter_era_30g', 'home_starter_id', 'home_starter_kbb_14g', 'home_starter_kbb_30g', 'home_team', 'home_team_iso_14g', 'home_team_ops_14g', 'home_team_ops_30g', 'hr', 'hr_rate_rolling_diff', 'ip', 'is_starter', 'nan', 'ops_rolling_diff', 'pa', 'pitches_thrown', 'player_id', 'so', 'strikeouts', 'sum', 'team', 'walks']

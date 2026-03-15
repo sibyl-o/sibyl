@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/execution/trade_executor.py
+# hypothesis_version: 6.151.9
+
+[0.0, 0.001, 0.0026, 0.07, 0.3, 0.5, 1.0, 2.0, 5.0, 10.0, 100.0, 200, 500, 1000, 'Cancelled order %s', 'Rate limit exhausted', 'active_orders', 'attempts', 'contract_id', 'edge_cents', 'execution_style', 'fill_price', 'fill_qty', 'filled', 'maker', 'maker_max_requotes', 'model_prob', 'open', 'order_id', 'order_submit', 'price', 'price_cents', 'qty', 'quantity', 'reason', 'rejected', 'restored', 'side', 'status', 'strategy', 'submitted', 'submitted_at', 'total_fees_cents', 'tracked_total', 'unknown', 'yes']

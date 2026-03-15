@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/learning/credit_regime.py
+# hypothesis_version: 6.151.9
+
+[1e-10, 350.0, 500.0, 252, 'credit_regime', 'hy_oas_bps', 'hy_oas_zscore', 'nan']

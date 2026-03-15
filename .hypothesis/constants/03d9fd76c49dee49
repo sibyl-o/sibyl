@@ -1,0 +1,4 @@
+# file: /home/dro/rice/sibyl/src/sibyl/domains/weather/data/nws_fetcher.py
+# hypothesis_version: 6.151.9
+
+[0.0, 15.0, 25.4, '%Y-%m-%dT%H:%M:%SZ', 'ATL', 'BOS', 'CHI', 'DCA', 'DEN', 'DFW', 'DTW', 'KATL', 'KBOS', 'KDCA', 'KDEN', 'KDFW', 'KDTW', 'KLAX', 'KMIA', 'KMSP', 'KNYC', 'KORD', 'KPHX', 'KSEA', 'KSFO', 'KSTL', 'LAX', 'MIA', 'MSP', 'NYC', 'PHX', 'SEA', 'SFO', 'STL', 'User-Agent', 'end', 'features', 'properties', 'snowfallLastHour', 'start', 'temperature', 'value']
