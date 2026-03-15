@@ -53,12 +53,13 @@ _FOMC_DATES: list[datetime] = [
     # 2026
     datetime(2026, 1, 28, 19, 0, tzinfo=UTC),
     datetime(2026, 3, 18, 18, 0, tzinfo=UTC),
+    datetime(2026, 4, 29, 18, 0, tzinfo=UTC),  # April 28-29 meeting
     datetime(2026, 5, 6, 18, 0, tzinfo=UTC),
     datetime(2026, 6, 17, 18, 0, tzinfo=UTC),
     datetime(2026, 7, 29, 18, 0, tzinfo=UTC),
     datetime(2026, 9, 16, 18, 0, tzinfo=UTC),
     datetime(2026, 10, 28, 18, 0, tzinfo=UTC),
-    datetime(2026, 12, 16, 19, 0, tzinfo=UTC),
+    datetime(2026, 12, 9, 19, 0, tzinfo=UTC),  # Dec 8-9 meeting (was incorrectly Dec 16)
     # 2027 (provisional — update when Fed publishes)
     datetime(2027, 1, 27, 19, 0, tzinfo=UTC),
     datetime(2027, 3, 17, 18, 0, tzinfo=UTC),

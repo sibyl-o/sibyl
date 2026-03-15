@@ -10,7 +10,9 @@ Usage:
 from __future__ import annotations
 
 import json
+import logging
 import math
+import os
 import statistics
 import time
 from datetime import UTC, datetime
@@ -428,7 +430,7 @@ class DashboardDataReader:
             "heartbeat.json",
             "halt.json",
             "vol_regime.json",
-            "vol_arb_summary.json",
+            "vol_arb_status.json",
             "hedge_weights.json",
             "metrics.json",
         ]
@@ -1013,6 +1015,48 @@ def create_app(project_root: Path | None = None) -> Any:
         description="Read-only view of Sibyl trading system state",
         version="0.2.0",
     )
+
+    # -- Bearer token auth middleware ----------------------------------------
+
+    _dashboard_token = os.environ.get("SIBYL_DASHBOARD_TOKEN", "")
+    _AUTH_EXEMPT_PATHS = {"/", "/health", "/openapi.json", "/docs", "/redoc"}
+
+    if not _dashboard_token:
+        logging.getLogger("sibyl.dashboard").warning(
+            "SIBYL_DASHBOARD_TOKEN not set — dashboard running without authentication"
+        )
+
+    from starlette.middleware.base import BaseHTTPMiddleware
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse
+
+    class _BearerAuthMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request: Request, call_next):  # type: ignore[override]
+            if not _dashboard_token:
+                return await call_next(request)
+            if request.url.path in _AUTH_EXEMPT_PATHS:
+                return await call_next(request)
+            auth_header = request.headers.get("authorization", "")
+            if not auth_header.startswith("Bearer "):
+                return JSONResponse(
+                    {"detail": "Missing or malformed Authorization header"},
+                    status_code=401,
+                )
+            token = auth_header[7:]  # strip "Bearer "
+            if token != _dashboard_token:
+                return JSONResponse(
+                    {"detail": "Invalid bearer token"},
+                    status_code=401,
+                )
+            return await call_next(request)
+
+    app.add_middleware(_BearerAuthMiddleware)
+
+    # -- Health endpoint (exempt from auth) ----------------------------------
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> FileResponse:

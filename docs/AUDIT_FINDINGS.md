@@ -1072,3 +1072,199 @@
 - **Confidence:** 80
 - **Description:** `update_pending_impacts` × `_find_event` does up to 1M comparisons per tick at max_events=1000.
 - **Fix:** Add `event_id → EventRecord` dict alongside deque.
+
+---
+
+## Cross-Module Seam Inspection (Round 3)
+
+**Date:** 2026-03-15
+**Baseline Commit:** `99f3cc0`
+**Scope:** Cross-module boundaries across Python (619), OCaml (89), R (39), Stan (5), TOML (34), systemd (27), shell (9)
+**Method:** 14 parallel `feature-dev:code-explorer` agents in 2 batches, each covering a non-overlapping cross-module seam
+**Prior audits:** Rounds 1-2 focused on per-file correctness; Round 3 focuses on contract mismatches between components
+
+### Summary
+
+| Severity | Count |
+|----------|-------|
+| Critical | 39 |
+| High | 64 |
+| Medium | 74 |
+| Low | 69 |
+| **Total** | **246** |
+
+After deduplication (diagnostics key mismatch found by 3 agents, sigma_constant save found by 2): **~230 unique findings**.
+
+### Top Priority Fix Clusters
+
+1. **Cross-domain signals permanently dead** (S13-1/2/3/4): `get_plugin()` routes by contract ID not domain name; `_registry` never injected; `create_settlement_subscribers()` uses empty registry
+2. **OCaml exchange auth broken** (S2-1/2/3/4/5): Kalshi path prefix missing, Polymarket orderType key wrong, Alpaca cancel endpoint mismatch, Polymarket auth signs query params differently
+3. **Bayesian un-standardization bug** (S3-1): R exports z-scale coefficients, Python applies to raw features; `scaling` dict exported but never consumed
+4. **Regime state encoding inversion** (S14-1): HMM 0=bull vs conformal/trainer 0=bear → wrong intervals at inference
+5. **Exit signals blocked by risk checks** (S10-1): No `is_exit` bypass, stop-losses treated as new entries
+6. **Config loader ignores 5 sections** (S6-1): allocation/serving/consensus_filter/supervisor/architect never built from TOML
+7. **OCaml engine crash on strategy exception** (S11-15): No try/with around `strategy.on_tick`
+8. **Production deploy env var mismatch** (S7-1): `KALSHI_PRIVATE_KEY_PATH` never read by auth code
+
+### Findings by Agent
+
+#### S1: Python↔OCaml IPC Schema Parity (0 Critical, 4 High, 4 Medium, 4 Low)
+
+- **S1-H1** Timestamp `Z` suffix may not parse in OCaml `of_string_with_utc_offset`; fallback appends `+00:00` to `Z`-terminated string producing malformed double-offset
+- **S1-H2** `ops_dashboard` monitors `vol_arb_summary.json` but actual file is `vol_arb_status.json`
+- **S1-H3** `hedge_weights_ipc` has no Python writer; OCaml's `check_files` always reports absent
+- **S1-H4** `metrics_ipc` (OCaml writes) has no Python reader or message type
+
+#### S2: Python↔OCaml Exchange Client Parity (5 Critical, 7 High, 6 Medium, 5 Low)
+
+- **S2-C1** Kalshi auth: Python signs `/trade-api/v2{path}`, OCaml signs just `{path}` → all OCaml Kalshi requests get 401
+- **S2-C2** Kalshi demo default inverted: Python=production, OCaml=demo
+- **S2-C3** Polymarket `orderType` vs `type` — OCaml sends wrong JSON key → orders rejected
+- **S2-C4** Polymarket auth: Python excludes query params from signature, OCaml includes → auth mismatch
+- **S2-C5** Alpaca cancel: Python uses `DELETE /v2/orders:by_client_order_id`, OCaml uses `DELETE /v2/orders/{id}`
+- **S2-H1** Kalshi NO position: negative quantity stored raw, corrupts risk calculations
+- **S2-H2** Kalshi filled qty: Python reads `fill_count`, OCaml computes from `remaining_count`
+- **S2-H3** No `client_order_id` in OCaml Kalshi orders — cross-system reconciliation impossible
+- **S2-H4** Polymarket base64 padding: Python includes `=`, OCaml strips it
+- **S2-H5** Alpaca `filled_qty`: OCaml does `Int.of_string` on fractional share strings → crash
+- **S2-H6** Alpaca `"accepted"` → OPEN in Python, Pending in OCaml
+- **S2-H7** Polymarket positions: Python reads `asset_id`, OCaml reads `asset`
+
+#### S3: Python↔R Bayesian Artifact Contract (3 Critical, 3 High, 6 Medium, 5 Low)
+
+- **S3-C1** NFL/Crypto standardized-scale coefficients multiplied against raw-scale features; `scaling` dict never consumed by Python
+- **S3-C2** Economics feature list mismatch: v1=32, v3=15, no version guard
+- **S3-C3** Economics v1/v3 Stan parameter name mismatch (`alpha` vs `alpha_mu`) on wrong pairing
+- **S3-H1** Diagnostics keys: R writes `rhat_max`/`ess_bulk_min`, Python reads `max_rhat`/`min_ess_ratio` → convergence warnings never fire
+- **S3-H2** `save()` omits `sigma_constant=True` → wrong load path on re-save/reload
+- **S3-H3** NHL coefficient naming ambiguity (no `_z` suffix)
+
+#### S4: Python↔Stan Data Contract (0 Critical, 5 High, 8 Medium, 4 Low)
+
+- **S4-H1** Diagnostics key mismatch (duplicate of S3-H1)
+- **S4-H2** MLB `n_divergences` vs `n_divergent` inconsistency
+- **S4-H3** CPI regime drift under on_observation (latent architectural risk)
+- **S4-H4** `save()` omits `sigma_constant` (duplicate of S3-H2)
+- **S4-H5** V2/V3 comment says "32 features" but list has 15; computed features discarded
+
+#### S5: Python↔PostgreSQL Schema Consistency (3 Critical, 5 High, 5 Medium, 10 Low)
+
+- **S5-C1** `participation` ingestion always fails — `safe_ingest` issues `DELETE WHERE season=X` but table has no `season` column
+- **S5-C2** `games.home_turnovers`/`away_turnovers` never written by R; turnover luck features always return defaults
+- **S5-C3** `EXTRACT(DOW FROM kickoff)` without timezone → TNF/MNF misclassified
+- **S5-H1** UNION includes NULL::boolean aggregate rows → offensive success rate diluted ~50%
+- **S5-H2** `espn_qbr.season_type` not normalized; Python `= 'Regular'` may never match
+- **S5-H3** `games.updated_at` is TIMESTAMP without timezone (inconsistent)
+- **S5-H4** `coaching_staff.offensive_coordinator`/`defensive_coordinator` never populated; OC/DC continuity features always 0
+- **S5-H5** `NHLDatabase._get_pool()` lacks thread-safety lock
+
+#### S6: TOML Config↔Code Default Consistency (5 Critical, 9 High, 8 Medium, 8 Low)
+
+- **S6-C1** Loader silently ignores 5 config sections: allocation, serving, consensus_filter, supervisor, architect
+- **S6-C2** Production TOML has dead risk keys: `max_position_size_cents`, `max_open_positions`, `log_signals` — not in schema
+- **S6-C3** Production TOML `log_signals` not in MonitoringConfig
+- **S6-C4** `auto_discover_contracts` (TOML) vs `auto_generate_contracts` (code) — key name mismatch
+- **S6-C5** `use_lascal_recalibration` (TOML) vs `use_lascal` (code) — key name mismatch
+- **S6-H1** `AllocationConfig` has 3 unknown TOML keys (`domains`, `checkpoint_dir`, `output_path`)
+- **S6-H2** `paper_harvester.toml` has `min_edge_mode`/`cost_buffer_cents` not in schema
+- **S6-H3** Multi-venue TOML `[exchanges.*]` sections have no schema counterpart
+- **S6-H4** `SIBYL_LOG_FORMAT` env var can write string into `bool|None` field
+- **S6-H5** OCaml VPIN `bucket_volume=100` vs Python `vpin_bucket_volume=50`
+- **S6-H6** OCaml `cvar.window_days=60` has no Python equivalent (Python uses `ewma_halflife_days=30`)
+- **S6-H7** `_load_supervisor_config` uses `hasattr` instead of `dataclasses.fields()`
+- **S6-H8** `[exchange.kalshi]` (singular/prod) vs `[exchanges.kalshi]` (plural/dev)
+- **S6-H9** `paper_equities.toml` `[claude_overseer]` has no schema counterpart
+
+#### S7: Deploy Infrastructure Integrity (4 Critical, 9 High, 10 Medium, 8 Low)
+
+- **S7-C1** `KALSHI_PRIVATE_KEY_PATH` env var never read by auth code (reads `KALSHI_PRIVATE_KEY`)
+- **S7-C2** `sibyl-architect.service` uses `Type=exec` but sends `READY=1` → watchdog dead
+- **S7-C3** `sibyl-paper-weather.service` references non-existent `models/weather_v1`
+- **S7-C4** Bootstrap missing `/opt/sibyl/shared/state/` dir → trader crashes on first checkpoint
+- **S7-H1** `sibyl-trader.service` depends on `postgresql.service` but DB runs in Docker
+- **S7-H2** `sibyl-model-server.service` sets `SIBYL_DEVICE=cuda` on AMD/ROCm
+- **S7-H3** `sibyl-model-server.service` missing EnvironmentFile and sandboxing
+- **S7-H4** 7 config files referenced by services never deployed to `/etc/sibyl/`
+- **S7-H5** DX services `ExecStartPre mkdir` fails under `ProtectSystem=strict` ReadOnlyPaths
+- **S7-H6** `post-receive` only restarts `sibyl-trader.service` — 7+ other services stale after deploy
+- **S7-H7** `sudoers-sibyl` only grants restart on `sibyl-trader.service`
+- **S7-H8** R scripts under `PrivateTmp=yes` may fail on R package cache writes
+- **S7-H9** Supervisor services `ReadWritePaths=/home/dro` — overly broad
+
+#### S8: R Script Full Inspection (5 Critical, 14 High, 17 Medium, 19 Low)
+
+- **S8-C1** SQL injection in `train_mlb.R` via `--seasons` CLI arg into `sprintf("WHERE season IN (%s)")`
+- **S8-C2** Table name injection in `ingest_bulk.R` `safe_ingest()` via `--tables` arg
+- **S8-C3** Table name injection in `ingest_tracking.R` via `stat_type`
+- **S8-C4** DB connection leak in `train_nfl.R` — no `on.exit(dbDisconnect(con))`
+- **S8-C5** Broken export script path detection in `train_weather.R`
+- **S8-H1** `ingest_all_mlb.R` suppresses all stderr/stdout from sub-scripts
+- **S8-H2** CPI/FOMC dates hardcoded only through mid-2027
+- **S8-H3** `train_mlb.R` default seasons 2022:2025 excludes current year (2026)
+- **S8-H4** `train_weather.R` bare `loo()` call without `tryCatch()`
+- **S8-H5** MLB Stats API: 45 calls with zero rate limiting
+- **S8-H6** `chadwick_player_lu()` hard dependency on GitHub download
+- **S8-H7** GDP model fits 8 params on 24 obs (severely underpowered)
+- **S8-H8** MLB/NHL O(n²) rolling feature loops
+- **S8-H9** Equities SPY fallback uses forward VIX (data leakage)
+
+#### S9: Training→Inference Pipeline (agent still pending results — see next section)
+
+#### S10: Strategy→Execution Signal Flow (2 Critical, 4 High, 6 Medium, 3 Low)
+
+- **S10-C1** Exit signals blocked by position-size risk checks — no `is_exit` bypass
+- **S10-C2** Shallow `copy.copy(signal)` shares mutable `metadata` dict
+- **S10-H1** NO-side exit `model_prob` uses YES probability; slippage wrong direction for NO buys
+- **S10-H2** Sequential position limit sub-layers cascade-reduce to zero
+- **S10-H3** Kelly sizing units: `bankroll_cents/cost_per_contract` correct by accident, breaks if "normalized"
+- **S10-H4** Arb two-leg signals checked independently — one blocked → unhedged exposure
+
+#### S11: OCaml Trading Pipeline Internal (2 Critical, 6 High, 11 Medium, 6 Low)
+
+- **S11-C1** `strategy.on_tick` exceptions unhandled → crash engine
+- **S11-C2** Edge harvester Kelly fraction unit mismatch between Python/OCaml bankroll definitions
+- **S11-H1** MarginGate runs before KillSwitch check
+- **S11-H2** Edge harvester sell price is `100 - yes_bid_cents` (NO ask, not bid)
+- **S11-H3** `flatten_positions` uses stale `avg_price_cents` as limit price
+- **S11-H4** `List.find_exn` on position list → potential crash
+- **S11-H5** Margin estimate 15% of notional — should be 100% for binary contracts
+- **S11-H6** CVaR gate: `update()` never called → permanently in cold-start bypass
+
+#### S12: Monitoring/Supervisor Wiring (0 Critical, 3 High, 13 Medium, 6 Low)
+
+- **S12-H1** `SignalCorrelationMonitor` never subscribed to settlement bus
+- **S12-H2** `_replay_settlements` replays entire history every cycle — inflates counts
+- **S12-H3** Dashboard paper state registry missing crypto/NFL/equities filenames
+
+#### S13: Cross-Domain Signal Contracts (4 Critical, 8 High, 7 Medium, 5 Low)
+
+- **S13-C1** `DomainRegistry.get_plugin()` routes by contract ID not domain name → always returns None for domain names
+- **S13-C2** `_registry` never injected into `EconomicsDomainPlugin` or `EquitiesDomainPlugin`
+- **S13-C3** Crypto econ features (`econ_hawkish_prob`, `econ_cpi_surprise_z`, `econ_fed_sentiment`) always NaN at inference
+- **S13-C4** `create_settlement_subscribers()` creates empty `DomainRegistry()` → Bayesian updating broken
+- **S13-H1** FOMC calendar missing April 2026 meeting entirely
+- **S13-H2** FOMC December 2026 date wrong (Dec 16 vs actual Dec 9)
+- **S13-H3** `CrossDomainSignalProvider.get_equity_signals()` creates fresh `MacroDataProvider` per call (no TTL reuse)
+- **S13-H4** `sector_extractor.py` reads flat `hawkish_prob` but provider nests under `regime`
+- **S13-H5** `sector_extractor.py` expects `fedwatch_cut_prob`/`fed_hawkish_score` — never provided
+- **S13-H6** `MacroDataProvider` relative paths fail if cwd != repo root
+- **S13-H7** `get_equity_signals()` returns empty when no registry even for parquet-only signals
+- **S13-H8** Crypto vol bridge NaN passthrough vs empty dict semantics
+
+#### S14: Learning Pipeline Contracts (1 Critical, 3 High, 7 Medium, 9 Low)
+
+- **S14-C1** Regime state encoding inversion: HMM 0=bull (descending sort) vs conformal/trainer 0=bear (ascending) → wrong alpha tier at inference
+- **S14-H1** DirichletStacker responsibility sum >1.0 with `min_responsibility` floor + many experts
+- **S14-H2** `NeuralStacker` documents `dropout=0.2` but implements `dropout=0.0`
+- **S14-H3** `HMMRegimeDetector` and `NeuralRegimeDetector` use different output dict keys, breaking substitution
+
+#### S9: Training→Inference Pipeline (3 Critical, 5 High, 6 Medium, 6 Low)
+
+- **S9-C1** Equities: `XGBClassifier` loaded unconditionally when `XGBRegressor` was trained in `cross_sectional` mode → `AttributeError` at inference
+- **S9-C2** Weather: `self._beta_cal.calibrate(prob)` — method doesn't exist, should be `.transform()`, silently swallowed
+- **S9-C3** Weather: Venn-ABERS upper bound replaces point prediction → systematic upward bias
+- **S9-H1** NFL: `win_prob_seed_42.json` is duplicate of primary model — ensemble has 4 unique models, not 5
+- **S9-H2** Crypto: 4 dollar-bar features always NaN at inference (`dollar_bar_data=None` default)
+- **S9-H3** MLB: 7 weather features always NaN at inference — `weather_df` never forwarded from context
+- **S9-H4** MLB/NHL: `multi_target_model.json` saved but never loaded at inference
+- **S9-H5** NHL: Look-ahead bias in goalie/skater training features (cumulative stats, no date filtering)

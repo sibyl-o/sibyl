@@ -588,18 +588,20 @@ class WeatherPredictionModel(PredictionModel):
 
         prob = float(self._xgb_model.predict_proba(X)[0, 1])
 
-        # Apply Venn-ABERS calibration if available
+        # Apply Venn-ABERS calibration if available (interval only, not point replacement)
         if self._venn_abers is not None:
             try:
-                _, prob_upper = self._venn_abers.predict_interval(prob)
-                prob = prob_upper
+                prob_lower, prob_upper = self._venn_abers.predict_interval(prob)
+                # Use midpoint of Venn-ABERS interval as calibrated estimate,
+                # not the upper bound which would systematically bias upward.
+                prob = (prob_lower + prob_upper) / 2.0
             except Exception:
                 pass
 
         # Apply beta calibration if available
         if self._beta_cal is not None:
             try:
-                prob = self._beta_cal.calibrate(prob)
+                prob = self._beta_cal.transform(prob)
             except Exception:
                 pass
 

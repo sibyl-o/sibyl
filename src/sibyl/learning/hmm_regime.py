@@ -93,9 +93,11 @@ class HMMRegimeDetector:
         )
         self._model.fit(X)
 
-        # Sort states by mean return (state 0 = highest return = bull)
+        # Sort states by mean return ascending (state 0 = lowest return = bear)
+        # This matches the convention in trainer._compute_regime_labels()
+        # and RegimeConformalPredictor (0=bear, 1=neutral, 2=bull).
         mean_returns = self._model.means_[:, 0]  # First feature = returns
-        self._state_order = [int(x) for x in np.argsort(-mean_returns)]  # Descending
+        self._state_order = [int(x) for x in np.argsort(mean_returns)]  # Ascending
 
         self._fitted = True
         logger.info(

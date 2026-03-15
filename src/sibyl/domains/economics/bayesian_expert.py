@@ -414,6 +414,7 @@ class EconomicsBayesianExpert(BayesianExpert):
             ),
             "regime_probs": self._regime_probs.tolist(),
             "diagnostics": self._diagnostics,
+            "sigma_constant": getattr(self, "_sigma_constant", False),
         }
 
         # Save distributional sigma coefficients if present

@@ -413,8 +413,13 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
          in
          ignore (Sibyl_ipc.Bridge.write_vol_regime b msg : (unit, string) Result.t)
        | _ -> ());
-      (* Generate signals from strategy *)
-      let native_signals = strategy.on_tick orderbooks regime_state in
+      (* Generate signals from strategy — catch exceptions to prevent engine crash *)
+      let native_signals =
+        try strategy.on_tick orderbooks regime_state
+        with exn ->
+          eprintf "strategy.on_tick raised: %s\n%!" (Exn.to_string exn);
+          []
+      in
       (* Merge with external IPC signals if signal consumer is configured *)
       let signals = match signal_consumer with
         | None -> native_signals
@@ -624,7 +629,9 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                    ; fee_cents = 0
                    }
                  in
-                 strategy.on_fill fill;
+                 (try strategy.on_fill fill
+                  with exn ->
+                    eprintf "strategy.on_fill raised: %s\n%!" (Exn.to_string exn));
                  (* Record fill in monitoring metrics *)
                  Option.iter metrics ~f:(fun m ->
                    Sibyl_monitoring.Metrics.record_fill m

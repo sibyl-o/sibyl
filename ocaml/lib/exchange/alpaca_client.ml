@@ -98,7 +98,8 @@ let place_order conn (ord : order) =
          let status_str = json |> member "status" |> to_string in
          let status = parse_status status_str in
          let filled_qty =
-           json |> member "filled_qty" |> to_string |> Int.of_string
+           json |> member "filled_qty" |> to_string
+           |> Float.of_string |> Float.iround_nearest_exn
          in
          return (Ok { ord with id = server_id; status; filled_quantity = filled_qty })
        with

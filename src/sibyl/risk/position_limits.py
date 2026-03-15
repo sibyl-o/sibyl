@@ -145,6 +145,18 @@ class PositionLimitChecker:
         """
         original_qty = signal.quantity
 
+        # Exit signals bypass position limit checks — they reduce exposure,
+        # not increase it.  Blocking an exit can trap the system in a losing position.
+        meta = signal.metadata or {}
+        if meta.get("partial_exit") or meta.get("stop_loss") or meta.get("exit"):
+            return LimitCheckResult(
+                approved=True,
+                signal=signal,
+                original_quantity=original_qty,
+                reduced=False,
+                layer="exit_bypass",
+            )
+
         # Layer 1: Single position size
         result = self._check_single_position(signal, positions)
         if not result.approved:

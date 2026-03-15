@@ -58,7 +58,7 @@ let order_body (ord : order) : Yojson.Safe.t =
     ; "price", `String price_str
     ; "size", `String (Int.to_string ord.quantity)
     ; "side", `String side_str
-    ; "type", `String "GTC"
+    ; "orderType", `String "GTC"
     ]
 
 (** Parse Polymarket order status. *)

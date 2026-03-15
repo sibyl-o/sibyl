@@ -99,17 +99,22 @@ class EquitiesPredictionModel(PredictionModel):
             return
 
         try:
-            self._classifier = xgb.XGBClassifier()
-            self._classifier.load_model(str(model_path / "model.json"))
-
-            with open(model_path / "feature_names.json") as f:
-                self._feature_names = json.load(f)
-
-            # Load training metadata if available
+            # Load metadata first to determine model type
             meta_path = model_path / "metadata.json"
             if meta_path.exists():
                 with open(meta_path) as f:
                     self._metadata = json.load(f)
+
+            # Use correct XGBoost wrapper based on training mode
+            mode = self._metadata.get("mode", "binary") if self._metadata else "binary"
+            if mode == "cross_sectional":
+                self._classifier = xgb.XGBRegressor()
+            else:
+                self._classifier = xgb.XGBClassifier()
+            self._classifier.load_model(str(model_path / "model.json"))
+
+            with open(model_path / "feature_names.json") as f:
+                self._feature_names = json.load(f)
 
             # Load Venn-ABERS calibrator if available
             venn_path = model_path / "venn_abers.json"
@@ -327,8 +332,12 @@ class EquitiesPredictionModel(PredictionModel):
         features_present = int(np.sum(~np.isnan(X[0])))
         features_total = len(feature_cols)
 
-        # Run inference
-        raw_prob = float(self._classifier.predict_proba(X)[0, 1])
+        # Run inference — handle both classifier (predict_proba) and regressor (predict)
+        if hasattr(self._classifier, "predict_proba"):
+            raw_prob = float(self._classifier.predict_proba(X)[0, 1])
+        else:
+            # XGBRegressor returns raw scores; clip to [0, 1]
+            raw_prob = float(np.clip(self._classifier.predict(X)[0], 0.0, 1.0))
 
         # Apply beta calibration if available
         prob = raw_prob

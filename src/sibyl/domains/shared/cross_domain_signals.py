@@ -84,7 +84,7 @@ class CrossDomainSignalProvider:
         if self._registry is None:
             return {}
         try:
-            plugin = self._registry.get_plugin("economics")
+            plugin = self._registry.get_plugin_by_name("economics")
             if plugin is None:
                 return {}
             model = plugin.get_model()
@@ -107,7 +107,7 @@ class CrossDomainSignalProvider:
         if self._registry is None:
             return {}
         try:
-            plugin = self._registry.get_plugin("economics")
+            plugin = self._registry.get_plugin_by_name("economics")
             if plugin is None:
                 return {}
             fetcher = getattr(plugin, "_consensus_fetcher", None)
@@ -148,7 +148,7 @@ class CrossDomainSignalProvider:
         if self._registry is None:
             return None
         try:
-            plugin = self._registry.get_plugin("economics")
+            plugin = self._registry.get_plugin_by_name("economics")
             if plugin is None:
                 return None
             analyzer = getattr(plugin, "_fed_analyzer", None)

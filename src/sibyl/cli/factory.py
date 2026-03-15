@@ -49,6 +49,7 @@ def _int_key_dict(d: dict[Any, float] | None) -> dict[int, float] | None:
 def create_settlement_subscribers(
     domain_names: list[str],
     alert_manager: AlertManager | None = None,
+    registry: DomainRegistry | None = None,
 ) -> tuple[Any, list[Any]]:
     """Create a SettlementBus with appropriate subscribers for the active domains.
 
@@ -91,8 +92,8 @@ def create_settlement_subscribers(
                     BayesianUpdateSubscriber,
                 )
 
-                registry = DomainRegistry()
-                econ_plugin = registry._plugins.get("economics")
+                econ_registry = registry or DomainRegistry()
+                econ_plugin = econ_registry._plugins.get("economics")
                 if econ_plugin is not None:
                     econ_model = econ_plugin.get_model()
                     econ_expert = getattr(econ_model, "_bayesian_expert", None)

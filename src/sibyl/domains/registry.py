@@ -82,6 +82,14 @@ class DomainRegistry:
         self._parsers.append((domain, parser))
         logger.info("Added parser for domain '%s' (position: %d)", domain, len(self._parsers) - 1)
 
+    def get_plugin_by_name(self, domain: str) -> DomainPlugin | None:
+        """Get a plugin by its domain name (e.g., 'economics', 'crypto').
+
+        Unlike get_plugin() which routes by contract ID pattern matching,
+        this does a direct lookup by the registered domain name.
+        """
+        return self._plugins.get(domain)
+
     def get_plugin(self, contract_id: str) -> DomainPlugin | None:
         """Find the plugin that handles a contract ID.
 

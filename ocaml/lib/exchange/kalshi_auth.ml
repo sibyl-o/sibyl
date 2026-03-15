@@ -71,7 +71,10 @@ let sign creds ~method_ ~path ~timestamp_ms =
     | Some (p, _) -> p
     | None -> path
   in
-  let message = sprintf "%s%s%s" timestamp_ms (String.uppercase method_) clean_path in
+  (* Kalshi signs the full API path including /trade-api/v2 prefix.
+     The caller passes relative paths like /portfolio/orders. *)
+  let full_path = "/trade-api/v2" ^ clean_path in
+  let message = sprintf "%s%s%s" timestamp_ms (String.uppercase method_) full_path in
   let msg_cs = Cstruct.of_string message in
   (* RSA-PSS sign with SHA-256, salt_length = digest_size = 32 bytes *)
   let signature = PSS_SHA256.sign ~key:creds.private_key (`Message msg_cs) in
