@@ -245,6 +245,9 @@ class LogQueryEngine:
         except Exception:
             logger.debug("Non-blocking checkpoint not available, skipping")
 
+    # Columns allowed in query_variant() to prevent SQL injection
+    ALLOWED_JSON_COLUMNS: frozenset[str] = frozenset({"data", "event", "timestamp"})
+
     def query_variant(self, json_column: str, json_path: str) -> pd.DataFrame:
         """Extract a JSON field from trade log events.
 
@@ -254,17 +257,25 @@ class LogQueryEngine:
 
         Args:
             json_column: Top-level column name containing JSON (e.g. "data").
+                Must be one of the allowed columns: data, event, timestamp.
             json_path: JSONPath expression (e.g. "$.strategy" or "$.price_cents").
 
         Returns:
             DataFrame with ``value`` column for matching rows.
+
+        Raises:
+            ValueError: If *json_column* is not in the allowlist.
         """
-        escaped_col = json_column.replace("'", "''")
+        if json_column not in self.ALLOWED_JSON_COLUMNS:
+            raise ValueError(
+                f"Invalid json_column: {json_column!r}. "
+                f"Allowed: {sorted(self.ALLOWED_JSON_COLUMNS)}"
+            )
         escaped_path = json_path.replace("'", "''")
         sql = f"""
-            SELECT json_extract({escaped_col}, '{escaped_path}') AS value
+            SELECT json_extract({json_column}, '{escaped_path}') AS value
             FROM {self._base_query()}
-            WHERE json_extract({escaped_col}, '{escaped_path}') IS NOT NULL
+            WHERE json_extract({json_column}, '{escaped_path}') IS NOT NULL
         """
         return self._exec(sql)
 

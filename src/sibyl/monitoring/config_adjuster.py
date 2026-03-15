@@ -108,6 +108,12 @@ class ConfigAdjuster:
             logger.info("Cleared all overrides from %s", self._path)
 
     def _write(self, state: dict[str, Any]) -> None:
-        """Write state to file, creating parent dirs if needed."""
+        """Write state to file atomically, creating parent dirs if needed.
+
+        Writes to a temporary file first then renames to avoid partial
+        writes corrupting the override file on crash.
+        """
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(state, indent=2, default=str) + "\n")
+        tmp_path = self._path.with_suffix(".tmp")
+        tmp_path.write_text(json.dumps(state, indent=2, default=str) + "\n")
+        tmp_path.rename(self._path)

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import platform
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -68,6 +69,9 @@ class AlertManager:
         self._total_alerts = 0
         self._suppressed_alerts = 0
         self._failed_alerts = 0
+        # Limit concurrent webhook sends to prevent thread explosion
+        # under burst alert conditions.
+        self._webhook_semaphore = threading.BoundedSemaphore(1)
 
     def alert(
         self,
@@ -189,7 +193,11 @@ class AlertManager:
         return elapsed >= self.config.alert_cooldown_seconds
 
     def _send_webhook(self, alert: Alert) -> None:
-        """POST alert to webhook URL with retry (3 attempts, exponential backoff)."""
+        """POST alert to webhook URL with retry (3 attempts, exponential backoff).
+
+        Uses a bounded semaphore to prevent unbounded concurrent webhook
+        sends when alerts fire in rapid succession.
+        """
 
         backoffs = [0.5, 2.0, 5.0]
 
@@ -211,32 +219,36 @@ class AlertManager:
         if alert.metadata:
             payload["metadata"] = alert.metadata
 
-        last_exc: Exception | None = None
-        for attempt, backoff in enumerate(backoffs, 1):
-            try:
-                with httpx.Client(timeout=5.0) as client:
-                    client.post(self.config.webhook_url, json=payload)  # type: ignore[arg-type]
-                return  # Success
-            except Exception as exc:
-                last_exc = exc
-                logger.debug(
-                    "Webhook attempt %d/%d failed for '%s': %s",
-                    attempt,
-                    len(backoffs),
-                    alert.title,
-                    exc,
-                )
-                if attempt < len(backoffs):
-                    time.sleep(backoff)
+        self._webhook_semaphore.acquire()
+        try:
+            last_exc: Exception | None = None
+            for attempt, backoff in enumerate(backoffs, 1):
+                try:
+                    with httpx.Client(timeout=5.0) as client:
+                        client.post(self.config.webhook_url, json=payload)  # type: ignore[arg-type]
+                    return  # Success
+                except Exception as exc:
+                    last_exc = exc
+                    logger.debug(
+                        "Webhook attempt %d/%d failed for '%s': %s",
+                        attempt,
+                        len(backoffs),
+                        alert.title,
+                        exc,
+                    )
+                    if attempt < len(backoffs):
+                        time.sleep(backoff)
 
-        # All retries exhausted
-        self._failed_alerts += 1
-        logger.critical(
-            "Webhook delivery FAILED after %d attempts for '%s': %s",
-            len(backoffs),
-            alert.title,
-            last_exc,
-        )
+            # All retries exhausted
+            self._failed_alerts += 1
+            logger.critical(
+                "Webhook delivery FAILED after %d attempts for '%s': %s",
+                len(backoffs),
+                alert.title,
+                last_exc,
+            )
+        finally:
+            self._webhook_semaphore.release()
 
     # ------------------------------------------------------------------
     # Summary

@@ -32,10 +32,12 @@ class ModelServingClient:
         server_address: str = "localhost:50051",
         timeout_seconds: float = 5.0,
         retry_count: int = 2,
+        use_tls: bool = False,
     ) -> None:
         self._address = server_address
         self._timeout = timeout_seconds
         self._retry_count = retry_count
+        self._use_tls = use_tls
         self._connected = False
         self._server: Any = None  # In-process server for testing
 
@@ -58,7 +60,17 @@ class ModelServingClient:
         try:
             import grpc
 
-            channel = grpc.insecure_channel(self._address)
+            # Default (use_tls=False) uses an insecure channel, which is
+            # safe when the server runs on localhost (the default address).
+            # Set use_tls=True when connecting over a network to use a
+            # TLS-encrypted channel.
+            if self._use_tls:
+                channel = grpc.secure_channel(
+                    self._address,
+                    grpc.ssl_channel_credentials(),
+                )
+            else:
+                channel = grpc.insecure_channel(self._address)
             # Try a quick health check
             try:
                 grpc.channel_ready_future(channel).result(timeout=2.0)

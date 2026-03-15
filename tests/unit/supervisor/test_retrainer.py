@@ -166,18 +166,20 @@ class TestModelDeployment:
             dry_run=False,
         )
 
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-
         mock_reg = MagicMock()
         mock_entry = MagicMock()
         mock_entry.metrics = {"accuracy": 0.60, "auc": 0.65}
         mock_entry.version = 11
         mock_reg.get_production.return_value = mock_entry
 
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.communicate.return_value = ("ok", "")
+        mock_proc.returncode = 0
+
         with (
             patch("sibyl.models.registry.ModelRegistry", return_value=mock_reg),
-            patch("subprocess.run", return_value=mock_result),
+            patch("subprocess.Popen", return_value=mock_proc),
         ):
             retrainer = SupervisorRetrainer(config=config)
             result = retrainer.process_queue()
@@ -286,24 +288,19 @@ class TestRemoteTraining:
         output_dir = tmp_path / "models" / "crypto_staged"
         output_dir.mkdir(parents=True)
 
-        local_result = subprocess.CompletedProcess(
-            args=["uv", "run", "sibyl", "train", "crypto"],
-            returncode=0,
-            stdout="local ok",
-            stderr="",
-        )
+        # SSH check uses subprocess.run → return failure
+        ssh_result = MagicMock(returncode=255)
 
-        call_count = {"n": 0}
+        # Local fallback uses subprocess.Popen
+        mock_proc = MagicMock()
+        mock_proc.pid = 12345
+        mock_proc.communicate.return_value = ("local ok", "")
+        mock_proc.returncode = 0
 
-        def mock_run(cmd, **kwargs):
-            call_count["n"] += 1
-            if call_count["n"] == 1:
-                # SSH check — fail
-                return MagicMock(returncode=255)
-            # Local fallback
-            return local_result
-
-        with patch("subprocess.run", side_effect=mock_run):
+        with (
+            patch("subprocess.run", return_value=ssh_result),
+            patch("subprocess.Popen", return_value=mock_proc),
+        ):
             result = retrainer._run_remote_training("crypto", output_dir)
         assert result.returncode == 0
         assert result.stdout == "local ok"

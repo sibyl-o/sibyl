@@ -175,9 +175,9 @@ class SupervisorRetrainer:
 
         try:
             if use_remote:
-                result = self._run_remote_training(domain, output_dir)
+                result = self._run_remote_training(domain, output_dir, state)
             else:
-                result = self._run_local_training(cmd)
+                result = self._run_local_training(cmd, state)
         except subprocess.TimeoutExpired:
             logger.error("Retrain for %s timed out", domain)
             state.active_retraining = None
@@ -189,7 +189,11 @@ class SupervisorRetrainer:
             state.save(self._config.state_path)
             return {"status": "error", "domain": domain, "detail": str(e)}
         finally:
+            # Clear the lock and persist atomically — clearing before save
+            # would lose the lock-clear if the process crashes between the
+            # two operations.
             state.active_retraining = None
+            state.save(self._config.state_path)
 
         if result.returncode != 0:
             logger.error(
@@ -294,14 +298,41 @@ class SupervisorRetrainer:
 
     # ── Local / remote training helpers ────────────────────────────────
 
-    def _run_local_training(self, cmd: list[str]) -> subprocess.CompletedProcess[str]:
-        """Run training as a local subprocess."""
-        return subprocess.run(
+    def _run_local_training(
+        self,
+        cmd: list[str],
+        state: SupervisorState | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run training as a local subprocess.
+
+        Uses ``Popen`` so the child PID can be recorded in
+        ``state.active_retraining`` for stale-lock detection.
+        """
+        proc = subprocess.Popen(
             cmd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=3600,
             preexec_fn=lambda: os.nice(self._config.retrain_nice),
+        )
+
+        # Store the real child PID (not the supervisor's own PID)
+        if state is not None and state.active_retraining is not None:
+            state.active_retraining["pid"] = proc.pid
+            state.save(self._config.state_path)
+
+        try:
+            stdout, stderr = proc.communicate(timeout=3600)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+
+        return subprocess.CompletedProcess(
+            args=cmd,
+            returncode=proc.returncode,
+            stdout=stdout,
+            stderr=stderr,
         )
 
     def _build_ssh_cmd(self, remote_cmd: str) -> list[str]:
@@ -404,6 +435,7 @@ class SupervisorRetrainer:
         self,
         domain: str,
         output_dir: Path,
+        state: SupervisorState | None = None,
     ) -> subprocess.CompletedProcess[str]:
         """Full remote training dispatch: check → sync → train → fetch.
 
@@ -418,12 +450,12 @@ class SupervisorRetrainer:
                 "Remote %s unreachable — falling back to local training",
                 rt.host,
             )
-            return self._run_local_training(cmd)
+            return self._run_local_training(cmd, state)
 
         # 2. Sync data
         if rt.sync_data and not self._sync_training_data(domain):
             logger.warning("Data sync to %s failed — falling back to local", rt.host)
-            return self._run_local_training(cmd)
+            return self._run_local_training(cmd, state)
 
         # 3. Run training via SSH
         remote_output = f"{rt.remote_project_dir}/models/{domain}_staged"

@@ -105,6 +105,8 @@ class ImplementationShortfallTracker:
     Persistence is via :meth:`save` / :meth:`load` (JSON).
     """
 
+    _MAX_PENDING = 1000
+
     def __init__(self) -> None:
         self._pending: dict[str, tuple[str, Benchmark]] = {}
         self._history: list[ShortfallResult] = []
@@ -117,7 +119,17 @@ class ImplementationShortfallTracker:
         side: str,
         benchmark: Benchmark,
     ) -> None:
-        """Store a benchmark snapshot for *contract_id* at signal time."""
+        """Store a benchmark snapshot for *contract_id* at signal time.
+
+        Evicts the oldest entries when the pending map exceeds
+        ``_MAX_PENDING`` to prevent unbounded memory growth from
+        benchmarks that never receive a matching fill.
+        """
+        if len(self._pending) >= self._MAX_PENDING and contract_id not in self._pending:
+            # Evict oldest entries (by insertion order, dicts are ordered in 3.7+)
+            excess = len(self._pending) - self._MAX_PENDING + 1
+            for key in list(self._pending)[:excess]:
+                del self._pending[key]
         self._pending[contract_id] = (side, benchmark)
 
     def record_fill(

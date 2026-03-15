@@ -66,6 +66,8 @@ class CrossDomainSignalProvider:
         self._earnings_dir = Path(earnings_dir)
         self._breadth_cache: tuple[float, float] | None = None
         self._earnings_cache: tuple[float, dict[str, float | None]] | None = None
+        # Reuse a single FMPMacroFetcher so its TTL cache persists
+        self._fmp_fetcher: Any = None
 
     # ------------------------------------------------------------------ #
     #  Economics → Equities                                                #
@@ -183,11 +185,13 @@ class CrossDomainSignalProvider:
 
         # Sector rotation score (via FMP macro fetcher — shared module)
         try:
-            from sibyl.domains.shared.fmp_macro_fetcher import FMPMacroFetcher
+            if self._fmp_fetcher is None:
+                from sibyl.domains.shared.fmp_macro_fetcher import FMPMacroFetcher
 
-            fetcher = FMPMacroFetcher()
-            sectors = fetcher.fetch_sector_performance()
-            score = fetcher.compute_sector_rotation_score(sectors)
+                self._fmp_fetcher = FMPMacroFetcher()
+
+            sectors = self._fmp_fetcher.fetch_sector_performance()
+            score = self._fmp_fetcher.compute_sector_rotation_score(sectors)
             result["sector_rotation_score"] = score
         except Exception:
             logger.debug("Sector rotation signal failed", exc_info=True)
@@ -195,6 +199,8 @@ class CrossDomainSignalProvider:
 
         # Credit spread proxy: HYG/LQD ETF price ratio
         # (would require price data; use FRED BAA-AAA as proxy)
+        macro = None
+        as_of = None
         try:
             from sibyl.domains.shared.macro_provider import MacroDataProvider
 
@@ -216,6 +222,8 @@ class CrossDomainSignalProvider:
 
         # VIX term structure proxy: current VIX level relative to 63d mean
         try:
+            if macro is None or as_of is None:
+                raise ValueError("macro data not loaded")
             vix = MacroDataProvider.latest_value(macro, "VIXCLS", as_of)
             vix_arr = MacroDataProvider.series_array(macro, "VIXCLS", as_of, 63)
             if vix is not None and vix_arr is not None and len(vix_arr) >= 20:

@@ -83,21 +83,11 @@ class FMPMacroFetcher:
             if not isinstance(data, list):
                 return None
 
-            result: dict[str, float] = {}
-            for item in data:
-                sector = item.get("sector", "")
-                # New API uses averageChange; legacy used changesPercentage
-                pct = item.get("averageChange") or item.get("changesPercentage")
-                if sector and pct is not None:
-                    try:
-                        val = float(str(pct).rstrip("%")) / 100.0
-                        result[sector] = val
-                    except (ValueError, TypeError):
-                        continue
             # Aggregate across exchanges (NASDAQ + NYSE entries per sector)
             aggregated: dict[str, list[float]] = {}
             for item in data:
                 sector = item.get("sector", "")
+                # New API uses averageChange; legacy used changesPercentage
                 pct = item.get("averageChange") or item.get("changesPercentage")
                 if sector and pct is not None:
                     try:
@@ -106,7 +96,9 @@ class FMPMacroFetcher:
                         )
                     except (ValueError, TypeError):
                         continue
-            result = {s: float(np.mean(vs)) for s, vs in aggregated.items()}
+            result: dict[str, float] = {
+                s: float(np.mean(vs)) for s, vs in aggregated.items()
+            }
 
             if result:
                 self._set_cache("sector_perf", result)
