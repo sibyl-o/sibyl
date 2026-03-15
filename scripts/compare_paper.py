@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 
 MODELS = [
+    ("Harvest", "data/paper_harvester_state.json", "models/crypto_v11"),
     ("v11", "data/paper_state_v11.json", "models/crypto_v11"),
-    ("v14", "data/paper_state_v14.json", "models/crypto_v14"),
     ("Econ", "data/paper_economics_state.json", "models/economics_bayesian_v3"),
     ("VRP", "data/paper_vrp_state.json", None),
     ("DX-Edge", "ocaml/data/dx_edge_harvest_checkpoint.json", None),
