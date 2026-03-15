@@ -295,7 +295,7 @@ class EnsembleTailHarvester(TradingStrategy):
     ) -> EnsembleForecast | None:
         """Retrieve EnsembleForecast from the weather plugin's prediction context."""
         try:
-            plugin = self._registry.get_plugin("weather")  # type: ignore[union-attr]
+            plugin = self._registry.get_plugin_by_name("weather")  # type: ignore[union-attr]
             if plugin is None:
                 return None
             ctx = plugin.get_prediction_context(metadata)

@@ -347,7 +347,7 @@ class EquitiesDomainPlugin(DomainPlugin):
             if registry is None:
                 return {}
 
-            econ_plugin = registry.get_plugin("economics")
+            econ_plugin = registry.get_plugin_by_name("economics")
             if econ_plugin is None:
                 return {}
 

@@ -1026,6 +1026,7 @@ def create_live_trader(
     settlement_bus, learning_subscribers = create_settlement_subscribers(
         domain_names,
         alert_manager=alert_manager,
+        registry=registry,
     )
 
     # Strategy selector: contextual bandit (learns from settlements)

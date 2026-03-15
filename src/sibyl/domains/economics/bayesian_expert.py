@@ -506,6 +506,8 @@ class EconomicsBayesianExpert(BayesianExpert):
             regime_sigma_intercept_draws=regime_sigma_intercept_draws,
             is_distributional=is_distributional,
         )
+        # Store sigma_constant for correct round-trip save→load
+        expert._sigma_constant = sigma_constant if is_distributional else False
 
         logger.info(
             "EconomicsBayesianExpert loaded from %s (%d draws, %d regimes, distributional=%s)",

@@ -92,7 +92,7 @@ class CycleSniperStrategy(TradingStrategy):
         model = self._registry.get_model_for_contract(contract_id)
         if model is None:
             return []
-        plugin = self._registry.get_plugin("weather")
+        plugin = self._registry.get_plugin_by_name("weather")
         context: dict[str, Any] = {}
         if plugin and hasattr(plugin, "get_prediction_context"):
             context = plugin.get_prediction_context(metadata)

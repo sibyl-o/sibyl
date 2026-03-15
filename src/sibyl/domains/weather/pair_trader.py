@@ -173,7 +173,7 @@ class CrossCityPairTrader(TradingStrategy):
         if model is None:
             return []
 
-        plugin = self._registry.get_plugin("weather")
+        plugin = self._registry.get_plugin_by_name("weather")
         context: dict[str, Any] = {}
         if plugin is not None and hasattr(plugin, "get_prediction_context"):
             context = plugin.get_prediction_context(metadata)

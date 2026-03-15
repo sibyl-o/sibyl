@@ -78,7 +78,7 @@ class WeatherFairValueBridge:
         if model is None:
             return
 
-        plugin = registry.get_plugin("weather")
+        plugin = registry.get_plugin_by_name("weather")
         context: dict[str, Any] = {}
         if plugin and hasattr(plugin, "get_prediction_context"):
             context = plugin.get_prediction_context(metadata)

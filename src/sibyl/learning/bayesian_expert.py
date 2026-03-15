@@ -312,8 +312,8 @@ class BayesianExpert:
         # Accept both naming conventions: brms exports use max_rhat/min_ess_ratio,
         # cmdstanr exports use rhat_max/ess_bulk_min.
         diag = artifact.get("diagnostics", {})
-        max_rhat = diag.get("max_rhat") or diag.get("rhat_max")
-        min_ess = diag.get("min_ess_ratio") or diag.get("ess_bulk_min")
+        max_rhat = diag.get("max_rhat") if "max_rhat" in diag else diag.get("rhat_max")
+        min_ess = diag.get("min_ess_ratio") if "min_ess_ratio" in diag else diag.get("ess_bulk_min")
         if max_rhat is not None and max_rhat > 1.05:
             logger.warning(
                 "Rhat > 1.05 (%s) in %s — MCMC may not have converged",
