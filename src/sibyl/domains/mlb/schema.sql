@@ -101,6 +101,9 @@ CREATE TABLE IF NOT EXISTS mlb_statcast (
 CREATE INDEX IF NOT EXISTS idx_mlb_games_season ON mlb_games(season);
 CREATE INDEX IF NOT EXISTS idx_mlb_games_date ON mlb_games(game_date);
 CREATE INDEX IF NOT EXISTS idx_mlb_games_teams ON mlb_games(home_team, away_team);
+CREATE INDEX IF NOT EXISTS idx_mlb_batting_player ON mlb_batting_stats(player_id);
+CREATE INDEX IF NOT EXISTS idx_mlb_pitching_player ON mlb_pitching_stats(player_id);
+CREATE INDEX IF NOT EXISTS idx_mlb_statcast_player ON mlb_statcast(player_id);
 
 -- Per-game player box score tables
 CREATE TABLE IF NOT EXISTS mlb_game_pitching (

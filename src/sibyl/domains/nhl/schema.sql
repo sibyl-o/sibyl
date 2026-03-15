@@ -86,3 +86,5 @@ CREATE INDEX IF NOT EXISTS idx_nhl_games_date ON nhl_games(game_date);
 CREATE INDEX IF NOT EXISTS idx_nhl_games_teams ON nhl_games(home_team, away_team);
 CREATE INDEX IF NOT EXISTS idx_nhl_goalie_team ON nhl_goalie_stats(season, team);
 CREATE INDEX IF NOT EXISTS idx_nhl_skater_team ON nhl_skater_stats(season, team);
+CREATE INDEX IF NOT EXISTS idx_nhl_skater_player ON nhl_skater_stats(player_id);
+CREATE INDEX IF NOT EXISTS idx_nhl_goalie_player ON nhl_goalie_stats(player_id);

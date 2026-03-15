@@ -98,7 +98,7 @@ model {
 }
 
 generated quantities {
-  // Viterbi-decoded most likely regime sequence
+  // Viterbi-decoded most likely regime sequence (proper forward-backtrace)
   array[N] int<lower=1, upper=K> regime;
 
   {
@@ -110,16 +110,46 @@ generated quantities {
       }
     }
 
-    // Simplified: assign each observation to highest-probability regime
-    for (n in 1:N) {
-      real max_lp = negative_infinity();
-      regime[n] = 1;
+    // Viterbi forward pass with delta trellis + backpointers
+    matrix[N, K] delta;      // max log-prob of path ending in state k at time t
+    array[N, K] int psi;     // backpointer: best predecessor state
+
+    // t=1: initialize from initial state probs
+    for (k in 1:K) {
+      delta[1, k] = log(pi_init[k]) + log_omega[1, k];
+      psi[1, k] = 0;  // no predecessor
+    }
+
+    // t=2..N: forward pass
+    for (t in 2:N) {
       for (k in 1:K) {
-        real lp = log_omega[n, k];
-        if (lp > max_lp) {
-          max_lp = lp;
-          regime[n] = k;
+        real max_val = negative_infinity();
+        int best_j = 1;
+        for (j in 1:K) {
+          real val = delta[t-1, j] + log(transition[j, k]);
+          if (val > max_val) {
+            max_val = val;
+            best_j = j;
+          }
         }
+        delta[t, k] = max_val + log_omega[t, k];
+        psi[t, k] = best_j;
+      }
+    }
+
+    // Backtrace: find best final state, then follow backpointers
+    {
+      real max_final = negative_infinity();
+      regime[N] = 1;
+      for (k in 1:K) {
+        if (delta[N, k] > max_final) {
+          max_final = delta[N, k];
+          regime[N] = k;
+        }
+      }
+      for (t_rev in 1:(N-1)) {
+        int t = N - t_rev;
+        regime[t] = psi[t+1, regime[t+1]];
       }
     }
   }

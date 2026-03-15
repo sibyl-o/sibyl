@@ -108,12 +108,13 @@ fi
 systemctl enable --now postgresql
 
 # Create role and database (idempotent)
+DB_PASSWORD=${DB_PASSWORD:-$(openssl rand -base64 32)}
 sudo -u postgres psql -tc "SELECT 1 FROM pg_roles WHERE rolname='$SIBYL_USER'" | grep -q 1 || \
-    sudo -u postgres psql -c "CREATE ROLE $SIBYL_USER WITH LOGIN PASSWORD 'CHANGE_ME_IMMEDIATELY';"
+    sudo -u postgres psql -c "CREATE ROLE $SIBYL_USER WITH LOGIN PASSWORD '$DB_PASSWORD';"
 sudo -u postgres psql -tc "SELECT 1 FROM pg_database WHERE datname='sibyl'" | grep -q 1 || \
     sudo -u postgres psql -c "CREATE DATABASE sibyl OWNER $SIBYL_USER;"
 
-warn "PostgreSQL password is 'CHANGE_ME_IMMEDIATELY' — update in /etc/sibyl/env"
+log "Generated DB password (save this): $DB_PASSWORD"
 
 # Apply tuning (copy, don't overwrite main config)
 if [ -f deploy/postgresql-sibyl.conf ]; then
@@ -150,7 +151,7 @@ DB_HOST=localhost
 DB_PORT=5432
 DB_NAME=sibyl
 DB_USER=sibyl
-DB_PASSWORD=CHANGE_ME_IMMEDIATELY
+DB_PASSWORD=${DB_PASSWORD:-CHANGE_ME}
 ODDS_API_KEY=
 KALSHI_KEY_ID=
 KALSHI_PRIVATE_KEY_PATH=/etc/sibyl/kalshi.pem

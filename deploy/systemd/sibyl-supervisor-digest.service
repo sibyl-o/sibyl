@@ -9,6 +9,11 @@ User=dro
 WorkingDirectory=/home/dro/rice/sibyl
 ExecStart=/home/dro/.local/bin/uv run sibyl supervisor digest
 Nice=10
+TimeoutStartSec=120
+MemoryMax=4G
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/home/dro
 StandardOutput=journal
 StandardError=journal
 

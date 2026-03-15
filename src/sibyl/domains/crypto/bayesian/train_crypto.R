@@ -202,17 +202,23 @@ fit <- brm(
 
 cat("Model fitted.\n\n")
 
-# Save model to disk
-saveRDS(fit, file.path(output_dir, "brms_crypto_bias.rds"))
-cat(sprintf("Model saved to %s\n\n", file.path(output_dir, "brms_crypto_bias.rds")))
-
 # -- Diagnostics ---------------------------------------------------------------
 
 cat("=== Model Summary ===\n")
 print(summary(fit))
 
 rhat_vals <- rhat(fit)
-cat(sprintf("\nMax Rhat: %.4f (should be < 1.01)\n", max(rhat_vals, na.rm = TRUE)))
+max_rhat <- max(rhat_vals, na.rm = TRUE)
+cat(sprintf("\nMax Rhat: %.4f (should be < 1.01)\n", max_rhat))
+
+if (max_rhat > 1.01) {
+  stop(paste("Convergence failed: max Rhat =", round(max_rhat, 4),
+             "— not saving model artifact"))
+}
+
+# Save model to disk (only after convergence check passes)
+saveRDS(fit, file.path(output_dir, "brms_crypto_bias.rds"))
+cat(sprintf("Model saved to %s\n\n", file.path(output_dir, "brms_crypto_bias.rds")))
 
 tryCatch({
   loo_result <- loo(fit)

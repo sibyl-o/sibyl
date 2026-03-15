@@ -158,43 +158,69 @@ parse_side <- function(players, team_id, game_id, season, game_date) {
 
   pitch_rows <- list()
   bat_rows   <- list()
-  pitch_order <- 0L
 
+  # First pass: collect all pitchers with their sequenceNumber
+  pitcher_entries <- list()
   for (pkey in names(players)) {
     p <- players[[pkey]]
     pid <- safe_int(p$person$id)
     if (is.na(pid)) next
 
     pstats <- p$stats
-
-    # --- Pitching ---
     if (!is.null(pstats$pitching) && length(pstats$pitching) > 0) {
       ps <- pstats$pitching
-      # Only count players who actually pitched (have inningsPitched or a stat)
       ip_val <- parse_ip(ps$inningsPitched)
       has_pitching <- !is.na(ip_val) || safe_int(ps$strikeOuts, 0L) > 0 ||
                       safe_int(ps$pitchesThrown, 0L) > 0
       if (has_pitching) {
-        pitch_order <- pitch_order + 1L
-        pitch_rows[[length(pitch_rows) + 1]] <- data.frame(
-          game_id        = as.integer(game_id),
-          season         = as.integer(season),
-          game_date      = as.Date(game_date),
-          player_id      = as.integer(pid),
-          team           = team_abbr,
-          is_starter     = (pitch_order == 1L),
-          ip             = ip_val,
-          hits_allowed   = safe_int(ps$hits),
-          runs_allowed   = safe_int(ps$runs),
-          earned_runs    = safe_int(ps$earnedRuns),
-          walks          = safe_int(ps$baseOnBalls),
-          strikeouts     = safe_int(ps$strikeOuts),
-          hr_allowed     = safe_int(ps$homeRuns),
-          pitches_thrown  = safe_int(ps$pitchesThrown),
-          stringsAsFactors = FALSE
+        # Use sequenceNumber from gameStatus to determine pitcher order
+        # sequenceNumber == 1 is the starter (reliable, unlike named-list order)
+        seq_num <- safe_int(p$gameStatus$sequenceNumber, NA_integer_)
+        pitcher_entries[[length(pitcher_entries) + 1]] <- list(
+          pid = pid, ps = ps, ip_val = ip_val, seq_num = seq_num
         )
       }
     }
+  }
+
+  # Sort pitchers by sequenceNumber (starter first), then build rows
+  if (length(pitcher_entries) > 0) {
+    seq_nums <- sapply(pitcher_entries, function(e) ifelse(is.na(e$seq_num), 999L, e$seq_num))
+    pitcher_entries <- pitcher_entries[order(seq_nums)]
+  }
+
+  for (entry in pitcher_entries) {
+    ps <- entry$ps
+    # Starter is sequenceNumber == 1; if sequenceNumber unavailable,
+    # fall back to first in sorted order
+    is_starter <- (!is.na(entry$seq_num) && entry$seq_num == 1L) ||
+                  (is.na(entry$seq_num) && length(pitch_rows) == 0L)
+    pitch_rows[[length(pitch_rows) + 1]] <- data.frame(
+      game_id        = as.integer(game_id),
+      season         = as.integer(season),
+      game_date      = as.Date(game_date),
+      player_id      = as.integer(entry$pid),
+      team           = team_abbr,
+      is_starter     = is_starter,
+      ip             = entry$ip_val,
+      hits_allowed   = safe_int(ps$hits),
+      runs_allowed   = safe_int(ps$runs),
+      earned_runs    = safe_int(ps$earnedRuns),
+      walks          = safe_int(ps$baseOnBalls),
+      strikeouts     = safe_int(ps$strikeOuts),
+      hr_allowed     = safe_int(ps$homeRuns),
+      pitches_thrown  = safe_int(ps$pitchesThrown),
+      stringsAsFactors = FALSE
+    )
+  }
+
+  # Second pass: batting stats
+  for (pkey in names(players)) {
+    p <- players[[pkey]]
+    pid <- safe_int(p$person$id)
+    if (is.na(pid)) next
+
+    pstats <- p$stats
 
     # --- Batting ---
     if (!is.null(pstats$batting) && length(pstats$batting) > 0) {

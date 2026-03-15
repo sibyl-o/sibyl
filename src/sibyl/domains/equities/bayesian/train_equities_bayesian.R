@@ -280,15 +280,42 @@ build_feature_matrix <- function(data) {
     stop("Too few complete rows (", nrow(merged), ") — need at least 50 for training")
   }
 
-  # --- Outcome: 1 if S&P 500 outperformed (positive 20d forward return) ---
-  # Use VIX as inverse proxy: low VIX weeks tend to have positive equity returns.
-  # In production, this should use SPY data from the equity data store.
-  # For now, create outcome from forward VIX movement (VIX drop → equities up).
-  y <- rep(NA_real_, nrow(merged))
-  for (i in seq_len(nrow(merged) - 20)) {
-    # Simple: did VIX decrease over next 20 days? (proxy for equity outperformance)
-    if (!is.na(merged$vix[i + 20]) && !is.na(merged$vix[i])) {
-      y[i] <- ifelse(merged$vix[i + 20] < merged$vix[i], 1, 0)
+  # --- Outcome: 1 if S&P 500 had positive 20-day forward return ---
+  # Uses SPY ETF data if available; falls back to VIX inverse proxy.
+  # NOTE: Forward VIX leaks future information — SPY returns are the correct target.
+  spy_path <- file.path("data/equities/prices", "SPY.parquet")
+  if (file.exists(spy_path)) {
+    cat("  Using SPY forward return as target (no VIX leakage)\n")
+    spy_df <- arrow::read_parquet(spy_path)
+    colnames(spy_df) <- tolower(colnames(spy_df))
+    spy_date_col <- intersect(c("timestamp", "date"), colnames(spy_df))[1]
+    spy_close_col <- intersect(c("close", "adj_close", "adjclose"), colnames(spy_df))[1]
+    spy_dates <- as.Date(spy_df[[spy_date_col]])
+    spy_closes <- as.numeric(spy_df[[spy_close_col]])
+
+    y <- rep(NA_real_, nrow(merged))
+    for (i in seq_len(nrow(merged))) {
+      d <- merged$date[i]
+      d_fwd <- d + 20
+      # Current SPY price
+      mask_now <- spy_dates <= d & !is.na(spy_closes)
+      mask_fwd <- spy_dates <= d_fwd & !is.na(spy_closes)
+      if (!any(mask_now) || !any(mask_fwd)) next
+      price_now <- spy_closes[max(which(mask_now))]
+      price_fwd <- spy_closes[max(which(mask_fwd))]
+      # Only use if the forward date is actually ~20 days ahead
+      if (as.numeric(spy_dates[max(which(mask_fwd))] - d) >= 14 && price_now > 0) {
+        y[i] <- ifelse(price_fwd > price_now, 1, 0)
+      }
+    }
+  } else {
+    cat("  WARNING: SPY data not found, falling back to VIX inverse proxy\n")
+    cat("  This is a leaky proxy — run scripts/ingest_alpaca_prices.py for SPY data\n")
+    y <- rep(NA_real_, nrow(merged))
+    for (i in seq_len(nrow(merged) - 20)) {
+      if (!is.na(merged$vix[i + 20]) && !is.na(merged$vix[i])) {
+        y[i] <- ifelse(merged$vix[i + 20] < merged$vix[i], 1, 0)
+      }
     }
   }
   merged$y <- y

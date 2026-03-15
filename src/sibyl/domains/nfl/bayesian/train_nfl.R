@@ -137,10 +137,6 @@ fit <- brm(
 
 cat("Model fitted.\n")
 
-# Save model to disk
-saveRDS(fit, file.path(output_dir, "brms_nfl_bias.rds"))
-cat(sprintf("Model saved to %s\n", file.path(output_dir, "brms_nfl_bias.rds")))
-
 # -- Diagnostics ---------------------------------------------------------------
 
 cat("\n=== Model Summary ===\n")
@@ -148,7 +144,17 @@ print(summary(fit))
 
 # Check Rhat and ESS
 rhat_vals <- rhat(fit)
-cat(sprintf("\nMax Rhat: %.4f (should be < 1.01)\n", max(rhat_vals, na.rm = TRUE)))
+max_rhat <- max(rhat_vals, na.rm = TRUE)
+cat(sprintf("\nMax Rhat: %.4f (should be < 1.01)\n", max_rhat))
+
+if (max_rhat > 1.01) {
+  stop(paste("Convergence failed: max Rhat =", round(max_rhat, 4),
+             "— not saving model artifact"))
+}
+
+# Save model to disk (only after convergence check passes)
+saveRDS(fit, file.path(output_dir, "brms_nfl_bias.rds"))
+cat(sprintf("Model saved to %s\n", file.path(output_dir, "brms_nfl_bias.rds")))
 
 loo_result <- loo(fit)
 cat(sprintf("LOO-ELPD: %.2f (SE: %.2f)\n",

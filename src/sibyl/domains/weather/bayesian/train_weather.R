@@ -115,9 +115,10 @@ print(summary(fit))
 
 rhat_vals  <- rhat(fit)
 ess_bulk   <- neff_ratio(fit)
+max_rhat   <- max(rhat_vals, na.rm = TRUE)
 
 cat(sprintf("\nDiagnostics:\n"))
-cat(sprintf("  Max Rhat:     %.4f (target < 1.01)\n", max(rhat_vals, na.rm = TRUE)))
+cat(sprintf("  Max Rhat:     %.4f (target < 1.01)\n", max_rhat))
 cat(sprintf("  Min ESS ratio: %.4f (target > 0.1)\n", min(ess_bulk, na.rm = TRUE)))
 
 # LOO cross-validation
@@ -126,7 +127,13 @@ cat(sprintf("  LOO-ELPD:     %.2f (se=%.2f)\n",
             loo_result$estimates["elpd_loo", "Estimate"],
             loo_result$estimates["elpd_loo", "SE"]))
 
-# -- Save model -------------------------------------------------------------
+# Check convergence before saving
+if (max_rhat > 1.01) {
+  stop(paste("Convergence failed: max Rhat =", round(max_rhat, 4),
+             "— not saving model artifact"))
+}
+
+# -- Save model (only after convergence check passes) -------------------------
 
 saveRDS(fit, file.path(output_dir, "brms_weather_bias.rds"))
 cat(sprintf("\nModel saved to %s\n", file.path(output_dir, "brms_weather_bias.rds")))

@@ -68,13 +68,17 @@ load_nhl_data <- function() {
   library(DBI)
   library(RPostgres)
 
+  db_password <- Sys.getenv("DB_PASSWORD", "")
+  if (nchar(db_password) == 0) {
+    stop("DB_PASSWORD environment variable not set")
+  }
   con <- dbConnect(
     Postgres(),
     host = "localhost",
     port = 5544,
     dbname = "devdb01",
     user = "dro",
-    password = ""
+    password = db_password
   )
   on.exit(dbDisconnect(con))
 
@@ -169,7 +173,12 @@ build_feature_matrix <- function(nhl_data) {
   }
 
   # Precompute per-team PP stats from skaters (season-cumulative fallback)
-  # PP%: team_pp_goals / (max_gp * 5 PP opps/game)
+  # PP% approximation: team_pp_goals / (max_gp * 3.5 PP opps/game)
+  # NOTE: 3.5 PP opps/game is the NHL average (~2018-2025). This is an
+  # approximation because per-game PP opportunities are not available in
+  # the season-level skater stats. The true denominator varies by team
+  # (range ~2.5-4.5/game). This introduces noise but is directionally
+  # correct for ranking teams by PP efficiency.
   pp_lookup <- list()
   if (!is.null(skaters) && nrow(skaters) > 0) {
     for (s in unique(skaters$season)) {
@@ -179,7 +188,7 @@ build_feature_matrix <- function(nhl_data) {
         pp_goals <- sum(tk$pp_goals, na.rm = TRUE)
         max_gp <- max(tk$games_played, na.rm = TRUE)
         if (max_gp > 0) {
-          pp_pct <- pp_goals / (max_gp * 5.0)
+          pp_pct <- pp_goals / (max_gp * 3.5)
           pp_lookup[[paste(s, team, sep = "_")]] <- min(pp_pct, 1.0)
         }
       }
@@ -437,7 +446,17 @@ fit <- fit_model(df)
 cat("\n--- Model Summary ---\n")
 print(summary(fit))
 
-# Save model
+# Check convergence before saving
+rhat_vals <- rhat(fit)
+max_rhat <- max(rhat_vals, na.rm = TRUE)
+cat(sprintf("\nMax Rhat: %.4f (should be < 1.01)\n", max_rhat))
+
+if (max_rhat > 1.01) {
+  stop(paste("Convergence failed: max Rhat =", round(max_rhat, 4),
+             "— not saving model artifact"))
+}
+
+# Save model (only after convergence check passes)
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 saveRDS(fit, file.path(output_dir, "brms_nhl_fit.rds"))
 cat(sprintf("Model saved to %s\n", file.path(output_dir, "brms_nhl_fit.rds")))

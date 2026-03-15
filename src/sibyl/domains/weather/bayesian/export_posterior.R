@@ -100,9 +100,20 @@ export_posterior <- function(fit, output_dir, df = NULL) {
     for (col in interaction_cols) {
       # Extract "CITY_SEASON" from r_city:season[CITY_SEASON,Intercept]
       raw_name <- gsub("r_city:season\\[(.+),Intercept\\]", "\\1", col)
-      # brms uses underscore separator; convert to colon for our format
-      # e.g., "CHI_summer" -> "CHI:summer"
-      interaction_name <- gsub("_", ":", raw_name)
+      # brms encodes the interaction as "CITY_SEASON" where the separator
+      # is the LAST underscore (since city names like "new_york" contain
+      # underscores but season names like "summer" do not).
+      # Split on the last underscore to get city and season parts,
+      # then join with colon for our JSON format.
+      last_underscore <- regexpr("_[^_]+$", raw_name)
+      if (last_underscore > 0) {
+        city_part <- substr(raw_name, 1, last_underscore - 1)
+        season_part <- substr(raw_name, last_underscore + 1, nchar(raw_name))
+        interaction_name <- paste0(city_part, ":", season_part)
+      } else {
+        # Fallback: no underscore found, use raw name
+        interaction_name <- raw_name
+      }
       interaction_re[[interaction_name]] <- as.numeric(draws[[col]])
     }
     random_effects[["city:season"]] <- interaction_re

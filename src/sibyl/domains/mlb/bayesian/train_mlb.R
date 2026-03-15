@@ -216,12 +216,17 @@ compute_rolling_features <- function(games, game_pitching, game_batting, window 
 # --- Data loading from PostgreSQL ---
 load_mlb_data <- function(seasons) {
   cat("Connecting to PostgreSQL (localhost:5544/devdb01)...\n")
+  db_password <- Sys.getenv("DB_PASSWORD", "")
+  if (nchar(db_password) == 0) {
+    stop("DB_PASSWORD environment variable not set")
+  }
   con <- dbConnect(
     RPostgres::Postgres(),
     host = "localhost",
     port = 5544,
     dbname = "devdb01",
-    user = "dro"
+    user = "dro",
+    password = db_password
   )
   on.exit(dbDisconnect(con), add = TRUE)
 
@@ -494,10 +499,11 @@ if (total_divergences > 0) {
   cat("  WARNING: Non-zero divergences — consider increasing adapt_delta\n")
 }
 if (max(rhat_vals) > 1.01) {
-  cat("  WARNING: Rhat > 1.01 — chains may not have converged\n")
+  stop(paste("Convergence failed: max Rhat =", round(max(rhat_vals), 4),
+             "— not saving model artifact"))
 }
 
-# Export posterior
+# Export posterior (only after convergence check passes)
 dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 # Save CmdStan fit object
 fit$save_object(file.path(output_dir, "cmdstan_mlb_fit.rds"))
