@@ -38,13 +38,12 @@ log "Checked out main to $RELEASE_DIR"
 cd "$RELEASE_DIR"
 # Read optional extras from /etc/sibyl/deploy.conf if it exists,
 # otherwise default to base deps only (sufficient for crypto paper trading).
-EXTRAS=""
+EXTRAS=()
 if [ -f /etc/sibyl/deploy.conf ]; then
     # shellcheck disable=SC1091
-    source /etc/sibyl/deploy.conf  # May set EXTRAS="--extra nfl --extra claude"
+    source /etc/sibyl/deploy.conf  # May set EXTRAS=(--extra nfl --extra claude)
 fi
-# shellcheck disable=SC2086
-if ! uv sync --frozen $EXTRAS 2>&1 | tail -5; then
+if ! uv sync --frozen "${EXTRAS[@]}" 2>&1 | tail -5; then
     rm -rf "$RELEASE_DIR"
     fail "uv sync failed — release dir removed, service untouched"
 fi

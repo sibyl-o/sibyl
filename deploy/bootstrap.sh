@@ -110,7 +110,7 @@ systemctl enable --now postgresql
 # Create role and database (idempotent)
 DB_PASSWORD=${DB_PASSWORD:-$(openssl rand -base64 32)}
 sudo -u postgres psql -tc "SELECT 1 FROM pg_roles WHERE rolname='$SIBYL_USER'" | grep -q 1 || \
-    sudo -u postgres psql -c "CREATE ROLE $SIBYL_USER WITH LOGIN PASSWORD '$DB_PASSWORD';"
+    sudo -u postgres psql -c "CREATE ROLE $SIBYL_USER WITH LOGIN PASSWORD '${DB_PASSWORD//\'/\'\'}';"
 sudo -u postgres psql -tc "SELECT 1 FROM pg_database WHERE datname='sibyl'" | grep -q 1 || \
     sudo -u postgres psql -c "CREATE DATABASE sibyl OWNER $SIBYL_USER;"
 
@@ -145,13 +145,13 @@ chown root:"$SIBYL_USER" /etc/sibyl
 chmod 750 /etc/sibyl
 
 if [ ! -f /etc/sibyl/env ]; then
-    cat > /etc/sibyl/env <<'ENVEOF'
+    cat > /etc/sibyl/env <<ENVEOF
 # Sibyl secrets — edit these values before starting the trader
 DB_HOST=localhost
 DB_PORT=5432
 DB_NAME=sibyl
 DB_USER=sibyl
-DB_PASSWORD=${DB_PASSWORD:-CHANGE_ME}
+DB_PASSWORD=${DB_PASSWORD}
 ODDS_API_KEY=
 KALSHI_KEY_ID=
 KALSHI_PRIVATE_KEY_PATH=/etc/sibyl/kalshi.pem

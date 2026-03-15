@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shlex
 import signal
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -464,14 +465,18 @@ class SupervisorRetrainer:
 
         # 3. Run training via SSH
         remote_output = f"{rt.remote_project_dir}/models/{domain}_staged"
+        q_project_dir = shlex.quote(rt.remote_project_dir)
+        q_python = shlex.quote(rt.remote_python)
+        q_domain = shlex.quote(domain)
+        q_output = shlex.quote(remote_output)
         remote_train_cmd = (
-            f"cd {rt.remote_project_dir} && "
-            f"{rt.remote_python} sibyl train {domain} --output {remote_output}"
+            f"cd {q_project_dir} && "
+            f"{q_python} sibyl train {q_domain} --output {q_output}"
         )
         if domain == "crypto":
             remote_train_cmd = remote_train_cmd.replace(
-                f"train {domain}",
-                f"train {domain} --consensus",
+                f"train {q_domain}",
+                f"train {q_domain} --consensus",
             )
 
         ssh_cmd = self._build_ssh_cmd(remote_train_cmd)

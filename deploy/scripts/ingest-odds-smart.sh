@@ -32,7 +32,7 @@ fi
 IS_GAME_DAY=false
 case $DOW in
     1|4|7) IS_GAME_DAY=true ;;                      # Mon/Thu/Sun
-    6)     [ "$MONTH" -eq 12 ] || [ "$MONTH" -eq 1 ] && IS_GAME_DAY=true ;;  # Sat in Dec/Jan
+    6)     { [ "$MONTH" -eq 12 ] || [ "$MONTH" -eq 1 ]; } && IS_GAME_DAY=true ;;  # Sat in Dec/Jan
 esac
 
 # --- Frequency gating ---
