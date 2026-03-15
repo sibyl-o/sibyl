@@ -66,8 +66,13 @@ con <- dbConnect(
 )
 on.exit(dbDisconnect(con))
 
+# Allowlist of valid table names (prevents table name injection)
+ALLOWED_TABLES <- c("rosters_weekly", "snap_counts", "pfr_passing", "pfr_defense",
+                     "combine", "depth_charts", "ftn_charting", "participation")
+
 # Helper: safe load + write with delete-season upsert pattern
 safe_ingest <- function(table_name, load_fn, seasons, transform_fn = identity) {
+  stopifnot(table_name %in% ALLOWED_TABLES)
   cat(sprintf("\n=== %s ===\n", table_name))
   for (yr in seasons) {
     cat(sprintf("  Loading %d...\n", yr))
@@ -488,12 +493,24 @@ ingest_ftn_charting <- function(seasons) {
 # ============================================================
 
 ingest_participation <- function(seasons) {
-  # Actual DB has many more columns including NGS tracking data and
-  # player name/position/number lists
-  safe_ingest("participation",
-    load_fn = function(yr) nflreadr::load_participation(seasons = yr),
-    seasons = seasons[seasons >= 2016],
-    transform_fn = function(data, yr) {
+  # participation table has no season column — use game_id-based delete
+  # instead of safe_ingest which deletes by season.
+  cat("\n=== participation ===\n")
+  for (yr in seasons[seasons >= 2016]) {
+    cat(sprintf("  Loading %d...\n", yr))
+    data <- tryCatch(
+      nflreadr::load_participation(seasons = yr),
+      error = function(e) {
+        cat(sprintf("    WARNING: Could not load %d: %s\n", yr, e$message))
+        return(NULL)
+      }
+    )
+    if (is.null(data) || nrow(data) == 0) {
+      cat(sprintf("    No data for %d, skipping.\n", yr))
+      next
+    }
+
+    data <- tryCatch(
       data |>
         transmute(
           nflverse_game_id       = as.character(nflverse_game_id),
@@ -522,9 +539,33 @@ ingest_participation <- function(seasons) {
           defense_positions      = as.character(defense_positions),
           offense_numbers        = as.character(offense_numbers),
           defense_numbers        = as.character(defense_numbers)
-        )
+        ),
+      error = function(e) {
+        cat(sprintf("    WARNING: Transform failed for %d: %s\n", yr, e$message))
+        return(NULL)
+      }
+    )
+    if (is.null(data) || nrow(data) == 0) {
+      cat(sprintf("    No records after transform for %d.\n", yr))
+      next
     }
-  )
+
+    game_ids <- unique(data$nflverse_game_id)
+    dbBegin(con)
+    tryCatch({
+      # Delete by game_id since participation has no season column
+      dbExecute(con, sprintf(
+        "DELETE FROM participation WHERE nflverse_game_id IN (%s)",
+        paste(sprintf("'%s'", game_ids), collapse = ", ")
+      ))
+      dbWriteTable(con, "participation", as.data.frame(data), append = TRUE, row.names = FALSE)
+      dbCommit(con)
+      cat(sprintf("    Committed season %d: %d records (%d games)\n", yr, nrow(data), length(game_ids)))
+    }, error = function(e) {
+      dbRollback(con)
+      cat(sprintf("    ERROR: Rolled back season %d: %s\n", yr, e$message))
+    })
+  }
 }
 
 

@@ -210,11 +210,15 @@ class PlayFeatureExtractor:
         # Query play-level offensive stats
         query = """
         SELECT
-            AVG(epa) as avg_epa_per_play,
-            AVG(CASE WHEN success = true THEN 1.0 ELSE 0.0 END) as success_rate,
-            AVG(CASE WHEN yards_gained > 10 THEN 1.0 ELSE 0.0 END) as explosive_play_rate,
-            AVG(CASE WHEN rush = true AND yards_gained <= 0 THEN 1.0 ELSE 0.0 END) as stuff_rate,
-            AVG(CASE WHEN first_down = true THEN 1.0 ELSE 0.0 END) as first_down_rate,
+            AVG(epa) FILTER (WHERE play_id IS NOT NULL) as avg_epa_per_play,
+            AVG(CASE WHEN success = true THEN 1.0 ELSE 0.0 END)
+                FILTER (WHERE play_id IS NOT NULL) as success_rate,
+            AVG(CASE WHEN yards_gained > 10 THEN 1.0 ELSE 0.0 END)
+                FILTER (WHERE play_id IS NOT NULL) as explosive_play_rate,
+            AVG(CASE WHEN rush = true AND yards_gained <= 0 THEN 1.0 ELSE 0.0 END)
+                FILTER (WHERE play_id IS NOT NULL) as stuff_rate,
+            AVG(CASE WHEN first_down = true THEN 1.0 ELSE 0.0 END)
+                FILTER (WHERE play_id IS NOT NULL) as first_down_rate,
             AVG(CASE WHEN down = 3 AND first_down = true THEN 1.0 ELSE 0.0 END)
                 FILTER (WHERE down = 3) as third_down_conv_rate,
             AVG(epa) FILTER (WHERE "pass" = true) as pass_epa_per_play,
@@ -232,8 +236,10 @@ class PlayFeatureExtractor:
             AVG(yards_gained)
                 FILTER (WHERE rush = true) as avg_yds_per_rush,
             AVG(CASE WHEN interception = true OR fumble_lost = true
-                THEN 1.0 ELSE 0.0 END) as turnover_rate,
-            AVG(CASE WHEN penalty = true THEN 1.0 ELSE 0.0 END) as penalty_rate,
+                THEN 1.0 ELSE 0.0 END)
+                FILTER (WHERE play_id IS NOT NULL) as turnover_rate,
+            AVG(CASE WHEN penalty = true THEN 1.0 ELSE 0.0 END)
+                FILTER (WHERE play_id IS NOT NULL) as penalty_rate,
             -- Red zone TD rate
             COALESCE(
                 SUM(CASE WHEN touchdown = true THEN 1.0 ELSE 0.0 END)

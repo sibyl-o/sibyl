@@ -30,8 +30,11 @@ _PAPER_STATE_REGISTRY: dict[str, tuple[str, str]] = {
     # filename: (domain, display_label)
     "paper_economics_state.json": ("economics", "Economics"),
     "paper_mm_economics_state.json": ("economics", "Econ MM"),
+    "paper_crypto_state.json": ("crypto", "Crypto"),
+    "paper_nfl_state.json": ("nfl", "NFL"),
     "paper_nhl_state.json": ("nhl", "NHL"),
     "paper_mlb_state.json": ("mlb", "MLB"),
+    "paper_equities_state.json": ("equities", "Equities"),
     "paper_weather_fx_state.json": ("weather", "Weather FX"),
     "paper_vrp_state.json": ("vrp", "VRP Harvest"),
 }

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -64,6 +65,7 @@ class NHLDatabase:
         self._user: str = str(cfg["user"])
         self._password: str = str(cfg["password"])
         self._pool: psycopg2.pool.ThreadedConnectionPool | None = None
+        self._pool_lock = threading.Lock()
 
     @property
     def dsn(self) -> str:
@@ -76,15 +78,21 @@ class NHLDatabase:
     def _get_pool(self) -> psycopg2.pool.ThreadedConnectionPool:
         """Return the connection pool, creating it lazily on first call."""
         if self._pool is None:
-            self._pool = psycopg2.pool.ThreadedConnectionPool(
-                1, 4, self.dsn, password=self._password,
-            )
-            logger.debug(
-                "NHL connection pool created: %s:%d/%s",
-                self._host,
-                self._port,
-                self._dbname,
-            )
+            with self._pool_lock:
+                # Double-check after acquiring lock
+                if self._pool is None:
+                    self._pool = psycopg2.pool.ThreadedConnectionPool(
+                        1,
+                        4,
+                        self.dsn,
+                        password=self._password,
+                    )
+                    logger.debug(
+                        "NHL connection pool created: %s:%d/%s",
+                        self._host,
+                        self._port,
+                        self._dbname,
+                    )
         return self._pool
 
     def _fresh_connection(self) -> Any:

@@ -128,6 +128,16 @@ def create_settlement_subscribers(
     bus.subscribe(cal_detector)
     subscribers.append(cal_detector)
 
+    # Signal correlation monitor — tracks pred-vs-outcome correlation
+    try:
+        from sibyl.monitoring.signal_correlation import SignalCorrelationMonitor
+
+        sig_corr = SignalCorrelationMonitor(alert_manager=alert_manager)
+        bus.subscribe(sig_corr)
+        subscribers.append(sig_corr)
+    except Exception:
+        logger.debug("SignalCorrelationMonitor not wired", exc_info=True)
+
     logger.info(
         "Settlement bus created with %d subscribers for domains: %s",
         bus.subscriber_count,
@@ -997,6 +1007,13 @@ def create_live_trader(
             poly_parser = crypto_plugin.get_polymarket_parser()
             registry.add_parser("crypto", poly_parser)
             logger.info("Registered Polymarket crypto parser")
+
+    # Inject registry into plugins that need cross-domain wiring
+    for dname in ("economics", "equities"):
+        if dname in domain_names:
+            plugin = registry._plugins.get(dname)
+            if plugin is not None:
+                plugin._registry = registry
 
     # Wire FRED macro data into economics plugin
     if "economics" in domain_names:

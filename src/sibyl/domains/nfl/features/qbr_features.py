@@ -122,7 +122,7 @@ class QBRFeatureExtractor:
         FROM espn_qbr
         WHERE team_abb = %s
           AND (season < %s OR (season = %s AND game_week < %s))
-          AND season_type = 'Regular'
+          AND season_type = 'regular'
           AND qualified = true
         ORDER BY season DESC, game_week DESC
         LIMIT 1;
@@ -146,7 +146,7 @@ class QBRFeatureExtractor:
         FROM espn_qbr
         WHERE player_id = %s
           AND (season < %s OR (season = %s AND game_week < %s))
-          AND season_type = 'Regular'
+          AND season_type = 'regular'
           AND qbr_total IS NOT NULL
         ORDER BY season DESC, game_week DESC
         LIMIT %s;
@@ -189,7 +189,7 @@ class QBRFeatureExtractor:
         WHERE player_id = %s
           AND season = %s
           AND game_week < %s
-          AND season_type = 'Regular'
+          AND season_type = 'regular'
           AND qbr_total IS NOT NULL;
         """
         result = self.db.fetch_one(query, (player_id, season, week))
@@ -224,7 +224,7 @@ class QBRFeatureExtractor:
             FROM espn_qbr
             WHERE player_id = %s
               AND (season < %s OR (season = %s AND game_week < %s))
-              AND season_type = 'Regular'
+              AND season_type = 'regular'
             ORDER BY season DESC, game_week DESC
             LIMIT %s
         )
@@ -266,7 +266,7 @@ class QBRFeatureExtractor:
         FROM espn_qbr
         WHERE player_id = %s
           AND (season < %s OR (season = %s AND game_week < %s))
-          AND season_type = 'Regular'
+          AND season_type = 'regular'
           AND qbr_total IS NOT NULL
         ORDER BY season DESC, game_week DESC
         LIMIT %s;
@@ -351,7 +351,7 @@ class QBRFeatureExtractor:
         FROM espn_qbr
         WHERE player_id = %s
           AND (season < %s OR (season = %s AND game_week < %s))
-          AND season_type = 'Regular'
+          AND season_type = 'regular'
         ORDER BY season DESC, game_week DESC
         LIMIT 1;
         """

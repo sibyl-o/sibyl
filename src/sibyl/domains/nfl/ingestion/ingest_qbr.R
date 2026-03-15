@@ -92,7 +92,7 @@ qbr_mapped <- qbr |>
     player_id   = as.character(player_id),
     season      = as.integer(season),
     game_week   = as.integer(game_week),
-    season_type = season_type,
+    season_type = tolower(season_type),
     name_display = name_display,
     team_abb    = team_abb,
     qbr_total   = as.numeric(qbr_total),

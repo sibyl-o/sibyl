@@ -358,7 +358,7 @@ class SituationalFeatureExtractor:
         # Check if current game is on a short week (TNF)
         # If current game is Thursday, subtract 3 days
         current_game_query = """
-        SELECT EXTRACT(DOW FROM kickoff) as day_of_week
+        SELECT EXTRACT(DOW FROM kickoff AT TIME ZONE 'US/Eastern') as day_of_week
         FROM games
         WHERE season = %s
           AND week = %s
@@ -376,7 +376,7 @@ class SituationalFeatureExtractor:
 
         # Check if previous game was on a long week (Monday)
         prev_game_dow_query = """
-        SELECT EXTRACT(DOW FROM kickoff) as day_of_week
+        SELECT EXTRACT(DOW FROM kickoff AT TIME ZONE 'US/Eastern') as day_of_week
         FROM games
         WHERE season = %s
           AND week = %s
