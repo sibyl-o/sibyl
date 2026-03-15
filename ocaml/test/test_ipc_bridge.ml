@@ -520,6 +520,42 @@ let test_heartbeat_stale_check () =
   let status = Sibyl_ipc.Bridge.check_files bridge in
   Alcotest.(check bool) "heartbeat file exists" true status.heartbeat_present
 
+(* ── Test 31: Symlink rejected ──────────────── *)
+
+let test_symlink_rejected () =
+  let target = sprintf "/tmp/sibyl_dx_test_target_%d" (Random.int 100000) in
+  let link = sprintf "/tmp/sibyl_dx_test_link_%d" (Random.int 100000) in
+  Core_unix.mkdir_p target;
+  Core_unix.symlink ~target ~link_name:link;
+  (try
+     let _bridge = Sibyl_ipc.Bridge.create ~base_dir:link () in
+     Alcotest.fail "should reject symlink"
+   with
+   | Failure msg ->
+     Alcotest.(check bool) "mentions symlink" true
+       (String.is_substring msg ~substring:"symlink"));
+  (* Cleanup *)
+  Core_unix.unlink link;
+  Core_unix.rmdir target
+
+(* ── Test 32: New dir gets 0o700 permissions ── *)
+
+let test_new_dir_0700 () =
+  let base_dir = sprintf "/tmp/sibyl_dx_test_perm_%d" (Random.int 100000) in
+  let _bridge = Sibyl_ipc.Bridge.create ~base_dir () in
+  let st = Core_unix.lstat base_dir in
+  Alcotest.(check int) "mode 0700" 0o700 (st.st_perm land 0o777)
+
+(* ── Test 33: Existing dir tightened to 0o700 ── *)
+
+let test_existing_dir_tightened () =
+  let base_dir = sprintf "/tmp/sibyl_dx_test_loose_%d" (Random.int 100000) in
+  Core_unix.mkdir_p base_dir;
+  Core_unix.chmod base_dir ~perm:0o755;
+  let _bridge = Sibyl_ipc.Bridge.create ~base_dir () in
+  let st = Core_unix.lstat base_dir in
+  Alcotest.(check int) "tightened to 0700" 0o700 (st.st_perm land 0o777)
+
 (* ── Runner ─────────────────────────────────── *)
 
 let () =
@@ -571,5 +607,10 @@ let () =
     ; ( "edge"
       , [ Alcotest.test_case "corrupt_json" `Quick test_corrupt_json_handled
         ; Alcotest.test_case "concurrent" `Quick test_concurrent_writes_safe
+        ] )
+    ; ( "security"
+      , [ Alcotest.test_case "symlink_rejected" `Quick test_symlink_rejected
+        ; Alcotest.test_case "new_dir_0700" `Quick test_new_dir_0700
+        ; Alcotest.test_case "existing_tightened" `Quick test_existing_dir_tightened
         ] )
     ]

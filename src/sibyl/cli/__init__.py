@@ -1206,6 +1206,11 @@ def train(
         "--gnn",
         help="Train GNN cross-asset expert (crypto, requires torch)",
     ),
+    use_wavenet: bool = typer.Option(
+        False,
+        "--wavenet",
+        help="Train WaveNet ensemble expert (crypto, requires torch)",
+    ),
     use_neural_stacker: bool = typer.Option(
         False,
         "--neural-stacker",
@@ -1758,6 +1763,8 @@ def _train_crypto(
         console.print("  Mamba:      [cyan]enabled[/]")
     if use_kan:
         console.print("  KAN:        [cyan]enabled[/]")
+    if use_wavenet:
+        console.print("  WaveNet:    [cyan]enabled[/]")
     if use_diffusion:
         console.print("  Diffusion:  [cyan]enabled[/]")
     if use_transformer_xl:
@@ -1827,6 +1834,7 @@ def _train_crypto(
                 use_patch_tst=use_patch_tst,
                 use_mamba=use_mamba,
                 use_kan=use_kan,
+                use_wavenet=use_wavenet,
                 use_diffusion=use_diffusion,
                 use_transformer_xl=use_transformer_xl,
                 use_fincast=use_fincast,

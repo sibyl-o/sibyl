@@ -11,10 +11,12 @@ Usage:
 
 from __future__ import annotations
 
+import fcntl
 import logging
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import pandas as pd
 
@@ -34,6 +36,23 @@ from sibyl.domains.crypto.data.schema import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
+    """Acquire an exclusive file lock on *path*.lock for the duration of the block.
+
+    The lock file is created if it does not exist.  The lock is always
+    released in the ``finally`` block so that crashes cannot leave stale locks.
+    """
+    lock_path = path.with_name(path.name + ".lock")
+    lock_fd = open(lock_path, "w")  # noqa: SIM115
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        lock_fd.close()
 
 
 class CryptoDataStore:
@@ -86,15 +105,16 @@ class CryptoDataStore:
         new_df["timestamp"] = pd.to_datetime(new_df["timestamp"], utc=True)
 
         path = self._path(asset, interval)
-        if path.exists():
-            existing = pd.read_parquet(path)
-            combined = pd.concat([existing, new_df], ignore_index=True)
-            combined = combined.drop_duplicates(subset=["timestamp"], keep="last")
-            combined = combined.sort_values("timestamp").reset_index(drop=True)
-        else:
-            combined = new_df.sort_values("timestamp").reset_index(drop=True)
+        with _file_lock(path):
+            if path.exists():
+                existing = pd.read_parquet(path)
+                combined = pd.concat([existing, new_df], ignore_index=True)
+                combined = combined.drop_duplicates(subset=["timestamp"], keep="last")
+                combined = combined.sort_values("timestamp").reset_index(drop=True)
+            else:
+                combined = new_df.sort_values("timestamp").reset_index(drop=True)
 
-        combined.to_parquet(path, index=False)
+            combined.to_parquet(path, index=False)
         logger.info("Saved %d rows to %s", len(combined), path)
         return len(combined)
 
@@ -161,15 +181,16 @@ class CryptoDataStore:
 
         new_df[timestamp_col] = pd.to_datetime(new_df[timestamp_col], utc=True)
 
-        if path.exists():
-            existing = pd.read_parquet(path)
-            combined = pd.concat([existing, new_df], ignore_index=True)
-            combined = combined.drop_duplicates(subset=[timestamp_col], keep="last")
-            combined = combined.sort_values(timestamp_col).reset_index(drop=True)
-        else:
-            combined = new_df.sort_values(timestamp_col).reset_index(drop=True)
+        with _file_lock(path):
+            if path.exists():
+                existing = pd.read_parquet(path)
+                combined = pd.concat([existing, new_df], ignore_index=True)
+                combined = combined.drop_duplicates(subset=[timestamp_col], keep="last")
+                combined = combined.sort_values(timestamp_col).reset_index(drop=True)
+            else:
+                combined = new_df.sort_values(timestamp_col).reset_index(drop=True)
 
-        combined.to_parquet(path, index=False)
+            combined.to_parquet(path, index=False)
         logger.info("Saved %d rows to %s", len(combined), path)
         return len(combined)
 

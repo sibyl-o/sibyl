@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -460,3 +462,56 @@ def test_parse_iso_roundtrip_with_now_iso() -> None:
     result = _parse_iso(ts)
     assert result.year >= 2026
     assert result.tzinfo == timezone.utc
+
+
+# ── IPC directory security ──────────────────────────────────
+
+
+def test_symlink_rejected(tmp_path: Path) -> None:
+    """Symlinked base_dir raises RuntimeError."""
+    target = tmp_path / "evil"
+    target.mkdir()
+    link = tmp_path / "sibyl-dx-link"
+    link.symlink_to(target)
+    with pytest.raises(RuntimeError, match="symlink"):
+        DXBridge(base_dir=str(link))
+
+
+def test_new_dir_gets_0700(tmp_path: Path) -> None:
+    """Freshly created base_dir has owner-only permissions."""
+    ipc = tmp_path / "fresh-ipc"
+    DXBridge(base_dir=str(ipc))
+    mode = stat.S_IMODE(os.lstat(str(ipc)).st_mode)
+    assert mode == 0o700
+
+
+def test_existing_dir_tightened(tmp_path: Path) -> None:
+    """Existing dir with 0755 is tightened to 0700 with warning."""
+    ipc = tmp_path / "loose-ipc"
+    ipc.mkdir(mode=0o755)
+    DXBridge(base_dir=str(ipc))
+    mode = stat.S_IMODE(os.lstat(str(ipc)).st_mode)
+    assert mode == 0o700
+
+
+def test_existing_dir_0700_no_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Existing dir already at 0700 triggers no warning."""
+    ipc = tmp_path / "secure-ipc"
+    ipc.mkdir(mode=0o700)
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="sibyl.ipc.bridge"):
+        DXBridge(base_dir=str(ipc))
+    assert "overly permissive" not in caplog.text
+
+
+def test_foreign_owner_rejected(tmp_path: Path) -> None:
+    """Directory owned by another user raises RuntimeError."""
+    ipc = tmp_path / "foreign-ipc"
+    ipc.mkdir(mode=0o700)
+    # Mock os.getuid to return a different UID than the actual owner
+    real_stat = os.lstat(str(ipc))
+    fake_uid = real_stat.st_uid + 1
+    with patch("sibyl.ipc.bridge.os.getuid", return_value=fake_uid):
+        with pytest.raises(RuntimeError, match="owned by"):
+            DXBridge(base_dir=str(ipc))

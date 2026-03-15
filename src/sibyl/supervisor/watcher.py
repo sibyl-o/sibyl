@@ -25,7 +25,7 @@ from typing import Any
 
 from sibyl.supervisor.config import SupervisorConfig
 from sibyl.supervisor.intervention_tracker import InterventionTracker
-from sibyl.supervisor.state import Intervention, PendingRefit, SupervisorState
+from sibyl.supervisor.state import Intervention, PendingRefit, SupervisorState, locked_state
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +189,6 @@ class SupervisorWatcher:
 
         Returns a summary dict for logging / CLI display.
         """
-        state = SupervisorState.load(self._config.state_path)
         domain_metrics = _load_paper_states(self._data_dir)
 
         # Build refit triggers (load persisted or create fresh)
@@ -212,62 +211,62 @@ class SupervisorWatcher:
                 _replay_settlements(triggers, settlements_path)
                 break  # Use first found
 
-        # Check each domain
+        # Check each domain under the state lock
         new_refits: list[str] = []
         emergencies: list[str] = []
 
-        for domain, metrics in domain_metrics.items():
-            # Emergency drawdown check
-            if metrics["drawdown_pct"] > self._config.emergency_drawdown_pct:
-                self._handle_emergency(domain, metrics, state)
-                emergencies.append(domain)
-                continue
+        with locked_state(self._config.state_path) as state:
+            for domain, metrics in domain_metrics.items():
+                # Emergency drawdown check
+                if metrics["drawdown_pct"] > self._config.emergency_drawdown_pct:
+                    self._handle_emergency(domain, metrics, state)
+                    emergencies.append(domain)
+                    continue
 
-            # Check refit trigger
-            trigger = triggers.get(domain)
-            if trigger is None:
-                continue
+                # Check refit trigger
+                trigger = triggers.get(domain)
+                if trigger is None:
+                    continue
 
-            rec = trigger.get_recommendation()
-            if rec is None:
-                continue
+                rec = trigger.get_recommendation()
+                if rec is None:
+                    continue
 
-            # Check cooldown
-            if state.is_cooldown_active(domain):
-                logger.info(
-                    "Refit recommended for %s but cooldown active",
-                    domain,
+                # Check cooldown
+                if state.is_cooldown_active(domain):
+                    logger.info(
+                        "Refit recommended for %s but cooldown active",
+                        domain,
+                    )
+                    continue
+
+                refit = PendingRefit(
+                    domain=domain,
+                    reason=rec.reason,
+                    confidence=rec.confidence,
+                    accuracy_posterior=rec.accuracy_posterior,
+                    n_observations=rec.n_observations,
+                    queued_at=datetime.now(UTC).isoformat(),
                 )
-                continue
+                state.add_pending_refit(refit)
+                new_refits.append(domain)
+                logger.info(
+                    "Queued refit for %s: %s (confidence=%.2f)",
+                    domain,
+                    rec.reason,
+                    rec.confidence,
+                )
 
-            refit = PendingRefit(
-                domain=domain,
-                reason=rec.reason,
-                confidence=rec.confidence,
-                accuracy_posterior=rec.accuracy_posterior,
-                n_observations=rec.n_observations,
-                queued_at=datetime.now(UTC).isoformat(),
-            )
-            state.add_pending_refit(refit)
-            new_refits.append(domain)
-            logger.info(
-                "Queued refit for %s: %s (confidence=%.2f)",
-                domain,
-                rec.reason,
-                rec.confidence,
+            # Update intervention outcomes
+            self._intervention_tracker.evaluate_pending(
+                state,
+                domain_metrics,
             )
 
-        # Update intervention outcomes
-        self._intervention_tracker.evaluate_pending(
-            state,
-            domain_metrics,
-        )
+            # Update timestamp (save happens automatically on context exit)
+            state.last_watch_cycle = datetime.now(UTC).isoformat()
 
-        # Save state
-        state.last_watch_cycle = datetime.now(UTC).isoformat()
-        state.save(self._config.state_path)
-
-        # Persist triggers
+        # Persist triggers (outside state lock — independent files)
         self._triggers_dir.mkdir(parents=True, exist_ok=True)
         for domain, trigger in triggers.items():
             trigger.save(self._triggers_dir / f"{domain}.json")

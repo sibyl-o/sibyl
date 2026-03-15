@@ -210,6 +210,108 @@ class TestRowCount:
         engine.close()
 
 
+class TestInputValidation:
+    """Tests for SQL injection prevention via input validation."""
+
+    def test_asset_rejects_sql_injection(self, tmp_path):
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="Invalid asset"):
+            engine.query_prices("BTC'; DROP TABLE--", "1d")
+        engine.close()
+
+    def test_interval_rejects_sql_injection(self, tmp_path):
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="Invalid interval"):
+            engine.query_prices("BTC", "1d' OR '1'='1")
+        engine.close()
+
+    def test_asset_rejects_path_traversal(self, tmp_path):
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="Invalid asset"):
+            engine.query_prices("../../../etc/passwd", "1d")
+        engine.close()
+
+    def test_asset_rejects_semicolon(self, tmp_path):
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="Invalid asset"):
+            engine.query_prices("BTC;SELECT", "1d")
+        engine.close()
+
+    def test_asset_allows_valid_names(self, tmp_path):
+        """Valid identifiers should pass validation (file just won't exist)."""
+        engine = DuckDBQueryEngine(tmp_path)
+        # These should not raise ValueError - just return empty due to missing file
+        df = engine.query_prices("BTC", "1d")
+        assert len(df) == 0
+        df = engine.query_prices("ETH_USDT", "4h")
+        assert len(df) == 0
+        engine.close()
+
+    def test_supplementary_rejects_injection(self, tmp_path):
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="Invalid table_type"):
+            engine.query_supplementary("funding'; DROP TABLE--", "BTC")
+        engine.close()
+
+    def test_supplementary_identifier_rejects_injection(self, tmp_path):
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="Invalid identifier"):
+            engine.query_supplementary("funding", "BTC' OR '1'='1")
+        engine.close()
+
+    def test_row_count_rejects_injection(self, tmp_path):
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="Invalid asset"):
+            engine.row_count("BTC'; DROP TABLE--", "1d")
+        engine.close()
+
+    def test_cross_asset_rejects_injection(self, tmp_path):
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="Invalid asset"):
+            engine.cross_asset_join("BTC' OR '1'='1", "ETH", "1d")
+        engine.close()
+
+    def test_generate_labels_rejects_bad_start_idx(self, tmp_path):
+        _write_price_parquet(tmp_path / "BTC_1d.parquet", n=100)
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="start_idx must be a non-negative integer"):
+            engine.generate_labels_batch("BTC", "1d", [0.95], [3], start_idx=-1)
+        engine.close()
+
+    def test_generate_labels_rejects_string_start_idx(self, tmp_path):
+        _write_price_parquet(tmp_path / "BTC_1d.parquet", n=100)
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="start_idx must be a non-negative integer"):
+            engine.generate_labels_batch("BTC", "1d", [0.95], [3], start_idx="90; DROP TABLE")
+        engine.close()
+
+    def test_generate_labels_rejects_bad_expiry_days(self, tmp_path):
+        _write_price_parquet(tmp_path / "BTC_1d.parquet", n=100)
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="expiry_days values must be positive integers"):
+            engine.generate_labels_batch("BTC", "1d", [0.95], ["3; DROP TABLE"], start_idx=10)
+        engine.close()
+
+    def test_generate_labels_rejects_bad_strike_pcts(self, tmp_path):
+        _write_price_parquet(tmp_path / "BTC_1d.parquet", n=100)
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="strike_pcts values must be numeric"):
+            engine.generate_labels_batch("BTC", "1d", ["0.95; DROP TABLE"], [3], start_idx=10)
+        engine.close()
+
+    def test_validate_identifier_rejects_empty(self, tmp_path):
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="Invalid asset"):
+            engine.query_prices("", "1d")
+        engine.close()
+
+    def test_validate_identifier_rejects_spaces(self, tmp_path):
+        engine = DuckDBQueryEngine(tmp_path)
+        with pytest.raises(ValueError, match="Invalid asset"):
+            engine.query_prices("BTC ETH", "1d")
+        engine.close()
+
+
 class TestSupplementary:
     def test_query_funding(self, tmp_path):
         # Write funding parquet

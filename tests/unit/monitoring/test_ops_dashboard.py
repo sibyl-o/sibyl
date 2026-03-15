@@ -1009,3 +1009,98 @@ class TestCLI:
         result = runner.invoke(app, ["dashboard", "--help"])
         assert result.exit_code == 0
         assert "ops dashboard" in result.output.lower() or "port" in result.output.lower()
+
+
+# ============================================================
+# Bearer token authentication middleware
+# ============================================================
+
+
+class TestBearerAuth:
+    """Tests for SIBYL_DASHBOARD_TOKEN bearer auth middleware."""
+
+    @pytest.fixture()
+    def authed_client(self, project_root: Path, monkeypatch: pytest.MonkeyPatch):
+        """Client with auth token required."""
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi not installed")
+
+        monkeypatch.setenv("SIBYL_DASHBOARD_TOKEN", "test-secret-123")
+        from sibyl.monitoring.ops_dashboard import create_app
+
+        app = create_app(project_root)
+        return TestClient(app)
+
+    @pytest.fixture()
+    def noauth_client(self, project_root: Path, monkeypatch: pytest.MonkeyPatch):
+        """Client with no auth token (dev mode)."""
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi not installed")
+
+        monkeypatch.delenv("SIBYL_DASHBOARD_TOKEN", raising=False)
+        from sibyl.monitoring.ops_dashboard import create_app
+
+        app = create_app(project_root)
+        return TestClient(app)
+
+    # -- Token-protected mode --
+
+    def test_api_rejected_without_header(self, authed_client):
+        r = authed_client.get("/api/status")
+        assert r.status_code == 401
+        assert "Authorization" in r.json()["detail"]
+
+    def test_api_rejected_with_wrong_token(self, authed_client):
+        r = authed_client.get("/api/status", headers={"Authorization": "Bearer wrong-token"})
+        assert r.status_code == 401
+        assert "Invalid" in r.json()["detail"]
+
+    def test_api_rejected_with_malformed_header(self, authed_client):
+        r = authed_client.get("/api/status", headers={"Authorization": "Basic abc123"})
+        assert r.status_code == 401
+
+    def test_api_accepted_with_valid_token(self, authed_client):
+        r = authed_client.get(
+            "/api/status", headers={"Authorization": "Bearer test-secret-123"}
+        )
+        assert r.status_code == 200
+
+    def test_root_exempt_from_auth(self, authed_client):
+        r = authed_client.get("/")
+        assert r.status_code == 200
+
+    def test_health_exempt_from_auth(self, authed_client):
+        r = authed_client.get("/health")
+        assert r.status_code == 200
+        assert r.json() == {"status": "ok"}
+
+    def test_multiple_api_endpoints_require_auth(self, authed_client):
+        for path in ["/api/trading", "/api/models", "/api/ipc", "/api/trades", "/api/risk"]:
+            r = authed_client.get(path)
+            assert r.status_code == 401, f"{path} should require auth"
+
+    def test_multiple_api_endpoints_pass_with_token(self, authed_client):
+        headers = {"Authorization": "Bearer test-secret-123"}
+        for path in ["/api/trading", "/api/models", "/api/ipc", "/api/risk"]:
+            r = authed_client.get(path, headers=headers)
+            assert r.status_code == 200, f"{path} should pass with valid token"
+
+    # -- Dev mode (no token set) --
+
+    def test_dev_mode_allows_all_requests(self, noauth_client):
+        r = noauth_client.get("/api/status")
+        assert r.status_code == 200
+
+    def test_dev_mode_health_works(self, noauth_client):
+        r = noauth_client.get("/health")
+        assert r.status_code == 200
+        assert r.json() == {"status": "ok"}
+
+    def test_dev_mode_api_no_header_needed(self, noauth_client):
+        for path in ["/api/trading", "/api/models", "/api/risk"]:
+            r = noauth_client.get(path)
+            assert r.status_code == 200, f"{path} should work without token in dev mode"

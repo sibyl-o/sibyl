@@ -23,16 +23,35 @@ Storage layout::
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
+    """Acquire an exclusive file lock on *path*.lock for the duration of the block.
+
+    The lock file is created if it does not exist.  The lock is always
+    released in the ``finally`` block so that crashes cannot leave stale locks.
+    """
+    lock_path = path.with_name(path.name + ".lock")
+    lock_fd = open(lock_path, "w")  # noqa: SIM115
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        lock_fd.close()
 
 
 # ---------------------------------------------------------------------------
@@ -177,8 +196,9 @@ class FeatureStore:
             source_domains=source_domains,
         )
 
-        self._catalog.append(asdict(meta))
-        self._save_json(self._catalog_path, self._catalog)
+        with _file_lock(self._catalog_path):
+            self._catalog.append(asdict(meta))
+            self._save_json(self._catalog_path, self._catalog)
         logger.info(
             "Registered feature set %s v%d (%d features, %d rows)",
             name,
@@ -282,10 +302,11 @@ class FeatureStore:
             n_features_used=len(features_used),
             features_used=features_used,
         )
-        self._lineage.append(asdict(lineage))
-        self._prune_lineage()
-        if self._config.enable_lineage:
-            self._save_json(self._lineage_path, self._lineage)
+        with _file_lock(self._lineage_path):
+            self._lineage.append(asdict(lineage))
+            self._prune_lineage()
+            if self._config.enable_lineage:
+                self._save_json(self._lineage_path, self._lineage)
         return lineage
 
     def get_lineage(
@@ -341,16 +362,17 @@ class FeatureStore:
         sorted_matches = sorted(matches, key=lambda e: e["version"])
         to_delete = sorted_matches[: len(sorted_matches) - keep]
         deleted = 0
-        for entry in to_delete:
-            domain = entry["domain"]
-            ver = entry["version"]
-            parquet_path = self._store_dir / domain / name / f"v{ver}.parquet"
-            if parquet_path.exists():
-                parquet_path.unlink()
-            self._catalog.remove(entry)
-            deleted += 1
+        with _file_lock(self._catalog_path):
+            for entry in to_delete:
+                domain = entry["domain"]
+                ver = entry["version"]
+                parquet_path = self._store_dir / domain / name / f"v{ver}.parquet"
+                if parquet_path.exists():
+                    parquet_path.unlink()
+                self._catalog.remove(entry)
+                deleted += 1
 
-        self._save_json(self._catalog_path, self._catalog)
+            self._save_json(self._catalog_path, self._catalog)
         logger.info("Deleted %d old version(s) of '%s' (kept %d)", deleted, name, keep)
         return deleted
 

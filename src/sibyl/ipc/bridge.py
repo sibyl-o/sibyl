@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -73,7 +74,36 @@ class DXBridge:
     def __init__(self, base_dir: str = DEFAULT_BASE_DIR) -> None:
         self.base_dir = Path(base_dir)
         self.source = "sibyl"
-        self.base_dir.mkdir(parents=True, exist_ok=True)
+
+        # Security: reject symlinks to prevent redirection attacks
+        if self.base_dir.is_symlink():
+            raise RuntimeError(
+                f"IPC base_dir is a symlink: {self.base_dir} -> "
+                f"{os.readlink(self.base_dir)}. "
+                "Refusing to use a symlinked IPC directory."
+            )
+
+        if self.base_dir.exists():
+            # Verify ownership and permissions on existing directory
+            dir_stat = os.lstat(str(self.base_dir))
+            if dir_stat.st_uid != os.getuid():
+                raise RuntimeError(
+                    f"IPC base_dir {self.base_dir} is owned by uid "
+                    f"{dir_stat.st_uid}, expected {os.getuid()}. "
+                    "Refusing to use a directory owned by another user."
+                )
+            current_mode = stat.S_IMODE(dir_stat.st_mode)
+            if current_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                logger.warning(
+                    "IPC base_dir %s has overly permissive mode %o "
+                    "(group/other access). Tightening to 0700.",
+                    self.base_dir,
+                    current_mode,
+                )
+                os.chmod(str(self.base_dir), 0o700)
+        else:
+            self.base_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(str(self.base_dir), 0o700)
 
     def _path(self, filename: str) -> Path:
         return self.base_dir / filename

@@ -21,7 +21,7 @@ from typing import Any
 from sibyl.llm_budget import LLMBudgetTracker, estimate_cost
 from sibyl.supervisor.config import SupervisorConfig
 from sibyl.supervisor.intervention_tracker import InterventionTracker
-from sibyl.supervisor.state import SupervisorState
+from sibyl.supervisor.state import PendingRefit, SupervisorState, locked_state
 
 logger = logging.getLogger(__name__)
 
@@ -117,13 +117,17 @@ class SupervisorAnalyst:
 
         Returns the digest dict and saves it to data/supervisor_digest.json.
         """
-        state = SupervisorState.load(self._config.state_path)
-        state_summary = _build_state_summary(state, self._data_dir)
-        track_record = InterventionTracker.summarize_track_record(
-            state.interventions,
-        )
+        # Read state under lock to get a consistent snapshot
+        with locked_state(self._config.state_path) as state:
+            state_summary = _build_state_summary(state, self._data_dir)
+            track_record = InterventionTracker.summarize_track_record(
+                state.interventions,
+            )
+            # Snapshot pending_refits for heuristic fallback (state may
+            # be saved on exit, but we only read here — no mutations yet)
+            pending_snapshot = list(state.pending_refits)
 
-        # Try LLM
+        # Try LLM (outside lock — can take seconds)
         digest: dict[str, Any] | None = None
         if self._use_llm and self._client is not None:
             estimated_cost = 0.002  # ~$0.002 per Haiku call
@@ -137,7 +141,9 @@ class SupervisorAnalyst:
                     )
 
         if digest is None:
-            digest = self._generate_heuristic(state, state_summary)
+            digest = self._generate_heuristic_from_snapshot(
+                pending_snapshot, state_summary,
+            )
 
         # Save digest
         digest["generated_at"] = datetime.now(UTC).isoformat()
@@ -145,9 +151,9 @@ class SupervisorAnalyst:
         digest_path.parent.mkdir(parents=True, exist_ok=True)
         digest_path.write_text(json.dumps(digest, indent=2, default=str) + "\n")
 
-        # Update state
-        state.last_analysis = datetime.now(UTC).isoformat()
-        state.save(self._config.state_path)
+        # Update state under lock
+        with locked_state(self._config.state_path) as state:
+            state.last_analysis = datetime.now(UTC).isoformat()
 
         # Append to log
         log_path = Path(self._config.log_path)
@@ -212,11 +218,21 @@ class SupervisorAnalyst:
         state: SupervisorState,
         state_summary: str,
     ) -> dict[str, Any]:
+        """Basic digest when Claude unavailable (legacy signature)."""
+        return self._generate_heuristic_from_snapshot(
+            state.pending_refits, state_summary,
+        )
+
+    def _generate_heuristic_from_snapshot(
+        self,
+        pending_refits: list[PendingRefit],
+        state_summary: str,
+    ) -> dict[str, Any]:
         """Basic digest when Claude unavailable."""
         diagnosis = []
         recommendations = []
 
-        for refit in state.pending_refits:
+        for refit in pending_refits:
             diagnosis.append(
                 {
                     "domain": refit.domain,
@@ -238,8 +254,7 @@ class SupervisorAnalyst:
             "diagnosis": diagnosis,
             "recommendations": recommendations,
             "daily_summary": (
-                f"{len(state.pending_refits)} pending refits, "
-                f"{len(state.interventions)} interventions tracked. "
+                f"{len(pending_refits)} pending refits. "
                 "Generated without LLM — manual review recommended."
             ),
             "meta_observations": "",

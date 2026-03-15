@@ -7,6 +7,6 @@ Three-timer architecture:
 """
 
 from sibyl.supervisor.config import SupervisorConfig
-from sibyl.supervisor.state import SupervisorState
+from sibyl.supervisor.state import SupervisorState, locked_state
 
-__all__ = ["SupervisorConfig", "SupervisorState"]
+__all__ = ["SupervisorConfig", "SupervisorState", "locked_state"]

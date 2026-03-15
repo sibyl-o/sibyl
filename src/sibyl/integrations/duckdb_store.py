@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,8 @@ from typing import Any
 import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
 class DuckDBQueryEngine:
@@ -43,11 +46,40 @@ class DuckDBQueryEngine:
         """Close the DuckDB connection."""
         self._conn.close()
 
+    @staticmethod
+    def _validate_identifier(value: str, name: str) -> str:
+        """Validate that a string identifier contains only safe characters.
+
+        Prevents SQL injection via file path construction. Allows only
+        alphanumeric characters and underscores (e.g. "BTC", "ETH", "1d", "1h",
+        "fear_greed").
+
+        Args:
+            value: The identifier to validate.
+            name: Parameter name for error messages.
+
+        Returns:
+            The validated string.
+
+        Raises:
+            ValueError: If the identifier contains unsafe characters.
+        """
+        if not isinstance(value, str) or not _SAFE_IDENTIFIER_RE.match(value):
+            raise ValueError(
+                f"Invalid {name}: {value!r}. "
+                f"Only alphanumeric characters and underscores are allowed."
+            )
+        return value
+
     def _parquet_path(self, asset: str, interval: str) -> str:
+        self._validate_identifier(asset, "asset")
+        self._validate_identifier(interval, "interval")
         return str(self._dir / f"{asset.upper()}_{interval}.parquet")
 
     def _supplementary_path(self, table_type: str, identifier: str) -> str:
         """Build path for supplementary parquet files."""
+        self._validate_identifier(table_type, "table_type")
+        self._validate_identifier(identifier, "identifier")
         name_map = {
             "funding": f"{identifier.upper()}_funding.parquet",
             "oi": f"{identifier.upper()}_oi.parquet",
@@ -157,6 +189,16 @@ class DuckDBQueryEngine:
         if not Path(path).exists():
             return pd.DataFrame()
 
+        # Validate numeric inputs that get interpolated into SQL
+        if not isinstance(start_idx, int) or start_idx < 0:
+            raise ValueError(f"start_idx must be a non-negative integer, got {start_idx!r}")
+        for d in expiry_days:
+            if not isinstance(d, int) or d < 1:
+                raise ValueError(f"expiry_days values must be positive integers, got {d!r}")
+        for p in strike_pcts:
+            if not isinstance(p, (int, float)):
+                raise ValueError(f"strike_pcts values must be numeric, got {p!r}")
+
         # Build UNION of all strike/expiry combos using LEAD()
         lead_cols = []
         for days in set(expiry_days):
@@ -243,7 +285,12 @@ class DuckDBQueryEngine:
 
         a = asset_a.lower()
         b = asset_b.lower()
-        where = f"WHERE a.timestamp <= '{as_of}'" if as_of else ""
+
+        params: list[Any] = []
+        where = ""
+        if as_of is not None:
+            where = "WHERE a.timestamp <= ?"
+            params.append(as_of)
 
         query = f"""
         SELECT
@@ -258,7 +305,7 @@ class DuckDBQueryEngine:
         {where}
         ORDER BY a.timestamp
         """
-        return self._conn.execute(query).fetchdf()
+        return self._conn.execute(query, params).fetchdf()
 
     def query_supplementary(
         self,
@@ -280,9 +327,13 @@ class DuckDBQueryEngine:
         if not Path(path).exists():
             return pd.DataFrame()
 
-        where = f" WHERE timestamp <= '{end}'" if end else ""
+        params: list[Any] = []
+        where = ""
+        if end is not None:
+            where = " WHERE timestamp <= ?"
+            params.append(end)
         query = f"SELECT * FROM read_parquet('{path}'){where} ORDER BY timestamp"
-        return self._conn.execute(query).fetchdf()
+        return self._conn.execute(query, params).fetchdf()
 
     def row_count(self, asset: str, interval: str) -> int:
         """Count rows in a parquet file without loading it."""

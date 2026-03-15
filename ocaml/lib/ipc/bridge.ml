@@ -14,9 +14,34 @@ type t =
 
 let default_base_dir = "/tmp/sibyl-dx"
 
-(** Create bridge, ensuring base_dir exists. *)
+(** Create bridge, ensuring base_dir exists.
+    Security: rejects symlinks and enforces owner-only (0o700) permissions. *)
 let create ?(base_dir = default_base_dir) () =
-  Core_unix.mkdir_p base_dir;
+  (* Check for symlink before mkdir — prevents redirection attacks *)
+  if Sys_unix.file_exists_exn base_dir then begin
+    let st = Core_unix.lstat base_dir in
+    (match st.st_kind with S_LNK -> true | _ -> false) |> fun is_link ->
+    if is_link then
+      failwith
+        (sprintf "IPC base_dir is a symlink: %s. Refusing to use a symlinked IPC directory."
+           base_dir);
+    (* Verify ownership *)
+    let my_uid = Core_unix.getuid () in
+    if st.st_uid <> my_uid then
+      failwith
+        (sprintf "IPC base_dir %s is owned by uid %d, expected %d. \
+                  Refusing to use a directory owned by another user."
+           base_dir st.st_uid my_uid);
+    (* Tighten permissions if too open *)
+    let mode = st.st_perm in
+    if mode land 0o077 <> 0 then begin
+      eprintf "WARNING: IPC base_dir %s has overly permissive mode %03o. Tightening to 0700.\n%!" base_dir mode;
+      Core_unix.chmod base_dir ~perm:0o700
+    end
+  end else begin
+    Core_unix.mkdir_p base_dir;
+    Core_unix.chmod base_dir ~perm:0o700
+  end;
   { base_dir; source = "dx" }
 
 (* ── Internal helpers ────────────────────────── *)

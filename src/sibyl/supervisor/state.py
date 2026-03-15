@@ -2,14 +2,21 @@
 
 State lives at ``data/supervisor_state.json``.  All mutations go through
 :meth:`SupervisorState.save` / :meth:`SupervisorState.load` for atomicity.
+
+File locking: Use :func:`locked_state` context manager for read-modify-write
+cycles.  It acquires an exclusive ``fcntl.flock`` on a ``.lock`` file adjacent
+to the state JSON, preventing concurrent watcher/retrainer/analyst corruption.
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import logging
+from collections.abc import Generator
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -127,3 +134,74 @@ class SupervisorState:
             last_watch_cycle=data.get("last_watch_cycle", ""),
             last_analysis=data.get("last_analysis", ""),
         )
+
+
+# ── File locking ────────────────────────────────────────────────────────
+
+#: Stale retraining locks older than this are auto-expired.
+STALE_RETRAINING_HOURS: int = 6
+
+
+def _lock_path_for(state_path: str | Path) -> Path:
+    """Return the ``.lock`` file adjacent to the state JSON."""
+    p = Path(state_path)
+    return p.with_suffix(".lock")
+
+
+@contextlib.contextmanager
+def locked_state(
+    state_path: str | Path,
+    *,
+    expire_stale_retraining: bool = False,
+) -> Generator[SupervisorState, None, None]:
+    """Acquire an exclusive file lock, load state, yield it, then save on exit.
+
+    Usage::
+
+        with locked_state(config.state_path) as state:
+            state.last_watch_cycle = now()
+            # ... mutate state ...
+        # state.save() is called automatically on context-manager exit.
+
+    Parameters
+    ----------
+    state_path:
+        Path to the ``supervisor_state.json`` file.
+    expire_stale_retraining:
+        If *True*, clear ``active_retraining`` when its ``started_at``
+        timestamp is older than :data:`STALE_RETRAINING_HOURS`.  Used by
+        the retrainer to self-heal from crashed training processes.
+    """
+    lock_file = _lock_path_for(state_path)
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+
+    fd = lock_file.open("w")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+        state = SupervisorState.load(state_path)
+
+        # Auto-expire stale retraining locks
+        if expire_stale_retraining and state.active_retraining is not None:
+            started_at = state.active_retraining.get("started_at")
+            if started_at:
+                try:
+                    started = datetime.fromisoformat(started_at)
+                    if datetime.now(UTC) - started > timedelta(hours=STALE_RETRAINING_HOURS):
+                        logger.warning(
+                            "Expiring stale active_retraining for %s (started %s)",
+                            state.active_retraining.get("domain"),
+                            started_at,
+                        )
+                        state.active_retraining = None
+                except (ValueError, TypeError):
+                    # Unparseable timestamp — clear it
+                    logger.warning("Clearing active_retraining with bad started_at")
+                    state.active_retraining = None
+
+        yield state
+
+        state.save(state_path)
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        fd.close()

@@ -7,8 +7,8 @@ paper_mode = false
 bankroll_cents = 100_000          # $1000 starting bankroll
 max_daily_loss_pct = 0.05         # 5% daily stop
 max_drawdown_pct = 0.15           # 15% max drawdown triggers kill switch
-max_position_size_cents = 10_000  # $100 max per position
-max_open_positions = 20
+max_position_per_contract = 10_000  # $100 max per position (in cents)
+max_total_exposure_pct = 0.30       # 30% of bankroll max exposed
 
 [strategy.directional]
 enabled = true

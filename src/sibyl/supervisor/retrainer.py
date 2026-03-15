@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.supervisor.config import SupervisorConfig
-from sibyl.supervisor.state import Intervention, SupervisorState
+from sibyl.supervisor.state import Intervention, SupervisorState, locked_state
 from sibyl.supervisor.validation import validate_candidate
 
 logger = logging.getLogger(__name__)
@@ -97,73 +97,82 @@ class SupervisorRetrainer:
         """Process the highest-priority pending refit.
 
         Returns a summary dict for logging / CLI display.
+
+        Locking strategy: hold the file lock only during short state
+        mutations (check busy / pop refit / record results).  The actual
+        training subprocess runs *outside* the lock so the watcher and
+        analyst are not blocked for the entire training duration.
         """
-        state = SupervisorState.load(self._config.state_path)
+        # ── Phase 1: pop a refit (short lock) ──────────────────────────
+        with locked_state(
+            self._config.state_path,
+            expire_stale_retraining=True,
+        ) as state:
+            # Don't start if something is already retraining
+            if state.active_retraining is not None:
+                pid = state.active_retraining.get("pid")
+                if pid and _is_process_running(pid):
+                    return {
+                        "status": "busy",
+                        "detail": f"Retrain already active for {state.active_retraining.get('domain')}",
+                    }
+                # Stale lock — clear it (also handled by expire_stale_retraining)
+                state.active_retraining = None
 
-        # Don't start if something is already retraining
-        if state.active_retraining is not None:
-            pid = state.active_retraining.get("pid")
-            if pid and _is_process_running(pid):
-                return {
-                    "status": "busy",
-                    "detail": f"Retrain already active for {state.active_retraining.get('domain')}",
-                }
-            # Stale lock — clear it
-            state.active_retraining = None
+            refit = state.pop_highest_confidence_refit()
+            if refit is None:
+                return {"status": "empty", "detail": "No pending refits"}
 
-        refit = state.pop_highest_confidence_refit()
-        if refit is None:
-            return {"status": "empty", "detail": "No pending refits"}
+            domain = refit.domain
+            output_dir = Path(f"models/{domain}_staged")
+            output_dir.mkdir(parents=True, exist_ok=True)
 
-        domain = refit.domain
-        output_dir = Path(f"models/{domain}_staged")
-        output_dir.mkdir(parents=True, exist_ok=True)
+            # Get production model metrics for comparison
+            from sibyl.models.registry import ModelRegistry
 
-        # Get production model metrics for comparison
-        from sibyl.models.registry import ModelRegistry
+            registry = ModelRegistry()
+            prod_entry = registry.get_production(domain)
+            prod_metrics = prod_entry.metrics if prod_entry else None
 
-        registry = ModelRegistry()
-        prod_entry = registry.get_production(domain)
-        prod_metrics = prod_entry.metrics if prod_entry else None
-
-        # Snapshot pre-metrics
-        pre_metrics = {
-            "accuracy_posterior": refit.accuracy_posterior,
-            "n_observations": refit.n_observations,
-        }
-        if prod_entry:
-            pre_metrics["production_accuracy"] = prod_metrics.get("accuracy")  # type: ignore[union-attr, assignment]
-            pre_metrics["production_auc"] = prod_metrics.get("auc") or prod_metrics.get("roc_auc")  # type: ignore[union-attr, assignment]
-
-        if self._config.dry_run:
-            logger.info(
-                "DRY RUN: would retrain %s (reason: %s)",
-                domain,
-                refit.reason,
-            )
-            cmd = _get_train_command(domain, str(output_dir))
-            state.save(self._config.state_path)
-            return {
-                "status": "dry_run",
-                "domain": domain,
-                "reason": refit.reason,
-                "command": " ".join(cmd),
+            # Snapshot pre-metrics
+            pre_metrics = {
+                "accuracy_posterior": refit.accuracy_posterior,
+                "n_observations": refit.n_observations,
             }
+            if prod_entry:
+                pre_metrics["production_accuracy"] = prod_metrics.get("accuracy")  # type: ignore[union-attr, assignment]
+                pre_metrics["production_auc"] = prod_metrics.get("auc") or prod_metrics.get("roc_auc")  # type: ignore[union-attr, assignment]
 
-        # Run training subprocess
-        try:
-            cmd = _get_train_command(domain, str(output_dir))
-        except ValueError as e:
-            logger.error("Cannot retrain: %s", e)
-            state.save(self._config.state_path)
-            return {"status": "error", "detail": str(e)}
+            if self._config.dry_run:
+                logger.info(
+                    "DRY RUN: would retrain %s (reason: %s)",
+                    domain,
+                    refit.reason,
+                )
+                cmd = _get_train_command(domain, str(output_dir))
+                # state.save happens on context exit
+                return {
+                    "status": "dry_run",
+                    "domain": domain,
+                    "reason": refit.reason,
+                    "command": " ".join(cmd),
+                }
 
-        state.active_retraining = {
-            "domain": domain,
-            "started_at": datetime.now(UTC).isoformat(),
-        }
-        state.save(self._config.state_path)
+            # Run training subprocess
+            try:
+                cmd = _get_train_command(domain, str(output_dir))
+            except ValueError as e:
+                logger.error("Cannot retrain: %s", e)
+                # state.save happens on context exit
+                return {"status": "error", "detail": str(e)}
 
+            state.active_retraining = {
+                "domain": domain,
+                "started_at": datetime.now(UTC).isoformat(),
+            }
+            # state.save happens on context exit (persists active_retraining)
+
+        # ── Phase 2: run training (NO lock held) ───────────────────────
         rt = self._config.remote_training
         use_remote = rt.enabled and domain not in _DB_DOMAINS
 
@@ -176,122 +185,117 @@ class SupervisorRetrainer:
 
         try:
             if use_remote:
-                result = self._run_remote_training(domain, output_dir, state)
+                result = self._run_remote_training(domain, output_dir)
             else:
-                result = self._run_local_training(cmd, state)
+                result = self._run_local_training(cmd)
         except subprocess.TimeoutExpired:
             logger.error("Retrain for %s timed out", domain)
-            state.active_retraining = None
-            state.save(self._config.state_path)
+            with locked_state(self._config.state_path) as state:
+                state.active_retraining = None
             return {"status": "timeout", "domain": domain}
         except OSError as e:
             logger.error("Retrain subprocess failed: %s", e)
-            state.active_retraining = None
-            state.save(self._config.state_path)
+            with locked_state(self._config.state_path) as state:
+                state.active_retraining = None
             return {"status": "error", "domain": domain, "detail": str(e)}
         except Exception as e:
             logger.error("Unexpected retrain error for %s: %s", domain, e)
-            state.active_retraining = None
-            state.save(self._config.state_path)
+            with locked_state(self._config.state_path) as state:
+                state.active_retraining = None
             return {"status": "error", "domain": domain, "detail": str(e)}
-        finally:
-            # Clear the lock and persist atomically — clearing before save
-            # would lose the lock-clear if the process crashes between the
-            # two operations.
+
+        # ── Phase 3: record results (short lock) ──────────────────────
+        with locked_state(self._config.state_path) as state:
             state.active_retraining = None
-            state.save(self._config.state_path)
 
-        if result.returncode != 0:
-            logger.error(
-                "Retrain for %s failed (rc=%d): %s",
-                domain,
-                result.returncode,
-                result.stderr[-500:],
-            )
-            state.record_refit_completion(
-                {
-                    "domain": domain,
-                    "status": "train_failed",
-                    "returncode": result.returncode,
-                    "stderr": result.stderr[-500:],
-                    "completed_at": datetime.now(UTC).isoformat(),
-                }
-            )
-            state.save(self._config.state_path)
-            return {"status": "train_failed", "domain": domain}
+            if result.returncode != 0:
+                logger.error(
+                    "Retrain for %s failed (rc=%d): %s",
+                    domain,
+                    result.returncode,
+                    result.stderr[-500:],
+                )
+                state.record_refit_completion(
+                    {
+                        "domain": domain,
+                        "status": "train_failed",
+                        "returncode": result.returncode,
+                        "stderr": result.stderr[-500:],
+                        "completed_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+                return {"status": "train_failed", "domain": domain}
 
-        # Load candidate metrics
-        candidate_metrics = _find_candidate_metrics(output_dir)
-        if candidate_metrics is None:
-            logger.error("No metrics found in %s after training", output_dir)
-            state.record_refit_completion(
-                {
-                    "domain": domain,
-                    "status": "no_metrics",
-                    "completed_at": datetime.now(UTC).isoformat(),
-                }
-            )
-            state.save(self._config.state_path)
-            return {"status": "no_metrics", "domain": domain}
+            # Load candidate metrics
+            candidate_metrics = _find_candidate_metrics(output_dir)
+            if candidate_metrics is None:
+                logger.error("No metrics found in %s after training", output_dir)
+                state.record_refit_completion(
+                    {
+                        "domain": domain,
+                        "status": "no_metrics",
+                        "completed_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+                return {"status": "no_metrics", "domain": domain}
 
-        # Validate candidate
-        validation = validate_candidate(candidate_metrics, prod_metrics)
+            # Validate candidate
+            validation = validate_candidate(candidate_metrics, prod_metrics)
 
-        if not validation.passed:
-            failed_checks = [c["name"] for c in validation.checks if not c["passed"]]
-            logger.warning(
-                "Candidate for %s FAILED validation: %s",
-                domain,
-                failed_checks,
-            )
-            state.record_refit_completion(
-                {
-                    "domain": domain,
+            if not validation.passed:
+                failed_checks = [c["name"] for c in validation.checks if not c["passed"]]
+                logger.warning(
+                    "Candidate for %s FAILED validation: %s",
+                    domain,
+                    failed_checks,
+                )
+                state.record_refit_completion(
+                    {
+                        "domain": domain,
+                        "status": "validation_failed",
+                        "failed_checks": failed_checks,
+                        "candidate_metrics": candidate_metrics,
+                        "completed_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+                return {
                     "status": "validation_failed",
+                    "domain": domain,
                     "failed_checks": failed_checks,
+                }
+
+            # Deploy: register + promote
+            self._deploy_model(domain, output_dir, candidate_metrics, registry)
+
+            # Set cooldown
+            cooldown_hours = self._config.domain_cooldown_hours.get(domain, 72)
+            cooldown_until = datetime.now(UTC) + timedelta(hours=cooldown_hours)
+            state.set_cooldown(domain, cooldown_until.isoformat())
+
+            # Record intervention
+            intervention = Intervention(
+                timestamp=datetime.now(UTC).isoformat(),
+                domain=domain,
+                trigger="refit_accuracy",
+                action="retrain",
+                details={
+                    "reason": refit.reason,
+                    "confidence": refit.confidence,
+                    "output_dir": str(output_dir),
+                },
+                pre_metrics=pre_metrics,
+            )
+            state.record_intervention(intervention)
+
+            state.record_refit_completion(
+                {
+                    "domain": domain,
+                    "status": "deployed",
                     "candidate_metrics": candidate_metrics,
                     "completed_at": datetime.now(UTC).isoformat(),
                 }
             )
-            state.save(self._config.state_path)
-            return {
-                "status": "validation_failed",
-                "domain": domain,
-                "failed_checks": failed_checks,
-            }
-
-        # Deploy: register + promote
-        self._deploy_model(domain, output_dir, candidate_metrics, registry)
-
-        # Set cooldown
-        cooldown_hours = self._config.domain_cooldown_hours.get(domain, 72)
-        cooldown_until = datetime.now(UTC) + timedelta(hours=cooldown_hours)
-        state.set_cooldown(domain, cooldown_until.isoformat())
-
-        # Record intervention
-        intervention = Intervention(
-            timestamp=datetime.now(UTC).isoformat(),
-            domain=domain,
-            trigger="refit_accuracy",
-            action="retrain",
-            details={
-                "reason": refit.reason,
-                "confidence": refit.confidence,
-                "output_dir": str(output_dir),
-            },
-            pre_metrics=pre_metrics,
-        )
-        state.record_intervention(intervention)
-
-        state.record_refit_completion(
-            {
-                "domain": domain,
-                "status": "deployed",
-                "candidate_metrics": candidate_metrics,
-                "completed_at": datetime.now(UTC).isoformat(),
-            }
-        )
-        state.save(self._config.state_path)
+            # state.save happens on context exit
 
         # Signal trader to reload (SIGUSR1 if running)
         self._signal_trader_reload(domain)
@@ -307,12 +311,11 @@ class SupervisorRetrainer:
     def _run_local_training(
         self,
         cmd: list[str],
-        state: SupervisorState | None = None,
     ) -> subprocess.CompletedProcess[str]:
         """Run training as a local subprocess.
 
         Uses ``Popen`` so the child PID can be recorded in
-        ``state.active_retraining`` for stale-lock detection.
+        ``active_retraining`` for stale-lock detection.
         """
         proc = subprocess.Popen(
             cmd,
@@ -323,9 +326,10 @@ class SupervisorRetrainer:
         )
 
         # Store the real child PID (not the supervisor's own PID)
-        if state is not None and state.active_retraining is not None:
-            state.active_retraining["pid"] = proc.pid
-            state.save(self._config.state_path)
+        # Quick lock to update pid in persisted state
+        with locked_state(self._config.state_path) as state:
+            if state.active_retraining is not None:
+                state.active_retraining["pid"] = proc.pid
 
         try:
             stdout, stderr = proc.communicate(timeout=3600)
@@ -441,7 +445,6 @@ class SupervisorRetrainer:
         self,
         domain: str,
         output_dir: Path,
-        state: SupervisorState | None = None,
     ) -> subprocess.CompletedProcess[str]:
         """Full remote training dispatch: check → sync → train → fetch.
 
@@ -456,12 +459,12 @@ class SupervisorRetrainer:
                 "Remote %s unreachable — falling back to local training",
                 rt.host,
             )
-            return self._run_local_training(cmd, state)
+            return self._run_local_training(cmd)
 
         # 2. Sync data
         if rt.sync_data and not self._sync_training_data(domain):
             logger.warning("Data sync to %s failed — falling back to local", rt.host)
-            return self._run_local_training(cmd, state)
+            return self._run_local_training(cmd)
 
         # 3. Run training via SSH
         remote_output = f"{rt.remote_project_dir}/models/{domain}_staged"
