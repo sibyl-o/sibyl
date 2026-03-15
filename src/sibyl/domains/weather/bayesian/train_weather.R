@@ -144,16 +144,34 @@ cat(sprintf("\nModel saved to %s\n", file.path(output_dir, "brms_weather_bias.rd
 # Try multiple paths to find export_posterior.R
 export_script <- "src/sibyl/domains/weather/bayesian/export_posterior.R"
 if (!file.exists(export_script)) {
-  # Fallback: same directory as this script
-  this_dir <- tryCatch(
-    dirname(sys.frame(1)$ofile),
-    error = function(e) dirname(commandArgs(trailingOnly = FALSE)[
-      grep("--file=", commandArgs(trailingOnly = FALSE))])
-  )
-  if (!is.null(this_dir) && nchar(this_dir) > 0) {
-    this_dir <- sub("^--file=", "", this_dir)
-    export_script <- file.path(this_dir, "export_posterior.R")
+  # Fallback: same directory as this script (multiple detection methods)
+  this_dir <- NULL
+
+  # Method 1: this.path package (most reliable if available)
+  if (is.null(this_dir) && requireNamespace("this.path", quietly = TRUE)) {
+    this_dir <- tryCatch(this.path::this.dir(), error = function(e) NULL)
   }
+
+  # Method 2: sys.frame(1)$ofile (works when source()'d)
+  if (is.null(this_dir)) {
+    this_dir <- tryCatch(dirname(sys.frame(1)$ofile), error = function(e) NULL)
+  }
+
+  # Method 3: --file= argument (works when called via Rscript)
+  if (is.null(this_dir)) {
+    cmd_args <- commandArgs(trailingOnly = FALSE)
+    file_arg <- grep("^--file=", cmd_args, value = TRUE)
+    if (length(file_arg) > 0) {
+      this_dir <- dirname(sub("^--file=", "", file_arg[1]))
+    }
+  }
+
+  # Method 4: fall back to working directory
+  if (is.null(this_dir) || !nzchar(this_dir)) {
+    this_dir <- getwd()
+  }
+
+  export_script <- file.path(this_dir, "export_posterior.R")
 }
 
 if (file.exists(export_script)) {

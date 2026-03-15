@@ -265,6 +265,33 @@ class NFLDatabase:
                 self._return_connection(conn)
                 raise
 
+    def pool_stats(self) -> dict[str, int]:
+        """Return connection pool statistics.
+
+        Safely reads internal pool state to report min/max/used/available
+        connections.  Returns zeroes if the pool has not been initialized.
+        """
+        pool = self._pool
+        if pool is None:
+            cfg = self.config
+            return {
+                "min_connections": cfg.min_connections,
+                "max_connections": cfg.max_connections,
+                "used_connections": 0,
+                "available_connections": 0,
+            }
+        # ThreadedConnectionPool inherits _pool (list) and _used (dict)
+        # from AbstractConnectionPool.  Access under the pool's lock.
+        with self._pool_lock:
+            used = len(getattr(pool, "_used", {}))
+            available = len(getattr(pool, "_pool", []))
+        return {
+            "min_connections": pool.minconn,
+            "max_connections": pool.maxconn,
+            "used_connections": used,
+            "available_connections": available,
+        }
+
     def close(self) -> None:
         if self._pool is not None:
             self._pool.closeall()

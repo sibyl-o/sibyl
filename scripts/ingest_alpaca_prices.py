@@ -90,19 +90,16 @@ async def fetch_bars(
 
 
 async def main() -> None:
+    # Load .env into os.environ (handles quotes, comments, etc.)
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
+    except ImportError:
+        pass
+
     api_key = os.environ.get("APCA_API_KEY_ID", "")
     api_secret = os.environ.get("APCA_API_SECRET_KEY", "")
-    if not api_key or not api_secret:
-        # Try loading from .env
-        env_path = os.path.join(os.path.dirname(__file__), "..", ".env")
-        if os.path.exists(env_path):
-            with open(env_path) as f:
-                for line in f:
-                    line = line.strip()
-                    if line.startswith("APCA_API_KEY_ID="):
-                        api_key = line.split("=", 1)[1].strip("\"'")
-                    elif line.startswith("APCA_API_SECRET_KEY="):
-                        api_secret = line.split("=", 1)[1].strip("\"'")
 
     if not api_key or not api_secret:
         logger.error("APCA_API_KEY_ID and APCA_API_SECRET_KEY required")

@@ -85,7 +85,7 @@ def _fetch_vix3m() -> float | None:
             _vix3m_cache["vix3m"] = (val, time.monotonic())
             return val
     except Exception:
-        pass
+        logger.warning("Failed to fetch VIX3M", exc_info=True)
     return None
 
 
@@ -107,6 +107,7 @@ def _fetch_spy_turnover_ratio() -> float | None:
             return None
         return float(volumes.iloc[-1] / avg_30d)
     except Exception:
+        logger.warning("Failed to fetch SPY turnover ratio", exc_info=True)
         return None
 
 

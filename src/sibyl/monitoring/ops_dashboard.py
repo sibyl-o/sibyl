@@ -1147,6 +1147,40 @@ def create_app(project_root: Path | None = None) -> Any:
     async def api_settlements() -> dict[str, Any]:
         return reader.read_settlements()
 
+    # -- Database health endpoint ---------------------------------------------
+
+    _db_health_cache: dict[str, Any] = {}
+    _db_health_ts: float = 0.0
+    _DB_HEALTH_TTL = 30.0  # seconds
+
+    @app.get("/api/db-health")
+    async def api_db_health() -> dict[str, Any]:
+        nonlocal _db_health_ts
+        now = time.monotonic()
+        if _db_health_cache and (now - _db_health_ts) < _DB_HEALTH_TTL:
+            return _db_health_cache
+
+        result: dict[str, Any] = {}
+        for domain, module_path, class_name in [
+            ("nfl", "sibyl.domains.nfl.db", "NFLDatabase"),
+            ("mlb", "sibyl.domains.mlb.db", "MLBDatabase"),
+            ("nhl", "sibyl.domains.nhl.db", "NHLDatabase"),
+        ]:
+            try:
+                import importlib
+
+                mod = importlib.import_module(module_path)
+                db_cls = getattr(mod, class_name)
+                db = db_cls()
+                result[domain] = db.pool_stats()
+            except Exception as exc:
+                result[domain] = {"error": str(exc)}
+
+        _db_health_cache.clear()
+        _db_health_cache.update(result)
+        _db_health_ts = now
+        return result
+
     # -- Architect endpoints -------------------------------------------------
 
     @app.get("/api/architect/state")

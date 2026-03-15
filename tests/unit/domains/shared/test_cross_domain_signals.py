@@ -20,7 +20,7 @@ class TestGetEconomicsRegime:
 
     def test_missing_plugin_returns_empty(self) -> None:
         registry = MagicMock()
-        registry.get_plugin.return_value = None
+        registry.get_plugin_by_name.return_value = None
         provider = CrossDomainSignalProvider(registry=registry)
         assert provider.get_economics_regime() == {}
 
@@ -29,7 +29,7 @@ class TestGetEconomicsRegime:
         plugin = MagicMock()
         plugin.get_model.return_value = model
         registry = MagicMock()
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
 
         provider = CrossDomainSignalProvider(registry=registry)
         assert provider.get_economics_regime() == {}
@@ -47,7 +47,7 @@ class TestGetEconomicsRegime:
         plugin = MagicMock()
         plugin.get_model.return_value = model
         registry = MagicMock()
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
 
         provider = CrossDomainSignalProvider(registry=registry)
         result = provider.get_economics_regime()
@@ -63,7 +63,7 @@ class TestGetEconomicsConsensus:
     def test_no_consensus_fetcher_returns_empty(self) -> None:
         plugin = MagicMock(spec=[])  # No _consensus_fetcher
         registry = MagicMock()
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
 
         provider = CrossDomainSignalProvider(registry=registry)
         assert provider.get_economics_consensus() == {}
@@ -80,7 +80,7 @@ class TestGetEconomicsConsensus:
         plugin = MagicMock()
         plugin._consensus_fetcher = fetcher
         registry = MagicMock()
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
 
         provider = CrossDomainSignalProvider(registry=registry)
         result = provider.get_economics_consensus()
@@ -97,7 +97,7 @@ class TestGetFedSentiment:
     def test_no_analyzer_returns_none(self) -> None:
         plugin = MagicMock(spec=[])
         registry = MagicMock()
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
 
         provider = CrossDomainSignalProvider(registry=registry)
         assert provider.get_fed_sentiment() is None
@@ -119,7 +119,7 @@ class TestGetFedSentiment:
         plugin._fed_analyzer = analyzer
         plugin._fed_statement_fetcher = fetcher
         registry = MagicMock()
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
 
         provider = CrossDomainSignalProvider(registry=registry)
         result = provider.get_fed_sentiment()
@@ -127,9 +127,11 @@ class TestGetFedSentiment:
 
 
 class TestGetEquitySignals:
-    def test_no_registry_returns_empty(self) -> None:
+    def test_no_registry_returns_none_sector_rotation(self) -> None:
         provider = CrossDomainSignalProvider(registry=None)
-        assert provider.get_equity_signals() == {}
+        result = provider.get_equity_signals()
+        # Parquet-based signals still computed; FMP needs registry
+        assert result["sector_rotation_score"] is None
 
     def test_returns_sector_rotation_score(self) -> None:
         registry = MagicMock()

@@ -130,20 +130,34 @@ def _load_or_create_trigger(
 def _replay_settlements(
     triggers: dict[str, Any],
     settlements_path: Path,
-) -> None:
-    """Replay settlement events into refit triggers."""
+    start_offset: int = 0,
+) -> int:
+    """Replay settlement events into refit triggers.
+
+    Args:
+        triggers: domain -> BayesianRefitTrigger mapping.
+        settlements_path: Path to settlements.jsonl file.
+        start_offset: Line offset to start from (high-water mark).
+
+    Returns:
+        The new high-water mark (total lines processed).
+    """
     from sibyl.learning.settlement_bus import SettlementEvent
 
     if not settlements_path.exists():
-        return
+        return start_offset
 
     try:
         lines = settlements_path.read_text().strip().splitlines()
     except OSError:
         logger.warning("Failed to read settlements from %s", settlements_path)
-        return
+        return start_offset
 
-    for line in lines:
+    # Only replay lines after the high-water mark
+    new_lines = lines[start_offset:]
+    replayed = 0
+
+    for line in new_lines:
         if not line.strip():
             continue
         try:
@@ -169,6 +183,12 @@ def _replay_settlements(
             ),
         )
         trigger.on_settlement(event)
+        replayed += 1
+
+    if replayed > 0:
+        logger.info("Replayed %d new settlements (offset %d -> %d)", replayed, start_offset, len(lines))
+
+    return len(lines)
 
 
 class SupervisorWatcher:
@@ -183,6 +203,7 @@ class SupervisorWatcher:
         self._data_dir = Path(data_dir)
         self._triggers_dir = self._data_dir / "refit_triggers"
         self._intervention_tracker = InterventionTracker()
+        self._last_replayed_offset: int = self._load_replay_offset()
 
     def run_cycle(self) -> dict[str, Any]:
         """Execute one watcher scan cycle.
@@ -200,7 +221,7 @@ class SupervisorWatcher:
                 self._config,
             )
 
-        # Replay settlements into triggers (if no persisted trigger state)
+        # Replay settlements into triggers (only new lines since last cycle)
         # LiveTrader writes to logs/trading/settlements.jsonl;
         # also check data/settlements.jsonl for backwards compat
         for settlements_path in [
@@ -208,7 +229,10 @@ class SupervisorWatcher:
             self._data_dir / "settlements.jsonl",
         ]:
             if settlements_path.exists():
-                _replay_settlements(triggers, settlements_path)
+                self._last_replayed_offset = _replay_settlements(
+                    triggers, settlements_path, self._last_replayed_offset,
+                )
+                self._save_replay_offset(self._last_replayed_offset)
                 break  # Use first found
 
         # Check each domain under the state lock
@@ -332,6 +356,28 @@ class SupervisorWatcher:
             },
         )
         state.record_intervention(intervention)
+
+    @property
+    def _replay_offset_path(self) -> Path:
+        """Path to the file that persists the settlement replay high-water mark."""
+        return self._triggers_dir / "_replay_offset.json"
+
+    def _load_replay_offset(self) -> int:
+        """Load the persisted settlement replay high-water mark."""
+        if self._replay_offset_path.exists():
+            try:
+                data = json.loads(self._replay_offset_path.read_text())
+                return int(data.get("offset", 0))
+            except (json.JSONDecodeError, OSError, ValueError):
+                logger.warning("Failed to load replay offset, starting from 0")
+        return 0
+
+    def _save_replay_offset(self, offset: int) -> None:
+        """Persist the settlement replay high-water mark."""
+        self._triggers_dir.mkdir(parents=True, exist_ok=True)
+        self._replay_offset_path.write_text(
+            json.dumps({"offset": offset, "updated_at": datetime.now(UTC).isoformat()})
+        )
 
     def _append_log(self, entry: dict[str, Any]) -> None:
         """Append entry to supervisor JSONL log."""

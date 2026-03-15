@@ -54,7 +54,7 @@ class NeuralStacker:
         expert_names: list[str],
         context_dim: int = 0,
         hidden_sizes: tuple[int, ...] = (32, 16),
-        dropout: float = 0.0,
+        dropout: float = 0.2,
         learning_rate: float = 0.1,
         patience: int = 20,
         max_epochs: int = 500,

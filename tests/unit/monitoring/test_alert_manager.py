@@ -157,25 +157,55 @@ class TestWebhook:
         """No webhook URL → no HTTP call."""
         mgr = AlertManager(AlertConfig(webhook_url=None))
         with patch("sibyl.monitoring.alert_manager.httpx", create=True) as mock_httpx:
-            mgr.alert(AlertLevel.INFO, "Test", "hello")
+            mgr.alert(AlertLevel.ERROR, "Test", "hello")
             mock_httpx.Client.assert_not_called()
 
-    def test_url_set_posts(self):
-        """With webhook URL, should POST the alert."""
+    def test_url_set_posts_error(self):
+        """With webhook URL, ERROR should POST the alert."""
         mgr = AlertManager(AlertConfig(webhook_url="https://hooks.example.com/test"))
         with patch("httpx.Client") as MockClient:
             mock_instance = MagicMock()
             MockClient.return_value.__enter__ = MagicMock(return_value=mock_instance)
             MockClient.return_value.__exit__ = MagicMock(return_value=False)
-            mgr.alert(AlertLevel.INFO, "Test", "hello")
+            mgr.alert(AlertLevel.ERROR, "Test", "hello")
             mock_instance.post.assert_called_once()
+
+    def test_url_set_posts_critical(self):
+        """With webhook URL, CRITICAL should POST the alert."""
+        mgr = AlertManager(
+            AlertConfig(
+                webhook_url="https://hooks.example.com/test",
+                log_dir="/tmp/sibyl-test-alerts",
+            )
+        )
+        with patch("httpx.Client") as MockClient:
+            mock_instance = MagicMock()
+            MockClient.return_value.__enter__ = MagicMock(return_value=mock_instance)
+            MockClient.return_value.__exit__ = MagicMock(return_value=False)
+            with patch.object(mgr, "_write_critical_alert"):
+                mgr.alert(AlertLevel.CRITICAL, "Test Crit", "hello")
+            mock_instance.post.assert_called_once()
+
+    def test_info_no_webhook(self):
+        """INFO alerts should NOT send webhooks (saves semaphore capacity)."""
+        mgr = AlertManager(AlertConfig(webhook_url="https://hooks.example.com/test"))
+        with patch.object(mgr, "_send_webhook") as mock_send:
+            mgr.alert(AlertLevel.INFO, "Test", "hello")
+            mock_send.assert_not_called()
+
+    def test_warning_no_webhook(self):
+        """WARNING alerts should NOT send webhooks (saves semaphore capacity)."""
+        mgr = AlertManager(AlertConfig(webhook_url="https://hooks.example.com/test"))
+        with patch.object(mgr, "_send_webhook") as mock_send:
+            mgr.alert(AlertLevel.WARNING, "Warn", "something")
+            mock_send.assert_not_called()
 
     def test_error_swallowed(self):
         """Webhook errors should not propagate to caller."""
         mgr = AlertManager(AlertConfig(webhook_url="https://hooks.example.com/test"))
         with patch("httpx.Client", side_effect=Exception("network error")):
-            # Should not raise
-            result = mgr.alert(AlertLevel.INFO, "Test", "hello")
+            # Should not raise — ERROR sends webhook but failure is handled
+            result = mgr.alert(AlertLevel.ERROR, "Test", "hello")
             assert result is not None
 
 
@@ -319,6 +349,103 @@ class TestWebhookSemaphore:
         payload = json.loads(jsonl_path.read_text().strip())
         assert payload["title"] == "Timeout Test"
         assert mgr._failed_alerts == 1
+
+
+# ============================================================
+# Escalation tiers
+# ============================================================
+
+
+class TestEscalationTiers:
+    """Verify the 4-tier alert escalation routing."""
+
+    def test_info_log_only(self):
+        """INFO alerts should only log, no webhook, no file, no counter."""
+        mgr = AlertManager(AlertConfig(webhook_url="https://hooks.example.com/test"))
+        with patch.object(mgr, "_send_webhook") as mock_wh:
+            with patch.object(mgr, "_write_critical_alert") as mock_crit:
+                result = mgr.alert(AlertLevel.INFO, "Info Test", "just info")
+        assert result is not None
+        mock_wh.assert_not_called()
+        mock_crit.assert_not_called()
+        assert mgr._warning_counter == 0
+
+    def test_warning_increments_counter(self):
+        """WARNING alerts should increment the warning counter."""
+        mgr = AlertManager(AlertConfig(alert_cooldown_seconds=0))
+        mgr.alert(AlertLevel.WARNING, "Warn1", "a")
+        mgr.alert(AlertLevel.WARNING, "Warn2", "b")
+        mgr.alert(AlertLevel.WARNING, "Warn3", "c")
+        assert mgr._warning_counter == 3
+
+    def test_warning_no_webhook(self):
+        """WARNING alerts should NOT attempt webhook."""
+        mgr = AlertManager(AlertConfig(webhook_url="https://hooks.example.com/test"))
+        with patch.object(mgr, "_send_webhook") as mock_wh:
+            mgr.alert(AlertLevel.WARNING, "Warn", "msg")
+        mock_wh.assert_not_called()
+
+    def test_error_sends_webhook(self):
+        """ERROR alerts should send webhook."""
+        mgr = AlertManager(AlertConfig(webhook_url="https://hooks.example.com/test"))
+        with patch.object(mgr, "_send_webhook") as mock_wh:
+            mgr.alert(AlertLevel.ERROR, "Err", "msg")
+        mock_wh.assert_called_once()
+
+    def test_error_no_critical_file(self):
+        """ERROR alerts should NOT write to critical_alerts.jsonl."""
+        mgr = AlertManager(AlertConfig(webhook_url="https://hooks.example.com/test"))
+        with patch.object(mgr, "_send_webhook"):
+            with patch.object(mgr, "_write_critical_alert") as mock_crit:
+                mgr.alert(AlertLevel.ERROR, "Err", "msg")
+        mock_crit.assert_not_called()
+
+    def test_critical_sends_webhook_and_writes_file(self):
+        """CRITICAL alerts should send webhook AND write to critical_alerts.jsonl."""
+        mgr = AlertManager(AlertConfig(webhook_url="https://hooks.example.com/test"))
+        with patch.object(mgr, "_send_webhook") as mock_wh:
+            with patch.object(mgr, "_write_critical_alert") as mock_crit:
+                mgr.alert(AlertLevel.CRITICAL, "Kill Switch", "tripped")
+        mock_wh.assert_called_once()
+        mock_crit.assert_called_once()
+
+    def test_critical_writes_jsonl(self, tmp_path):
+        """CRITICAL alerts should persist to critical_alerts.jsonl on disk."""
+        mgr = AlertManager(AlertConfig(log_dir=str(tmp_path)))
+        mgr.alert(AlertLevel.CRITICAL, "Kill Switch", "equity breach", {"equity_cents": 5000})
+
+        jsonl_path = tmp_path / "critical_alerts.jsonl"
+        assert jsonl_path.exists()
+        lines = jsonl_path.read_text().strip().splitlines()
+        assert len(lines) == 1
+        payload = json.loads(lines[0])
+        assert payload["level"] == "critical"
+        assert payload["title"] == "Kill Switch"
+        assert payload["message"] == "equity breach"
+        assert payload["metadata"]["equity_cents"] == 5000
+
+    def test_critical_no_webhook_still_writes_file(self, tmp_path):
+        """CRITICAL should write to file even without webhook configured."""
+        mgr = AlertManager(AlertConfig(webhook_url=None, log_dir=str(tmp_path)))
+        mgr.alert(AlertLevel.CRITICAL, "No WH", "still persisted")
+
+        jsonl_path = tmp_path / "critical_alerts.jsonl"
+        assert jsonl_path.exists()
+        payload = json.loads(jsonl_path.read_text().strip())
+        assert payload["title"] == "No WH"
+
+    def test_error_level_exists(self):
+        """AlertLevel.ERROR should exist."""
+        assert AlertLevel.ERROR == "error"
+        assert AlertLevel.ERROR.value == "error"
+
+    def test_warning_counter_in_summary(self):
+        """Summary should include warning_counter."""
+        mgr = AlertManager(AlertConfig(alert_cooldown_seconds=0))
+        mgr.alert(AlertLevel.WARNING, "W1", "a")
+        mgr.alert(AlertLevel.WARNING, "W2", "b")
+        s = mgr.summary()
+        assert s["warning_counter"] == 2
 
 
 # ============================================================

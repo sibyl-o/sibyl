@@ -10,7 +10,7 @@ Group=sibyl
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/opt/sibyl/current/ocaml
 ExecStartPre=/usr/bin/mkdir -p /tmp/sibyl-dx
-ExecStartPre=/usr/bin/mkdir -p /opt/sibyl/current/ocaml/data
+ExecStartPre=/usr/bin/mkdir -p /opt/sibyl/shared/ocaml/data
 ExecStart=/opt/sibyl/current/ocaml/_build/default/bin/main.exe \
     paper \
     -config /etc/sibyl/dx-paper.toml

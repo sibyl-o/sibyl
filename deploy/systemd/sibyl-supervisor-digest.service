@@ -14,7 +14,7 @@ TimeoutStartSec=120
 MemoryMax=4G
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/home/dro
+ReadWritePaths=/home/dro/rice/sibyl/data /home/dro/rice/sibyl/reports /home/dro/rice/sibyl/models /home/dro/rice/sibyl/logs
 StandardOutput=journal
 StandardError=journal
 

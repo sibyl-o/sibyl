@@ -146,9 +146,9 @@ class HMMRegimeDetector:
             posteriors = self._model.predict_proba(X)
             last_probs = posteriors[-1]  # Probabilities for most recent timestep
 
-            # Map to semantic states
-            bull_idx = self._state_order[0]  # Index of bull state in HMM
-            bear_idx = self._state_order[-1]  # Index of bear state in HMM
+            # Map to semantic states (state_order sorted ascending by mean return)
+            bear_idx = self._state_order[0]  # Index of bear state (lowest mean return)
+            bull_idx = self._state_order[-1]  # Index of bull state (highest mean return)
 
             # Most likely regime (mapped to semantic ordering)
             raw_state = int(np.argmax(last_probs))

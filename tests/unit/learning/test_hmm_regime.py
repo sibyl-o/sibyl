@@ -76,9 +76,9 @@ class TestStateSeparation:
         detector.fit(prices)
 
         means = detector._model.means_[:, 0]
-        # State order: descending by return
-        bull_idx = detector._state_order[0]
-        bear_idx = detector._state_order[-1]
+        # State order: ascending by mean return (0=bear, -1=bull)
+        bear_idx = detector._state_order[0]
+        bull_idx = detector._state_order[-1]
         assert means[bull_idx] > means[bear_idx]
 
 

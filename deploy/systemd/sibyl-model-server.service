@@ -11,7 +11,7 @@ ExecStart=/home/dro/rice/sibyl/.venv/bin/python -m sibyl.serving.server --model-
 Restart=on-failure
 RestartSec=10
 SupplementaryGroups=video render
-Environment=SIBYL_DEVICE=cuda
+Environment=SIBYL_DEVICE=rocm
 DeviceAllow=/dev/dri/* rw
 DeviceAllow=/dev/kfd rw
 StandardOutput=journal

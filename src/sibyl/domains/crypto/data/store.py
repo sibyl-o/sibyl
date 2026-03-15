@@ -224,6 +224,180 @@ class CryptoDataStore:
             created_at=existing.get("created_at"),
         )
 
+    # ── Data quality gates ──────────────────────────────────
+
+    @staticmethod
+    def _validate_ohlcv(df: pd.DataFrame, timestamp_col: str = "timestamp") -> tuple[pd.DataFrame, dict[str, Any]]:
+        """Validate OHLCV data and return cleaned DataFrame + stats.
+
+        Checks (in order):
+        1. Deduplicate timestamps (keep last)
+        2. Drop rows with future timestamps (> now + 1h)
+        3. Drop rows with NaN in open/high/low/close
+        4. Drop rows where high < low
+        5. Drop rows where volume < 0
+        6. Verify monotonically increasing timestamps after sort
+
+        Returns:
+            (cleaned_df, stats) where stats has keys: original_rows,
+            final_rows, duplicates_removed, future_rows_dropped,
+            nan_price_rows_dropped, high_low_violated, negative_volume_dropped.
+        """
+        stats: dict[str, Any] = {
+            "original_rows": len(df),
+            "duplicates_removed": 0,
+            "future_rows_dropped": 0,
+            "nan_price_rows_dropped": 0,
+            "high_low_violated": 0,
+            "negative_volume_dropped": 0,
+            "final_rows": 0,
+        }
+
+        if df.empty:
+            return df, stats
+
+        # 1. Deduplicate timestamps (keep last)
+        before = len(df)
+        df = df.drop_duplicates(subset=[timestamp_col], keep="last")
+        n_dupes = before - len(df)
+        stats["duplicates_removed"] = n_dupes
+        if n_dupes > 0:
+            logger.warning(
+                "Data quality: removed %d duplicate timestamp(s) from incoming OHLCV data",
+                n_dupes,
+            )
+
+        # 2. Drop future timestamps (> now + 1 hour)
+        now_plus_1h = pd.Timestamp.now(tz="UTC") + pd.Timedelta(hours=1)
+        ts_col = df[timestamp_col]
+        if ts_col.dt.tz is None:
+            ts_col = ts_col.dt.tz_localize("UTC")
+        future_mask = ts_col > now_plus_1h
+        n_future = int(future_mask.sum())
+        stats["future_rows_dropped"] = n_future
+        if n_future > 0:
+            logger.warning(
+                "Data quality: dropped %d row(s) with future timestamps (> now + 1h)",
+                n_future,
+            )
+            df = df[~future_mask]
+
+        # 3. Drop rows with NaN in price columns
+        price_cols = [c for c in ("open", "high", "low", "close") if c in df.columns]
+        if price_cols:
+            nan_mask = df[price_cols].isna().any(axis=1)
+            n_nan = int(nan_mask.sum())
+            stats["nan_price_rows_dropped"] = n_nan
+            if n_nan > 0:
+                logger.warning(
+                    "Data quality: dropped %d row(s) with NaN in price columns %s",
+                    n_nan,
+                    price_cols,
+                )
+                df = df[~nan_mask]
+
+        # 4. high >= low check
+        if "high" in df.columns and "low" in df.columns and not df.empty:
+            hl_mask = df["high"] < df["low"]
+            n_hl = int(hl_mask.sum())
+            stats["high_low_violated"] = n_hl
+            if n_hl > 0:
+                logger.warning(
+                    "Data quality: dropped %d row(s) where high < low",
+                    n_hl,
+                )
+                df = df[~hl_mask]
+
+        # 5. Positive volume
+        if "volume" in df.columns and not df.empty:
+            neg_vol_mask = df["volume"] < 0
+            n_neg_vol = int(neg_vol_mask.sum())
+            stats["negative_volume_dropped"] = n_neg_vol
+            if n_neg_vol > 0:
+                logger.warning(
+                    "Data quality: dropped %d row(s) with negative volume",
+                    n_neg_vol,
+                )
+                df = df[~neg_vol_mask]
+
+        # Sort and verify monotonically increasing
+        if not df.empty:
+            df = df.sort_values(timestamp_col).reset_index(drop=True)
+            ts_sorted = df[timestamp_col]
+            if len(ts_sorted) > 1 and not ts_sorted.is_monotonic_increasing:
+                logger.error(
+                    "Data quality: timestamps not monotonically increasing "
+                    "after dedup+sort — this should not happen"
+                )
+
+        stats["final_rows"] = len(df)
+        return df, stats
+
+    @staticmethod
+    def _validate_timeseries(df: pd.DataFrame, timestamp_col: str = "timestamp") -> tuple[pd.DataFrame, dict[str, Any]]:
+        """Validate generic time-series data (supplementary, non-OHLCV).
+
+        Only checks timestamps (no price/volume validation since supplementary
+        series legitimately have gaps and diverse value semantics).
+
+        Checks:
+        1. Deduplicate timestamps (keep last)
+        2. Drop rows with future timestamps (> now + 1h)
+        3. Verify monotonically increasing timestamps after sort
+
+        Returns:
+            (cleaned_df, stats) where stats has keys: original_rows,
+            final_rows, duplicates_removed, future_rows_dropped.
+        """
+        stats: dict[str, Any] = {
+            "original_rows": len(df),
+            "duplicates_removed": 0,
+            "future_rows_dropped": 0,
+            "final_rows": 0,
+        }
+
+        if df.empty:
+            return df, stats
+
+        # 1. Deduplicate timestamps (keep last)
+        before = len(df)
+        df = df.drop_duplicates(subset=[timestamp_col], keep="last")
+        n_dupes = before - len(df)
+        stats["duplicates_removed"] = n_dupes
+        if n_dupes > 0:
+            logger.warning(
+                "Data quality: removed %d duplicate timestamp(s) from incoming time-series data",
+                n_dupes,
+            )
+
+        # 2. Drop future timestamps (> now + 1 hour)
+        now_plus_1h = pd.Timestamp.now(tz="UTC") + pd.Timedelta(hours=1)
+        ts_col = df[timestamp_col]
+        if ts_col.dt.tz is None:
+            ts_col = ts_col.dt.tz_localize("UTC")
+        future_mask = ts_col > now_plus_1h
+        n_future = int(future_mask.sum())
+        stats["future_rows_dropped"] = n_future
+        if n_future > 0:
+            logger.warning(
+                "Data quality: dropped %d row(s) with future timestamps (> now + 1h)",
+                n_future,
+            )
+            df = df[~future_mask]
+
+        # Sort and verify monotonically increasing
+        if not df.empty:
+            df = df.sort_values(timestamp_col).reset_index(drop=True)
+            ts_sorted = df[timestamp_col]
+            if len(ts_sorted) > 1 and not ts_sorted.is_monotonic_increasing:
+                logger.error(
+                    "Data quality: timestamps not monotonically increasing "
+                    "after dedup+sort — this should not happen"
+                )
+
+        stats["final_rows"] = len(df)
+        return df, stats
+
     def save(self, asset: str, interval: str, bars: list[PriceBar]) -> int:
         """Save price bars to parquet, merging with existing data.
 
@@ -244,6 +418,17 @@ class CryptoDataStore:
             }
         )
         new_df["timestamp"] = pd.to_datetime(new_df["timestamp"], utc=True)
+
+        # Data quality gate — validate before merging
+        new_df, dq_stats = self._validate_ohlcv(new_df)
+        if new_df.empty:
+            logger.error(
+                "Data quality: ALL %d incoming rows failed validation for %s/%s — nothing saved",
+                dq_stats["original_rows"],
+                asset,
+                interval,
+            )
+            return 0
 
         path = self._path(asset, interval)
         schema_path = self._schema_path_for(path)
@@ -423,6 +608,16 @@ class CryptoDataStore:
             return 0
 
         new_df[timestamp_col] = pd.to_datetime(new_df[timestamp_col], utc=True)
+
+        # Data quality gate — timestamp checks only (no price validation)
+        new_df, dq_stats = self._validate_timeseries(new_df, timestamp_col)
+        if new_df.empty:
+            logger.error(
+                "Data quality: ALL %d incoming rows failed validation for %s — nothing saved",
+                dq_stats["original_rows"],
+                path.name,
+            )
+            return 0
 
         schema_path = self._schema_path_for(path)
         new_df = self._reconcile_schema(new_df, schema_path)

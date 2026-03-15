@@ -34,17 +34,47 @@ _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
 class DuckDBQueryEngine:
-    """Analytical query engine over parquet files using DuckDB."""
+    """Analytical query engine over parquet files using DuckDB.
+
+    Supports use as a context manager::
+
+        with DuckDBQueryEngine("data/crypto") as engine:
+            df = engine.query_prices("BTC", "1d")
+    """
 
     def __init__(self, data_dir: str | Path = "data/crypto") -> None:
         import duckdb
 
         self._dir = Path(data_dir)
         self._conn = duckdb.connect(":memory:")
+        self._closed = False
+
+    # -- context manager ------------------------------------------------
+
+    def __enter__(self) -> DuckDBQueryEngine:
+        return self
+
+    def __exit__(self, exc_type: type | None, exc_val: BaseException | None, exc_tb: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        """Safety net: close connection if not already closed."""
+        if not self._closed:
+            try:
+                self.close()
+            except Exception:
+                pass
+
+    @property
+    def closed(self) -> bool:
+        """Whether the underlying DuckDB connection has been closed."""
+        return self._closed
 
     def close(self) -> None:
         """Close the DuckDB connection."""
-        self._conn.close()
+        if not self._closed:
+            self._conn.close()
+            self._closed = True
 
     @staticmethod
     def _validate_identifier(value: str, name: str) -> str:

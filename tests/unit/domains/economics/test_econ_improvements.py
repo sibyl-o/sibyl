@@ -551,15 +551,14 @@ class TestAggregateEarningsSurprise:
 # -- Phase 3B: FedWatch in sector extractor ----------------------------------
 
 
-class TestSectorExtractorFedWatch:
-    def test_feature_names_include_fedwatch(self):
+class TestSectorExtractorCrossDomain:
+    def test_feature_names_include_regime(self):
         from sibyl.domains.equities.sector_extractor import SectorETFFeatureExtractor
 
         names = SectorETFFeatureExtractor.feature_names()
-        assert "fedwatch_cut_prob" in names
-        assert "fed_hawkish_score" in names
+        assert "econ_regime_hawkish_prob" in names
 
-    def test_fedwatch_features_from_signals(self):
+    def test_regime_features_from_signals(self):
         from sibyl.domains.equities.sector_extractor import SectorETFFeatureExtractor
 
         ext = SectorETFFeatureExtractor()
@@ -567,15 +566,12 @@ class TestSectorExtractorFedWatch:
             macro=None,
             as_of=None,
             cross_domain_signals={
-                "hawkish_prob": 0.7,
-                "fedwatch_cut_prob": 0.45,
-                "fed_hawkish_score": 0.65,
+                "regime": {"hawkish_prob": 0.7},
             },
         )
-        assert features["fedwatch_cut_prob"] == 0.45
-        assert features["fed_hawkish_score"] == 0.65
+        assert features["econ_regime_hawkish_prob"] == 0.7
 
-    def test_fedwatch_features_nan_when_missing(self):
+    def test_regime_features_nan_when_missing(self):
         from sibyl.domains.equities.sector_extractor import SectorETFFeatureExtractor
 
         ext = SectorETFFeatureExtractor()
@@ -584,13 +580,12 @@ class TestSectorExtractorFedWatch:
             as_of=None,
             cross_domain_signals=None,
         )
-        assert math.isnan(features["fedwatch_cut_prob"])
-        assert math.isnan(features["fed_hawkish_score"])
+        assert math.isnan(features["econ_regime_hawkish_prob"])
 
-    def test_feature_count_is_42(self):
+    def test_feature_count_is_40(self):
         from sibyl.domains.equities.sector_extractor import SectorETFFeatureExtractor
 
-        assert len(SectorETFFeatureExtractor.feature_names()) == 42
+        assert len(SectorETFFeatureExtractor.feature_names()) == 40
 
 
 # -- Feature count verification -----------------------------------------------

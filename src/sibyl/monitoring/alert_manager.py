@@ -34,6 +34,7 @@ class AlertLevel(StrEnum):
 
     INFO = "info"
     WARNING = "warning"
+    ERROR = "error"
     CRITICAL = "critical"
 
 
@@ -72,6 +73,7 @@ class AlertManager:
         self._total_alerts = 0
         self._suppressed_alerts = 0
         self._failed_alerts = 0
+        self._warning_counter = 0
         # Limit concurrent webhook sends to prevent thread explosion
         # under burst alert conditions.  Allow up to 3 concurrent sends
         # so a single slow webhook doesn't block all other alerts.
@@ -84,7 +86,13 @@ class AlertManager:
         message: str,
         metadata: dict | None = None,
     ) -> Alert | None:
-        """Dispatch an alert if enabled and not in cooldown.
+        """Dispatch an alert with escalation tiers.
+
+        Escalation routing:
+        - INFO: log only (structlog info)
+        - WARNING: log + increment warning counter
+        - ERROR: log + webhook (if configured)
+        - CRITICAL: log + webhook + write to critical_alerts.jsonl + bypass cooldown
 
         Returns the Alert if dispatched, None if suppressed or disabled.
         """
@@ -105,17 +113,32 @@ class AlertManager:
         self._last_alert_time[title] = alert.timestamp
         self._total_alerts += 1
 
-        # Always log
+        # Always log at the appropriate level
         log_level = {
             AlertLevel.INFO: logging.INFO,
             AlertLevel.WARNING: logging.WARNING,
+            AlertLevel.ERROR: logging.ERROR,
             AlertLevel.CRITICAL: logging.CRITICAL,
         }.get(level, logging.INFO)
         logger.log(log_level, "[%s] %s: %s", level.value.upper(), title, message)
 
-        # Optionally send webhook
-        if self.config.webhook_url:
-            self._send_webhook(alert)
+        # Tiered escalation routing
+        if level == AlertLevel.WARNING:
+            # WARNING: log + increment counter (no webhook — saves semaphore capacity)
+            self._warning_counter += 1
+
+        elif level == AlertLevel.ERROR:
+            # ERROR: log + webhook
+            if self.config.webhook_url:
+                self._send_webhook(alert)
+
+        elif level == AlertLevel.CRITICAL:
+            # CRITICAL: log + webhook + write to critical_alerts.jsonl
+            if self.config.webhook_url:
+                self._send_webhook(alert)
+            self._write_critical_alert(alert)
+
+        # INFO: log only (already done above) — no webhook, no file write
 
         return alert
 
@@ -272,6 +295,32 @@ class AlertManager:
         finally:
             self._webhook_semaphore.release()
 
+    def _write_critical_alert(self, alert: Alert) -> None:
+        """Append a CRITICAL alert to ``critical_alerts.jsonl``.
+
+        Ensures critical events are always persisted to disk regardless
+        of webhook success.  Falls back to the current working directory
+        if no ``log_dir`` is configured.
+        """
+        try:
+            log_dir = Path(self.config.log_dir) if self.config.log_dir else Path.cwd()
+            log_dir.mkdir(parents=True, exist_ok=True)
+            path = log_dir / "critical_alerts.jsonl"
+            payload: dict[str, Any] = {
+                "level": alert.level.value,
+                "title": alert.title,
+                "message": alert.message,
+                "timestamp": alert.timestamp.isoformat(),
+                "hostname": platform.node(),
+            }
+            if alert.metadata:
+                payload["metadata"] = alert.metadata
+            with path.open("a") as fh:
+                fh.write(json.dumps(payload, default=str) + "\n")
+            logger.debug("Critical alert written to %s", path)
+        except Exception as exc:
+            logger.error("Could not write critical alert to JSONL: %s", exc)
+
     def _write_failed_alert(self, payload: dict[str, Any]) -> None:
         """Append a failed alert payload to ``failed_alerts.jsonl``.
 
@@ -300,5 +349,6 @@ class AlertManager:
             "total_alerts": self._total_alerts,
             "suppressed_alerts": self._suppressed_alerts,
             "failed_alerts": self._failed_alerts,
+            "warning_counter": self._warning_counter,
             "cooldown_seconds": self.config.alert_cooldown_seconds,
         }

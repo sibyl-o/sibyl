@@ -68,6 +68,8 @@ class CrossDomainSignalProvider:
         self._earnings_cache: tuple[float, dict[str, float | None]] | None = None
         # Reuse a single FMPMacroFetcher so its TTL cache persists
         self._fmp_fetcher: Any = None
+        # Cache MacroDataProvider to avoid re-instantiation on every call
+        self._macro_provider: Any = None
 
     # ------------------------------------------------------------------ #
     #  Economics → Equities                                                #
@@ -179,22 +181,23 @@ class CrossDomainSignalProvider:
         dict with keys: sector_rotation_score, credit_spread_proxy,
         market_breadth, vix_term_structure.  Values are None when unavailable.
         """
-        if self._registry is None:
-            return {}
         result: dict[str, float | None] = {}
 
-        # Sector rotation score (via FMP macro fetcher — shared module)
-        try:
-            if self._fmp_fetcher is None:
-                from sibyl.domains.shared.fmp_macro_fetcher import FMPMacroFetcher
+        # Sector rotation score (via FMP macro fetcher — requires registry/API)
+        if self._registry is not None:
+            try:
+                if self._fmp_fetcher is None:
+                    from sibyl.domains.shared.fmp_macro_fetcher import FMPMacroFetcher
 
-                self._fmp_fetcher = FMPMacroFetcher()
+                    self._fmp_fetcher = FMPMacroFetcher()
 
-            sectors = self._fmp_fetcher.fetch_sector_performance()
-            score = self._fmp_fetcher.compute_sector_rotation_score(sectors)
-            result["sector_rotation_score"] = score
-        except Exception:
-            logger.debug("Sector rotation signal failed", exc_info=True)
+                sectors = self._fmp_fetcher.fetch_sector_performance()
+                score = self._fmp_fetcher.compute_sector_rotation_score(sectors)
+                result["sector_rotation_score"] = score
+            except Exception:
+                logger.debug("Sector rotation signal failed", exc_info=True)
+                result["sector_rotation_score"] = None
+        else:
             result["sector_rotation_score"] = None
 
         # Credit spread proxy: HYG/LQD ETF price ratio
@@ -204,8 +207,9 @@ class CrossDomainSignalProvider:
         try:
             from sibyl.domains.shared.macro_provider import MacroDataProvider
 
-            provider = MacroDataProvider(data_dir="data/crypto")
-            macro = provider.load()
+            if self._macro_provider is None:
+                self._macro_provider = MacroDataProvider(data_dir="data/crypto")
+            macro = self._macro_provider.load()
 
             from datetime import UTC, datetime
 

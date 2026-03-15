@@ -68,6 +68,7 @@ mkdir -p \
     "$SIBYL_HOME/releases" \
     "$SIBYL_HOME/shared/models/game_outcome_v2" \
     "$SIBYL_HOME/shared/logs" \
+    "$SIBYL_HOME/shared/state" \
     "$SIBYL_HOME/scripts"
 
 # Copy helper scripts
@@ -154,7 +155,7 @@ DB_USER=sibyl
 DB_PASSWORD=${DB_PASSWORD}
 ODDS_API_KEY=
 KALSHI_KEY_ID=
-KALSHI_PRIVATE_KEY_PATH=/etc/sibyl/kalshi.pem
+KALSHI_PRIVATE_KEY=/etc/sibyl/kalshi.pem
 POLYMARKET_API_KEY=
 POLYMARKET_API_SECRET=
 POLYMARKET_PASSPHRASE=

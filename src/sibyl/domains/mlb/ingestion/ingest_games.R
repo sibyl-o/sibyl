@@ -159,6 +159,7 @@ for (yr in seasons) {
         yr, gt, start_date, end_date
       )
       resp <- tryCatch(jsonlite::fromJSON(api_url, simplifyVector = FALSE), error = function(e) NULL)
+      Sys.sleep(0.5)  # Rate limit MLB Stats API calls
       if (is.null(resp)) next
       for (d in resp$dates) {
         for (g in d$games) {

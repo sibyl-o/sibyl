@@ -43,7 +43,7 @@ suppressPackageStartupMessages({
 args <- commandArgs(trailingOnly = TRUE)
 output_dir <- "models/mlb_v3/bayesian"
 test_mode <- FALSE
-seasons <- 2022:2025
+seasons <- 2022:as.integer(format(Sys.Date(), "%Y"))
 
 i <- 1
 while (i <= length(args)) {
@@ -61,6 +61,9 @@ while (i <= length(args)) {
     i <- i + 1
   }
 }
+
+# Validate seasons are safe integers (prevent SQL injection)
+stopifnot(all(!is.na(as.integer(seasons))))
 
 # --- Feature names for the Stan model ---
 # These are the rolling features computed from game-level boxscores.
@@ -230,7 +233,9 @@ load_mlb_data <- function(seasons) {
   )
   on.exit(dbDisconnect(con), add = TRUE)
 
-  season_list <- paste(seasons, collapse = ",")
+  # Build parameterized placeholder list for season IN clause
+  # seasons already validated as integers above
+  season_placeholders <- paste(rep("$", length(seasons)), seq_along(seasons), sep = "", collapse = ",")
 
   # --- Fetch completed games with starters ---
   cat("  Fetching games...\n")
@@ -243,8 +248,8 @@ load_mlb_data <- function(seasons) {
       AND home_starter_id IS NOT NULL
       AND away_starter_id IS NOT NULL
     ORDER BY season, game_date
-  ", season_list)
-  games <- dbGetQuery(con, games_sql)
+  ", season_placeholders)
+  games <- dbGetQuery(con, games_sql, params = as.list(as.integer(seasons)))
   cat(sprintf("  Games: %d rows\n", nrow(games)))
 
   # --- Fetch game-level pitching boxscores ---
@@ -256,8 +261,8 @@ load_mlb_data <- function(seasons) {
     FROM mlb_game_pitching
     WHERE season IN (%s)
     ORDER BY season, game_date
-  ", season_list)
-  game_pitching <- dbGetQuery(con, gp_sql)
+  ", season_placeholders)
+  game_pitching <- dbGetQuery(con, gp_sql, params = as.list(as.integer(seasons)))
   cat(sprintf("  Game pitching: %d rows\n", nrow(game_pitching)))
 
   # --- Fetch game-level batting boxscores ---
@@ -268,8 +273,8 @@ load_mlb_data <- function(seasons) {
     FROM mlb_game_batting
     WHERE season IN (%s)
     ORDER BY season, game_date
-  ", season_list)
-  game_batting <- dbGetQuery(con, gb_sql)
+  ", season_placeholders)
+  game_batting <- dbGetQuery(con, gb_sql, params = as.list(as.integer(seasons)))
   cat(sprintf("  Game batting: %d rows\n", nrow(game_batting)))
 
   # --- Compute rolling features ---

@@ -198,9 +198,9 @@ class NeuralRegimeDetector:
             regime = int(np.argmax(p))
             return {
                 "regime": float(regime),
-                "bull_prob": float(p[0]),
+                "bull_prob": float(p[-1]),
                 "neutral_prob": float(p[1]) if len(p) > 2 else 0.0,
-                "bear_prob": float(p[-1]),
+                "bear_prob": float(p[0]),
             }
         except Exception:
             logger.debug("NeuralRegimeDetector.predict() failed", exc_info=True)

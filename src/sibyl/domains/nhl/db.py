@@ -290,6 +290,30 @@ class NHLDatabase:
         self.execute(sql)
         logger.info("NHL schema ensured (tables + indexes)")
 
+    def pool_stats(self) -> dict[str, int]:
+        """Return connection pool statistics.
+
+        Safely reads internal pool state to report min/max/used/available
+        connections.  Returns zeroes if the pool has not been initialized.
+        """
+        pool = self._pool
+        if pool is None:
+            return {
+                "min_connections": 1,
+                "max_connections": 4,
+                "used_connections": 0,
+                "available_connections": 0,
+            }
+        with self._pool_lock:
+            used = len(getattr(pool, "_used", {}))
+            available = len(getattr(pool, "_pool", []))
+        return {
+            "min_connections": pool.minconn,
+            "max_connections": pool.maxconn,
+            "used_connections": used,
+            "available_connections": available,
+        }
+
     def close(self) -> None:
         """Close all connections in the pool and release resources."""
         if self._pool is not None:

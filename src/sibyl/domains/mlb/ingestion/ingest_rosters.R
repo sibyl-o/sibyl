@@ -95,6 +95,7 @@ for (yr in seasons) {
         return(NULL)
       }
     )
+    Sys.sleep(0.5)  # Rate limit MLB Stats API calls
     if (is.null(roster_raw) || nrow(roster_raw) == 0) next
 
     roster_df <- roster_raw |>

@@ -113,6 +113,10 @@ class LiveTrader:
         self._price_history = price_history
         self._on_cycle: Any = None  # Optional callback(trader) after each cycle
         self._contract_refresher: Any = None  # Optional () -> list[str] callback
+
+        # Hot-reload: SibylConfig + config file path (set by factory)
+        self._sibyl_config: Any = None  # Optional SibylConfig for hot-reload
+        self._config_path: str | None = None  # Path to TOML config file
         # Optional (set[str]) -> list[tuple[str, bool]] callback for settling
         # expired contracts.  Returns (contract_id, favorable) pairs.
         self._contract_settler: Any = None
@@ -310,8 +314,9 @@ class LiveTrader:
                 with log_timing(logger, "poll_cycle", cycle=self._cycles + 1):
                     await self._poll_cycle()
 
-                # Hot-reload monitor overrides when supervisor sends SIGUSR1
+                # Hot-reload when supervisor sends SIGUSR1
                 if self._reload_requested:
+                    self._apply_config_reload()
                     self._apply_override_reload()
                     self._reload_requested = False
 

@@ -11,7 +11,7 @@ Group=sibyl
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/opt/sibyl/current
 ExecStart=/opt/sibyl/current/.venv/bin/python scripts/paper_weather_fx.py \
-    --model-dir models/weather_v1 \
+    --model-dir models/weather_v2 \
     --horizon 7 \
     --min-edge 5.0 \
     --poll-interval 1800

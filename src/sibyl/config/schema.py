@@ -15,10 +15,15 @@ Sections:
 
 from __future__ import annotations
 
+import dataclasses
+import logging
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from sibyl.architect.config import ArchitectConfig
 from sibyl.llm_budget import LLMBudgetConfig
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -705,3 +710,113 @@ class SibylConfig:
     supervisor: dict = field(default_factory=dict)  # Loaded via configs/supervisor.toml
     architect: ArchitectConfig = field(default_factory=ArchitectConfig)
     paper_mode: bool = True  # Default to paper trading (safe)
+
+    # Hot-reload tracking (not part of TOML — runtime-only)
+    _reload_count: int = field(default=0, repr=False)
+    _last_reload_at: datetime | None = field(default=None, repr=False)
+
+    # ------------------------------------------------------------------ #
+    # Hot-reload support
+    # ------------------------------------------------------------------ #
+
+    # Fields that are safe to hot-reload at runtime (trading parameters).
+    # Exchange credentials, domain configs, and structural fields are
+    # intentionally excluded — they require a full restart.
+    _RELOADABLE_SECTIONS: frozenset[str] = field(
+        default=frozenset(
+            {
+                "risk",
+                "strategies",
+                "monitoring",
+                "trader.poll_interval_seconds",
+                "trader.paper_spread_cents",
+                "trader.paper_slippage_cents",
+            }
+        ),
+        init=False,
+        repr=False,
+    )
+
+    def reload_from(self, other: SibylConfig) -> list[str]:
+        """Copy mutable (hot-reloadable) fields from *other* into this config.
+
+        Only trading-safe sections are updated — exchange credentials, domain
+        configs, logging, and structural fields are left untouched.
+
+        Args:
+            other: A freshly-loaded ``SibylConfig`` to pull values from.
+
+        Returns:
+            A list of human-readable change descriptions (empty if nothing changed).
+        """
+        changes: list[str] = []
+
+        # 1. risk.* — copy all fields
+        changes.extend(self._reload_dataclass("risk", self.risk, other.risk))
+
+        # 2. strategies.directional.*
+        changes.extend(
+            self._reload_dataclass(
+                "strategies.directional",
+                self.strategies.directional,
+                other.strategies.directional,
+            )
+        )
+
+        # 3. strategies.market_maker.*
+        changes.extend(
+            self._reload_dataclass(
+                "strategies.market_maker",
+                self.strategies.market_maker,
+                other.strategies.market_maker,
+            )
+        )
+
+        # 4. strategies.mean_reversion.*
+        changes.extend(
+            self._reload_dataclass(
+                "strategies.mean_reversion",
+                self.strategies.mean_reversion,
+                other.strategies.mean_reversion,
+            )
+        )
+
+        # 5. trader — only specific mutable fields
+        for attr in ("poll_interval_seconds", "paper_spread_cents", "paper_slippage_cents"):
+            old_val = getattr(self.trader, attr)
+            new_val = getattr(other.trader, attr)
+            if old_val != new_val:
+                setattr(self.trader, attr, new_val)
+                changes.append(f"trader.{attr}: {old_val!r} -> {new_val!r}")
+
+        # 6. monitoring.*
+        changes.extend(
+            self._reload_dataclass("monitoring", self.monitoring, other.monitoring)
+        )
+
+        # Update reload tracking
+        self._reload_count += 1
+        self._last_reload_at = datetime.now(UTC)
+
+        if changes:
+            logger.info(
+                "Config hot-reload #%d applied %d change(s)",
+                self._reload_count,
+                len(changes),
+            )
+        else:
+            logger.info("Config hot-reload #%d: no changes detected", self._reload_count)
+
+        return changes
+
+    @staticmethod
+    def _reload_dataclass(prefix: str, target: object, source: object) -> list[str]:
+        """Copy all fields from *source* to *target*, returning change descriptions."""
+        changes: list[str] = []
+        for f in dataclasses.fields(target):  # type: ignore[arg-type]
+            old_val = getattr(target, f.name)
+            new_val = getattr(source, f.name)
+            if old_val != new_val:
+                setattr(target, f.name, new_val)
+                changes.append(f"{prefix}.{f.name}: {old_val!r} -> {new_val!r}")
+        return changes
