@@ -185,10 +185,12 @@ class ScoresIngester:
                 SELECT season FROM games
                 WHERE home_team = %(home_team)s
                   AND away_team = %(away_team)s
+                  AND kickoff >= %(kickoff)s::timestamptz - interval '7 days'
                 ORDER BY kickoff DESC LIMIT 1
             )
             AND home_team = %(home_team)s
             AND away_team = %(away_team)s
+            AND kickoff >= %(kickoff)s::timestamptz - interval '7 days'
         """
         try:
             self.db.execute(query, game)

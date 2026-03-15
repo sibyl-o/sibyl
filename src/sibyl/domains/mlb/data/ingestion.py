@@ -114,13 +114,31 @@ class MLBIngestion:
     # Internal helpers
     # ------------------------------------------------------------------
 
+    _ALLOWED_TABLES = frozenset({
+        "mlb_games",
+        "mlb_standings",
+        "mlb_rosters",
+        "mlb_batting_stats",
+        "mlb_pitching_stats",
+        "mlb_statcast",
+        "mlb_game_pitching",
+        "mlb_game_batting",
+    })
+
     def _delete_season(self, table: str, season: int) -> None:
         """Delete all rows for *season* from *table* (idempotent reload).
 
         Args:
-            table: Table name (hardcoded caller string — not user input).
+            table: Table name (must be in _ALLOWED_TABLES whitelist).
             season: Season year to delete.
+
+        Raises:
+            ValueError: If *table* is not in the whitelist.
         """
+        if table not in self._ALLOWED_TABLES:
+            raise ValueError(
+                f"Table {table!r} not in allowed list: {sorted(self._ALLOWED_TABLES)}"
+            )
         self._db.execute(f"DELETE FROM {table} WHERE season = %s", (season,))
         logger.debug("Deleted season %d from %s", season, table)
 

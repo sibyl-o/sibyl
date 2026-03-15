@@ -59,6 +59,8 @@ class OffenseFeatureExtractor:
             # Normalise date column
             if game_date is not None and "game_date" in df.columns:
                 df["game_date"] = pd.to_datetime(df["game_date"]).dt.date
+                if df.empty:
+                    return features
                 same_type = isinstance(game_date, type(df["game_date"].iloc[0]))
                 gd = game_date if same_type else pd.Timestamp(game_date).date()
                 df = df[df["game_date"] < gd]

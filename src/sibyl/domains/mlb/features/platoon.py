@@ -106,9 +106,13 @@ class PlatoonFeatureExtractor:
                 ]
 
             # If game_batting_df is provided, restrict to players who batted
+            # for this team (filter by team to exclude opposing team players)
             if game_batting_df is not None and not game_batting_df.empty:
                 if "player_id" in game_batting_df.columns:
-                    batting_ids = set(game_batting_df["player_id"].unique())
+                    team_batting = game_batting_df
+                    if "team" in game_batting_df.columns:
+                        team_batting = game_batting_df[game_batting_df["team"] == team]
+                    batting_ids = set(team_batting["player_id"].unique())
                     team_df = team_df[team_df["player_id"].isin(batting_ids)]
 
             if team_df.empty:

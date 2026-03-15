@@ -334,7 +334,10 @@ class MultiDomainBacktester:
 
         # Diversification ratio: weighted avg of individual Sharpes / portfolio Sharpe
         weighted_avg_sharpe = sum(weights.get(d, 0.0) * domain_results[d].sharpe for d in domains)
-        div_ratio = weighted_avg_sharpe / portfolio_sharpe if portfolio_sharpe != 0 else 1.0
+        raw_div = weighted_avg_sharpe / portfolio_sharpe if portfolio_sharpe != 0 else 1.0
+        # Diversification ratio should be >= 1.0 (perfect correlation = 1.0).
+        # Negative values arise from sign mismatches; clamp to floor.
+        div_ratio = max(1.0, raw_div)
 
         n_total = sum(r.n_bets for r in domain_results.values())
 

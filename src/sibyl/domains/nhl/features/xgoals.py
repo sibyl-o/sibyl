@@ -139,8 +139,8 @@ class XGoalsCalculator:
         """Extract xG features for *team* up to *target_date*.
 
         Expects *games_df* columns: ``game_date``, ``home_team``,
-        ``away_team``, ``home_shots``, ``away_shots``, ``home_goals``,
-        ``away_goals``.
+        ``away_team``, ``home_shots``, ``away_shots``, ``home_score``,
+        ``away_score``.
 
         Returns a dict with keys:
         - ``xg_diff_{w}`` for each window *w* in ``config.windows``
@@ -179,7 +179,7 @@ class XGoalsCalculator:
             is_home = row["home_team"] == team
             t_shots = float(row["home_shots"] if is_home else row["away_shots"])
             o_shots = float(row["away_shots"] if is_home else row["home_shots"])
-            t_goals = float(row["home_goals"] if is_home else row["away_goals"])
+            t_goals = float(row["home_score"] if is_home else row["away_score"])
 
             # Approximate xG = shots * league average shooting pct.
             team_xg.append(t_shots * _LEAGUE_AVG_SH_PCT)

@@ -71,17 +71,20 @@ class MLBDatabase:
     def _get_pool(self) -> psycopg2.pool.ThreadedConnectionPool:
         """Return the connection pool, creating it lazily on first call."""
         if self._pool is None:
-            self._pool = psycopg2.pool.ThreadedConnectionPool(
-                1,
-                4,
-                self.dsn,
-            )
-            logger.debug(
-                "MLB connection pool created: %s:%d/%s",
-                self._host,
-                self._port,
-                self._dbname,
-            )
+            with self._pool_lock:
+                # Double-check after acquiring lock
+                if self._pool is None:
+                    self._pool = psycopg2.pool.ThreadedConnectionPool(
+                        1,
+                        4,
+                        self.dsn,
+                    )
+                    logger.debug(
+                        "MLB connection pool created: %s:%d/%s",
+                        self._host,
+                        self._port,
+                        self._dbname,
+                    )
         return self._pool
 
     @contextmanager

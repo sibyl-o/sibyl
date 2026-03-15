@@ -284,7 +284,9 @@ class MicrostructureFeatureExtractor:
         if not np.any(valid):
             return {"micro_spread_info_share": nan}
 
-        alpha_cs = (np.sqrt(2 * beta_sum[valid]) - np.sqrt(beta_sum[valid])) / (3 - 2 * np.sqrt(2))
+        # Average of consecutive single-bar betas (the formula expects mean beta, not sum)
+        beta_avg = beta_sum[valid] / 2.0
+        alpha_cs = (np.sqrt(2 * beta_avg) - np.sqrt(beta_avg)) / (3 - 2 * np.sqrt(2))
         alpha_cs = np.maximum(alpha_cs, 0)
 
         # Median spread estimate
@@ -360,8 +362,16 @@ class MicrostructureFeatureExtractor:
                 imbalance = abs(buy_cum - sell_cum)
                 bucket_imbalances.append(imbalance / v_bucket)
                 vol_cum -= v_bucket
-                buy_cum = 0.0
-                sell_cum = 0.0
+                # Carry over excess volume proportionally into the next bucket
+                # rather than discarding it.
+                if buy_cum + sell_cum > 0:
+                    carry_ratio = vol_cum / (buy_cum + sell_cum) if vol_cum > 0 else 0.0
+                    carry_ratio = min(carry_ratio, 1.0)
+                    buy_cum *= carry_ratio
+                    sell_cum *= carry_ratio
+                else:
+                    buy_cum = 0.0
+                    sell_cum = 0.0
 
         if not bucket_imbalances:
             return {"micro_vpin": nan}

@@ -219,8 +219,10 @@ class PINModel:
             epsilon_s = max(1e-6, float(np.sum(p_no * sells)) / max(sum_p_no, 1e-10))
 
             # Informed rate: excess buys on good-news days + excess sells on bad-news days
-            excess_buys = float(np.sum(p_good * (buys - epsilon_b)))
-            excess_sells = float(np.sum(p_bad * (sells - epsilon_s)))
+            # Clamp per-period excess to non-negative before aggregation to
+            # prevent negative sums from collapsing mu toward zero.
+            excess_buys = float(np.sum(p_good * np.maximum(buys - epsilon_b, 0.0)))
+            excess_sells = float(np.sum(p_bad * np.maximum(sells - epsilon_s, 0.0)))
             mu = max(1e-6, (excess_buys + excess_sells) / max(sum_p_event, 1e-10))
 
         # Compute PIN

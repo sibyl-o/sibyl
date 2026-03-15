@@ -133,20 +133,21 @@ class LLMSignalCache:
 
     def record_cost(self, cost_usd: float) -> bool:
         """Record API cost.  Returns False if daily budget exceeded."""
-        now = time.monotonic()
-        if now - self._cost_reset_time > 86400:
-            self._daily_cost_usd = 0.0
-            self._cost_reset_time = now
+        with self._lock:
+            now = time.monotonic()
+            if now - self._cost_reset_time > 86400:
+                self._daily_cost_usd = 0.0
+                self._cost_reset_time = now
 
-        self._daily_cost_usd += cost_usd
-        if self._daily_cost_usd > self._config.max_daily_cost_usd:
-            logger.warning(
-                "LLM daily cost limit reached ($%.2f / $%.2f)",
-                self._daily_cost_usd,
-                self._config.max_daily_cost_usd,
-            )
-            return False
-        return True
+            self._daily_cost_usd += cost_usd
+            if self._daily_cost_usd > self._config.max_daily_cost_usd:
+                logger.warning(
+                    "LLM daily cost limit reached ($%.2f / $%.2f)",
+                    self._daily_cost_usd,
+                    self._config.max_daily_cost_usd,
+                )
+                return False
+            return True
 
     @property
     def daily_cost_usd(self) -> float:

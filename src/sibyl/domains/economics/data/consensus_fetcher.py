@@ -96,7 +96,7 @@ class ConsensusFetcher:
 
     def __init__(self, cache_ttl_seconds: int = 43200) -> None:
         self._cache_ttl = cache_ttl_seconds
-        self._cache: dict[str, tuple[float, ConsensusEstimate]] = {}
+        self._cache: dict[str, tuple[float, Any]] = {}
 
     def get_consensus(
         self,
@@ -239,9 +239,10 @@ class ConsensusFetcher:
         if not event_names:
             return None
 
-        cached = self._check_cache(f"_hist_{indicator}")
+        cache_key = f"_hist_{indicator}"
+        cached = self._check_cache(cache_key)
         if cached is not None:
-            return getattr(cached, "_hist_data", None)
+            return cached
 
         try:
             resp = httpx.get(
@@ -280,7 +281,10 @@ class ConsensusFetcher:
                 if len(results) >= max_events:
                     break
 
-            return results if results else None
+            result = results if results else None
+            if result is not None:
+                self._set_cache(cache_key, result)
+            return result
 
         except Exception:
             logger.warning(
@@ -344,7 +348,7 @@ class ConsensusFetcher:
 
     # -- Caching ----------------------------------------------------------
 
-    def _check_cache(self, key: str) -> ConsensusEstimate | None:
+    def _check_cache(self, key: str) -> Any | None:
         entry = self._cache.get(key)
         if entry is None:
             return None
@@ -354,7 +358,7 @@ class ConsensusFetcher:
             return None
         return data
 
-    def _set_cache(self, key: str, data: ConsensusEstimate) -> None:
+    def _set_cache(self, key: str, data: Any) -> None:
         self._cache[key] = (time.monotonic(), data)
 
     def clear_cache(self) -> None:
