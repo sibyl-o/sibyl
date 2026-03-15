@@ -174,6 +174,66 @@ class TestConsecutiveErrors:
         assert event is not None
         assert ks.is_triggered
 
+    def test_record_error_no_double_fire(self):
+        """record_error returns existing event without creating duplicates."""
+        config = KillSwitchConfig(max_consecutive_errors=3)
+        ks = KillSwitch(initial_equity_cents=100_000, config=config)
+        ks.record_error()
+        ks.record_error()
+        first_event = ks.record_error()  # 3rd error triggers
+        assert first_event is not None
+        assert ks.is_triggered
+        assert len(ks.events) == 1
+
+        # Further calls return the existing event, no new events
+        second_event = ks.record_error()
+        assert second_event is first_event
+        assert len(ks.events) == 1  # No duplicate
+
+    def test_record_error_after_equity_trigger(self):
+        """record_error after equity-based trigger returns existing event."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        equity_event = ks.update_equity(90_000)  # Daily loss trigger
+        assert equity_event is not None
+        assert ks.is_triggered
+
+        error_event = ks.record_error()
+        assert error_event is equity_event
+        assert len(ks.events) == 1
+
+
+# ============================================================
+# Implicit day-reset with zero equity
+# ============================================================
+
+
+class TestImplicitDayResetZeroEquity:
+    """update_equity raises ValueError if implicit day-reset sees zero equity."""
+
+    def test_zero_equity_raises(self):
+        """Zero equity on implicit day-reset raises ValueError."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        # Force a new day by setting _current_day to yesterday
+        ks._current_day = "1999-01-01"
+        with pytest.raises(ValueError, match="zero or negative"):
+            ks.update_equity(0)
+
+    def test_negative_equity_raises(self):
+        """Negative equity on implicit day-reset raises ValueError."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks._current_day = "1999-01-01"
+        with pytest.raises(ValueError, match="zero or negative"):
+            ks.update_equity(-500)
+
+    def test_positive_equity_succeeds(self):
+        """Positive equity on implicit day-reset works normally."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        ks._current_day = "1999-01-01"
+        # Should not raise — equity is valid.
+        # Use 95_000 to stay within drawdown/daily-loss thresholds.
+        event = ks.update_equity(95_000)
+        assert event is None
+
 
 # ============================================================
 # Manual trigger and reset

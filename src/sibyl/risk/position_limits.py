@@ -286,10 +286,14 @@ class PositionLimitChecker:
         positions on the same contract cancel their risk.
         """
         # Aggregate per-contract: {contract_id: {yes_cost, no_cost}}
+        # Map BUY→yes (long) and SELL→no (short) so equities/crypto
+        # positions are counted correctly alongside prediction-market positions.
+        _SIDE_MAP = {"buy": "yes", "sell": "no"}
         per_contract: dict[str, dict[str, int]] = {}
         for pos in positions:
             entry = per_contract.setdefault(pos.contract_id, {"yes": 0, "no": 0})
             side_key = pos.side.value if hasattr(pos.side, "value") else str(pos.side)
+            side_key = _SIDE_MAP.get(side_key, side_key)
             entry[side_key] += pos.avg_entry_cents * pos.quantity
 
         # Per-contract net exposure: max(yes_cost - no_cost, 0) or vice versa

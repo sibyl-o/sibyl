@@ -150,6 +150,11 @@ class KillSwitch:
         # Check for new trading day
         today = datetime.now(UTC).strftime("%Y-%m-%d")
         if today != self._current_day:
+            if current_equity_cents <= 0:
+                raise ValueError(
+                    f"Cannot reset trading day with equity={current_equity_cents}¢ "
+                    f"(zero or negative). Deposit funds or check checkpoint."
+                )
             self._day_start_equity_cents = current_equity_cents
             self._current_day = today
 
@@ -181,6 +186,8 @@ class KillSwitch:
 
     def record_error(self, positions_open: int = 0, orders_open: int = 0) -> KillSwitchEvent | None:
         """Record an API/exchange error. Triggers after N consecutive errors."""
+        if self._triggered:
+            return self._trigger_event
         self._consecutive_errors += 1
 
         if self._consecutive_errors >= self.config.max_consecutive_errors:

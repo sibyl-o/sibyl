@@ -192,9 +192,15 @@ class TestHistoricalReplay:
 
     def test_short_history(self, gen: StressScenarioGenerator):
         """History shorter than window size still works."""
-        short = np.random.default_rng(0).normal(0, 0.02, (5, 2))
+        short = np.random.default_rng(0).normal(-0.01, 0.02, (5, 2))
         scenarios = gen.historical_replay(short, event="gfc")
         assert len(scenarios) == 1
+
+    def test_all_positive_returns_skipped(self, gen: StressScenarioGenerator):
+        """All-positive windows are not stress scenarios — skip them."""
+        positive = np.abs(np.random.default_rng(0).normal(0.01, 0.005, (10, 2)))
+        scenarios = gen.historical_replay(positive, event="covid")
+        assert len(scenarios) == 0
 
     def test_empty_returns(self, gen: StressScenarioGenerator):
         result = gen.historical_replay(np.array([]))

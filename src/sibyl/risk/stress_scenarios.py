@@ -163,6 +163,10 @@ class StressScenarioGenerator:
                     worst_sum = cum
                     worst_start = start
 
+            # All-positive windows aren't stress scenarios — skip
+            if worst_sum >= 0:
+                continue
+
             # Average daily return vector over the worst window
             window_returns = returns[worst_start : worst_start + window].mean(axis=0)
 

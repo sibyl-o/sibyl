@@ -333,6 +333,45 @@ class TestNetExposure:
         checker = PositionLimitChecker(bankroll_cents=100_000)
         assert checker._net_exposure([]) == 0
 
+    def test_buy_position_counted_as_long(self):
+        """BUY side maps to long (yes) exposure."""
+        checker = PositionLimitChecker(bankroll_cents=100_000)
+        positions = [
+            _position("AAPL", side=Side.BUY, quantity=100, avg_entry_cents=50),
+        ]
+        # BUY → yes, cost = 100*50 = 5000¢
+        assert checker._net_exposure(positions) == 5000
+
+    def test_sell_position_counted_as_short(self):
+        """SELL side maps to short (no) exposure."""
+        checker = PositionLimitChecker(bankroll_cents=100_000)
+        positions = [
+            _position("AAPL", side=Side.SELL, quantity=100, avg_entry_cents=50),
+        ]
+        # SELL → no, cost = 100*50 = 5000¢
+        assert checker._net_exposure(positions) == 5000
+
+    def test_buy_sell_hedge_nets_out(self):
+        """BUY + SELL on same contract partially hedges."""
+        checker = PositionLimitChecker(bankroll_cents=100_000)
+        positions = [
+            _position("AAPL", side=Side.BUY, quantity=100, avg_entry_cents=60),
+            _position("AAPL", side=Side.SELL, quantity=50, avg_entry_cents=40),
+        ]
+        # BUY(yes) = 100*60 = 6000¢, SELL(no) = 50*40 = 2000¢
+        # Net = |6000 - 2000| = 4000¢
+        assert checker._net_exposure(positions) == 4000
+
+    def test_mixed_yes_buy_on_different_contracts(self):
+        """YES and BUY positions on different contracts both count."""
+        checker = PositionLimitChecker(bankroll_cents=100_000)
+        positions = [
+            _position("PRED-01", side=Side.YES, quantity=50, avg_entry_cents=60),
+            _position("AAPL", side=Side.BUY, quantity=50, avg_entry_cents=40),
+        ]
+        # PRED-01: |3000 - 0| = 3000, AAPL: |2000 - 0| = 2000
+        assert checker._net_exposure(positions) == 5000
+
 
 # ============================================================
 # Dynamic group resolver (risk audit fix)
