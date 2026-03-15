@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
+import pandas as pd
 import pytest
 
 from sibyl.domains.base import ContractMetadata
@@ -151,3 +154,105 @@ class TestInit:
         meta = _make_meta()
         ctx = plugin.get_prediction_context(meta)
         assert ctx["season"] == 2025
+
+
+class TestPredictionContextWithDB:
+    """Tests for the DataFrame-populating get_prediction_context."""
+
+    def test_get_prediction_context_with_db(self) -> None:
+        """When DB is available, context includes all 5 DataFrame keys."""
+        plugin = NHLDomainPlugin(config={"season": 2026})
+        mock_db = MagicMock()
+        mock_db.fetch_dataframe.return_value = pd.DataFrame({"team": ["BOS"]})
+        plugin._db = mock_db
+
+        meta = _make_meta()
+        ctx = plugin.get_prediction_context(meta)
+
+        expected_keys = {
+            "games_df",
+            "goalie_df",
+            "skater_df",
+            "rosters_df",
+            "standings_df",
+        }
+        for key in expected_keys:
+            assert key in ctx, f"Missing context key: {key}"
+        assert ctx["season"] == 2026
+
+    def test_get_prediction_context_caching(self) -> None:
+        """Second call within TTL uses cache (DB not hit again)."""
+        plugin = NHLDomainPlugin(config={"season": 2026})
+        mock_db = MagicMock()
+        mock_db.fetch_dataframe.return_value = pd.DataFrame({"team": ["BOS"]})
+        plugin._db = mock_db
+
+        meta = _make_meta()
+        plugin.get_prediction_context(meta)
+        call_count_1 = mock_db.fetch_dataframe.call_count
+
+        plugin.get_prediction_context(meta)
+        call_count_2 = mock_db.fetch_dataframe.call_count
+
+        assert call_count_2 == call_count_1, "DB should not be hit on cached call"
+
+    def test_get_prediction_context_no_db(self) -> None:
+        """When _db is None, context has season but no DataFrame keys."""
+        plugin = NHLDomainPlugin(config={"season": 2026})
+        assert plugin._db is None
+
+        meta = _make_meta()
+        ctx = plugin.get_prediction_context(meta)
+
+        assert ctx["season"] == 2026
+        assert "games_df" not in ctx
+
+    def test_configure_resets_context_cache(self) -> None:
+        """configure() should invalidate the cached context."""
+        plugin = NHLDomainPlugin(config={"season": 2026})
+        mock_db = MagicMock()
+        mock_db.fetch_dataframe.return_value = pd.DataFrame({"team": ["BOS"]})
+        plugin._db = mock_db
+
+        # Populate the cache
+        plugin.get_prediction_context(_make_meta())
+        assert plugin._cached_context  # not empty
+
+        # Reconfigure should clear it
+        plugin.configure({"season": 2026})
+        assert plugin._cached_context == {}
+        assert plugin._cache_time == 0.0
+
+    def test_cache_invalidated_on_season_change(self) -> None:
+        """Cache should be invalidated when season changes."""
+        plugin = NHLDomainPlugin(config={"season": 2025})
+        mock_db = MagicMock()
+        mock_db.fetch_dataframe.return_value = pd.DataFrame({"team": ["BOS"]})
+        plugin._db = mock_db
+
+        # Populate cache for 2025
+        plugin.get_prediction_context(_make_meta())
+        call_count_1 = mock_db.fetch_dataframe.call_count
+
+        # Change season — cache should be invalidated
+        plugin._config["season"] = 2026
+        plugin.get_prediction_context(_make_meta())
+        call_count_2 = mock_db.fetch_dataframe.call_count
+
+        assert call_count_2 > call_count_1, "DB should be hit after season change"
+
+    def test_db_query_failure_returns_empty_dataframes(self) -> None:
+        """Query failures should return empty DataFrames, not crash."""
+        plugin = NHLDomainPlugin(config={"season": 2026})
+        mock_db = MagicMock()
+        mock_db.fetch_dataframe.side_effect = Exception("DB connection error")
+        plugin._db = mock_db
+
+        meta = _make_meta()
+        ctx = plugin.get_prediction_context(meta)
+
+        # Should have all keys with empty DataFrames
+        for key in ("games_df", "goalie_df", "skater_df", "rosters_df", "standings_df"):
+            assert key in ctx
+            assert isinstance(ctx[key], pd.DataFrame)
+            assert ctx[key].empty

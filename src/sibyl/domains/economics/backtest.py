@@ -354,31 +354,44 @@ class EconomicsBacktester:
         Actual CPI YoY values sourced from BLS.
         """
         # (release_date, report_month, actual_yoy_pct, description)
+        # report_month is the month the CPI data covers, NOT the release month.
+        # CPI released in month X reports month (X-1) data.
         cpi_history = [
-            ("2024-01-11", "JAN", 3.1, "Dec 2023 CPI: 3.1% YoY"),
-            ("2024-02-13", "FEB", 3.2, "Jan 2024 CPI: 3.2% YoY"),
-            ("2024-03-12", "MAR", 3.5, "Feb 2024 CPI: 3.5% YoY"),
-            ("2024-04-10", "APR", 3.5, "Mar 2024 CPI: 3.5% YoY"),
-            ("2024-05-15", "MAY", 3.4, "Apr 2024 CPI: 3.4% YoY"),
-            ("2024-06-12", "JUN", 3.3, "May 2024 CPI: 3.3% YoY"),
-            ("2024-07-11", "JUL", 3.0, "Jun 2024 CPI: 3.0% YoY"),
-            ("2024-08-14", "AUG", 2.9, "Jul 2024 CPI: 2.9% YoY"),
-            ("2024-09-11", "SEP", 2.5, "Aug 2024 CPI: 2.5% YoY"),
-            ("2024-10-10", "OCT", 2.4, "Sep 2024 CPI: 2.4% YoY"),
-            ("2024-11-13", "NOV", 2.6, "Oct 2024 CPI: 2.6% YoY"),
-            ("2024-12-11", "DEC", 2.7, "Nov 2024 CPI: 2.7% YoY"),
-            ("2025-01-15", "JAN", 2.9, "Dec 2024 CPI: 2.9% YoY"),
-            ("2025-02-12", "FEB", 3.0, "Jan 2025 CPI: 3.0% YoY"),
-            ("2025-03-12", "MAR", 2.8, "Feb 2025 CPI: 2.8% YoY"),
+            ("2024-01-11", "DEC", 3.1, "Dec 2023 CPI: 3.1% YoY"),
+            ("2024-02-13", "JAN", 3.2, "Jan 2024 CPI: 3.2% YoY"),
+            ("2024-03-12", "FEB", 3.5, "Feb 2024 CPI: 3.5% YoY"),
+            ("2024-04-10", "MAR", 3.5, "Mar 2024 CPI: 3.5% YoY"),
+            ("2024-05-15", "APR", 3.4, "Apr 2024 CPI: 3.4% YoY"),
+            ("2024-06-12", "MAY", 3.3, "May 2024 CPI: 3.3% YoY"),
+            ("2024-07-11", "JUN", 3.0, "Jun 2024 CPI: 3.0% YoY"),
+            ("2024-08-14", "JUL", 2.9, "Jul 2024 CPI: 2.9% YoY"),
+            ("2024-09-11", "AUG", 2.5, "Aug 2024 CPI: 2.5% YoY"),
+            ("2024-10-10", "SEP", 2.4, "Sep 2024 CPI: 2.4% YoY"),
+            ("2024-11-13", "OCT", 2.6, "Oct 2024 CPI: 2.6% YoY"),
+            ("2024-12-11", "NOV", 2.7, "Nov 2024 CPI: 2.7% YoY"),
+            ("2025-01-15", "DEC", 2.9, "Dec 2024 CPI: 2.9% YoY"),
+            ("2025-02-12", "JAN", 3.0, "Jan 2025 CPI: 3.0% YoY"),
+            ("2025-03-12", "FEB", 2.8, "Feb 2025 CPI: 2.8% YoY"),
         ]
 
         # Standard Kalshi CPI thresholds
         thresholds = [2.0, 2.5, 3.0, 3.5, 4.0]
 
+        # Month abbreviation to number for year offset calculation
+        _month_num = {
+            "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+            "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+        }
+
         events: list[EconomicsBacktestEvent] = []
         for date_str, month, actual, desc in cpi_history:
             dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=UTC)
-            yy = dt.year % 100
+            # Use the report month's year, not the release date year.
+            # When report_month (e.g. DEC) > release month (e.g. JAN),
+            # the report is from the previous year.
+            report_month_num = _month_num[month]
+            report_year = dt.year if report_month_num <= dt.month else dt.year - 1
+            yy = report_year % 100
 
             for thresh in thresholds:
                 ticker = f"KXCPI-{yy}{month}-T{thresh}"

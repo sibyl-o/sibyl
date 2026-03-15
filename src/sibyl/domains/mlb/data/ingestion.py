@@ -393,10 +393,8 @@ class MLBIngestion:
 
         game_rows = list(games_df.itertuples(index=False))
 
-        # Delete existing boxscore data for this season (idempotent).
-        self._delete_season("mlb_game_pitching", season)
-        self._delete_season("mlb_game_batting", season)
-
+        # Fetch all boxscore data FIRST, then delete-insert in bulk.
+        # This avoids a window where tables are empty if the fetch is interrupted.
         all_pitching: list[dict[str, Any]] = []
         all_batting: list[dict[str, Any]] = []
 
@@ -438,6 +436,11 @@ class MLBIngestion:
                 time.sleep(0.33)
         finally:
             client.close()
+
+        # Delete existing rows only after all data is fetched successfully.
+        # This keeps old data available if the fetch is interrupted.
+        self._delete_season("mlb_game_pitching", season)
+        self._delete_season("mlb_game_batting", season)
 
         # Bulk insert pitching lines.
         # Map Python dict keys to schema column names.

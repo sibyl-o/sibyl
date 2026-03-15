@@ -124,11 +124,19 @@ class TestModelWithMocks:
         result = model_with_mocks.predict_full("KXNFL-26-EXOTIC-KC", meta, week=5)
         assert result["probability"] == 0.5
 
-    def test_missing_away_team_returns_default(self, model_with_mocks):
-        meta = _make_metadata("win", home_team="KC")
-        result = model_with_mocks.predict_full("KXNFL-26-WIN-KC", meta, week=5)
+    def test_missing_away_team_non_win_returns_default(self, model_with_mocks):
+        """Non-WIN contracts with missing away_team should return default 0.5."""
+        meta = _make_metadata("spread", home_team="KC")
+        result = model_with_mocks.predict_full("KXNFL-26-SPREAD-KC", meta, week=5)
         assert result["probability"] == 0.5
         assert result["confidence"] == 0.0
+
+    def test_missing_away_team_win_proceeds(self, model_with_mocks):
+        """WIN contracts without away_team should still attempt prediction."""
+        meta = _make_metadata("win", home_team="KC")
+        result = model_with_mocks.predict_full("KXNFL-26-WIN-KC", meta, week=5)
+        # WIN contracts proceed even without away_team; XGBoost handles NaN
+        assert result["probability"] != 0.5 or result["confidence"] > 0.0
 
     def test_feature_vector_ordering(self, model_with_mocks):
         """Features must be passed in training order."""

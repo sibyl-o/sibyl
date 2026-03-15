@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -164,8 +164,10 @@ class FedStatementFetcher:
             name = f.stem  # e.g. "2026-01-29_statement"
             date_str = name.split("_")[0]
             try:
-                file_date = datetime.strptime(date_str, "%Y-%m-%d")
-                if as_of is not None and file_date > as_of.replace(tzinfo=None):
+                file_date = datetime.strptime(date_str, "%Y-%m-%d").replace(
+                    tzinfo=timezone.utc
+                )
+                if as_of is not None and file_date > as_of.replace(tzinfo=timezone.utc):
                     continue
                 text = f.read_text(encoding="utf-8")
                 if text.strip():
@@ -220,8 +222,10 @@ class FedStatementFetcher:
         """Try FOMC meeting dates in reverse order until one succeeds."""
         for date_str in reversed(_FOMC_DATES):
             if as_of is not None:
-                meeting = datetime.strptime(date_str, "%Y-%m-%d")
-                if meeting > as_of.replace(tzinfo=None):
+                meeting = datetime.strptime(date_str, "%Y-%m-%d").replace(
+                    tzinfo=timezone.utc
+                )
+                if meeting > as_of.replace(tzinfo=timezone.utc):
                     continue
             result = self._fetch_doc(_FED_STATEMENT_URL, date_str, "statement")
             if result is not None:
@@ -235,8 +239,10 @@ class FedStatementFetcher:
         """Try FOMC meeting dates in reverse order until one succeeds."""
         for date_str in reversed(_FOMC_DATES):
             if as_of is not None:
-                meeting = datetime.strptime(date_str, "%Y-%m-%d")
-                if meeting > as_of.replace(tzinfo=None):
+                meeting = datetime.strptime(date_str, "%Y-%m-%d").replace(
+                    tzinfo=timezone.utc
+                )
+                if meeting > as_of.replace(tzinfo=timezone.utc):
                     continue
             result = self._fetch_doc(_FED_MINUTES_URL, date_str, "minutes")
             if result is not None:

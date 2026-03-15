@@ -98,7 +98,11 @@ class MLBDomainPlugin(DomainPlugin):
         returns an empty DataFrame for that key (graceful degradation).
         """
         now = time.monotonic()
-        if self._cached_context and (now - self._cache_time) < _CONTEXT_TTL:
+        if (
+            self._cached_context
+            and self._cached_context.get("_season") == season
+            and (now - self._cache_time) < _CONTEXT_TTL
+        ):
             return self._cached_context
 
         queries = {
@@ -112,7 +116,7 @@ class MLBDomainPlugin(DomainPlugin):
             "game_batting_df": "SELECT * FROM mlb_game_batting WHERE season = ANY(%s)",
         }
 
-        result: dict[str, Any] = {}
+        result: dict[str, Any] = {"_season": season}
         seasons = [season]
         for key, sql in queries.items():
             try:

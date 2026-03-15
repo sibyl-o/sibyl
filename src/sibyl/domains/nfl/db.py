@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -84,6 +85,7 @@ class NFLDatabase:
     def __init__(self, config: NFLDatabaseConfig | None = None) -> None:
         self.config = config or NFLDatabaseConfig()
         self._pool: psycopg2.pool.ThreadedConnectionPool | None = None
+        self._pool_lock = threading.Lock()
 
     @property
     def dsn(self) -> str:
@@ -91,13 +93,19 @@ class NFLDatabase:
         return f"host={c.host} port={c.port} dbname={c.dbname} user={c.user} password={c.password}"
 
     def _get_pool(self) -> psycopg2.pool.ThreadedConnectionPool:
-        """Return the connection pool, creating it if needed."""
+        """Return the connection pool, creating it if needed.
+
+        Uses double-check locking to avoid creating multiple pools
+        when called concurrently from multiple threads.
+        """
         if self._pool is None:
-            self._pool = psycopg2.pool.ThreadedConnectionPool(
-                self.config.min_connections,
-                self.config.max_connections,
-                self.dsn,
-            )
+            with self._pool_lock:
+                if self._pool is None:
+                    self._pool = psycopg2.pool.ThreadedConnectionPool(
+                        self.config.min_connections,
+                        self.config.max_connections,
+                        self.dsn,
+                    )
         return self._pool
 
     @contextmanager

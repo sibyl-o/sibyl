@@ -211,7 +211,10 @@ class NFLPredictionModel(PredictionModel):
         season = metadata.extra.get("season", self._current_season or 2026)
         week = context.get("week", self._current_week)
 
-        if not away_team:
+        # For non-WIN contracts, away_team is required for meaningful prediction.
+        # WIN contracts (e.g., season win totals) may legitimately lack an away_team;
+        # XGBoost handles NaN features gracefully, so let prediction proceed.
+        if not away_team and metadata.contract_type != "win":
             return {"probability": 0.5, "confidence": 0.0}
 
         try:

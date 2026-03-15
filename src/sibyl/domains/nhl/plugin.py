@@ -13,13 +13,18 @@ Usage:
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
+
+import pandas as pd
 
 from sibyl.domains.base import ContractMetadata, DomainPlugin, PredictionModel
 from sibyl.domains.nhl.model import NHLPredictionModel
 from sibyl.domains.nhl.parser import NHLContractParser
 
 logger = logging.getLogger(__name__)
+
+_CONTEXT_TTL = 300  # 5-minute cache for supporting DataFrames
 
 
 class NHLDomainPlugin(DomainPlugin):
@@ -40,6 +45,8 @@ class NHLDomainPlugin(DomainPlugin):
         self._parser = NHLContractParser()
         self._model: NHLPredictionModel | None = None
         self._db: Any = None
+        self._cached_context: dict[str, Any] = {}
+        self._cache_time: float = 0.0
 
     @property
     def name(self) -> str:
@@ -57,10 +64,57 @@ class NHLDomainPlugin(DomainPlugin):
         return self._parser
 
     def get_prediction_context(self, metadata: ContractMetadata) -> dict[str, Any]:
+        """Return NHL prediction context including supporting DataFrames.
+
+        Queries the DB for all supporting DataFrames needed by the feature
+        extractor (games, goalie, skater, rosters, standings).
+        Results are cached with a 5-minute TTL.
+        """
         ctx: dict[str, Any] = {}
         if "season" in self._config:
             ctx["season"] = self._config["season"]
+
+        season = ctx.get("season")
+        if season is not None and self._db is not None:
+            ctx.update(self._get_cached_context(season))
+
         return ctx
+
+    def _get_cached_context(self, season: int) -> dict[str, Any]:
+        """Query supporting DataFrames from DB, cached with TTL.
+
+        Mirrors the MLB plugin pattern. On any query failure,
+        returns an empty DataFrame for that key (graceful degradation).
+        """
+        now = time.monotonic()
+        if (
+            self._cached_context
+            and self._cached_context.get("_season") == season
+            and (now - self._cache_time) < _CONTEXT_TTL
+        ):
+            return self._cached_context
+
+        queries = {
+            "games_df": "SELECT * FROM nhl_games WHERE season = ANY(%s)",
+            "goalie_df": "SELECT * FROM nhl_goalie_stats WHERE season = ANY(%s)",
+            "skater_df": "SELECT * FROM nhl_skater_stats WHERE season = ANY(%s)",
+            "rosters_df": "SELECT * FROM nhl_rosters WHERE season = ANY(%s)",
+            "standings_df": "SELECT * FROM nhl_standings WHERE season = ANY(%s)",
+        }
+
+        result: dict[str, Any] = {"_season": season}
+        seasons = [season]
+        for key, sql in queries.items():
+            try:
+                df = self._db.fetch_dataframe(sql, (seasons,))
+                result[key] = df if df is not None else pd.DataFrame()
+            except Exception:
+                logger.warning("Failed to query %s for NHL inference context", key)
+                result[key] = pd.DataFrame()
+
+        self._cached_context = result
+        self._cache_time = now
+        return result
 
     def configure(self, config: dict[str, Any]) -> None:
         self._config = config
@@ -77,6 +131,8 @@ class NHLDomainPlugin(DomainPlugin):
                 logger.warning("psycopg2 not installed — NHL database unavailable")
 
         self._model = None  # Force re-create with new config
+        self._cached_context = {}
+        self._cache_time = 0.0
 
     def get_feature_groups(self) -> dict[str, dict]:
         """NHL-specific feature groups for the FeatureHealthChecker."""

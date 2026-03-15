@@ -130,14 +130,34 @@ class NHLDatabase:
         Iterates with individual ``cur.execute`` calls so that
         ``%(key)s`` placeholders are resolved against dict params
         reliably across all supported psycopg2 versions.
+
+        Per-row error handling: bad rows are logged and skipped rather
+        than rolling back the entire batch.
         """
         if not params_list:
             return
+        errors = 0
         with self._get_conn() as conn:
             with conn.cursor() as cur:
                 for params in params_list:
-                    cur.execute(query, params)
+                    try:
+                        cur.execute(query, params)
+                    except Exception:
+                        conn.rollback()
+                        errors += 1
+                        logger.warning(
+                            "NHL execute_many_dicts: skipped bad row (%d errors so far): %s",
+                            errors,
+                            {k: v for k, v in params.items() if k in ("game_id", "player_id", "season")},
+                            exc_info=True,
+                        )
             conn.commit()
+        if errors:
+            logger.warning(
+                "NHL execute_many_dicts completed with %d/%d errors",
+                errors,
+                len(params_list),
+            )
 
     def ensure_schema(self) -> None:
         """Create all NHL tables and indexes if they do not already exist."""

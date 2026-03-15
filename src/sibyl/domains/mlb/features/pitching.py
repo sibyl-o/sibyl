@@ -75,7 +75,9 @@ class PitchingFeatureExtractor:
         home_sid = game.get("home_starter_id")
         away_sid = game.get("away_starter_id")
 
-        # Filter to the relevant season
+        # Filter to the relevant season.
+        # Note: mlb_pitching_stats is season-cumulative (no game_date column),
+        # so per-game date filtering is not possible — only season filtering.
         season_df = (
             pitching_df[pitching_df["season"] == season] if season is not None else pitching_df
         )

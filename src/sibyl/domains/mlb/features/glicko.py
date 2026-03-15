@@ -89,8 +89,9 @@ class Glicko2FeatureExtractor:
         if "game_date" in df.columns:
             df["game_date"] = pd.to_datetime(df["game_date"]).dt.date
 
-        if season is not None and "season" in df.columns:
-            df = df[df["season"] == season]
+        # Do NOT filter by season — Glicko-2 ratings are designed to accumulate
+        # across seasons, carrying reputation forward. Filtering to a single season
+        # would lose all cross-season reputation carryover.
 
         if "status" in df.columns:
             df = df[df["status"].str.upper() == "FINAL"]

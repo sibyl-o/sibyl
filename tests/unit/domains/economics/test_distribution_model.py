@@ -80,8 +80,9 @@ class TestDistributionModel:
         model.set_estimate("CPI", mu=3.0, sigma=0.15)
         p_above = model.price_above("CPI", 3.5)
         p_below = model.price_below("CPI", 3.5)
-        # Should approximately sum to 1 (with clamping margin)
-        assert abs(p_above + p_below - 1.0) < 0.03
+        # price_above + price_below should sum to exactly 1.0
+        # (only deviate due to 0.01-0.99 clamping at extremes)
+        assert abs(p_above + p_below - 1.0) < 0.001
 
     def test_price_above_symmetric(self, model):
         model.set_estimate("CPI", mu=3.0, sigma=0.15)

@@ -211,7 +211,7 @@ class DistributionModel:
 
     def price_below(self, indicator: str, threshold: float) -> float:
         """P(X ≤ threshold) for the indicator's distribution."""
-        return max(0.01, min(0.99, 1.0 - self.price_above(indicator, threshold) + 0.01))
+        return max(0.01, min(0.99, 1.0 - self.price_above(indicator, threshold)))
 
     def price_bracket(
         self,

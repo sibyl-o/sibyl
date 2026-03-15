@@ -267,3 +267,21 @@ class TestPredictionContextWithDB:
         plugin.configure({"season": 2026})
         assert plugin._cached_context == {}
         assert plugin._cache_time == 0.0
+
+    def test_cache_invalidated_on_season_change(self) -> None:
+        """Cache should be invalidated when season changes."""
+        plugin = MLBDomainPlugin(config={"season": 2025})
+        mock_db = MagicMock()
+        mock_db.fetch_dataframe.return_value = pd.DataFrame({"home_team": ["NYY"]})
+        plugin._db = mock_db
+
+        # Populate cache for 2025
+        plugin.get_prediction_context(_make_meta())
+        call_count_1 = mock_db.fetch_dataframe.call_count
+
+        # Change season — cache should be invalidated
+        plugin._config["season"] = 2026
+        plugin.get_prediction_context(_make_meta())
+        call_count_2 = mock_db.fetch_dataframe.call_count
+
+        assert call_count_2 > call_count_1, "DB should be hit after season change"
