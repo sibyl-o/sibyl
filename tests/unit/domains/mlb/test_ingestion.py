@@ -671,16 +671,13 @@ class TestExecuteManyDicts:
 
     def _make_db_with_mock_conn(self) -> tuple[MLBDatabase, MagicMock, MagicMock]:
         db = MLBDatabase()
+        mock_pool = MagicMock()
         mock_conn = MagicMock()
         mock_cursor = MagicMock()
         mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cursor)
         mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
-
-        @contextmanager
-        def _fake_get_conn() -> Any:
-            yield mock_conn
-
-        db._get_conn = _fake_get_conn  # type: ignore[method-assign]
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
         return db, mock_conn, mock_cursor
 
     def test_empty_list_is_noop(self) -> None:

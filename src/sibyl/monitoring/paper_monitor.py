@@ -198,8 +198,10 @@ class PaperMonitorEngine:
         """Evaluate all monitor rules against current readings."""
         rules: list[RuleResult] = []
 
-        # Rule 1: Daily loss > 5% → PAUSE
-        triggered = reading.daily_loss_pct > 0.05
+        # Rule 1: Daily loss > 5% → PAUSE (requires >= 5 settlements to avoid
+        # a single losing trade pausing the system)
+        has_enough_data = reading.total_settlements >= 5
+        triggered = has_enough_data and reading.daily_loss_pct > 0.05
         rules.append(
             RuleResult(
                 rule_name="daily_loss_limit",
@@ -269,6 +271,35 @@ class PaperMonitorEngine:
                 triggered=reading.kill_switch_active,
                 action="alert" if reading.kill_switch_active else "",
                 detail="kill switch tripped" if reading.kill_switch_active else "",
+            )
+        )
+
+        # Rule 6: Hysteresis — decrease min_edge when conditions improve.
+        # Only fires when win_rate > 55% with enough data AND current
+        # min_edge is above the configured floor.
+        current_min_edge: int = self._adjuster.load().get(
+            "min_edge_cents", self._config.min_edge_floor
+        )
+        improving = (
+            reading.total_settlements >= 10
+            and reading.win_rate > 0.55
+            and current_min_edge > self._config.min_edge_floor
+        )
+        rules.append(
+            RuleResult(
+                rule_name="hysteresis_recovery",
+                triggered=improving,
+                action="decrease_min_edge" if improving else "",
+                detail=(
+                    f"win_rate={reading.win_rate:.1%}, "
+                    f"min_edge={current_min_edge}→{self._compute_new_min_edge(reading, direction='down')}"
+                )
+                if improving
+                else "",
+                adjustment_key="min_edge_cents" if improving else "",
+                adjustment_value=self._compute_new_min_edge(reading, direction="down")
+                if improving
+                else None,
             )
         )
 

@@ -95,7 +95,7 @@ class TestConfigValidation:
     def test_valid_defaults(self) -> None:
         """Default config should pass validation."""
         cfg = DataQualityConfig()
-        assert cfg.max_staleness_hours == 2.0
+        assert cfg.max_staleness_hours == 4.0
 
     def test_negative_staleness_hours_rejected(self) -> None:
         with pytest.raises(ValueError, match="max_staleness_hours must be >= 0"):

@@ -91,6 +91,9 @@ class PnLTracker:
         self._pnl_history: list[dict] = []
         self._start_time: str = datetime.now(UTC).isoformat()
 
+        # Position flip tracking — callers (e.g., LiveTrader) can check and alert
+        self.position_flips: list[dict] = []
+
         # Auxiliary state (populated by from_checkpoint for factory handoff)
         self._auxiliary: dict = {"kill_switch": None, "drawdown": None}
 
@@ -174,6 +177,15 @@ class PnLTracker:
                 quantity - remaining,
                 side.value,
                 remaining,
+            )
+            self.position_flips.append(
+                {
+                    "contract_id": contract_id,
+                    "side": side.value,
+                    "expected_qty": quantity - remaining,
+                    "actual_qty": quantity,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
             )
             self._cash_cents -= price_cents * remaining
             pos.side = side

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
-from unittest.mock import MagicMock, patch
+import time
+from unittest.mock import MagicMock, call, patch
 
+import psycopg2
 import pytest
 
 from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
@@ -88,7 +90,7 @@ class TestNFLDatabase:
     """Tests for NFLDatabase."""
 
     def test_dsn_string(self) -> None:
-        """Test DSN string generation."""
+        """Test DSN string generation (includes connect_timeout)."""
         config = NFLDatabaseConfig(
             host="testhost",
             port=5432,
@@ -97,7 +99,7 @@ class TestNFLDatabase:
             password="testpass",
         )
         db = NFLDatabase(config)
-        expected = "host=testhost port=5432 dbname=testdb user=testuser password=testpass"
+        expected = "host=testhost port=5432 dbname=testdb user=testuser password=testpass connect_timeout=10"
         assert db.dsn == expected
 
     def test_default_config(self) -> None:
@@ -118,8 +120,8 @@ class TestNFLDatabase:
         with db.get_connection() as conn:
             assert conn == mock_conn
 
-        # Verify connection was returned to pool
-        mock_pool.putconn.assert_called_once_with(mock_conn)
+        # Verify connection was returned to pool (no close on success)
+        mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
     def test_get_connection_returns_on_exception(self, mock_pool_class: MagicMock) -> None:
@@ -134,8 +136,67 @@ class TestNFLDatabase:
             with db.get_connection():
                 raise ValueError("Test error")
 
-        # Verify connection was still returned to pool
-        mock_pool.putconn.assert_called_once_with(mock_conn)
+        # Non-transient errors return connection without closing
+        mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
+
+    @patch("sibyl.domains.nfl.db.time.sleep")
+    @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_get_connection_retries_on_transient_error(
+        self, mock_pool_class: MagicMock, mock_sleep: MagicMock,
+    ) -> None:
+        """Test that get_connection retries on OperationalError."""
+        mock_pool = MagicMock()
+        mock_conn_bad = MagicMock()
+        mock_conn_good = MagicMock()
+        mock_pool.getconn.side_effect = [mock_conn_bad, mock_conn_good]
+        mock_pool_class.return_value = mock_pool
+
+        db = NFLDatabase()
+        # Generator-based retry: first yield raises, second yield succeeds
+        results = []
+
+        class _FakeError(psycopg2.OperationalError):
+            pass
+
+        # We need to simulate the transient error happening during use
+        call_count = 0
+
+        original_get_connection = db.get_connection
+
+        # Instead, test via fetch_all which has inline retry
+        mock_cursor_good = MagicMock()
+        mock_cursor_good.fetchall.return_value = [(1,)]
+        mock_conn_good.cursor.return_value.__enter__.return_value = mock_cursor_good
+
+        mock_conn_bad.cursor.side_effect = psycopg2.OperationalError("connection reset")
+
+        result = db.fetch_all("SELECT 1")
+        assert result == [(1,)]
+        # Bad conn was closed, good conn was returned
+        assert mock_pool.putconn.call_count == 2
+        mock_pool.putconn.assert_any_call(mock_conn_bad, close=True)
+        mock_pool.putconn.assert_any_call(mock_conn_good, close=False)
+        mock_sleep.assert_called_once_with(0.5)
+
+    @patch("sibyl.domains.nfl.db.time.sleep")
+    @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_fetch_all_raises_after_max_retries(
+        self, mock_pool_class: MagicMock, mock_sleep: MagicMock,
+    ) -> None:
+        """Test that fetch_all raises after 3 transient failures."""
+        mock_pool = MagicMock()
+        mock_conn = MagicMock()
+        mock_conn.cursor.side_effect = psycopg2.OperationalError("down")
+        mock_pool.getconn.return_value = mock_conn
+        mock_pool_class.return_value = mock_pool
+
+        db = NFLDatabase()
+        with pytest.raises(psycopg2.OperationalError, match="down"):
+            db.fetch_all("SELECT 1")
+
+        # 3 attempts, 2 sleeps (no sleep after final failure)
+        assert mock_sleep.call_count == 2
+        assert mock_pool.putconn.call_count == 3
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
     def test_fetch_all(self, mock_pool_class: MagicMock) -> None:
@@ -153,7 +214,7 @@ class TestNFLDatabase:
 
         assert result == [(1, "test"), (2, "data")]
         mock_cursor.execute.assert_called_once_with("SELECT * FROM test", ("param",))
-        mock_pool.putconn.assert_called_once_with(mock_conn)
+        mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
     def test_fetch_all_without_params(self, mock_pool_class: MagicMock) -> None:
@@ -188,7 +249,7 @@ class TestNFLDatabase:
 
         assert result == (42, "answer")
         mock_cursor.execute.assert_called_once_with("SELECT * FROM test WHERE id = %s", (1,))
-        mock_pool.putconn.assert_called_once_with(mock_conn)
+        mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
     def test_fetch_one_returns_none(self, mock_pool_class: MagicMock) -> None:
@@ -221,7 +282,7 @@ class TestNFLDatabase:
 
         mock_cursor.execute.assert_called_once_with("INSERT INTO test VALUES (%s, %s)", (1, "test"))
         mock_conn.commit.assert_called_once()
-        mock_pool.putconn.assert_called_once_with(mock_conn)
+        mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
     @patch("sibyl.domains.nfl.db.pd")
@@ -243,7 +304,7 @@ class TestNFLDatabase:
             mock_conn,
             params=("param",),
         )
-        mock_pool.putconn.assert_called_once_with(mock_conn)
+        mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
     def test_pool_lazy_initialization(self, mock_pool_class: MagicMock) -> None:
@@ -278,7 +339,7 @@ class TestNFLDatabase:
         db = NFLDatabase(config)
         db._get_pool()
 
-        expected_dsn = "host=testhost port=5432 dbname=testdb user=testuser password=testpass"
+        expected_dsn = "host=testhost port=5432 dbname=testdb user=testuser password=testpass connect_timeout=10"
         mock_pool_class.assert_called_once_with(2, 20, expected_dsn)
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")

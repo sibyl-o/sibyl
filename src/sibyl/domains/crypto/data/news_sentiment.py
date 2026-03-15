@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from sibyl.domains.crypto.data.rate_limiter import SyncRateLimiter
 from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
@@ -115,6 +116,7 @@ class NewsSentimentAnalyzer:
 
     def __init__(self, config: NewsSentimentConfig | None = None) -> None:
         self._config = config or NewsSentimentConfig()
+        self._limiter = SyncRateLimiter(requests_per_second=10)
 
     # ── Public API ──────────────────────────────────────────────────
 
@@ -138,7 +140,11 @@ class NewsSentimentAnalyzer:
                     params["api_key"] = self._config.api_key
 
                 with httpx.Client(timeout=self._config.timeout) as client:
+                    self._limiter.acquire()
                     resp = client.get(self._config.base_url, params=params)
+                    if self._limiter.handle_response(resp):
+                        self._limiter.acquire()
+                        resp = client.get(self._config.base_url, params=params)
                     resp.raise_for_status()
                     data = resp.json()
 

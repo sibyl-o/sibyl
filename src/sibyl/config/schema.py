@@ -83,7 +83,7 @@ class RiskConfig:
     # Flash crash detector (opt-in, enhances kill switch — NOT a separate layer)
     enforce_flash_crash: bool = False
     flash_crash_cusum_threshold: float = 8.0
-    flash_crash_vpin_threshold: float = 0.8
+    flash_crash_vpin_threshold: float = 0.6
     flash_crash_spread_multiplier: float = 3.0
     flash_crash_cooldown_seconds: int = 600
 

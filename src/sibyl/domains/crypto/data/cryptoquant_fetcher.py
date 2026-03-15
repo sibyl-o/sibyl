@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 
 import httpx
 
+from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import ExchangeFlowPoint
 from sibyl.log_config import log_timing
 
@@ -61,6 +62,7 @@ class CryptoQuantFetcher:
             timeout=timeout,
             headers=headers,
         )
+        self._limiter = RateLimiter(requests_per_second=10, burst=5)
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -97,10 +99,17 @@ class CryptoQuantFetcher:
 
         with log_timing(logger, "cryptoquant_fetch", asset=asset, metric=metric):
             try:
+                await self._limiter.acquire()
                 resp = await self._client.get(
                     f"/{asset.lower()}/{path}",
                     params=params,
                 )
+                if await self._limiter.handle_response(resp):
+                    await self._limiter.acquire()
+                    resp = await self._client.get(
+                        f"/{asset.lower()}/{path}",
+                        params=params,
+                    )
                 resp.raise_for_status()
                 data = resp.json()
             except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:

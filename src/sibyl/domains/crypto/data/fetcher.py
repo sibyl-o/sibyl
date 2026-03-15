@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 
+from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import PriceBar
 from sibyl.log_config import log_timing
 
@@ -39,6 +40,7 @@ class CryptoDataFetcher:
             base_url=BINANCE_BASE,
             timeout=timeout,
         )
+        self._limiter = RateLimiter(requests_per_second=10, burst=5)
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -88,7 +90,10 @@ class CryptoDataFetcher:
                     "limit": _MAX_KLINES,
                 }
 
+                await self._limiter.acquire()
                 resp = await self._client.get(KLINES_ENDPOINT, params=params)
+                if await self._limiter.handle_response(resp):
+                    continue  # retry on 429
                 resp.raise_for_status()
                 data = resp.json()
 

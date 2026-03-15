@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from sibyl.domains.crypto.data.rate_limiter import SyncRateLimiter
 from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ class CryptoSentimentFetcher:
     def __init__(self, api_key: str = "", timeout: float = 10.0) -> None:
         self._api_key = api_key
         self._timeout = timeout
+        self._limiter = SyncRateLimiter(requests_per_second=10)
 
     def fetch(self, asset: str = "BTC") -> SentimentSnapshot:
         """Fetch sentiment data for an asset.
@@ -101,11 +103,19 @@ class CryptoSentimentFetcher:
                     headers["authorization"] = f"Apikey {self._api_key}"
 
                 with httpx.Client(timeout=self._timeout) as client:
+                    self._limiter.acquire()
                     resp = client.get(
                         CRYPTOCOMPARE_SOCIAL_URL,
                         params=params,
                         headers=headers,
                     )
+                    if self._limiter.handle_response(resp):
+                        self._limiter.acquire()
+                        resp = client.get(
+                            CRYPTOCOMPARE_SOCIAL_URL,
+                            params=params,
+                            headers=headers,
+                        )
                     resp.raise_for_status()
                     data = resp.json()
 

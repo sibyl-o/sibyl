@@ -181,16 +181,16 @@ class TestRegimeIdentification:
         bucket_50 = next(b for b in result.buckets if b.bin_lo <= 0.5 < b.bin_hi)
         assert bucket_50.regime == "well_calibrated"
 
-    def test_empty_bucket_is_well_calibrated(
+    def test_empty_bucket_is_no_data(
         self,
         auditor: CalibrationAuditor,
     ) -> None:
-        """Empty buckets should be classified as well_calibrated."""
+        """Empty buckets should be classified as no_data."""
         preds = [0.50] * 10
         outs = [1] * 5 + [0] * 5
         result = auditor.audit(preds, outs, bins=10, domain="test")
         empty = [b for b in result.buckets if b.count == 0]
-        assert all(b.regime == "well_calibrated" for b in empty)
+        assert all(b.regime == "no_data" for b in empty)
 
     def test_regime_tolerance(self, auditor: CalibrationAuditor) -> None:
         """Higher tolerance → more buckets classified as well_calibrated."""

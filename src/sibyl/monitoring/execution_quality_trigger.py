@@ -43,8 +43,13 @@ class ExecutionQualityTrigger:
 
     @property
     def edge_capture_ratio(self) -> float:
-        """Rolling sum(captured) / sum(predicted). Returns 1.0 if no trades."""
-        if self._sum_predicted <= 0:
+        """Rolling sum(captured) / sum(predicted).
+
+        Returns 1.0 if no trades have been recorded.  The ratio is signed:
+        negative captured_edge values (adverse execution) produce a negative
+        ratio, which correctly triggers retrain when below threshold.
+        """
+        if self._n_trades == 0 or self._sum_predicted == 0:
             return 1.0
         return self._sum_captured / self._sum_predicted
 

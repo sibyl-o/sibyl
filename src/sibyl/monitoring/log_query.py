@@ -71,7 +71,8 @@ class LogQueryEngine:
         where = "WHERE event = 'signal'"
         if contract_id:
             where += (
-                f" AND json_extract_string(data, '$.contract_id') LIKE '%{_escape(contract_id)}%'"
+                f" AND json_extract_string(data, '$.contract_id')"
+                f" LIKE '%{_escape_like(contract_id)}%' ESCAPE '\\'"
             )
 
         sql = f"""
@@ -113,7 +114,8 @@ class LogQueryEngine:
             where += f" AND timestamp >= '{_escape(since)}'"
         if contract_id:
             where += (
-                f" AND json_extract_string(data, '$.contract_id') LIKE '%{_escape(contract_id)}%'"
+                f" AND json_extract_string(data, '$.contract_id')"
+                f" LIKE '%{_escape_like(contract_id)}%' ESCAPE '\\'"
             )
 
         sql = f"""
@@ -291,3 +293,12 @@ class LogQueryEngine:
 def _escape(value: str) -> str:
     """Escape single quotes for SQL injection prevention."""
     return value.replace("'", "''")
+
+
+def _escape_like(value: str) -> str:
+    """Escape special characters for use in SQL LIKE patterns.
+
+    Escapes ``%``, ``_``, and ``'`` so that user-supplied strings are
+    matched literally, not interpreted as wildcards.
+    """
+    return value.replace("'", "''").replace("%", "\\%").replace("_", "\\_")

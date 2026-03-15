@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -26,6 +27,13 @@ import psycopg2
 import psycopg2.pool
 
 logger = logging.getLogger(__name__)
+
+# Transient psycopg2 errors that warrant a retry with a fresh connection.
+_TRANSIENT_ERRORS = (psycopg2.OperationalError, psycopg2.InterfaceError)
+
+# Retry parameters: up to 3 attempts with exponential backoff (0.5s, 1s, 2s).
+_MAX_RETRIES = 3
+_BACKOFF_DELAYS = (0.5, 1.0, 2.0)
 
 # Path to the SQL schema file relative to this module.
 _SCHEMA_PATH = Path(__file__).parent / "schema.sql"
@@ -65,7 +73,7 @@ class MLBDatabase:
         """Return the libpq DSN string."""
         return (
             f"host={self._host} port={self._port} dbname={self._dbname} "
-            f"user={self._user} password={self._password}"
+            f"user={self._user} password={self._password} connect_timeout=10"
         )
 
     def _get_pool(self) -> psycopg2.pool.ThreadedConnectionPool:
@@ -87,19 +95,31 @@ class MLBDatabase:
                     )
         return self._pool
 
+    def _fresh_connection(self) -> Any:
+        """Get a fresh connection from the pool."""
+        pool = self._get_pool()
+        return pool.getconn()
+
+    def _return_connection(self, conn: Any, *, close: bool = False) -> None:
+        """Return a connection to the pool, optionally closing it first."""
+        pool = self._get_pool()
+        pool.putconn(conn, close=close)
+
     @contextmanager
     def _get_conn(self) -> Iterator[Any]:
         """Context manager that borrows a connection from the pool.
 
         The connection is returned to the pool when the context exits,
         regardless of whether an exception was raised.
+
+        Note: For transient error retry, use the individual query methods
+        (fetch_dataframe, execute, etc.) which have built-in retry logic.
         """
-        pool = self._get_pool()
-        conn = pool.getconn()
+        conn = self._fresh_connection()
         try:
             yield conn
         finally:
-            pool.putconn(conn)
+            self._return_connection(conn)
 
     def fetch_dataframe(
         self,
@@ -108,6 +128,9 @@ class MLBDatabase:
     ) -> pd.DataFrame:
         """Execute a SELECT query and return results as a DataFrame.
 
+        Retries up to 3 times on transient connection errors with
+        exponential backoff (0.5s, 1s, 2s).
+
         Args:
             query: SQL query string with %s placeholders.
             params: Query parameters passed to psycopg2.
@@ -115,8 +138,28 @@ class MLBDatabase:
         Returns:
             pandas DataFrame with column names from the query result.
         """
-        with self._get_conn() as conn:
-            return pd.read_sql_query(query, conn, params=params)
+        for attempt in range(_MAX_RETRIES):
+            conn = self._fresh_connection()
+            try:
+                result = pd.read_sql_query(query, conn, params=params)
+                self._return_connection(conn)
+                return result
+            except _TRANSIENT_ERRORS as exc:
+                self._return_connection(conn, close=True)
+                if attempt < _MAX_RETRIES - 1:
+                    delay = _BACKOFF_DELAYS[attempt]
+                    logger.warning(
+                        "MLB fetch_dataframe transient error (attempt %d/%d), "
+                        "retrying in %.1fs: %s",
+                        attempt + 1, _MAX_RETRIES, delay, exc,
+                    )
+                    time.sleep(delay)
+                else:
+                    raise
+            except BaseException:
+                self._return_connection(conn)
+                raise
+        return pd.DataFrame()  # pragma: no cover
 
     def execute(
         self,
@@ -125,14 +168,35 @@ class MLBDatabase:
     ) -> None:
         """Execute a single DML/DDL statement and commit.
 
+        Retries up to 3 times on transient connection errors.
+
         Args:
             query: SQL statement with %s or %(name)s placeholders.
             params: Query parameters.
         """
-        with self._get_conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(query, params)
-            conn.commit()
+        for attempt in range(_MAX_RETRIES):
+            conn = self._fresh_connection()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(query, params)
+                conn.commit()
+                self._return_connection(conn)
+                return
+            except _TRANSIENT_ERRORS as exc:
+                self._return_connection(conn, close=True)
+                if attempt < _MAX_RETRIES - 1:
+                    delay = _BACKOFF_DELAYS[attempt]
+                    logger.warning(
+                        "MLB execute transient error (attempt %d/%d), "
+                        "retrying in %.1fs: %s",
+                        attempt + 1, _MAX_RETRIES, delay, exc,
+                    )
+                    time.sleep(delay)
+                else:
+                    raise
+            except BaseException:
+                self._return_connection(conn)
+                raise
 
     def execute_many(
         self,
@@ -142,7 +206,8 @@ class MLBDatabase:
         """Execute a parameterised statement for each item in params_list.
 
         Uses a single connection and commits once after all rows are
-        inserted, making this efficient for batch inserts.
+        inserted, making this efficient for batch inserts.  Retries up
+        to 3 times on transient connection errors.
 
         Args:
             query: SQL statement with %s or %(name)s placeholders.
@@ -150,10 +215,29 @@ class MLBDatabase:
         """
         if not params_list:
             return
-        with self._get_conn() as conn:
-            with conn.cursor() as cur:
-                cur.executemany(query, params_list)
-            conn.commit()
+        for attempt in range(_MAX_RETRIES):
+            conn = self._fresh_connection()
+            try:
+                with conn.cursor() as cur:
+                    cur.executemany(query, params_list)
+                conn.commit()
+                self._return_connection(conn)
+                return
+            except _TRANSIENT_ERRORS as exc:
+                self._return_connection(conn, close=True)
+                if attempt < _MAX_RETRIES - 1:
+                    delay = _BACKOFF_DELAYS[attempt]
+                    logger.warning(
+                        "MLB execute_many transient error (attempt %d/%d), "
+                        "retrying in %.1fs: %s",
+                        attempt + 1, _MAX_RETRIES, delay, exc,
+                    )
+                    time.sleep(delay)
+                else:
+                    raise
+            except BaseException:
+                self._return_connection(conn)
+                raise
 
     def execute_many_dicts(
         self,
@@ -168,7 +252,8 @@ class MLBDatabase:
         across all supported psycopg2 versions.
 
         Uses a single connection and commits once after all rows are
-        processed, making this efficient for batch inserts.
+        processed, making this efficient for batch inserts.  Retries up
+        to 3 times on transient connection errors.
 
         Args:
             query: SQL statement with ``%(name)s`` placeholders.
@@ -177,11 +262,30 @@ class MLBDatabase:
         """
         if not params_list:
             return
-        with self._get_conn() as conn:
-            with conn.cursor() as cur:
-                for params in params_list:
-                    cur.execute(query, params)
-            conn.commit()
+        for attempt in range(_MAX_RETRIES):
+            conn = self._fresh_connection()
+            try:
+                with conn.cursor() as cur:
+                    for params in params_list:
+                        cur.execute(query, params)
+                conn.commit()
+                self._return_connection(conn)
+                return
+            except _TRANSIENT_ERRORS as exc:
+                self._return_connection(conn, close=True)
+                if attempt < _MAX_RETRIES - 1:
+                    delay = _BACKOFF_DELAYS[attempt]
+                    logger.warning(
+                        "MLB execute_many_dicts transient error (attempt %d/%d), "
+                        "retrying in %.1fs: %s",
+                        attempt + 1, _MAX_RETRIES, delay, exc,
+                    )
+                    time.sleep(delay)
+                else:
+                    raise
+            except BaseException:
+                self._return_connection(conn)
+                raise
 
     def ensure_schema(self) -> None:
         """Create all MLB tables and indexes if they do not already exist.
@@ -193,10 +297,8 @@ class MLBDatabase:
             FileNotFoundError: If schema.sql is missing.
         """
         sql = _SCHEMA_PATH.read_text()
-        with self._get_conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(sql)
-            conn.commit()
+        # ensure_schema uses execute() which has retry built in
+        self.execute(sql)
         logger.info("MLB schema ensured (tables + indexes)")
 
     def close(self) -> None:

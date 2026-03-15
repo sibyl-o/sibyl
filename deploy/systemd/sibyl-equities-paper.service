@@ -2,6 +2,7 @@
 Description=Sibyl equities paper trader (Alpaca)
 After=network-online.target
 Wants=network-online.target
+Before=sibyl-dx-live.service sibyl-dx-paper.service
 
 [Service]
 Type=notify

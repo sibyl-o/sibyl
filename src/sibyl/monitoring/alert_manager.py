@@ -14,6 +14,7 @@ Usage:
 
 from __future__ import annotations
 
+import json
 import logging
 import platform
 import threading
@@ -22,6 +23,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -42,6 +44,7 @@ class AlertConfig:
     webhook_url: str | None = None
     alert_cooldown_seconds: int = 300
     enabled: bool = True
+    log_dir: str | None = None
 
 
 @dataclass
@@ -70,8 +73,9 @@ class AlertManager:
         self._suppressed_alerts = 0
         self._failed_alerts = 0
         # Limit concurrent webhook sends to prevent thread explosion
-        # under burst alert conditions.
-        self._webhook_semaphore = threading.BoundedSemaphore(1)
+        # under burst alert conditions.  Allow up to 3 concurrent sends
+        # so a single slow webhook doesn't block all other alerts.
+        self._webhook_semaphore = threading.BoundedSemaphore(3)
 
     def alert(
         self,
@@ -87,7 +91,7 @@ class AlertManager:
         if not self.config.enabled:
             return None
 
-        if not self._check_cooldown(title):
+        if not self._check_cooldown(title, level):
             self._suppressed_alerts += 1
             return None
 
@@ -184,8 +188,14 @@ class AlertManager:
     # Internal
     # ------------------------------------------------------------------
 
-    def _check_cooldown(self, title: str) -> bool:
-        """Check if enough time has passed since the last alert with this title."""
+    def _check_cooldown(self, title: str, level: AlertLevel = AlertLevel.INFO) -> bool:
+        """Check if enough time has passed since the last alert with this title.
+
+        CRITICAL alerts always bypass cooldown so kill-switch activations
+        and other high-severity events are never silently suppressed.
+        """
+        if level == AlertLevel.CRITICAL:
+            return True
         last = self._last_alert_time.get(title)
         if last is None:
             return True
@@ -195,8 +205,11 @@ class AlertManager:
     def _send_webhook(self, alert: Alert) -> None:
         """POST alert to webhook URL with retry (3 attempts, exponential backoff).
 
-        Uses a bounded semaphore to prevent unbounded concurrent webhook
-        sends when alerts fire in rapid succession.
+        Uses a bounded semaphore (capacity 3, 5s acquire timeout) to
+        prevent unbounded concurrent webhook sends when alerts fire in
+        rapid succession.  If all retries fail the alert payload is
+        appended to ``failed_alerts.jsonl`` in the configured log
+        directory so alerts are never truly lost.
         """
 
         backoffs = [0.5, 2.0, 5.0]
@@ -219,7 +232,15 @@ class AlertManager:
         if alert.metadata:
             payload["metadata"] = alert.metadata
 
-        self._webhook_semaphore.acquire()
+        acquired = self._webhook_semaphore.acquire(timeout=5.0)
+        if not acquired:
+            logger.warning(
+                "Webhook semaphore acquire timed out for '%s'; writing to fallback",
+                alert.title,
+            )
+            self._failed_alerts += 1
+            self._write_failed_alert(payload)
+            return
         try:
             last_exc: Exception | None = None
             for attempt, backoff in enumerate(backoffs, 1):
@@ -239,7 +260,7 @@ class AlertManager:
                     if attempt < len(backoffs):
                         time.sleep(backoff)
 
-            # All retries exhausted
+            # All retries exhausted — persist to JSONL so alert is not lost
             self._failed_alerts += 1
             logger.critical(
                 "Webhook delivery FAILED after %d attempts for '%s': %s",
@@ -247,8 +268,25 @@ class AlertManager:
                 alert.title,
                 last_exc,
             )
+            self._write_failed_alert(payload)
         finally:
             self._webhook_semaphore.release()
+
+    def _write_failed_alert(self, payload: dict[str, Any]) -> None:
+        """Append a failed alert payload to ``failed_alerts.jsonl``.
+
+        Falls back to the current working directory if no ``log_dir`` is
+        configured.  File-write errors are logged but never propagated.
+        """
+        try:
+            log_dir = Path(self.config.log_dir) if self.config.log_dir else Path.cwd()
+            log_dir.mkdir(parents=True, exist_ok=True)
+            path = log_dir / "failed_alerts.jsonl"
+            with path.open("a") as fh:
+                fh.write(json.dumps(payload, default=str) + "\n")
+            logger.info("Failed alert written to %s", path)
+        except Exception as exc:
+            logger.error("Could not write failed alert to JSONL: %s", exc)
 
     # ------------------------------------------------------------------
     # Summary

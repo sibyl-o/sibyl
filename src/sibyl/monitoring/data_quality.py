@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 class DataQualityConfig:
     """Thresholds for data quality checks."""
 
-    max_staleness_hours: float = 2.0
+    max_staleness_hours: float = 4.0
     min_completeness: float = 0.95
     anomaly_zscore: float = 4.0
     min_rows: int = 100

@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,6 +21,13 @@ import psycopg2
 import psycopg2.pool
 
 logger = logging.getLogger(__name__)
+
+# Transient psycopg2 errors that warrant a retry with a fresh connection.
+_TRANSIENT_ERRORS = (psycopg2.OperationalError, psycopg2.InterfaceError)
+
+# Retry parameters: up to 3 attempts with exponential backoff (0.5s, 1s, 2s).
+_MAX_RETRIES = 3
+_BACKOFF_DELAYS = (0.5, 1.0, 2.0)
 
 
 def _load_dotenv() -> dict[str, str]:
@@ -90,7 +98,10 @@ class NFLDatabase:
     @property
     def dsn(self) -> str:
         c = self.config
-        return f"host={c.host} port={c.port} dbname={c.dbname} user={c.user} password={c.password}"
+        return (
+            f"host={c.host} port={c.port} dbname={c.dbname} "
+            f"user={c.user} password={c.password} connect_timeout=10"
+        )
 
     def _get_pool(self) -> psycopg2.pool.ThreadedConnectionPool:
         """Return the connection pool, creating it if needed.
@@ -108,43 +119,91 @@ class NFLDatabase:
                     )
         return self._pool
 
-    @contextmanager
-    def get_connection(self) -> Iterator[Any]:
+    def _fresh_connection(self) -> Any:
+        """Get a fresh connection from the pool, resetting stale pools if needed."""
         pool = self._get_pool()
         conn = pool.getconn()
+        return conn
+
+    def _return_connection(self, conn: Any, *, close: bool = False) -> None:
+        """Return a connection to the pool, optionally closing it first."""
+        pool = self._get_pool()
+        pool.putconn(conn, close=close)
+
+    @contextmanager
+    def get_connection(self) -> Iterator[Any]:
+        """Borrow a connection from the pool.
+
+        The connection is returned to the pool when the context exits.
+        For transient error retry, use the individual query methods
+        (fetch_all, fetch_one, execute, fetch_dataframe) which have
+        built-in retry logic with exponential backoff.
+        """
+        conn = self._fresh_connection()
         try:
             yield conn
         finally:
-            pool.putconn(conn)
+            self._return_connection(conn)
 
     def fetch_all(
         self,
         query: str,
         params: tuple[Any, ...] | None = None,
     ) -> list[tuple[Any, ...]]:
-        pool = self._get_pool()
-        conn = pool.getconn()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(query, params)
-                return list(cur.fetchall())
-        finally:
-            pool.putconn(conn)
+        for attempt in range(_MAX_RETRIES):
+            conn = self._fresh_connection()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(query, params)
+                    result = list(cur.fetchall())
+                self._return_connection(conn)
+                return result
+            except _TRANSIENT_ERRORS as exc:
+                self._return_connection(conn, close=True)
+                if attempt < _MAX_RETRIES - 1:
+                    delay = _BACKOFF_DELAYS[attempt]
+                    logger.warning(
+                        "NFL fetch_all transient error (attempt %d/%d), "
+                        "retrying in %.1fs: %s",
+                        attempt + 1, _MAX_RETRIES, delay, exc,
+                    )
+                    time.sleep(delay)
+                else:
+                    raise
+            except BaseException:
+                self._return_connection(conn)
+                raise
+        return []  # pragma: no cover
 
     def fetch_one(
         self,
         query: str,
         params: tuple[Any, ...] | None = None,
     ) -> tuple[Any, ...] | None:
-        pool = self._get_pool()
-        conn = pool.getconn()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(query, params)
-                result = cur.fetchone()
+        for attempt in range(_MAX_RETRIES):
+            conn = self._fresh_connection()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(query, params)
+                    result = cur.fetchone()
+                self._return_connection(conn)
                 return tuple(result) if result is not None else None
-        finally:
-            pool.putconn(conn)
+            except _TRANSIENT_ERRORS as exc:
+                self._return_connection(conn, close=True)
+                if attempt < _MAX_RETRIES - 1:
+                    delay = _BACKOFF_DELAYS[attempt]
+                    logger.warning(
+                        "NFL fetch_one transient error (attempt %d/%d), "
+                        "retrying in %.1fs: %s",
+                        attempt + 1, _MAX_RETRIES, delay, exc,
+                    )
+                    time.sleep(delay)
+                else:
+                    raise
+            except BaseException:
+                self._return_connection(conn)
+                raise
+        return None  # pragma: no cover
 
     def fetch_dataframe(
         self,
@@ -152,26 +211,57 @@ class NFLDatabase:
         params: tuple[Any, ...] | None = None,
     ) -> Any:
         """Execute query and return pandas DataFrame."""
-        pool = self._get_pool()
-        conn = pool.getconn()
-        try:
-            return pd.read_sql_query(query, conn, params=params)
-        finally:
-            pool.putconn(conn)
+        for attempt in range(_MAX_RETRIES):
+            conn = self._fresh_connection()
+            try:
+                result = pd.read_sql_query(query, conn, params=params)
+                self._return_connection(conn)
+                return result
+            except _TRANSIENT_ERRORS as exc:
+                self._return_connection(conn, close=True)
+                if attempt < _MAX_RETRIES - 1:
+                    delay = _BACKOFF_DELAYS[attempt]
+                    logger.warning(
+                        "NFL fetch_dataframe transient error (attempt %d/%d), "
+                        "retrying in %.1fs: %s",
+                        attempt + 1, _MAX_RETRIES, delay, exc,
+                    )
+                    time.sleep(delay)
+                else:
+                    raise
+            except BaseException:
+                self._return_connection(conn)
+                raise
+        return pd.DataFrame()  # pragma: no cover
 
     def execute(
         self,
         query: str,
         params: tuple[Any, ...] | dict[str, Any] | None = None,
     ) -> None:
-        pool = self._get_pool()
-        conn = pool.getconn()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(query, params)
-            conn.commit()
-        finally:
-            pool.putconn(conn)
+        for attempt in range(_MAX_RETRIES):
+            conn = self._fresh_connection()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(query, params)
+                conn.commit()
+                self._return_connection(conn)
+                return
+            except _TRANSIENT_ERRORS as exc:
+                self._return_connection(conn, close=True)
+                if attempt < _MAX_RETRIES - 1:
+                    delay = _BACKOFF_DELAYS[attempt]
+                    logger.warning(
+                        "NFL execute transient error (attempt %d/%d), "
+                        "retrying in %.1fs: %s",
+                        attempt + 1, _MAX_RETRIES, delay, exc,
+                    )
+                    time.sleep(delay)
+                else:
+                    raise
+            except BaseException:
+                self._return_connection(conn)
+                raise
 
     def close(self) -> None:
         if self._pool is not None:

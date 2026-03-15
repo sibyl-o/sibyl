@@ -52,6 +52,9 @@ log "Dependencies installed"
 # --- Step 3: Symlink shared directories ---
 # Models and data are tracked in git — seed shared/ on first deploy.
 # Subsequent deploys keep shared/ (persists fetched alpha data + model updates).
+for dir in data logs models state; do
+    mkdir -p "$SHARED_DIR/$dir"
+done
 for dir in models data; do
     if [ -d "$RELEASE_DIR/$dir" ] && [ ! "$(ls -A "$SHARED_DIR/$dir/" 2>/dev/null)" ]; then
         log "First deploy — seeding shared/$dir from checkout"
@@ -68,7 +71,9 @@ set +e
     tests/unit/markets/ \
     tests/unit/risk/test_kill_switch.py \
     tests/unit/config/ \
-    -o "addopts=" -q --tb=short > /tmp/sibyl-smoke.log 2>&1
+    tests/unit/trading/test_directional.py \
+    tests/unit/execution/test_executor.py \
+    -o "addopts=" -q --tb=short --timeout=60 > /tmp/sibyl-smoke.log 2>&1
 SMOKE_EXIT=$?
 set -e
 tail -10 /tmp/sibyl-smoke.log

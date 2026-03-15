@@ -243,6 +243,15 @@ class TestLogQueryEngine:
         assert _escape("test'value") == "test''value"
         assert _escape("normal") == "normal"
 
+    def test_escape_like_sql_injection(self):
+        from sibyl.monitoring.log_query import _escape_like
+
+        assert _escape_like("test'value") == "test''value"
+        assert _escape_like("normal") == "normal"
+        assert _escape_like("100%") == "100\\%"
+        assert _escape_like("col_name") == "col\\_name"
+        assert _escape_like("a%b_c'd") == "a\\%b\\_c''d"
+
 
 class TestCheckpointNonblocking:
     """Tests for non-blocking checkpoint."""

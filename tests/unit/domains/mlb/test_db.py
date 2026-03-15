@@ -5,12 +5,13 @@ All tests mock out the connection pool — no real DB connection is made.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+import psycopg2
+import pytest
 
 from sibyl.domains.mlb.db import MLBDatabase
 
@@ -46,6 +47,7 @@ class TestConstruction:
         assert "dbname=db" in dsn
         assert "user=u" in dsn
         assert "password=p" in dsn
+        assert "connect_timeout=10" in dsn
 
 
 class TestSchemaFile:
@@ -74,52 +76,35 @@ class TestSchemaFile:
         assert "idx_mlb_games_season" in content
         assert "idx_mlb_games_date" in content
         assert "idx_mlb_games_teams" in content
+        assert "idx_mlb_standings_season_league" in content
+        assert "idx_mlb_rosters_position" in content
 
 
 class TestFetchDataframe:
     """Tests for fetch_dataframe using a mocked connection pool."""
 
-    def _make_db_with_mock_conn(self, return_df: pd.DataFrame) -> tuple[MLBDatabase, MagicMock]:
-        """Return an MLBDatabase whose _get_conn yields a mock connection."""
-        db = MLBDatabase()
-        mock_conn = MagicMock()
-
-        @contextmanager
-        def _fake_get_conn() -> Any:
-            yield mock_conn
-
-        db._get_conn = _fake_get_conn  # type: ignore[method-assign]
-        with patch("pandas.read_sql_query", return_value=return_df):
-            pass  # patch applied in test body
-        return db, mock_conn
-
     def test_fetch_dataframe_returns_dataframe(self) -> None:
         db = MLBDatabase()
-        expected_df = pd.DataFrame({"season": [2025], "home_team": ["NYY"]})
+        mock_pool = MagicMock()
         mock_conn = MagicMock()
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
 
-        @contextmanager
-        def _fake_get_conn() -> Any:
-            yield mock_conn
-
-        db._get_conn = _fake_get_conn  # type: ignore[method-assign]
-
+        expected_df = pd.DataFrame({"season": [2025], "home_team": ["NYY"]})
         with patch("sibyl.domains.mlb.db.pd.read_sql_query", return_value=expected_df) as mock_read:
             result = db.fetch_dataframe("SELECT * FROM mlb_games WHERE season = %s", (2025,))
 
         assert isinstance(result, pd.DataFrame)
         assert list(result.columns) == ["season", "home_team"]
         mock_read.assert_called_once()
+        mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
 
     def test_fetch_dataframe_passes_params(self) -> None:
         db = MLBDatabase()
+        mock_pool = MagicMock()
         mock_conn = MagicMock()
-
-        @contextmanager
-        def _fake_get_conn() -> Any:
-            yield mock_conn
-
-        db._get_conn = _fake_get_conn  # type: ignore[method-assign]
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
 
         patch_target = "sibyl.domains.mlb.db.pd.read_sql_query"
         with patch(patch_target, return_value=pd.DataFrame()) as mock_read:
@@ -127,18 +112,14 @@ class TestFetchDataframe:
 
         call_kwargs = mock_read.call_args
         assert call_kwargs is not None
-        # params should be forwarded
         assert (2024,) in call_kwargs.args or call_kwargs.kwargs.get("params") == (2024,)
 
     def test_fetch_dataframe_no_params(self) -> None:
         db = MLBDatabase()
+        mock_pool = MagicMock()
         mock_conn = MagicMock()
-
-        @contextmanager
-        def _fake_get_conn() -> Any:
-            yield mock_conn
-
-        db._get_conn = _fake_get_conn  # type: ignore[method-assign]
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
 
         patch_target = "sibyl.domains.mlb.db.pd.read_sql_query"
         with patch(patch_target, return_value=pd.DataFrame()) as mock_read:
@@ -150,31 +131,27 @@ class TestFetchDataframe:
 class TestExecute:
     def test_execute_calls_commit(self) -> None:
         db = MLBDatabase()
+        mock_pool = MagicMock()
         mock_conn = MagicMock()
         mock_cursor = MagicMock()
         mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cursor)
         mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
 
-        @contextmanager
-        def _fake_get_conn() -> Any:
-            yield mock_conn
-
-        db._get_conn = _fake_get_conn  # type: ignore[method-assign]
         db.execute("INSERT INTO mlb_games (game_id) VALUES (%s)", (12345,))
         mock_conn.commit.assert_called_once()
 
     def test_execute_passes_params_to_cursor(self) -> None:
         db = MLBDatabase()
+        mock_pool = MagicMock()
         mock_conn = MagicMock()
         mock_cursor = MagicMock()
         mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cursor)
         mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
 
-        @contextmanager
-        def _fake_get_conn() -> Any:
-            yield mock_conn
-
-        db._get_conn = _fake_get_conn  # type: ignore[method-assign]
         db.execute("DELETE FROM mlb_games WHERE season = %s", (2020,))
         mock_cursor.execute.assert_called_once_with(
             "DELETE FROM mlb_games WHERE season = %s", (2020,)
@@ -191,16 +168,14 @@ class TestExecuteMany:
 
     def test_execute_many_calls_executemany(self) -> None:
         db = MLBDatabase()
+        mock_pool = MagicMock()
         mock_conn = MagicMock()
         mock_cursor = MagicMock()
         mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cursor)
         mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
 
-        @contextmanager
-        def _fake_get_conn() -> Any:
-            yield mock_conn
-
-        db._get_conn = _fake_get_conn  # type: ignore[method-assign]
         rows = [(1, 2025), (2, 2025)]
         db.execute_many("INSERT INTO mlb_games (game_id, season) VALUES (%s, %s)", rows)
         mock_cursor.executemany.assert_called_once()
@@ -221,3 +196,94 @@ class TestClose:
         assert db._pool is None
         db.close()  # should not raise
         assert db._pool is None
+
+
+class TestRetryOnTransientError:
+    """Tests for transient error retry logic in execute/fetch methods."""
+
+    @patch("sibyl.domains.mlb.db.time.sleep")
+    def test_retry_succeeds_on_second_attempt(self, mock_sleep: MagicMock) -> None:
+        """Test that execute retries after OperationalError and succeeds."""
+        db = MLBDatabase()
+        mock_pool = MagicMock()
+        mock_conn_bad = MagicMock()
+        mock_conn_good = MagicMock()
+        mock_pool.getconn.side_effect = [mock_conn_bad, mock_conn_good]
+        db._pool = mock_pool
+
+        mock_cursor_good = MagicMock()
+        mock_conn_good.cursor.return_value.__enter__ = MagicMock(return_value=mock_cursor_good)
+        mock_conn_good.cursor.return_value.__exit__ = MagicMock(return_value=False)
+
+        # First connection raises transient error on use
+        mock_conn_bad.cursor.side_effect = psycopg2.OperationalError("conn reset")
+
+        db.execute("SELECT 1")
+
+        # Bad conn closed, good conn returned normally
+        mock_pool.putconn.assert_any_call(mock_conn_bad, close=True)
+        mock_pool.putconn.assert_any_call(mock_conn_good, close=False)
+        mock_sleep.assert_called_once_with(0.5)
+
+    @patch("sibyl.domains.mlb.db.time.sleep")
+    def test_raises_after_max_retries(self, mock_sleep: MagicMock) -> None:
+        """Test that execute raises after 3 transient failures."""
+        db = MLBDatabase()
+        mock_pool = MagicMock()
+        mock_conn = MagicMock()
+        mock_conn.cursor.side_effect = psycopg2.InterfaceError("closed")
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
+
+        with pytest.raises(psycopg2.InterfaceError, match="closed"):
+            db.execute("SELECT 1")
+
+        # 3 attempts, 2 sleeps (no sleep after final failure)
+        assert mock_sleep.call_count == 2
+        assert mock_pool.putconn.call_count == 3
+
+    def test_non_transient_error_not_retried(self) -> None:
+        """Test that non-transient errors (e.g. ProgrammingError) are not retried."""
+        db = MLBDatabase()
+        mock_pool = MagicMock()
+        mock_conn = MagicMock()
+        mock_conn.cursor.side_effect = psycopg2.ProgrammingError("syntax error")
+        mock_pool.getconn.return_value = mock_conn
+        db._pool = mock_pool
+
+        with pytest.raises(psycopg2.ProgrammingError, match="syntax error"):
+            db.execute("INVALID SQL")
+
+        # Only 1 attempt, connection returned without close
+        mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
+
+    @patch("sibyl.domains.mlb.db.time.sleep")
+    def test_fetch_dataframe_retries_on_transient_error(self, mock_sleep: MagicMock) -> None:
+        """Test that fetch_dataframe retries on transient errors."""
+        db = MLBDatabase()
+        mock_pool = MagicMock()
+        mock_conn_bad = MagicMock()
+        mock_conn_good = MagicMock()
+        mock_pool.getconn.side_effect = [mock_conn_bad, mock_conn_good]
+        db._pool = mock_pool
+
+        expected_df = pd.DataFrame({"a": [1]})
+        call_count = 0
+
+        def _fake_read_sql(query: str, conn: Any, params: Any = None) -> pd.DataFrame:
+            nonlocal call_count
+            call_count += 1
+            if conn is mock_conn_bad:
+                raise psycopg2.OperationalError("conn gone")
+            return expected_df
+
+        with patch("sibyl.domains.mlb.db.pd.read_sql_query", side_effect=_fake_read_sql):
+            result = db.fetch_dataframe("SELECT 1")
+
+        assert list(result.columns) == ["a"]
+        mock_sleep.assert_called_once_with(0.5)
+
+    def test_connect_timeout_in_dsn(self) -> None:
+        """Test that DSN includes connect_timeout=10."""
+        db = MLBDatabase()
+        assert "connect_timeout=10" in db.dsn

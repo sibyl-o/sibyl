@@ -190,7 +190,7 @@ class CalibrationAuditor:
                         predicted_mean=(lo + hi) / 2,
                         observed_freq=0.0,
                         count=0,
-                        regime="well_calibrated",
+                        regime="no_data",
                     )
                 )
             else:
@@ -291,7 +291,7 @@ class CalibrationAuditor:
         for b in buckets:
             key = f"{b.bin_lo:.2f}-{b.bin_hi:.2f}"
             if b.count == 0:
-                regimes[key] = "well_calibrated"
+                regimes[key] = "no_data"
                 continue
 
             diff = b.predicted_mean - b.observed_freq
@@ -346,6 +346,7 @@ class CalibrationAuditor:
                 "well_calibrated": "  OK  ",
                 "overconfident": " OVER ",
                 "underconfident": " UNDER",
+                "no_data": " NONE ",
             }.get(bk.regime, "  ?   ")
             lines.append(
                 f"  [{bk.bin_lo:.1f}, {bk.bin_hi:.1f})  "
@@ -371,9 +372,11 @@ class CalibrationAuditor:
         n_over = sum(1 for r in result.regimes.values() if r == "overconfident")
         n_under = sum(1 for r in result.regimes.values() if r == "underconfident")
         n_ok = sum(1 for r in result.regimes.values() if r == "well_calibrated")
+        n_nodata = sum(1 for r in result.regimes.values() if r == "no_data")
         lines.append("")
         lines.append(
-            f"  Regimes: {n_ok} well-calibrated, {n_over} overconfident, {n_under} underconfident"
+            f"  Regimes: {n_ok} well-calibrated, {n_over} overconfident, "
+            f"{n_under} underconfident, {n_nodata} no-data"
         )
 
         return "\n".join(lines)

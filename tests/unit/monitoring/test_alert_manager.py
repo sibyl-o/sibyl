@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from sibyl.monitoring.alert_manager import Alert, AlertConfig, AlertLevel, AlertManager
@@ -85,6 +87,34 @@ class TestCooldown:
         result = mgr.alert(AlertLevel.INFO, "Test", "after cooldown")
         assert result is not None
 
+    def test_critical_bypasses_cooldown(self):
+        """CRITICAL alerts should never be suppressed by cooldown."""
+        mgr = AlertManager(AlertConfig(alert_cooldown_seconds=300))
+        first = mgr.alert(AlertLevel.CRITICAL, "Kill Switch Activated", "first")
+        second = mgr.alert(AlertLevel.CRITICAL, "Kill Switch Activated", "second")
+        assert first is not None
+        assert second is not None
+        assert mgr._suppressed_alerts == 0
+
+    def test_critical_bypasses_but_info_still_suppressed(self):
+        """Verify non-CRITICAL alerts are still suppressed normally."""
+        mgr = AlertManager(AlertConfig(alert_cooldown_seconds=300))
+        mgr.alert(AlertLevel.INFO, "Same Title", "first")
+        # INFO should be suppressed
+        info_result = mgr.alert(AlertLevel.INFO, "Same Title", "second")
+        assert info_result is None
+        # CRITICAL with same title should still go through
+        crit_result = mgr.alert(AlertLevel.CRITICAL, "Same Title", "critical one")
+        assert crit_result is not None
+
+    def test_warning_still_suppressed_by_cooldown(self):
+        """WARNING alerts respect cooldown like INFO."""
+        mgr = AlertManager(AlertConfig(alert_cooldown_seconds=300))
+        first = mgr.alert(AlertLevel.WARNING, "Drawdown Warning", "first")
+        second = mgr.alert(AlertLevel.WARNING, "Drawdown Warning", "second")
+        assert first is not None
+        assert second is None
+
 
 # ============================================================
 # Convenience methods
@@ -147,6 +177,148 @@ class TestWebhook:
             # Should not raise
             result = mgr.alert(AlertLevel.INFO, "Test", "hello")
             assert result is not None
+
+
+# ============================================================
+# Summary
+# ============================================================
+
+
+# ============================================================
+# Failed alert JSONL fallback (Fix 2)
+# ============================================================
+
+
+class TestFailedAlertFallback:
+    def test_failed_webhook_writes_jsonl(self, tmp_path):
+        """After 3 failed webhook attempts, alert should be persisted to JSONL."""
+        mgr = AlertManager(
+            AlertConfig(
+                webhook_url="https://hooks.example.com/test",
+                log_dir=str(tmp_path),
+            )
+        )
+        with patch("httpx.Client", side_effect=Exception("network error")):
+            mgr.alert(AlertLevel.WARNING, "Test Fail", "should land in jsonl")
+
+        jsonl_path = tmp_path / "failed_alerts.jsonl"
+        assert jsonl_path.exists()
+        lines = jsonl_path.read_text().strip().splitlines()
+        assert len(lines) == 1
+        payload = json.loads(lines[0])
+        assert payload["title"] == "Test Fail"
+        assert payload["level"] == "warning"
+        assert payload["message"] == "should land in jsonl"
+
+    def test_multiple_failures_append(self, tmp_path):
+        """Multiple failed webhooks append separate lines to JSONL."""
+        mgr = AlertManager(
+            AlertConfig(
+                webhook_url="https://hooks.example.com/test",
+                log_dir=str(tmp_path),
+                alert_cooldown_seconds=0,
+            )
+        )
+        with patch("httpx.Client", side_effect=Exception("fail")):
+            mgr.alert(AlertLevel.WARNING, "Fail A", "first")
+            mgr.alert(AlertLevel.WARNING, "Fail B", "second")
+
+        jsonl_path = tmp_path / "failed_alerts.jsonl"
+        lines = jsonl_path.read_text().strip().splitlines()
+        assert len(lines) == 2
+        assert json.loads(lines[0])["title"] == "Fail A"
+        assert json.loads(lines[1])["title"] == "Fail B"
+
+    def test_failed_alert_counter(self, tmp_path):
+        """Failed alerts should increment the _failed_alerts counter."""
+        mgr = AlertManager(
+            AlertConfig(
+                webhook_url="https://hooks.example.com/test",
+                log_dir=str(tmp_path),
+            )
+        )
+        with patch("httpx.Client", side_effect=Exception("fail")):
+            mgr.alert(AlertLevel.INFO, "Counter Test", "bump")
+        assert mgr._failed_alerts == 1
+
+    def test_jsonl_includes_metadata(self, tmp_path):
+        """Alert metadata should be preserved in the JSONL fallback."""
+        mgr = AlertManager(
+            AlertConfig(
+                webhook_url="https://hooks.example.com/test",
+                log_dir=str(tmp_path),
+            )
+        )
+        with patch("httpx.Client", side_effect=Exception("fail")):
+            mgr.alert(
+                AlertLevel.CRITICAL,
+                "Meta Test",
+                "msg",
+                {"reason": "daily_loss", "equity_cents": 88000},
+            )
+
+        jsonl_path = tmp_path / "failed_alerts.jsonl"
+        payload = json.loads(jsonl_path.read_text().strip())
+        assert payload["metadata"]["reason"] == "daily_loss"
+        assert payload["metadata"]["equity_cents"] == 88000
+
+
+# ============================================================
+# Semaphore capacity and timeout (Fix 3)
+# ============================================================
+
+
+class TestWebhookSemaphore:
+    def test_semaphore_capacity_is_three(self):
+        """Webhook semaphore should allow 3 concurrent sends."""
+        mgr = AlertManager()
+        # BoundedSemaphore(3) allows 3 successful acquires
+        assert mgr._webhook_semaphore.acquire(timeout=0)
+        assert mgr._webhook_semaphore.acquire(timeout=0)
+        assert mgr._webhook_semaphore.acquire(timeout=0)
+        # 4th should fail immediately with timeout=0
+        assert not mgr._webhook_semaphore.acquire(timeout=0)
+        # Release all
+        mgr._webhook_semaphore.release()
+        mgr._webhook_semaphore.release()
+        mgr._webhook_semaphore.release()
+
+    def test_semaphore_timeout_writes_fallback(self, tmp_path):
+        """When semaphore times out, alert should go to JSONL fallback."""
+        mgr = AlertManager(
+            AlertConfig(
+                webhook_url="https://hooks.example.com/test",
+                log_dir=str(tmp_path),
+            )
+        )
+        # Exhaust the semaphore (capacity 3)
+        mgr._webhook_semaphore.acquire(timeout=0)
+        mgr._webhook_semaphore.acquire(timeout=0)
+        mgr._webhook_semaphore.acquire(timeout=0)
+
+        # Mock httpx so import works, but the actual send should never be
+        # reached because the semaphore acquire should time out.
+        # Patch acquire to immediately return False to simulate timeout.
+        original_acquire = mgr._webhook_semaphore.acquire
+
+        def mock_acquire(timeout=None):
+            return False  # Simulate timeout
+
+        mgr._webhook_semaphore.acquire = mock_acquire  # type: ignore[assignment]
+
+        try:
+            mgr.alert(AlertLevel.WARNING, "Timeout Test", "sem full")
+        finally:
+            mgr._webhook_semaphore.acquire = original_acquire  # type: ignore[assignment]
+            mgr._webhook_semaphore.release()
+            mgr._webhook_semaphore.release()
+            mgr._webhook_semaphore.release()
+
+        jsonl_path = tmp_path / "failed_alerts.jsonl"
+        assert jsonl_path.exists()
+        payload = json.loads(jsonl_path.read_text().strip())
+        assert payload["title"] == "Timeout Test"
+        assert mgr._failed_alerts == 1
 
 
 # ============================================================

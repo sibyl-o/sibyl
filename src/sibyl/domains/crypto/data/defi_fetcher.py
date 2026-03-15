@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 
 import httpx
 
+from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import StablecoinSupplyPoint, TVLPoint
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,7 @@ class DeFiFetcher:
             base_url=LLAMA_BASE,
             timeout=timeout,
         )
+        self._limiter = RateLimiter(requests_per_second=10, burst=5)
 
     async def close(self) -> None:
         await self._stablecoins_client.aclose()
@@ -59,9 +61,15 @@ class DeFiFetcher:
             Dict mapping unix timestamp (int) to circulating peggedUSD value.
         """
         try:
+            await self._limiter.acquire()
             resp = await self._stablecoins_client.get(
                 f"/stablecoincharts/all?stablecoin={stablecoin_id}",
             )
+            if await self._limiter.handle_response(resp):
+                await self._limiter.acquire()
+                resp = await self._stablecoins_client.get(
+                    f"/stablecoincharts/all?stablecoin={stablecoin_id}",
+                )
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
@@ -123,9 +131,15 @@ class DeFiFetcher:
             List of :class:`TVLPoint` sorted by time ascending.
         """
         try:
+            await self._limiter.acquire()
             resp = await self._llama_client.get(
                 f"/v2/historicalChainTvl/{chain}",
             )
+            if await self._limiter.handle_response(resp):
+                await self._limiter.acquire()
+                resp = await self._llama_client.get(
+                    f"/v2/historicalChainTvl/{chain}",
+                )
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:

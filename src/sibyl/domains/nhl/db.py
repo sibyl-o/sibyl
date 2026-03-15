@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -25,6 +26,13 @@ import psycopg2
 import psycopg2.pool
 
 logger = logging.getLogger(__name__)
+
+# Transient psycopg2 errors that warrant a retry with a fresh connection.
+_TRANSIENT_ERRORS = (psycopg2.OperationalError, psycopg2.InterfaceError)
+
+# Retry parameters: up to 3 attempts with exponential backoff (0.5s, 1s, 2s).
+_MAX_RETRIES = 3
+_BACKOFF_DELAYS = (0.5, 1.0, 2.0)
 
 _SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 
@@ -62,7 +70,7 @@ class NHLDatabase:
         """Return the libpq DSN string."""
         return (
             f"host={self._host} port={self._port} dbname={self._dbname} "
-            f"user={self._user} password={self._password}"
+            f"user={self._user} password={self._password} connect_timeout=10"
         )
 
     def _get_pool(self) -> psycopg2.pool.ThreadedConnectionPool:
@@ -77,48 +85,132 @@ class NHLDatabase:
             )
         return self._pool
 
+    def _fresh_connection(self) -> Any:
+        """Get a fresh connection from the pool."""
+        pool = self._get_pool()
+        return pool.getconn()
+
+    def _return_connection(self, conn: Any, *, close: bool = False) -> None:
+        """Return a connection to the pool, optionally closing it first."""
+        pool = self._get_pool()
+        pool.putconn(conn, close=close)
+
     @contextmanager
     def _get_conn(self) -> Iterator[Any]:
-        """Context manager that borrows a connection from the pool."""
-        pool = self._get_pool()
-        conn = pool.getconn()
+        """Context manager that borrows a connection from the pool.
+
+        The connection is returned to the pool when the context exits,
+        regardless of whether an exception was raised.
+
+        Note: For transient error retry, use the individual query methods
+        (fetch_dataframe, execute, etc.) which have built-in retry logic.
+        """
+        conn = self._fresh_connection()
         try:
             yield conn
         finally:
-            pool.putconn(conn)
+            self._return_connection(conn)
 
     def fetch_dataframe(
         self,
         query: str,
         params: tuple[Any, ...] | list[Any] | None = None,
     ) -> pd.DataFrame:
-        """Execute a SELECT query and return results as a DataFrame."""
-        with self._get_conn() as conn:
-            return pd.read_sql_query(query, conn, params=params)
+        """Execute a SELECT query and return results as a DataFrame.
+
+        Retries up to 3 times on transient connection errors with
+        exponential backoff (0.5s, 1s, 2s).
+        """
+        for attempt in range(_MAX_RETRIES):
+            conn = self._fresh_connection()
+            try:
+                result = pd.read_sql_query(query, conn, params=params)
+                self._return_connection(conn)
+                return result
+            except _TRANSIENT_ERRORS as exc:
+                self._return_connection(conn, close=True)
+                if attempt < _MAX_RETRIES - 1:
+                    delay = _BACKOFF_DELAYS[attempt]
+                    logger.warning(
+                        "NHL fetch_dataframe transient error (attempt %d/%d), "
+                        "retrying in %.1fs: %s",
+                        attempt + 1, _MAX_RETRIES, delay, exc,
+                    )
+                    time.sleep(delay)
+                else:
+                    raise
+            except BaseException:
+                self._return_connection(conn)
+                raise
+        return pd.DataFrame()  # pragma: no cover
 
     def execute(
         self,
         query: str,
         params: tuple[Any, ...] | dict[str, Any] | None = None,
     ) -> None:
-        """Execute a single DML/DDL statement and commit."""
-        with self._get_conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(query, params)
-            conn.commit()
+        """Execute a single DML/DDL statement and commit.
+
+        Retries up to 3 times on transient connection errors.
+        """
+        for attempt in range(_MAX_RETRIES):
+            conn = self._fresh_connection()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(query, params)
+                conn.commit()
+                self._return_connection(conn)
+                return
+            except _TRANSIENT_ERRORS as exc:
+                self._return_connection(conn, close=True)
+                if attempt < _MAX_RETRIES - 1:
+                    delay = _BACKOFF_DELAYS[attempt]
+                    logger.warning(
+                        "NHL execute transient error (attempt %d/%d), "
+                        "retrying in %.1fs: %s",
+                        attempt + 1, _MAX_RETRIES, delay, exc,
+                    )
+                    time.sleep(delay)
+                else:
+                    raise
+            except BaseException:
+                self._return_connection(conn)
+                raise
 
     def execute_many(
         self,
         query: str,
         params_list: list[tuple[Any, ...]] | list[dict[str, Any]],
     ) -> None:
-        """Execute a parameterised statement for each item in params_list."""
+        """Execute a parameterised statement for each item in params_list.
+
+        Retries up to 3 times on transient connection errors.
+        """
         if not params_list:
             return
-        with self._get_conn() as conn:
-            with conn.cursor() as cur:
-                cur.executemany(query, params_list)
-            conn.commit()
+        for attempt in range(_MAX_RETRIES):
+            conn = self._fresh_connection()
+            try:
+                with conn.cursor() as cur:
+                    cur.executemany(query, params_list)
+                conn.commit()
+                self._return_connection(conn)
+                return
+            except _TRANSIENT_ERRORS as exc:
+                self._return_connection(conn, close=True)
+                if attempt < _MAX_RETRIES - 1:
+                    delay = _BACKOFF_DELAYS[attempt]
+                    logger.warning(
+                        "NHL execute_many transient error (attempt %d/%d), "
+                        "retrying in %.1fs: %s",
+                        attempt + 1, _MAX_RETRIES, delay, exc,
+                    )
+                    time.sleep(delay)
+                else:
+                    raise
+            except BaseException:
+                self._return_connection(conn)
+                raise
 
     def execute_many_dicts(
         self,
@@ -132,40 +224,60 @@ class NHLDatabase:
         reliably across all supported psycopg2 versions.
 
         Per-row error handling: bad rows are logged and skipped rather
-        than rolling back the entire batch.
+        than rolling back the entire batch.  The overall operation
+        retries up to 3 times on transient connection errors.
         """
         if not params_list:
             return
-        errors = 0
-        with self._get_conn() as conn:
-            with conn.cursor() as cur:
-                for params in params_list:
-                    try:
-                        cur.execute(query, params)
-                    except Exception:
-                        conn.rollback()
-                        errors += 1
-                        logger.warning(
-                            "NHL execute_many_dicts: skipped bad row (%d errors so far): %s",
-                            errors,
-                            {k: v for k, v in params.items() if k in ("game_id", "player_id", "season")},
-                            exc_info=True,
-                        )
-            conn.commit()
-        if errors:
-            logger.warning(
-                "NHL execute_many_dicts completed with %d/%d errors",
-                errors,
-                len(params_list),
-            )
+        for attempt in range(_MAX_RETRIES):
+            conn = self._fresh_connection()
+            try:
+                errors = 0
+                with conn.cursor() as cur:
+                    for params in params_list:
+                        try:
+                            cur.execute(query, params)
+                        except _TRANSIENT_ERRORS:
+                            raise  # Bubble up for retry
+                        except Exception:
+                            conn.rollback()
+                            errors += 1
+                            logger.warning(
+                                "NHL execute_many_dicts: skipped bad row (%d errors so far): %s",
+                                errors,
+                                {k: v for k, v in params.items() if k in ("game_id", "player_id", "season")},
+                                exc_info=True,
+                            )
+                conn.commit()
+                self._return_connection(conn)
+                if errors:
+                    logger.warning(
+                        "NHL execute_many_dicts completed with %d/%d errors",
+                        errors,
+                        len(params_list),
+                    )
+                return
+            except _TRANSIENT_ERRORS as exc:
+                self._return_connection(conn, close=True)
+                if attempt < _MAX_RETRIES - 1:
+                    delay = _BACKOFF_DELAYS[attempt]
+                    logger.warning(
+                        "NHL execute_many_dicts transient error (attempt %d/%d), "
+                        "retrying in %.1fs: %s",
+                        attempt + 1, _MAX_RETRIES, delay, exc,
+                    )
+                    time.sleep(delay)
+                else:
+                    raise
+            except BaseException:
+                self._return_connection(conn)
+                raise
 
     def ensure_schema(self) -> None:
         """Create all NHL tables and indexes if they do not already exist."""
         sql = _SCHEMA_PATH.read_text()
-        with self._get_conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(sql)
-            conn.commit()
+        # ensure_schema uses execute() which has retry built in
+        self.execute(sql)
         logger.info("NHL schema ensured (tables + indexes)")
 
     def close(self) -> None:

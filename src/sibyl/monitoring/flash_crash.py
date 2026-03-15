@@ -60,7 +60,7 @@ class FlashCrashConfig:
 
     cusum_threshold: float = 8.0
     cusum_drift: float = 0.5
-    vpin_threshold: float = 0.8
+    vpin_threshold: float = 0.6
     spread_multiplier: float = 3.0
     cooldown_seconds: int = 600
     spread_baseline_window: int = 50

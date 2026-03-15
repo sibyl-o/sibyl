@@ -2,6 +2,7 @@
 Description=Sibyl weather paper trader (ForecastEx GFS)
 After=network-online.target
 Wants=network-online.target
+Before=sibyl-dx-live.service sibyl-dx-paper.service
 
 [Service]
 Type=simple

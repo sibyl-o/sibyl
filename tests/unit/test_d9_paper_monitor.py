@@ -366,19 +366,29 @@ class TestPaperMonitorEngine:
         engine = self._make_engine(tmp_path)
         reading = MonitorReading()
         rules = engine.evaluate_rules(reading)
-        assert len(rules) == 5
+        assert len(rules) == 6
         assert all(not r.triggered for r in rules)
 
     def test_rule_daily_loss_triggers(self, tmp_path):
-        """Daily loss > 5% triggers pause."""
+        """Daily loss > 5% triggers pause when enough settlements exist."""
         from sibyl.monitoring.paper_monitor import MonitorReading
 
         engine = self._make_engine(tmp_path)
-        reading = MonitorReading(daily_loss_pct=0.08)
+        reading = MonitorReading(daily_loss_pct=0.08, total_settlements=10)
         rules = engine.evaluate_rules(reading)
         daily_loss_rule = next(r for r in rules if r.rule_name == "daily_loss_limit")
         assert daily_loss_rule.triggered is True
         assert daily_loss_rule.action == "pause"
+
+    def test_rule_daily_loss_needs_min_settlements(self, tmp_path):
+        """Daily loss > 5% does NOT trigger with < 5 settlements."""
+        from sibyl.monitoring.paper_monitor import MonitorReading
+
+        engine = self._make_engine(tmp_path)
+        reading = MonitorReading(daily_loss_pct=0.08, total_settlements=3)
+        rules = engine.evaluate_rules(reading)
+        daily_loss_rule = next(r for r in rules if r.rule_name == "daily_loss_limit")
+        assert daily_loss_rule.triggered is False
 
     def test_rule_low_accuracy_triggers(self, tmp_path):
         """Win rate < 50% with enough settlements triggers edge increase."""
@@ -542,6 +552,112 @@ class TestPaperMonitorEngine:
         reading = MonitorReading()
         new_val = engine._compute_new_min_edge(reading, direction="up")
         assert new_val == 15  # Clamped to ceiling
+
+    def test_rule_hysteresis_recovery_triggers(self, tmp_path):
+        """Win rate > 55% with enough data and elevated min_edge triggers decrease."""
+        from sibyl.monitoring.paper_monitor import MonitorReading
+
+        engine = self._make_engine(tmp_path)
+
+        # Raise min_edge above floor so hysteresis can fire
+        adj = ConfigAdjuster(str(tmp_path / "overrides.json"))
+        adj.set("min_edge_cents", 10)
+
+        reading = MonitorReading(
+            total_settlements=15,
+            wins=10,
+            losses=5,
+            win_rate=10 / 15,  # ~66.7%
+        )
+        rules = engine.evaluate_rules(reading)
+        hyst_rule = next(r for r in rules if r.rule_name == "hysteresis_recovery")
+        assert hyst_rule.triggered is True
+        assert hyst_rule.action == "decrease_min_edge"
+        assert hyst_rule.adjustment_key == "min_edge_cents"
+        assert hyst_rule.adjustment_value == 9  # 10 - 1
+
+    def test_rule_hysteresis_not_below_floor(self, tmp_path):
+        """Hysteresis does NOT trigger when min_edge is already at floor."""
+        from sibyl.monitoring.paper_monitor import MonitorReading
+
+        engine = self._make_engine(tmp_path)
+
+        # min_edge at floor (3) — nothing to decrease
+        adj = ConfigAdjuster(str(tmp_path / "overrides.json"))
+        adj.set("min_edge_cents", 3)
+
+        reading = MonitorReading(
+            total_settlements=20,
+            wins=15,
+            losses=5,
+            win_rate=0.75,
+        )
+        rules = engine.evaluate_rules(reading)
+        hyst_rule = next(r for r in rules if r.rule_name == "hysteresis_recovery")
+        assert hyst_rule.triggered is False
+
+    def test_rule_hysteresis_needs_min_settlements(self, tmp_path):
+        """Hysteresis does NOT trigger with < 10 settlements."""
+        from sibyl.monitoring.paper_monitor import MonitorReading
+
+        engine = self._make_engine(tmp_path)
+
+        adj = ConfigAdjuster(str(tmp_path / "overrides.json"))
+        adj.set("min_edge_cents", 10)
+
+        reading = MonitorReading(
+            total_settlements=5,
+            wins=4,
+            losses=1,
+            win_rate=0.80,
+        )
+        rules = engine.evaluate_rules(reading)
+        hyst_rule = next(r for r in rules if r.rule_name == "hysteresis_recovery")
+        assert hyst_rule.triggered is False
+
+    def test_rule_hysteresis_needs_high_win_rate(self, tmp_path):
+        """Hysteresis does NOT trigger when win_rate <= 55%."""
+        from sibyl.monitoring.paper_monitor import MonitorReading
+
+        engine = self._make_engine(tmp_path)
+
+        adj = ConfigAdjuster(str(tmp_path / "overrides.json"))
+        adj.set("min_edge_cents", 10)
+
+        reading = MonitorReading(
+            total_settlements=20,
+            wins=11,
+            losses=9,
+            win_rate=0.55,  # Exactly 55%, threshold is >55%
+        )
+        rules = engine.evaluate_rules(reading)
+        hyst_rule = next(r for r in rules if r.rule_name == "hysteresis_recovery")
+        assert hyst_rule.triggered is False
+
+    def test_hysteresis_execute_writes_override(self, tmp_path):
+        """When hysteresis fires, execute decreases min_edge in overrides."""
+        from sibyl.monitoring.paper_monitor import RuleResult
+
+        engine = self._make_engine(tmp_path)
+
+        # Pre-set elevated min_edge
+        adj = ConfigAdjuster(str(tmp_path / "overrides.json"))
+        adj.set("min_edge_cents", 10)
+
+        rules = [
+            RuleResult(
+                rule_name="hysteresis_recovery",
+                triggered=True,
+                action="decrease_min_edge",
+                detail="win_rate=66.7%, min_edge=10→9",
+                adjustment_key="min_edge_cents",
+                adjustment_value=9,
+            ),
+        ]
+        actions = engine._execute(rules)
+        assert len(actions) == 1
+        assert "adjust:min_edge_cents=9" in actions[0]
+        assert adj.load()["min_edge_cents"] == 9
 
 
 # ─── Config loader integration ────────────────────────────────────────

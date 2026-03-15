@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 
 import httpx
 
+from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import VolPoint
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ class IVFetcher:
 
     def __init__(self, *, timeout: float = 30.0) -> None:
         self._client = httpx.AsyncClient(base_url=DERIBIT_BASE, timeout=timeout)
+        self._limiter = RateLimiter(requests_per_second=10, burst=5)
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -48,10 +50,17 @@ class IVFetcher:
             return None
 
         try:
+            await self._limiter.acquire()
             resp = await self._client.get(
                 "/api/v2/public/ticker",
                 params={"instrument_name": instrument},
             )
+            if await self._limiter.handle_response(resp):
+                await self._limiter.acquire()
+                resp = await self._client.get(
+                    "/api/v2/public/ticker",
+                    params={"instrument_name": instrument},
+                )
             resp.raise_for_status()
             result = resp.json().get("result", {})
             mark_iv = result.get("mark_iv")
@@ -76,10 +85,17 @@ class IVFetcher:
             return []
 
         try:
+            await self._limiter.acquire()
             resp = await self._client.get(
                 "/api/v2/public/get_historical_volatility",
                 params={"currency": currency},
             )
+            if await self._limiter.handle_response(resp):
+                await self._limiter.acquire()
+                resp = await self._client.get(
+                    "/api/v2/public/get_historical_volatility",
+                    params={"currency": currency},
+                )
             resp.raise_for_status()
             data = resp.json().get("result", [])
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:

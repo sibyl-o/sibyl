@@ -24,6 +24,7 @@ from datetime import datetime
 
 import httpx
 
+from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import CoinMetricsPoint
 from sibyl.log_config import log_timing
 
@@ -62,6 +63,7 @@ class CoinMetricsFetcher:
             timeout=timeout,
             headers=headers,
         )
+        self._limiter = RateLimiter(requests_per_second=10, burst=5)
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -95,10 +97,17 @@ class CoinMetricsFetcher:
 
         with log_timing(logger, "coinmetrics_fetch", asset=asset, metric=metric):
             try:
+                await self._limiter.acquire()
                 resp = await self._client.get(
                     "/timeseries/asset-metrics",
                     params=params,
                 )
+                if await self._limiter.handle_response(resp):
+                    await self._limiter.acquire()
+                    resp = await self._client.get(
+                        "/timeseries/asset-metrics",
+                        params=params,
+                    )
                 resp.raise_for_status()
                 data = resp.json()
             except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:

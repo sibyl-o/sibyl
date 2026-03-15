@@ -38,7 +38,7 @@ class TestFlashCrashConfig:
         cfg = FlashCrashConfig()
         assert cfg.cusum_threshold == 8.0
         assert cfg.cusum_drift == 0.5
-        assert cfg.vpin_threshold == 0.8
+        assert cfg.vpin_threshold == 0.6
         assert cfg.spread_multiplier == 3.0
         assert cfg.cooldown_seconds == 600
         assert cfg.spread_baseline_window == 50
@@ -792,7 +792,7 @@ class TestSchemaConfig:
         cfg = RiskConfig()
         assert cfg.enforce_flash_crash is False
         assert cfg.flash_crash_cusum_threshold == 8.0
-        assert cfg.flash_crash_vpin_threshold == 0.8
+        assert cfg.flash_crash_vpin_threshold == 0.6
         assert cfg.flash_crash_spread_multiplier == 3.0
         assert cfg.flash_crash_cooldown_seconds == 600
 

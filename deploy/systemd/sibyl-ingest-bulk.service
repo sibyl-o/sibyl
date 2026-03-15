@@ -2,6 +2,7 @@
 Description=Sibyl NFL bulk R data ingestion (manual trigger only)
 After=postgresql.service
 Requires=postgresql.service
+Conflicts=sibyl-ingest-odds.service sibyl-ingest-news.service
 
 [Service]
 Type=oneshot

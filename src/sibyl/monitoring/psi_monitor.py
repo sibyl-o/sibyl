@@ -377,7 +377,11 @@ class FeaturePSIMonitor:
             elif status == "moderate":
                 n_moderate += 1
 
-        is_drifting = n_significant >= self.alert_threshold and self.alert_threshold > 0
+        # Scale alert threshold with feature count: alert when >10% of features
+        # exceed the significance threshold, with a minimum of alert_threshold (default 3).
+        n_features = len(self._feature_names)
+        pct_threshold = max(self.alert_threshold, int(n_features * 0.10) + 1)
+        is_drifting = n_significant >= pct_threshold and self.alert_threshold > 0
 
         if is_drifting:
             top = sorted(feature_results, key=lambda f: f.psi, reverse=True)[:5]

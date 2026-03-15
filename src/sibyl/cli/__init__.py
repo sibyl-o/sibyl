@@ -98,6 +98,36 @@ app = typer.Typer(
 )
 console = Console()
 
+# Valid option values for CLI validation
+VALID_DOMAINS = ("nfl", "crypto", "economics", "mlb", "nhl", "weather", "equities")
+VALID_EXCHANGES = ("kalshi", "polymarket", "alpaca", "kraken", "ibkr", "paper")
+VALID_STRATEGIES = (
+    "directional",
+    "market_maker",
+    "hybrid",
+    "arbitrage",
+    "stat_arb",
+    "cross_exchange_arb",
+    "longshot_fader",
+    "mean_reversion",
+    "microarb",
+    "vrp_harvest",
+)
+
+
+def _validate_option(value: str, valid: tuple[str, ...], label: str) -> None:
+    """Validate a CLI option against a set of allowed values.
+
+    Raises typer.BadParameter with a helpful message listing valid options.
+    """
+    if value and value not in valid:
+        valid_list = ", ".join(valid)
+        console.print(
+            f"[red]Invalid {label}: [bold]{value}[/bold][/]\n"
+            f"  Valid options: {valid_list}"
+        )
+        raise typer.Exit(1)
+
 
 def _auto_register_model(output_dir: str, domain: str, metrics: dict) -> None:
     """Register a newly trained model in the registry as experimental."""
@@ -162,7 +192,15 @@ def run(
     """Run a trading strategy."""
     from sibyl.config.loader import load_config
 
-    cfg = load_config(config)
+    # Fix 1: Friendly error on config parse failure
+    try:
+        cfg = load_config(config)
+    except Exception as e:
+        path_display = config or "(auto-discovered)"
+        console.print(
+            f"[red]Failed to load config [bold]{path_display}[/bold]: {e}[/]"
+        )
+        raise typer.Exit(1) from e
 
     # Configure structured logging
     from sibyl.log_config import configure_logging
@@ -181,6 +219,20 @@ def run(
     )
     domain = domain or cfg.trader.domain or "nfl"
     mode = "PAPER" if paper or cfg.paper_mode else "LIVE"
+
+    # Fix 2: Validate CLI option values
+    _validate_option(strategy, VALID_STRATEGIES, "strategy")
+    _validate_option(domain, VALID_DOMAINS, "domain")
+    _validate_option(exchange, VALID_EXCHANGES, "exchange")
+
+    # Fix 3: Detect incompatible flags
+    if streaming and ppo_tuner:
+        console.print(
+            "[red]--streaming and --ppo-tuner cannot be used together.[/]\n"
+            "  Streaming mode uses WebSocket real-time ticks;\n"
+            "  PPO tuner requires synchronous poll cycles."
+        )
+        raise typer.Exit(1)
 
     console.print(f"[bold green]Sibyl[/] starting in [bold]{mode}[/] mode")
     console.print(f"  Strategy: [cyan]{strategy}[/]")

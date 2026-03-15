@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 
 import httpx
 
+from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import MacroPoint
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,7 @@ class MacroFetcher:
     ) -> None:
         self._api_key = api_key or os.environ.get("FRED_API_KEY", "")
         self._client = httpx.AsyncClient(base_url=FRED_BASE, timeout=timeout)
+        self._limiter = RateLimiter(requests_per_second=10, burst=5)
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -94,10 +96,18 @@ class MacroFetcher:
             params["observation_end"] = end.strftime("%Y-%m-%d")
 
         try:
+            await self._limiter.acquire()
             resp = await self._client.get(
                 "/fred/series/observations",
                 params=params,
             )
+            if await self._limiter.handle_response(resp):
+                # Retry once after 429 backoff
+                await self._limiter.acquire()
+                resp = await self._client.get(
+                    "/fred/series/observations",
+                    params=params,
+                )
             resp.raise_for_status()
             observations = resp.json().get("observations", [])
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:

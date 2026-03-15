@@ -5491,7 +5491,7 @@
     "domain": "nfl",
     "version": 4,
     "path": "models/nfl_v4",
-    "status": "experimental",
+    "status": "deprecated",
     "trained_at": "2026-02-19T20:28:06.036126+00:00",
     "registered_at": "2026-03-02T03:15:22.234655+00:00",
     "n_features": 92,
@@ -5719,7 +5719,7 @@
       "min_child_weight": 10
     },
     "model_size_bytes": 404815,
-    "description": "Pruned from v3 (418\u219292 features), tuned hyperparams (depth=5, min_child_weight=10)",
+    "description": "Pruned from v3 (418\u219292 features), tuned hyperparams (depth=5, min_child_weight=10). Deprecated: superseded by v3 (production, 418 features, 61.8% acc)",
     "parent_version": null
   },
   "nhl_v1": {
@@ -6098,12 +6098,20 @@
       "is_precip_contract",
       "precip_threshold_offset"
     ],
-    "n_features_original": null,
+    "n_features_original": 58,
     "assets": [],
     "val_year": null,
     "n_train": null,
     "n_val": null,
-    "metrics": {},
+    "metrics": {
+      "accuracy": 0.9299,
+      "auc": 0.9674,
+      "brier": 0.0664,
+      "n_observations": 70,
+      "n_samples": 1100,
+      "n_features_initial": 58,
+      "n_features_final": 34
+    },
     "platt": null,
     "feature_importance": {
       "forecast_high_f": 0.03495008870959282,
@@ -6144,6 +6152,240 @@
     "hyperparams": null,
     "model_size_bytes": 639729,
     "description": "XGBoost + bias-corrected GFS, 34 features, 4-season bias, logistic snow gate, PAVA monotonicity",
+    "parent_version": null
+  },
+  "crypto_bayesian_v1": {
+    "domain": "crypto",
+    "version": 1,
+    "path": "models/crypto_bayesian_v1",
+    "status": "experimental",
+    "trained_at": "2026-03-12T21:29:00+00:00",
+    "registered_at": "2026-03-15T17:04:01.478279+00:00",
+    "n_features": null,
+    "features": null,
+    "n_features_original": null,
+    "assets": [
+      "bayesian/posterior.json"
+    ],
+    "val_year": null,
+    "n_train": null,
+    "n_val": null,
+    "metrics": {
+      "n_draws": 12000,
+      "posterior_keys": [
+        "model_type",
+        "domain",
+        "version",
+        "n_draws",
+        "feature_names",
+        "fixed_effects",
+        "random_effects",
+        "diagnostics",
+        "scaling"
+      ]
+    },
+    "platt": null,
+    "feature_importance": null,
+    "hyperparams": {
+      "model_type": "stan_bayesian_expert"
+    },
+    "model_size_bytes": 4738345,
+    "description": "Crypto Bayesian expert posterior (12000 draws, fixed+random effects, scaling)",
+    "parent_version": null
+  },
+  "equities_bayesian_v1": {
+    "domain": "equities",
+    "version": 1,
+    "path": "models/equities_bayesian_v1",
+    "status": "experimental",
+    "trained_at": "2026-03-12T21:29:00+00:00",
+    "registered_at": "2026-03-15T17:04:01.478279+00:00",
+    "n_features": null,
+    "features": null,
+    "n_features_original": null,
+    "assets": [
+      "bayesian/posterior.json"
+    ],
+    "val_year": null,
+    "n_train": null,
+    "n_val": null,
+    "metrics": {
+      "n_draws": 4000,
+      "posterior_keys": [
+        "model_type",
+        "domain",
+        "version",
+        "n_draws",
+        "n_regimes",
+        "regime_names",
+        "feature_names",
+        "regimes",
+        "transition_matrix",
+        "regime_probs"
+      ]
+    },
+    "platt": null,
+    "feature_importance": null,
+    "hyperparams": {
+      "model_type": "stan_bayesian_expert"
+    },
+    "model_size_bytes": 867853,
+    "description": "Equities sector-regime Stan model (4000 draws, multi-regime with transition matrix)",
+    "parent_version": null
+  },
+  "mlb_bayesian_v1": {
+    "domain": "mlb",
+    "version": 1,
+    "path": "models/mlb_bayesian_v1",
+    "status": "experimental",
+    "trained_at": "2026-03-12T21:29:00+00:00",
+    "registered_at": "2026-03-15T17:04:01.478279+00:00",
+    "n_features": null,
+    "features": null,
+    "n_features_original": null,
+    "assets": [
+      "bayesian/posterior.json"
+    ],
+    "val_year": null,
+    "n_train": null,
+    "n_val": null,
+    "metrics": {
+      "n_draws": 8000,
+      "posterior_keys": [
+        "model_type",
+        "domain",
+        "version",
+        "n_draws",
+        "feature_names",
+        "fixed_effects",
+        "random_effects",
+        "diagnostics"
+      ]
+    },
+    "platt": null,
+    "feature_importance": null,
+    "hyperparams": {
+      "model_type": "stan_bayesian_expert"
+    },
+    "model_size_bytes": 12527014,
+    "description": "MLB Bayesian expert posterior (8000 draws, fixed+random effects)",
+    "parent_version": null
+  },
+  "nfl_bayesian_v1": {
+    "domain": "nfl",
+    "version": 1,
+    "path": "models/nfl_bayesian_v1",
+    "status": "experimental",
+    "trained_at": "2026-03-12T21:29:00+00:00",
+    "registered_at": "2026-03-15T17:04:01.478279+00:00",
+    "n_features": null,
+    "features": null,
+    "n_features_original": null,
+    "assets": [
+      "bayesian/posterior.json"
+    ],
+    "val_year": null,
+    "n_train": null,
+    "n_val": null,
+    "metrics": {
+      "n_draws": 12000,
+      "posterior_keys": [
+        "model_type",
+        "domain",
+        "version",
+        "n_draws",
+        "feature_names",
+        "fixed_effects",
+        "random_effects",
+        "diagnostics",
+        "scaling"
+      ]
+    },
+    "platt": null,
+    "feature_importance": null,
+    "hyperparams": {
+      "model_type": "stan_bayesian_expert"
+    },
+    "model_size_bytes": 10391255,
+    "description": "NFL Bayesian expert posterior (12000 draws, fixed+random effects, scaling)",
+    "parent_version": null
+  },
+  "nhl_bayesian_v1": {
+    "domain": "nhl",
+    "version": 1,
+    "path": "models/nhl_bayesian_v1",
+    "status": "experimental",
+    "trained_at": "2026-03-12T21:29:00+00:00",
+    "registered_at": "2026-03-15T17:04:01.478279+00:00",
+    "n_features": null,
+    "features": null,
+    "n_features_original": null,
+    "assets": [
+      "bayesian/posterior.json"
+    ],
+    "val_year": null,
+    "n_train": null,
+    "n_val": null,
+    "metrics": {
+      "n_draws": 4000,
+      "posterior_keys": [
+        "model_type",
+        "domain",
+        "version",
+        "n_draws",
+        "feature_names",
+        "fixed_effects",
+        "random_effects",
+        "diagnostics"
+      ]
+    },
+    "platt": null,
+    "feature_importance": null,
+    "hyperparams": {
+      "model_type": "stan_bayesian_expert"
+    },
+    "model_size_bytes": 6210596,
+    "description": "NHL Bayesian expert posterior (4000 draws, fixed+random effects)",
+    "parent_version": null
+  },
+  "weather_bayesian_v1": {
+    "domain": "weather",
+    "version": 1,
+    "path": "models/weather_bayesian_v1",
+    "status": "experimental",
+    "trained_at": "2026-03-12T21:29:00+00:00",
+    "registered_at": "2026-03-15T17:04:01.478279+00:00",
+    "n_features": null,
+    "features": null,
+    "n_features_original": null,
+    "assets": [
+      "bayesian/posterior.json"
+    ],
+    "val_year": null,
+    "n_train": null,
+    "n_val": null,
+    "metrics": {
+      "n_draws": 12000,
+      "posterior_keys": [
+        "model_type",
+        "domain",
+        "version",
+        "n_draws",
+        "feature_names",
+        "fixed_effects",
+        "random_effects",
+        "diagnostics",
+        "bias_posteriors",
+        "sigma_obs"
+      ]
+    },
+    "platt": null,
+    "feature_importance": null,
+    "hyperparams": {
+      "model_type": "stan_bayesian_expert"
+    },
+    "model_size_bytes": 4929268,
+    "description": "Weather Bayesian expert posterior (12000 draws, bias posteriors, observation noise)",
     "parent_version": null
   }
 }

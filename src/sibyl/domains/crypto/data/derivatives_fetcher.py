@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 
 import httpx
 
+from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import FundingRate, OpenInterestBar
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ class DerivativesFetcher:
     def __init__(self, *, timeout: float = 30.0) -> None:
         self._okx = httpx.AsyncClient(base_url=OKX_BASE, timeout=timeout)
         self._bybit = httpx.AsyncClient(base_url=BYBIT_BASE, timeout=timeout)
+        self._limiter = RateLimiter(requests_per_second=10, burst=5)
 
     async def close(self) -> None:
         await self._okx.aclose()
@@ -87,10 +89,17 @@ class DerivativesFetcher:
         # Omit date filters — 100 records ≈ 33 days, sufficient for features.
         params: dict[str, str] = {"instId": inst_id}
 
+        await self._limiter.acquire()
         resp = await self._okx.get(
             "/api/v5/public/funding-rate-history",
             params=params,
         )
+        if await self._limiter.handle_response(resp):
+            await self._limiter.acquire()
+            resp = await self._okx.get(
+                "/api/v5/public/funding-rate-history",
+                params=params,
+            )
         resp.raise_for_status()
         data = resp.json().get("data", [])
 
@@ -118,10 +127,17 @@ class DerivativesFetcher:
         # Max 100 records per page; 4H → ~16 days.  Omit date filters for latest.
         params: dict[str, str] = {"instId": inst_id, "period": "4H"}
 
+        await self._limiter.acquire()
         resp = await self._okx.get(
             "/api/v5/rubik/stat/contracts/open-interest-history",
             params=params,
         )
+        if await self._limiter.handle_response(resp):
+            await self._limiter.acquire()
+            resp = await self._okx.get(
+                "/api/v5/rubik/stat/contracts/open-interest-history",
+                params=params,
+            )
         resp.raise_for_status()
         data = resp.json().get("data", [])
 
@@ -157,10 +173,17 @@ class DerivativesFetcher:
         if end:
             params["endTime"] = int(end.timestamp() * 1000)
 
+        await self._limiter.acquire()
         resp = await self._bybit.get(
             "/v5/market/funding/history",
             params=params,
         )
+        if await self._limiter.handle_response(resp):
+            await self._limiter.acquire()
+            resp = await self._bybit.get(
+                "/v5/market/funding/history",
+                params=params,
+            )
         resp.raise_for_status()
         items = resp.json().get("result", {}).get("list", [])
 
@@ -194,10 +217,17 @@ class DerivativesFetcher:
         if end:
             params["endTime"] = int(end.timestamp() * 1000)
 
+        await self._limiter.acquire()
         resp = await self._bybit.get(
             "/v5/market/open-interest",
             params=params,
         )
+        if await self._limiter.handle_response(resp):
+            await self._limiter.acquire()
+            resp = await self._bybit.get(
+                "/v5/market/open-interest",
+                params=params,
+            )
         resp.raise_for_status()
         items = resp.json().get("result", {}).get("list", [])
 

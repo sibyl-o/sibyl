@@ -2,6 +2,7 @@
 Description=Sibyl prediction market trader
 After=network-online.target sibyl-dx-live.service
 Wants=network-online.target sibyl-dx-live.service
+Before=sibyl-dx-live.service sibyl-dx-paper.service
 
 [Service]
 Type=notify

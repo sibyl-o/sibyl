@@ -607,3 +607,77 @@ class TestSettleContract:
         # Settlement: cash += 40*10 + (100-40)*10 = 400 + 600 = 1000
         # Final cash: 99600 + 1000 = 100600
         assert tracker._cash_cents == 100_600
+
+
+# ============================================================
+# Position flip tracking
+# ============================================================
+
+
+class TestPositionFlips:
+    def test_no_flip_on_normal_close(self):
+        """Closing a position without exceeding qty produces no flip."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+        tracker.record_fill("KC", Side.NO, 30, 10)  # exact close
+        assert tracker.position_flips == []
+
+    def test_no_flip_on_partial_close(self):
+        """Partial close does not flip."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+        tracker.record_fill("KC", Side.NO, 30, 5)  # partial
+        assert tracker.position_flips == []
+
+    def test_flip_recorded(self):
+        """Closing more than the open qty triggers a flip event."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 5)
+        tracker.record_fill("KC", Side.NO, 40, 8)  # close 5, flip 3 to NO
+        assert len(tracker.position_flips) == 1
+        flip = tracker.position_flips[0]
+        assert flip["contract_id"] == "KC"
+        assert flip["side"] == "no"
+        assert flip["expected_qty"] == 5
+        assert flip["actual_qty"] == 8
+        assert "timestamp" in flip
+
+    def test_flip_new_position_state(self):
+        """After a flip, position is on the new side with residual qty."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 5)
+        tracker.record_fill("KC", Side.NO, 40, 8)  # flip to NO with 3
+        pos = tracker._positions["KC"]
+        assert pos.side == Side.NO
+        assert pos.quantity == 3
+
+    def test_multiple_flips_accumulate(self):
+        """Multiple flips on different contracts accumulate."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        # Flip 1: KC
+        tracker.record_fill("KC", Side.YES, 60, 5)
+        tracker.record_fill("KC", Side.NO, 40, 8)
+        # Flip 2: BUF
+        tracker.record_fill("BUF", Side.NO, 30, 3)
+        tracker.record_fill("BUF", Side.YES, 70, 7)
+        assert len(tracker.position_flips) == 2
+        assert tracker.position_flips[0]["contract_id"] == "KC"
+        assert tracker.position_flips[1]["contract_id"] == "BUF"
+
+    def test_starts_empty(self):
+        """Fresh tracker has no flips."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        assert tracker.position_flips == []
+
+    def test_opening_fill_no_flip(self):
+        """Opening a fresh position never produces a flip."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+        assert tracker.position_flips == []
+
+    def test_add_to_position_no_flip(self):
+        """Adding to an existing same-side position never flips."""
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill("KC", Side.YES, 60, 10)
+        tracker.record_fill("KC", Side.YES, 55, 5)
+        assert tracker.position_flips == []

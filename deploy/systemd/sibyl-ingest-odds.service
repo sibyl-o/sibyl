@@ -3,6 +3,7 @@ Description=Sibyl NFL odds ingestion (smart wrapper)
 After=postgresql.service network-online.target
 Wants=network-online.target
 Requires=postgresql.service
+Conflicts=sibyl-ingest-bulk.service
 
 [Service]
 Type=oneshot

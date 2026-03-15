@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 
 import httpx
 
+from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import OnChainPoint
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ class OnChainFetcher:
 
     def __init__(self, *, timeout: float = 30.0) -> None:
         self._client = httpx.AsyncClient(base_url=BLOCKCHAIN_BASE, timeout=timeout)
+        self._limiter = RateLimiter(requests_per_second=10, burst=5)
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -62,10 +64,17 @@ class OnChainFetcher:
         }
 
         try:
+            await self._limiter.acquire()
             resp = await self._client.get(
                 f"/charts/{metric}",
                 params=params,
             )
+            if await self._limiter.handle_response(resp):
+                await self._limiter.acquire()
+                resp = await self._client.get(
+                    f"/charts/{metric}",
+                    params=params,
+                )
             resp.raise_for_status()
             data = resp.json()
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:

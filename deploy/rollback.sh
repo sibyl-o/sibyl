@@ -54,12 +54,18 @@ log "Rolled back: current -> $TARGET_NAME"
 echo "Restarting sibyl-trader..."
 sudo systemctl restart sibyl-trader.service
 
-sleep 3
-if systemctl is-active --quiet sibyl-trader.service; then
-    log "Rollback to $TARGET_NAME successful — service active"
-    echo "Rollback successful. Service is active."
-else
-    log "WARNING: Rollback to $TARGET_NAME — service NOT active"
-    echo "WARNING: Service is not active after rollback!"
-    echo "Check: journalctl -u sibyl-trader -n 30"
-fi
+echo "Waiting for service to become active (up to 30s)..."
+TRIES=0
+MAX_TRIES=15
+while [ "$TRIES" -lt "$MAX_TRIES" ]; do
+    sleep 2
+    if systemctl is-active --quiet sibyl-trader.service; then
+        log "Rollback to $TARGET_NAME successful — service active (after $((TRIES * 2 + 2))s)"
+        echo "Rollback successful. Service is active."
+        exit 0
+    fi
+    TRIES=$((TRIES + 1))
+done
+log "WARNING: Rollback to $TARGET_NAME — service NOT active after 30s"
+echo "WARNING: Service is not active after rollback!"
+echo "Check: journalctl -u sibyl-trader -n 30"
