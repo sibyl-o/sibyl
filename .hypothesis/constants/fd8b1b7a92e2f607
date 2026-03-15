@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/monitoring/pnl_tracker.py
-# hypothesis_version: 6.151.9
-
-[0.0, -10000, 100, 10000, '.tmp', '_auxiliary', 'actual_qty', 'cash_cents', 'contract_id', 'daily_pnl_cents', 'drawdown', 'equity_cents', 'expected_qty', 'fills_fifo', 'initial_equity_cents', 'kill_switch', 'open_positions', 'pnl_history', 'positions', 'quantity', 'realized_pnl_cents', 'side', 'start_time', 'timestamp', 'total_equity_cents', 'tracked_orders', 'trade_count', 'ts', 'unrealized_pnl_cents', 'win_rate', 'winning_trades']

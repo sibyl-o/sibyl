@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/trainer.py
-# hypothesis_version: 6.151.9
-
-[0.0, 0.05, 0.1, 0.5, 0.6, 0.8, 1.5, 2.0, 100, 500, './models', 'away_score', 'beta_cal.json', 'classification', 'colsample_bytree', 'extractor', 'feature_names.json', 'game_date', 'game_id', 'gamma', 'goalie_df', 'home_score', 'home_win', 'hyperparams', 'inf', 'learning_rate', 'logloss', 'max_depth', 'metadata.json', 'metrics', 'min_child_weight', 'n_estimators', 'n_features', 'n_features_original', 'n_pruned', 'n_train', 'n_val', 'n_val_cal', 'n_val_es', 'puck_uncertainty', 'reg_alpha', 'reg_lambda', 'rosters_df', 'season', 'skater_df', 'spread', 'spread_mae', 'spread_model.json', 'spread_rmse', 'standings_df', 'subsample', 'total', 'total_mae', 'total_model.json', 'total_rmse', 'total_uncertainty', 'train_seasons', 'tune', 'tuned_params', 'val_season', 'venn_abers.json', 'w', 'win_accuracy', 'win_auc', 'win_brier', 'win_prob', 'win_prob_model.json']

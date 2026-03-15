@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/trading/thompson_selector.py
-# hypothesis_version: 6.151.9
-
-[-1.0, 0.0, 1.0, 'alpha', 'arms', 'beta', 'gamma', 'name', 'total_trades', 'total_wins', 'variance', 'win_rate']

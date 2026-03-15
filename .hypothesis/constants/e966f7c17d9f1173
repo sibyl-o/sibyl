@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/model.py
-# hypothesis_version: 6.151.9
-
-[0.0, 0.01, 0.1, 0.4, 0.5, 0.6, 0.99, 1.0, 1.4, 1.5, 2.1, 6.0, 8.0, 2026, 'R', '_away_team', '_goalie_away', '_goalie_home', '_home_team', 'away_starter_id', 'away_team', 'bayesian', 'bayesian_prob', 'beta_cal.json', 'conference', 'confidence', 'direction', 'division', 'feature_names.json', 'game_date', 'game_type', 'games_df', 'goalie_df', 'home_starter_id', 'home_team', 'is_home', 'line', 'metadata.json', 'moneyline', 'nan', 'odds_df', 'over', 'posterior.json', 'prob_lower', 'prob_upper', 'probability', 'puck_line', 'puck_uncertainty', 'rosters_df', 'season', 'skater_df', 'spread_model.json', 'standings_df', 'stanley_cup', 'total', 'total_model.json', 'total_uncertainty', 'venn_abers.json', 'venue', 'win_prob_model.json']

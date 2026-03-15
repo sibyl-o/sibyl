@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/features/extractor.py
-# hypothesis_version: 6.151.9
-
-['current_line', 'current_total', 'defense', 'fatigue', 'goaltending', 'implied_home_prob', 'is_playoff_hunt', 'line_movement', 'line_movement_pct', 'market', 'matchup', 'momentum', 'offense', 'opening_line', 'opening_total', 'situational', 'total_movement']

@@ -44,3 +44,4 @@ ocaml/models/
 
 # Large binary files
 *.pdf
+.hypothesis/

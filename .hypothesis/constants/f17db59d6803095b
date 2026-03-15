@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/learning/calibration.py
-# hypothesis_version: 6.151.9
-
-[0.0, 0.5, 2.0, 'alpha', 'beta', 'buckets', 'min_observations', 'n_buckets', 'n_updates', 'prior_strength']

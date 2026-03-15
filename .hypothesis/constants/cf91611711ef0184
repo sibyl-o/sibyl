@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/plugin.py
-# hypothesis_version: 6.151.9
-
-[0.0, 300, '_season', 'away_backup_', 'away_ga_', 'away_gf_', 'away_goal_diff_', 'away_pk_', 'away_pp_', 'away_sa_', 'away_shots_', 'away_starter_', 'away_win_streak', 'back_to_back', 'critical', 'current_line', 'database', 'defense', 'game schedule', 'games_df', 'goalie_df', 'goaltending', 'home_backup_', 'home_ga_', 'home_gf_', 'home_goal_diff_', 'home_ice_', 'home_pk_', 'home_pp_', 'home_sa_', 'home_shots_', 'home_starter_', 'home_win_streak', 'market', 'min_count', 'model_dir', 'momentum', 'nhl', 'odds API', 'offense', 'opening_line', 'prefixes', 'rest_days_', 'rosters_df', 'season', 'situational', 'skater_df', 'source', 'standings_df', 'total_']

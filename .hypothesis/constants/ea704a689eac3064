@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/learning/crypto_hmm_regime.py
-# hypothesis_version: 6.151.9
-
-[0.02, 1.0, 100, 200, '4h', 'Model not fitted', 'bear_to_bull_prior', 'bull_to_bear_prior', 'close', 'config', 'confirmation_bars', 'covars', 'crypto_hmm_confirmed', 'crypto_hmm_raw', 'crypto_hmm_regime', 'first', 'full', 'high', 'last', 'low', 'max', 'mc', 'means', 'min', 'n_iter', 'n_states', 'nan', 'open', 'random_state', 'startprob', 'state_order', 'sum', 'transmat', 'volume', 'volume_median_window']

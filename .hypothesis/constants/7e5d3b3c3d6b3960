@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/model.py
-# hypothesis_version: 6.151.9
-
-[0.0, 0.01, 0.1, 0.4, 0.5, 0.99, 1.0, 3.2, 3.8, 7.0, 8.5, 10.0, 2026, 'N', '_away_team', '_home_team', '_starter_away', '_starter_home', 'away_starter_id', 'away_team', 'batting_df', 'bayesian', 'bayesian_prob', 'beta_cal.json', 'confidence', 'day_night', 'direction', 'division', 'doubleheader', 'feature_names.json', 'game_batting_df', 'game_date', 'game_number', 'game_pitching_df', 'games_df', 'home_starter_id', 'home_team', 'line', 'metadata.json', 'nan', 'odds_df', 'over', 'pennant', 'pitching_df', 'posterior.json', 'prob_lower', 'prob_upper', 'probability', 'rosters_df', 'season', 'series_game_number', 'series_length', 'spread', 'spread_model.json', 'spread_uncertainty', 'standings_df', 'statcast_df', 'total', 'total_model.json', 'total_uncertainty', 'venn_abers.json', 'weather_df', 'win', 'win_prob_model.json', 'world_series']

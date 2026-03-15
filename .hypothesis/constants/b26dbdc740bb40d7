@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/learning/hmm_regime.py
-# hypothesis_version: 6.151.9
-
-[0.001, 100, 365, 'Model not fitted', 'covars', 'full', 'hmm_bear_prob', 'hmm_bull_prob', 'hmm_regime', 'means', 'n_iter', 'n_states', 'nan', 'random_state', 'startprob', 'state_order', 'transmat']

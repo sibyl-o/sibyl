@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/nfl/plugin.py
-# hypothesis_version: 6.151.9
-
-['ESPN QBR API', 'away_days_', 'away_def_', 'away_injury_', 'away_ngs_', 'away_off_', 'away_qbr_', 'base_defensive', 'base_offensive', 'critical', 'database', 'derived features', 'derived from games', 'derived from plays', 'game schedule', 'home_days_', 'home_def_', 'home_injury_', 'home_ngs_', 'home_off_', 'home_qbr_', 'injury', 'injury_', 'is_away_', 'is_home_', 'min_count', 'model_dir', 'mom_', 'nextgen', 'nfl', 'nflreadr injuries', 'opp_adj_', 'opponent_splits', 'prefixes', 'primetime', 'pt_', 'qbr', 'res_', 'rest', 'rest_', 'season', 'sem_', 'semantic', 'source', 'sov_', 'strength_of_victory', 'syn_', 'synthetic', 'to_', 'turnover_luck', 'week']

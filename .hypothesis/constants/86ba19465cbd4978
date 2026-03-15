@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/parser.py
-# hypothesis_version: 6.151.9
-
-[2000, 'KXMLB', 'O', 'direction', 'division', 'game_key', 'league', 'line', 'mlb', 'over', 'pennant', 'season', 'spread', 'team', 'total', 'under', 'win', 'world_series']

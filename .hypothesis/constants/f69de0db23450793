@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/risk/position_limits.py
-# hypothesis_version: 6.151.9
-
-[0.05, 0.1, 0.25, 0.3, 0.5, 100, 'all_passed', 'buy', 'cash_reserve', 'correlation', 'exit', 'exit_bypass', 'max_correlation_pct', 'max_exposure_pct', 'max_position_pct', 'max_sector_pct', 'no', 'partial_exit', 'position_size', 'sector_concentration', 'sell', 'stop_loss', 'total_exposure', 'value', 'yes']

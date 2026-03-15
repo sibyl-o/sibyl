@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/exchanges/kalshi/auth.py
-# hypothesis_version: 6.151.9
-
-[1000, '-----', '/trade-api/ws/v2', '?', 'GET', 'KALSHI-ACCESS-KEY', 'KALSHI_KEY_ID', 'KALSHI_PRIVATE_KEY']

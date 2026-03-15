@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/markets/base.py
-# hypothesis_version: 6.151.9
-
-[2.0, 100.0, 100, 1000, 'buy', 'cancelled', 'custom', 'equity', 'equity_option', 'etf', 'filled', 'futures', 'limit', 'moneyline', 'no', 'open', 'partial', 'pending', 'player_prop', 'prediction_market', 'rejected', 'sell', 'spread', 'total', 'yes']

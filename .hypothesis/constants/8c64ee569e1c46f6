@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/features/offense.py
-# hypothesis_version: 6.151.9
-
-[0.0, 5.0, 'FINAL', 'OFF', 'away_gf_per_game', 'away_pp_pct', 'away_score', 'away_shooting_pct', 'away_shots', 'away_shots_per_game', 'away_team', 'game_date', 'game_state', 'games_played', 'gf_per_game_diff', 'home_gf_per_game', 'home_pp_pct', 'home_score', 'home_shooting_pct', 'home_shots', 'home_shots_per_game', 'home_team', 'nan', 'pp_goals', 'pp_pct_diff', 'season', 'team']

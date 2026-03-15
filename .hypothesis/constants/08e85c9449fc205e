@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/weather/data/openmeteo_fetcher.py
-# hypothesis_version: 6.151.9
-
-[-122.38, -122.33, -118.41, -112.07, -104.99, -97.04, -93.27, -90.2, -87.63, -84.39, -83.05, -80.19, -77.04, -74.01, -71.06, 0.0, 15.0, 25.76, 32.9, 33.45, 33.75, 33.94, 37.62, 38.63, 38.85, 39.74, 40.71, 41.88, 42.33, 42.36, 44.98, 47.61, 3600.0, '%Y-%m-%d', ',', 'ATL', 'America/New_York', 'BOS', 'CHI', 'DCA', 'DEN', 'DFW', 'DTW', 'LAX', 'MIA', 'MSP', 'NYC', 'PHX', 'SEA', 'SFO', 'STL', 'daily', 'daylight_duration', 'end_date', 'fahrenheit', 'hourly', 'inch', 'latitude', 'longitude', 'mph', 'precipitation', 'precipitation_hours', 'precipitation_sum', 'precipitation_unit', 'snowfall_sum', 'start_date', 'sunshine_duration', 'temperature_2m_max', 'temperature_2m_min', 'temperature_unit', 'timezone', 'wind_gusts_10m_max', 'wind_speed_10m_max', 'wind_speed_unit']

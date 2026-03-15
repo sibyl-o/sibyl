@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/features/park.py
-# hypothesis_version: 6.151.9
-
-[1.0, 5280.0, 'altitude_ft', 'data', 'handedness_lr', 'hits', 'home_team', 'hr', 'nan', 'park_altitude', 'park_factor_hits', 'park_factor_hr', 'park_factor_runs', 'park_factors.json', 'park_handedness_lr', 'runs', 'team', 'venue', 'venues']

@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/data/__init__.py
-# hypothesis_version: 6.151.9
-
-['NHLFetcher', 'NHLIngestion', 'NHL_API_BASE', 'TEAM_MAP']

@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/features/situational.py
-# hypothesis_version: 6.151.9
-
-[0.0, 1.0, 162.0, '1', 'AL', 'ARI', 'ATL', 'BAL', 'BOS', 'CHC', 'CIN', 'CLE', 'COL', 'CWS', 'D', 'DET', 'FINAL', 'HOU', 'KCR', 'LAA', 'LAD', 'MIA', 'MIL', 'MIN', 'N', 'NL', 'NYM', 'NYY', 'OAK', 'PHI', 'PIT', 'SDP', 'SEA', 'SFG', 'STL', 'TBR', 'TEX', 'TOR', 'TRUE', 'WSN', 'Y', 'as_of_date', 'away_away_win_pct', 'away_games_back', 'away_score', 'away_team', 'away_win_pct_season', 'day_night', 'days_to_deadline', 'doubleheader', 'game_date', 'game_number', 'games_back', 'games_into_season', 'games_into_series', 'home_field', 'home_games_back', 'home_home_win_pct', 'home_score', 'home_team', 'home_win_pct_season', 'is_doubleheader', 'is_interleague', 'is_september', 'nan', 'season', 'series_game_number', 'status', 'team', 'win']

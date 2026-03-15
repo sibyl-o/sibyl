@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/learning/ensemble_base.py
-# hypothesis_version: 6.151.9
-
-['.meta.json', 'catboost', 'learner_type', 'lightgbm', 'seed', 'xgboost']

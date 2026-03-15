@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/features/situational.py
-# hypothesis_version: 6.151.9
-
-[0.0, 1.0, 'FINAL', 'OFF', 'as_of_date', 'away_away_win_pct', 'away_back_to_back', 'away_score', 'away_team', 'away_win_pct_season', 'conference', 'game_date', 'game_state', 'games_into_season', 'home_back_to_back', 'home_home_win_pct', 'home_ice_advantage', 'home_score', 'home_team', 'home_win_pct_season', 'is_playoff_hunt', 'nan', 'points', 'rest_days_away', 'rest_days_diff', 'rest_days_home', 'season', 'team']

@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/learning/beta_calibration.py
-# hypothesis_version: 6.151.9
-
-[0.0, 1e-12, 1e-08, 1e-06, 0.5, 1.0, 2000, 'Nelder-Mead', 'a', 'b', 'c', 'fatol', 'maxiter', 'xatol']

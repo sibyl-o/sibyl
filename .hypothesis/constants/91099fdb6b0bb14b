@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/features/defense.py
-# hypothesis_version: 6.151.9
-
-[0.0, 0.2, 1.0, 'FINAL', 'OFF', 'away_ga_per_game', 'away_pk_pct', 'away_sa_per_game', 'away_score', 'away_shots', 'away_team', 'away_team_plus_minus', 'ga_per_game_diff', 'game_date', 'game_state', 'games_played', 'home_ga_per_game', 'home_pk_pct', 'home_sa_per_game', 'home_score', 'home_shots', 'home_team', 'home_team_plus_minus', 'nan', 'plus_minus', 'sa_per_game_diff', 'season', 'team']

@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/trading/regime_tactics.py
-# hypothesis_version: 6.151.9
-
-[0.01, 0.3, 0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1.0, 1.25, 1.3, 1.5, 'bear_kelly_scale', 'bear_min_edge_mult', 'bull_kelly_scale', 'bull_min_edge_mult', 'calm', 'character', 'crisis', 'neutral_kelly_scale', 'trending', 'unknown_kelly_scale', 'unknown_regime_mult', 'volatile']

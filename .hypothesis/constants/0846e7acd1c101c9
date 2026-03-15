@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/learning/refit_trigger.py
-# hypothesis_version: 6.151.9
-
-[0.0, 0.3, 0.5, 0.52, 0.7, 1.0, 5.0, '; ', 'accuracy_threshold', 'alpha', 'beta', 'captured_edge', 'domain', 'metadata', 'min_observations', 'model_name', 'n_observations', 'predicted_edge', 'prior_strength']

@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/learning/meta_labeler.py
-# hypothesis_version: 6.151.9
-
-[0.05, 0.5, 0.8, 2.0, 100.0, 365.25, 100, 'edge_magnitude', 'ensemble_std', 'feature_names', 'funding_rate', 'hmm_regime', 'interval_width', 'logloss', 'market_price_cents', 'max_depth', 'model_confidence', 'n_estimators', 'nan', 'prob_lower', 'prob_upper', 'probability', 'random_state', 'spot', 'spot_strike_ratio', 'strike', 'tte_days', 'tte_years', 'vol']

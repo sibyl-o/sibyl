@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/market_scanner.py
-# hypothesis_version: 6.151.9
-
-['-DIV-', '-PENNANT-', '-SPREAD-', '-TOTAL-', '-WIN-', '-WS-', 'KXMLB', 'active', 'division', 'event_ticker', 'expiry', 'futures', 'game', 'initialized', 'last_price', 'market_type', 'markets', 'moneyline', 'open', 'open_interest', 'over', 'pennant', 'spread', 'status', 'ticker', 'title', 'under', 'unknown', 'unparsed', 'volume', 'win', 'world series', 'yes_ask', 'yes_bid']

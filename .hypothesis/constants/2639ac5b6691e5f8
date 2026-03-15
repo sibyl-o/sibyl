@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/features/pitching.py
-# hypothesis_version: 6.151.9
-
-['away_bullpen_era', 'away_starter_bb9', 'away_starter_era', 'away_starter_fip', 'away_starter_id', 'away_starter_k9', 'away_starter_whip', 'away_team', 'bb9', 'bullpen_era_diff', 'era', 'fip', 'gs', 'home_bullpen_era', 'home_starter_bb9', 'home_starter_era', 'home_starter_fip', 'home_starter_id', 'home_starter_k9', 'home_starter_whip', 'home_team', 'ip', 'ip_per_start', 'k9', 'nan', 'player_id', 'season', 'starter_era_diff', 'starter_fip_diff', 'starter_k9_diff', 'team', 'whiff_pct', 'whip']

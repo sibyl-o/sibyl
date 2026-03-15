@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/log_config.py
-# hypothesis_version: 6.151.9
-
-[1000.0, 1024, 'INFO', 'PIL', 'SIBYL_LOG_FORMAT', 'SIBYL_LOG_LEVEL', 'bind', 'console', 'hpack', 'httpcore', 'httpx', 'info', 'iso', 'json', 'matplotlib', 'numba', 'numpy', 'pandas', 'pretty', 'sibyl.jsonl', 'text', 'urllib3', 'websockets']

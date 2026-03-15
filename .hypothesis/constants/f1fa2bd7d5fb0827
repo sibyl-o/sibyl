@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/mlb/features/platoon.py
-# hypothesis_version: 6.151.9
-
-[0.0, 0.5, 1.0, 'ACTIVE', 'CL', 'L', 'P', 'R', 'RP', 'S', 'SP', 'away_starter_id', 'away_starter_throws', 'away_team', 'bats', 'home_lineup_lhb_pct', 'home_starter_id', 'home_starter_throws', 'home_team', 'nan', 'platoon_advantage', 'player_id', 'position', 'season', 'status', 'team', 'throws']

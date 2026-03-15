@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/weather/parser.py
-# hypothesis_version: 6.151.9
-
-[2000, 'APR', 'AUG', 'DEC', 'FEB', 'FX-', 'JAN', 'JUL', 'JUN', 'KXHIGH', 'KXLOW', 'KXRAIN', 'KXSNOW', 'KXWIND', 'MAR', 'MAY', 'NOV', 'OCT', 'SEP', 'city', 'daily_high', 'daily_low', 'exchange', 'forecastex', 'game_key', 'precipitation', 'snowfall', 'target_date', 'threshold', 'weather', 'wind_speed', 'year']

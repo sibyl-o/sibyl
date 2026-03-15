@@ -1,4 +1,0 @@
-# file: /home/dro/rice/sibyl/src/sibyl/domains/nhl/features/matchup.py
-# hypothesis_version: 6.151.9
-
-[0.0, 1.0, 'FINAL', 'OFF', 'away_conf_win_pct', 'away_div_win_pct', 'away_score', 'away_team', 'game_date', 'game_state', 'h2h_games_played', 'h2h_home_win_pct', 'home_conf_win_pct', 'home_div_win_pct', 'home_score', 'home_team', 'nan', 'same_conference', 'same_division', 'season']
