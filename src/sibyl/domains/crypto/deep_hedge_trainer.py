@@ -405,6 +405,7 @@ class DeepHedgeTrainer:
         )
         feature_means = np.mean(final_features.reshape(-1, input_dim), axis=0)
         feature_stds = np.std(final_features.reshape(-1, input_dim), axis=0)
+        feature_stds = np.maximum(feature_stds, 1e-8)
 
         self.export_weights(
             policy,

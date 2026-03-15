@@ -427,20 +427,33 @@ class FractionalDifferentiator:
     # ------------------------------------------------------------------
 
     def _apply_weights(self, series: np.ndarray, d: float) -> np.ndarray:
-        """Apply frac-diff weights to series (vectorised, NaN-aware).
+        """Apply frac-diff weights to series (vectorised, fast path for clean data).
 
-        Uses fixed-width window; drops the first ``window-1`` values
-        (insufficient history). NaN inputs produce NaN outputs.
+        Assumes *no* NaN values in *series*.  Uses a simple dot product for
+        speed.  The first ``window-1`` entries are set to NaN (insufficient
+        history).
 
         Args:
-            series: Raw 1-D float array, temporally sorted.
+            series: Raw 1-D float array **without NaN**, temporally sorted.
             d: Differencing order.
 
         Returns:
             Array of same length as input. First ``window-1`` entries are NaN.
         """
         weights = self.get_weights(d, self._window)
-        return self._convolve(series, weights)
+        n = len(series)
+        w_len = len(weights)
+        out = np.full(n, np.nan)
+
+        if w_len > n:
+            return out
+
+        start = w_len - 1
+        for t in range(start, n):
+            window_vals = series[t - w_len + 1 : t + 1][::-1]
+            out[t] = float(np.dot(weights, window_vals))
+
+        return out
 
     def _apply_weights_with_nan(self, series: np.ndarray, d: float) -> np.ndarray:
         """Like _apply_weights but returns full-length array with NaN prefix."""

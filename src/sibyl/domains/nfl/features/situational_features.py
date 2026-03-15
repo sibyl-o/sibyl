@@ -146,8 +146,8 @@ class SituationalFeatureExtractor:
         SELECT
             game_id,
             kickoff,
-            EXTRACT(DOW FROM kickoff) as day_of_week,
-            EXTRACT(HOUR FROM kickoff) as kickoff_hour
+            EXTRACT(DOW FROM kickoff AT TIME ZONE 'US/Eastern') as day_of_week,
+            EXTRACT(HOUR FROM kickoff AT TIME ZONE 'US/Eastern') as kickoff_hour
         FROM games
         WHERE game_id = %s;
         """

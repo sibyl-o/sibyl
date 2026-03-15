@@ -8,7 +8,7 @@ Tracks whether confidence intervals are properly calibrated.
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
@@ -376,7 +376,7 @@ class CalibrationTracker:
                             metric.observed_coverage,
                             metric.calibration_error,
                             metric.n_predictions,
-                            datetime.now(),
+                            datetime.now(tz=timezone.utc),
                         ),
                     )
                 except Exception as e:

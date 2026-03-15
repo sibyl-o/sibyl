@@ -673,9 +673,10 @@ class MLBModelTrainer:
                 metrics,
             )
 
-            feature_importance = {
-                f: float(v) for f, v in zip(pruned_features, win_prob_model.feature_importances_)
-            }
+            if win_prob_model is not None:
+                feature_importance = {
+                    f: float(v) for f, v in zip(pruned_features, win_prob_model.feature_importances_)
+                }
 
         # Fit Venn-ABERS on val_cal predictions (never seen during ES)
         pruning_retrained = n_pruned > 0 and len(pruned_features) >= 5

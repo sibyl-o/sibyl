@@ -394,8 +394,10 @@ class EconomicsFeatureExtractor:
                 if hasattr(df["timestamp"].dt, "tz") and df["timestamp"].dt.tz is not None:
                     if ts.tzinfo is None:
                         ts = ts.tz_localize(df["timestamp"].dt.tz)
+                    else:
+                        ts = ts.tz_convert(df["timestamp"].dt.tz)
                 elif ts.tzinfo is not None:
-                    ts = ts.tz_localize(None)
+                    ts = ts.tz_convert("UTC").tz_localize(None)
                 filtered = df[df["timestamp"] <= ts]
                 if len(filtered) >= 60:
                     vals = filtered["value"].iloc[-60:].values.astype(float)

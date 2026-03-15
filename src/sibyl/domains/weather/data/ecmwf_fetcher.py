@@ -123,10 +123,10 @@ class ECMWFFetcher:
             logger.warning("ECMWF fetch failed for %s/%s: %s", city, target_date, exc)
             return ForecastData(city=city, target_date=target_date)
 
-        from datetime import datetime
+        from datetime import datetime, timezone
 
         result = _parse_daily_response(city, target_date, data)
-        result.forecast_date = datetime.now().strftime("%Y-%m-%d")
+        result.forecast_date = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
 
         self._save_cache(result)
         return result

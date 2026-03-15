@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -57,6 +58,7 @@ class MLBDatabase:
         self._user: str = str(cfg["user"])
         self._password: str = str(cfg["password"])
         self._pool: psycopg2.pool.ThreadedConnectionPool | None = None
+        self._pool_lock = threading.Lock()
 
     @property
     def dsn(self) -> str:

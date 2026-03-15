@@ -774,9 +774,9 @@ class EconomicsPredictionModel(PredictionModel):
         p_single = max(0.01, min(0.95, p_single))
 
         # Remaining months in the year (approximate)
-        from datetime import datetime as dt
+        from datetime import datetime as dt, timezone
 
-        now = dt.now()
+        now = dt.now(tz=timezone.utc)
         if year > now.year:
             remaining_months = 12
         else:
