@@ -122,8 +122,13 @@ let get_positions conn =
            |> List.filter_map ~f:(fun pos_json ->
              let open Yojson.Safe.Util in
              let token_id =
-               pos_json |> member "asset" |> to_string_option
-               |> Option.value ~default:""
+               (* Try asset_id first, fall back to asset *)
+               let aid = pos_json |> member "asset_id" |> to_string_option in
+               (match aid with
+                | Some id when not (String.is_empty id) -> id
+                | _ ->
+                  pos_json |> member "asset" |> to_string_option
+                  |> Option.value ~default:"")
              in
              let size_str =
                pos_json |> member "size" |> to_string_option

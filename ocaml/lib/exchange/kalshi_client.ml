@@ -35,7 +35,7 @@ let connect () =
     let demo =
       match Sys.getenv "KALSHI_DEMO" with
       | Some "false" -> false
-      | _ -> true  (* default to demo for safety *)
+      | _ -> false  (* default to production, matching Python *)
     in
     let rest = Kalshi_rest.create ~credentials ~demo () in
     let%bind balance_result = Kalshi_rest.get rest "/portfolio/balance" in
@@ -76,7 +76,7 @@ let order_body (ord : order) : Yojson.Safe.t =
       (* Kalshi has no short selling — buying NO is the equivalent *)
       ("buy", "no", "no_price", 100 - ord.price_cents)
   in
-  `Assoc
+  let base =
     [ "ticker", `String ticker
     ; "action", `String action
     ; "side", `String side_str
@@ -84,6 +84,12 @@ let order_body (ord : order) : Yojson.Safe.t =
     ; "count", `Int ord.quantity
     ; price_field, `Int price_val
     ]
+  in
+  let with_client_id =
+    if String.is_empty ord.id then base
+    else ("client_order_id", `String ord.id) :: base
+  in
+  `Assoc with_client_id
 
 (** Parse Kalshi order status string. *)
 let parse_status = function
@@ -147,9 +153,12 @@ let get_positions conn =
            json |> member "market_positions" |> to_list
            |> List.filter_map ~f:(fun pos_json ->
              let ticker = pos_json |> member "ticker" |> to_string in
-             let position = pos_json |> member "position" |> to_int in
-             if position = 0 then None
+             let raw_position = pos_json |> member "position" |> to_int in
+             if raw_position = 0 then None
              else
+               (* Kalshi: positive = YES, negative = NO.
+                  Mirror Python parse_position: abs(quantity) for NO side. *)
+               let quantity = Int.abs raw_position in
                let exposure =
                  pos_json |> member "market_exposure" |> to_int_option
                  |> Option.value ~default:0
@@ -159,16 +168,14 @@ let get_positions conn =
                  |> Option.value ~default:0
                in
                let avg_price =
-                 if position <> 0
-                 then Float.iround_nearest_exn
-                        (Float.of_int exposure /. Float.of_int (Int.abs position))
-                 else 0
+                 Float.iround_nearest_exn
+                   (Float.of_int exposure /. Float.of_int quantity)
                in
                Some
                  { instrument = Binary { contract_id = ticker
                                        ; domain = "unknown"
                                        ; exchange = Kalshi }
-                 ; quantity = position
+                 ; quantity
                  ; avg_price_cents = avg_price
                  ; unrealized_pnl_cents = 0  (* Kalshi API does not provide mark-to-market; use 0 *)
                  })

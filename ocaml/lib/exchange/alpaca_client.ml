@@ -74,7 +74,8 @@ let order_body (ord : order) : Yojson.Safe.t =
 
 (** Parse Alpaca order status string. *)
 let parse_status = function
-  | "new" | "accepted" | "pending_new" -> Pending
+  | "new" | "pending_new" -> Pending
+  | "accepted" -> Open
   | "partially_filled" -> Partially_filled
   | "filled" -> Filled
   | "done_for_day" | "canceled" | "expired" -> Cancelled
@@ -113,7 +114,7 @@ let cancel_order conn order_id =
   else
     let base_url = Alpaca_auth.trading_url conn.credentials in
     let%bind result = Alpaca_rest.delete conn.rest ~base_url
-      (sprintf "/v2/orders/%s" order_id) in
+      (sprintf "/v2/orders:by_client_order_id?client_order_id=%s" order_id) in
     (match result with
      | Error e -> return (Error e)
      | Ok _ -> return (Ok ()))

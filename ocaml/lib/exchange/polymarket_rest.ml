@@ -95,10 +95,17 @@ let request_with_retry t ~meth ~url ~headers ?body () =
   in
   loop 1 200
 
+(** Strip query parameters from path for signing.
+    Polymarket HMAC signs only the path prefix, not query string. *)
+let sign_path path =
+  match String.lsplit2 path ~on:'?' with
+  | Some (prefix, _) -> prefix
+  | None -> path
+
 (** Authenticated GET to CLOB API. *)
 let get_clob t path =
   let url = sprintf "%s%s" Polymarket_auth.clob_url path in
-  let headers = make_auth_headers t.credentials ~method_:"GET" ~path () in
+  let headers = make_auth_headers t.credentials ~method_:"GET" ~path:(sign_path path) () in
   request_with_retry t ~meth:`GET ~url ~headers ()
 
 (** Authenticated POST to CLOB API. *)
@@ -106,7 +113,7 @@ let post_clob t path ~body =
   let body_str = Yojson.Safe.to_string body in
   let url = sprintf "%s%s" Polymarket_auth.clob_url path in
   let headers =
-    make_auth_headers t.credentials ~method_:"POST" ~path ~body:body_str ()
+    make_auth_headers t.credentials ~method_:"POST" ~path:(sign_path path) ~body:body_str ()
   in
   request_with_retry t ~meth:`POST ~url ~headers ~body ()
 
@@ -115,7 +122,7 @@ let delete_clob t path ~body =
   let body_str = Yojson.Safe.to_string body in
   let url = sprintf "%s%s" Polymarket_auth.clob_url path in
   let headers =
-    make_auth_headers t.credentials ~method_:"DELETE" ~path ~body:body_str ()
+    make_auth_headers t.credentials ~method_:"DELETE" ~path:(sign_path path) ~body:body_str ()
   in
   request_with_retry t ~meth:`DELETE ~url ~headers ~body ()
 
