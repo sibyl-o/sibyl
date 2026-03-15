@@ -12,7 +12,7 @@ Crypto · Economics · NFL · MLB · NHL · Weather · Equities
 
 ## Architecture
 
-Sibyl is a domain-agnostic prediction market trading system supporting multiple prediction domains via a plugin system and multiple exchanges (Kalshi, Polymarket) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing and vol-arb strategies via file-based IPC.
+Sibyl is a domain-agnostic prediction market trading system supporting multiple prediction domains via a plugin system and multiple exchanges (Kalshi, Polymarket, Alpaca, Kraken, IBKR) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing and vol-arb strategies via file-based IPC.
 
 ### System Overview
 
@@ -61,7 +61,7 @@ Seven domains route through a shared plugin architecture. Each domain implements
 | Domain | Parser Patterns | Model | Data Source |
 |--------|----------------|-------|------------|
 | NFL | `KXNFL-*`, `KXSB-*` + 8 more | XGBoost 5-seed ensemble (418 features) | nflfastR → PostgreSQL |
-| Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + Black-Scholes + DirichletStacker (164→31 features) | Binance/Deribit/FRED/CoinMetrics → Parquet |
+| Crypto | `KXBTC*`, `KXETH*` + Polymarket tokens | XGBoost + Black-Scholes + DirichletStacker (197→31 features) | Binance/Deribit/FRED/CoinMetrics → Parquet |
 | Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*` | Rule-based (17 FRED features) | FRED API |
 | MLB | `KXMLB-*` | XGBoost win/spread/total (~80 features) | MLB Stats API → PostgreSQL |
 | NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost win/puck_line/total (~80 features) | NHL Stats API → PostgreSQL |
@@ -76,13 +76,13 @@ Seven domains route through a shared plugin architecture. Each domain implements
 
                   MarketClient (ABC)
                         │
-           ┌────────────┼────────────┬──────────┐
-           ▼            ▼            ▼          ▼
-        Kalshi     Polymarket     Alpaca      Paper
-        Client       Client       Client     Client
-           ·            ·            ·          ·
-        RSA-PSS    HMAC-SHA256   API key    in-memory
-        signing     base64url     auth       no auth
+      ┌─────────┬───────┼───────┬─────────┬────────┬────────┐
+      ▼         ▼       ▼       ▼         ▼        ▼        ▼
+   Kalshi  Polymarket Alpaca  Kraken    IBKR     Paper
+   Client    Client   Client  Client   Client   Client
+      ·         ·       ·       ·         ·        ·
+   RSA-PSS  HMAC-256 API key HMAC-512  Socket  in-memory
+   signing  base64url  auth  nonce auth Gateway  no auth
 
      ─────────────────────────────────────────
      DualExchangeExecutor
@@ -91,6 +91,9 @@ Seven domains route through a shared plugin architecture. Each domain implements
 
      SmartOrderRouter
        price-comparison cross-exchange routing
+
+     MultiVenueRouter
+       N-venue domain-aware routing with APY carry
 ```
 
 ### Strategy Layer
@@ -328,7 +331,7 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
        XGB-1 · XGB-2 · XGB-3 · LGB · CatBoost
                          │
                          ▼
-     DirichletStacker (up to 11 experts)
+     DirichletStacker (up to 12 experts)
        ML Ensemble ···· 5 models voting
        Black-Scholes ·· N(d2) fallback
        OptionsImplied · 4 methods
@@ -339,6 +342,7 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
        Mamba ·········· selective SSM ~300K params
        iTransformer ··· inverted attention ~100K params
        KAN ············ B-spline basis ~150K params
+       WaveNet ········ dilated causal CNN ~200K params
        BayesianExpert · R/Stan posterior integration
                          │
               responsibility-weighted
@@ -482,9 +486,9 @@ The OCaml engine runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`). Py
 
 | Metric | Value |
 |--------|-------|
-| Source files | 70 lib + 69 test |
-| LOC | ~12K lib + ~14K test |
-| Tests | 906 across 67 suites |
+| Source files | 89 lib + 81 test |
+| LOC | ~16K lib + ~18.5K test |
+| Tests | ~1085 across 78 suites |
 | Pricing models | BS, SVI, SABR, Heston, Rough Heston |
 | Risk gates | 8 (vs Python's 6) |
 | Strategies | delta hedge, deep hedger (NN), vol arb, market maker |
@@ -519,7 +523,7 @@ configs/
   paper_crypto_v11.toml    # Production crypto (31 features)
   paper_nfl.toml           # NFL directional
   paper_mlb.toml           # MLB win/spread/total
-  paper_all_domains.toml   # All 6 prediction market domains
+  paper_all_domains.toml   # All 7 prediction market domains
   paper_equities.toml      # Equities via Alpaca
   paper_weather_v1.toml    # Weather bias-corrected
   live_crypto.toml         # Live trading
@@ -527,7 +531,7 @@ configs/
 
 ### Deployment
 
-14 systemd service + timer units manage ingestion, monitoring, paper trading, and live trading.
+27 systemd units (20 services + 7 timers) manage ingestion, monitoring, paper trading, and live trading.
 
 ```
 deploy/systemd/
@@ -544,17 +548,17 @@ See `deploy/README.md` for unit descriptions and bootstrap scripts.
 
 | Metric | Value |
 |--------|-------|
-| Python source | 516 files, ~166K LOC |
-| R scripts | 34 files |
-| SQL/Stan | 3 SQL + 4 Stan |
-| OCaml source | 87 files, ~16K LOC |
-| Unit tests | 11001 Python + 1085 OCaml |
+| Python source | ~619 files, ~194K LOC |
+| R scripts | 39 files |
+| SQL/Stan | 4 SQL + 5 Stan |
+| OCaml source | 89 files, ~16K LOC |
+| Unit tests | 14227 Python + ~1085 OCaml |
 | Integration tests | 205 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) |
-| Research items | 193 (192 implemented, 0 proposed) |
-| Trained models | NFL v3, Crypto v11, Econ Bayesian v3 (production) |
+| Research items | 296 (295 implemented, 1 superseded) |
+| Trained models | NFL v3, Crypto v11, Econ Bayesian v3, Weather v1 (production) |
 | Exchanges | Kalshi, Polymarket, Alpaca, Kraken, IBKR |
-| Systemd units | 20 (15 services + 5 timers) + local dev dashboard |
+| Systemd units | 27 (20 services + 7 timers) + local dev dashboard |
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
 
@@ -704,11 +708,11 @@ sibyl version
 ## Development
 
 ```bash
-uv run pytest tests/ -q                         # Unit tests (7570)
-uv run pytest tests/ -o "addopts=" -q            # Unit + integration (7570 + 83)
+uv run pytest tests/ -q                         # Unit tests (14227)
+uv run pytest tests/ -o "addopts=" -q            # Unit + integration (14227 + 205)
 uv run ruff check src/ tests/                    # Lint
 uv run mypy src/sibyl/ --ignore-missing-imports  # Type check
-cd ocaml && eval $(opam env) && dune test        # OCaml tests (846)
+cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1085)
 ```
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map and [docs/KEY_CLASSES.md](docs/KEY_CLASSES.md) for the full class catalog.
