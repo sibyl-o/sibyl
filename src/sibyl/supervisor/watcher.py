@@ -186,7 +186,10 @@ def _replay_settlements(
         replayed += 1
 
     if replayed > 0:
-        logger.info("Replayed %d new settlements (offset %d -> %d)", replayed, start_offset, len(lines))
+        logger.info(
+            "Replayed %d new settlements (offset %d -> %d)",
+            replayed, start_offset, len(lines),
+        )
 
     return len(lines)
 

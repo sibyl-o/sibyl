@@ -255,7 +255,8 @@ class NHLDatabase:
                             logger.warning(
                                 "NHL execute_many_dicts: skipped bad row (%d errors so far): %s",
                                 errors,
-                                {k: v for k, v in params.items() if k in ("game_id", "player_id", "season")},
+                                {k: v for k, v in params.items()
+                                 if k in ("game_id", "player_id", "season")},
                                 exc_info=True,
                             )
                 conn.commit()

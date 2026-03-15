@@ -743,7 +743,9 @@ class TradeExecutor:
 
         return order
 
-    _TERMINAL_STATUSES = frozenset({OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED})
+    _TERMINAL_STATUSES = frozenset({
+        OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED,
+    })
 
     def _handle_result(self, order: Order, signal: Signal) -> None:
         """Process order result — update stats, track fees, invoke callbacks."""
