@@ -215,11 +215,11 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
                   EXECUTION ALPHA
      ═══════════════════════════════════════════
 
-     FillProbability ····· logistic (7 features)
-     HawkesEstimator ····· self-exciting intensity
+     FillProbability ······ logistic (7 features)
+     HawkesEstimator ······ self-exciting intensity
      ExecutionML ·········· XGBoost order type
      ExecutionTiming ······ liquidity profiling
-     MakerTakerOptimizer · limit vs market decision
+     MakerTakerOptimizer ·· limit vs market decision
      QueuePosition ········ book depth estimation
      AlgoExecution ········ TWAP / VWAP scheduling
      AlmgrenChriss ········ optimal execution schedule
@@ -332,18 +332,18 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
                          │
                          ▼
      DirichletStacker (up to 12 experts)
-       ML Ensemble ···· 5 models voting
-       Black-Scholes ·· N(d2) fallback
-       OptionsImplied · 4 methods
-       TabPFN ········· in-context learning
-       TFT ·······.···· LSTM+attention ~500K params
-       ChronosLite ···· tokenized OHLCV ~67K params
-       PatchTST ······· channel-independent ~200K params
-       Mamba ·········· selective SSM ~300K params
-       iTransformer ··· inverted attention ~100K params
-       KAN ············ B-spline basis ~150K params
-       WaveNet ········ dilated causal CNN ~200K params
-       BayesianExpert · R/Stan posterior integration
+       ML Ensemble ····· 5 models voting
+       Black-Scholes ··· N(d2) fallback
+       OptionsImplied ·· 4 methods
+       TabPFN ·········· in-context learning
+       TFT ·······.····· LSTM+attention ~500K params
+       ChronosLite ····· tokenized OHLCV ~67K params
+       PatchTST ········ channel-independent ~200K params
+       Mamba ··········· selective SSM ~300K params
+       iTransformer ···· inverted attention ~100K params
+       KAN ············· B-spline basis ~150K params
+       WaveNet ········· dilated causal CNN ~200K params
+       BayesianExpert ·· R/Stan posterior integration
                          │
               responsibility-weighted
                          │
