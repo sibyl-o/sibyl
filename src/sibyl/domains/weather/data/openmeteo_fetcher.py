@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -189,7 +189,7 @@ class OpenMeteoFetcher:
             return ForecastData(city=city, target_date=target_date)
 
         result = _parse_daily_response(city, target_date, data)
-        result.forecast_date = datetime.now().strftime("%Y-%m-%d")
+        result.forecast_date = datetime.now(UTC).strftime("%Y-%m-%d")
 
         self._save_cache(result)
         return result

@@ -220,10 +220,9 @@ class DeepHedgeTrainer:
         final_spot = spots[:, -1]
         option_payoff = np.maximum(final_spot - strike, 0.0)
 
-        # Hedge gains from position changes
-        price_changes = np.diff(spots[:, 1:], axis=1)  # (n_paths, n_steps-1)
-        # positions[:, :-1] are the positions held during each price change
-        hedge_gains = np.sum(positions[:, :-1] * price_changes, axis=1)
+        # Hedge gains: position[t] earns from price change spots[t+1] - spots[t]
+        price_changes = spots[:, 1:] - spots[:, :-1]  # (n_paths, n_steps)
+        hedge_gains = np.sum(positions * price_changes, axis=1)
 
         # Transaction costs from position changes
         position_changes = np.abs(np.diff(positions, axis=1))
@@ -353,8 +352,8 @@ class DeepHedgeTrainer:
             final_spot = spots_t[:, -1]
             option_payoff = torch.relu(final_spot - strike)
 
-            price_changes = spots_t[:, 2:] - spots_t[:, 1:-1]
-            hedge_gains = (positions_tensor[:, :-1] * price_changes).sum(dim=1)
+            price_changes = spots_t[:, 1:] - spots_t[:, :-1]  # (n_paths, n_steps)
+            hedge_gains = (positions_tensor * price_changes).sum(dim=1)
 
             pos_changes = torch.abs(torch.diff(positions_tensor, dim=1))
             initial_cost = torch.abs(positions_tensor[:, 0]) * spots_t[:, 1] * cost_bps / 10000.0

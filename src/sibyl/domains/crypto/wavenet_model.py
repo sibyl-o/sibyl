@@ -302,6 +302,9 @@ class WaveNetCryptoModel:
         with torch.no_grad():
             x = torch.from_numpy(X_seq.astype(np.float32))
             x = torch.nan_to_num(x, nan=0.0)
+            # Move data to the same device as the network parameters
+            net_device = next(self._net.parameters()).device
+            x = x.to(net_device)
             probs = self._net(x).squeeze(-1).cpu().numpy()
 
         return float(probs[0]) if single else probs

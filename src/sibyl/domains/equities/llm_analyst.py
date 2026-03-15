@@ -295,7 +295,7 @@ class ClaudeEquityAnalyst:
             if self._budget and not self._budget.can_spend(self.estimated_cost_usd):
                 logger.warning("LLM budget exhausted, heuristic fallback for %s", ticker)
                 analysis = self._analyze_heuristic(ticker, filing_text, news_text, fundamentals)
-            elif not self._cache.record_cost(self.estimated_cost_usd):
+            elif self._cache.would_exceed_budget(self.estimated_cost_usd):
                 logger.warning(
                     "Daily cost budget exceeded, falling back to heuristic for %s",
                     ticker,
@@ -305,6 +305,10 @@ class ClaudeEquityAnalyst:
                 analysis = self._analyze_with_claude(
                     ticker, filing_text, news_text, fundamentals, company_name
                 )
+                # Record cost AFTER successful LLM call (not before) so budget
+                # is not drained when the API call throws an exception.
+                if analysis.used_llm:
+                    self._cache.record_cost(self.estimated_cost_usd)
         else:
             analysis = self._analyze_heuristic(ticker, filing_text, news_text, fundamentals)
 
@@ -312,7 +316,7 @@ class ClaudeEquityAnalyst:
         self._cache.set(ticker, analysis)
         return analysis
 
-    async def analyze_batch(
+    def analyze_batch(
         self,
         stocks: list[dict],
     ) -> dict[str, EquityAnalysis]:
@@ -426,7 +430,11 @@ class ClaudeEquityAnalyst:
             fundamentals_summary=fundamentals_summary[:2000],
         )
         composite_text = self._call_claude(composite_prompt)
-        data = json.loads(composite_text)
+        try:
+            data = json.loads(composite_text)
+        except json.JSONDecodeError:
+            logger.warning("Failed to parse LLM JSON response for %s", ticker)
+            raise
 
         now = datetime.now(UTC).isoformat()
 

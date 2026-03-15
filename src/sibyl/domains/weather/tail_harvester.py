@@ -273,6 +273,18 @@ class EnsembleTailHarvester(TradingStrategy):
         ]
 
     # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def on_settlement(self, contract_id: str, outcome: bool) -> None:
+        """Remove settled contract from open tails tracking."""
+        self._open_tails.discard(contract_id)
+
+    def reset(self) -> None:
+        """Clear all open tail tracking state."""
+        self._open_tails.clear()
+
+    # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
 

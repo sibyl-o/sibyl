@@ -13,7 +13,6 @@ Uses :mod:`pyarrow` / :mod:`pandas` for I/O (both are already Sibyl deps).
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -133,9 +132,10 @@ class EquityAnalysisCache:
         self._cache_dir = Path(self._config.cache_dir)
         self._cache_dir.mkdir(parents=True, exist_ok=True)
 
-        # Daily cost tracking (in-memory, resets with process restart)
+        # Daily cost tracking — uses UTC date for reset so the budget
+        # survives process restarts within the same calendar day.
         self._daily_cost_usd: float = 0.0
-        self._cost_reset_time: float = time.monotonic()
+        self._cost_reset_date: str = datetime.now(UTC).strftime("%Y-%m-%d")
 
     # -- Public API ---------------------------------------------------------
 
@@ -201,12 +201,21 @@ class EquityAnalysisCache:
         """Return tickers with cached analyses (regardless of staleness)."""
         return sorted(p.stem.upper() for p in self._cache_dir.glob("*.parquet"))
 
+    def _maybe_reset_daily_budget(self) -> None:
+        """Reset daily cost if the UTC date has rolled over."""
+        today = datetime.now(UTC).strftime("%Y-%m-%d")
+        if today != self._cost_reset_date:
+            self._daily_cost_usd = 0.0
+            self._cost_reset_date = today
+
+    def would_exceed_budget(self, cost_usd: float) -> bool:
+        """Check whether adding *cost_usd* would exceed the daily budget."""
+        self._maybe_reset_daily_budget()
+        return (self._daily_cost_usd + cost_usd) > self._config.max_daily_cost_usd
+
     def record_cost(self, cost_usd: float) -> bool:
         """Record API cost.  Returns ``False`` if daily budget exceeded."""
-        now = time.monotonic()
-        if now - self._cost_reset_time > 86400:
-            self._daily_cost_usd = 0.0
-            self._cost_reset_time = now
+        self._maybe_reset_daily_budget()
 
         self._daily_cost_usd += cost_usd
         if self._daily_cost_usd > self._config.max_daily_cost_usd:

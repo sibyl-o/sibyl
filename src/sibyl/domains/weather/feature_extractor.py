@@ -400,7 +400,6 @@ class WeatherFeatureExtractor:
                 abs(ec_high - gfs_high) if ec_high is not None and not math.isnan(gfs_high) else nan
             )
             # Ensemble vs deterministic: abs(ensemble_mean - deterministic)
-            ens_mean = features.get("ensemble_temp_std", nan)
             if ensemble is not None:
                 ens_mean_val = getattr(ensemble, "temp_high_mean", None)
                 if ens_mean_val is not None and not math.isnan(gfs_high):

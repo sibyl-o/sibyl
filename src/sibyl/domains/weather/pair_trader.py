@@ -268,6 +268,18 @@ class CrossCityPairTrader(TradingStrategy):
         )
         return [signal]
 
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def on_settlement(self, contract_id: str, outcome: bool) -> None:
+        """Remove settled contract from open pairs tracking."""
+        self._open_pairs.discard(contract_id)
+
+    def reset(self) -> None:
+        """Clear all open pair tracking state."""
+        self._open_pairs.clear()
+
 
 def _get_market_price(md: MarketData) -> int | None:
     """Extract market price from MarketData."""

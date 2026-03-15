@@ -209,6 +209,11 @@ class CryptoPredictionModel(PredictionModel):
                     from sibyl.learning.dirichlet_stacker import DirichletStacker
 
                     self._stacker = DirichletStacker.load(stacker_path)
+                    # Apply directional discount to ChronosLite — it trains on
+                    # 1-bar forward return (momentum proxy), not settlement.
+                    _DIRECTIONAL_DISCOUNT = 0.5
+                    if "chronos_lite" in self._stacker._alphas:
+                        self._stacker._alphas["chronos_lite"] *= _DIRECTIONAL_DISCOUNT
                     logger.info("Dirichlet stacker loaded from %s", stacker_path)
                 else:
                     self._stacker = None

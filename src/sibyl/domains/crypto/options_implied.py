@@ -206,12 +206,15 @@ class OptionsImpliedCalculator:
         if spot <= 0 or strike <= 0 or expiry_hours <= 0 or iv <= 0:
             return None
 
-        sigma_event = iv * math.sqrt(expiry_hours / self._hours_per_year)
+        T = expiry_hours / self._hours_per_year
+        sigma_event = iv * math.sqrt(T)
         if sigma_event <= 0:
             return None
 
+        # TODO: Accept risk-free rate as parameter once a yield source is wired in.
+        r = 0.0
         log_ratio = math.log(spot / strike)
-        d2 = (log_ratio - 0.5 * sigma_event * sigma_event) / sigma_event
+        d2 = (log_ratio + (r - 0.5 * iv * iv) * T) / sigma_event
 
         prob = _normal_cdf(d2)
         return max(0.01, min(0.99, prob))
@@ -247,9 +250,10 @@ class OptionsImpliedCalculator:
         if tau <= 0:
             return None
 
-        # Check monotonicity: call prices should decrease with strike
+        # Check monotonicity: call prices should decrease (or be equal for
+        # deep OTM options) with increasing strike.
         for i in range(1, len(call_prices)):
-            if call_prices[i] >= call_prices[i - 1]:
+            if call_prices[i] > call_prices[i - 1]:
                 return None
 
         discount_factor = math.exp(rate * tau)

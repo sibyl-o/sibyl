@@ -251,18 +251,9 @@ class BAWPricer:
 
             sqrt_T = math.sqrt(T)
             d2 = (math.log(S / target) + (self._r - 0.5 * sigma**2) * T) / (sigma * sqrt_T)
-            euro_prob = _norm_cdf(d2)
+            prob = _norm_cdf(d2)
 
-            # Adjust for early exercise premium
-            if result.european_price > 1e-10:
-                premium_ratio = result.american_price / result.european_price
-                # The premium ratio > 1 implies higher probability
-                # Scale conservatively
-                adj_prob = euro_prob * min(premium_ratio, 1.5)
-            else:
-                adj_prob = euro_prob
-
-            return max(0.01, min(0.99, adj_prob))
+            return max(0.01, min(0.99, prob))
 
         except Exception:
             logger.debug("BAW implied probability failed", exc_info=True)

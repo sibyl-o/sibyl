@@ -398,36 +398,12 @@ class CryptoModelTrainer:
             except Exception:
                 logger.warning("Denoising failed, continuing with raw features", exc_info=True)
 
-        # Optional: Tail-GAN augmentation (synthetic tail-risk samples)
-        if use_tail_augmentation:
-            with log_timing(logger, "tail_augmentation"):
-                try:
-                    from sibyl.domains.shared.tail_gan import TailGAN
-
-                    n_augment = max(10, int(len(X_train) * tail_augmentation_ratio))
-                    gan = TailGAN(n_epochs=200, random_state=42)
-                    gan.fit(X_train, y_train, tail_quantile=0.05)
-                    X_syn, y_syn = gan.generate(n_augment)
-                    X_train = np.vstack([X_train, X_syn])
-                    y_train = np.concatenate([y_train, y_syn])
-                    # Extend weights: synthetic samples get median weight
-                    syn_weight = float(np.median(weights))
-                    weights = np.concatenate([weights, np.full(n_augment, syn_weight)])
-                    logger.info(
-                        "TailGAN augmentation: +%d synthetic samples (%.1f%% of training)",
-                        n_augment,
-                        tail_augmentation_ratio * 100,
-                    )
-                    # Save GAN for reproducibility
-                    gan.save(str(Path(self._output_dir) / "tail_gan"))
-                except ImportError:
-                    logger.warning("TailGAN requires torch. Install: pip install 'sibyl[deep]'")
-                except Exception:
-                    logger.warning("TailGAN augmentation failed, continuing without", exc_info=True)
-
         # Optional: Fractional differencing (De Prado AFML Ch.5).
         # Applied to both train and val sets (same d values fitted on train).
         # See docstring for design rationale (training-time only).
+        # NOTE: Frac-diff MUST run before tail augmentation so that the
+        # valid_mask (which drops NaN warmup rows) is applied to the
+        # original training data, not to synthetic augmented rows.
         frac_diff_model = None
         if use_frac_diff:
             with log_timing(logger, "fractional_differencing"):
@@ -479,6 +455,35 @@ class CryptoModelTrainer:
                         "Fractional differencing failed, continuing with raw features",
                         exc_info=True,
                     )
+
+        # Optional: Tail-GAN augmentation (synthetic tail-risk samples)
+        # Runs AFTER frac-diff so that valid_mask is correctly aligned with
+        # original training data and synthetic rows are appended post-filter.
+        if use_tail_augmentation:
+            with log_timing(logger, "tail_augmentation"):
+                try:
+                    from sibyl.domains.shared.tail_gan import TailGAN
+
+                    n_augment = max(10, int(len(X_train) * tail_augmentation_ratio))
+                    gan = TailGAN(n_epochs=200, random_state=42)
+                    gan.fit(X_train, y_train, tail_quantile=0.05)
+                    X_syn, y_syn = gan.generate(n_augment)
+                    X_train = np.vstack([X_train, X_syn])
+                    y_train = np.concatenate([y_train, y_syn])
+                    # Extend weights: synthetic samples get median weight
+                    syn_weight = float(np.median(weights))
+                    weights = np.concatenate([weights, np.full(n_augment, syn_weight)])
+                    logger.info(
+                        "TailGAN augmentation: +%d synthetic samples (%.1f%% of training)",
+                        n_augment,
+                        tail_augmentation_ratio * 100,
+                    )
+                    # Save GAN for reproducibility
+                    gan.save(str(Path(self._output_dir) / "tail_gan"))
+                except ImportError:
+                    logger.warning("TailGAN requires torch. Install: pip install 'sibyl[deep]'")
+                except Exception:
+                    logger.warning("TailGAN augmentation failed, continuing without", exc_info=True)
 
         # Hyperparameter selection
         base_params = _TEST_PARAMS if _TESTING else _DEFAULT_PARAMS
@@ -672,7 +677,18 @@ class CryptoModelTrainer:
                         metric=perm_metric, n_repeats=5, threshold=0.0
                     )
                     perm_X = pd.DataFrame(X_val_cal_prune, columns=feature_cols)
-                    perm_y = val_cal_prune_df["label"].values
+                    # Use the same target transform as training. For edge_class
+                    # mode, y should be the binary mispricing indicator; for
+                    # edge_residual, y should be label - bs_prob.
+                    if target_mode == "edge_class" and "bs_prob" in val_cal_prune_df.columns:
+                        _bs_perm = val_cal_prune_df["bs_prob"].values
+                        _res_perm = val_cal_prune_df["label"].values.astype(np.float64) - _bs_perm
+                        perm_y = (np.abs(_res_perm) > 0.15).astype(np.int32)
+                    elif target_mode == "edge_residual" and "bs_prob" in val_cal_prune_df.columns:
+                        _bs_perm = val_cal_prune_df["bs_prob"].values
+                        perm_y = val_cal_prune_df["label"].values.astype(np.float64) - _bs_perm
+                    else:
+                        perm_y = val_cal_prune_df["label"].values
                     perm_selected = perm_selector.select(model, perm_X, perm_y)
                     if len(perm_selected) >= 5:
                         pruned_features = [
@@ -1207,6 +1223,13 @@ class CryptoModelTrainer:
                     from sibyl.domains.crypto.chronos_lite import ChronosLiteTrainer
 
                     chronos_trainer = ChronosLiteTrainer()
+                    # NOTE: ChronosLite trains on 1-bar forward return, not contract
+                    # settlement. It is a directional signal (price momentum) expert,
+                    # not settlement-aligned like the ML/BS experts. This mismatch
+                    # is intentional — the DirichletStacker learns to down-weight it
+                    # when momentum diverges from settlement outcomes. We apply a
+                    # directional_discount (0.5) to the stacker's initial alpha to
+                    # reflect lower a priori confidence in this proxy target.
                     # ChronosLite needs raw OHLCV, not extracted features.
                     # Build aligned OHLCV+label from both assets' price data.
                     _ohlcv_frames = []
