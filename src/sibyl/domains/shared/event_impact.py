@@ -18,9 +18,13 @@ from dataclasses import dataclass
 logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
+@dataclass
 class EventRecord:
-    """Immutable record of a detected event and its measured impacts."""
+    """Record of a detected event and its measured impacts.
+
+    Not frozen because ``impacts`` is intentionally mutated as measurement
+    horizons elapse (see ``EventImpactTracker.update_pending_impacts``).
+    """
 
     event_id: str
     text: str

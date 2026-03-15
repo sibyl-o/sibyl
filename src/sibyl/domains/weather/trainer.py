@@ -635,9 +635,9 @@ class WeatherModelTrainer:
         if progress_cb:
             progress_cb("Pruned features", 0.6)
 
-        # Evaluate
+        # Evaluate on early-stopping split only (X_val_cal reserved for calibration)
         metrics: dict[str, Any] = {}
-        self._evaluate_model(model, X_val[feature_names], y_val, metrics)
+        self._evaluate_model(model, X_val_es[feature_names], y_val_es, metrics)
 
         # Calibration
         y_cal_proba = model.predict_proba(

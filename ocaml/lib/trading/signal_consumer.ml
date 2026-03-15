@@ -9,13 +9,21 @@ open Sibyl_contract.Instrument
 
 type t =
   { bridge : Sibyl_ipc.Bridge.t
-  ; mutable last_processed : string option  (** ISO8601 of last consumed signal *)
+  ; mutable last_processed : Time_ns.t option  (** Parsed time of last consumed signal *)
   ; default_quantity : int
   ; max_quantity : int
   }
 
 let create bridge ~default_quantity ~max_quantity =
   { bridge; last_processed = None; default_quantity; max_quantity }
+
+(** Parse an ISO8601 timestamp string to Time_ns.
+    Falls back to epoch on parse failure so stale signals are skipped. *)
+let parse_timestamp (s : string) : Time_ns.t =
+  try Time_ns.of_string_with_utc_offset s
+  with _ ->
+    try Time_ns.of_string_with_utc_offset (s ^ "+00:00")
+    with _ -> Time_ns.epoch
 
 (** Extract underlying from an instrument string like "BTC-PERPETUAL" → "BTC". *)
 let extract_underlying (s : string) : string =
@@ -63,12 +71,13 @@ let consume t ~(instruments : instrument list) ~(orderbooks : orderbook list)
   | Ok (Some queue) ->
     let signals =
       List.filter_map queue.signals ~f:(fun (ml_sig : Sibyl_ipc.Message.ml_signal) ->
-        (* Skip if already processed *)
+        (* Skip if already processed -- compare parsed times, not strings *)
+        let sig_time = parse_timestamp ml_sig.created_at in
         let dominated =
           match t.last_processed with
           | None -> false
-          | Some last_ts ->
-            String.(ml_sig.created_at <= last_ts)
+          | Some last_t ->
+            Time_ns.( <= ) sig_time last_t
         in
         if dominated then None
         else
@@ -95,10 +104,17 @@ let consume t ~(instruments : instrument list) ~(orderbooks : orderbook list)
                                        ml_sig.source ml_sig.confidence ml_sig.regime
                                  })
     in
-    (* Track latest timestamp *)
-    (match List.last queue.signals with
-     | Some last -> t.last_processed <- Some last.created_at
-     | None -> ());
+    (* Track max timestamp seen -- not just last element, in case signals
+       arrive out of order. *)
+    let max_ts =
+      List.fold queue.signals ~init:t.last_processed
+        ~f:(fun acc (sig_ : Sibyl_ipc.Message.ml_signal) ->
+          let ts = parse_timestamp sig_.created_at in
+          match acc with
+          | None -> Some ts
+          | Some prev -> if Time_ns.( > ) ts prev then Some ts else acc)
+    in
+    t.last_processed <- max_ts;
     signals
 
 (** Clear the signal queue after successful execution. *)

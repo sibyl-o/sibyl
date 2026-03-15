@@ -355,6 +355,10 @@ let price_monte_carlo
     if config.use_antithetic then begin
       let anti_path =
         match model with
+        | GBM { vol; _ } when Float.(Float.abs vol < 1e-12) ->
+          (* vol ~ 0: drift-only path, return intrinsic — skip antithetic
+             to avoid division by zero in z = (log_ret - drift) / (vol * sqrt(dt)) *)
+          simulate_gbm_path ~spot ~vol ~rate ~dt ~n_steps:config.n_steps rng
         | GBM { vol; rate } ->
           (* Reconstruct increments from path and negate *)
           let increments = Array.create ~len:config.n_steps 0.0 in

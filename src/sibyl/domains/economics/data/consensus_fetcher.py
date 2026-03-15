@@ -379,9 +379,7 @@ class ConsensusFetcher:
         """
         cached = self._check_cache("_treasury")
         if cached is not None:
-            # Re-use cache mechanism — store as ConsensusEstimate is awkward,
-            # so use a separate pattern via the underlying dict.
-            return getattr(cached, "_treasury_data", None)
+            return cached
 
         if not _HAS_HTTPX:
             return None
@@ -417,7 +415,10 @@ class ConsensusFetcher:
                 if val is not None:
                     result[our_key] = float(val)
 
-            return result if result else None
+            if result:
+                self._set_cache("_treasury", result)
+                return result
+            return None
         except Exception:
             logger.warning("FMP treasury fetch failed", exc_info=True)
             return None

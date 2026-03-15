@@ -99,6 +99,8 @@ let occ_symbol_of_option (o : option_spec) : string =
   let dy = Date.day o.expiry in
   let ot = match o.option_type with Call -> 'C' | Put -> 'P' in
   let strike_x1000 = o.strike_cents * 10 in
+  if strike_x1000 < 0 || strike_x1000 > 99999999
+  then failwith (sprintf "Strike %d cents overflows 8-digit OCC field (max $99999.999)" o.strike_cents);
   sprintf "%s%02d%02d%02d%c%08d" ticker yr mo dy ot strike_x1000
 
 (** Parse an equity ticker into a Future instrument for hedging.

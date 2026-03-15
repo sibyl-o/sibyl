@@ -45,9 +45,13 @@ let connect () =
         Some Deribit_auth.{ client_id = id; client_secret = secret }
       | _ -> None
     in
+    (* WARNING: hardcoded fallback prices for BTC/ETH. These are only used
+       until real ticker prices arrive via subscription. If the ticker
+       subscription fails, these stale values will cause incorrect
+       USD conversions. Monitor logs for "using fallback price" warnings. *)
     let price_conv =
       Deribit_price.create
-        ~btc_usd_cents:9_500_000  (* default; updated via ticker *)
+        ~btc_usd_cents:9_500_000  (* fallback; updated via ticker *)
         ~eth_usd_cents:350_000
     in
     let conn =
@@ -60,6 +64,8 @@ let connect () =
       ; auth_failed_on_reconnect = false
       }
     in
+    (* Shared mutable ref so refresh loop and reconnect handler stay in sync *)
+    let token_ref = ref None in
     (* Authenticate if credentials available *)
     let%bind () =
       match credentials with
@@ -69,8 +75,9 @@ let connect () =
         (match auth_result with
          | Ok tok ->
            conn.token <- Some tok;
-           let token_ref = ref tok in
-           Deribit_auth.start_refresh_loop ws creds token_ref;
+           let tr = ref tok in
+           token_ref := Some tr;
+           Deribit_auth.start_refresh_loop ws creds tr;
            return ()
          | Error _ -> return ())
     in
@@ -83,6 +90,13 @@ let connect () =
         (match auth_result with
          | Ok tok ->
            conn.token <- Some tok;
+           (* Update the shared token_ref so refresh loop picks up new token *)
+           (match !token_ref with
+            | Some tr -> tr := tok
+            | None ->
+              let tr = ref tok in
+              token_ref := Some tr;
+              Deribit_auth.start_refresh_loop ws creds tr);
            conn.auth_failed_on_reconnect <- false;
            return ()
          | Error _e ->

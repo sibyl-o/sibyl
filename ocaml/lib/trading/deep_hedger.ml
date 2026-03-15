@@ -143,7 +143,8 @@ let create (config : config) ~(positions : position list) ~(spot_price : float) 
   ; config
   ; spot_price
   ; initial_spot = spot_price
-  ; last_hedge_time = Time_ns.epoch
+  ; last_hedge_time = Time_ns.now ()  (* init to now, not epoch, to avoid
+      huge elapsed time on first nn_on_tick TTE decay calculation *)
   ; feature_window = []
   ; nn
   ; normalizer

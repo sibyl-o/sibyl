@@ -337,16 +337,22 @@ class TestTurnoverLuck:
     def test_turnover_luck_fumble_recovery_regression(
         self, extractor: PlayFeatureExtractor, mock_db: MagicMock
     ) -> None:
-        """Test fumble recovery rate computation."""
-        # Mock fumble data: team recovered 80% of fumbles (lucky)
-        mock_db.fetch_one.return_value = (10, 8)  # (total, recovered)
+        """Test fumble recovery rate is computed from play-by-play data."""
+        # Mock _get_recent_game_ids to return game IDs
+        extractor._get_recent_game_ids = MagicMock(return_value=["2024_01_KC_BUF"])
 
-        # This would be in a helper method for fumble recovery
-        # For now, check that defaults are reasonable
+        # Mock fetch_all for turnover query — 3 games so we pass the < 3 check
+        mock_db.fetch_all.return_value = [(1, 2), (2, 1), (1, 3)]
+
+        # Mock fetch_one for fumble recovery query:
+        # (team_recoveries=8, total_fumbles=10) => 80% recovery rate (lucky)
+        mock_db.fetch_one.return_value = (8, 10)
+
         features = extractor.extract_turnover_luck("KC", "BUF", 2024, 2)
 
-        # Expected fumble recovery rate defaults to 0.50 (50/50 coin flip)
-        assert features["home_fumble_recovery_rate_l5"] == 0.50
+        # 80% recovery rate vs 50% expected => 0.3 luck
+        assert features["home_fumble_recovery_rate_l5"] == 0.8
+        assert features["home_fumble_recovery_luck"] == 0.3
 
     def test_turnover_luck_count(self, extractor: PlayFeatureExtractor, mock_db: MagicMock) -> None:
         """Test turnover luck features returns expected number of features."""

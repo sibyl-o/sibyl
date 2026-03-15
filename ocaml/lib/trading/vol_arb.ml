@@ -281,6 +281,25 @@ let generate_signals
                     if price_cents > 0
                     then (
                       let qty = 1 in
+                      (* Check that we have capacity for both entry AND hedge
+                         before emitting either, to avoid naked delta exposure *)
+                      let needs_slots = 1 in  (* entry uses 1 slot *)
+                      let hedge_slots =
+                        let delta =
+                          option_delta ~spot ~strike ~tte ~vol:iv ~rate:cfg.rate
+                            ~option_type:o.option_type
+                        in
+                        let hedge_qty_f =
+                          Float.abs delta *. Float.of_int qty
+                        in
+                        let hedge_qty =
+                          Float.to_int (Float.round_up hedge_qty_f)
+                        in
+                        if hedge_qty > 0 then 1 else 0
+                      in
+                      if !count + needs_slots + hedge_slots > cfg.max_lots
+                      then ()  (* Skip: not enough capacity for entry + hedge *)
+                      else (
                       signals :=
                         { Strategy_intf.instrument = ob.instrument
                         ; side = entry_side
@@ -294,46 +313,45 @@ let generate_signals
                         }
                         :: !signals;
                       Int.incr count;
-                      (* Delta hedge leg *)
-                      if !count < cfg.max_lots
+                      (* Delta hedge leg — capacity already checked above *)
+                      let delta =
+                        option_delta ~spot ~strike ~tte ~vol:iv ~rate:cfg.rate
+                          ~option_type:o.option_type
+                      in
+                      let hedge_qty_f =
+                        Float.abs delta *. Float.of_int qty
+                      in
+                      let hedge_qty =
+                        Float.to_int (Float.round_up hedge_qty_f)
+                      in
+                      if hedge_qty > 0
                       then (
-                        let delta =
-                          option_delta ~spot ~strike ~tte ~vol:iv ~rate:cfg.rate
-                            ~option_type:o.option_type
+                        let hedge_side =
+                          match entry_side with
+                          | Buy -> (* long option → positive delta → sell hedge *)
+                            if Float.(delta > 0.0) then Sell else Buy
+                          | Sell -> (* short option → negative delta → buy hedge *)
+                            if Float.(delta > 0.0) then Buy else Sell
                         in
-                        let hedge_qty_f =
-                          Float.abs delta *. Float.of_int qty
-                        in
-                        let hedge_qty =
-                          Float.to_int (Float.round_up hedge_qty_f)
-                        in
-                        if hedge_qty > 0
-                        then (
-                          let hedge_side =
-                            match entry_side with
-                            | Buy -> (* long option → positive delta → sell hedge *)
-                              if Float.(delta > 0.0) then Sell else Buy
-                            | Sell -> (* short option → negative delta → buy hedge *)
-                              if Float.(delta > 0.0) then Buy else Sell
-                          in
-                          signals :=
-                            { Strategy_intf.instrument = cfg.instrument
-                            ; side = hedge_side
-                            ; price_cents =
-                                (* Use spot as hedge price estimate *)
-                                Float.to_int (spot *. 100.0)
-                            ; quantity = hedge_qty
-                            ; reason =
-                                sprintf "vol_arb_hedge: delta=%.4f, %s %d"
-                                  delta
-                                  (match hedge_side with
-                                   | Buy -> "BUY"
-                                   | Sell -> "SELL")
-                                  hedge_qty
-                            }
-                            :: !signals;
-                          Int.incr count))))
-                  else ()))
+                        signals :=
+                          { Strategy_intf.instrument = cfg.instrument
+                          ; side = hedge_side
+                          ; price_cents =
+                              (* Use spot as hedge price estimate *)
+                              Float.to_int (spot *. 100.0)
+                          ; quantity = hedge_qty
+                          ; reason =
+                              sprintf "vol_arb_hedge: delta=%.4f, %s %d"
+                                delta
+                                (match hedge_side with
+                                 | Buy -> "BUY"
+                                 | Sell -> "SELL")
+                                hedge_qty
+                          }
+                          :: !signals;
+                        Int.incr count)))
+                  else ())))
+
         | _ -> ());
     List.rev !signals
 

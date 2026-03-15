@@ -115,9 +115,9 @@ let execute_single
       >>= function
       | `Done (k, p) -> return (k, p)
       | `Timeout ->
-        (* On timeout, cancel any open orders on both exchanges *)
-        let _ = kalshi_cancel k_order.id in
-        let _ = poly_cancel p_order.id in
+        (* On timeout, cancel any open orders on both exchanges and await results *)
+        let%bind _k_cancel = kalshi_cancel k_order.id in
+        let%bind _p_cancel = poly_cancel p_order.id in
         return (Error "Kalshi leg timeout", Error "Polymarket leg timeout")
     in
     match k_result, p_result with
@@ -131,7 +131,7 @@ let execute_single
              ; status = `Both_filled }
     | Ok k_fill, Error _p_err ->
       (* Kalshi filled, Poly failed — cancel Kalshi *)
-      let _ = kalshi_cancel k_fill.id in
+      let%bind _k_cancel = kalshi_cancel k_fill.id in
       return { pair_id = opp.pair_id
              ; kalshi_order_id = Some k_fill.id
              ; poly_order_id = None
@@ -139,7 +139,7 @@ let execute_single
              ; status = `Partial }
     | Error _k_err, Ok p_fill ->
       (* Poly filled, Kalshi failed — cancel Poly *)
-      let _ = poly_cancel p_fill.id in
+      let%bind _p_cancel = poly_cancel p_fill.id in
       return { pair_id = opp.pair_id
              ; kalshi_order_id = None
              ; poly_order_id = Some p_fill.id

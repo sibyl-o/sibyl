@@ -50,6 +50,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; mutable running : bool
     ; mutable pending_slices : pending_slice list
     ; mutable last_regime : Regime.regime_state option
+    ; mutable local_positions : position list  (** Locally tracked positions for reconciliation *)
     }
 
   (** Create initial state from a connection. *)
@@ -60,6 +61,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     ; running = true
     ; pending_slices = []
     ; last_regime = None
+    ; local_positions = []
     }
 
   (** Execute a single signal by placing an order. *)
@@ -736,8 +738,10 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
             let%bind pos_res = E.get_positions state.conn in
             let exchange_positions = match pos_res with Ok p -> p | Error _ -> [] in
             let mismatches =
-              Reconciliation.reconcile ~local:exchange_positions ~exchange:exchange_positions
+              Reconciliation.reconcile ~local:state.local_positions ~exchange:exchange_positions
             in
+            (* Update local positions from exchange after reconciliation *)
+            state.local_positions <- exchange_positions;
             if not (List.is_empty mismatches) then begin
               let fixes =
                 Reconciliation.report_and_fix ~mismatches ~flatten:rc.flatten_mismatches

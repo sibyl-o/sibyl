@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -37,7 +38,7 @@ class DeviceManager:
     """Singleton GPU device selector. Single source of truth for all DL modules."""
 
     _instance: ClassVar[DeviceManager | None] = None
-    _lock_init: ClassVar[bool] = False
+    _lock: ClassVar[threading.Lock] = threading.Lock()
 
     def __init__(self, config: DeviceConfig | None = None) -> None:
         self._config = config or DeviceConfig()
@@ -46,15 +47,18 @@ class DeviceManager:
 
     @classmethod
     def get(cls, config: DeviceConfig | None = None) -> DeviceManager:
-        """Get or create the singleton instance."""
+        """Get or create the singleton instance (thread-safe)."""
         if cls._instance is None:
-            cls._instance = cls(config)
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = cls(config)
         return cls._instance
 
     @classmethod
     def reset(cls) -> None:
         """Reset singleton (for testing)."""
-        cls._instance = None
+        with cls._lock:
+            cls._instance = None
 
     def select_device(self, memory_required_mb: int = 0) -> Any:
         """Select the best available device.

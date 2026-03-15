@@ -147,9 +147,14 @@ let on_tick (state : state) (ob : orderbook) : Strategy_intf.signal list * state
       List.fold state.portfolio.positions ~init:0.0 ~f:(fun acc pg ->
         let pos = pg.position in
         match pos.instrument with
-        | Option { strike_cents; _ } ->
+        | Option { strike_cents; expiry; _ } ->
           let strike = Float.of_int strike_cents /. 100.0 in
-          let tau = 30.0 /. 365.0 in  (* approximate; real value from expiry *)
+          let today = Date.today ~zone:Time_float.Zone.utc in
+          let days_to_expiry = Date.diff expiry today in
+          let tau =
+            if days_to_expiry <= 0 then 1.0 /. 365.0  (* floor: 1 day *)
+            else Float.of_int days_to_expiry /. 365.0
+          in
           let adj_delta = skew_adjusted_delta
             ~bs_delta:pg.greeks.delta ~vega:pg.greeks.vega
             ~spot:state.spot_price ~svi ~strike ~tau in

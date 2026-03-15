@@ -98,7 +98,9 @@ let minimize ~f ~x0 ?(max_iter = 1000) ?(tol = 1e-8) () =
   let gamma = 2.0 in
   let rho = 0.5 in
   let sigma_coeff = 0.5 in
+  let converged = ref false in
   for _ = 1 to max_iter do
+    if not !converged then begin
     (* Sort by function value *)
     let order =
       Array.init (n + 1) ~f:Fn.id
@@ -110,7 +112,7 @@ let minimize ~f ~x0 ?(max_iter = 1000) ?(tol = 1e-8) () =
     let second_worst_i = order.(n - 1) in
     (* Check convergence: range of values *)
     let range = Float.abs (values.(worst_i) -. values.(best_i)) in
-    if Float.(range < tol) then ()
+    if Float.(range < tol) then converged := true
     else (
       (* Compute centroid of all points except worst *)
       Array.fill centroid ~pos:0 ~len:n 0.0;
@@ -166,6 +168,7 @@ let minimize ~f ~x0 ?(max_iter = 1000) ?(tol = 1e-8) () =
             done;
             values.(idx) <- f simplex.(idx)
           done))
+    end
   done;
   (* Return best point *)
   let best =

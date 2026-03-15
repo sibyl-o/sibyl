@@ -156,7 +156,9 @@ class PostTradeTCA:
         self._submissions: dict[str, SubmissionSnapshot] = {}
         self._fill_prices: dict[str, tuple[int, str]] = {}  # → (price, side)
         self._history: deque[TCAResult] = deque(maxlen=self._config.max_history)
-        self._adverse: list[AdverseSelectionMeasure] = []
+        self._adverse: deque[AdverseSelectionMeasure] = deque(
+            maxlen=self._config.max_history * 10,
+        )
 
     @property
     def n_fills(self) -> int:

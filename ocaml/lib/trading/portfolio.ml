@@ -114,10 +114,28 @@ let apply_fill (t : t) (fill : fill) ~(spot_price : float) ~(rate : float) : t =
         if String.equal pk key
         then (
           found := true;
+          let old_qty = pg.position.quantity in
+          let new_total = old_qty + signed_qty in
+          let increasing =
+            (old_qty >= 0 && signed_qty > 0) || (old_qty <= 0 && signed_qty < 0)
+          in
+          let new_avg =
+            if increasing then
+              let abs_old = Float.abs (Float.of_int old_qty) in
+              let abs_new = Float.of_int (abs signed_qty) in
+              if Float.(abs_old +. abs_new > 0.0)
+              then Float.to_int (Float.round_nearest
+                     ((Float.of_int pg.position.avg_price_cents *. abs_old
+                       +. Float.of_int fill.price_cents *. abs_new)
+                      /. (abs_old +. abs_new)))
+              else fill.price_cents
+            else
+              pg.position.avg_price_cents
+          in
           let new_pos =
             { pg.position with
-              quantity = pg.position.quantity + signed_qty
-            ; avg_price_cents = fill.price_cents
+              quantity = new_total
+            ; avg_price_cents = new_avg
             }
           in
           new_pos)

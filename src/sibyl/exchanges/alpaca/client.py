@@ -182,9 +182,11 @@ class AlpacaClient(MarketClient):
         # Rate limiter
         self._limiter = _TokenBucket(DEFAULT_RATE_PER_SEC)
 
-        # Lazy-initialized httpx clients
+        # Lazy-initialized httpx clients (protected by asyncio.Lock)
         self._http: httpx.AsyncClient | None = None
         self._data_http: httpx.AsyncClient | None = None
+        self._http_lock = asyncio.Lock()
+        self._data_http_lock = asyncio.Lock()
 
         # Track order strategy names (not stored in Alpaca)
         self._order_strategies: dict[str, str] = {}
@@ -198,23 +200,27 @@ class AlpacaClient(MarketClient):
     async def _client(self) -> httpx.AsyncClient:
         """Lazy-init httpx client for trading API."""
         if self._http is None:
-            self._http = httpx.AsyncClient(
-                base_url=self._auth.base_url,
-                headers=self._auth.headers(),
-                timeout=httpx.Timeout(self._timeout_seconds),
-                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
-            )
+            async with self._http_lock:
+                if self._http is None:
+                    self._http = httpx.AsyncClient(
+                        base_url=self._auth.base_url,
+                        headers=self._auth.headers(),
+                        timeout=httpx.Timeout(self._timeout_seconds),
+                        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+                    )
         return self._http
 
     async def _data_client(self) -> httpx.AsyncClient:
         """Lazy-init httpx client for market data API."""
         if self._data_http is None:
-            self._data_http = httpx.AsyncClient(
-                base_url=self._auth.data_url,
-                headers=self._auth.headers(),
-                timeout=httpx.Timeout(self._timeout_seconds),
-                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
-            )
+            async with self._data_http_lock:
+                if self._data_http is None:
+                    self._data_http = httpx.AsyncClient(
+                        base_url=self._auth.data_url,
+                        headers=self._auth.headers(),
+                        timeout=httpx.Timeout(self._timeout_seconds),
+                        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+                    )
         return self._data_http
 
     # -------------------------------------------------------------------

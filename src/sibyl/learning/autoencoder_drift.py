@@ -271,17 +271,23 @@ class AutoencoderDriftDetector:
 
     # -- Internal ---------------------------------------------------------
 
-    def _forward(self, X: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
+    def _forward(
+        self, X: np.ndarray,
+    ) -> tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]:
         """Forward pass through the autoencoder.
 
-        Returns (output, list_of_pre_activation_inputs_per_layer).
+        Returns (output, activations, pre_activations) where:
+          - activations[i] = input to layer i (post-ReLU of layer i-1, or X for i=0)
+          - pre_activations[i] = linear output of layer i before activation
         """
         activations: list[np.ndarray] = [X]
+        pre_activations: list[np.ndarray] = []
         h = X
 
         n_layers = len(self._weights)
         for i in range(n_layers):
             z = h @ self._weights[i] + self._biases[i]
+            pre_activations.append(z)
             if i < n_layers - 1:
                 # ReLU for hidden layers
                 h = np.maximum(0, z)
@@ -290,7 +296,7 @@ class AutoencoderDriftDetector:
                 h = z
             activations.append(h)
 
-        return h, activations
+        return h, activations, pre_activations
 
     def _forward_backward(
         self,
@@ -298,7 +304,7 @@ class AutoencoderDriftDetector:
     ) -> tuple[float, list[np.ndarray], list[np.ndarray]]:
         """Forward + backward pass.  Returns (loss, grad_weights, grad_biases)."""
         batch_size = X.shape[0]
-        output, activations = self._forward(X)
+        output, activations, pre_activations = self._forward(X)
 
         # MSE loss
         residual = output - X
@@ -318,14 +324,14 @@ class AutoencoderDriftDetector:
 
             if i > 0:
                 delta = delta @ self._weights[i].T
-                # ReLU derivative
-                delta = delta * (activations[i] > 0).astype(np.float64)
+                # ReLU derivative: use pre-activation of layer i-1
+                delta = delta * (pre_activations[i - 1] > 0).astype(np.float64)
 
         return loss, grads_w, grads_b
 
     def _compute_per_sample_errors(self, X_norm: np.ndarray) -> np.ndarray:
         """Per-sample reconstruction error (MSE)."""
-        output, _ = self._forward(X_norm)
+        output, _, _ = self._forward(X_norm)
         residual = X_norm - output
         result: np.ndarray = np.mean(residual**2, axis=1)
         return result

@@ -810,11 +810,44 @@ class PlayFeatureExtractor:
         LIMIT 10;
         """
 
+        # Query for fumble recovery rate from play-by-play data
+        fumble_recovery_query = """
+        SELECT
+            COUNT(*) FILTER (
+                WHERE fumble_lost = false AND posteam = %s
+            ) as team_recoveries,
+            COUNT(*) as total_fumbles
+        FROM plays
+        WHERE game_id = ANY(%s)
+          AND fumble = true
+          AND (posteam = %s OR defteam = %s);
+        """
+
+        def _compute_fumble_stats(
+            team: str,
+        ) -> tuple[float, float]:
+            """Return (recovery_rate, recovery_luck) from play-by-play."""
+            team_gids = self._get_recent_game_ids(team, season, week)
+            rate = self.EXPECTED_FUMBLE_RECOVERY_RATE
+            luck = 0.0
+            if team_gids:
+                res = self.db.fetch_one(
+                    fumble_recovery_query,
+                    (team, team_gids, team, team),
+                )
+                if res and res[1] and res[1] > 0:
+                    rate = float(res[0]) / float(res[1])
+                    luck = rate - self.EXPECTED_FUMBLE_RECOVERY_RATE
+            return rate, luck
+
         def get_team_luck(team: str) -> dict[str, Any]:
             rows = self.db.fetch_all(
                 query,
                 (team, team, team, team, season - 2, season, season, week),
             )
+
+            # Compute actual fumble recovery from play-by-play
+            fum_rate, fum_luck = _compute_fumble_stats(team)
 
             if len(rows) < 3:
                 return {
@@ -822,8 +855,8 @@ class PlayFeatureExtractor:
                     "turnover_luck_last_5": 0.0,
                     "turnover_margin_l3": 0.0,
                     "turnover_margin_l5": 0.0,
-                    "fumble_recovery_rate_l5": 0.50,
-                    "fumble_recovery_luck": 0.0,
+                    "fumble_recovery_rate_l5": round(fum_rate, 3),
+                    "fumble_recovery_luck": round(fum_luck, 3),
                     "int_regression_indicator": 0,
                     "expected_regression_points": 0.0,
                     "turnovers_committed_l3": self.EXPECTED_TURNOVERS_PER_GAME,
@@ -862,8 +895,8 @@ class PlayFeatureExtractor:
                 "turnover_luck_last_5": round(luck_l5, 3),
                 "turnover_margin_l3": round(margin_l3, 3),
                 "turnover_margin_l5": round(margin_l5, 3),
-                "fumble_recovery_rate_l5": 0.50,  # Would require play-by-play fumble data
-                "fumble_recovery_luck": 0.0,
+                "fumble_recovery_rate_l5": round(fum_rate, 3),
+                "fumble_recovery_luck": round(fum_luck, 3),
                 "int_regression_indicator": regression,
                 "expected_regression_points": round(regression_pts, 2),
                 "turnovers_committed_l3": round(committed_l3, 3),

@@ -192,17 +192,15 @@ let call t ~method_ ~params ?(timeout = default_timeout) () =
   match t.ws_write with
   | None -> return (Error "Not connected")
   | Some pipe_w ->
-    let id = t.next_id in
-    t.next_id <- t.next_id + 1;
-    let req = Deribit_jsonrpc.make_request ~id ~method_ ~params in
-    let raw = Deribit_jsonrpc.encode_request req in
-    let ivar = Ivar.create () in
-    Hashtbl.set t.pending ~key:id ~data:ivar;
     if Pipe.is_closed pipe_w
-    then (
-      Hashtbl.remove t.pending id;
-      return (Error "Write pipe closed"))
+    then return (Error "Write pipe closed")
     else (
+      let id = t.next_id in
+      t.next_id <- t.next_id + 1;
+      let req = Deribit_jsonrpc.make_request ~id ~method_ ~params in
+      let raw = Deribit_jsonrpc.encode_request req in
+      let ivar = Ivar.create () in
+      Hashtbl.set t.pending ~key:id ~data:ivar;
       Pipe.write_without_pushback pipe_w raw;
       match%bind
         Deferred.choose

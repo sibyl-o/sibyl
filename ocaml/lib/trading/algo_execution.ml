@@ -92,14 +92,27 @@ let vwap_schedule (config : vwap_config) ~total_quantity ~volume_profile =
       let (idx, _) = sorted.(k) in
       floored.(idx) <- floored.(idx) + 1
     done;
-    (* Enforce min_slice_quantity *)
-    let _ = config.min_slice_quantity in
+    (* Enforce min_slice_quantity: accumulate undersized slices into the
+       next slice until the minimum is met. *)
+    let merged_quantities =
+      let acc = ref 0 in
+      let result = Queue.create () in
+      for i = 0 to n - 1 do
+        acc := !acc + floored.(i);
+        if !acc >= config.min_slice_quantity || i = n - 1 then begin
+          Queue.enqueue result !acc;
+          acc := 0
+        end
+      done;
+      Queue.to_array result
+    in
+    let n_merged = Array.length merged_quantities in
     (* Build slices *)
     let cumulative = ref 0 in
-    Array.to_list (Array.mapi floored ~f:(fun i qty ->
+    Array.to_list (Array.mapi merged_quantities ~f:(fun i qty ->
       cumulative := !cumulative + qty;
       ({ step = i
-       ; time_fraction = Float.of_int (i + 1) /. Float.of_int n
+       ; time_fraction = Float.of_int (i + 1) /. Float.of_int n_merged
        ; quantity = qty
        ; cumulative = !cumulative
        ; remaining = total_quantity - !cumulative

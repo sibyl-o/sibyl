@@ -231,13 +231,15 @@ let get_balance conn =
      | Ok json ->
        try
          let open Yojson.Safe.Util in
-         (* USDC balance: raw / 10000 for 6-decimal to cents *)
+         (* USDC has 6 decimals (1 USDC = 1_000_000 raw units).
+            To convert to cents: raw / 10_000 (6 decimals -> 2 decimals).
+            balance_str is the raw integer string from the API. *)
          let balance_str =
            json |> member "balance" |> to_string_option
            |> Option.value ~default:"0"
          in
          let balance_cents =
-           Float.iround_nearest_exn (Float.of_string balance_str /. 10000.0)
+           Float.iround_nearest_exn (Float.of_string balance_str /. 10_000.0)
          in
          return (Ok
            { available_cents = balance_cents

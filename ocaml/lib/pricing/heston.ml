@@ -85,8 +85,14 @@ let char_fn (p : params) ~(r : float) ~(tau : float) (u : C.t) : C.t =
   let iu = mul c_i u in
   let s2 = c_of_float (sigma *. sigma) in
   let b = mul s2 (add iu u2) in
-  (* d = sqrt(a^2 + b) *)
-  let d = sqrt (add (mul a a) b) in
+  (* d = sqrt(a^2 + b), with epsilon floor to prevent division-by-zero
+     when d=0 (which makes g=1, causing 1-g=0 in denominators) *)
+  let d_raw = sqrt (add (mul a a) b) in
+  let d =
+    if Float.(C.norm d_raw < 1e-10)
+    then c_of_float 1e-10
+    else d_raw
+  in
   (* g = (a - d) / (a + d), guarded against division by zero *)
   let a_plus_d = add a d in
   let g =

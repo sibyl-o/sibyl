@@ -191,18 +191,26 @@ let place_order conn (ord : order) =
   let pos =
     match Hashtbl.find conn.positions key with
     | Some p ->
-      let old_qty = Float.abs (Float.of_int p.quantity) in
-      let new_qty = Float.of_int (abs signed_qty) in
+      let old_qty = p.quantity in
+      let new_total = old_qty + signed_qty in
+      let increasing =
+        (old_qty >= 0 && signed_qty > 0) || (old_qty <= 0 && signed_qty < 0)
+      in
       let new_avg =
-        if Float.(old_qty +. new_qty > 0.0)
-        then Float.to_int (Float.round_nearest
-               ((Float.of_int p.avg_price_cents *. old_qty
-                 +. Float.of_int price *. new_qty)
-                /. (old_qty +. new_qty)))
-        else price
+        if increasing then
+          let abs_old = Float.abs (Float.of_int old_qty) in
+          let abs_new = Float.of_int (abs signed_qty) in
+          if Float.(abs_old +. abs_new > 0.0)
+          then Float.to_int (Float.round_nearest
+                 ((Float.of_int p.avg_price_cents *. abs_old
+                   +. Float.of_int price *. abs_new)
+                  /. (abs_old +. abs_new)))
+          else price
+        else
+          p.avg_price_cents
       in
       { p with
-        quantity = p.quantity + signed_qty
+        quantity = new_total
       ; avg_price_cents = new_avg
       }
     | None ->

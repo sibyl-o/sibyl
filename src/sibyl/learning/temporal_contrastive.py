@@ -210,35 +210,36 @@ def _hierarchical_contrastive_loss(
 
 
 def _random_crop(x: Any, min_len: int = 2) -> tuple[Any, Any]:
-    """Generate two overlapping but distinct random crops of x.
+    """Generate two identical random crops of x for contrastive learning.
 
-    Both crops share the same temporal length but start at different
-    positions, providing structural diversity for contrastive learning.
-    The shared length guarantees matching timestep alignment while
-    different starts give the network different temporal contexts.
+    Both crops share the same start position and length so that position
+    ``t`` in crop1 and position ``t`` in crop2 correspond to the same
+    original timestamp.  Augmentation diversity comes from the downstream
+    timestamp masking, not from different crop positions -- this is
+    critical for TS2Vec where positive pairs must be the *same* timestamp
+    across two augmented views (Yue et al. 2022, Section 3.2).
 
     Args:
         x: (B, L, F) input
         min_len: minimum crop length
 
     Returns:
-        Two crops with the same length but (potentially) different starts.
+        Two crops with the same start and length (cloned independently).
     """
     B, L, F = x.shape
     crop_len = max(min_len, int(torch.randint(min_len, L + 1, (1,)).item()))
 
     max_start = L - crop_len
     if max_start <= 0:
-        # Sequence too short for distinct crops — return full with clone
+        # Sequence too short for cropping -- return full with clone
         return x.clone(), x.clone()
 
-    # Two independent random start positions
-    start_1 = int(torch.randint(0, max_start + 1, (1,)).item())
-    start_2 = int(torch.randint(0, max_start + 1, (1,)).item())
+    # Same start position for both crops so timestamps align
+    start = int(torch.randint(0, max_start + 1, (1,)).item())
 
     return (
-        x[:, start_1 : start_1 + crop_len].clone(),
-        x[:, start_2 : start_2 + crop_len].clone(),
+        x[:, start : start + crop_len].clone(),
+        x[:, start : start + crop_len].clone(),
     )
 
 

@@ -110,17 +110,12 @@ let place_order conn (ord : order) =
          let server_id = order_json |> member "order_id" |> to_string in
          let status_str = order_json |> member "status" |> to_string in
          let status = parse_status status_str in
-         let filled_qty =
-           order_json |> member "queue_position" |> to_int_option
-           |> Option.value ~default:0
-         in
          (* Kalshi returns remaining_count; filled = original - remaining *)
          let remaining =
            order_json |> member "remaining_count" |> to_int_option
            |> Option.value ~default:ord.quantity
          in
-         let actual_filled = ord.quantity - remaining in
-         let filled = if actual_filled > 0 then actual_filled else filled_qty in
+         let filled = ord.quantity - remaining in
          return (Ok { ord with id = server_id; status; filled_quantity = filled })
        with exn ->
          return (Error (Exchange_error.tag Fatal
