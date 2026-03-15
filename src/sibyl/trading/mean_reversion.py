@@ -418,7 +418,10 @@ class MeanReversionStrategy(TradingStrategy):
         if days_to_expiry < self._config.min_days_to_expiry:
             return 0.0
 
-        return min(1.0, days_to_expiry / self._config.min_days_to_expiry)
+        # Linear ramp from 0 at min_days to 1 at 30 days
+        max_decay_days = getattr(self._config, "max_decay_days", 30.0)
+        range_days = max(1e-6, max_decay_days - self._config.min_days_to_expiry)
+        return min(1.0, (days_to_expiry - self._config.min_days_to_expiry) / range_days)
 
     # ------------------------------------------------------------------
     # Exit signals

@@ -185,20 +185,20 @@ class TestConsecutiveErrors:
         assert ks.is_triggered
         assert len(ks.events) == 1
 
-        # Further calls return the existing event, no new events
+        # Further calls return None — already triggered, no new action needed
         second_event = ks.record_error()
-        assert second_event is first_event
+        assert second_event is None
         assert len(ks.events) == 1  # No duplicate
 
     def test_record_error_after_equity_trigger(self):
-        """record_error after equity-based trigger returns existing event."""
+        """record_error after equity-based trigger returns None (already halted)."""
         ks = KillSwitch(initial_equity_cents=100_000)
         equity_event = ks.update_equity(90_000)  # Daily loss trigger
         assert equity_event is not None
         assert ks.is_triggered
 
         error_event = ks.record_error()
-        assert error_event is equity_event
+        assert error_event is None
         assert len(ks.events) == 1
 
 

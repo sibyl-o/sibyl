@@ -47,7 +47,10 @@ let implied_vol params ~f ~k ~tte =
       let sqrt_fk = Float.sqrt fk in
       let z = nu /. alpha *. sqrt_fk *. log_fk in
       (* x(z) = ln((√(1 - 2ρz + z²) + z - ρ) / (1 - ρ)) *)
-      let disc = Float.sqrt (1.0 -. 2.0 *. rho *. z +. z *. z) in
+      let disc_sq = 1.0 -. 2.0 *. rho *. z +. z *. z in
+      if Float.(disc_sq < 0.0) then Some alpha  (* degenerate — fall back to ATM *)
+      else
+      let disc = Float.sqrt disc_sq in
       let x_z = Float.log ((disc +. z -. rho) /. (1.0 -. rho)) in
       if Float.(Float.abs x_z < 1e-12)
       then Some alpha  (* degenerate — fall back to ATM *)

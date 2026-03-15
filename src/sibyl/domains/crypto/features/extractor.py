@@ -2423,17 +2423,15 @@ class CryptoFeatureExtractor:
         std_all = float(np.std(log_returns))
 
         if std_all > 1e-10:
-            # Hour return z-score: current return vs overall distribution
-            # (Full per-hour grouping would require timestamp arrays;
-            #  simplified approach: z-score of the current return)
-            features["hour_return_zscore"] = (current_ret - mean_all) / std_all
-
-            # For dow and month, use the same z-score approach
-            # (these capture whether the current bar's return is anomalous
-            #  relative to the overall distribution, which correlates with
-            #  seasonal effects)
-            features["dow_return_zscore"] = (current_ret - mean_all) / std_all
-            features["month_return_zscore"] = (current_ret - mean_all) / std_all
+            # Single overall return z-score (captures whether current bar is anomalous).
+            # NOTE: hour/dow/month variants collapsed to one feature because
+            # per-group stats require timestamp arrays not available here.
+            # The cyclic encodings (hour_sin/cos, dow_sin/cos, month_sin/cos)
+            # capture the calendar position; this captures return magnitude.
+            overall_zscore = (current_ret - mean_all) / std_all
+            features["hour_return_zscore"] = overall_zscore
+            features["dow_return_zscore"] = overall_zscore
+            features["month_return_zscore"] = overall_zscore
 
         return features
 

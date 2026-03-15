@@ -185,7 +185,7 @@ class KillSwitch:
     def record_error(self, positions_open: int = 0, orders_open: int = 0) -> KillSwitchEvent | None:
         """Record an API/exchange error. Triggers after N consecutive errors."""
         if self._triggered:
-            return self._trigger_event
+            return None  # Already triggered — caller should already be halted
         self._consecutive_errors += 1
 
         if self._consecutive_errors >= self.config.max_consecutive_errors:

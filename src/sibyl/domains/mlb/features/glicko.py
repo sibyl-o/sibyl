@@ -37,6 +37,8 @@ class Glicko2FeatureExtractor:
     """
 
     def __init__(self) -> None:
+        import threading
+
         self._system = Glicko2System(
             tau=0.5,
             default_rating=1500.0,
@@ -45,6 +47,7 @@ class Glicko2FeatureExtractor:
         self._games_processed: set[int] = set()
         # Snapshot cache: (season, max_game_date) -> (Glicko2System copy, processed set copy)
         self._cache: dict[tuple[int, date], tuple[Glicko2System, set[int]]] = {}
+        self._cache_lock = threading.Lock()
 
     def extract(
         self,
@@ -108,10 +111,12 @@ class Glicko2FeatureExtractor:
         cache_key = (int(season) if season is not None else 0, max_prior_date)
 
         # --- Restore from cache or build fresh ---
-        if cache_key in self._cache:
+        with self._cache_lock:
+            cached = self._cache.get(cache_key)
+        if cached is not None:
             self._system, self._games_processed = (
-                copy.deepcopy(self._cache[cache_key][0]),
-                set(self._cache[cache_key][1]),
+                copy.deepcopy(cached[0]),
+                set(cached[1]),
             )
         else:
             # Reset system for a fresh build
@@ -163,10 +168,11 @@ class Glicko2FeatureExtractor:
                 self._games_processed.add(gid)
 
         # --- Cache the current state ---
-        self._cache[cache_key] = (
-            copy.deepcopy(self._system),
-            set(self._games_processed),
-        )
+        with self._cache_lock:
+            self._cache[cache_key] = (
+                copy.deepcopy(self._system),
+                set(self._games_processed),
+            )
 
         # --- Extract features ---
         home_rating = self._system.get_rating(str(home_team))

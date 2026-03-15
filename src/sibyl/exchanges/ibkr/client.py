@@ -102,6 +102,8 @@ class IBKRClient(MarketClient):
         )
         self._forecastex = ForecastExHelper()
         self._order_strategies: dict[str, str] = {}
+        # Sibyl order_id → IBKR orderId string mapping
+        self._sibyl_to_ibkr: dict[str, str] = {}
 
         # Contract spec cache: contract_id → IBKRContractSpec
         self._contract_cache: dict[str, IBKRContractSpec] = {}
@@ -261,6 +263,10 @@ class IBKRClient(MarketClient):
         ib = self._gateway.ib
         trade = ib.placeOrder(ib_contract, ib_order)  # type: ignore[attr-defined]
 
+        # Store Sibyl→IBKR ID mapping for cancel/get_order
+        ibkr_oid = str(getattr(trade, "order", ib_order).orderId)
+        self._sibyl_to_ibkr[order.order_id] = ibkr_oid
+
         return Order(
             order_id=order.order_id,
             contract_id=order.contract_id,
@@ -279,17 +285,32 @@ class IBKRClient(MarketClient):
 
         # Find the trade by order ID
         open_trades = ib.openTrades()  # type: ignore[attr-defined]
+        # Match by either Sibyl order_id or IBKR orderId
+        ibkr_id = self._sibyl_to_ibkr.get(order_id, order_id)
         for trade in open_trades:
-            if str(trade.order.orderId) == order_id:
+            if str(trade.order.orderId) == ibkr_id or str(trade.order.orderId) == order_id:
                 ib.cancelOrder(trade.order)  # type: ignore[attr-defined]
+                from sibyl.exchanges.ibkr.schemas import (
+                    _dollars_to_cents,
+                    _forecastex_to_cents,
+                )
+
+                contract_id = str(getattr(trade.contract, "symbol", ""))
+                is_fx = self._is_forecastex(contract_id)
+                side = Side.BUY if trade.order.action == "BUY" else Side.SELL
+                price_cents = (
+                    _forecastex_to_cents(trade.order.lmtPrice)
+                    if is_fx
+                    else _dollars_to_cents(trade.order.lmtPrice)
+                )
                 return Order(
                     order_id=order_id,
-                    contract_id=str(getattr(trade.contract, "symbol", "")),
-                    side=Side.BUY,
-                    price_cents=1,
-                    quantity=1,
+                    contract_id=contract_id,
+                    side=side,
+                    price_cents=max(1, price_cents),
+                    quantity=max(1, int(abs(trade.order.totalQuantity))),
                     status=OrderStatus.CANCELLED,
-                    exchange_order_id=order_id,
+                    exchange_order_id=str(trade.order.orderId),
                 )
 
         raise ContractNotFoundError(f"Order {order_id} not found in open trades")
@@ -300,8 +321,9 @@ class IBKRClient(MarketClient):
         ib = self._gateway.ib
 
         open_trades = ib.openTrades()  # type: ignore[attr-defined]
+        ibkr_id = self._sibyl_to_ibkr.get(order_id, order_id)
         for trade in open_trades:
-            if str(trade.order.orderId) == order_id:
+            if str(trade.order.orderId) == ibkr_id or str(trade.order.orderId) == order_id:
                 os = trade.orderStatus
                 contract_id = str(trade.contract.symbol)
                 is_fx = self._is_forecastex(contract_id)
@@ -459,7 +481,7 @@ class IBKRClient(MarketClient):
             fills.append(
                 parse_execution(
                     exec_id=execution.execution.execId,
-                    order_id=execution.execution.orderId,
+                    order_id=str(execution.execution.orderId),
                     contract_id=contract_id,
                     side_str=execution.execution.side,
                     price=execution.execution.price,

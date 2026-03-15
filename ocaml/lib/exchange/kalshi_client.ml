@@ -159,7 +159,10 @@ let get_positions conn =
                  |> Option.value ~default:0
                in
                let avg_price =
-                 if position <> 0 then exposure / Int.abs position else 0
+                 if position <> 0
+                 then Float.iround_nearest_exn
+                        (Float.of_int exposure /. Float.of_int (Int.abs position))
+                 else 0
                in
                Some
                  { instrument = Binary { contract_id = ticker

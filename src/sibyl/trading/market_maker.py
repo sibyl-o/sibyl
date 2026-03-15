@@ -307,8 +307,14 @@ class MarketMaker(TradingStrategy):
             self._inventory[contract_id] = prev - quantity
             self._stats["ask_fills"] += 1
 
-        # Track spread captured when opposite sides fill
-        if self._stats["bid_fills"] > 0 and self._stats["ask_fills"] > 0:
+        # Track spread captured per-contract when both sides have filled
+        bid_key = f"_bid_fills_{contract_id}"
+        ask_key = f"_ask_fills_{contract_id}"
+        if side == "yes":
+            self._stats[bid_key] = self._stats.get(bid_key, 0) + 1
+        else:
+            self._stats[ask_key] = self._stats.get(ask_key, 0) + 1
+        if self._stats.get(bid_key, 0) > 0 and self._stats.get(ask_key, 0) > 0:
             last_bid, last_ask = self._last_quotes.get(contract_id, (None, None))
             if last_bid is not None and last_ask is not None:
                 self._stats["spread_captured_cents"] += (last_ask - last_bid) * quantity

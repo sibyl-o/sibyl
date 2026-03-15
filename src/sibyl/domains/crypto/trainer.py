@@ -264,21 +264,9 @@ class CryptoModelTrainer:
             }
             feature_cols = [f for f in feature_cols if f not in _CUSUM_FEATURES]
 
-        # Append dollar bar feature columns if they were merged into samples
-        _DOLLAR_BAR_FEATURES = [
-            "dollar_bar_duration_var",
-            "dollar_bar_volume_clock",
-            "dollar_bar_return_autocorr",
-            "dollar_bar_buy_imbalance",
-        ]
-        for dbf in _DOLLAR_BAR_FEATURES:
-            if dbf in samples.columns:
-                feature_cols = [*feature_cols, dbf]
-        if any(dbf in samples.columns for dbf in _DOLLAR_BAR_FEATURES):
-            logger.info(
-                "Dollar bar features added to training: %d extra columns",
-                sum(1 for dbf in _DOLLAR_BAR_FEATURES if dbf in samples.columns),
-            )
+        # Dollar bar features are already included in feature_names() from _empty_features().
+        # No need to append them again — doing so would create duplicate feature columns
+        # that break XGBoost's validate_features=True on model load.
 
         # Feature NaN availability audit
         availability = self._feature_availability_report(train_df, feature_cols)
@@ -1968,7 +1956,7 @@ class CryptoModelTrainer:
                     onchain_data=onchain_data,
                 )
                 # Compute BS baseline probability for edge residual target
-                realized_vol = features.get("realized_vol_30d", 0.65)
+                realized_vol = features.get("vol_30d", 0.65)
                 if realized_vol is None or np.isnan(realized_vol):
                     realized_vol = 0.65  # Default BTC vol
                 tte_years = days / 365.0
@@ -2107,7 +2095,7 @@ class CryptoModelTrainer:
                         onchain_data=onchain_data,
                     )
                     # Compute BS baseline probability for edge residual target
-                    realized_vol = features.get("realized_vol_30d", 0.65)
+                    realized_vol = features.get("vol_30d", 0.65)
                     if realized_vol is None or np.isnan(realized_vol):
                         realized_vol = 0.65  # Default BTC vol
                     tte_years = days / 365.0

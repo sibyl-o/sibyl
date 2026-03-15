@@ -226,7 +226,7 @@ class NFLPredictionModel(PredictionModel):
             # Build feature vector in training order
             feature_cols = self._feature_names or []
             X = np.array(
-                [[features.get(col, 0.0) for col in feature_cols]],
+                [[features.get(col, float("nan")) for col in feature_cols]],
                 dtype=np.float32,
             )
 

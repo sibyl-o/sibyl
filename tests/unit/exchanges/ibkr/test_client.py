@@ -228,8 +228,8 @@ class TestCancelOrder:
         client._gateway._ib = mock_ib
 
         mock_trade = SimpleNamespace(
-            order=SimpleNamespace(orderId=42),
-            contract=SimpleNamespace(symbol="AAPL"),
+            order=SimpleNamespace(orderId=42, action="BUY", lmtPrice=150.0, totalQuantity=10),
+            contract=SimpleNamespace(symbol="AAPL", exchange="SMART"),
         )
         mock_ib.openTrades.return_value = [mock_trade]
 

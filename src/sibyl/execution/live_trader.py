@@ -406,7 +406,7 @@ class LiveTrader:
                         spread = ask - bid
                         self._flash_crash_detector.update_spread(float(spread))
                 self._risk_manager.record_api_success()
-                await self._handle_market_data(contract_id, md, ob)
+                await self._handle_market_data(contract_id, md, ob, positions=positions)
             except MarketError as exc:
                 self._api_errors += 1
                 logger.warning("API error for %s", contract_id, exc_info=True)
@@ -499,6 +499,7 @@ class LiveTrader:
         contract_id: str,
         md: MarketData,
         ob: OrderBook,
+        positions: list | None = None,
     ) -> None:
         """Signal pipeline for a single contract: strategy → risk → execute."""
         # Bind trace context for this contract's pipeline
@@ -509,7 +510,8 @@ class LiveTrader:
             cycle=self._cycles,
         )
 
-        positions = await self._client.get_positions()
+        if positions is None:
+            positions = await self._client.get_positions()
         signals = await self._strategy.on_market_data(
             contract_id,
             md,
