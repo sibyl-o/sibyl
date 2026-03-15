@@ -198,6 +198,49 @@ class TestClose:
         assert db._pool is None
 
 
+class TestPoolStats:
+    """Tests for pool_stats() method."""
+
+    def test_pool_stats_no_pool(self) -> None:
+        """pool_stats returns defaults when pool not initialized."""
+        db = MLBDatabase()
+        stats = db.pool_stats()
+        assert stats == {
+            "min_connections": 1,
+            "max_connections": 4,
+            "used_connections": 0,
+            "available_connections": 0,
+        }
+
+    def test_pool_stats_with_pool(self) -> None:
+        """pool_stats reads internal pool state when pool exists."""
+        db = MLBDatabase()
+        mock_pool = MagicMock()
+        mock_pool.minconn = 1
+        mock_pool.maxconn = 4
+        mock_pool._used = {"k1": MagicMock()}
+        mock_pool._pool = [MagicMock(), MagicMock()]
+        db._pool = mock_pool
+
+        stats = db.pool_stats()
+        assert stats["min_connections"] == 1
+        assert stats["max_connections"] == 4
+        assert stats["used_connections"] == 1
+        assert stats["available_connections"] == 2
+
+    def test_pool_stats_missing_attrs(self) -> None:
+        """pool_stats handles missing _used/_pool attributes gracefully."""
+        db = MLBDatabase()
+        mock_pool = MagicMock(spec=[])
+        mock_pool.minconn = 1
+        mock_pool.maxconn = 4
+        db._pool = mock_pool
+
+        stats = db.pool_stats()
+        assert stats["used_connections"] == 0
+        assert stats["available_connections"] == 0
+
+
 class TestRetryOnTransientError:
     """Tests for transient error retry logic in execute/fetch methods."""
 

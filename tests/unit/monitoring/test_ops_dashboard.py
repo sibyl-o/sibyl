@@ -7,6 +7,7 @@ import os
 import time
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -997,6 +998,82 @@ class TestAPINew:
 # ============================================================
 # CLI registration
 # ============================================================
+
+
+class TestDBHealth:
+    """Tests for /api/db-health endpoint."""
+
+    @pytest.fixture()
+    def client(self, project_root: Path, tmp_path: Path):
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi not installed")
+
+        from sibyl.monitoring.ops_dashboard import create_app
+
+        app = create_app(project_root)
+        return TestClient(app)
+
+    def test_db_health_returns_all_domains(self, client):
+        """Endpoint returns entries for nfl, mlb, nhl."""
+        with patch("importlib.import_module") as mock_import:
+            mock_db = MagicMock()
+            mock_db.pool_stats.return_value = {
+                "min_connections": 1,
+                "max_connections": 4,
+                "used_connections": 0,
+                "available_connections": 1,
+            }
+            mock_mod = MagicMock()
+            mock_mod.NFLDatabase.return_value = mock_db
+            mock_mod.MLBDatabase.return_value = mock_db
+            mock_mod.NHLDatabase.return_value = mock_db
+            mock_import.return_value = mock_mod
+
+            r = client.get("/api/db-health")
+        assert r.status_code == 200
+        data = r.json()
+        assert "nfl" in data
+        assert "mlb" in data
+        assert "nhl" in data
+
+    def test_db_health_error_handling(self, client):
+        """Endpoint returns error dict for unreachable DBs."""
+        with patch("importlib.import_module", side_effect=ImportError("no psycopg2")):
+            r = client.get("/api/db-health")
+        assert r.status_code == 200
+        data = r.json()
+        for domain in ("nfl", "mlb", "nhl"):
+            assert "error" in data[domain]
+
+    def test_db_health_caching(self, client):
+        """Endpoint caches results for 30 seconds."""
+        call_count = 0
+
+        def _fake_import(name):
+            nonlocal call_count
+            call_count += 1
+            mock_db = MagicMock()
+            mock_db.pool_stats.return_value = {
+                "min_connections": 1,
+                "max_connections": 4,
+                "used_connections": 0,
+                "available_connections": 1,
+            }
+            mock_mod = MagicMock()
+            for attr in ("NFLDatabase", "MLBDatabase", "NHLDatabase"):
+                getattr(mock_mod, attr).return_value = mock_db
+            return mock_mod
+
+        with patch("importlib.import_module", side_effect=_fake_import):
+            r1 = client.get("/api/db-health")
+            r2 = client.get("/api/db-health")
+
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        # Second call should use cache (import called 3 times for first, 0 for second)
+        assert call_count == 3
 
 
 class TestCLI:

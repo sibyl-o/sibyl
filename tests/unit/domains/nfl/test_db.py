@@ -363,3 +363,67 @@ class TestNFLDatabase:
         db = NFLDatabase()
         db.close()  # Should not raise
         assert db._pool is None
+
+
+class TestPoolStats:
+    """Tests for pool_stats() method."""
+
+    def test_pool_stats_no_pool(self) -> None:
+        """pool_stats returns config defaults when pool not initialized."""
+        config = NFLDatabaseConfig(min_connections=2, max_connections=15)
+        db = NFLDatabase(config)
+        stats = db.pool_stats()
+        assert stats == {
+            "min_connections": 2,
+            "max_connections": 15,
+            "used_connections": 0,
+            "available_connections": 0,
+        }
+
+    @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_pool_stats_with_pool(self, mock_pool_class: MagicMock) -> None:
+        """pool_stats reads internal pool state when pool exists."""
+        mock_pool = MagicMock()
+        mock_pool.minconn = 1
+        mock_pool.maxconn = 10
+        mock_pool._used = {"key1": MagicMock(), "key2": MagicMock()}
+        mock_pool._pool = [MagicMock()]
+        mock_pool_class.return_value = mock_pool
+
+        db = NFLDatabase()
+        db._get_pool()
+        stats = db.pool_stats()
+        assert stats["min_connections"] == 1
+        assert stats["max_connections"] == 10
+        assert stats["used_connections"] == 2
+        assert stats["available_connections"] == 1
+
+    @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_pool_stats_empty_pool(self, mock_pool_class: MagicMock) -> None:
+        """pool_stats works when pool has no used or available connections."""
+        mock_pool = MagicMock()
+        mock_pool.minconn = 1
+        mock_pool.maxconn = 10
+        mock_pool._used = {}
+        mock_pool._pool = []
+        mock_pool_class.return_value = mock_pool
+
+        db = NFLDatabase()
+        db._get_pool()
+        stats = db.pool_stats()
+        assert stats["used_connections"] == 0
+        assert stats["available_connections"] == 0
+
+    @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_pool_stats_missing_attrs(self, mock_pool_class: MagicMock) -> None:
+        """pool_stats handles missing _used/_pool attributes gracefully."""
+        mock_pool = MagicMock(spec=[])  # no attributes
+        mock_pool.minconn = 1
+        mock_pool.maxconn = 10
+        mock_pool_class.return_value = mock_pool
+
+        db = NFLDatabase()
+        db._pool = mock_pool
+        stats = db.pool_stats()
+        assert stats["used_connections"] == 0
+        assert stats["available_connections"] == 0

@@ -1000,3 +1000,108 @@ class TestPriceHistoryIntegration:
         await trader._poll_cycle()
         assert "KXNFL-KC" not in tracker.contract_ids
         await trader.stop()
+
+
+# ============================================================
+# Config hot-reload via SIGUSR1
+# ============================================================
+
+
+class TestConfigHotReload:
+    async def test_apply_config_reload_no_config_is_noop(self):
+        """_apply_config_reload is a no-op when _sibyl_config is not set."""
+        trader, _ = _make_trader()
+        assert trader._sibyl_config is None
+        # Should not raise
+        trader._apply_config_reload()
+
+    async def test_apply_config_reload_no_path_is_noop(self):
+        """_apply_config_reload is a no-op when _config_path is not set."""
+        from sibyl.config.schema import SibylConfig
+
+        trader, _ = _make_trader()
+        trader._sibyl_config = SibylConfig()
+        trader._config_path = None
+        # Should not raise
+        trader._apply_config_reload()
+
+    async def test_apply_config_reload_updates_poll_interval(self, tmp_path):
+        """_apply_config_reload updates poll_interval from new TOML."""
+        toml_path = tmp_path / "sibyl.toml"
+        toml_path.write_text(
+            "[trader]\n"
+            "poll_interval_seconds = 30.0\n"
+        )
+
+        from sibyl.config.schema import SibylConfig
+
+        trader, _ = _make_trader()
+        trader._sibyl_config = SibylConfig()
+        trader._config_path = str(toml_path)
+
+        assert trader._config.poll_interval_seconds == 0.01  # from _make_trader
+        trader._apply_config_reload()
+
+        # SibylConfig was updated
+        assert trader._sibyl_config.trader.poll_interval_seconds == 30.0
+        # LiveTraderConfig was propagated
+        assert trader._config.poll_interval_seconds == 30.0
+
+    async def test_apply_config_reload_bad_toml_keeps_existing(self, tmp_path):
+        """_apply_config_reload catches errors and keeps existing config."""
+        toml_path = tmp_path / "sibyl.toml"
+        toml_path.write_text("INVALID TOML {{{{")
+
+        from sibyl.config.schema import SibylConfig
+
+        trader, _ = _make_trader()
+        trader._sibyl_config = SibylConfig()
+        trader._sibyl_config.risk.bankroll_cents = 42_000
+        trader._config_path = str(toml_path)
+
+        # Should not raise
+        trader._apply_config_reload()
+
+        # Original values preserved
+        assert trader._sibyl_config.risk.bankroll_cents == 42_000
+
+    async def test_apply_config_reload_immutable_fields_preserved(self, tmp_path):
+        """_apply_config_reload does not touch exchange credentials."""
+        toml_path = tmp_path / "sibyl.toml"
+        toml_path.write_text(
+            "[exchange.kalshi]\n"
+            'api_key = "new_key"\n'
+            "[risk]\n"
+            "bankroll_cents = 500000\n"
+        )
+
+        from sibyl.config.schema import SibylConfig
+
+        trader, _ = _make_trader()
+        trader._sibyl_config = SibylConfig()
+        trader._sibyl_config.exchange_kalshi.api_key = "original_key"
+        trader._config_path = str(toml_path)
+
+        trader._apply_config_reload()
+
+        # Risk updated
+        assert trader._sibyl_config.risk.bankroll_cents == 500_000
+        # Exchange credentials preserved
+        assert trader._sibyl_config.exchange_kalshi.api_key == "original_key"
+
+    async def test_apply_config_reload_tracks_count(self, tmp_path):
+        """_apply_config_reload increments _reload_count on SibylConfig."""
+        toml_path = tmp_path / "sibyl.toml"
+        toml_path.write_text("")
+
+        from sibyl.config.schema import SibylConfig
+
+        trader, _ = _make_trader()
+        trader._sibyl_config = SibylConfig()
+        trader._config_path = str(toml_path)
+
+        trader._apply_config_reload()
+        assert trader._sibyl_config._reload_count == 1
+
+        trader._apply_config_reload()
+        assert trader._sibyl_config._reload_count == 2

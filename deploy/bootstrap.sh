@@ -137,6 +137,14 @@ fi
 
 systemctl restart postgresql
 
+# Initialize database schemas
+for schema_file in src/sibyl/domains/mlb/schema.sql src/sibyl/domains/nhl/schema.sql; do
+    if [ -f "$schema_file" ]; then
+        sudo -u "$SIBYL_USER" psql sibyl < "$schema_file" || true
+    fi
+done
+log "Database schemas initialized"
+
 # -------------------------------------------------------------------
 # Step 8: /etc/sibyl/ secrets directory
 # -------------------------------------------------------------------
@@ -174,6 +182,16 @@ if [ ! -f /etc/sibyl/config.toml ]; then
     chmod 640 /etc/sibyl/config.toml
     log "Production config template installed"
 fi
+
+# Paper trading config templates (adjust domains/model_dir per deployment)
+for cfg in paper_crypto paper_economics paper_mlb paper_weather; do
+    if [ -f "configs/${cfg}.toml" ]; then
+        cp "configs/${cfg}.toml" "/etc/sibyl/${cfg}.toml"
+        chown "$SIBYL_USER":"$SIBYL_USER" "/etc/sibyl/${cfg}.toml"
+        chmod 640 "/etc/sibyl/${cfg}.toml"
+    fi
+done
+log "Paper trading config templates installed"
 
 # -------------------------------------------------------------------
 # Step 9: systemd units

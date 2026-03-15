@@ -1656,6 +1656,9 @@ def create_live_trader(
 
     trader._shortfall_tracker = shortfall_tracker
 
+    # Wire SibylConfig for SIGUSR1 hot-reload (config_path set by CLI)
+    trader._sibyl_config = config
+
     if strategy_selector is not None:
         trader._strategy_selector = strategy_selector
 

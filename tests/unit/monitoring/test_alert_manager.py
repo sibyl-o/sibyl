@@ -229,7 +229,7 @@ class TestFailedAlertFallback:
             )
         )
         with patch("httpx.Client", side_effect=Exception("network error")):
-            mgr.alert(AlertLevel.WARNING, "Test Fail", "should land in jsonl")
+            mgr.alert(AlertLevel.ERROR, "Test Fail", "should land in jsonl")
 
         jsonl_path = tmp_path / "failed_alerts.jsonl"
         assert jsonl_path.exists()
@@ -237,7 +237,7 @@ class TestFailedAlertFallback:
         assert len(lines) == 1
         payload = json.loads(lines[0])
         assert payload["title"] == "Test Fail"
-        assert payload["level"] == "warning"
+        assert payload["level"] == "error"
         assert payload["message"] == "should land in jsonl"
 
     def test_multiple_failures_append(self, tmp_path):
@@ -250,8 +250,8 @@ class TestFailedAlertFallback:
             )
         )
         with patch("httpx.Client", side_effect=Exception("fail")):
-            mgr.alert(AlertLevel.WARNING, "Fail A", "first")
-            mgr.alert(AlertLevel.WARNING, "Fail B", "second")
+            mgr.alert(AlertLevel.ERROR, "Fail A", "first")
+            mgr.alert(AlertLevel.ERROR, "Fail B", "second")
 
         jsonl_path = tmp_path / "failed_alerts.jsonl"
         lines = jsonl_path.read_text().strip().splitlines()
@@ -268,7 +268,7 @@ class TestFailedAlertFallback:
             )
         )
         with patch("httpx.Client", side_effect=Exception("fail")):
-            mgr.alert(AlertLevel.INFO, "Counter Test", "bump")
+            mgr.alert(AlertLevel.ERROR, "Counter Test", "bump")
         assert mgr._failed_alerts == 1
 
     def test_jsonl_includes_metadata(self, tmp_path):
@@ -337,7 +337,7 @@ class TestWebhookSemaphore:
         mgr._webhook_semaphore.acquire = mock_acquire  # type: ignore[assignment]
 
         try:
-            mgr.alert(AlertLevel.WARNING, "Timeout Test", "sem full")
+            mgr.alert(AlertLevel.ERROR, "Timeout Test", "sem full")
         finally:
             mgr._webhook_semaphore.acquire = original_acquire  # type: ignore[assignment]
             mgr._webhook_semaphore.release()

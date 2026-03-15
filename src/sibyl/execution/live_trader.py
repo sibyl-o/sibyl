@@ -1206,6 +1206,36 @@ class LiveTrader:
         except OSError:
             pass
 
+    def _apply_config_reload(self) -> None:
+        """Re-read TOML config and hot-reload mutable fields.
+
+        Called when SIGUSR1 sets ``_reload_requested``.  Requires both
+        ``_sibyl_config`` and ``_config_path`` to be set (done by the
+        factory at construction time).  If either is missing, this is
+        a no-op.  If the TOML is malformed, the error is logged and the
+        existing config is kept.
+        """
+        if self._sibyl_config is None or self._config_path is None:
+            return
+
+        logger.info("Config reload requested via SIGUSR1")
+        try:
+            from sibyl.config.loader import load_config
+
+            new_config = load_config(self._config_path)
+            changes = self._sibyl_config.reload_from(new_config)
+
+            if changes:
+                for change in changes:
+                    logger.info("  config change: %s", change)
+
+                # Propagate trader-level fields that LiveTraderConfig mirrors
+                self._config.poll_interval_seconds = self._sibyl_config.trader.poll_interval_seconds
+
+            logger.info("Config reload complete")
+        except Exception:
+            logger.error("Config reload failed — keeping existing config", exc_info=True)
+
     def _apply_override_reload(self) -> None:
         """Re-read monitor overrides and apply to running strategy.
 

@@ -288,6 +288,8 @@ def run(
 
     # StreamingTrader wraps LiveTrader; get the inner trader for config access
     inner_trader = getattr(trader, "_trader", trader)
+    # Wire config path for SIGUSR1 hot-reload
+    inner_trader._config_path = config
     n_contracts = len(inner_trader._config.contract_ids)
     console.print(f"  Contracts: [cyan]{n_contracts}[/]")
     console.print()
