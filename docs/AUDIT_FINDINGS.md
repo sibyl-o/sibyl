@@ -17,6 +17,7 @@
 | **Total** | **108** |
 
 **All 12 agents complete. Audit finalized 2026-03-15.**
+**Verification pass (12 agents, commit 02e70c0): ZERO regressions. 17 new Medium/High findings added below.**
 
 ### Top Priority Fixes (regressions from bfeffc5)
 1. **A12-1**: post-receive `|| true` defeats smoke test (regression)
@@ -847,6 +848,133 @@
 - **Confidence:** 80
 - **Description:** `mean_r / std_r` with 1-minute equity snapshots. Shows near-zero Sharpe for all strategies.
 - **Fix:** Annualize or label as raw per-period Sharpe.
+---
+
+## Verification Pass Findings (commit 02e70c0)
+
+*12 parallel agents re-audited the full codebase after all Critical fixes. Zero regressions found. 17 new findings below.*
+
+#### V1-1 — live_trader: reconciliation silently fails (max_fix_quantity kwarg TypeError)
+- **File:** `src/sibyl/execution/live_trader.py:860-863`
+- **Severity:** High
+- **Confidence:** 95
+- **Description:** `_reconciler.run(max_fix_quantity=...)` but `run()` has no such parameter. TypeError caught by broad except → reconciliation never runs.
+- **Fix:** Remove unsupported kwarg.
+
+#### V2-1 — race() propagates exception from first-to-fail coroutine
+- **File:** `src/sibyl/execution/structured_concurrency.py:332-334`
+- **Severity:** High
+- **Confidence:** 88
+- **Description:** `winner.result()` re-raises if winner failed. Fast-failing coro beats slow-succeeding one → exception instead of success.
+- **Fix:** Check `winner.exception()` before `.result()`, or skip failed winners.
+
+#### V2-2 — PropagatorModel.calibrate fill_map drops duplicate fills per (contract, side)
+- **File:** `src/sibyl/execution/propagator_model.py:153-162`
+- **Severity:** High
+- **Confidence:** 85
+- **Description:** Dict keyed on `(contract_id, side)` overwrites earlier fills. OLS calibration of eta/delta/gamma uses wrong fill quantities.
+- **Fix:** Use parallel lists or unique key (include timestamp/index).
+
+#### V4-1 — IBKR get_fills doesn't use _sibyl_to_ibkr mapping for order_id filter
+- **File:** `src/sibyl/exchanges/ibkr/client.py:478`
+- **Severity:** High
+- **Confidence:** 88
+- **Description:** `str(execution.execution.orderId)` compared directly against Sibyl UUID. Never matches → empty fills list.
+- **Fix:** Translate via `_sibyl_to_ibkr.get(order_id, order_id)` like cancel/get_order do.
+
+#### V7-1 — directional.py _prediction_cache never evicts stale entries
+- **File:** `src/sibyl/trading/directional.py:1292-1297`
+- **Severity:** High
+- **Confidence:** 92
+- **Description:** TTL check skips stale entries on read but doesn't delete them. Dict grows monotonically. Same pattern in hybrid.py.
+- **Fix:** `del self._prediction_cache[cache_key]` when expired.
+
+#### V7-2 — market_maker per-contract stats keys grow unboundedly
+- **File:** `src/sibyl/trading/market_maker.py:311-317`
+- **Severity:** Medium
+- **Confidence:** 87
+- **Description:** `_bid_fills_{contract_id}` keys in `_stats` never removed. Thousands of contracts → memory leak.
+- **Fix:** Use separate `_per_contract_fills` dict with cleanup on contract clear.
+
+#### V7-3 — ExpiryGammaScaler instantiated on every hot-path call
+- **File:** `src/sibyl/trading/directional.py:752-762`
+- **Severity:** Medium
+- **Confidence:** 85
+- **Description:** Fresh `ExpiryGammaScaler(ExpiryScalerConfig(...))` created every `on_market_data()`. Config is constant.
+- **Fix:** Instantiate once in `__init__`.
+
+#### V7-4 — _cusum_detectors dict grows unboundedly
+- **File:** `src/sibyl/trading/directional.py:350, 596-606`
+- **Severity:** Medium
+- **Confidence:** 85
+- **Description:** New `CUSUMDetector` per contract, never removed. High-churn markets grow indefinitely.
+- **Fix:** Cap at 1K with LRU eviction.
+
+#### V5-1 — causal_selector: dead `if found_independent: break`
+- **File:** `src/sibyl/learning/causal_selector.py:434-435`
+- **Severity:** Medium
+- **Confidence:** 90
+- **Description:** Inner `break` already exits loop; outer `if found_independent: break` is unreachable. Dead code.
+- **Fix:** Remove dead statement.
+
+#### V5-2 — horizon_optimizer: best horizon trained twice
+- **File:** `src/sibyl/learning/horizon_optimizer.py:140`
+- **Severity:** Medium
+- **Confidence:** 88
+- **Description:** First pass discards model, then re-trains best horizon. Wasted compute.
+- **Fix:** Keep model reference from first pass.
+
+#### V5-3 — attention_selection: .numpy() without .cpu()
+- **File:** `src/sibyl/learning/attention_selection.py:201`
+- **Severity:** Medium
+- **Confidence:** 85
+- **Description:** Works on CPU today but breaks if network moves to GPU. All other DL modules use `.cpu().numpy()`.
+- **Fix:** `m.cpu().numpy()`.
+
+#### V6-1 — device.py cache ignores memory_required_mb after first call
+- **File:** `src/sibyl/learning/device.py:78-82`
+- **Severity:** Medium
+- **Confidence:** 90
+- **Description:** Singleton caches first result; subsequent calls with different memory budgets silently ignored.
+- **Fix:** Skip cache when `memory_required_mb > 0`.
+
+#### V6-2 — TS2Vec loss divisor counts skipped scales
+- **File:** `src/sibyl/learning/temporal_contrastive.py:173-209`
+- **Severity:** Medium
+- **Confidence:** 85
+- **Description:** When `temporal_unit > 0`, skipped scales still increment `n_scales` divisor. Gradient signal halved.
+- **Fix:** Use separate `loss_scales` counter for accumulated scales only.
+
+#### V10-1 — test_play_features: mocks wrong DB method (vacuous assertions)
+- **File:** `tests/unit/domains/nfl/features/test_play_features.py:317-335`
+- **Severity:** Medium
+- **Confidence:** 88
+- **Description:** Tests mock `fetch_dataframe` but implementation uses `fetch_all`/`fetch_one`. Test passes vacuously from defaults.
+- **Fix:** Mock `fetch_all` and `fetch_one` instead.
+
+#### V11-1 — unix_runner: thread leak on timeout
+- **File:** `src/sibyl/supervisor/unix_runner.py:437-448`
+- **Severity:** Medium
+- **Confidence:** 88
+- **Description:** `_with_timeout` doesn't cancel/shutdown executor on timeout. Worker thread stays alive.
+- **Fix:** `executor.shutdown(wait=False, cancel_futures=True)`.
+
+#### V11-2 — log_query.query(): single-occurrence "logs" replace
+- **File:** `src/sibyl/monitoring/log_query.py:231`
+- **Severity:** Medium
+- **Confidence:** 87
+- **Description:** `.replace("logs", ..., 1)` only replaces first occurrence. Self-join queries break.
+- **Fix:** Replace all occurrences or document single-use constraint.
+
+#### V12-1 — arb_executor: orphaned deferreds on timeout create phantom fills
+- **File:** `ocaml/lib/trading/arb_executor.ml:105-121`
+- **Severity:** Medium
+- **Confidence:** 87
+- **Description:** On timeout, both placement deferreds stay alive. Late fills create untracked positions. Cancels are sequential.
+- **Fix:** Issue concurrent cancels, then await original deferreds.
+
+---
+
 ### A12: OCaml + R + Stan + Deploy (COMPLETE)
 
 #### Issue A12-1 — post-receive: `|| true` swallows pytest exit code (REGRESSION from bfeffc5 fix)
