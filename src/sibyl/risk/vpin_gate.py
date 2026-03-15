@@ -168,8 +168,8 @@ class VPINEstimator:
         For BVC classification: pass price_change (delta from previous price).
         """
         if self._classification == "bvc" and self._bvc is not None:
-            self._bvc.update_vol(price_change)
             buy_v, sell_v = self._bvc.classify(price_change, volume)
+            self._bvc.update_vol(price_change)  # update AFTER classification
             self._buy_volume += buy_v
             self._sell_volume += sell_v
             logger.debug(

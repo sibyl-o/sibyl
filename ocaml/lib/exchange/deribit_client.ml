@@ -240,7 +240,7 @@ let get_positions conn =
     let%bind result =
       Deribit_ws.call conn.transport
         ~method_:"private/get_positions"
-        ~params:[ "currency", `String "BTC" ]
+        ~params:[ "currency", `String "any" ]
         ()
     in
     (match result with
@@ -289,7 +289,7 @@ let get_balance conn =
     let%bind result =
       Deribit_ws.call conn.transport
         ~method_:"private/get_account_summary"
-        ~params:[ "currency", `String "BTC" ]
+        ~params:[ "currency", `String "any" ]
         ()
     in
     (match result with

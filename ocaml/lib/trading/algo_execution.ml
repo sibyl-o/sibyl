@@ -43,6 +43,7 @@ let twap_schedule (config : twap_config) ~total_quantity =
        } : Almgren_chriss.trade_slice))
     in
     Array.to_list slices
+    |> List.filter ~f:(fun (s : Almgren_chriss.trade_slice) -> s.quantity > 0)
   end
 
 (* ── VWAP ── *)
@@ -117,4 +118,5 @@ let vwap_schedule (config : vwap_config) ~total_quantity ~volume_profile =
        ; cumulative = !cumulative
        ; remaining = total_quantity - !cumulative
        } : Almgren_chriss.trade_slice)))
+    |> List.filter ~f:(fun (s : Almgren_chriss.trade_slice) -> s.quantity > 0)
   end

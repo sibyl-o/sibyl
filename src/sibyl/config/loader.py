@@ -142,7 +142,10 @@ def _interpolate_env(data: Any) -> Any:
             var_name = match.group(1)
             value = os.environ.get(var_name, "")
             if not value:
-                logger.warning("Environment variable %s not set", var_name)
+                logger.error(
+                    "Environment variable %s not set — credentials will be empty",
+                    var_name,
+                )
             return value
 
         return _ENV_PATTERN.sub(replacer, data)

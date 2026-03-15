@@ -332,7 +332,7 @@ class IBKRClient(MarketClient):
         result = []
         for pos in positions:
             contract_id = pos.contract.symbol
-            is_fx = getattr(pos.contract, "exchange", "") == "FORECASTEX"
+            is_fx = getattr(pos.contract, "exchange", "") == "FORECASTX"
             result.append(
                 parse_position_data(
                     contract_id=contract_id,

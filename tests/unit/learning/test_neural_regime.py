@@ -412,23 +412,25 @@ class TestRegimeLSTM:
         assert out.shape == (4, 3)
 
     def test_output_sums_to_one(self) -> None:
-        """Softmax output should sum to 1 along state dim."""
+        """Softmax of logits output should sum to 1 along state dim."""
         from sibyl.learning.neural_regime import _RegimeLSTM
 
         net = _RegimeLSTM(n_states=3, hidden_size=16)
         x = torch.randn(8, 20, 3)
-        out = net(x)
-        row_sums = out.sum(dim=-1)
+        logits = net(x)
+        probs = torch.softmax(logits, dim=-1)
+        row_sums = probs.sum(dim=-1)
         assert torch.allclose(row_sums, torch.ones(8), atol=1e-5)
 
     def test_output_range(self) -> None:
-        """All output values should be in [0, 1]."""
+        """Softmax of logits should be in [0, 1]."""
         from sibyl.learning.neural_regime import _RegimeLSTM
 
         net = _RegimeLSTM(n_states=3)
         x = torch.randn(4, 30, 3)
-        out = net(x)
-        assert (out >= 0).all() and (out <= 1).all()
+        logits = net(x)
+        probs = torch.softmax(logits, dim=-1)
+        assert (probs >= 0).all() and (probs <= 1).all()
 
 
 # ---------------------------------------------------------------------------

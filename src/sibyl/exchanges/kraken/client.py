@@ -243,17 +243,17 @@ class KrakenClient(MarketClient):
         await self._private_limiter.acquire()
 
         url_path = f"/0/private{path}"
-        nonce = KrakenAuth.generate_nonce()
-
-        post_data: dict[str, str] = {"nonce": str(nonce)}
-        if data:
-            post_data.update(data)
-
-        encoded = urllib.parse.urlencode(post_data)
-        headers = self._auth.sign(url_path, nonce, encoded)
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
 
         for attempt in range(self._config.max_retries + 1):
+            # Generate fresh nonce per attempt — Kraken requires strictly increasing nonces
+            nonce = KrakenAuth.generate_nonce()
+            post_data: dict[str, str] = {"nonce": str(nonce)}
+            if data:
+                post_data.update(data)
+            encoded = urllib.parse.urlencode(post_data)
+            headers = self._auth.sign(url_path, nonce, encoded)
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+
             try:
                 response = await self._http.post(
                     url_path,

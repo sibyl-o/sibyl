@@ -79,12 +79,12 @@ module Bvc = struct
     let a4 = -1.453152027 in
     let a5 = 1.061405429 in
     let p  = 0.3275911 in
-    let sign = if Float.(x < 0.0) then -1.0 else 1.0 in
     let ax = Float.abs x in
     let t = 1.0 /. (1.0 +. p *. ax) in
     let y = 1.0 -. (((((a5 *. t +. a4) *. t) +. a3) *. t +. a2) *. t +. a1) *. t
             *. Float.exp (-.(ax *. ax)) in
-    1.0 -. sign *. y
+    (* y = erfc(|x|). For x >= 0, erfc(x) = y. For x < 0, erfc(x) = 2 - y. *)
+    if Float.(x >= 0.0) then y else 2.0 -. y
 
   (** Classify volume into (buy_vol, sell_vol) using BVC.
       buy_fraction = Phi(dP / sigma) = 0.5 * erfc(-dP / (sigma * sqrt(2))) *)

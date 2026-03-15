@@ -316,7 +316,7 @@ class AutoencoderDriftDetector:
         grads_b: list[np.ndarray] = [np.zeros_like(b) for b in self._biases]
 
         # Output layer gradient (linear activation)
-        delta = (2.0 / batch_size) * residual
+        delta = 2.0 * residual
 
         for i in range(n_layers - 1, -1, -1):
             grads_w[i] = activations[i].T @ delta / batch_size

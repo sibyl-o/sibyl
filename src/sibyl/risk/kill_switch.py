@@ -150,13 +150,11 @@ class KillSwitch:
         # Check for new trading day
         today = datetime.now(UTC).strftime("%Y-%m-%d")
         if today != self._current_day:
-            if current_equity_cents <= 0:
-                raise ValueError(
-                    f"Cannot reset trading day with equity={current_equity_cents}¢ "
-                    f"(zero or negative). Deposit funds or check checkpoint."
-                )
-            self._day_start_equity_cents = current_equity_cents
-            self._current_day = today
+            if current_equity_cents > 0:
+                self._day_start_equity_cents = current_equity_cents
+                self._current_day = today
+            # If equity <= 0 on new day, don't reset baseline —
+            # let drawdown/daily-loss checks below handle the halt cleanly.
 
         # Update peak
         if current_equity_cents > self._peak_equity_cents:

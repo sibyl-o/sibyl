@@ -375,15 +375,24 @@ class AlpacaClient(MarketClient):
         """Cancel an open order on Alpaca.
 
         Returns updated order with CANCELLED status.
+        Uses by_client_order_id endpoint since order_id is Sibyl's client ID.
         """
-        await self._request("DELETE", f"/v2/orders/{order_id}")
+        await self._request(
+            "DELETE",
+            "/v2/orders:by_client_order_id",
+            params={"client_order_id": order_id},
+        )
 
         # Fetch the updated order state
         return await self.get_order(order_id)
 
     async def get_order(self, order_id: str) -> Order:
-        """Get current state of an order by its Alpaca order ID."""
-        data = await self._request("GET", f"/v2/orders/{order_id}")
+        """Get current state of an order by Sibyl order ID (client_order_id)."""
+        data = await self._request(
+            "GET",
+            "/v2/orders:by_client_order_id",
+            params={"client_order_id": order_id},
+        )
         alpaca_order = AlpacaOrder.from_api(data)
 
         side = _alpaca_to_side(alpaca_order.side)
@@ -475,17 +484,31 @@ class AlpacaClient(MarketClient):
         Alpaca does not have a dedicated fills endpoint; we derive fills
         from filled orders.
         """
-        params: dict[str, str] = {"status": "filled", "limit": "100"}
-        data = await self._request("GET", "/v2/orders", params=params)
+        all_orders: list[dict] = []
+        params: dict[str, str] = {"status": "filled", "limit": "500"}
+        while True:
+            data = await self._request("GET", "/v2/orders", params=params)
+            page: list[dict] = data if isinstance(data, list) else []
+            all_orders.extend(page)
+            # Alpaca includes next_page_token for pagination
+            if not page or len(page) < 500:
+                break
+            # Use the last order's ID as after parameter for next page
+            last_id = page[-1].get("id", "")
+            if not last_id:
+                break
+            params["after"] = last_id
 
         fills: list[Fill] = []
-        orders_list: list[dict] = data if isinstance(data, list) else []
 
-        for item in orders_list:
+        for item in all_orders:
             alpaca_order = AlpacaOrder.from_api(item)
 
             # Skip if filtering by order_id and this doesn't match
-            if order_id and alpaca_order.order_id != order_id:
+            if order_id and (
+                alpaca_order.order_id != order_id
+                and alpaca_order.client_order_id != order_id
+            ):
                 continue
 
             filled_qty = int(float(alpaca_order.filled_qty))

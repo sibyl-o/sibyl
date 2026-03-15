@@ -443,6 +443,9 @@ let price_with_stderr
     if config.use_antithetic then begin
       let anti_path =
         match model with
+        | GBM { vol; rate } when Float.(Float.abs vol < 1e-12) ->
+          (* Near-zero vol: antithetic is same as original *)
+          simulate_gbm_path ~spot ~vol ~rate ~dt ~n_steps:config.n_steps rng
         | GBM { vol; rate } ->
           let increments = Array.create ~len:config.n_steps 0.0 in
           for i = 1 to config.n_steps do

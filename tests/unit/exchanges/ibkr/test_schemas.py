@@ -266,7 +266,7 @@ class TestParseContractDetails:
             con_id=888,
             symbol="FED-RATE",
             sec_type="OPT",
-            exchange="FORECASTEX",
+            exchange="FORECASTX",
         )
         assert contract.asset_class == "prediction_market"
 

@@ -154,7 +154,7 @@ let get_positions conn =
                  pos_json |> member "market_exposure" |> to_int_option
                  |> Option.value ~default:0
                in
-               let realized =
+               let _realized =
                  pos_json |> member "realized_pnl" |> to_int_option
                  |> Option.value ~default:0
                in
@@ -167,7 +167,7 @@ let get_positions conn =
                                        ; exchange = Kalshi }
                  ; quantity = position
                  ; avg_price_cents = avg_price
-                 ; unrealized_pnl_cents = realized
+                 ; unrealized_pnl_cents = 0  (* Kalshi API does not provide mark-to-market; use 0 *)
                  })
          in
          return (Ok positions)

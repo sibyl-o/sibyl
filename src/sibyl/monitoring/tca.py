@@ -242,8 +242,9 @@ class PostTradeTCA:
             sub_mid = signal_mid
             delay_seconds = fill_time - signal.signal_time
 
-        # 2. Spread cost: half-spread at submission time
-        half_spread = (signal.best_ask_cents - signal.best_bid_cents) / 2.0
+        # 2. Spread cost: half-spread at submission time (clamped for crossed books)
+        raw_spread = signal.best_ask_cents - signal.best_bid_cents
+        half_spread = max(0.0, raw_spread) / 2.0
         spread_bps = half_spread / signal_mid * 10_000
 
         # 3. Impact cost: fill_price vs (sub_mid + half_spread direction)
@@ -294,6 +295,7 @@ class PostTradeTCA:
         contract_id: str,
         mid_cents: int,
         timestamp: float,
+        horizon_seconds: float = 0.0,
     ) -> AdverseSelectionMeasure | None:
         """Record post-fill midpoint for adverse selection measurement.
 
@@ -301,6 +303,7 @@ class PostTradeTCA:
             contract_id: Contract that was filled.
             mid_cents: Current midpoint.
             timestamp: Not used for horizon matching (caller decides when).
+            horizon_seconds: Actual elapsed seconds since fill.
 
         Returns:
             AdverseSelectionMeasure, or None if no fill recorded.
@@ -319,7 +322,7 @@ class PostTradeTCA:
 
         measure = AdverseSelectionMeasure(
             contract_id=contract_id,
-            horizon_seconds=0.0,  # caller tracks actual horizon
+            horizon_seconds=horizon_seconds,
             adverse_bps=adverse_bps,
             fill_price_cents=fill_price,
             post_mid_cents=mid_cents,

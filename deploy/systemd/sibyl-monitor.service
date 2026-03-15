@@ -10,7 +10,7 @@ Group=sibyl
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/opt/sibyl/current
 ExecStart=/opt/sibyl/current/.venv/bin/sibyl monitor check \
-    --config /etc/sibyl/paper-crypto.toml
+    --config /etc/sibyl/config.toml
 TimeoutStartSec=120
 NoNewPrivileges=yes
 ProtectSystem=strict

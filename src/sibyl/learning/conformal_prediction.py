@@ -355,6 +355,10 @@ class AdaptiveConformalPredictor:
         assert self._residuals is not None
         new_residual = abs(score - label)
         self._residuals = np.append(self._residuals, new_residual)
+        # Bound residuals to prevent unbounded memory growth (keep last 10K)
+        _MAX_RESIDUALS = 10_000
+        if len(self._residuals) > _MAX_RESIDUALS:
+            self._residuals = self._residuals[-_MAX_RESIDUALS:]
 
     def on_settlement(self, event: Any) -> None:
         """SettlementBus subscriber protocol.

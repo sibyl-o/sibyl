@@ -63,13 +63,16 @@ ln -sfn "$SHARED_DIR/logs" "$RELEASE_DIR/logs"
 log "Shared dirs symlinked"
 
 # --- Step 4: Smoke tests ---
-if ! "$RELEASE_DIR/.venv/bin/python" -m pytest \
+"$RELEASE_DIR/.venv/bin/python" -m pytest \
     tests/unit/markets/ \
     tests/unit/risk/test_kill_switch.py \
     tests/unit/config/ \
-    -o "addopts=" -q --tb=short 2>&1 | tail -10; then
+    -o "addopts=" -q --tb=short > /tmp/sibyl-smoke.log 2>&1 || true
+SMOKE_EXIT=${PIPESTATUS[0]:-$?}
+tail -10 /tmp/sibyl-smoke.log
+if [ "$SMOKE_EXIT" -ne 0 ]; then
     rm -rf "$RELEASE_DIR"
-    fail "Smoke tests failed — release dir removed, service untouched"
+    fail "Smoke tests failed (exit $SMOKE_EXIT) — release dir removed, service untouched"
 fi
 log "Smoke tests passed"
 

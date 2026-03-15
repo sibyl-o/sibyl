@@ -49,6 +49,7 @@ type state =
   ; mutable spot_price : float
   ; mutable initial_spot : float
   ; mutable last_hedge_time : Time_ns.t
+  ; mutable position_entry_time : Time_ns.t       (** when first position opened *)
   ; mutable feature_window : tick_features list   (** most recent first, capped *)
   ; nn : Sibyl_nn.Nn_inference.t option           (** None = fallback mode *)
   ; normalizer : Sibyl_nn.Nn_inference.normalizer option
@@ -143,8 +144,8 @@ let create (config : config) ~(positions : position list) ~(spot_price : float) 
   ; config
   ; spot_price
   ; initial_spot = spot_price
-  ; last_hedge_time = Time_ns.now ()  (* init to now, not epoch, to avoid
-      huge elapsed time on first nn_on_tick TTE decay calculation *)
+  ; last_hedge_time = Time_ns.now ()
+  ; position_entry_time = Time_ns.now ()  (* reset when first position opens *)
   ; feature_window = []
   ; nn
   ; normalizer
@@ -208,7 +209,7 @@ let nn_on_tick (state : state) (ob : orderbook) (net : Sibyl_nn.Nn_inference.t)
     | None -> 1.0
     | Some tte0 ->
       (* Approximate TTE decay from elapsed time *)
-      let elapsed = Time_ns.diff (Time_ns.now ()) state.last_hedge_time in
+      let elapsed = Time_ns.diff (Time_ns.now ()) state.position_entry_time in
       let elapsed_yrs = Time_ns.Span.to_sec elapsed /. (365.25 *. 86400.0) in
       Float.max 0.01 (1.0 -. elapsed_yrs /. Float.max tte0 0.001)
   in

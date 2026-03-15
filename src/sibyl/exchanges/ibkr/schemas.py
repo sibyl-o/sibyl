@@ -268,7 +268,7 @@ def parse_contract_details(
 ) -> Contract:
     """Parse IBKR contract details into a Sibyl Contract."""
     # Map IBKR sec type to domain and contract type
-    if exchange == "FORECASTEX":
+    if exchange == "FORECASTX":
         domain = "economics"  # default, overridden by parser
         ct = ContractType.CUSTOM
         asset_class = "prediction_market"

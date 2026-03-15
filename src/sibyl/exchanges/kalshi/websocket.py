@@ -181,6 +181,7 @@ class KalshiWebSocket:
         # Tickers we're subscribed to
         self._ticker_markets: list[str] = []
         self._orderbook_markets: list[str] = []
+        self._subscribed_fills: bool = False
 
         # Callbacks
         self.on_ticker: Callable[[MarketData], None] | None = None
@@ -279,6 +280,7 @@ class KalshiWebSocket:
 
     async def subscribe_fills(self) -> None:
         """Subscribe to user fill notifications (authenticated channel)."""
+        self._subscribed_fills = True
         await self._send_subscribe("fill")
 
     async def _send_subscribe(self, channel: str, market_tickers: list[str] | None = None) -> None:
@@ -305,8 +307,8 @@ class KalshiWebSocket:
             await self.subscribe_tickers(self._ticker_markets)
         if self._orderbook_markets:
             await self.subscribe_orderbooks(self._orderbook_markets)
-        # Always resubscribe to fills
-        await self.subscribe_fills()
+        if self._subscribed_fills:
+            await self.subscribe_fills()
 
     # -------------------------------------------------------------------
     # Message handling

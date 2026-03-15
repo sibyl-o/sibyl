@@ -328,7 +328,7 @@ class TailRiskEstimator:
 
         if abs(self._c) < 1e-10:
             # Exponential tail (shape ~ 0)
-            raw = self._u + self._sigma * math.log(max(tail_prob, 1e-15))
+            raw = self._u - self._sigma * math.log(max(tail_prob, 1e-15))
         else:
             raw = float(self._u + (self._sigma / self._c) * (tail_prob ** (-self._c) - 1.0))
         # VaR represents a loss magnitude — must be non-negative

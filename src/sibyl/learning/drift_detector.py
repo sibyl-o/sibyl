@@ -47,6 +47,13 @@ class CalibrationDriftDetector:
             self._non_drift_streak = 0
         else:
             self._non_drift_streak += 1
+            # Clear drift flag after sustained stable period
+            if self._is_drifting and self._non_drift_streak >= 200:
+                self._is_drifting = False
+                logger.info(
+                    "Drift recovered after %d stable updates",
+                    self._non_drift_streak,
+                )
         self._n_updates += 1
 
     # -- Properties -------------------------------------------------------

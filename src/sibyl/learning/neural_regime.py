@@ -112,8 +112,7 @@ class _RegimeLSTM(_BaseModule):  # type: ignore[valid-type, misc]
         # Use last layer's hidden state
         last_hidden = h_n[-1]  # (batch, hidden_size)
         logits = self.head(last_hidden)  # (batch, n_states)
-        probs: torch.Tensor = torch.softmax(logits, dim=-1)
-        return probs
+        return logits
 
 
 # ---------------------------------------------------------------------------
@@ -191,7 +190,8 @@ class NeuralRegimeDetector:
             self._net.eval()
             with torch.no_grad():
                 x = torch.from_numpy(arr)
-                probs = self._net(x)  # (batch, n_states)
+                logits = self._net(x)  # (batch, n_states)
+                probs = torch.softmax(logits, dim=-1)
                 # Use last batch element
                 p = probs[-1].numpy()
 
@@ -448,10 +448,8 @@ class NeuralRegimeTrainer:
             n_batches = 0
             for xb, yb in train_loader:
                 optimizer.zero_grad()
-                probs = detector._net(xb)  # (B, n_states)
-                # CrossEntropyLoss expects logits, but we have softmax output.
-                # Use log of probs (equivalent to log_softmax logits).
-                loss = criterion(torch.log(probs + 1e-8), yb)
+                logits = detector._net(xb)  # (B, n_states)
+                loss = criterion(logits, yb)
                 loss.backward()
                 optimizer.step()
                 train_loss += loss.item()
@@ -462,8 +460,8 @@ class NeuralRegimeTrainer:
             # Validation phase
             detector._net.eval()
             with torch.no_grad():
-                val_probs = detector._net(X_val)
-                val_loss = criterion(torch.log(val_probs + 1e-8), y_val).item()
+                val_logits = detector._net(X_val)
+                val_loss = criterion(val_logits, y_val).item()
 
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
@@ -498,8 +496,8 @@ class NeuralRegimeTrainer:
         # Log validation accuracy
         detector._net.eval()
         with torch.no_grad():
-            val_probs = detector._net(X_val)
-            val_preds = val_probs.argmax(dim=-1).numpy()
+            val_logits = detector._net(X_val)
+            val_preds = val_logits.argmax(dim=-1).numpy()
             val_acc = float(np.mean(val_preds == y[n_train:]))
 
         logger.info(

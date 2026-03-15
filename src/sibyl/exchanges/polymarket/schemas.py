@@ -163,7 +163,7 @@ def parse_order(data: dict) -> Order:
         contract_id=contract_id,
         side=side,
         price_cents=max(1, min(99, price_cents)),
-        quantity=max(1, quantity),
+        quantity=quantity,
         order_type=OrderType.LIMIT,
         status=status,
         filled_quantity=filled,
@@ -313,7 +313,10 @@ def parse_contract(data: dict) -> Contract:
     """Convert Polymarket market JSON to our Contract dataclass."""
     token_id = data.get("condition_id", data.get("token_id", ""))
     question = data.get("question", data.get("title", token_id))
-    active = data.get("active", data.get("closed", False) is False)
+    if "active" in data:
+        active = bool(data["active"])
+    else:
+        active = not data.get("closed", False)
 
     return Contract(
         contract_id=token_id,

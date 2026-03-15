@@ -208,22 +208,23 @@ class TestConsecutiveErrors:
 
 
 class TestImplicitDayResetZeroEquity:
-    """update_equity raises ValueError if implicit day-reset sees zero equity."""
+    """Zero/negative equity on day-reset falls through to kill switch checks."""
 
-    def test_zero_equity_raises(self):
-        """Zero equity on implicit day-reset raises ValueError."""
+    def test_zero_equity_triggers_kill_switch(self):
+        """Zero equity on implicit day-reset triggers kill switch gracefully."""
         ks = KillSwitch(initial_equity_cents=100_000)
         # Force a new day by setting _current_day to yesterday
         ks._current_day = "1999-01-01"
-        with pytest.raises(ValueError, match="zero or negative"):
-            ks.update_equity(0)
+        event = ks.update_equity(0)
+        # Should trigger kill switch (not raise ValueError)
+        assert event is not None
 
-    def test_negative_equity_raises(self):
-        """Negative equity on implicit day-reset raises ValueError."""
+    def test_negative_equity_triggers_kill_switch(self):
+        """Negative equity on implicit day-reset triggers kill switch gracefully."""
         ks = KillSwitch(initial_equity_cents=100_000)
         ks._current_day = "1999-01-01"
-        with pytest.raises(ValueError, match="zero or negative"):
-            ks.update_equity(-500)
+        event = ks.update_equity(-500)
+        assert event is not None
 
     def test_positive_equity_succeeds(self):
         """Positive equity on implicit day-reset works normally."""

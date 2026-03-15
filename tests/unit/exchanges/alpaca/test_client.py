@@ -496,18 +496,18 @@ class TestCancelOrder:
     """Order cancellation via Alpaca REST API."""
 
     async def test_cancel_order_sends_delete(self):
-        """DELETE /v2/orders/{id} followed by GET for updated state."""
+        """DELETE by_client_order_id followed by GET for updated state."""
         client, transport = _make_client()
         cancelled_resp = dict(SAMPLE_ORDER_RESPONSE)
         cancelled_resp["status"] = "canceled"
         transport._responses = {
-            "DELETE /v2/orders/alpaca-order-001": _mock_response(204),
-            "GET /v2/orders/alpaca-order-001": _mock_response(200, cancelled_resp),
+            "DELETE /v2/orders:by_client_order_id": _mock_response(204),
+            "GET /v2/orders:by_client_order_id": _mock_response(200, cancelled_resp),
         }
 
         result = await client.cancel_order("alpaca-order-001")
 
-        # Should have sent DELETE then GET
+        # Should have sent DELETE then GET via by_client_order_id
         assert len(transport.requests) == 2
         assert transport.requests[0].method == "DELETE"
         assert transport.requests[1].method == "GET"

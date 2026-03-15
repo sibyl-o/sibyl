@@ -12,7 +12,7 @@ EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/opt/sibyl/current
 ExecStart=/opt/sibyl/current/.venv/bin/sibyl run \
     --paper \
-    --config /etc/sibyl/paper-crypto.toml \
+    --config /etc/sibyl/config.toml \
     --domain crypto \
     --yes
 WatchdogSec=60
