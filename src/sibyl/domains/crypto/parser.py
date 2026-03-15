@@ -32,11 +32,13 @@ from sibyl.domains.base import ContractMetadata, ContractParser
 CRYPTO_PREFIXES = ("KXBTC", "KXETH")
 
 # Format 1: KXBTC-YYMMDD-T95000 (numeric date)
-_NUMERIC_PATTERN = re.compile(r"KX(BTC|ETH)-(\d{6})-([TB])(\d+(?:\.\d+)?)$", re.IGNORECASE)
+# Also matches KXBTCD (daily BTC) variant
+_NUMERIC_PATTERN = re.compile(r"KX(BTCD?|ETH)-(\d{6})-([TB])(\d+(?:\.\d+)?)$", re.IGNORECASE)
 
 # Format 2: KXBTC-26FEB2017-B69000 (alpha month + hour)
+# Also matches KXBTCD (daily BTC) variant
 _ALPHA_PATTERN = re.compile(
-    r"KX(BTC|ETH)-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
+    r"KX(BTCD?|ETH)-(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)"
     r"(\d{2})(\d{2})-([TB])(\d+(?:\.\d+)?)$",
     re.IGNORECASE,
 )
@@ -57,7 +59,7 @@ _MONTH_MAP = {
 }
 
 # Generic fallback for other crypto series
-_GENERIC_PATTERN = re.compile(r"KX(BTC|ETH)-(.+)$", re.IGNORECASE)
+_GENERIC_PATTERN = re.compile(r"KX(BTCD?|ETH)-(.+)$", re.IGNORECASE)
 
 
 class CryptoContractParser(ContractParser):
@@ -67,11 +69,19 @@ class CryptoContractParser(ContractParser):
         upper = contract_id.upper()
         return any(upper.startswith(prefix) for prefix in CRYPTO_PREFIXES)
 
+    @staticmethod
+    def _normalize_asset(raw: str) -> str:
+        """Normalize asset code: BTCD → BTC (daily variant)."""
+        asset = raw.upper()
+        if asset == "BTCD":
+            return "BTC"
+        return asset
+
     def parse(self, contract_id: str) -> ContractMetadata | None:
         # Try numeric format: KXBTC-YYMMDD-T95000
         m = _NUMERIC_PATTERN.match(contract_id)
         if m:
-            asset = m.group(1).upper()
+            asset = self._normalize_asset(m.group(1))
             date_str = m.group(2)  # YYMMDD
             direction = m.group(3).upper()
             strike = float(m.group(4))
@@ -93,7 +103,7 @@ class CryptoContractParser(ContractParser):
         # Try alpha format: KXBTC-26FEB2017-B69000
         m = _ALPHA_PATTERN.match(contract_id)
         if m:
-            asset = m.group(1).upper()
+            asset = self._normalize_asset(m.group(1))
             yy = int(m.group(2))
             month_str = m.group(3).upper()
             day = int(m.group(4))

@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Kalshi crypto series tickers
-CRYPTO_SERIES = ["KXBTC", "KXETH"]
+# Kalshi crypto series tickers (KXBTCD = daily BTC, highest volume)
+CRYPTO_SERIES = ["KXBTC", "KXBTCD", "KXETH"]
 
 
 @dataclass

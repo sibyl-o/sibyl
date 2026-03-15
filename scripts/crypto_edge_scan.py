@@ -48,6 +48,8 @@ async def scan(args: argparse.Namespace) -> None:
     from rich.console import Console
     from rich.table import Table
 
+    from sibyl.domains.crypto.data.price_service import CryptoPriceService
+    from sibyl.domains.crypto.data.store import CryptoDataStore
     from sibyl.domains.crypto.market_scanner import CryptoMarketScanner
     from sibyl.domains.crypto.model import CryptoPredictionModel
     from sibyl.domains.crypto.parser import CryptoContractParser
@@ -59,8 +61,16 @@ async def scan(args: argparse.Namespace) -> None:
     auth = KalshiAuth.from_env()
     client = KalshiClient(auth=auth)
     parser = CryptoContractParser()
-    model = CryptoPredictionModel(model_dir=args.model_dir)
-    plugin = CryptoDomainPlugin()
+
+    # Initialize price service for OHLCV data
+    store = CryptoDataStore("data/crypto")
+    price_service = CryptoPriceService(store, interval="1h")
+    price_service.preload(["BTC", "ETH"])
+
+    model = CryptoPredictionModel(model_dir=args.model_dir, interval="1h")
+    plugin = CryptoDomainPlugin(
+        model_dir=args.model_dir, price_service=price_service,
+    )
     scanner = CryptoMarketScanner(client)
 
     # Check balance
@@ -71,11 +81,10 @@ async def scan(args: argparse.Namespace) -> None:
     # Scan open markets
     summary = await scanner.scan(status="open")
     console.print(
-        f"  Markets: {summary.markets_found} found, {summary.markets_parsed} parsed, "
-        f"{len(summary.active)} active"
+        f"  Markets: {summary.markets_found} found, {summary.markets_parsed} parsed"
     )
 
-    if not summary.active:
+    if not summary.markets:
         console.print("[yellow]No active crypto markets found.[/yellow]")
         return
 
@@ -84,9 +93,16 @@ async def scan(args: argparse.Namespace) -> None:
 
     # Compute edges
     edges: list[dict] = []
-    for mkt in summary.active:
-        mid = (mkt.yes_bid + mkt.yes_ask) / 2.0 if (mkt.yes_bid + mkt.yes_ask) > 0 else mkt.last_price
+    skipped_liq = 0
+    for mkt in summary.markets:
+        bid = mkt.yes_bid or 0
+        ask = mkt.yes_ask or 0
+        vol = mkt.volume or 0
+        mid = (bid + ask) / 2.0 if (bid + ask) > 0 else 0
         if mid <= 0 or mkt.parsed is None:
+            continue
+        if bid < args.min_bid or vol < args.min_volume:
+            skipped_liq += 1
             continue
 
         # Cache prediction context per asset
@@ -129,9 +145,9 @@ async def scan(args: argparse.Namespace) -> None:
             "side": side,
             "buy_price": buy_price,
             "kelly": kelly_fraction(abs(net), buy_price) if abs(net) > 0 else 0,
-            "yes_bid": mkt.yes_bid,
-            "yes_ask": mkt.yes_ask,
-            "volume": mkt.volume,
+            "yes_bid": bid,
+            "yes_ask": ask,
+            "volume": mkt.volume or 0,
             "confidence": result.get("confidence", 0),
         })
 
@@ -229,6 +245,10 @@ def main() -> None:
                     help="Show trade details but don't execute (requires --trade)")
     ap.add_argument("--max-spend", type=int, default=5000,
                     help="Maximum spend per trade in cents (default: $50)")
+    ap.add_argument("--min-volume", type=int, default=0,
+                    help="Minimum volume to consider (default: 0)")
+    ap.add_argument("--min-bid", type=int, default=0,
+                    help="Minimum yes_bid in cents to consider (default: 0)")
     args = ap.parse_args()
 
     asyncio.run(scan(args))
