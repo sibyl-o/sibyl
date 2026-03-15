@@ -336,7 +336,7 @@ Every trade signal passes through 6 sequential risk layers. Layers 1-5 fail-clos
        Black-Scholes ·· N(d2) fallback
        OptionsImplied · 4 methods
        TabPFN ········· in-context learning
-       TFT ··········· LSTM+attention ~500K params
+       TFT ·······.···· LSTM+attention ~500K params
        ChronosLite ···· tokenized OHLCV ~67K params
        PatchTST ······· channel-independent ~200K params
        Mamba ·········· selective SSM ~300K params
@@ -505,12 +505,12 @@ The OCaml engine runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`). Py
      SignalCorrelation ····· rolling pred-vs-outcome
      AdverseSelection ······ DuckDB multi-horizon
      AlphaDecayAnalyzer ···· signal decay tracking
-     FeaturePSI / SHAP ···· distribution shift
+     FeaturePSI / SHAP ····· distribution shift
      DataQualityMonitor ···· completeness + freshness
      ImplShortfall ········· benchmark slippage
-     TCA ·················· 4-way cost decomposition
-     AnomalyExplainer ····· template + LLM narratives
-     PnLAttributor ········ factor-level attribution
+     TCA ··················· 4-way cost decomposition
+     AnomalyExplainer ······ template + LLM narratives
+     PnLAttributor ········· factor-level attribution
      ExecutionQuality ······ edge capture ratio signal
 ```
 
