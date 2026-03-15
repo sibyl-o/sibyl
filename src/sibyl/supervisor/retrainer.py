@@ -188,6 +188,11 @@ class SupervisorRetrainer:
             state.active_retraining = None
             state.save(self._config.state_path)
             return {"status": "error", "domain": domain, "detail": str(e)}
+        except Exception as e:
+            logger.error("Unexpected retrain error for %s: %s", domain, e)
+            state.active_retraining = None
+            state.save(self._config.state_path)
+            return {"status": "error", "domain": domain, "detail": str(e)}
         finally:
             # Clear the lock and persist atomically — clearing before save
             # would lose the lock-clear if the process crashes between the

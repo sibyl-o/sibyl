@@ -551,7 +551,7 @@ class LiveTrader:
                     logger.debug("Timing analyzer error", exc_info=True)
 
             # Risk check (includes liquidity gate via order book)
-            positions = await self._client.get_positions()
+            # Reuse positions fetched above to avoid TOCTOU race
             result = self._risk_manager.check_signal(signal, positions=positions, orderbook=ob)
 
             if self._trade_logger:
@@ -779,6 +779,9 @@ class LiveTrader:
                     ks_event.reason, ks_event.equity_at_trigger_cents
                 )
             self._running = False
+            # Cancel running background tasks so the main loop exits promptly
+            for t in self._tasks:
+                t.cancel()
 
     @property
     def hawkes_intensity(self) -> float:

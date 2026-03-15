@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-
 from sibyl.trading.wasserstein_kelly import (
     WassersteinKellyConfig,
     estimate_radius,
@@ -15,10 +13,10 @@ class TestWassersteinKelly:
     """Core DRO-Kelly function."""
 
     def test_zero_radius_equals_standard_kelly(self):
-        """With no uncertainty, DRO-Kelly = standard Kelly."""
+        """With no uncertainty, DRO-Kelly = standard binary Kelly."""
         f_dro = wasserstein_kelly(p=0.60, c=0.50, radius=0.0)
-        kl = 0.6 * math.log(0.6 / 0.5) + 0.4 * math.log(0.4 / 0.5)
-        f_std = kl / -math.log(0.5)
+        # Binary Kelly for prediction markets: f* = (p - c) / (1 - c)
+        f_std = (0.60 - 0.50) / (1 - 0.50)
         assert abs(f_dro - f_std) < 1e-6
 
     def test_large_radius_returns_zero(self):
@@ -41,7 +39,8 @@ class TestWassersteinKelly:
     def test_low_confidence_conservative(self):
         """NFL-like scenario: wide radius -> small Kelly."""
         f_dro = wasserstein_kelly(p=0.58, c=0.50, radius=0.06)
-        assert f_dro < 0.01
+        # p_worst = 0.52, f = (0.52 - 0.50) / (1 - 0.50) = 0.04
+        assert f_dro < 0.05
 
     def test_price_near_boundary(self):
         """Extreme prices shouldn't cause numerical issues."""

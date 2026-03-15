@@ -19,7 +19,6 @@ Reference: Sun & Zou (2025), JUSTC.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 
@@ -53,12 +52,11 @@ def wasserstein_kelly(p: float, c: float, radius: float) -> float:
     if p_worst <= c:
         return 0.0
 
-    kl = p_worst * math.log(p_worst / c) + (1 - p_worst) * math.log((1 - p_worst) / (1 - c))
-    normalizer = -math.log(c)
-
-    if normalizer < 1e-9:
-        return 0.0
-    return max(0.0, kl / normalizer)
+    # Standard binary Kelly fraction for prediction markets:
+    #   f* = (p - c) / (1 - c)   for YES side
+    # This is the edge divided by the payoff odds.
+    f = (p_worst - c) / (1 - c)
+    return max(0.0, min(1.0, f))
 
 
 def estimate_radius(

@@ -204,6 +204,25 @@ class VWAPExecutor:
             for idx in top_indices:
                 int_alloc[idx] += 1
 
+        # Enforce min_slice_quantity: redistribute sub-minimum allocations
+        min_qty = self._config.min_slice_quantity
+        if min_qty > 1:
+            # Zero out sub-minimum slices and redistribute their contracts
+            deficit = 0
+            for k in range(len(int_alloc)):
+                if 0 < int_alloc[k] < min_qty:
+                    deficit += int_alloc[k]
+                    int_alloc[k] = 0
+            # Redistribute deficit to largest slices
+            if deficit > 0:
+                order = np.argsort(-int_alloc)
+                for idx in order:
+                    if deficit <= 0:
+                        break
+                    if int_alloc[idx] >= min_qty:
+                        int_alloc[idx] += 1
+                        deficit -= 1
+
         # Build slices
         N = len(volume_profile)
         tau = 1.0 / N
@@ -343,6 +362,23 @@ class ISZeroExecutor:
             top_indices = np.argsort(-frac_parts)[:residual]
             for idx in top_indices:
                 int_alloc[idx] += 1
+
+        # Enforce min_slice_quantity: redistribute sub-minimum allocations
+        min_qty = self._config.min_slice_quantity
+        if min_qty > 1:
+            deficit = 0
+            for k in range(len(int_alloc)):
+                if 0 < int_alloc[k] < min_qty:
+                    deficit += int_alloc[k]
+                    int_alloc[k] = 0
+            if deficit > 0:
+                order = np.argsort(-int_alloc)
+                for idx in order:
+                    if deficit <= 0:
+                        break
+                    if int_alloc[idx] >= min_qty:
+                        int_alloc[idx] += 1
+                        deficit -= 1
 
         # Build slices
         tau = 1.0 / N

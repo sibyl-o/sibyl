@@ -382,6 +382,10 @@ class TradeExecutor:
     async def submit_signal(self, signal: Signal) -> Order:
         """Submit a single signal. Convenience wrapper."""
         results = await self.submit_signals([signal])
+        if not results:
+            raise RuntimeError(
+                f"submit_signals returned empty list for {signal.contract_id}"
+            )
         return results[0]
 
     # -------------------------------------------------------------------
