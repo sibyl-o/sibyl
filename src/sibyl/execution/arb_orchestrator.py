@@ -352,6 +352,9 @@ class ArbOrchestrator:
                 continue
 
             # Cancel unfilled legs on the exchange
+            # After abort_pair(), unfilled legs have status "cancelled"
+            # (set by the strategy). We need to send cancel to the exchange
+            # for these legs that had resting orders.
             for leg in (aborted.kalshi_leg, aborted.polymarket_leg):
                 if leg.status == "cancelled" and leg.order_id:
                     try:

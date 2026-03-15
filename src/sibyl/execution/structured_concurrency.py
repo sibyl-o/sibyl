@@ -277,8 +277,8 @@ class DeadlineScope:
         return self
 
     def _on_timeout(self) -> None:
-        self._expired_flag = True
         if self._task is not None and not self._task.done():
+            self._expired_flag = True
             self._task.cancel()
 
     async def __aexit__(

@@ -731,6 +731,8 @@ class TradeExecutor:
 
         return order
 
+    _TERMINAL_STATUSES = frozenset({OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED})
+
     def _handle_result(self, order: Order, signal: Signal) -> None:
         """Process order result — update stats, track fees, invoke callbacks."""
         self._submitted_count += 1
@@ -792,6 +794,10 @@ class TradeExecutor:
                 signal.contract_id[:20],
                 signal.price_cents,
             )
+
+        # Evict terminal orders to prevent unbounded memory growth
+        if order.status in self._TERMINAL_STATUSES:
+            self._tracked.pop(order.order_id, None)
 
     def _backoff_ms(self, attempt: int, base_ms: int | None = None) -> int:
         """Exponential backoff with jitter."""

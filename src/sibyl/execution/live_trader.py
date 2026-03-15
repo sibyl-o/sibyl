@@ -688,10 +688,11 @@ class LiveTrader:
             )
 
         # Update PnL
+        fill_price = order.avg_fill_price_cents or order.price_cents
         self._pnl_tracker.record_fill(
             order.contract_id,
             order.side,
-            order.avg_fill_price_cents,
+            fill_price,
             order.filled_quantity,
         )
 
@@ -705,7 +706,7 @@ class LiveTrader:
                     order.contract_id,
                 )
             self._vpin_estimator.update(
-                price_cents=order.avg_fill_price_cents,
+                price_cents=fill_price,
                 volume=order.filled_quantity,
                 side=vpin_side,
                 price_change=price_change,
@@ -735,7 +736,7 @@ class LiveTrader:
             self._trade_logger.log_fill(
                 order.contract_id,
                 order.side.value,
-                order.avg_fill_price_cents,
+                fill_price,
                 order.filled_quantity,
             )
 
@@ -744,7 +745,7 @@ class LiveTrader:
             self._alert_manager.alert_fill(
                 order.contract_id,
                 order.side.value,
-                order.avg_fill_price_cents,
+                fill_price,
                 order.filled_quantity,
             )
 
@@ -761,7 +762,7 @@ class LiveTrader:
                 self._strategy.on_fill(
                     order.contract_id,
                     order.side.value,
-                    order.avg_fill_price_cents,
+                    fill_price,
                     order.filled_quantity,
                 )
             )

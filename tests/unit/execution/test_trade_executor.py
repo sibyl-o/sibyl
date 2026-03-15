@@ -303,8 +303,14 @@ class TestOrderManagement:
     """Cancel and refresh tracked orders."""
 
     async def test_cancel_tracked_order(self):
-        """Cancel a tracked order."""
+        """Cancel a tracked resting order."""
         client = _mock_client()
+
+        async def _place_resting(order):
+            order.status = OrderStatus.OPEN
+            return order
+
+        client.place_order.side_effect = _place_resting
 
         async def _cancel(oid):
             o = Order(order_id=oid, contract_id="C-1", side=Side.YES, price_cents=50, quantity=1)
@@ -329,6 +335,37 @@ class TestOrderManagement:
 
         result = await executor.cancel_order("nonexistent")
         assert result is None
+
+    async def test_terminal_orders_evicted(self):
+        """Filled/rejected orders are evicted from _tracked to prevent memory leaks."""
+        client = _mock_client()
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        signal = _signal()
+        order = await executor.submit_signal(signal)
+
+        # Filled order should be evicted from _tracked
+        assert order.status == OrderStatus.FILLED
+        assert executor.get_tracked_order(order.order_id) is None
+        assert executor.stats["tracked_total"] == 0
+
+    async def test_resting_orders_not_evicted(self):
+        """Open/resting orders remain in _tracked."""
+        client = _mock_client()
+
+        async def _place_resting(order):
+            order.status = OrderStatus.OPEN
+            return order
+
+        client.place_order.side_effect = _place_resting
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=0))
+
+        signal = _signal()
+        order = await executor.submit_signal(signal)
+
+        assert order.status == OrderStatus.OPEN
+        assert executor.get_tracked_order(order.order_id) is not None
+        assert executor.stats["tracked_total"] == 1
 
     async def test_get_active_orders(self):
         """List only active (resting) orders."""

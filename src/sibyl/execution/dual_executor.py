@@ -64,33 +64,42 @@ class DualExchangeExecutor:
         return await executor.submit_signal(signal)
 
     async def submit_signals(self, signals: list[Signal]) -> list[Order]:
-        """Submit multiple signals, routing each to the correct exchange."""
+        """Submit multiple signals, routing each to the correct exchange.
+
+        Results are returned in the same order as the input signals.
+        """
         if not signals:
             return []
 
-        kalshi_signals: list[Signal] = []
-        poly_signals: list[Signal] = []
+        kalshi_signals: list[tuple[int, Signal]] = []
+        poly_signals: list[tuple[int, Signal]] = []
 
-        for sig in signals:
+        for idx, sig in enumerate(signals):
             if sig.metadata.get("target_exchange") == "polymarket":
-                poly_signals.append(sig)
+                poly_signals.append((idx, sig))
             else:
-                kalshi_signals.append(sig)
+                kalshi_signals.append((idx, sig))
 
-        coros = []
+        coros: list[tuple[str, list[tuple[int, Signal]], asyncio.coroutines]] = []
         if kalshi_signals:
-            coros.append(self.kalshi.submit_signals(kalshi_signals))
+            coros.append(("kalshi", kalshi_signals,
+                          self.kalshi.submit_signals([s for _, s in kalshi_signals])))
         if poly_signals:
-            coros.append(self.polymarket.submit_signals(poly_signals))
+            coros.append(("polymarket", poly_signals,
+                          self.polymarket.submit_signals([s for _, s in poly_signals])))
 
         if not coros:
             return []
 
-        gathered = await asyncio.gather(*coros)
-        results: list[Order] = []
-        for r in gathered:
-            results.extend(r)
-        return results
+        gathered = await asyncio.gather(*[c for _, _, c in coros])
+
+        # Reconstruct results in original signal order
+        result_by_idx: dict[int, Order] = {}
+        for (_, indexed_signals, _), orders in zip(coros, gathered):
+            for (orig_idx, _sig), order in zip(indexed_signals, orders):
+                result_by_idx[orig_idx] = order
+
+        return [result_by_idx[i] for i in range(len(signals))]
 
     # ------------------------------------------------------------------
     # Order management
