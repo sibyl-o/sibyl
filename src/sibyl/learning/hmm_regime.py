@@ -155,7 +155,7 @@ class HMMRegimeDetector:
             result["hmm_bull_prob"] = float(last_probs[bull_idx])
             result["hmm_bear_prob"] = float(last_probs[bear_idx])
         except Exception:
-            pass  # Return NaN defaults on any numerical issue
+            logger.debug("HMM predict failed, returning NaN defaults", exc_info=True)
 
         return result
 

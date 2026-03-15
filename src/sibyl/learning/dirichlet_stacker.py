@@ -44,11 +44,18 @@ class DirichletStacker:
         prior_alpha: float = 1.0,
         eta: float = 1.0,
         cache_size: int = 10_000,
+        min_responsibility: float = 0.01,
     ) -> None:
         self._expert_names = list(expert_names or _DEFAULT_EXPERTS)
         self._alphas: dict[str, float] = {name: prior_alpha for name in self._expert_names}
         self._eta = eta
         self._cache_size = cache_size
+        # Minimum responsibility floor to prevent alpha collapse.
+        # Without this, a single expert can accumulate all concentration
+        # mass while others decay to near-zero, making the stacker
+        # degenerate to a single-expert predictor.  A small floor (e.g. 0.01)
+        # ensures every expert retains a minimum mixing weight.
+        self._min_responsibility = min_responsibility
         self._cache: OrderedDict[str, dict[str, float]] = OrderedDict()
         self._n_updates: int = 0
         self._fitted = False
@@ -185,9 +192,10 @@ class DirichletStacker:
         if total_ll <= 0:
             return
 
-        # Normalize to responsibilities and update alphas
+        # Normalize to responsibilities and update alphas.
+        # Apply min_responsibility floor to prevent alpha collapse to a single expert.
         for name, ll in likelihoods.items():
-            responsibility = ll / total_ll
+            responsibility = max(self._min_responsibility, ll / total_ll)
             self._alphas[name] = self._alphas.get(name, 0.0) + self._eta * responsibility
 
         self._n_updates += 1
@@ -233,7 +241,7 @@ class DirichletStacker:
                 continue
 
             for name, ll in likelihoods.items():
-                responsibility = ll / total_ll
+                responsibility = max(self._min_responsibility, ll / total_ll)
                 self._alphas[name] = self._alphas.get(name, 0.0) + self._eta * responsibility
 
         self._n_updates += n

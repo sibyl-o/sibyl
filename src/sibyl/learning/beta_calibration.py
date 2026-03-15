@@ -70,6 +70,9 @@ class BetaCalibrator:
             options={"maxiter": 2000, "xatol": 1e-6, "fatol": 1e-8},
         )
 
+        if not result.success:
+            logger.warning("Beta calibration did not converge: %s", result.message)
+
         self.a, self.b, self.c = float(result.x[0]), float(result.x[1]), float(result.x[2])
         logger.info(
             "Beta calibration fitted: a=%.4f, b=%.4f, c=%.4f (nll=%.4f)",

@@ -28,6 +28,7 @@ class CalibrationDriftDetector:
         self._is_drifting = False
         self._drift_count = 0
         self._n_updates = 0
+        self._non_drift_streak = 0
 
     # -- SettlementSubscriber protocol ------------------------------------
 
@@ -43,6 +44,9 @@ class CalibrationDriftDetector:
                     self._drift_count,
                 )
             self._is_drifting = True
+            self._non_drift_streak = 0
+        else:
+            self._non_drift_streak += 1
         self._n_updates += 1
 
     # -- Properties -------------------------------------------------------
@@ -65,6 +69,10 @@ class CalibrationDriftDetector:
 
     # -- Persistence ------------------------------------------------------
 
+    @property
+    def non_drift_streak(self) -> int:
+        return self._non_drift_streak
+
     def save(self, path: Path) -> None:
         data = {
             "delta": self._delta,
@@ -72,6 +80,7 @@ class CalibrationDriftDetector:
             "is_drifting": self._is_drifting,
             "drift_count": self._drift_count,
             "n_updates": self._n_updates,
+            "non_drift_streak": self._non_drift_streak,
         }
         path.write_text(json.dumps(data, indent=2))
 
@@ -85,4 +94,5 @@ class CalibrationDriftDetector:
         detector._is_drifting = data.get("is_drifting", False)
         detector._drift_count = data.get("drift_count", 0)
         detector._n_updates = data.get("n_updates", 0)
+        detector._non_drift_streak = data.get("non_drift_streak", 0)
         return detector

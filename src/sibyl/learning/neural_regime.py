@@ -277,7 +277,7 @@ class NeuralRegimeDetector:
         config = NeuralRegimeConfig.from_dict(meta)
         detector = cls(config=config)
         detector._net.load_state_dict(
-            torch.load(load_dir / "neural_regime.pt", weights_only=True),
+            torch.load(load_dir / "neural_regime.pt", weights_only=True, map_location="cpu"),
         )
         detector._fitted = fitted
         return detector

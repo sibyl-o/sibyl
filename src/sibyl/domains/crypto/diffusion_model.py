@@ -93,7 +93,7 @@ class DiffusionConfig:
     n_gru_layers: int = 2
     n_diffusion_steps: int = 100
     n_inference_steps: int = 50
-    n_samples: int = 5
+    n_samples: int = 100
     beta_start: float = 0.0001
     beta_end: float = 0.02
     dropout: float = 0.1
@@ -102,10 +102,11 @@ class DiffusionConfig:
     lr: float = 1e-3
 
 
-class _NoiseSchedule:
+class _NoiseSchedule(_BaseModule):  # type: ignore[valid-type, misc]
     """Linear beta noise schedule for DDPM.
 
-    Pre-computes all diffusion constants:
+    Pre-computes all diffusion constants as registered buffers so they
+    move correctly with ``.to(device)`` calls:
     - beta_t: noise added at step t
     - alpha_t: 1 - beta_t
     - alpha_bar_t: cumulative product of alpha
@@ -114,23 +115,19 @@ class _NoiseSchedule:
 
     def __init__(self, n_steps: int, beta_start: float, beta_end: float) -> None:
         _check_torch()
+        super().__init__()
         self.n_steps = n_steps
 
-        # Linear schedule
-        self.betas = torch.linspace(beta_start, beta_end, n_steps)
-        self.alphas = 1.0 - self.betas
-        self.alpha_bar = torch.cumprod(self.alphas, dim=0)
-        self.sqrt_alpha_bar = torch.sqrt(self.alpha_bar)
-        self.sqrt_one_minus_alpha_bar = torch.sqrt(1.0 - self.alpha_bar)
+        # Linear schedule — register as buffers for proper .to(device) behavior
+        betas = torch.linspace(beta_start, beta_end, n_steps)
+        alphas = 1.0 - betas
+        alpha_bar = torch.cumprod(alphas, dim=0)
 
-    def to(self, device: Any) -> _NoiseSchedule:
-        """Move all tensors to device."""
-        self.betas = self.betas.to(device)
-        self.alphas = self.alphas.to(device)
-        self.alpha_bar = self.alpha_bar.to(device)
-        self.sqrt_alpha_bar = self.sqrt_alpha_bar.to(device)
-        self.sqrt_one_minus_alpha_bar = self.sqrt_one_minus_alpha_bar.to(device)
-        return self
+        self.register_buffer("betas", betas)
+        self.register_buffer("alphas", alphas)
+        self.register_buffer("alpha_bar", alpha_bar)
+        self.register_buffer("sqrt_alpha_bar", torch.sqrt(alpha_bar))
+        self.register_buffer("sqrt_one_minus_alpha_bar", torch.sqrt(1.0 - alpha_bar))
 
 
 class _DenoisingNetwork(_BaseModule):  # type: ignore[valid-type, misc]
@@ -293,17 +290,13 @@ class _DiffusionNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         self.denoiser = _DenoisingNetwork(
             hidden_dim=config.hidden_dim,
         )
+        # _NoiseSchedule is an nn.Module with registered buffers,
+        # so its tensors move automatically with .to(device).
         self.schedule = _NoiseSchedule(
             n_steps=config.n_diffusion_steps,
             beta_start=config.beta_start,
             beta_end=config.beta_end,
         )
-
-    def to(self, device: Any) -> _DiffusionNetwork:
-        """Override to move schedule tensors alongside parameters."""
-        result = super().to(device)
-        self.schedule.to(device)
-        return result  # type: ignore[no-any-return]
 
     def forward(
         self,

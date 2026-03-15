@@ -60,7 +60,12 @@ class BayesianCalibrationTracker:
     # -- Metrics ----------------------------------------------------------
 
     def ece(self) -> float:
-        """Expected Calibration Error across all buckets with observations."""
+        """Expected Calibration Error across all buckets with observations.
+
+        Compares the bucket's predicted probability midpoint against the
+        empirical accuracy (fraction of positive outcomes in each bucket),
+        weighted by sample count.
+        """
         total_weight = 0.0
         weighted_error = 0.0
         for i, params in self.buckets.items():
@@ -69,8 +74,9 @@ class BayesianCalibrationTracker:
             if n <= 0:
                 continue
             bucket_midpoint = (i + 0.5) / self.n_buckets
-            posterior_mean = a / (a + b)
-            weighted_error += n * abs(posterior_mean - bucket_midpoint)
+            # Empirical accuracy: fraction of positive outcomes in this bucket
+            empirical_acc = (a - self._prior_strength) / n
+            weighted_error += n * abs(empirical_acc - bucket_midpoint)
             total_weight += n
         if total_weight == 0:
             return 0.0

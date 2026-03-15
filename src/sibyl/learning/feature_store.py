@@ -283,6 +283,7 @@ class FeatureStore:
             features_used=features_used,
         )
         self._lineage.append(asdict(lineage))
+        self._prune_lineage()
         if self._config.enable_lineage:
             self._save_json(self._lineage_path, self._lineage)
         return lineage
@@ -378,6 +379,13 @@ class FeatureStore:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def _prune_lineage(self, max_entries: int = 10000) -> None:
+        """Keep only the most recent *max_entries* lineage records."""
+        if len(self._lineage) > max_entries:
+            n_trimmed = len(self._lineage) - max_entries
+            self._lineage = self._lineage[-max_entries:]
+            logger.info("Pruned %d oldest lineage entries (kept %d)", n_trimmed, max_entries)
 
     def _next_version(self, name: str) -> int:
         """Determine the next version number for a feature set."""

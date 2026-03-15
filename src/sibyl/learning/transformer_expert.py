@@ -423,6 +423,11 @@ class TransformerXLExpert:
     def predict_proba(self, X_seq: np.ndarray) -> float | np.ndarray:
         """Predict probability from feature sequences.
 
+        Threads memory across sequential batches to exercise the
+        Transformer-XL recurrence mechanism. Batches are processed in
+        order (no shuffling) so that memory from segment N is fed into
+        segment N+1.
+
         Parameters
         ----------
         X_seq : np.ndarray
@@ -434,6 +439,8 @@ class TransformerXLExpert:
             Scalar for single sample, ``(batch,)`` array for batch.
         """
         _check_torch()
+        from torch.utils.data import DataLoader, TensorDataset
+
         if not self._fitted:
             raise RuntimeError("TransformerXLExpert has not been trained. Call fit() first.")
 
@@ -442,12 +449,23 @@ class TransformerXLExpert:
             X_seq = X_seq[np.newaxis, ...]
 
         self._net.eval()
-        with torch.no_grad():
-            x = torch.nan_to_num(torch.from_numpy(X_seq.astype(np.float32)), nan=0.0)
-            probs, _ = self._net(x, memory=None)
-            probs = probs.squeeze(-1).cpu().numpy()
+        x_all = torch.nan_to_num(torch.from_numpy(X_seq.astype(np.float32)), nan=0.0)
 
-        return float(probs[0]) if single else probs
+        # Process in sequential batches to thread memory across segments
+        dataset = TensorDataset(x_all)
+        # shuffle=False preserves sequence order for recurrence
+        loader = DataLoader(dataset, batch_size=self.config.batch_size, shuffle=False)
+
+        all_probs = []
+        memory: list[torch.Tensor] | None = None
+
+        with torch.no_grad():
+            for (xb,) in loader:
+                probs, memory = self._net(xb, memory=memory)
+                all_probs.append(probs.squeeze(-1).cpu())
+
+        probs_arr = torch.cat(all_probs).numpy()
+        return float(probs_arr[0]) if single else probs_arr
 
     def predict_single(self, X_seq: np.ndarray) -> float:
         """Predict a single probability from ``(lookback, features)`` array."""

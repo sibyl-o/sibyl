@@ -201,23 +201,30 @@ class NeuralStacker:
                 logger.debug("NeuralStacker early stop at epoch %d, loss=%.4f", epoch, best_loss)
                 break
 
-            # Backward pass
+            # Backward pass — accumulate all gradients first, then apply
             # dL/dz for output layer (BCE + sigmoid): p - y
             delta = p_clip - y  # (batch, 1)
+
+            grads: list[tuple[np.ndarray, np.ndarray]] = [
+                (np.empty(0), np.empty(0))
+            ] * len(self._layers)
 
             for i in range(len(self._layers) - 1, -1, -1):
                 # Gradient for weights and bias at layer i
                 dw = a_s[i].T @ delta / n
                 db = np.mean(delta, axis=0)
+                grads[i] = (dw, db)
 
                 if i > 0:
-                    # Propagate through layer
+                    # Propagate through layer using current (un-updated) weights
                     delta = delta @ self._layers[i][0].T
                     # ReLU gradient for previous activation
                     delta = delta * (zs[i - 1] > 0).astype(np.float64)
 
-                # Update weights (SGD)
+            # Apply all weight updates at once (prevents gradient corruption)
+            for i in range(len(self._layers)):
                 w, b = self._layers[i]
+                dw, db = grads[i]
                 self._layers[i] = (w - self._lr * dw, b - self._lr * db)
 
         self._layers = best_layers

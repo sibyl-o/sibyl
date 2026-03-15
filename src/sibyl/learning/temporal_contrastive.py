@@ -210,21 +210,36 @@ def _hierarchical_contrastive_loss(
 
 
 def _random_crop(x: Any, min_len: int = 2) -> tuple[Any, Any]:
-    """Generate two randomly cropped views of x.
+    """Generate two overlapping but distinct random crops of x.
+
+    Both crops share the same temporal length but start at different
+    positions, providing structural diversity for contrastive learning.
+    The shared length guarantees matching timestep alignment while
+    different starts give the network different temporal contexts.
 
     Args:
         x: (B, L, F) input
         min_len: minimum crop length
 
     Returns:
-        Two cropped views of the same region (for augmentation).
+        Two crops with the same length but (potentially) different starts.
     """
     B, L, F = x.shape
-    crop_len = max(min_len, torch.randint(min_len, L + 1, (1,)).item())
-    start = torch.randint(0, L - crop_len + 1, (1,)).item()
-    crop_len = int(crop_len)
-    start = int(start)
-    return x[:, start : start + crop_len], x[:, start : start + crop_len].clone()
+    crop_len = max(min_len, int(torch.randint(min_len, L + 1, (1,)).item()))
+
+    max_start = L - crop_len
+    if max_start <= 0:
+        # Sequence too short for distinct crops — return full with clone
+        return x.clone(), x.clone()
+
+    # Two independent random start positions
+    start_1 = int(torch.randint(0, max_start + 1, (1,)).item())
+    start_2 = int(torch.randint(0, max_start + 1, (1,)).item())
+
+    return (
+        x[:, start_1 : start_1 + crop_len].clone(),
+        x[:, start_2 : start_2 + crop_len].clone(),
+    )
 
 
 def _timestamp_mask(x: Any, mask_ratio: float = 0.5) -> Any:
