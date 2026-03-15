@@ -60,7 +60,7 @@ let edge_to_signal (edge : Sibyl_ipc.Message.contract_edge) ~quantity =
   let side = if edge.gross_edge_cents > 0 then Buy else Sell in
   let price_cents =
     if edge.gross_edge_cents > 0 then edge.yes_ask_cents
-    else 100 - edge.yes_bid_cents
+    else edge.yes_bid_cents
   in
   let exchange = exchange_of_string edge.exchange in
   let instrument =

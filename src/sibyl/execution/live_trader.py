@@ -519,8 +519,40 @@ class LiveTrader:
             positions=positions,
         )
 
+        # Arb atomic check: if two signals share an arb_pair_id, both must
+        # pass risk before either is executed. Pre-validate arb pairs so that
+        # the per-signal loop only sees already-approved arb legs.
+        _arb_blocked_ids: set[str] = set()
+        _arb_pair_groups: dict[str, list[Signal]] = {}
+        for sig in signals:
+            pair_id = sig.metadata.get("arb_pair_id") if sig.metadata else None
+            if pair_id:
+                _arb_pair_groups.setdefault(pair_id, []).append(sig)
+
+        for pair_id, pair_legs in _arb_pair_groups.items():
+            all_ok = True
+            for leg in pair_legs:
+                r = self._risk_manager.check_signal(leg, positions=positions, orderbook=ob)
+                if not r.approved:
+                    all_ok = False
+                    break
+            if not all_ok:
+                # Block all legs in this pair
+                for leg in pair_legs:
+                    _arb_blocked_ids.add(id(leg))
+                logger.warning(
+                    "Arb pair %s rejected atomically — %d legs blocked",
+                    pair_id[:8],
+                    len(pair_legs),
+                )
+
         for signal in signals:
             self._signals_generated += 1
+
+            # Skip arb legs whose pair failed atomic risk check
+            if id(signal) in _arb_blocked_ids:
+                self._signals_blocked += 1
+                continue
 
             # Backpressure: skip when executor has too many in-flight orders
             if self._executor.queue_full:

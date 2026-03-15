@@ -446,10 +446,15 @@ class TestCostModel:
         model = CostModel(slippage_cents=2)
         assert model.adjusted_price(55, Side.YES) == 57
 
-    def test_adjusted_price_sell(self):
-        """Sell (NO) adjusts price DOWN by slippage."""
+    def test_adjusted_price_no_side_up(self):
+        """NO (buy intent) adjusts price UP by slippage."""
         model = CostModel(slippage_cents=2)
-        assert model.adjusted_price(55, Side.NO) == 53
+        assert model.adjusted_price(55, Side.NO) == 57
+
+    def test_adjusted_price_sell(self):
+        """SELL adjusts price DOWN by slippage."""
+        model = CostModel(slippage_cents=2)
+        assert model.adjusted_price(55, Side.SELL) == 53
 
     def test_adjusted_price_clamped_high(self):
         """YES adjustment capped at 99¢."""
@@ -457,9 +462,9 @@ class TestCostModel:
         assert model.adjusted_price(97, Side.YES) == 99
 
     def test_adjusted_price_clamped_low(self):
-        """NO adjustment floored at 1¢."""
+        """SELL adjustment floored at 1¢."""
         model = CostModel(slippage_cents=5)
-        assert model.adjusted_price(3, Side.NO) == 1
+        assert model.adjusted_price(3, Side.SELL) == 1
 
     def test_fee_cents(self):
         """Fee for a fill = (fixed + pct) × quantity."""
@@ -559,8 +564,8 @@ class TestCostModelIntegration:
         # Order limit price should be 55 + 2 = 57
         assert order.price_cents == 57
 
-    async def test_slippage_adjusts_no_side_down(self):
-        """Slippage decreases NO sell price by slippage_cents."""
+    async def test_slippage_adjusts_no_side_up(self):
+        """Slippage increases NO buy price by slippage_cents (buying NO = buy intent)."""
         client = _mock_client()
         config = ExecutorConfig(
             max_retries=0,
@@ -571,7 +576,22 @@ class TestCostModelIntegration:
         signal = _signal(price_cents=55, side=Side.NO)
         order = await executor.submit_signal(signal)
 
-        # Order limit price should be 55 - 2 = 53
+        # NO is buy-intent: order limit price should be 55 + 2 = 57
+        assert order.price_cents == 57
+
+    async def test_slippage_adjusts_sell_side_down(self):
+        """Slippage decreases SELL price by slippage_cents."""
+        client = _mock_client()
+        config = ExecutorConfig(
+            max_retries=0,
+            cost_model=CostModel(slippage_cents=2),
+        )
+        executor = TradeExecutor(client, config)
+
+        signal = _signal(price_cents=55, side=Side.SELL)
+        order = await executor.submit_signal(signal)
+
+        # SELL is sell-intent: order limit price should be 55 - 2 = 53
         assert order.price_cents == 53
 
     async def test_fees_tracked_on_fill(self):

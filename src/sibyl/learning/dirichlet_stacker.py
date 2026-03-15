@@ -194,8 +194,12 @@ class DirichletStacker:
 
         # Normalize to responsibilities and update alphas.
         # Apply min_responsibility floor to prevent alpha collapse to a single expert.
-        for name, ll in likelihoods.items():
-            responsibility = max(self._min_responsibility, ll / total_ll)
+        responsibilities = [max(self._min_responsibility, ll / total_ll) for ll in likelihoods.values()]
+        # Renormalize after flooring so responsibilities still sum to 1.0
+        total = sum(responsibilities)
+        if total > 0:
+            responsibilities = [r / total for r in responsibilities]
+        for (name, _ll), responsibility in zip(likelihoods.items(), responsibilities):
             self._alphas[name] = self._alphas.get(name, 0.0) + self._eta * responsibility
 
         self._n_updates += 1
@@ -240,8 +244,11 @@ class DirichletStacker:
             if total_ll <= 0:
                 continue
 
-            for name, ll in likelihoods.items():
-                responsibility = max(self._min_responsibility, ll / total_ll)
+            responsibilities = [max(self._min_responsibility, ll / total_ll) for ll in likelihoods.values()]
+            total_r = sum(responsibilities)
+            if total_r > 0:
+                responsibilities = [r / total_r for r in responsibilities]
+            for (name, _ll), responsibility in zip(likelihoods.items(), responsibilities):
                 self._alphas[name] = self._alphas.get(name, 0.0) + self._eta * responsibility
 
         self._n_updates += n

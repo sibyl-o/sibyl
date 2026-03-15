@@ -80,15 +80,23 @@ class CostModel:
         return 2 * self.per_side_cost_cents(price_cents)
 
     def adjusted_price(self, price_cents: int, side: Side) -> int:
-        """Limit price adjusted for expected slippage.
+        """Limit price adjusted for expected slippage by intent.
 
-        Buy (YES): price + slippage (willing to pay more to get filled)
-        Sell (NO): price - slippage (willing to accept less)
+        When BUYING (YES, NO, or BUY): add slippage — willing to pay more to fill.
+        When SELLING (SELL): subtract slippage — willing to accept less to fill.
+
+        Prediction markets:
+          - YES = buying a YES contract → add slippage (pay more)
+          - NO  = buying a NO contract  → add slippage (pay more)
+        Equities/spot:
+          - BUY  = purchasing asset → add slippage (pay more)
+          - SELL = selling asset    → subtract slippage (receive less)
         """
-        if side == Side.YES:
-            return min(99, price_cents + self.slippage_cents)
-        else:
+        if side == Side.SELL:
             return max(1, price_cents - self.slippage_cents)
+        else:
+            # YES, NO, and BUY are all buy-intent: add slippage
+            return min(99, price_cents + self.slippage_cents)
 
     def fee_cents(self, fill_price_cents: int, quantity: int) -> int:
         """Total fee for a fill (fixed + percentage, per contract)."""

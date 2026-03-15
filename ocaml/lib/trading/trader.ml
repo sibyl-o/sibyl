@@ -227,33 +227,8 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
         return ()
       | _ -> return ()
     in
-    (* Pre-cycle margin utilization gate *)
-    let%bind margin_gate_scale = match margin_gate_config with
-      | None -> return 1.0
-      | Some mgc ->
-        let%bind bal_res = match margin_cache with
-          | Some mc -> return (Ok (Margin_cache.get mc))
-          | None -> E.get_balance state.conn
-        in
-        (match bal_res with
-         | Ok bal ->
-           let r = Sibyl_risk.Margin_gate.check mgc
-             ~margin_used_cents:bal.margin_used_cents
-             ~total_equity_cents:bal.total_equity_cents
-           in
-           if not r.approved then begin
-             errors := (sprintf "margin_gate: %s" r.reason) :: !errors;
-             return 0.0
-           end else
-             return r.scale
-         | Error _ -> return 1.0)
-    in
-    if Float.(margin_gate_scale <= 0.0) then
-      return
-        { orderbook_ok = true; signals_generated = 0
-        ; orders_placed = 0; errors = List.rev !errors }
-    else begin
-    (* IPC: check halt sentinel from other system *)
+    (* IPC: check halt sentinel from other system — must come before kill
+       switch so that an IPC halt trips the switch before we check it. *)
     (match bridge with
      | Some b ->
        (match Sibyl_ipc.Bridge.read_halt b with
@@ -281,7 +256,7 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
                    ; "halt", `Bool status.halt_present
                    ; "heartbeat", `Bool status.heartbeat_present ]
      | _ -> ());
-    (* Layer 1: kill switch *)
+    (* Layer 1: kill switch — checked BEFORE margin gate (cheapest, highest severity) *)
     match Sibyl_risk.Kill_switch.check kill_switch with
     | Error reason ->
       (* Kill switch tripped -- clear pending slices *)
@@ -293,6 +268,32 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
         ; errors = [ sprintf "KILLED: %s" reason ]
         }
     | Ok () ->
+    (* Pre-cycle margin utilization gate *)
+    let%bind margin_gate_scale = match margin_gate_config with
+      | None -> return 1.0
+      | Some mgc ->
+        let%bind bal_res = match margin_cache with
+          | Some mc -> return (Ok (Margin_cache.get mc))
+          | None -> E.get_balance state.conn
+        in
+        (match bal_res with
+         | Ok bal ->
+           let r = Sibyl_risk.Margin_gate.check mgc
+             ~margin_used_cents:bal.margin_used_cents
+             ~total_equity_cents:bal.total_equity_cents
+           in
+           if not r.approved then begin
+             errors := (sprintf "margin_gate: %s" r.reason) :: !errors;
+             return 0.0
+           end else
+             return r.scale
+         | Error _ -> return 1.0)
+    in
+    if Float.(margin_gate_scale <= 0.0) then
+      return
+        { orderbook_ok = true; signals_generated = 0
+        ; orders_placed = 0; errors = List.rev !errors }
+    else begin
       (* Layer 2.5: VPIN toxicity check *)
       let vpin_blocked, vpin_scale = match vpin with
         | None -> (false, 1.0)
@@ -1037,10 +1038,21 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
           else
             let close_side = if pos.quantity > 0 then Sell else Buy in
             let close_qty = Int.abs pos.quantity in
+            (* Use current mid price for emergency flatten to ensure fills,
+               falling back to avg_price if orderbook is unavailable. *)
+            let%bind price_cents =
+              let%bind ob_res = E.get_orderbook state.conn pos.instrument in
+              match ob_res with
+              | Ok ob ->
+                (match mid_price_cents ob with
+                 | Some mid -> return mid
+                 | None -> return pos.avg_price_cents)
+              | Error _ -> return pos.avg_price_cents
+            in
             let sig_ : Strategy_intf.signal =
               { instrument = pos.instrument
               ; side = close_side
-              ; price_cents = pos.avg_price_cents
+              ; price_cents
               ; quantity = close_qty
               ; reason = "flatten: graceful shutdown"
               }

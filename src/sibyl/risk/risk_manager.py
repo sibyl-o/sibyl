@@ -264,6 +264,7 @@ class RiskManager:
 
         # Single copy — all layers mutate working, caller's signal untouched
         working = copy.copy(signal)
+        working.metadata = dict(signal.metadata)
 
         # Collect sub-results for observability
         limit_sub: LimitCheckResult | None = None
