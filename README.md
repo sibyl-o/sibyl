@@ -716,3 +716,13 @@ cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1085)
 ```
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map and [docs/KEY_CLASSES.md](docs/KEY_CLASSES.md) for the full class catalog.
+
+                                               
+  ▄▄▄▄▄     ▄▄▄▄▄▄    ▄▄▄     ▄▄▄       ▄▄▄    
+ ██▀▀▀▀█▄  █▀ ██     ██▀▀█▄  █▀██  ██  ▀██▀    
+ ▀██▄  ▄▀     ██     ██ ▄█▀    ██  ██   ██     
+   ▀██▄▄      ██     ██▀▀█▄    ██  ██   ██     
+ ▄   ▀██▄     ██   ▄ ██  ▄█    ██  ██   ██     
+ ▀██████▀   ▄▄██▄▄ ▀██████▀    ▀█████▄ ████████
+                               ▄   ██          
+                               ▀████▀          
