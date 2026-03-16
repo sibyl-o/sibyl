@@ -7,7 +7,7 @@ Covers Items 6.3 (BTC seasonality), 6.5 (log-odds), 6.6 (turn-of-month),
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
@@ -16,7 +16,7 @@ import pytest
 from sibyl.domains.base import ContractMetadata
 from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
 
-UTC = timezone.utc
+UTC = UTC
 
 
 @pytest.fixture

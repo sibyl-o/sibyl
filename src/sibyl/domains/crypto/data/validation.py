@@ -92,16 +92,16 @@ class BinanceKline(BaseModel):
     @model_validator(mode="after")
     def high_low_consistency(self) -> BinanceKline:
         if self.high < self.low:
-            raise ValueError(
-                f"high ({self.high}) < low ({self.low})"
-            )
+            raise ValueError(f"high ({self.high}) < low ({self.low})")
         return self
 
     @classmethod
     def from_raw(cls, row: list[Any]) -> BinanceKline:
         """Create from a raw Binance kline array."""
         if not isinstance(row, (list, tuple)) or len(row) < 6:
-            raise ValueError(f"Expected list with >= 6 elements, got {type(row).__name__} len={len(row) if isinstance(row, (list, tuple)) else 'N/A'}")
+            raise ValueError(
+                f"Expected list with >= 6 elements, got {type(row).__name__} len={len(row) if isinstance(row, (list, tuple)) else 'N/A'}"  # noqa: E501
+            )
         return cls(
             timestamp_ms=int(row[0]),
             open=float(row[1]),
@@ -296,7 +296,9 @@ class OKXOpenInterestEntry(BaseModel):
     def from_raw(cls, row: list[Any]) -> OKXOpenInterestEntry:
         """Create from a raw OKX rubik array row."""
         if not isinstance(row, (list, tuple)) or len(row) < 2:
-            raise ValueError(f"Expected list with >= 2 elements, got len={len(row) if isinstance(row, (list, tuple)) else 'N/A'}")
+            raise ValueError(
+                f"Expected list with >= 2 elements, got len={len(row) if isinstance(row, (list, tuple)) else 'N/A'}"  # noqa: E501
+            )
         return cls(
             timestamp_ms=int(row[0]),
             oi_contracts=float(row[1]),

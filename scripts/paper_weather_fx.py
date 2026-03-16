@@ -20,7 +20,6 @@ import asyncio
 import json
 import logging
 import signal
-import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -120,9 +119,11 @@ class ForecastExPaperTrader:
             ensemble=True,
         )
         try:
-            n_fetched = asyncio.run(service.refresh(
-                cities=self._cities or None,
-            ))
+            n_fetched = asyncio.run(
+                service.refresh(
+                    cities=self._cities or None,
+                )
+            )
             logger.info("Fetched %d forecasts from Open-Meteo GFS", n_fetched)
         except Exception as e:
             logger.error("Forecast refresh failed: %s", e)
@@ -222,10 +223,12 @@ class ForecastExPaperTrader:
             + self._state["unrealized_pnl_cents"]
         )
         history = self._state.setdefault("pnl_history", [])
-        history.append({
-            "ts": datetime.now(UTC).isoformat(),
-            "equity_cents": equity,
-        })
+        history.append(
+            {
+                "ts": datetime.now(UTC).isoformat(),
+                "equity_cents": equity,
+            }
+        )
         if len(history) > 10000:
             self._state["pnl_history"] = history[-10000:]
 
@@ -248,10 +251,12 @@ class ForecastExPaperTrader:
     ) -> None:
         """Rich console output for current cycle."""
         console.print(f"\n[bold]ForecastEx Weather Scan[/] — {datetime.now(UTC):%H:%M:%S UTC}")
-        console.print(f"  Candidates: {len(candidates)}  |  Forecasts: {n_fetched}  |  Signals: {len(signals)}")
+        console.print(
+            f"  Candidates: {len(candidates)}  |  Forecasts: {n_fetched}  |  Signals: {len(signals)}"  # noqa: E501
+        )
 
         if not signals:
-            console.print("  [dim]No signals above {:.0f}¢ edge threshold[/]".format(self._min_edge))
+            console.print(f"  [dim]No signals above {self._min_edge:.0f}¢ edge threshold[/]")
             return
 
         table = Table(title=f"Weather Signals ({len(signals)})")
@@ -292,7 +297,9 @@ class ForecastExPaperTrader:
         """Main polling loop."""
         logger.info(
             "ForecastEx Weather Paper Trader starting (model=%s, horizon=%dd, poll=%ds)",
-            self._model_dir, self._horizon_days, self._poll_interval,
+            self._model_dir,
+            self._horizon_days,
+            self._poll_interval,
         )
 
         while self._running:
@@ -312,18 +319,17 @@ class ForecastExPaperTrader:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="ForecastEx weather paper trading")
-    parser.add_argument("--model-dir", default="models/weather_v2",
-                        help="Weather model directory")
-    parser.add_argument("--horizon", type=int, default=7,
-                        help="Forecast horizon in days")
-    parser.add_argument("--min-edge", type=float, default=5.0,
-                        help="Minimum edge in cents")
-    parser.add_argument("--cities", default=None,
-                        help="Comma-separated city codes (default: all)")
-    parser.add_argument("--poll-interval", type=int, default=1800,
-                        help="Poll interval in seconds (default: 1800 = 30min)")
-    parser.add_argument("--once", action="store_true",
-                        help="Run single evaluation and exit")
+    parser.add_argument("--model-dir", default="models/weather_v2", help="Weather model directory")
+    parser.add_argument("--horizon", type=int, default=7, help="Forecast horizon in days")
+    parser.add_argument("--min-edge", type=float, default=5.0, help="Minimum edge in cents")
+    parser.add_argument("--cities", default=None, help="Comma-separated city codes (default: all)")
+    parser.add_argument(
+        "--poll-interval",
+        type=int,
+        default=1800,
+        help="Poll interval in seconds (default: 1800 = 30min)",
+    )
+    parser.add_argument("--once", action="store_true", help="Run single evaluation and exit")
     args = parser.parse_args()
 
     cities = args.cities.split(",") if args.cities else None

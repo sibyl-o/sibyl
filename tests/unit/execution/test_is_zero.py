@@ -1,7 +1,6 @@
 """Tests for IS-Zero execution algorithm (Item 5.2)."""
 
 import numpy as np
-import pytest
 
 from sibyl.execution.algo_execution import ISZeroConfig, ISZeroExecutor
 

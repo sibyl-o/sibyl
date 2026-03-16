@@ -75,12 +75,19 @@ def compute_vrp_history(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Historical VRP analysis")
-    ap.add_argument("--lookback", type=int, default=21,
-                    help="Realized vol lookback in trading days (default: 21)")
-    ap.add_argument("--threshold", type=float, default=4.0,
-                    help="VRP threshold for 'fat premium' signal (default: 4.0)")
-    ap.add_argument("--csv", type=str, default=None,
-                    help="Export full VRP history to CSV file")
+    ap.add_argument(
+        "--lookback",
+        type=int,
+        default=21,
+        help="Realized vol lookback in trading days (default: 21)",
+    )
+    ap.add_argument(
+        "--threshold",
+        type=float,
+        default=4.0,
+        help="VRP threshold for 'fat premium' signal (default: 4.0)",
+    )
+    ap.add_argument("--csv", type=str, default=None, help="Export full VRP history to CSV file")
     args = ap.parse_args()
 
     try:
@@ -92,15 +99,19 @@ def main() -> None:
 
     console = Console()
 
-    console.print(f"\n[bold]VRP Historical Analysis[/bold] — lookback={args.lookback}d, threshold={args.threshold}")
+    console.print(
+        f"\n[bold]VRP Historical Analysis[/bold] — lookback={args.lookback}d, threshold={args.threshold}"  # noqa: E501
+    )
     console.print(f"  VIX: {VIX_PATH}")
     console.print(f"  SPY: {SPY_PATH}\n")
 
     vix_df, spy_df = load_data()
     vrp = compute_vrp_history(vix_df, spy_df, args.lookback)
 
-    console.print(f"  Computed {len(vrp)} VRP observations "
-                  f"({vrp['date'].min():%Y-%m-%d} to {vrp['date'].max():%Y-%m-%d})\n")
+    console.print(
+        f"  Computed {len(vrp)} VRP observations "
+        f"({vrp['date'].min():%Y-%m-%d} to {vrp['date'].max():%Y-%m-%d})\n"
+    )
 
     # ── Table 1: Summary Statistics ──
     t1 = Table(title="VRP Summary Statistics", header_style="bold cyan", title_style="bold")
@@ -135,7 +146,13 @@ def main() -> None:
     t2.add_column("Std VRP", justify="right")
     t2.add_column(f"% Fat (>{args.threshold})", justify="right")
 
-    bins = [(0, 15, "<15"), (15, 20, "15-20"), (20, 25, "20-25"), (25, 35, "25-35"), (35, 200, ">35")]
+    bins = [
+        (0, 15, "<15"),
+        (15, 20, "15-20"),
+        (20, 25, "20-25"),
+        (25, 35, "25-35"),
+        (35, 200, ">35"),
+    ]
     for lo, hi, label in bins:
         mask = (vrp["vix"] >= lo) & (vrp["vix"] < hi)
         subset = vrp.loc[mask, "vrp"]
@@ -161,8 +178,20 @@ def main() -> None:
     t3.add_column("Median VRP", justify="right")
     t3.add_column(f"% Fat (>{args.threshold})", justify="right")
 
-    month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    month_names = [
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun",
+        "Jul",
+        "Aug",
+        "Sep",
+        "Oct",
+        "Nov",
+        "Dec",
+    ]
     for m in range(1, 13):
         subset = vrp.loc[vrp["month"] == m, "vrp"]
         if len(subset) == 0:

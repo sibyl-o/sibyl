@@ -10,7 +10,6 @@ import pytest
 
 from sibyl.domains.mlb.features.glicko import Glicko2FeatureExtractor
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------

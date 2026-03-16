@@ -5,10 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from sibyl.learning.bayesian_expert import BayesianExpert
-
 
 # ---------------------------------------------------------------------------
 # Fixtures

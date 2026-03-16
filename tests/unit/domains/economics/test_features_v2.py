@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
-from sibyl.domains.economics.features import EconomicsFeatureExtractor, ECONOMICS_FRED_SERIES
+from sibyl.domains.economics.features import ECONOMICS_FRED_SERIES, EconomicsFeatureExtractor
 
 
 @pytest.fixture

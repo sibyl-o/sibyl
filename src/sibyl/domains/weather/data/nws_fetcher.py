@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import UTC
 from typing import Any
 
 import httpx
@@ -101,10 +102,11 @@ class NWSFetcher:
             # Expand query window by 12 hours in each direction to capture
             # late-night local observations that fall on a different UTC date
             # (e.g. 11 PM EST = 4 AM next day UTC).
-            from datetime import datetime as _dt, timedelta, timezone
+            from datetime import datetime as _dt
+            from datetime import timedelta
 
-            _start = _dt.fromisoformat(target_date).replace(tzinfo=timezone.utc) - timedelta(hours=12)
-            _end = _dt.fromisoformat(target_date).replace(tzinfo=timezone.utc) + timedelta(hours=36)
+            _start = _dt.fromisoformat(target_date).replace(tzinfo=UTC) - timedelta(hours=12)
+            _end = _dt.fromisoformat(target_date).replace(tzinfo=UTC) + timedelta(hours=36)
             resp = await self._client.get(
                 f"{NWS_BASE}/stations/{station}/observations",
                 params={

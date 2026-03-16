@@ -30,7 +30,7 @@ import httpx
 
 from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import MacroPoint
-from sibyl.domains.crypto.data.validation import FREDObservation, ValidationStats, validate_rows
+from sibyl.domains.crypto.data.validation import FREDObservation, validate_rows
 
 logger = logging.getLogger(__name__)
 

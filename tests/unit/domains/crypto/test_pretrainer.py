@@ -12,9 +12,8 @@ import pytest
 # Skip entire module if torch is not available
 torch = pytest.importorskip("torch")
 
-from sibyl.domains.crypto.pretrainer import MaskedAutoencoderPretrainer
-from sibyl.learning.masked_autoencoder import MaskedAutoencoderNetwork
-
+from sibyl.domains.crypto.pretrainer import MaskedAutoencoderPretrainer  # noqa: E402
+from sibyl.learning.masked_autoencoder import MaskedAutoencoderNetwork  # noqa: E402
 
 # -------------------------------------------------------------------
 # Fixtures

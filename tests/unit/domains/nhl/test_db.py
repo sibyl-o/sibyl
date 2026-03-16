@@ -6,7 +6,6 @@ All tests mock out the connection pool -- no real DB connection is made.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pandas as pd

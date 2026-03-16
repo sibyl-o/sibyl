@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from sibyl.learning.multi_target import (
     MultiTargetConfig,
     MultiTargetResult,
     MultiTargetTrainer,
 )
-
 
 # ============================================================
 # Fixtures

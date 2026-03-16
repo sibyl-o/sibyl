@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import os
-import time
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import psycopg2
 import pytest
@@ -154,15 +153,12 @@ class TestNFLDatabase:
 
         db = NFLDatabase()
         # Generator-based retry: first yield raises, second yield succeeds
-        results = []
 
         class _FakeError(psycopg2.OperationalError):
             pass
 
         # We need to simulate the transient error happening during use
-        call_count = 0
 
-        original_get_connection = db.get_connection
 
         # Instead, test via fetch_all which has inline retry
         mock_cursor_good = MagicMock()

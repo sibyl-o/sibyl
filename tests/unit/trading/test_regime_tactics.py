@@ -219,7 +219,7 @@ class TestCustomConfig:
 # ── adjust_from_state() — composite regime overlay ─────────────────────
 
 
-from sibyl.learning.regime_state import RegimeState
+from sibyl.learning.regime_state import RegimeState  # noqa: E402
 
 
 class TestAdjustFromState:

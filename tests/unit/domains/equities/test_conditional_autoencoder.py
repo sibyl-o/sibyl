@@ -10,13 +10,12 @@ import pytest
 # All tests skip if torch not installed
 torch = pytest.importorskip("torch")
 
-from sibyl.domains.equities.conditional_autoencoder import (
+from sibyl.domains.equities.conditional_autoencoder import (  # noqa: E402
     ConditionalAEConfig,
     ConditionalAutoencoder,
     _CharacteristicNetwork,
     _FactorNetwork,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers

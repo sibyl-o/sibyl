@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sibyl.monitoring.clv_tracker import CLVConfig, CLVRecord, CLVSummary, CLVTracker
+from sibyl.monitoring.clv_tracker import CLVConfig, CLVTracker
 
 
 @pytest.fixture

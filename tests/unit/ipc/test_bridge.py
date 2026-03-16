@@ -9,9 +9,8 @@ from __future__ import annotations
 import json
 import os
 import stat
-import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,19 +18,8 @@ import pytest
 
 from sibyl.ipc.bridge import DXBridge, _now_iso, _parse_iso
 from sibyl.ipc.message import (
-    HaltState,
-    Heartbeat,
     MLSignal,
-    PositionEntry,
-    PositionLedger,
-    RegimeIPC,
-    SignalQueue,
-    halt_state_from_json,
-    heartbeat_from_json,
-    position_ledger_from_json,
-    regime_ipc_from_json,
     signal_queue_from_json,
-    to_json,
 )
 
 
@@ -429,7 +417,7 @@ def test_parse_iso_standard_format() -> None:
     assert result.hour == 12
     assert result.minute == 30
     assert result.second == 45
-    assert result.tzinfo == timezone.utc
+    assert result.tzinfo == UTC
 
 
 def test_parse_iso_ocaml_basic_format() -> None:
@@ -446,7 +434,7 @@ def test_parse_iso_no_fractional_seconds() -> None:
     result = _parse_iso("2026-02-28T12:30:45Z")
     assert result.year == 2026
     assert result.second == 45
-    assert result.tzinfo == timezone.utc
+    assert result.tzinfo == UTC
 
 
 def test_parse_iso_fromisoformat_fallback() -> None:
@@ -461,7 +449,7 @@ def test_parse_iso_roundtrip_with_now_iso() -> None:
     ts = _now_iso()
     result = _parse_iso(ts)
     assert result.year >= 2026
-    assert result.tzinfo == timezone.utc
+    assert result.tzinfo == UTC
 
 
 # ── IPC directory security ──────────────────────────────────

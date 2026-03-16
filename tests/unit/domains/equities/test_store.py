@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-import numpy as np
 import pandas as pd
 import pytest
 
@@ -114,7 +113,7 @@ class TestPrices:
 
         loaded = store.load_prices(
             "AAPL",
-            start=datetime(2026, 1, 2, tzinfo=timezone.utc),
+            start=datetime(2026, 1, 2, tzinfo=UTC),
         )
         assert len(loaded) == 2
 
@@ -137,7 +136,7 @@ class TestPrices:
 
         loaded = store.load_prices(
             "AAPL",
-            end=datetime(2026, 1, 2, tzinfo=timezone.utc),
+            end=datetime(2026, 1, 2, tzinfo=UTC),
         )
         assert len(loaded) == 2
 

@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import json
-import math
-from pathlib import Path
 
 import numpy as np
-import pytest
 
 from sibyl.domains.crypto.trainer import CryptoModelTrainer
 

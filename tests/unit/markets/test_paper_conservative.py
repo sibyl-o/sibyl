@@ -2,8 +2,8 @@
 
 import pytest
 
-from sibyl.markets.paper_client import PaperMarketClient
 from sibyl.markets.base import Order, OrderStatus, Side
+from sibyl.markets.paper_client import PaperMarketClient
 
 
 class TestConservativeFill:

@@ -26,10 +26,12 @@ console = Console()
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Economics model backtest")
-    parser.add_argument("--min-edge", type=float, default=3.0,
-                        help="Minimum edge in cents for simulated trades")
-    parser.add_argument("--save", action="store_true",
-                        help="Save results to reports/economics_backtest/")
+    parser.add_argument(
+        "--min-edge", type=float, default=3.0, help="Minimum edge in cents for simulated trades"
+    )
+    parser.add_argument(
+        "--save", action="store_true", help="Save results to reports/economics_backtest/"
+    )
     args = parser.parse_args()
 
     console.print("[bold green]Economics Model Backtest[/]")
@@ -71,7 +73,9 @@ def main() -> None:
     table.add_row("Brier Score", f"{result.brier_score:.4f}")
     table.add_row("Log Loss", f"{result.log_loss:.4f}")
     table.add_row("ECE", f"{result.calibration_error:.4f}")
-    table.add_row("Total P&L", f"{result.total_pnl_cents:+d}¢ (${result.total_pnl_cents / 100:+,.2f})")
+    table.add_row(
+        "Total P&L", f"{result.total_pnl_cents:+d}¢ (${result.total_pnl_cents / 100:+,.2f})"
+    )
     table.add_row("Min Edge", f"{args.min_edge}¢")
     console.print(table)
 
@@ -110,7 +114,10 @@ def main() -> None:
             gap = abs(mp - mo)
             style = "green" if gap < 0.1 else ("yellow" if gap < 0.2 else "red")
             cal_table.add_row(
-                label, str(n), f"{mp:.3f}", f"{mo:.3f}",
+                label,
+                str(n),
+                f"{mp:.3f}",
+                f"{mo:.3f}",
                 f"[{style}]{gap:.3f}[/{style}]",
             )
         console.print(cal_table)

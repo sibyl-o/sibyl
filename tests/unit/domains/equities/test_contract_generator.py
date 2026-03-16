@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from sibyl.domains.equities.contract_generator import generate_equities_contracts
 
 

@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
-
 import httpx
 import pytest
 
 from sibyl.exchanges.alpaca.auth import (
-    AlpacaAuth,
     DATA_BASE_URL,
     LIVE_BASE_URL,
     PAPER_BASE_URL,
+    AlpacaAuth,
 )
 from sibyl.exchanges.alpaca.client import (
     AlpacaClient,
@@ -37,7 +35,6 @@ from sibyl.markets.base import (
     RateLimitError,
     Side,
 )
-
 
 # ============================================================
 # Helpers
@@ -426,7 +423,7 @@ class TestPlaceOrder:
             quantity=10,
             strategy="directional",
         )
-        result = await client.place_order(order)
+        await client.place_order(order)
 
         # Verify request was sent
         assert len(transport.requests) == 1

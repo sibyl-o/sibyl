@@ -10,12 +10,10 @@ from __future__ import annotations
 import math
 from datetime import date, timedelta
 
-import numpy as np
 import pandas as pd
 import pytest
 
 from sibyl.domains.mlb.features.rolling import RollingFeatureExtractor
-
 
 # ---------------------------------------------------------------------------
 # Fixtures

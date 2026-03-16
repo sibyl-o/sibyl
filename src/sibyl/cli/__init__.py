@@ -1497,6 +1497,7 @@ def train(
             use_patch_tst=use_patch_tst,
             use_mamba=use_mamba,
             use_kan=use_kan,
+            use_wavenet=use_wavenet,
             use_diffusion=use_diffusion,
             use_transformer_xl=use_transformer_xl,
             use_fincast=use_fincast,
@@ -1898,6 +1899,7 @@ def _train_crypto(
     use_patch_tst: bool = False,
     use_mamba: bool = False,
     use_kan: bool = False,
+    use_wavenet: bool = False,
     use_diffusion: bool = False,
     use_transformer_xl: bool = False,
     use_fincast: bool = False,
@@ -5593,7 +5595,7 @@ def architect(
                     )
             confounders = result.get("confounders", [])
             if confounders:
-                console.print(f"\n[bold]Confounders:[/]")
+                console.print("\n[bold]Confounders:[/]")
                 for c in confounders:
                     console.print(f"  • {c}")
             if result.get("follow_up_in_hours"):
@@ -5602,7 +5604,7 @@ def architect(
                     f"{result['follow_up_in_hours']}h[/]"
                 )
         else:
-            console.print(f"\n[bold]Reasoning result (heuristic):[/]")
+            console.print("\n[bold]Reasoning result (heuristic):[/]")
             console.print(json.dumps(result, indent=2, default=str))
         kg.close()
 

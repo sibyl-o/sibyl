@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 from unittest.mock import MagicMock, patch
 
@@ -10,8 +9,8 @@ import pytest
 
 from sibyl.supervisor.config import RemoteTrainingConfig, SupervisorConfig
 from sibyl.supervisor.retrainer import (
-    SupervisorRetrainer,
     _DB_DOMAINS,
+    SupervisorRetrainer,
     _get_train_command,
 )
 from sibyl.supervisor.state import PendingRefit, SupervisorState

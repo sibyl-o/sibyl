@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.supervisor.config import SupervisorConfig
-from sibyl.supervisor.state import Intervention, SupervisorState, locked_state
+from sibyl.supervisor.state import Intervention, locked_state
 from sibyl.supervisor.validation import validate_candidate
 
 logger = logging.getLogger(__name__)
@@ -114,7 +114,7 @@ class SupervisorRetrainer:
                 if pid and _is_process_running(pid):
                     return {
                         "status": "busy",
-                        "detail": f"Retrain already active for {state.active_retraining.get('domain')}",
+                        "detail": f"Retrain already active for {state.active_retraining.get('domain')}",  # noqa: E501
                     }
                 # Stale lock — clear it (also handled by expire_stale_retraining)
                 state.active_retraining = None
@@ -141,7 +141,9 @@ class SupervisorRetrainer:
             }
             if prod_entry:
                 pre_metrics["production_accuracy"] = prod_metrics.get("accuracy")  # type: ignore[union-attr, assignment]
-                pre_metrics["production_auc"] = prod_metrics.get("auc") or prod_metrics.get("roc_auc")  # type: ignore[union-attr, assignment]
+                pre_metrics["production_auc"] = prod_metrics.get("auc") or prod_metrics.get(
+                    "roc_auc"
+                )  # type: ignore[union-attr, assignment]
 
             if self._config.dry_run:
                 logger.info(
@@ -473,8 +475,7 @@ class SupervisorRetrainer:
         q_domain = shlex.quote(domain)
         q_output = shlex.quote(remote_output)
         remote_train_cmd = (
-            f"cd {q_project_dir} && "
-            f"{q_python} sibyl train {q_domain} --output {q_output}"
+            f"cd {q_project_dir} && {q_python} sibyl train {q_domain} --output {q_output}"
         )
         if domain == "crypto":
             remote_train_cmd = remote_train_cmd.replace(

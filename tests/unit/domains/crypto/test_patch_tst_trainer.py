@@ -12,12 +12,11 @@ import pytest
 # Skip the entire module if torch is not installed
 torch = pytest.importorskip("torch")
 
-from sibyl.domains.crypto.patch_tst_model import (
+from sibyl.domains.crypto.patch_tst_model import (  # noqa: E402
     PatchTSTModel,
     _PatchTSTNetwork,
 )
-from sibyl.domains.crypto.patch_tst_trainer import PatchTSTTrainer
-
+from sibyl.domains.crypto.patch_tst_trainer import PatchTSTTrainer  # noqa: E402
 
 # -- _PatchTSTNetwork tests -------------------------------------------
 

@@ -23,7 +23,6 @@ import logging
 import signal
 import sys
 import time
-from datetime import UTC, datetime
 from typing import Any
 
 logging.basicConfig(
@@ -36,7 +35,7 @@ logger = logging.getLogger("edge_scanner")
 
 # Import cost model from the harvester
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
-from paper_edge_harvester import (
+from paper_edge_harvester import (  # noqa: E402
     DomainAdapter,
     _load_config,
     kalshi_rt_cost_cents,
@@ -73,10 +72,8 @@ class EdgeScannerService:
 
     async def _init_components(self) -> None:
         from sibyl.exchanges.kalshi.auth import KalshiAuth
-        from sibyl.exchanges.kalshi.client import KalshiClient
+        from sibyl.exchanges.kalshi.client import KalshiClient, KalshiClientConfig
         from sibyl.ipc.bridge import DXBridge
-
-        from sibyl.exchanges.kalshi.client import KalshiClientConfig
 
         auth = KalshiAuth.from_env()
         self._client = KalshiClient(

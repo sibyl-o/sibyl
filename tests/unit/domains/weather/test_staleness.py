@@ -13,7 +13,6 @@ from sibyl.domains.weather.data.staleness import (
     latest_available_run,
 )
 
-
 # -------------------------------------------------------------------
 # TestLatestAvailableRun
 # -------------------------------------------------------------------

@@ -7,7 +7,7 @@ Covers Items 6.2 (FOMC pre-drift), 6.4 (2Y Treasury ROC),
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
@@ -68,14 +68,14 @@ class TestFOMCPreDrift:
         """Within 24h before FOMC → 1.0."""
         # FOMC meeting Jan 28, 2026 at 18:00 UTC
         # 12h before → Jan 28, 2026, 06:00 UTC
-        as_of = datetime(2026, 1, 28, 6, 0, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 28, 6, 0, tzinfo=UTC)
         macro = _make_macro()
         features = extractor.extract(macro, as_of)
         assert features["fomc_pre_drift_24h"] == 1.0
 
     def test_48h_before_fomc(self, extractor):
         """More than 24h before FOMC → 0.0."""
-        as_of = datetime(2026, 1, 26, 6, 0, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 26, 6, 0, tzinfo=UTC)
         macro = _make_macro()
         features = extractor.extract(macro, as_of)
         assert features["fomc_pre_drift_24h"] == 0.0
@@ -87,13 +87,13 @@ class TestTreasuryMomentum:
     def test_tnote_2y_roc_with_data(self, extractor):
         """With 260+ obs, ROC should be non-NaN."""
         macro = _make_macro()
-        as_of = datetime(2025, 10, 27, 12, 0, tzinfo=timezone.utc)
+        as_of = datetime(2025, 10, 27, 12, 0, tzinfo=UTC)
         features = extractor.extract(macro, as_of)
         assert not math.isnan(features["tnote_2y_roc_12m"])
 
     def test_tnote_2y_roc_no_data(self, extractor):
         """Without macro data, should be NaN."""
-        features = extractor.extract(None, datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc))
+        features = extractor.extract(None, datetime(2026, 3, 10, 12, 0, tzinfo=UTC))
         assert math.isnan(features["tnote_2y_roc_12m"])
 
 
@@ -102,13 +102,13 @@ class TestMarketPriceOfRisk:
 
     def test_mpr_with_data(self, extractor):
         macro = _make_macro()
-        as_of = datetime(2025, 10, 27, 12, 0, tzinfo=timezone.utc)
+        as_of = datetime(2025, 10, 27, 12, 0, tzinfo=UTC)
         features = extractor.extract(macro, as_of)
         # MPR = (10Y - 2Y) / vol(10Y) — should be finite
         assert not math.isnan(features["market_price_of_risk"])
 
     def test_mpr_no_data(self, extractor):
-        features = extractor.extract(None, datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc))
+        features = extractor.extract(None, datetime(2026, 3, 10, 12, 0, tzinfo=UTC))
         assert math.isnan(features["market_price_of_risk"])
 
 
@@ -117,10 +117,10 @@ class TestLEIProxy:
 
     def test_lei_proxy_with_data(self, extractor):
         macro = _make_macro()
-        as_of = datetime(2025, 10, 27, 12, 0, tzinfo=timezone.utc)
+        as_of = datetime(2025, 10, 27, 12, 0, tzinfo=UTC)
         features = extractor.extract(macro, as_of)
         assert not math.isnan(features["lei_proxy"])
 
     def test_lei_proxy_no_data(self, extractor):
-        features = extractor.extract(None, datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc))
+        features = extractor.extract(None, datetime(2026, 3, 10, 12, 0, tzinfo=UTC))
         assert math.isnan(features["lei_proxy"])

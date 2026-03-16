@@ -153,7 +153,9 @@ class DomainAdapter:
             self._contract_cache = tickers
             self._last_discovery = time.monotonic()
             logger.info(
-                "[%s] Discovered %d contracts", self.name, len(tickers),
+                "[%s] Discovered %d contracts",
+                self.name,
+                len(tickers),
             )
             return tickers
         except Exception:
@@ -207,7 +209,8 @@ class EdgeHarvester:
         self._max_exposure_pct = risk.get("max_total_exposure_pct", 0.60)
         self._auto_discover = trader.get("auto_discover_contracts", True)
         self._refresh_interval = trader.get(
-            "contract_refresh_interval_seconds", 1800.0,
+            "contract_refresh_interval_seconds",
+            1800.0,
         )
 
         # Strategy settings
@@ -338,13 +341,17 @@ class EdgeHarvester:
             model = CryptoPredictionModel(model_dir=model_dir, interval=interval)
             parser = CryptoContractParser()
             plugin = CryptoDomainPlugin(
-                model_dir=model_dir, config=cfg, price_service=price_service,
+                model_dir=model_dir,
+                config=cfg,
+                price_service=price_service,
             )
             scanner = CryptoMarketScanner(self._client)
 
             logger.info(
                 "Crypto domain ready (model=%s, interval=%s, alloc=%.0f%%)",
-                model_dir, interval, alloc * 100,
+                model_dir,
+                interval,
+                alloc * 100,
             )
             return DomainAdapter(
                 name="crypto",
@@ -379,12 +386,15 @@ class EdgeHarvester:
             macro_provider = MacroDataProvider(data_dir=data_dir)
             macro = macro_provider.load()
             plugin = EconomicsDomainPlugin(
-                model_dir=model_dir, config=cfg, macro_data=macro,
+                model_dir=model_dir,
+                config=cfg,
+                macro_data=macro,
             )
 
             logger.info(
                 "Economics domain ready (model=%s, alloc=%.0f%%)",
-                model_dir, alloc * 100,
+                model_dir,
+                alloc * 100,
             )
             return DomainAdapter(
                 name="economics",
@@ -533,7 +543,11 @@ class EdgeHarvester:
                 self._state["kill_switch"]["active"] = True
                 self._state["kill_switch"]["reason"] = "max_drawdown"
                 self._state["kill_switch"]["triggered_at"] = datetime.now(UTC).isoformat()
-                logger.warning("Kill switch: drawdown %.1f%% >= limit %.1f%%", dd * 100, self._max_drawdown_pct * 100)
+                logger.warning(
+                    "Kill switch: drawdown %.1f%% >= limit %.1f%%",
+                    dd * 100,
+                    self._max_drawdown_pct * 100,
+                )
             return False
 
         # Total exposure check
@@ -543,7 +557,12 @@ class EdgeHarvester:
         )
         new_exposure = quantity * edge["entry_price_cents"]
         if (total_exposure + new_exposure) > self._equity * self._max_exposure_pct:
-            logger.debug("Exposure limit: %d + %d > %.0f", total_exposure, new_exposure, self._equity * self._max_exposure_pct)
+            logger.debug(
+                "Exposure limit: %d + %d > %.0f",
+                total_exposure,
+                new_exposure,
+                self._equity * self._max_exposure_pct,
+            )
             return False
 
         # Cooldown
@@ -617,8 +636,12 @@ class EdgeHarvester:
 
         logger.info(
             "TRADE: BUY %s %s x%d @%d¢  net_edge=%+.1f¢  model=%.1f%%  [%s]",
-            side.upper(), ticker, quantity, price,
-            edge["net_edge_cents"], edge["model_prob"] * 100,
+            side.upper(),
+            ticker,
+            quantity,
+            price,
+            edge["net_edge_cents"],
+            edge["model_prob"] * 100,
             edge["domain"],
         )
 
@@ -656,14 +679,21 @@ class EdgeHarvester:
     # ── Display ───────────────────────────────────────────────
 
     def _display_cycle(
-        self, console: Any, edges: list[dict], trades_this_cycle: int,
+        self,
+        console: Any,
+        edges: list[dict],
+        trades_this_cycle: int,
     ) -> None:
         from rich.panel import Panel
         from rich.table import Table
 
         now_str = datetime.now(UTC).strftime("%H:%M:%S UTC")
         total_pnl = self._state["realized_pnl_cents"] + self._state["unrealized_pnl_cents"]
-        pnl_pct = total_pnl / self._state["initial_equity_cents"] * 100 if self._state["initial_equity_cents"] > 0 else 0
+        pnl_pct = (
+            total_pnl / self._state["initial_equity_cents"] * 100
+            if self._state["initial_equity_cents"] > 0
+            else 0
+        )
         n_pos = len(self._state["positions"])
         dd = self._state.get("drawdown", {}).get("max_drawdown_pct", 0)
 
@@ -858,10 +888,12 @@ class EdgeHarvester:
                 except Exception:
                     logger.exception("Evaluation cycle failed")
                     errors = self._state.setdefault("errors", [])
-                    errors.append({
-                        "ts": datetime.now(UTC).isoformat(),
-                        "error": "cycle_failed",
-                    })
+                    errors.append(
+                        {
+                            "ts": datetime.now(UTC).isoformat(),
+                            "error": "cycle_failed",
+                        }
+                    )
                     if len(errors) > 100:
                         self._state["errors"] = errors[-100:]
                     self._save_state()
@@ -889,19 +921,25 @@ def main() -> None:
         description="Multi-domain edge harvesting engine (paper mode)",
     )
     parser.add_argument(
-        "--config", default="configs/paper_harvester.toml",
+        "--config",
+        default="configs/paper_harvester.toml",
         help="Config file (default: configs/paper_harvester.toml)",
     )
     parser.add_argument(
-        "--once", action="store_true",
+        "--once",
+        action="store_true",
         help="Run single cycle and exit",
     )
     parser.add_argument(
-        "--poll-interval", type=int, default=None,
+        "--poll-interval",
+        type=int,
+        default=None,
         help="Override poll interval (seconds)",
     )
     parser.add_argument(
-        "--domains", type=str, default=None,
+        "--domains",
+        type=str,
+        default=None,
         help="Comma-separated domain list (e.g. crypto,economics)",
     )
     args = parser.parse_args()

@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, UTC
-from pathlib import Path
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
-import pytest
 
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
 from sibyl.learning.trade_reviewer import (
@@ -16,7 +14,6 @@ from sibyl.learning.trade_reviewer import (
     TradeReview,
     TradeReviewerConfig,
 )
-
 
 # ============================================================
 # Helpers
@@ -86,7 +83,7 @@ class TestInit:
         """LLM enabled when API key is set and anthropic available."""
         config = TradeReviewerConfig(api_key="sk-test-key", enabled=True, log_dir=str(tmp_path))
 
-        with patch("sibyl.learning.trade_reviewer.anthropic") as mock_anthropic:
+        with patch("sibyl.learning.trade_reviewer.anthropic"):
             reviewer = ClaudeTradeReviewer(config=config)
 
         assert reviewer._use_llm is True

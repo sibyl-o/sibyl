@@ -7,20 +7,20 @@ record_api_error() to prevent false kill-switch triggers.
 
 from __future__ import annotations
 
-import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from sibyl.markets.base import (
     ConnectionError as MarketConnectionError,
+)
+from sibyl.markets.base import (
     ContractNotFoundError,
     InsufficientBalanceError,
     MarketError,
     OrderRejectedError,
     RateLimitError,
 )
-
 
 # ---------------------------------------------------------------------------
 # Error hierarchy classification

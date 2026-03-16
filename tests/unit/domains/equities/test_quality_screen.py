@@ -12,7 +12,6 @@ from sibyl.domains.equities.quality_screen import (
     QualityScreenConfig,
 )
 
-
 # ============================================================
 # Helpers
 # ============================================================

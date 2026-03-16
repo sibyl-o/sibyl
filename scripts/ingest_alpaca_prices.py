@@ -76,15 +76,17 @@ async def fetch_bars(
 
     rows = []
     for bar in all_bars:
-        rows.append({
-            "date": datetime.fromisoformat(bar["t"].replace("Z", "+00:00")),
-            "open": float(bar["o"]),
-            "high": float(bar["h"]),
-            "low": float(bar["l"]),
-            "close": float(bar["c"]),
-            "volume": float(bar["v"]),
-            "vwap": float(bar.get("vw", 0.0)),
-        })
+        rows.append(
+            {
+                "date": datetime.fromisoformat(bar["t"].replace("Z", "+00:00")),
+                "open": float(bar["o"]),
+                "high": float(bar["h"]),
+                "low": float(bar["l"]),
+                "close": float(bar["c"]),
+                "volume": float(bar["v"]),
+                "vwap": float(bar.get("vw", 0.0)),
+            }
+        )
 
     return pd.DataFrame(rows)
 
@@ -107,9 +109,12 @@ async def main() -> None:
 
     # Load universe
     from sibyl.domains.equities.data.universe import EquityUniverse
+
     universe = EquityUniverse()
     tickers = universe.get_tickers()
-    logger.info("Ingesting %d tickers from Alpaca IEX (%s to %s)", len(tickers), START_DATE, END_DATE)
+    logger.info(
+        "Ingesting %d tickers from Alpaca IEX (%s to %s)", len(tickers), START_DATE, END_DATE
+    )
 
     os.makedirs(DATA_DIR, exist_ok=True)
 
@@ -130,7 +135,12 @@ async def main() -> None:
                         rate = (i + 1) / elapsed * 60
                         logger.info(
                             "[%d/%d] %s: %d bars (total: %d, %.0f tickers/min)",
-                            i + 1, len(tickers), ticker, len(df), total_rows, rate,
+                            i + 1,
+                            len(tickers),
+                            ticker,
+                            len(df),
+                            total_rows,
+                            rate,
                         )
                 else:
                     logger.warning("[%d/%d] %s: no data", i + 1, len(tickers), ticker)
@@ -143,7 +153,10 @@ async def main() -> None:
     elapsed = time.monotonic() - t0
     logger.info(
         "Done: %d tickers, %d total rows, %d errors, %.1f seconds",
-        len(tickers), total_rows, errors, elapsed,
+        len(tickers),
+        total_rows,
+        errors,
+        elapsed,
     )
 
 

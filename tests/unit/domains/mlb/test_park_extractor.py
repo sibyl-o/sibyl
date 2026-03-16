@@ -100,7 +100,7 @@ class TestParkExtractor:
 
     def test_altitude_normalized(self):
         """All altitudes should be normalized 0-1 range (relative to Coors)."""
-        ext = ParkExtractor()
+        ParkExtractor()
         factors = _load_park_factors()
         for key, entry in factors.items():
             if isinstance(entry, dict) and "altitude_ft" in entry:

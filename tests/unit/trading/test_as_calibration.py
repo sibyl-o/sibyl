@@ -1,6 +1,7 @@
 """Tests for A-S calibration (Item 5.1)."""
 
 import math
+
 import numpy as np
 import pytest
 
@@ -72,7 +73,7 @@ class TestASCalibration:
         assert result is None or result[1] > 0
 
 
-from sibyl.trading.avellaneda_stoikov import (
+from sibyl.trading.avellaneda_stoikov import (  # noqa: E402
     AdverseSelectionSkew,
     AvellanedaStoikov,
     AvellanedaStoikovConfig,

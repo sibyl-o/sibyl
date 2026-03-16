@@ -27,7 +27,6 @@ Usage:
 from __future__ import annotations
 
 import logging
-import os
 import sys
 from pathlib import Path
 
@@ -73,7 +72,11 @@ def compute_altman_z(row: pd.Series, prev_row: pd.Series | None) -> float:
 
     # Component 3: EBIT / Total Assets
     # Proxy: operating_margin × asset_turnover ≈ operating_margin × (rev/bvps × bvps/ta)
-    if not np.isnan(operating_margin) and not np.isnan(revenue_per_share) and not np.isnan(book_value_per_share):
+    if (
+        not np.isnan(operating_margin)
+        and not np.isnan(revenue_per_share)
+        and not np.isnan(book_value_per_share)
+    ):
         asset_turn = revenue_per_share / book_value_per_share if book_value_per_share > 0 else 0.0
         ebit_ta = operating_margin * asset_turn
     else:
@@ -87,7 +90,11 @@ def compute_altman_z(row: pd.Series, prev_row: pd.Series | None) -> float:
         mv_tl = 2.0  # Default for low-debt companies
 
     # Component 5: Sales / Total Assets
-    if not np.isnan(revenue_per_share) and not np.isnan(book_value_per_share) and book_value_per_share > 0:
+    if (
+        not np.isnan(revenue_per_share)
+        and not np.isnan(book_value_per_share)
+        and book_value_per_share > 0
+    ):
         s_ta = revenue_per_share / book_value_per_share
     else:
         s_ta = 1.0  # Default
@@ -251,12 +258,14 @@ def process_ticker(ticker: str) -> int:
         if np.isnan(altman_z) and np.isnan(piotroski_f):
             continue
 
-        rows.append({
-            "date": row["date"],
-            "altman_z": altman_z,
-            "piotroski_f": piotroski_f,
-            "interest_coverage": interest_cov,
-        })
+        rows.append(
+            {
+                "date": row["date"],
+                "altman_z": altman_z,
+                "piotroski_f": piotroski_f,
+                "interest_coverage": interest_cov,
+            }
+        )
 
     if not rows:
         return 0
@@ -273,9 +282,7 @@ def main() -> None:
         logger.error("Fundamentals directory not found: %s", FUNDAMENTALS_DIR)
         sys.exit(1)
 
-    tickers = sorted(
-        p.stem for p in FUNDAMENTALS_DIR.glob("*.parquet")
-    )
+    tickers = sorted(p.stem for p in FUNDAMENTALS_DIR.glob("*.parquet"))
     logger.info("Processing %d tickers for financial scores...", len(tickers))
 
     total_rows = 0
@@ -287,12 +294,20 @@ def main() -> None:
             success += 1
 
         if (i + 1) % 50 == 0:
-            logger.info("[%d/%d] %d tickers with scores, %d total rows",
-                        i + 1, len(tickers), success, total_rows)
+            logger.info(
+                "[%d/%d] %d tickers with scores, %d total rows",
+                i + 1,
+                len(tickers),
+                success,
+                total_rows,
+            )
 
     logger.info(
         "Done: %d/%d tickers with scores, %d total rows saved to %s",
-        success, len(tickers), total_rows, OUTPUT_DIR,
+        success,
+        len(tickers),
+        total_rows,
+        OUTPUT_DIR,
     )
 
 

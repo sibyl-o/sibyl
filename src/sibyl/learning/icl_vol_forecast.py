@@ -26,8 +26,9 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import dataclass
+
 import structlog
-from dataclasses import dataclass, field
 
 logger = structlog.get_logger(__name__)
 

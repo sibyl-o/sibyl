@@ -12,11 +12,11 @@ from sibyl.learning.correlation_regime import (
     CHARACTER_CRISIS,
     CHARACTER_TRENDING,
     CHARACTER_VOLATILE,
-    CharacterRegimeConfig,
-    CharacterRegimeDetector,
     REGIME_HIGH_CORR,
     REGIME_LOW_CORR,
     REGIME_NORMAL_CORR,
+    CharacterRegimeConfig,
+    CharacterRegimeDetector,
     CorrelationRegimeConfig,
     CorrelationRegimeDetector,
     compute_mean_abs_correlation,
@@ -418,7 +418,7 @@ class TestFitWithoutHmmlearn:
 # ── VIX × COR quadrant classifier (Item 2.1) ─────────────────────────
 
 
-from sibyl.learning.correlation_regime import (
+from sibyl.learning.correlation_regime import (  # noqa: E402
     QUADRANT_CALM,
     QUADRANT_HERDING,
     QUADRANT_IDIO_STRESS,

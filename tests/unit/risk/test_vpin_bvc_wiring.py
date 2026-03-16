@@ -165,7 +165,6 @@ class TestLiveTraderVPINPriceFeed:
 
     def test_price_feed_infers_buy_side_on_positive_price_change(self):
         """Positive price_change → side='buy' in VPIN update."""
-        import asyncio
         from sibyl.execution.live_trader import LiveTrader
 
         mock_vpin = MagicMock()

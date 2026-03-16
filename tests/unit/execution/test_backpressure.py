@@ -8,12 +8,11 @@ Verifies that:
 
 from __future__ import annotations
 
-import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from sibyl.execution.trade_executor import ExecutorConfig, TradeExecutor, TrackedOrder
+from sibyl.execution.trade_executor import ExecutorConfig, TrackedOrder, TradeExecutor
 from sibyl.markets.base import Order, OrderStatus, Side
 from sibyl.trading.signal import Signal
 

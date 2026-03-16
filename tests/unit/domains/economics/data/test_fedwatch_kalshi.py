@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from sibyl.domains.economics.data.fedwatch_fetcher import FedWatchFetcher
 
 

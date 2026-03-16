@@ -11,14 +11,12 @@ from __future__ import annotations
 
 from datetime import date
 from typing import Any
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
-import pytest
 
 from sibyl.domains.mlb.data.ingestion import MLBIngestion
 from sibyl.domains.mlb.db import MLBDatabase
-
 
 # ---------------------------------------------------------------------------
 # Helpers / sample boxscore API data

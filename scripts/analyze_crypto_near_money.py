@@ -36,7 +36,10 @@ import pandas as pd
 
 
 def _bs_digital_prob(
-    spot: float, strike: float, vol: float, tte_years: float,
+    spot: float,
+    strike: float,
+    vol: float,
+    tte_years: float,
     r: float = 0.045,
 ) -> float:
     """Black-Scholes digital option probability P(S > K at T)."""
@@ -157,16 +160,18 @@ def generate_samples(
                 val_start_idx = idx
                 break
 
-        total = end_idx - val_start_idx
+        end_idx - val_start_idx
         if quick:
             # Subsample: every 3rd bar for speed
             indices = list(range(val_start_idx, end_idx, 3))
         else:
             indices = list(range(val_start_idx, end_idx))
 
-        print(f"  {asset}: generating {len(indices)} x {len(strike_pcts)} x {len(expiry_days)} "
-              f"= {len(indices) * len(strike_pcts) * len(expiry_days)} samples "
-              f"(bars {val_start_idx}-{end_idx} of {n})...")
+        print(
+            f"  {asset}: generating {len(indices)} x {len(strike_pcts)} x {len(expiry_days)} "
+            f"= {len(indices) * len(strike_pcts) * len(expiry_days)} samples "
+            f"(bars {val_start_idx}-{end_idx} of {n})..."
+        )
 
         count = 0
         t0 = time.monotonic()
@@ -180,13 +185,9 @@ def generate_samples(
 
             # Time-filter supplementary data
             funding_slice = (
-                funding_df[funding_df["timestamp"] <= as_of_ts]
-                if not funding_df.empty else None
+                funding_df[funding_df["timestamp"] <= as_of_ts] if not funding_df.empty else None
             )
-            oi_slice = (
-                oi_df[oi_df["timestamp"] <= as_of_ts]
-                if not oi_df.empty else None
-            )
+            oi_slice = oi_df[oi_df["timestamp"] <= as_of_ts] if not oi_df.empty else None
             implied_vol = None
             if not iv_df.empty:
                 iv_before = iv_df[iv_df["timestamp"] <= as_of_ts]
@@ -194,7 +195,8 @@ def generate_samples(
                     implied_vol = float(iv_before.iloc[-1]["vol"])
             macro_slice = (
                 {k: v[v["timestamp"] <= as_of_ts] for k, v in macro_data.items()}
-                if macro_data else None
+                if macro_data
+                else None
             )
 
             cross_slice = None
@@ -215,6 +217,7 @@ def generate_samples(
                     label = 1 if future_price > strike else 0
 
                     from datetime import timedelta
+
                     expiry_dt = as_of + timedelta(days=days)
                     meta = ContractMetadata(
                         domain="crypto",
@@ -230,7 +233,9 @@ def generate_samples(
                     )
 
                     features = extractor.extract(
-                        prices.iloc[:i + 1], meta, as_of,
+                        prices.iloc[: i + 1],
+                        meta,
+                        as_of,
                         funding_rates=funding_slice,
                         open_interest=oi_slice,
                         implied_vol=implied_vol,
@@ -266,8 +271,10 @@ def generate_samples(
                 elapsed = time.monotonic() - t0
                 rate = bar_num / elapsed if elapsed > 0 else 0
                 eta = (len(indices) - bar_num) / rate if rate > 0 else 0
-                print(f"    {asset} bar {bar_num}/{len(indices)} "
-                      f"({count} samples, {rate:.1f} bars/s, ETA {eta:.0f}s)")
+                print(
+                    f"    {asset} bar {bar_num}/{len(indices)} "
+                    f"({count} samples, {rate:.1f} bars/s, ETA {eta:.0f}s)"
+                )
 
         elapsed = time.monotonic() - t0
         print(f"  {asset}: {count} samples in {elapsed:.1f}s")
@@ -354,31 +361,41 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Crypto near-the-money analysis")
     parser.add_argument(
-        "--model-dir", default="models/crypto_v14",
+        "--model-dir",
+        default="models/crypto_v14",
         help="Path to trained model directory",
     )
     parser.add_argument(
-        "--data-dir", default="data/crypto",
+        "--data-dir",
+        default="data/crypto",
         help="Path to crypto data directory",
     )
     parser.add_argument(
-        "--val-year", type=int, default=2026,
+        "--val-year",
+        type=int,
+        default=2026,
         help="Validation year for temporal split",
     )
     parser.add_argument(
-        "--interval", default="1d",
+        "--interval",
+        default="1d",
         help="OHLCV bar interval (default: 1d)",
     )
     parser.add_argument(
-        "--quick", action="store_true",
+        "--quick",
+        action="store_true",
         help="Subsample bars for faster analysis (every 3rd bar)",
     )
     parser.add_argument(
-        "--bs-low", type=float, default=0.40,
+        "--bs-low",
+        type=float,
+        default=0.40,
         help="Lower bound for BS prob near-money filter (default: 0.40)",
     )
     parser.add_argument(
-        "--bs-high", type=float, default=0.60,
+        "--bs-high",
+        type=float,
+        default=0.60,
         help="Upper bound for BS prob near-money filter (default: 0.60)",
     )
     args = parser.parse_args()
@@ -417,7 +434,8 @@ def main() -> None:
             learner_type = meta.get("learner_type", "xgboost")
             if learner_type == "catboost":
                 try:
-                    from catboost import CatBoostRegressor, CatBoostClassifier
+                    from catboost import CatBoostClassifier, CatBoostRegressor
+
                     m = CatBoostRegressor() if use_regressor else CatBoostClassifier()
                     m.load_model(str(seed_path), format="json")
                     ensemble_models.append(("catboost", seed, m))
@@ -426,6 +444,7 @@ def main() -> None:
             elif learner_type == "lightgbm":
                 try:
                     import lightgbm as lgb
+
                     m = lgb.Booster(model_file=str(seed_path))
                     ensemble_models.append(("lightgbm", seed, m))
                 except Exception:
@@ -444,7 +463,10 @@ def main() -> None:
     console.print(f"\n[bold]Generating validation samples (val_year={args.val_year})...[/]")
     t0 = time.monotonic()
     samples = generate_samples(
-        args.data_dir, args.interval, args.val_year, quick=args.quick,
+        args.data_dir,
+        args.interval,
+        args.val_year,
+        quick=args.quick,
     )
     gen_time = time.monotonic() - t0
     console.print(f"  Generated [cyan]{len(samples)}[/] samples in [cyan]{gen_time:.1f}s[/]")
@@ -454,13 +476,15 @@ def main() -> None:
         sys.exit(1)
 
     # ── Run model predictions ──
-    console.print(f"\n[bold]Running model predictions...[/]")
+    console.print("\n[bold]Running model predictions...[/]")
 
     # Build feature matrix with same columns the model expects
     missing_cols = [f for f in feature_names if f not in samples.columns]
     if missing_cols:
-        console.print(f"  [yellow]Warning: {len(missing_cols)} missing features "
-                       f"(will be NaN): {missing_cols[:5]}...[/]")
+        console.print(
+            f"  [yellow]Warning: {len(missing_cols)} missing features "
+            f"(will be NaN): {missing_cols[:5]}...[/]"
+        )
         for col in missing_cols:
             samples[col] = np.nan
 
@@ -486,7 +510,11 @@ def main() -> None:
     bs_near = (bs_probs >= args.bs_low) & (bs_probs <= args.bs_high)
 
     # Filter 2: moneyness (log S/K) in [-0.105, 0.105] — strike_pct [0.90, 1.10]
-    moneyness = samples["moneyness"].values if "moneyness" in samples.columns else np.full(len(samples), np.nan)
+    moneyness = (
+        samples["moneyness"].values
+        if "moneyness" in samples.columns
+        else np.full(len(samples), np.nan)
+    )
     moneyness_near = (np.abs(moneyness) <= 0.105) & ~np.isnan(moneyness)
 
     # Filter 3: strike_pct in [0.95, 1.05] — tighter near-money
@@ -515,6 +543,7 @@ def main() -> None:
         m["bs_accuracy"] = float(np.mean((bs_probs[mask] >= 0.5).astype(int) == y_true_full[mask]))
         try:
             from sklearn.metrics import roc_auc_score
+
             m["bs_auc"] = float(roc_auc_score(y_true_full[mask], bs_probs[mask]))
         except ValueError:
             m["bs_auc"] = float("nan")
@@ -607,10 +636,10 @@ def main() -> None:
         auc_delta = near_money_r.get("auc", 0) - all_r.get("auc", 0)
 
         lines = [
-            f"Near-money contracts: {near_money_r['n']:,} / {all_r['n']:,} ({nm_pct:.1f}% of validation set)",
-            f"Accuracy: {all_r['accuracy']:.1%} -> {near_money_r['accuracy']:.1%} ({acc_delta:+.1%})",
-            f"AUC: {all_r.get('auc', 0):.4f} -> {near_money_r.get('auc', 0):.4f} ({auc_delta:+.4f})",
-            f"Model edge over BS (near-money): {near_money_r.get('edge_over_bs_acc', 0):+.1%} accuracy, "
+            f"Near-money contracts: {near_money_r['n']:,} / {all_r['n']:,} ({nm_pct:.1f}% of validation set)",  # noqa: E501
+            f"Accuracy: {all_r['accuracy']:.1%} -> {near_money_r['accuracy']:.1%} ({acc_delta:+.1%})",  # noqa: E501
+            f"AUC: {all_r.get('auc', 0):.4f} -> {near_money_r.get('auc', 0):.4f} ({auc_delta:+.4f})",  # noqa: E501
+            f"Model edge over BS (near-money): {near_money_r.get('edge_over_bs_acc', 0):+.1%} accuracy, "  # noqa: E501
             f"{near_money_r.get('edge_over_bs_brier', 0):+.4f} Brier",
             "",
             "Interpretation:",
@@ -628,11 +657,13 @@ def main() -> None:
             lines.append("  Headline metrics are driven by easy deep ITM/OTM predictions.")
 
         console.print()
-        console.print(Panel(
-            "\n".join(lines),
-            title="Near-Money Summary",
-            border_style="yellow",
-        ))
+        console.print(
+            Panel(
+                "\n".join(lines),
+                title="Near-Money Summary",
+                border_style="yellow",
+            )
+        )
 
     # ── Per-strike breakdown ──
     console.print()
@@ -663,6 +694,7 @@ def main() -> None:
         bs_acc = float(np.mean((bs_p >= 0.5).astype(int) == y_t))
         try:
             from sklearn.metrics import roc_auc_score
+
             model_auc = float(roc_auc_score(y_t, y_p))
         except ValueError:
             model_auc = float("nan")
@@ -733,8 +765,10 @@ def main() -> None:
                 nm_edge = float("nan")
 
             edge_color = "green" if edge_all > 0.01 else ("red" if edge_all < -0.01 else "white")
-            nm_edge_color = "green" if not math.isnan(nm_edge) and nm_edge > 0.01 else (
-                "red" if not math.isnan(nm_edge) and nm_edge < -0.01 else "white"
+            nm_edge_color = (
+                "green"
+                if not math.isnan(nm_edge) and nm_edge > 0.01
+                else ("red" if not math.isnan(nm_edge) and nm_edge < -0.01 else "white")
             )
 
             expiry_table.add_row(

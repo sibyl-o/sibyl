@@ -15,10 +15,11 @@ import fcntl
 import json
 import logging
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import pandas as pd
 
@@ -134,7 +135,7 @@ class CryptoDataStore:
         created_at: str | None = None,
     ) -> None:
         """Write (or overwrite) a schema metadata file."""
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         meta = {
             "version": version,
             "columns": columns,
@@ -179,8 +180,7 @@ class CryptoDataStore:
 
         if removed:
             logger.warning(
-                "Schema %s: %d column(s) missing from new data, "
-                "filling with NaN: %s",
+                "Schema %s: %d column(s) missing from new data, filling with NaN: %s",
                 schema_path.name,
                 len(removed),
                 sorted(removed),
@@ -227,7 +227,9 @@ class CryptoDataStore:
     # ── Data quality gates ──────────────────────────────────
 
     @staticmethod
-    def _validate_ohlcv(df: pd.DataFrame, timestamp_col: str = "timestamp") -> tuple[pd.DataFrame, dict[str, Any]]:
+    def _validate_ohlcv(
+        df: pd.DataFrame, timestamp_col: str = "timestamp"
+    ) -> tuple[pd.DataFrame, dict[str, Any]]:
         """Validate OHLCV data and return cleaned DataFrame + stats.
 
         Checks (in order):
@@ -334,7 +336,9 @@ class CryptoDataStore:
         return df, stats
 
     @staticmethod
-    def _validate_timeseries(df: pd.DataFrame, timestamp_col: str = "timestamp") -> tuple[pd.DataFrame, dict[str, Any]]:
+    def _validate_timeseries(
+        df: pd.DataFrame, timestamp_col: str = "timestamp"
+    ) -> tuple[pd.DataFrame, dict[str, Any]]:
         """Validate generic time-series data (supplementary, non-OHLCV).
 
         Only checks timestamps (no price/volume validation since supplementary
@@ -515,7 +519,7 @@ class CryptoDataStore:
                 "age_seconds": float("inf"),
             }
         mtime = path.stat().st_mtime
-        fetched_at = datetime.fromtimestamp(mtime, tz=timezone.utc)
+        fetched_at = datetime.fromtimestamp(mtime, tz=UTC)
         age_seconds = time.time() - mtime
         return {
             "exists": True,

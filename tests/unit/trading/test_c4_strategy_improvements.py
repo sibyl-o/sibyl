@@ -207,7 +207,7 @@ class TestDynamicCostModelImport:
 
     def test_static_presets_unchanged(self):
         """Existing static presets must remain unchanged."""
-        from sibyl.execution.trade_executor import KALSHI_COSTS, KalshiCostModel, POLYMARKET_COSTS
+        from sibyl.execution.trade_executor import KALSHI_COSTS, POLYMARKET_COSTS, KalshiCostModel
 
         assert isinstance(KALSHI_COSTS, KalshiCostModel)
         assert KALSHI_COSTS.slippage_cents == 1

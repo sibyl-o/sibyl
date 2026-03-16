@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -165,9 +165,9 @@ class FedStatementFetcher:
             date_str = name.split("_")[0]
             try:
                 file_date = datetime.strptime(date_str, "%Y-%m-%d").replace(
-                    tzinfo=timezone.utc
+                    tzinfo=UTC
                 )
-                if as_of is not None and file_date > as_of.replace(tzinfo=timezone.utc):
+                if as_of is not None and file_date > as_of.replace(tzinfo=UTC):
                     continue
                 text = f.read_text(encoding="utf-8")
                 if text.strip():
@@ -223,9 +223,9 @@ class FedStatementFetcher:
         for date_str in reversed(_FOMC_DATES):
             if as_of is not None:
                 meeting = datetime.strptime(date_str, "%Y-%m-%d").replace(
-                    tzinfo=timezone.utc
+                    tzinfo=UTC
                 )
-                if meeting > as_of.replace(tzinfo=timezone.utc):
+                if meeting > as_of.replace(tzinfo=UTC):
                     continue
             result = self._fetch_doc(_FED_STATEMENT_URL, date_str, "statement")
             if result is not None:
@@ -240,9 +240,9 @@ class FedStatementFetcher:
         for date_str in reversed(_FOMC_DATES):
             if as_of is not None:
                 meeting = datetime.strptime(date_str, "%Y-%m-%d").replace(
-                    tzinfo=timezone.utc
+                    tzinfo=UTC
                 )
-                if meeting > as_of.replace(tzinfo=timezone.utc):
+                if meeting > as_of.replace(tzinfo=UTC):
                     continue
             result = self._fetch_doc(_FED_MINUTES_URL, date_str, "minutes")
             if result is not None:

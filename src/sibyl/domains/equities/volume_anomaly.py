@@ -192,7 +192,9 @@ class VolumeAnomalyDetector:
             return 0.0
 
         # Exclude current bar from baseline to avoid self-inclusion bias.
-        history = volumes[-(self.config.lookback_days + 1) : -1] if len(volumes) > 2 else volumes[:-1]
+        history = (
+            volumes[-(self.config.lookback_days + 1) : -1] if len(volumes) > 2 else volumes[:-1]
+        )
         current = float(volumes[-1])
         mean = float(np.mean(history))
         std = float(np.std(history, ddof=1)) if len(history) > 1 else 0.0
@@ -202,9 +204,7 @@ class VolumeAnomalyDetector:
 
         return (current - mean) / std
 
-    def _compute_sector_breadth(
-        self, sector_volumes: dict[str, np.ndarray]
-    ) -> float:
+    def _compute_sector_breadth(self, sector_volumes: dict[str, np.ndarray]) -> float:
         """Fraction of sector stocks with current volume above their own average.
 
         Each stock's current volume (last element) is compared to its own

@@ -7,9 +7,9 @@ import time
 import pytest
 
 from sibyl.domains.economics.data.consensus_fetcher import (
+    _FORECAST_ERROR_STD,
     ConsensusEstimate,
     ConsensusFetcher,
-    _FORECAST_ERROR_STD,
 )
 
 

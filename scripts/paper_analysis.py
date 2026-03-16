@@ -19,8 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -654,8 +653,8 @@ def make_plots(
     try:
         import matplotlib
         matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
         import matplotlib.dates as mdates
+        import matplotlib.pyplot as plt
     except ImportError:
         console.print("[yellow]matplotlib not installed — skipping plots[/yellow]")
         return
@@ -682,7 +681,7 @@ def make_plots(
     fig.tight_layout()
     fig.savefig(output_dir / "equity_curves.png", dpi=150)
     plt.close(fig)
-    console.print(f"  Saved equity_curves.png")
+    console.print("  Saved equity_curves.png")
 
     # 2. Edge distributions
     fig, ax = plt.subplots(figsize=(12, 6))
@@ -701,7 +700,7 @@ def make_plots(
     fig.tight_layout()
     fig.savefig(output_dir / "edge_distributions.png", dpi=150)
     plt.close(fig)
-    console.print(f"  Saved edge_distributions.png")
+    console.print("  Saved edge_distributions.png")
 
     # 3. VPIN timeline — fills over time with block cutoff
     fig, axes = plt.subplots(len(versions), 1, figsize=(12, 3 * len(versions)), squeeze=False)
@@ -737,7 +736,7 @@ def make_plots(
     fig.tight_layout()
     fig.savefig(output_dir / "vpin_timeline.png", dpi=150)
     plt.close(fig)
-    console.print(f"  Saved vpin_timeline.png")
+    console.print("  Saved vpin_timeline.png")
 
     # 4. Feature importance (top 10 per version, side by side)
     n_versions = len(versions)
@@ -758,7 +757,7 @@ def make_plots(
     fig.tight_layout()
     fig.savefig(output_dir / "feature_importance.png", dpi=150)
     plt.close(fig)
-    console.print(f"  Saved feature_importance.png")
+    console.print("  Saved feature_importance.png")
 
     # 5. Feature overlap heatmap
     artifacts = {v: load_model_artifacts(v) for v in versions}
@@ -790,7 +789,7 @@ def make_plots(
         fig.tight_layout()
         fig.savefig(output_dir / "feature_overlap_heatmap.png", dpi=150)
         plt.close(fig)
-        console.print(f"  Saved feature_overlap_heatmap.png")
+        console.print("  Saved feature_overlap_heatmap.png")
 
 
 # ---------------------------------------------------------------------------

@@ -7,9 +7,9 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
+from sibyl.domains.base import ContractMetadata
 from sibyl.domains.equities.parser import EquitiesContractParser
 from sibyl.domains.equities.plugin import EquitiesDomainPlugin
-from sibyl.domains.base import ContractMetadata
 
 
 @pytest.fixture

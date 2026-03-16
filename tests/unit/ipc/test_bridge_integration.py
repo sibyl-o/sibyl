@@ -7,12 +7,8 @@ heartbeat, regime export, DX positions in risk, and disabled no-ops.
 from __future__ import annotations
 
 import json
-import math
-import time
-from dataclasses import dataclass
+from datetime import UTC
 from pathlib import Path
-from typing import Any
-from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -261,10 +257,10 @@ def test_dx_stale_warning(bridge: DXBridge, ipc_dir: Path) -> None:
     assert len(ledger.positions) == 1
 
     # Staleness check via timestamp comparison
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     updated = datetime.fromisoformat(ledger.updated_at.replace("Z", "+00:00"))
-    age = (datetime.now(timezone.utc) - updated).total_seconds()
+    age = (datetime.now(UTC) - updated).total_seconds()
     assert age > 30.0  # Definitely stale
 
 

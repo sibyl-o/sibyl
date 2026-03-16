@@ -7,12 +7,11 @@ import math
 import pytest
 
 from sibyl.domains.mlb.features.personnel_park import (
+    _FEATURE_NAMES,
     PersonnelParkAdjuster,
     PersonnelParkConfig,
     PersonnelParkSignal,
-    _FEATURE_NAMES,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixtures

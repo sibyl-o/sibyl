@@ -23,7 +23,6 @@ from sibyl.research.digest import (
     tier_to_priority,
 )
 
-
 # ---------------------------------------------------------------------------
 # slugify tests
 # ---------------------------------------------------------------------------
@@ -89,7 +88,8 @@ _SAMPLE_DIGEST = textwrap.dedent("""\
     **Sources**: Ernie Chan #1
     **Finding**: H via log-log variance regression.
     **Action**: Add HurstRegimeDetector.
-    **Files**: `src/sibyl/learning/regime_detector.py`, `src/sibyl/domains/crypto/feature_extractor.py`
+    **Files**: `src/sibyl/learning/regime_detector.py`,
+    `src/sibyl/domains/crypto/feature_extractor.py`
     **Effort**: ~2 hrs
 """)
 

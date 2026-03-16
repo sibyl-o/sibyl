@@ -12,7 +12,6 @@ from sibyl.domains.equities.backtest import (
     EquityBacktester,
 )
 
-
 # ------------------------------------------------------------------ #
 #  BacktestConfig / BacktestResult dataclasses                        #
 # ------------------------------------------------------------------ #

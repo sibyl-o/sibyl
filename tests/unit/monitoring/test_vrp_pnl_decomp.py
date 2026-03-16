@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sibyl.monitoring.vrp_pnl_decomp import VRPDecomposition, VRPPnLDecomposer
+from sibyl.monitoring.vrp_pnl_decomp import VRPPnLDecomposer
 
 
 class TestVRPPnLDecomposer:

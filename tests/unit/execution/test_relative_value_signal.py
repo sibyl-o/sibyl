@@ -10,7 +10,6 @@ from sibyl.execution.relative_value_signal import (
     RVSignalConfig,
 )
 
-
 # ---- Config ----
 
 

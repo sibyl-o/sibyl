@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import sys
 from datetime import UTC, datetime
 from typing import Any
 
@@ -60,7 +59,7 @@ async def scan(args: argparse.Namespace) -> None:
     console = Console()
     auth = KalshiAuth.from_env()
     client = KalshiClient(auth=auth)
-    parser = CryptoContractParser()
+    CryptoContractParser()
 
     # Initialize price service for OHLCV data
     store = CryptoDataStore("data/crypto")
@@ -69,7 +68,8 @@ async def scan(args: argparse.Namespace) -> None:
 
     model = CryptoPredictionModel(model_dir=args.model_dir, interval="1h")
     plugin = CryptoDomainPlugin(
-        model_dir=args.model_dir, price_service=price_service,
+        model_dir=args.model_dir,
+        price_service=price_service,
     )
     scanner = CryptoMarketScanner(client)
 
@@ -80,9 +80,7 @@ async def scan(args: argparse.Namespace) -> None:
 
     # Scan open markets
     summary = await scanner.scan(status="open")
-    console.print(
-        f"  Markets: {summary.markets_found} found, {summary.markets_parsed} parsed"
-    )
+    console.print(f"  Markets: {summary.markets_found} found, {summary.markets_parsed} parsed")
 
     if not summary.markets:
         console.print("[yellow]No active crypto markets found.[/yellow]")
@@ -119,7 +117,7 @@ async def scan(args: argparse.Namespace) -> None:
         try:
             result = model.predict_full(mkt.ticker, mkt.parsed, **ctx)
             model_prob = result["probability"] * 100.0
-        except Exception as e:
+        except Exception:
             continue
 
         gross = model_prob - mid
@@ -134,22 +132,24 @@ async def scan(args: argparse.Namespace) -> None:
             side = "NO"
             buy_price = int(100 - mid)
 
-        edges.append({
-            "ticker": mkt.ticker,
-            "title": mkt.title[:50] if mkt.title else "",
-            "mid": mid,
-            "model_prob": model_prob,
-            "gross": gross,
-            "fees": fees,
-            "net": net,
-            "side": side,
-            "buy_price": buy_price,
-            "kelly": kelly_fraction(abs(net), buy_price) if abs(net) > 0 else 0,
-            "yes_bid": bid,
-            "yes_ask": ask,
-            "volume": mkt.volume or 0,
-            "confidence": result.get("confidence", 0),
-        })
+        edges.append(
+            {
+                "ticker": mkt.ticker,
+                "title": mkt.title[:50] if mkt.title else "",
+                "mid": mid,
+                "model_prob": model_prob,
+                "gross": gross,
+                "fees": fees,
+                "net": net,
+                "side": side,
+                "buy_price": buy_price,
+                "kelly": kelly_fraction(abs(net), buy_price) if abs(net) > 0 else 0,
+                "yes_bid": bid,
+                "yes_ask": ask,
+                "volume": mkt.volume or 0,
+                "confidence": result.get("confidence", 0),
+            }
+        )
 
     # Filter and sort by |net edge|
     actionable = [e for e in edges if abs(e["net"]) >= args.min_edge]
@@ -190,7 +190,11 @@ async def scan(args: argparse.Namespace) -> None:
     # Spot price summary
     for asset, ctx in ctx_cache.items():
         spot = ctx.get("spot_price", "?")
-        console.print(f"  {asset} spot: ${spot:,.2f}" if isinstance(spot, (int, float)) else f"  {asset} spot: {spot}")
+        console.print(
+            f"  {asset} spot: ${spot:,.2f}"
+            if isinstance(spot, (int, float))
+            else f"  {asset} spot: {spot}"
+        )
 
     # Trade execution
     if args.trade and actionable:
@@ -200,18 +204,24 @@ async def scan(args: argparse.Namespace) -> None:
         qty = min(qty, max_spend // max(best["buy_price"], 1))  # can't exceed budget
         cost = qty * best["buy_price"]
 
-        console.print(f"\n[bold]Best trade:[/bold]")
-        console.print(f"  {best['ticker']}: BUY {best['side']} @ {best['buy_price']}¢ × {qty} = ${cost / 100:.2f}")
+        console.print("\n[bold]Best trade:[/bold]")
+        console.print(
+            f"  {best['ticker']}: BUY {best['side']} @ {best['buy_price']}¢ × {qty} = ${cost / 100:.2f}"  # noqa: E501
+        )
         console.print(f"  Net edge: {best['net']:+.1f}¢  |  Half-Kelly: {best['kelly']:.1%}")
 
         if args.dry_run:
             console.print("[yellow]  DRY RUN — no order placed[/yellow]")
         else:
             if cost > balance:
-                console.print(f"[red]  BLOCKED: cost ${cost / 100:.2f} > balance ${balance / 100:.2f}[/red]")
+                console.print(
+                    f"[red]  BLOCKED: cost ${cost / 100:.2f} > balance ${balance / 100:.2f}[/red]"
+                )
                 return
             if abs(best["net"]) < 5:
-                console.print(f"[red]  BLOCKED: net edge {best['net']:+.1f}¢ < 5¢ minimum for live[/red]")
+                console.print(
+                    f"[red]  BLOCKED: net edge {best['net']:+.1f}¢ < 5¢ minimum for live[/red]"
+                )
                 return
 
             from sibyl.markets.base import Order, Side
@@ -222,7 +232,7 @@ async def scan(args: argparse.Namespace) -> None:
                 price_cents=best["buy_price"],
                 quantity=qty,
             )
-            console.print(f"  [bold yellow]Placing order...[/bold yellow]")
+            console.print("  [bold yellow]Placing order...[/bold yellow]")
             try:
                 result = await client.place_order(order)
                 console.print(f"  [bold green]ORDER PLACED: {result.order_id}[/bold green]")
@@ -235,20 +245,32 @@ async def scan(args: argparse.Namespace) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Crypto edge scanner vs Kalshi markets")
-    ap.add_argument("--min-edge", type=float, default=5.0,
-                    help="Minimum net edge (cents) to show (default: 5)")
-    ap.add_argument("--model-dir", type=str, default="models/crypto_v11",
-                    help="Path to crypto model directory")
-    ap.add_argument("--trade", action="store_true",
-                    help="Attempt to place a trade on the best edge")
-    ap.add_argument("--dry-run", action="store_true",
-                    help="Show trade details but don't execute (requires --trade)")
-    ap.add_argument("--max-spend", type=int, default=5000,
-                    help="Maximum spend per trade in cents (default: $50)")
-    ap.add_argument("--min-volume", type=int, default=0,
-                    help="Minimum volume to consider (default: 0)")
-    ap.add_argument("--min-bid", type=int, default=0,
-                    help="Minimum yes_bid in cents to consider (default: 0)")
+    ap.add_argument(
+        "--min-edge", type=float, default=5.0, help="Minimum net edge (cents) to show (default: 5)"
+    )
+    ap.add_argument(
+        "--model-dir", type=str, default="models/crypto_v11", help="Path to crypto model directory"
+    )
+    ap.add_argument(
+        "--trade", action="store_true", help="Attempt to place a trade on the best edge"
+    )
+    ap.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show trade details but don't execute (requires --trade)",
+    )
+    ap.add_argument(
+        "--max-spend",
+        type=int,
+        default=5000,
+        help="Maximum spend per trade in cents (default: $50)",
+    )
+    ap.add_argument(
+        "--min-volume", type=int, default=0, help="Minimum volume to consider (default: 0)"
+    )
+    ap.add_argument(
+        "--min-bid", type=int, default=0, help="Minimum yes_bid in cents to consider (default: 0)"
+    )
     args = ap.parse_args()
 
     asyncio.run(scan(args))

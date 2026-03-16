@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
@@ -10,7 +10,6 @@ import pytest
 
 from sibyl.domains.base import ContractMetadata
 from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
-
 
 _ECON_FEATURES = [
     "econ_rate_momentum",
@@ -33,7 +32,7 @@ def sample_prices():
     n = 100
     rng = np.random.default_rng(42)
     close = 50000 + np.cumsum(rng.normal(0, 100, n))
-    ts = pd.date_range("2025-01-01", periods=n, freq="D", tz=timezone.utc)
+    ts = pd.date_range("2025-01-01", periods=n, freq="D", tz=UTC)
     return pd.DataFrame(
         {
             "timestamp": ts,
@@ -83,7 +82,7 @@ class TestCrossDomainEconFeatures:
         features = extractor.extract(
             sample_prices,
             sample_metadata,
-            datetime(2025, 4, 1, tzinfo=timezone.utc),
+            datetime(2025, 4, 1, tzinfo=UTC),
         )
         for feat in _ECON_FEATURES:
             assert np.isnan(features[feat]), f"{feat} should be NaN"
@@ -101,7 +100,7 @@ class TestCrossDomainEconFeatures:
         features = extractor.extract(
             sample_prices,
             sample_metadata,
-            datetime(2025, 4, 1, tzinfo=timezone.utc),
+            datetime(2025, 4, 1, tzinfo=UTC),
             cross_domain_econ=econ_data,
         )
         for feat, val in econ_data.items():
@@ -118,7 +117,7 @@ class TestCrossDomainEconFeatures:
         features = extractor.extract(
             sample_prices,
             sample_metadata,
-            datetime(2025, 4, 1, tzinfo=timezone.utc),
+            datetime(2025, 4, 1, tzinfo=UTC),
             cross_domain_econ=econ_data,
         )
         assert features["econ_rate_momentum"] == 0.5

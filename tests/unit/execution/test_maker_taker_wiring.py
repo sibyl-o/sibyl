@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-import pytest
-
 from sibyl.config.schema import MakerTakerConfig, SibylConfig
 from sibyl.execution.maker_taker import MakerTakerDecision, MakerTakerOptimizer
 

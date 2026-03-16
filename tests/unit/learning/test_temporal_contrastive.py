@@ -2,22 +2,20 @@
 
 from __future__ import annotations
 
-import json
-
 import numpy as np
 import pytest
 
 # All tests skip if torch not installed
 torch = pytest.importorskip("torch")
 
-from sibyl.learning.temporal_contrastive import (
+from sibyl.learning.temporal_contrastive import (  # noqa: E402
     TS2VecConfig,
     TS2VecEncoder,
     _DilatedConvBlock,
-    _TS2VecNetwork,
     _hierarchical_contrastive_loss,
     _random_crop,
     _timestamp_mask,
+    _TS2VecNetwork,
 )
 
 

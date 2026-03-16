@@ -11,7 +11,6 @@ from sibyl.execution.pmxt_lob import (
     PMXTSnapshot,
 )
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -92,9 +91,7 @@ class TestPMXTSnapshot:
         assert len(snap.asks) == 1
 
     def test_frozen(self) -> None:
-        snap = PMXTSnapshot(
-            token_id="t", timestamp_ms=0, bids=[], asks=[]
-        )
+        snap = PMXTSnapshot(token_id="t", timestamp_ms=0, bids=[], asks=[])
         with pytest.raises(AttributeError):
             snap.token_id = "x"  # type: ignore[misc]
 
@@ -137,7 +134,9 @@ class TestExtractFeatures:
         assert abs(f.depth_imbalance) < 1e-9
         assert f.spread_bps > 0.0
 
-    def test_imbalanced_book(self, ingester: PMXTLOBIngester, imbalanced_book: PMXTSnapshot) -> None:
+    def test_imbalanced_book(
+        self, ingester: PMXTLOBIngester, imbalanced_book: PMXTSnapshot
+    ) -> None:
         f = ingester.extract_features(imbalanced_book)
         # Bid depth >> ask depth → positive imbalance
         assert f.depth_imbalance > 0.5
@@ -190,7 +189,9 @@ class TestExtractFeaturesDict:
         }
         assert set(d.keys()) == expected_keys
 
-    def test_all_values_are_float(self, ingester: PMXTLOBIngester, balanced_book: PMXTSnapshot) -> None:
+    def test_all_values_are_float(
+        self, ingester: PMXTLOBIngester, balanced_book: PMXTSnapshot
+    ) -> None:
         d = ingester.extract_features_dict(balanced_book)
         for k, v in d.items():
             assert isinstance(v, float), f"{k} is {type(v)}, expected float"
@@ -261,9 +262,7 @@ class TestKyleLambda:
     def test_insufficient_snapshots(self) -> None:
         """Fewer than 2 snapshots → 0."""
         ingester = PMXTLOBIngester()
-        snap = PMXTSnapshot(
-            token_id="t", timestamp_ms=0, bids=[(0.5, 10)], asks=[(0.6, 10)]
-        )
+        snap = PMXTSnapshot(token_id="t", timestamp_ms=0, bids=[(0.5, 10)], asks=[(0.6, 10)])
         assert ingester.compute_kyle_lambda([snap]) == 0.0
         assert ingester.compute_kyle_lambda([]) == 0.0
 
@@ -438,9 +437,7 @@ class TestEdgeCases:
         assert f.weighted_midprice == pytest.approx(0.525)
 
     def test_both_sides_empty(self, ingester: PMXTLOBIngester) -> None:
-        snap = PMXTSnapshot(
-            token_id="t", timestamp_ms=100, bids=[], asks=[]
-        )
+        snap = PMXTSnapshot(token_id="t", timestamp_ms=100, bids=[], asks=[])
         f = ingester.extract_features(snap)
         assert f.bid_depth == 0.0
         assert f.ask_depth == 0.0

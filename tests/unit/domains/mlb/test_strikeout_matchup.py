@@ -12,7 +12,6 @@ from sibyl.domains.mlb.features.strikeout_matchup import (
     StrikeoutMatchupSignal,
 )
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------

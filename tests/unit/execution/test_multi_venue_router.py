@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import time
-from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock, PropertyMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -17,7 +16,6 @@ from sibyl.execution.multi_venue_router import (
 )
 from sibyl.markets.base import OrderBook, OrderBookLevel, Side
 from sibyl.trading.signal import Signal
-
 
 # ---------------------------------------------------------------------------
 # Helpers

@@ -15,7 +15,6 @@ from sibyl.domains.equities.sector_rotation import (
     SectorRotationConfig,
 )
 
-
 # ------------------------------------------------------------------ #
 #  Fixtures / helpers                                                 #
 # ------------------------------------------------------------------ #

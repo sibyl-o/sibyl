@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-
 import pytest
 
-from sibyl.markets.base import MarketData, Side
+from sibyl.markets.base import MarketData
 from sibyl.trading.vrp_harvest import VRPHarvestConfig, VRPHarvestStrategy
 
 
@@ -558,7 +556,7 @@ class TestVIX50Block:
 # ── Regime state gating (Item 2) ──────────────────────────────────────
 
 
-from sibyl.learning.regime_state import RegimeState
+from sibyl.learning.regime_state import RegimeState  # noqa: E402
 
 
 class TestRegimeStateGating:

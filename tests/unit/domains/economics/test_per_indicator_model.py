@@ -11,16 +11,14 @@ from __future__ import annotations
 
 import json
 import math
-import os
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 from sibyl.domains.economics.bayesian_expert import EconomicsBayesianExpert
-
 
 # --- Fixtures: synthetic posterior artifacts ---
 
@@ -83,7 +81,7 @@ def _make_single_regime_artifact(
 ) -> dict[str, Any]:
     """Create a synthetic single-regime artifact (padded to K=2)."""
     rng = np.random.default_rng(42)
-    n_features = len(feature_names)
+    len(feature_names)
 
     # Single regime: intercept draws around mu_intercept, beta draws near 0
     alpha_draws = rng.normal(mu_intercept, 0.1, size=n_draws).tolist()
@@ -127,7 +125,7 @@ def _make_global_artifact(
 ) -> dict[str, Any]:
     """Create a synthetic 2-regime global artifact."""
     rng = np.random.default_rng(99)
-    n_features = len(feature_names)
+    len(feature_names)
 
     regimes = []
     sigma_regimes = []

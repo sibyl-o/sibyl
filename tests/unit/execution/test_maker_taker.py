@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import pytest
-
-from sibyl.execution.maker_taker import MakerTakerDecision, MakerTakerOptimizer
+from sibyl.execution.maker_taker import MakerTakerOptimizer
 
 
 class TestMakerTakerOptimizer:

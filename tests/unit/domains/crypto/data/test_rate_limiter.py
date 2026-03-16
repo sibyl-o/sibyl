@@ -9,14 +9,13 @@ from unittest.mock import MagicMock
 import pytest
 
 from sibyl.domains.crypto.data.rate_limiter import (
-    RateLimiter,
-    SyncRateLimiter,
     _BACKOFF_MULTIPLIER,
     _DEFAULT_RETRY_AFTER,
     _INITIAL_BACKOFF,
     _MAX_BACKOFF,
+    RateLimiter,
+    SyncRateLimiter,
 )
-
 
 # ── Helpers ──────────────────────────────────────────────────────────
 

@@ -20,7 +20,6 @@ from sibyl.domains.crypto.data.validation import (
     validate_rows,
 )
 
-
 # ── BinanceKline ──────────────────────────────────────────────
 
 

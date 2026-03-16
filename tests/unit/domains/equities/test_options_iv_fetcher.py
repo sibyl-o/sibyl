@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pandas as pd
@@ -78,7 +77,7 @@ class TestOptionsIVFetcher:
         assert "iv_realized_spread" in IV_FEATURE_NAMES
 
     def test_empty_when_no_client(self) -> None:
-        fetcher = OptionsIVFetcher()
+        OptionsIVFetcher()
         # Can't fetch without client, but compute_features_from_prices works
         prices = pd.DataFrame({"close": np.random.default_rng(42).uniform(90, 110, 30)})
         result = OptionsIVFetcher.compute_features_from_prices(prices)

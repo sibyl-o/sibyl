@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock, patch
+from datetime import UTC, datetime
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -13,7 +13,6 @@ from sibyl.domains.equities.regime_features import (
     SECTOR_ETFS,
     EquitiesRegimeFeatureProvider,
 )
-
 
 NAN = float("nan")
 

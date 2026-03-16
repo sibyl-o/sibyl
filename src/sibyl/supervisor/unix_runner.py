@@ -17,11 +17,12 @@ References
 
 from __future__ import annotations
 
-import time
 import concurrent.futures
+import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 import structlog
 

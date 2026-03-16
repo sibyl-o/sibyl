@@ -5,10 +5,7 @@ Covers Items 7.1 (CEM allocator), 7.7 (strategy correlation monitor).
 
 from __future__ import annotations
 
-import math
-
 import numpy as np
-import pytest
 
 from sibyl.monitoring.strategy_correlation import (
     StrategyCorrelationConfig,

@@ -177,10 +177,7 @@ def _run_generic_strategy(
 
         # Turnover
         all_t = set(holdings) | set(new_holdings)
-        turnover = sum(
-            abs(new_holdings.get(t, 0.0) - holdings.get(t, 0.0))
-            for t in all_t
-        ) / 2.0
+        turnover = sum(abs(new_holdings.get(t, 0.0) - holdings.get(t, 0.0)) for t in all_t) / 2.0
         total_turnover += turnover
 
         for t in all_t:
@@ -189,7 +186,7 @@ def _run_generic_strategy(
 
         # Transaction costs
         cost = turnover * TRANSACTION_COST_BPS / 10_000.0
-        capital *= (1.0 - cost)
+        capital *= 1.0 - cost
 
         # Daily P&L tracking
         if i + 1 < len(rebalance_dates):
@@ -209,15 +206,20 @@ def _run_generic_strategy(
                         p1 = price_df.loc[d1, t]
                         if p0 > 0:
                             daily_ret += w * (p1 / p0 - 1.0)
-                capital *= (1.0 + daily_ret)
+                capital *= 1.0 + daily_ret
                 equity_values.append((d1, capital))
 
         holdings = new_holdings
         n_rebalances += 1
 
     return _compute_strategy_metrics(
-        name, equity_values, capital, n_rebalances,
-        total_turnover, total_trades, bt_dates,
+        name,
+        equity_values,
+        capital,
+        n_rebalances,
+        total_turnover,
+        total_trades,
+        bt_dates,
     )
 
 
@@ -253,7 +255,10 @@ def run_all_variants(
 
     logger.info(
         "Backtest: %s to %s, %d rebalance dates, %d trading days",
-        start, end, len(rebalance_dates), len(bt_dates),
+        start,
+        end,
+        len(rebalance_dates),
+        len(bt_dates),
     )
 
     # Load macro data for adaptive defensive + ML features
@@ -304,7 +309,8 @@ def run_all_variants(
     # ──────────────────────────────────────────────────────────
 
     def score_composite_momentum(
-        rebal_date: pd.Timestamp, p: dict,
+        rebal_date: pd.Timestamp,
+        p: dict,
     ) -> dict[str, float]:
         scores: dict[str, float] = {}
         for etf in SECTOR_ETFS:
@@ -316,9 +322,7 @@ def run_all_variants(
                     rets[key] = float(hist.iloc[-1] / hist.iloc[0] - 1.0)
 
             if "12m" in rets and "6m" in rets and "3m" in rets:
-                scores[etf] = (
-                    0.5 * rets["12m"] + 0.3 * rets["6m"] + 0.2 * rets["3m"]
-                )
+                scores[etf] = 0.5 * rets["12m"] + 0.3 * rets["6m"] + 0.2 * rets["3m"]
             elif "6m" in rets and "3m" in rets:
                 scores[etf] = 0.6 * rets["6m"] + 0.4 * rets["3m"]
             elif "3m" in rets:
@@ -326,15 +330,21 @@ def run_all_variants(
         return scores
 
     def defensive_adaptive(
-        rebal_date: pd.Timestamp, _p: Any, _m: Any,
+        rebal_date: pd.Timestamp,
+        _p: Any,
+        _m: Any,
     ) -> str:
         """Adaptive defensive: GLD if rates rising, TLT if rates falling."""
         if fred_macro is None:
             return DEFENSIVE_GLD
 
         from sibyl.domains.shared.macro_provider import MacroDataProvider
+
         rate_mom = MacroDataProvider.change_value(
-            fred_macro, "DGS10", rebal_date, 63,
+            fred_macro,
+            "DGS10",
+            rebal_date,
+            63,
         )
         if rate_mom is not None and rate_mom <= 0:
             return DEFENSIVE_TLT  # Rates falling → bonds rally
@@ -370,15 +380,18 @@ def run_all_variants(
                 sorted_etfs = sorted(mom_scores, key=lambda k: mom_scores[k])
                 n = len(sorted_etfs)
                 mom_ranks = {
-                    etf: i / (n - 1) if n > 1 else 0.5
-                    for i, etf in enumerate(sorted_etfs)
+                    etf: i / (n - 1) if n > 1 else 0.5 for i, etf in enumerate(sorted_etfs)
                 }
             else:
                 return mom_scores
 
             # ML component
             ml_scores = _get_ml_scores(
-                ml_model, rebal_date, p, fred_macro, ohlcv_cache,
+                ml_model,
+                rebal_date,
+                p,
+                fred_macro,
+                ohlcv_cache,
             )
 
             # Blend: α × ML_prob + (1-α) × momentum_rank
@@ -427,9 +440,11 @@ def run_all_variants(
 
     spy_prices_series = prices[BENCHMARK].loc[start_ts:end_ts]
     years = max((bt_dates[-1] - bt_dates[0]).days / 365.25, 0.01)
-    spy_total = float(
-        spy_prices_series.iloc[-1] / spy_prices_series.iloc[0] - 1.0
-    ) if len(spy_prices_series) >= 2 else 0.0
+    spy_total = (
+        float(spy_prices_series.iloc[-1] / spy_prices_series.iloc[0] - 1.0)
+        if len(spy_prices_series) >= 2
+        else 0.0
+    )
     spy_ann = (1.0 + spy_total) ** (1.0 / years) - 1.0
     spy_daily = spy_prices_series.pct_change().dropna()
     spy_vol = float(spy_daily.std() * np.sqrt(252)) if len(spy_daily) > 1 else 0.0
@@ -458,6 +473,7 @@ def _load_macro() -> dict[str, pd.DataFrame] | None:
     """Load FRED macro data for adaptive defensive + ML features."""
     try:
         from sibyl.domains.shared.macro_provider import MacroDataProvider
+
         provider = MacroDataProvider(data_dir="data/crypto")
         return provider.load()
     except Exception:
@@ -472,7 +488,9 @@ def _load_ml_model() -> Any | None:
     features_path = model_dir / "feature_names.json"
 
     if not model_path.exists() or not features_path.exists():
-        logger.info("No sector ETF model found at %s — ML variants will use pure momentum", model_dir)
+        logger.info(
+            "No sector ETF model found at %s — ML variants will use pure momentum", model_dir
+        )
         return None
 
     try:
@@ -508,33 +526,38 @@ def _get_ml_scores(
 
         # Use actual OHLCV data if available, otherwise build from close
         if ohlcv_cache is not None:
-            etf_dfs = {
-                etf: ohlcv_cache[etf] for etf in SECTOR_ETFS
-                if etf in ohlcv_cache
-            }
+            etf_dfs = {etf: ohlcv_cache[etf] for etf in SECTOR_ETFS if etf in ohlcv_cache}
             spy_df = ohlcv_cache.get(BENCHMARK, pd.DataFrame())
         else:
             etf_dfs = {}
             for etf in SECTOR_ETFS:
                 if etf in prices:
                     close = prices[etf]
-                    etf_dfs[etf] = pd.DataFrame({
-                        "date": close.index,
-                        "open": close.values,
-                        "high": close.values,
-                        "low": close.values,
-                        "close": close.values,
-                        "volume": np.ones(len(close)) * 1e6,
-                    })
+                    etf_dfs[etf] = pd.DataFrame(
+                        {
+                            "date": close.index,
+                            "open": close.values,
+                            "high": close.values,
+                            "low": close.values,
+                            "close": close.values,
+                            "volume": np.ones(len(close)) * 1e6,
+                        }
+                    )
             spy_close = prices.get(BENCHMARK, pd.Series(dtype=float))
-            spy_df = pd.DataFrame({
-                "date": spy_close.index,
-                "open": spy_close.values,
-                "high": spy_close.values,
-                "low": spy_close.values,
-                "close": spy_close.values,
-                "volume": np.ones(len(spy_close)) * 1e6,
-            }) if not spy_close.empty else pd.DataFrame()
+            spy_df = (
+                pd.DataFrame(
+                    {
+                        "date": spy_close.index,
+                        "open": spy_close.values,
+                        "high": spy_close.values,
+                        "low": spy_close.values,
+                        "close": spy_close.values,
+                        "volume": np.ones(len(spy_close)) * 1e6,
+                    }
+                )
+                if not spy_close.empty
+                else pd.DataFrame()
+            )
 
         scores: dict[str, float] = {}
         for etf in SECTOR_ETFS:
@@ -592,7 +615,7 @@ def print_comparison(
         return r
 
     def fmt_pct(v: float) -> str:
-        return f"{v*100:+.2f}%"
+        return f"{v * 100:+.2f}%"
 
     def fmt_f(v: float) -> str:
         return f"{v:.2f}"
@@ -602,15 +625,21 @@ def print_comparison(
     lines.append(row("Annualized Vol", [fmt_pct(s.annualized_vol) for s in all_strats]))
     lines.append(row("Sharpe Ratio", [fmt_f(s.sharpe_ratio) for s in all_strats]))
     lines.append(row("Max Drawdown", [fmt_pct(-s.max_drawdown) for s in all_strats]))
-    lines.append(row("Avg Turnover/Rebal", [
-        fmt_pct(s.avg_turnover) if s.n_rebalances > 0 else "-" for s in all_strats
-    ]))
-    lines.append(row("Trades/Year", [
-        fmt_f(s.trades_per_year) if s.n_rebalances > 0 else "-" for s in all_strats
-    ]))
-    lines.append(row("Rebalances", [
-        str(s.n_rebalances) if s.n_rebalances > 0 else "-" for s in all_strats
-    ]))
+    lines.append(
+        row(
+            "Avg Turnover/Rebal",
+            [fmt_pct(s.avg_turnover) if s.n_rebalances > 0 else "-" for s in all_strats],
+        )
+    )
+    lines.append(
+        row(
+            "Trades/Year",
+            [fmt_f(s.trades_per_year) if s.n_rebalances > 0 else "-" for s in all_strats],
+        )
+    )
+    lines.append(
+        row("Rebalances", [str(s.n_rebalances) if s.n_rebalances > 0 else "-" for s in all_strats])
+    )
     lines.append(sep)
 
     # Winner summary
@@ -618,7 +647,9 @@ def print_comparison(
     lines.append("")
     lines.append(f"  Best Sharpe: {best.name} ({best.sharpe_ratio:.2f})")
     if best.sharpe_ratio > spy.sharpe_ratio:
-        lines.append(f"  Beats SPY ({spy.sharpe_ratio:.2f}) by {best.sharpe_ratio - spy.sharpe_ratio:+.2f}")
+        lines.append(
+            f"  Beats SPY ({spy.sharpe_ratio:.2f}) by {best.sharpe_ratio - spy.sharpe_ratio:+.2f}"
+        )
     else:
         lines.append(f"  SPY wins ({spy.sharpe_ratio:.2f})")
     lines.append("")

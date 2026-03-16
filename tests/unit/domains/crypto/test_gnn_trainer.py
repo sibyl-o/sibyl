@@ -12,12 +12,12 @@ import pytest
 # Skip the entire module if torch is not installed
 torch = pytest.importorskip("torch")
 
-from sibyl.domains.crypto.gnn_model import (
+from sibyl.domains.crypto.gnn_model import (  # noqa: E402
     GNNConfig,
     GNNCryptoModel,
     _GNNNetwork,
 )
-from sibyl.domains.crypto.gnn_trainer import GNNTrainer
+from sibyl.domains.crypto.gnn_trainer import GNNTrainer  # noqa: E402
 
 # -- Helpers ---------------------------------------------------------------
 

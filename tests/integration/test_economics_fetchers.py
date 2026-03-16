@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import pytest
 
-from sibyl.domains.economics.data.nowcast_fetcher import NowcastFetcher
-from sibyl.domains.economics.data.fedwatch_fetcher import FedWatchFetcher
 from sibyl.domains.economics.data.consensus_fetcher import ConsensusFetcher
 from sibyl.domains.economics.data.fed_statement_fetcher import FedStatementFetcher
+from sibyl.domains.economics.data.fedwatch_fetcher import FedWatchFetcher
+from sibyl.domains.economics.data.nowcast_fetcher import NowcastFetcher
 
 pytestmark = pytest.mark.integration
 

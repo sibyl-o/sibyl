@@ -14,7 +14,6 @@ from sibyl.domains.equities.llm_zero_shot import (
     LLMZeroShotPredictor,
 )
 
-
 # ------------------------------------------------------------------ #
 #  LLMZeroShotConfig                                                  #
 # ------------------------------------------------------------------ #

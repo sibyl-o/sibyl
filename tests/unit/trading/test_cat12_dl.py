@@ -8,7 +8,6 @@ from __future__ import annotations
 import math
 
 import numpy as np
-import pytest
 
 from sibyl.domains.crypto.har_model import HARModel
 

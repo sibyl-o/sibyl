@@ -8,9 +8,9 @@ import pandas as pd
 import pytest
 
 from sibyl.domains.equities.data.universe import (
-    EquityUniverse,
     _DEFAULT_TICKERS,
     _SECTOR_MAP,
+    EquityUniverse,
 )
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 from pathlib import Path
 from types import ModuleType
@@ -311,7 +310,6 @@ class TestPredict:
 
 def _make_xgb_model_dir() -> Path:
     """Create a temporary model directory with fake XGBoost artifacts."""
-    import numpy as np
 
     tmpdir = Path(tempfile.mkdtemp())
 
@@ -486,8 +484,8 @@ class TestXGBoostBlend:
             meta,
             forecast_high_f=40.0,
         )
-        cdf_prob = result.get("cdf_prob", result["probability"])
-        xgb_prob = result.get("xgb_prob")
+        result.get("cdf_prob", result["probability"])
+        result.get("xgb_prob")
         blended = result["probability"]
 
         # Blended should be between the two (or clipped)

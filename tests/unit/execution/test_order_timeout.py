@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
-from sibyl.execution.trade_executor import ExecutorConfig, TradeExecutor, TrackedOrder
+from sibyl.execution.trade_executor import ExecutorConfig, TrackedOrder, TradeExecutor
 from sibyl.markets.base import Order, OrderStatus, Side
 from sibyl.trading.signal import Signal
 
@@ -220,7 +220,7 @@ class TestSweepStaleOrdersCancelTimeout:
 
         client.cancel_order.side_effect = _cancel_hang_first
 
-        replacements = await executor.sweep_stale_orders()
+        await executor.sweep_stale_orders()
         # Both should have been attempted
         assert call_count == 2
 

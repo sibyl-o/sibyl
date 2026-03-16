@@ -20,7 +20,6 @@ from sibyl.config.schema import (
     SibylConfig,
 )
 
-
 # ============================================================
 # Strict mode in _build_dataclass
 # ============================================================

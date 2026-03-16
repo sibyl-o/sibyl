@@ -23,7 +23,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 try:
-    import torch
+    import torch  # noqa: F401
 
     HAS_TORCH = True
 except ImportError:
@@ -164,7 +164,7 @@ class TestImportContracts:
         assert FinCastConfig is not None
 
     def test_import_gnn(self) -> None:
-        from sibyl.domains.crypto.gnn_model import GNNCryptoModel, GNNConfig
+        from sibyl.domains.crypto.gnn_model import GNNConfig, GNNCryptoModel
 
         assert GNNCryptoModel is not None
         assert GNNConfig is not None
@@ -700,7 +700,7 @@ class TestDLSmoke:
 
     def test_gnn_fit_predict(self) -> None:
         """GNN: fit on multi-asset (B, n_assets, lookback, n_features) → predict_single."""
-        from sibyl.domains.crypto.gnn_model import GNNCryptoModel, GNNConfig
+        from sibyl.domains.crypto.gnn_model import GNNConfig, GNNCryptoModel
 
         cfg = GNNConfig(
             lookback=10,

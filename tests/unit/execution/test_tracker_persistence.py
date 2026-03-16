@@ -6,12 +6,9 @@ Verifies snapshot/restore round-trip and checkpoint integration.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 from pathlib import Path
 
-import pytest
-
-from sibyl.execution.trade_executor import ExecutorConfig, TradeExecutor, TrackedOrder
+from sibyl.execution.trade_executor import ExecutorConfig, TrackedOrder, TradeExecutor
 from sibyl.markets.base import Order, OrderStatus, Side
 from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.trading.signal import Signal

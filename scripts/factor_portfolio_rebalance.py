@@ -69,17 +69,25 @@ def _load_sector_map() -> dict[str, str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Factor portfolio rebalance")
     parser.add_argument(
-        "--data-dir", default="data/equities", help="Equities data directory",
+        "--data-dir",
+        default="data/equities",
+        help="Equities data directory",
     )
     parser.add_argument(
-        "--top", type=int, default=25, help="Number of top stocks to select",
+        "--top",
+        type=int,
+        default=25,
+        help="Number of top stocks to select",
     )
     parser.add_argument(
-        "--min-score", type=int, default=6,
+        "--min-score",
+        type=int,
+        default=6,
         help="Minimum quality score (0-6, default 6 = all criteria)",
     )
     parser.add_argument(
-        "--output", default="data/factor_portfolio.json",
+        "--output",
+        default="data/factor_portfolio.json",
         help="Output file for target weights",
     )
     args = parser.parse_args()
@@ -102,14 +110,14 @@ def main() -> None:
     results = screen.screen_universe(ticker_data, sector_map=sector_map)
 
     # Filter by min score and sort by score descending
-    qualified = [
-        (ticker, r) for ticker, r in results if r.score >= args.min_score
-    ]
+    qualified = [(ticker, r) for ticker, r in results if r.score >= args.min_score]
     qualified.sort(key=lambda x: (-x[1].score, x[0]))
 
     logger.info(
         "Screening: %d/%d pass score >= %d",
-        len(qualified), len(ticker_data), args.min_score,
+        len(qualified),
+        len(ticker_data),
+        args.min_score,
     )
 
     if not qualified:
@@ -132,7 +140,9 @@ def main() -> None:
         "holdings": {},
     }
 
-    print(f"\n{'Ticker':<8} {'Score':>5} {'ROIC':>7} {'P/E':>7} {'FCF Yld':>8} {'Alt-Z':>7} {'Sector'}")
+    print(
+        f"\n{'Ticker':<8} {'Score':>5} {'ROIC':>7} {'P/E':>7} {'FCF Yld':>8} {'Alt-Z':>7} {'Sector'}"  # noqa: E501
+    )
     print("-" * 65)
 
     for ticker, r in selected:
@@ -147,8 +157,7 @@ def main() -> None:
         fcf = r.details.get("fcf_yield", float("nan"))
         az = r.details.get("altman_z", float("nan"))
         print(
-            f"{ticker:<8} {r.score:>5.0f} "
-            f"{roic:>7.1%} {pe:>7.1f} {fcf:>8.1%} {az:>7.1f} {sector}"
+            f"{ticker:<8} {r.score:>5.0f} {roic:>7.1%} {pe:>7.1f} {fcf:>8.1%} {az:>7.1f} {sector}"
         )
 
     # Score distribution summary

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from sibyl.exchanges.kraken.schemas import (
     build_add_order_body,
     parse_contract,
@@ -17,7 +15,6 @@ from sibyl.markets.base import (
     ContractType,
     Order,
     OrderStatus,
-    OrderType,
     Side,
 )
 

@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from sibyl.domains.equities.sector_extractor import (
     SECTOR_ETFS,
     SectorETFFeatureExtractor,
 )
-
 
 # ------------------------------------------------------------------ #
 #  Helpers                                                             #

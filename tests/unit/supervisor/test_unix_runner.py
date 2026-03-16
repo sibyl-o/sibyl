@@ -16,7 +16,6 @@ from sibyl.supervisor.unix_runner import (
     WatcherRunner,
 )
 
-
 # ── Config tests ─────────────────────────────────────────────────────────────
 
 

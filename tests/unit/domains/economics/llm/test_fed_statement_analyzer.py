@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from sibyl.domains.economics.llm.fed_statement_analyzer import (
+    _DOVISH_TERMS,
+    _HAWKISH_TERMS,
     FedAnalyzerConfig,
     FedStatementAnalyzer,
     FedStatementSignals,
-    _DOVISH_TERMS,
-    _HAWKISH_TERMS,
 )
 
 

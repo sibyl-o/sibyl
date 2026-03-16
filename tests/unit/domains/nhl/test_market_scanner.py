@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from sibyl.domains.nhl.market_scanner import NHLMarketScanner, NHLScanSummary
+from sibyl.domains.nhl.market_scanner import NHLMarketScanner
 
 
 def _make_market(

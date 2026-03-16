@@ -10,7 +10,6 @@ import pytest
 from sibyl.domains.weather.data.metar_fetcher import (
     CITY_STATIONS,
     METARFetcher,
-    METARObservation,
 )
 
 pytestmark = pytest.mark.anyio

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from sibyl.supervisor.config import SupervisorConfig
 from sibyl.supervisor.state import SupervisorState
 from sibyl.supervisor.watcher import SupervisorWatcher, _load_paper_states

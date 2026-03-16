@@ -11,12 +11,10 @@ import math
 
 import numpy as np
 import pytest
-from datetime import UTC, datetime, timedelta
 
 from sibyl.risk.drawdown_monitor import DrawdownMonitor
 from sibyl.trading.directional import DirectionalStrategy
 from sibyl.trading.volatility_tracker import VolatilityTracker
-
 
 # ============================================================
 # 4.1 — Kelly Subaccount Method

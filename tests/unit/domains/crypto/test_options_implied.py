@@ -7,7 +7,6 @@ from dataclasses import dataclass
 import pytest
 
 from sibyl.domains.crypto.options_implied import (
-    ImpliedProbResult,
     OptionsImpliedCalculator,
     _normal_cdf,
 )

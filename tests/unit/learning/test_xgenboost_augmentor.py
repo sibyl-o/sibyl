@@ -14,7 +14,7 @@ except ImportError:
 
 pytestmark = pytest.mark.skipif(not HAS_XGB, reason="xgboost not installed")
 
-from sibyl.learning.xgenboost_augmentor import (
+from sibyl.learning.xgenboost_augmentor import (  # noqa: E402
     XGenBoostAugmentor,
     XGenBoostConfig,
     XGenBoostResult,

@@ -2,7 +2,6 @@
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from sibyl.trading.portfolio_orchestrator import OrchestratorConfig, PortfolioOrchestrator
 

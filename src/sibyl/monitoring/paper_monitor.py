@@ -292,7 +292,7 @@ class PaperMonitorEngine:
                 action="decrease_min_edge" if improving else "",
                 detail=(
                     f"win_rate={reading.win_rate:.1%}, "
-                    f"min_edge={current_min_edge}→{self._compute_new_min_edge(reading, direction='down')}"
+                    f"min_edge={current_min_edge}→{self._compute_new_min_edge(reading, direction='down')}"  # noqa: E501
                 )
                 if improving
                 else "",

@@ -11,11 +11,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from sibyl.domains.equities.options_signals import (
-    IPC_DIR,
     OptionsSignal,
     OptionsSignalGenerator,
 )
-
 
 # ============================================================
 # Fixtures

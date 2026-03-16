@@ -16,14 +16,12 @@ import math
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
-import numpy as np
 import pandas as pd
 import pytest
 
 from sibyl.domains.base import ContractMetadata
 from sibyl.domains.economics.features import EconomicsFeatureExtractor
 from sibyl.domains.economics.model import EconomicsPredictionModel
-
 
 # -- Fixtures ----------------------------------------------------------------
 

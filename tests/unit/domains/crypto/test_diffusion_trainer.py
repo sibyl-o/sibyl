@@ -11,8 +11,8 @@ import pytest
 # Skip the entire module if torch is not installed
 torch = pytest.importorskip("torch")
 
-from sibyl.domains.crypto.diffusion_model import DiffusionConfig, DiffusionForecaster
-from sibyl.domains.crypto.diffusion_trainer import DiffusionTrainer
+from sibyl.domains.crypto.diffusion_model import DiffusionConfig, DiffusionForecaster  # noqa: E402
+from sibyl.domains.crypto.diffusion_trainer import DiffusionTrainer  # noqa: E402
 
 # -- DiffusionForecaster model tests -----------------------------------------
 

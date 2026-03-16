@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from sibyl.trading.mean_reversion import MeanReversionConfig
 
 

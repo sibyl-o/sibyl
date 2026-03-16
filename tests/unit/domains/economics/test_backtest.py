@@ -7,8 +7,8 @@ from datetime import UTC, datetime
 import pytest
 
 from sibyl.domains.economics.backtest import (
-    EconomicsBacktestEvent,
     EconomicsBacktester,
+    EconomicsBacktestEvent,
 )
 from sibyl.domains.economics.model import EconomicsPredictionModel
 

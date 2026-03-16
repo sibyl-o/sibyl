@@ -4,7 +4,6 @@
 import json
 import sys
 from datetime import UTC, datetime
-from math import exp
 from pathlib import Path
 
 import numpy as np
@@ -82,7 +81,9 @@ def load_metrics(model_dir: str | None) -> dict | None:
                     merged.setdefault("accuracy", merged["win_accuracy"])
                 if "win_auc" in merged:
                     merged.setdefault("auc", merged["win_auc"])
-                merged.setdefault("n_features", meta.get("n_features", meta.get("n_features_final")))
+                merged.setdefault(
+                    "n_features", meta.get("n_features", meta.get("n_features_final"))
+                )
                 return merged
             # Weather stores at top level — normalize n_features
             meta.setdefault("n_features", meta.get("n_features_final"))
@@ -170,7 +171,9 @@ def _sharpe(c: dict) -> str:
     if not returns or np.std(returns) == 0:
         return "N/A"
     intervals_sec = [
-        (datetime.fromisoformat(history[i]["ts"]) - datetime.fromisoformat(history[i - 1]["ts"])).total_seconds()
+        (
+            datetime.fromisoformat(history[i]["ts"]) - datetime.fromisoformat(history[i - 1]["ts"])
+        ).total_seconds()
         for i in range(1, len(history))
     ]
     avg_interval = np.mean(intervals_sec)
@@ -201,7 +204,9 @@ def _sortino(c: dict) -> str:
     if downside_std == 0:
         return "N/A"
     intervals_sec = [
-        (datetime.fromisoformat(history[i]["ts"]) - datetime.fromisoformat(history[i - 1]["ts"])).total_seconds()
+        (
+            datetime.fromisoformat(history[i]["ts"]) - datetime.fromisoformat(history[i - 1]["ts"])
+        ).total_seconds()
         for i in range(1, len(history))
     ]
     avg_interval = np.mean(intervals_sec)
@@ -245,8 +250,10 @@ def main() -> None:
     # Training metrics
     rows.append(("── Model ──", [""] * len(data)))
     metric_keys = [
-        ("Accuracy", "accuracy"), ("AUC", "auc"),
-        ("Features", "n_features"), ("PBO", "pbo"),
+        ("Accuracy", "accuracy"),
+        ("AUC", "auc"),
+        ("Features", "n_features"),
+        ("PBO", "pbo"),
     ]
     for label, key in metric_keys:
         vals = []

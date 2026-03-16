@@ -6,8 +6,13 @@ a comprehensive evaluation report with P&L analysis, trade statistics,
 calibration, cost estimation, and risk gate activity.
 
 Usage:
-    uv run python scripts/paper_eval.py --state data/paper_state_v11.json --log logs/trading_v11/trades.jsonl
-    uv run python scripts/paper_eval.py --state data/paper_state_v11.json --log logs/trading_v11/trades.jsonl --export reports/paper_v11_eval/
+    uv run python scripts/paper_eval.py \\
+        --state data/paper_state_v11.json \\
+        --log logs/trading_v11/trades.jsonl
+    uv run python scripts/paper_eval.py \\
+        --state data/paper_state_v11.json \\
+        --log logs/trading_v11/trades.jsonl \\
+        --export reports/paper_v11_eval/
 """
 
 from __future__ import annotations
@@ -73,7 +78,7 @@ def load_trade_log(path: str) -> TradeLogData:
                     signals.append(record)
                 else:
                     # Blocked signals come from signal events with risk_approved=False.
-                    # Separate risk_breach events duplicate these — skip them to avoid double-counting.
+                    # Separate risk_breach events duplicate these — skip them to avoid double-counting.  # noqa: E501
                     risk_breaches.append(record)
             elif event == "fill":
                 fills.append(record)
@@ -162,13 +167,15 @@ def analyze_pnl(state: dict) -> dict:
     drawdowns = (running_max - eq_array) / running_max
     max_dd_pct = float(drawdowns.max()) * 100
     max_dd_idx = int(drawdowns.argmax())
-    peak_idx = int(eq_array[:max_dd_idx + 1].argmax())
+    peak_idx = int(eq_array[: max_dd_idx + 1].argmax())
 
     peak_date = ts_list[peak_idx]
     trough_date = ts_list[max_dd_idx]
 
     # CAGR annualized return
-    annual_return_pct = ((current_equity / initial_equity) ** (365.25 / max(duration_days, 1)) - 1) * 100
+    annual_return_pct = (
+        (current_equity / initial_equity) ** (365.25 / max(duration_days, 1)) - 1
+    ) * 100
     calmar = annual_return_pct / max_dd_pct if max_dd_pct > 0 else float("inf")
 
     # Win/loss/flat days
@@ -265,8 +272,12 @@ def analyze_trades(data: TradeLogData, state: dict) -> dict:
             result["settlement_wins"] = len(wins)
             result["settlement_losses"] = len(losses)
             result["settlement_total_pnl"] = int(pnl_col.sum())
-            result["settlement_avg_win"] = float(wins["realized_pnl_cents"].mean()) if len(wins) else 0
-            result["settlement_avg_loss"] = float(losses["realized_pnl_cents"].mean()) if len(losses) else 0
+            result["settlement_avg_win"] = (
+                float(wins["realized_pnl_cents"].mean()) if len(wins) else 0
+            )
+            result["settlement_avg_loss"] = (
+                float(losses["realized_pnl_cents"].mean()) if len(losses) else 0
+            )
             gross_profit = float(wins["realized_pnl_cents"].sum()) if len(wins) else 0
             gross_loss = abs(float(losses["realized_pnl_cents"].sum())) if len(losses) else 0
             result["profit_factor"] = gross_profit / gross_loss if gross_loss > 0 else float("inf")
@@ -327,9 +338,7 @@ def analyze_calibration(data: TradeLogData, merged_fills: pd.DataFrame) -> dict:
     # YES fill: market_implied = fill_price / 100
     # NO fill: market_implied = 1 - fill_price / 100
     cal["market_implied"] = cal.apply(
-        lambda r: r["price_cents"] / 100.0
-        if r["side"] == "yes"
-        else 1 - r["price_cents"] / 100.0,
+        lambda r: r["price_cents"] / 100.0 if r["side"] == "yes" else 1 - r["price_cents"] / 100.0,
         axis=1,
     )
 
@@ -345,7 +354,7 @@ def analyze_calibration(data: TradeLogData, merged_fills: pd.DataFrame) -> dict:
     cal["prob_bin"] = pd.cut(
         cal["model_prob"],
         bins=np.arange(0, 1.1, 0.1),
-        labels=[f"{i*10}-{(i+1)*10}%" for i in range(10)],
+        labels=[f"{i * 10}-{(i + 1) * 10}%" for i in range(10)],
         include_lowest=True,
     )
     bins = []
@@ -431,17 +440,22 @@ def _fmt_pct(pct: float) -> str:
     return f"{pct:+.2f}%" if pct != 0 else "0.00%"
 
 
-
 def display_report(pnl: dict, trades: dict, cal: dict, risk: dict) -> None:
     """Display evaluation report using Rich."""
     # Header panel
     duration = pnl.get("duration_days", 0)
     header_lines = [
-        f"Duration: {duration:.1f} days  ({pnl.get('start_date', '?')[:10]} to {pnl.get('end_date', '?')[:10]})",
-        f"Return: {pnl.get('net_return_pct', 0):+.2f}%   Sharpe: {pnl.get('sharpe', 0):.2f}   Max DD: {pnl.get('max_dd_pct', 0):.2f}%",
-        f"Snapshots: {pnl.get('n_snapshots', 0):,}   Fills: {trades.get('n_fills', 0)}   Settlements: {trades.get('n_settlements', 0)}",
+        f"Duration: {duration:.1f} days  ({pnl.get('start_date', '?')[:10]} to {pnl.get('end_date', '?')[:10]})",  # noqa: E501
+        f"Return: {pnl.get('net_return_pct', 0):+.2f}%   Sharpe: {pnl.get('sharpe', 0):.2f}   Max DD: {pnl.get('max_dd_pct', 0):.2f}%",  # noqa: E501
+        f"Snapshots: {pnl.get('n_snapshots', 0):,}   Fills: {trades.get('n_fills', 0)}   Settlements: {trades.get('n_settlements', 0)}",  # noqa: E501
     ]
-    console.print(Panel("\n".join(header_lines), title="[bold]Paper Trading Evaluation[/bold]", border_style="blue"))
+    console.print(
+        Panel(
+            "\n".join(header_lines),
+            title="[bold]Paper Trading Evaluation[/bold]",
+            border_style="blue",
+        )
+    )
 
     # Table 1: P&L Summary
     t1 = Table(title="P&L Summary", show_header=True, header_style="bold cyan")
@@ -453,9 +467,14 @@ def display_report(pnl: dict, trades: dict, cal: dict, risk: dict) -> None:
     t1.add_row("Annualized Return", _fmt_pct(pnl.get("annual_return_pct", 0)))
     t1.add_row("Sharpe Ratio", f"{pnl.get('sharpe', 0):.3f}")
     t1.add_row("Max Drawdown", f"{pnl.get('max_dd_pct', 0):.2f}%")
-    t1.add_row("  Peak → Trough", f"{pnl.get('peak_date', '?')[:10]} → {pnl.get('trough_date', '?')[:10]}")
+    t1.add_row(
+        "  Peak → Trough", f"{pnl.get('peak_date', '?')[:10]} → {pnl.get('trough_date', '?')[:10]}"
+    )
     t1.add_row("Calmar Ratio", f"{pnl.get('calmar', 0):.3f}")
-    t1.add_row("Win Days / Loss Days / Flat", f"{pnl.get('win_days', 0)} / {pnl.get('loss_days', 0)} / {pnl.get('flat_days', 0)}")
+    t1.add_row(
+        "Win Days / Loss Days / Flat",
+        f"{pnl.get('win_days', 0)} / {pnl.get('loss_days', 0)} / {pnl.get('flat_days', 0)}",
+    )
     console.print(t1)
     console.print()
 
@@ -466,10 +485,17 @@ def display_report(pnl: dict, trades: dict, cal: dict, risk: dict) -> None:
     t2.add_row("Total Fills", str(trades.get("n_fills", 0)))
     t2.add_row("Total Contracts", f"{trades.get('total_contracts', 0):,}")
     t2.add_row("Avg Fill Price", f"{trades.get('avg_fill_price', 0):.1f}c")
-    t2.add_row("YES Fills / NO Fills", f"{trades.get('yes_fills', 0)} / {trades.get('no_fills', 0)}")
-    t2.add_row("YES Contracts / NO Contracts", f"{trades.get('yes_contracts', 0):,} / {trades.get('no_contracts', 0):,}")
+    t2.add_row(
+        "YES Fills / NO Fills", f"{trades.get('yes_fills', 0)} / {trades.get('no_fills', 0)}"
+    )
+    t2.add_row(
+        "YES Contracts / NO Contracts",
+        f"{trades.get('yes_contracts', 0):,} / {trades.get('no_contracts', 0):,}",
+    )
     if "edge_avg" in trades:
-        t2.add_row("Edge (avg / median)", f"{trades['edge_avg']:.1f}c / {trades['edge_median']:.1f}c")
+        t2.add_row(
+            "Edge (avg / median)", f"{trades['edge_avg']:.1f}c / {trades['edge_median']:.1f}c"
+        )
         t2.add_row("Edge (min / max)", f"{trades['edge_min']:.1f}c / {trades['edge_max']:.1f}c")
     t2.add_row("Realized P&L", _fmt_cents(trades.get("realized_pnl_cents", 0)))
     t2.add_row("Unrealized P&L", _fmt_cents(trades.get("unrealized_pnl_cents", 0)))
@@ -488,7 +514,10 @@ def display_report(pnl: dict, trades: dict, cal: dict, risk: dict) -> None:
     n_sett = trades.get("n_settlements", 0)
     if n_sett > 0:
         t3.add_row("Settled Contracts", str(n_sett))
-        t3.add_row("Wins / Losses", f"{trades.get('settlement_wins', 0)} / {trades.get('settlement_losses', 0)}")
+        t3.add_row(
+            "Wins / Losses",
+            f"{trades.get('settlement_wins', 0)} / {trades.get('settlement_losses', 0)}",
+        )
         t3.add_row("Total Settlement P&L", _fmt_cents(trades.get("settlement_total_pnl", 0)))
         t3.add_row("Avg Win", _fmt_cents(trades.get("settlement_avg_win", 0)))
         t3.add_row("Avg Loss", _fmt_cents(trades.get("settlement_avg_loss", 0)))
@@ -514,7 +543,9 @@ def display_report(pnl: dict, trades: dict, cal: dict, risk: dict) -> None:
     # Table 5: Calibration Bins
     bins = cal.get("bins", [])
     if bins:
-        t5 = Table(title="Calibration by Probability Bin", show_header=True, header_style="bold cyan")
+        t5 = Table(
+            title="Calibration by Probability Bin", show_header=True, header_style="bold cyan"
+        )
         t5.add_column("Prob Bin", style="dim")
         t5.add_column("Count", justify="right")
         t5.add_column("Avg Model", justify="right")
@@ -538,7 +569,9 @@ def display_report(pnl: dict, trades: dict, cal: dict, risk: dict) -> None:
     sett_cal = cal.get("settlement_calibration", [])
     if sett_cal:
         console.print()
-        t5b = Table(title="Settlement Calibration Detail", show_header=True, header_style="bold cyan")
+        t5b = Table(
+            title="Settlement Calibration Detail", show_header=True, header_style="bold cyan"
+        )
         t5b.add_column("Contract", style="dim", max_width=35)
         t5b.add_column("Side")
         t5b.add_column("Predicted", justify="right")
@@ -571,7 +604,9 @@ def display_report(pnl: dict, trades: dict, cal: dict, risk: dict) -> None:
     breach_layers = risk.get("breach_by_layer", {})
     if breach_layers:
         console.print()
-        t6b = Table(title="Breach by Risk Layer (Top 5)", show_header=True, header_style="bold cyan")
+        t6b = Table(
+            title="Breach by Risk Layer (Top 5)", show_header=True, header_style="bold cyan"
+        )
         t6b.add_column("Layer", style="dim")
         t6b.add_column("Count", justify="right")
         t6b.add_column("% of Blocks", justify="right")
@@ -592,7 +627,11 @@ def display_report(pnl: dict, trades: dict, cal: dict, risk: dict) -> None:
 def _make_serializable(obj: Any) -> Any:
     """Recursively strip non-JSON-serializable objects."""
     if isinstance(obj, dict):
-        return {k: _make_serializable(v) for k, v in obj.items() if not isinstance(v, (pd.DataFrame, pd.Series))}
+        return {
+            k: _make_serializable(v)
+            for k, v in obj.items()
+            if not isinstance(v, (pd.DataFrame, pd.Series))
+        }
     if isinstance(obj, (list, tuple)):
         return [_make_serializable(item) for item in obj]
     if isinstance(obj, (np.integer,)):
@@ -649,9 +688,11 @@ def main() -> None:
     data = load_trade_log(args.log)
     state = load_state(args.state)
 
-    console.print(f"  Signals: {len(data.signals):,}  Fills: {len(data.fills):,}  "
-                  f"Settlements: {len(data.settlements):,}  Equity snapshots: {len(data.equity):,}  "
-                  f"Risk breaches: {len(data.risk_breaches):,}")
+    console.print(
+        f"  Signals: {len(data.signals):,}  Fills: {len(data.fills):,}  "
+        f"Settlements: {len(data.settlements):,}  Equity snapshots: {len(data.equity):,}  "
+        f"Risk breaches: {len(data.risk_breaches):,}"
+    )
     console.print()
 
     console.print("[bold]Analyzing P&L...[/bold]")

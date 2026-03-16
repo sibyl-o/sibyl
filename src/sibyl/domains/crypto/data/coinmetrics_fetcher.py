@@ -26,7 +26,7 @@ import httpx
 
 from sibyl.domains.crypto.data.rate_limiter import RateLimiter
 from sibyl.domains.crypto.data.schema import CoinMetricsPoint
-from sibyl.domains.crypto.data.validation import CoinMetricsRow, ValidationStats, validate_rows
+from sibyl.domains.crypto.data.validation import CoinMetricsRow, validate_rows
 from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)

@@ -13,9 +13,9 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import xgboost as xgb
 from scipy.stats import spearmanr
 from sklearn.metrics import accuracy_score, brier_score_loss, roc_auc_score
-import xgboost as xgb
 
 from sibyl.domains.equities.cross_sectional import compute_rank_ic
 from sibyl.domains.equities.data.universe import EquityUniverse
@@ -212,9 +212,9 @@ def main() -> None:
             for t in tw:
                 s = sector_map.get(t, "Unknown")
                 sector_counts[s] = sector_counts.get(s, 0) + 1
-            top_sectors = [k for k, _ in sorted(sector_counts.items(), key=lambda x: x[1], reverse=True)][
-                : args.top_sectors
-            ]
+            top_sectors = [
+                k for k, _ in sorted(sector_counts.items(), key=lambda x: x[1], reverse=True)
+            ][: args.top_sectors]
 
             sector_rows = []
             positive_sector_count = 0
@@ -227,9 +227,7 @@ def main() -> None:
                     sec_proba = pred_proba[smask]
                     sec_actual = yw.values[smask]
                     sec_metrics = _binary_metrics(sec_proba, sec_actual)
-                    sector_rows.append(
-                        {"sector": s, "n": int(smask.sum()), **sec_metrics}
-                    )
+                    sector_rows.append({"sector": s, "n": int(smask.sum()), **sec_metrics})
                     if sec_metrics["auc"] > 0.50:
                         positive_sector_count += 1
                 else:

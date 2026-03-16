@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -13,8 +13,8 @@ from sibyl.domains.crypto.llm_signals.narrative_regime import (
     NarrativeRegimeDetector,
 )
 from sibyl.domains.crypto.llm_signals.news_analyzer import (
-    ClaudeNewsAnalyzer,
     EVENT_TYPES,
+    ClaudeNewsAnalyzer,
     NewsAnalysis,
     NewsAnalyzerConfig,
     StructuredEvent,
@@ -24,7 +24,6 @@ from sibyl.domains.crypto.llm_signals.signal_cache import (
     LLMSignalCacheConfig,
     LLMSignalSnapshot,
 )
-
 
 # =========================================================================
 # LLMSignalSnapshot
@@ -419,6 +418,7 @@ class TestExtractorLLMFeatures:
 
     def test_llm_features_none_returns_nan(self) -> None:
         import math
+
         from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
 
         ext = CryptoFeatureExtractor.__new__(CryptoFeatureExtractor)

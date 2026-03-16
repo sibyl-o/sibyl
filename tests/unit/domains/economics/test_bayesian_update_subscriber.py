@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import numpy as np
-import pytest
 
 from sibyl.domains.economics.bayesian_expert import EconomicsBayesianExpert
 from sibyl.domains.economics.bayesian_update_subscriber import (

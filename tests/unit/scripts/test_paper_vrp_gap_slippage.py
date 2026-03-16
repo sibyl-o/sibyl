@@ -5,8 +5,6 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import pytest
-
 # paper_vrp is a script, not an installed module
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 from paper_vrp import _apply_gap_slippage

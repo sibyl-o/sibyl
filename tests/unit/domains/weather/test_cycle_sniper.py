@@ -128,7 +128,7 @@ class TestCycleSniperStrategy:
         strategy.record_forecast("CHI", 25.0)
         strategy._last_refresh = datetime.now(UTC) - timedelta(hours=12)
         md = _make_market_data(yes_bid=50, yes_ask=54)
-        signals = await strategy.on_market_data("KXHIGH-26JAN15-CHI-T035", md)
+        await strategy.on_market_data("KXHIGH-26JAN15-CHI-T035", md)
         # Still produces signal but bonus may be 0 due to stale refresh
 
     @pytest.mark.anyio

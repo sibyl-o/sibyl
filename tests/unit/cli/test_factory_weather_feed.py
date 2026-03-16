@@ -1,6 +1,5 @@
 """Test that factory creates WeatherPaperPriceFeed and CompositePaperPriceFeed."""
 
-import pytest
 from unittest.mock import MagicMock
 
 from sibyl.execution.price_feed import (

@@ -3,7 +3,6 @@
 import math
 
 import numpy as np
-import pytest
 
 from sibyl.domains.shared.logit_diffusion import (
     LogitDiffusionCalibrator,

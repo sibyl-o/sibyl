@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -13,7 +13,6 @@ from sibyl.domains.crypto.onchain_llm import (
     OnChainLLMConfig,
     OnChainSignal,
 )
-
 
 # =========================================================================
 # Helpers

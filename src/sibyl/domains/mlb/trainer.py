@@ -503,8 +503,10 @@ class MLBModelTrainer:
 
             mt_trainer = MultiTargetTrainer(MultiTargetConfig(compare_strategies=True))
             multi_target_result = mt_trainer.train(
-                X_train, y_train[["home_win", "spread", "total"]],
-                X_val_es, y_val_es[["home_win", "spread", "total"]],
+                X_train,
+                y_train[["home_win", "spread", "total"]],
+                X_val_es,
+                y_val_es[["home_win", "spread", "total"]],
                 xgb_params=params,
                 sample_weights=sample_weights,
                 target_types={"home_win": "classification"},
@@ -675,7 +677,8 @@ class MLBModelTrainer:
 
             if win_prob_model is not None:
                 feature_importance = {
-                    f: float(v) for f, v in zip(pruned_features, win_prob_model.feature_importances_)
+                    f: float(v)
+                    for f, v in zip(pruned_features, win_prob_model.feature_importances_)
                 }
 
         # Fit Venn-ABERS on val_cal predictions (never seen during ES)
@@ -685,7 +688,8 @@ class MLBModelTrainer:
             from sibyl.learning.multi_target import MultiTargetTrainer
 
             mt_preds = MultiTargetTrainer().predict(
-                multi_target_result.model, X_val_cal_final,
+                multi_target_result.model,
+                X_val_cal_final,
                 target_types={"home_win": "classification"},
                 target_names=["home_win", "spread", "total"],
             )
@@ -719,9 +723,7 @@ class MLBModelTrainer:
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
         if multi_target_result is not None:
-            multi_target_result.model.save_model(
-                str(self.output_dir / "multi_target_model.json")
-            )
+            multi_target_result.model.save_model(str(self.output_dir / "multi_target_model.json"))
         else:
             spread_model.save_model(str(self.output_dir / "spread_model.json"))
             total_model.save_model(str(self.output_dir / "total_model.json"))

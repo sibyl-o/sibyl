@@ -12,12 +12,12 @@ import pytest
 # Skip the entire module if torch is not installed
 torch = pytest.importorskip("torch")
 
-from sibyl.domains.crypto.wavenet_model import (
+from sibyl.domains.crypto.wavenet_model import (  # noqa: E402
     WaveNetConfig,
     WaveNetCryptoModel,
     _WaveNetNetwork,
 )
-from sibyl.domains.crypto.wavenet_trainer import WaveNetTrainer
+from sibyl.domains.crypto.wavenet_trainer import WaveNetTrainer  # noqa: E402
 
 # -- Helpers ---------------------------------------------------------------
 

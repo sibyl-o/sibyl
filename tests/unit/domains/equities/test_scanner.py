@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
-
 import pandas as pd
-import pytest
 
 from sibyl.domains.equities.data.universe import EquityUniverse
 from sibyl.domains.equities.scanner import (
@@ -14,7 +11,6 @@ from sibyl.domains.equities.scanner import (
     ScanResult,
     ScanSummary,
 )
-
 
 # ------------------------------------------------------------------ #
 #  ScanResult / ScanSummary dataclasses                               #

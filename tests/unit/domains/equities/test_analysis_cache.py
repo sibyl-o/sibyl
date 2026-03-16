@@ -9,13 +9,12 @@ import pandas as pd
 import pytest
 
 from sibyl.domains.equities.analysis_cache import (
+    _SIGNAL_COLUMNS,
     EquityAnalysis,
     EquityAnalysisCache,
     EquityAnalysisCacheConfig,
-    _SIGNAL_COLUMNS,
 )
 from sibyl.domains.equities.analysis_prompts import PROMPT_VERSION
-
 
 # ------------------------------------------------------------------ #
 #  EquityAnalysis dataclass                                           #

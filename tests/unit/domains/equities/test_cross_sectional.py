@@ -14,7 +14,6 @@ from sibyl.domains.equities.cross_sectional import (
     portfolio_weights_from_predictions,
 )
 
-
 # ------------------------------------------------------------------ #
 #  Fixtures                                                           #
 # ------------------------------------------------------------------ #
@@ -188,7 +187,7 @@ def test_sector_neutral_changes_ranking() -> None:
     }
 
     # Without sector neutralization: Tech stocks ranked higher
-    raw_target = build_regression_target(df)
+    build_regression_target(df)
 
     # With sector neutralization: within-sector ranking
     neutral_target = build_regression_target(df, sector_map=sector_map)

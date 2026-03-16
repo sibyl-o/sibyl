@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 
-from hypothesis import HealthCheck, given, settings, assume
+from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 
 from sibyl.domains.base import ContractMetadata
@@ -102,13 +102,9 @@ class TestContractParserFuzzing:
         return True from can_handle() for any given string.
         """
         claimants = [
-            parser.__class__.__name__
-            for parser in PREFIX_PARSERS
-            if parser.can_handle(cid)
+            parser.__class__.__name__ for parser in PREFIX_PARSERS if parser.can_handle(cid)
         ]
-        assert len(claimants) <= 1, (
-            f"Multiple prefix parsers claimed {cid!r}: {claimants}"
-        )
+        assert len(claimants) <= 1, f"Multiple prefix parsers claimed {cid!r}: {claimants}"
 
     @settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
     @given(cid=st.text(min_size=0, max_size=30))
@@ -143,13 +139,15 @@ class TestContractParserValidPatterns:
     @given(
         yy=st.integers(min_value=20, max_value=35),
         dd=st.integers(min_value=1, max_value=28),
-        month=st.sampled_from(["JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-                                "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]),
+        month=st.sampled_from(
+            ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+        ),
         direction=st.sampled_from(["T", "B"]),
         strike=st.integers(min_value=1000, max_value=200000),
     )
-    def test_crypto_numeric_contracts(self, yy: int, dd: int, month: str,
-                                       direction: str, strike: int) -> None:
+    def test_crypto_numeric_contracts(
+        self, yy: int, dd: int, month: str, direction: str, strike: int
+    ) -> None:
         """Valid crypto alpha-date contracts always parse correctly."""
         # Alpha format: KXBTC-26FEB2017-B69000 (YY MON DD HH)
         cid = f"KXBTC-{yy:02d}{month}{dd:02d}17-{direction}{strike}"
@@ -163,8 +161,9 @@ class TestContractParserValidPatterns:
     @settings(max_examples=200)
     @given(
         yy=st.integers(min_value=20, max_value=35),
-        month=st.sampled_from(["JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-                                "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]),
+        month=st.sampled_from(
+            ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+        ),
     )
     def test_economics_cpi_contracts(self, yy: int, month: str) -> None:
         """Valid economics CPI contracts always parse correctly."""
@@ -209,14 +208,16 @@ class TestContractParserValidPatterns:
     @settings(max_examples=200)
     @given(
         yy=st.integers(min_value=24, max_value=30),
-        month=st.sampled_from(["JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-                                "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]),
+        month=st.sampled_from(
+            ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+        ),
         dd=st.integers(min_value=1, max_value=28),
         city=st.sampled_from(["CHI", "NYC", "LA", "MIA", "DEN", "ATL"]),
         temp=st.integers(min_value=-20, max_value=120),
     )
-    def test_weather_high_contracts(self, yy: int, month: str, dd: int,
-                                     city: str, temp: int) -> None:
+    def test_weather_high_contracts(
+        self, yy: int, month: str, dd: int, city: str, temp: int
+    ) -> None:
         """Valid weather high-temp contracts always parse correctly."""
         cid = f"KXHIGH-{yy:02d}{month}{dd:02d}-{city}-T{temp}"
         parser = WeatherContractParser()
@@ -264,8 +265,7 @@ class TestKellyFraction:
         edge1=st.floats(min_value=0.01, max_value=0.30),
         edge2=st.floats(min_value=0.01, max_value=0.30),
     )
-    def test_bounded_kelly_monotonic_with_edge(self, c: float, edge1: float,
-                                                edge2: float) -> None:
+    def test_bounded_kelly_monotonic_with_edge(self, c: float, edge1: float, edge2: float) -> None:
         """Kelly fraction increases (or stays same) as edge increases, for fixed c."""
         p1 = min(c + edge1, 0.99)
         p2 = min(c + edge2, 0.99)
@@ -273,13 +273,9 @@ class TestKellyFraction:
         f1 = DirectionalStrategy._bounded_kelly(p1, c)
         f2 = DirectionalStrategy._bounded_kelly(p2, c)
         if edge2 > edge1:
-            assert f2 >= f1 - 1e-9, (
-                f"Kelly not monotonic: edge {edge1}->{edge2}, frac {f1}->{f2}"
-            )
+            assert f2 >= f1 - 1e-9, f"Kelly not monotonic: edge {edge1}->{edge2}, frac {f1}->{f2}"
         elif edge1 > edge2:
-            assert f1 >= f2 - 1e-9, (
-                f"Kelly not monotonic: edge {edge2}->{edge1}, frac {f2}->{f1}"
-            )
+            assert f1 >= f2 - 1e-9, f"Kelly not monotonic: edge {edge2}->{edge1}, frac {f2}->{f1}"
 
     @settings(max_examples=200)
     @given(
@@ -297,8 +293,7 @@ class TestKellyFraction:
         edge=st.floats(min_value=0.0, max_value=0.5),
         n_effective=st.floats(min_value=0.0, max_value=10000.0),
     )
-    def test_shrinkage_bounded(self, kelly_frac: float, edge: float,
-                                n_effective: float) -> None:
+    def test_shrinkage_bounded(self, kelly_frac: float, edge: float, n_effective: float) -> None:
         """Baker-McHale shrinkage result is always in [0, kelly_frac]."""
         result = DirectionalStrategy._apply_shrinkage(kelly_frac, edge, n_effective)
         assert 0.0 <= result <= kelly_frac + 1e-12, (
@@ -310,8 +305,7 @@ class TestKellyFraction:
         kelly_frac=st.floats(min_value=0.01, max_value=0.5),
         n_effective=st.floats(min_value=1.0, max_value=10000.0),
     )
-    def test_shrinkage_zero_edge_returns_zero(self, kelly_frac: float,
-                                               n_effective: float) -> None:
+    def test_shrinkage_zero_edge_returns_zero(self, kelly_frac: float, n_effective: float) -> None:
         """When edge is 0 or negative, shrinkage returns 0."""
         assert DirectionalStrategy._apply_shrinkage(kelly_frac, 0.0, n_effective) == 0.0
         assert DirectionalStrategy._apply_shrinkage(kelly_frac, -0.05, n_effective) == 0.0
@@ -323,16 +317,15 @@ class TestKellyFraction:
         n1=st.floats(min_value=10.0, max_value=5000.0),
         n2=st.floats(min_value=10.0, max_value=5000.0),
     )
-    def test_shrinkage_increases_with_n_effective(self, kelly_frac: float,
-                                                   edge: float, n1: float,
-                                                   n2: float) -> None:
+    def test_shrinkage_increases_with_n_effective(
+        self, kelly_frac: float, edge: float, n1: float, n2: float
+    ) -> None:
         """Larger n_effective means less shrinkage (closer to original kelly_frac)."""
         s1 = DirectionalStrategy._apply_shrinkage(kelly_frac, edge, n1)
         s2 = DirectionalStrategy._apply_shrinkage(kelly_frac, edge, n2)
         if n2 > n1:
             assert s2 >= s1 - 1e-12, (
-                f"Higher n_effective should mean less shrinkage: "
-                f"n={n1}->{n2}, shrunk={s1}->{s2}"
+                f"Higher n_effective should mean less shrinkage: n={n1}->{n2}, shrunk={s1}->{s2}"
             )
 
     @settings(max_examples=200)
@@ -342,17 +335,15 @@ class TestKellyFraction:
         edge1=st.floats(min_value=0.01, max_value=0.3),
         edge2=st.floats(min_value=0.01, max_value=0.3),
     )
-    def test_shrinkage_increases_with_edge(self, kelly_frac: float,
-                                            n_effective: float,
-                                            edge1: float,
-                                            edge2: float) -> None:
+    def test_shrinkage_increases_with_edge(
+        self, kelly_frac: float, n_effective: float, edge1: float, edge2: float
+    ) -> None:
         """Larger edge means less shrinkage (more confidence in the signal)."""
         s1 = DirectionalStrategy._apply_shrinkage(kelly_frac, edge1, n_effective)
         s2 = DirectionalStrategy._apply_shrinkage(kelly_frac, edge2, n_effective)
         if edge2 > edge1:
             assert s2 >= s1 - 1e-12, (
-                f"Higher edge should mean less shrinkage: "
-                f"edge={edge1}->{edge2}, shrunk={s1}->{s2}"
+                f"Higher edge should mean less shrinkage: edge={edge1}->{edge2}, shrunk={s1}->{s2}"
             )
 
 
@@ -396,8 +387,7 @@ class TestKillSwitchProperties:
         initial_equity=st.integers(min_value=10000, max_value=10_000_000),
         loss_pct=st.floats(min_value=0.0, max_value=0.99),
     )
-    def test_triggers_at_daily_loss_threshold(self, initial_equity: int,
-                                               loss_pct: float) -> None:
+    def test_triggers_at_daily_loss_threshold(self, initial_equity: int, loss_pct: float) -> None:
         """KillSwitch triggers when daily loss exceeds max_daily_loss_pct."""
         config = KillSwitchConfig(max_daily_loss_pct=0.10, max_drawdown_pct=1.0)
         ks = KillSwitch(initial_equity_cents=initial_equity, config=config)
@@ -407,13 +397,9 @@ class TestKillSwitchProperties:
         ks.update_equity(new_equity)
 
         if loss_pct >= 0.10:
-            assert ks.is_triggered, (
-                f"Expected trigger at {loss_pct:.1%} loss (threshold 10%)"
-            )
+            assert ks.is_triggered, f"Expected trigger at {loss_pct:.1%} loss (threshold 10%)"
         else:
-            assert not ks.is_triggered, (
-                f"Should not trigger at {loss_pct:.1%} loss (threshold 10%)"
-            )
+            assert not ks.is_triggered, f"Should not trigger at {loss_pct:.1%} loss (threshold 10%)"
 
     @settings(max_examples=200)
     @given(initial_equity=st.integers(min_value=10000, max_value=10_000_000))
@@ -446,8 +432,7 @@ class TestPositionLimitsProperties:
         price=st.integers(min_value=1, max_value=99),
         qty=st.integers(min_value=1, max_value=10000),
     )
-    def test_blocks_when_position_exceeds_max(self, bankroll: int, price: int,
-                                               qty: int) -> None:
+    def test_blocks_when_position_exceeds_max(self, bankroll: int, price: int, qty: int) -> None:
         """Signals that exceed max_position_pct are blocked or reduced."""
         config = LimitConfig(
             max_position_pct=0.05,
@@ -465,9 +450,7 @@ class TestPositionLimitsProperties:
 
         if signal_cost <= max_cost:
             # Should be approved (no existing positions)
-            assert result.approved, (
-                f"Should approve: cost {signal_cost} <= max {max_cost}"
-            )
+            assert result.approved, f"Should approve: cost {signal_cost} <= max {max_cost}"
         else:
             # Should be blocked or reduced
             if result.approved:
@@ -483,8 +466,7 @@ class TestPositionLimitsProperties:
         bankroll=st.integers(min_value=10000, max_value=10_000_000),
         price=st.integers(min_value=1, max_value=99),
     )
-    def test_zero_quantity_signals_always_pass(self, bankroll: int,
-                                                price: int) -> None:
+    def test_zero_quantity_signals_always_pass(self, bankroll: int, price: int) -> None:
         """A signal with quantity 0 has zero cost and should always pass."""
         config = LimitConfig(min_bankroll_reserve_pct=0.0)
         checker = PositionLimitChecker(bankroll_cents=bankroll, config=config)
@@ -498,8 +480,7 @@ class TestPositionLimitsProperties:
         price=st.integers(min_value=1, max_value=99),
         qty=st.integers(min_value=1, max_value=100),
     )
-    def test_exit_signals_bypass_limits(self, bankroll: int, price: int,
-                                         qty: int) -> None:
+    def test_exit_signals_bypass_limits(self, bankroll: int, price: int, qty: int) -> None:
         """Signals marked as exits always bypass position limit checks."""
         config = LimitConfig(
             max_position_pct=0.001,  # Very restrictive
@@ -561,11 +542,15 @@ class TestPriceProbabilityInvariants:
         """
         no_price = 100 - yes_price
         pos_yes = Position(
-            contract_id="TEST", side=Side.YES, quantity=qty,
+            contract_id="TEST",
+            side=Side.YES,
+            quantity=qty,
             avg_entry_cents=yes_price,
         )
         pos_no = Position(
-            contract_id="TEST", side=Side.NO, quantity=qty,
+            contract_id="TEST",
+            side=Side.NO,
+            quantity=qty,
             avg_entry_cents=no_price,
         )
         # At any market YES price, the combined unrealized PnL is 0
@@ -593,13 +578,14 @@ class TestPnLTrackerInvariants:
         sell_price=st.integers(min_value=1, max_value=99),
         qty=st.integers(min_value=1, max_value=100),
     )
-    def test_round_trip_realized_pnl(self, initial_equity: int,
-                                      buy_price: int, sell_price: int,
-                                      qty: int) -> None:
+    def test_round_trip_realized_pnl(
+        self, initial_equity: int, buy_price: int, sell_price: int, qty: int
+    ) -> None:
         """Round-trip (buy YES + sell YES) realized PnL = (sell_price - buy_price) * qty.
 
         In binary markets, selling YES at sell_price means buying NO at (100 - sell_price).
-        The PnL tracker computes exit_price = 100 - no_price = 100 - (100 - sell_price) = sell_price.
+        The PnL tracker computes:
+        exit_price = 100 - no_price = 100 - (100 - sell_price) = sell_price.
         So realized PnL = (sell_price - buy_price) * qty.
         """
         tracker = PnLTracker(initial_equity_cents=initial_equity)
@@ -624,9 +610,9 @@ class TestPnLTrackerInvariants:
         sell_price=st.integers(min_value=1, max_value=99),
         qty=st.integers(min_value=1, max_value=100),
     )
-    def test_total_equity_after_round_trip(self, initial_equity: int,
-                                           buy_price: int, sell_price: int,
-                                           qty: int) -> None:
+    def test_total_equity_after_round_trip(
+        self, initial_equity: int, buy_price: int, sell_price: int, qty: int
+    ) -> None:
         """After a complete round-trip, total equity = initial + realized PnL."""
         tracker = PnLTracker(initial_equity_cents=initial_equity)
 
@@ -644,8 +630,7 @@ class TestPnLTrackerInvariants:
         price=st.integers(min_value=1, max_value=99),
         qty=st.integers(min_value=1, max_value=100),
     )
-    def test_total_pnl_decomposition(self, initial_equity: int,
-                                      price: int, qty: int) -> None:
+    def test_total_pnl_decomposition(self, initial_equity: int, price: int, qty: int) -> None:
         """total_equity = initial + realized + unrealized always."""
         tracker = PnLTracker(initial_equity_cents=initial_equity)
 
@@ -662,8 +647,7 @@ class TestPnLTrackerInvariants:
         price=st.integers(min_value=1, max_value=99),
         qty=st.integers(min_value=1, max_value=100),
     )
-    def test_settlement_yes_win_pnl(self, initial_equity: int,
-                                     price: int, qty: int) -> None:
+    def test_settlement_yes_win_pnl(self, initial_equity: int, price: int, qty: int) -> None:
         """YES settlement on YES position: PnL = (100 - entry) * qty."""
         tracker = PnLTracker(initial_equity_cents=initial_equity)
 
@@ -683,8 +667,7 @@ class TestPnLTrackerInvariants:
         price=st.integers(min_value=1, max_value=99),
         qty=st.integers(min_value=1, max_value=100),
     )
-    def test_settlement_no_win_pnl(self, initial_equity: int,
-                                    price: int, qty: int) -> None:
+    def test_settlement_no_win_pnl(self, initial_equity: int, price: int, qty: int) -> None:
         """NO outcome on YES position: PnL = -entry * qty (total loss)."""
         tracker = PnLTracker(initial_equity_cents=initial_equity)
 
@@ -726,9 +709,9 @@ class TestPnLTrackerInvariants:
             max_size=5,
         ),
     )
-    def test_multiple_round_trips_accumulate(self, initial_equity: int,
-                                              prices: list[int],
-                                              qtys: list[int]) -> None:
+    def test_multiple_round_trips_accumulate(
+        self, initial_equity: int, prices: list[int], qtys: list[int]
+    ) -> None:
         """Multiple round-trips: realized PnL is the sum of individual round-trip PnLs."""
         tracker = PnLTracker(initial_equity_cents=initial_equity)
         n = min(len(prices), len(qtys))
@@ -793,6 +776,6 @@ class TestKLKellyMathProperties:
         for i in range(len(fracs) - 1):
             if p_vals[i + 1] > p_vals[i]:
                 assert fracs[i + 1] >= fracs[i] - 1e-10, (
-                    f"Kelly not increasing: p={p_vals[i]}->p={p_vals[i+1]}, "
-                    f"frac={fracs[i]}->{fracs[i+1]}"
+                    f"Kelly not increasing: p={p_vals[i]}->p={p_vals[i + 1]}, "
+                    f"frac={fracs[i]}->{fracs[i + 1]}"
                 )

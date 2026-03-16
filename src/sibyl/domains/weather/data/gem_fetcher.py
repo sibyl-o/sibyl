@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import asdict
+from datetime import UTC
 from pathlib import Path
 
 import httpx
@@ -125,10 +126,10 @@ class GEMFetcher:
             logger.warning("GEM fetch failed for %s/%s: %s", city, target_date, exc)
             return ForecastData(city=city, target_date=target_date)
 
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         result = _parse_daily_response(city, target_date, data)
-        result.forecast_date = datetime.now(tz=timezone.utc).strftime("%Y-%m-%d")
+        result.forecast_date = datetime.now(tz=UTC).strftime("%Y-%m-%d")
 
         self._save_cache(result)
         return result

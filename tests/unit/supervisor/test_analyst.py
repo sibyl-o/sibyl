@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, patch
-
-import pytest
+from unittest.mock import patch
 
 from sibyl.supervisor.analyst import SupervisorAnalyst, _build_state_summary
 from sibyl.supervisor.config import SupervisorConfig

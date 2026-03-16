@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
-
-import pytest
-
 from datetime import UTC, datetime
 
 from sibyl.config.schema import ExecutionQualityConfig, SibylConfig

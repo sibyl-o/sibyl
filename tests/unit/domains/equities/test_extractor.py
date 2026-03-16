@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
@@ -344,7 +344,7 @@ class TestLLMFeatures:
     def test_with_analysis_object(self, extractor: EquitiesFeatureExtractor) -> None:
         from sibyl.domains.equities.analysis_cache import EquityAnalysis
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         analysis = EquityAnalysis(
             management_quality=0.8,
             moat_durability=0.7,
@@ -379,8 +379,8 @@ class TestLLMFeatures:
     def test_analysis_age_days(self, extractor: EquitiesFeatureExtractor) -> None:
         from sibyl.domains.equities.analysis_cache import EquityAnalysis
 
-        two_days_ago = datetime(2026, 1, 1, tzinfo=timezone.utc)
-        now = datetime(2026, 1, 3, tzinfo=timezone.utc)
+        two_days_ago = datetime(2026, 1, 1, tzinfo=UTC)
+        now = datetime(2026, 1, 3, tzinfo=UTC)
         analysis = EquityAnalysis(analyzed_at=two_days_ago.isoformat())
         features = extractor._llm_features(analysis, now)
         assert abs(features["llm_analysis_age_days"] - 2.0) < 0.01
@@ -459,7 +459,7 @@ class TestInsiderFeatures:
 
 class TestMacroFeatures:
     def test_vix_feature(self, extractor: EquitiesFeatureExtractor) -> None:
-        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 15, tzinfo=UTC)
         vix_df = pd.DataFrame(
             {
                 "timestamp": pd.date_range("2025-01-01", periods=300, freq="B", tz="UTC"),
@@ -472,7 +472,7 @@ class TestMacroFeatures:
         assert not np.isnan(features["macro_vix_zscore"])
 
     def test_yield_curve(self, extractor: EquitiesFeatureExtractor) -> None:
-        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 15, tzinfo=UTC)
         y10 = pd.DataFrame(
             {
                 "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
@@ -490,7 +490,7 @@ class TestMacroFeatures:
         assert abs(features["macro_yield_curve"] - 0.2) < 1e-10
 
     def test_credit_spread(self, extractor: EquitiesFeatureExtractor) -> None:
-        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 15, tzinfo=UTC)
         baa = pd.DataFrame(
             {
                 "timestamp": pd.to_datetime(["2026-01-14"], utc=True),
@@ -521,7 +521,7 @@ class TestMacroFeatures:
                 "close": np.linspace(100, 105, 30),  # +5% over period
             }
         )
-        as_of = datetime(2025, 12, 15, tzinfo=timezone.utc)
+        as_of = datetime(2025, 12, 15, tzinfo=UTC)
         features = extractor._macro_features(None, as_of, sector, spy)
         assert not np.isnan(features["sector_relative_strength_21d"])
         # Sector outperformed SPY, so relative strength should be positive
@@ -562,7 +562,7 @@ class TestNewMacroFREDFeatures:
     """Test the 8 new FRED-based macro features."""
 
     def test_real_rate(self, extractor: EquitiesFeatureExtractor) -> None:
-        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 15, tzinfo=UTC)
         macro = {
             "DGS10": _make_fred_series([4.2]),
             "T10YIE": _make_fred_series([2.3]),
@@ -571,13 +571,13 @@ class TestNewMacroFREDFeatures:
         assert abs(features["macro_real_rate"] - 1.9) < 1e-6
 
     def test_breakeven_10y(self, extractor: EquitiesFeatureExtractor) -> None:
-        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 15, tzinfo=UTC)
         macro = {"T10YIE": _make_fred_series([2.5])}
         features = extractor._macro_features(macro, as_of, None, None)
         assert abs(features["macro_breakeven_10y"] - 2.5) < 1e-6
 
     def test_breakeven_change(self, extractor: EquitiesFeatureExtractor) -> None:
-        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 15, tzinfo=UTC)
         # 100 values: first 78 at 2.0, then 22 at 2.5 → change = 0.5
         vals = [2.0] * 78 + [2.5] * 22
         macro = {"T10YIE": _make_fred_series(vals)}
@@ -585,13 +585,13 @@ class TestNewMacroFREDFeatures:
         assert not np.isnan(features["macro_breakeven_change"])
 
     def test_fed_funds(self, extractor: EquitiesFeatureExtractor) -> None:
-        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 15, tzinfo=UTC)
         macro = {"DFF": _make_fred_series([5.33])}
         features = extractor._macro_features(macro, as_of, None, None)
         assert abs(features["macro_fed_funds"] - 5.33) < 1e-6
 
     def test_rate_momentum(self, extractor: EquitiesFeatureExtractor) -> None:
-        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 15, tzinfo=UTC)
         # 100 values: first 36 at 5.0, then 64 at 5.5 → change over 63 lookback
         vals = [5.0] * 36 + [5.5] * 64
         macro = {"DFF": _make_fred_series(vals)}
@@ -599,13 +599,13 @@ class TestNewMacroFREDFeatures:
         assert not np.isnan(features["macro_rate_momentum"])
 
     def test_hy_spread(self, extractor: EquitiesFeatureExtractor) -> None:
-        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 15, tzinfo=UTC)
         macro = {"BAMLH0A0HYM2": _make_fred_series([3.5])}
         features = extractor._macro_features(macro, as_of, None, None)
         assert abs(features["macro_hy_spread"] - 3.5) < 1e-6
 
     def test_icsa_4wk_avg(self, extractor: EquitiesFeatureExtractor) -> None:
-        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 15, tzinfo=UTC)
         vals = [220000] * 96 + [230000, 240000, 250000, 260000]
         macro = {"ICSA": _make_fred_series(vals)}
         features = extractor._macro_features(macro, as_of, None, None)
@@ -613,7 +613,7 @@ class TestNewMacroFREDFeatures:
         assert abs(features["macro_icsa_4wk_avg"] - expected_avg) < 1.0
 
     def test_icsa_change(self, extractor: EquitiesFeatureExtractor) -> None:
-        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 15, tzinfo=UTC)
         vals = [220000] * 95 + [230000, 235000, 240000, 245000, 250000]
         macro = {"ICSA": _make_fred_series(vals)}
         features = extractor._macro_features(macro, as_of, None, None)
@@ -638,7 +638,7 @@ class TestMacroHelperDelegates:
     """Test that _change_value and _rolling_mean delegate to MacroDataProvider."""
 
     def test_change_value_delegates(self) -> None:
-        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 15, tzinfo=UTC)
         vals = [1.0] * 90 + [2.0] * 10
         macro = {"TEST": _make_fred_series(vals)}
         result = EquitiesFeatureExtractor._change_value(macro, "TEST", as_of, 10)
@@ -646,7 +646,7 @@ class TestMacroHelperDelegates:
         assert abs(result - 1.0) < 1e-6
 
     def test_rolling_mean_delegates(self) -> None:
-        as_of = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        as_of = datetime(2026, 1, 15, tzinfo=UTC)
         vals = [10.0, 20.0, 30.0, 40.0]
         macro = {"TEST": _make_fred_series(vals, n=4)}
         result = EquitiesFeatureExtractor._rolling_mean(macro, "TEST", as_of, 4)
@@ -795,7 +795,7 @@ class TestFullExtract:
     def test_with_all_data(self, extractor: EquitiesFeatureExtractor) -> None:
         from sibyl.domains.equities.analysis_cache import EquityAnalysis
 
-        now = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        now = datetime(2026, 1, 15, tzinfo=UTC)
         prices = _make_ohlcv(300)
         fundamentals = {
             "pe": 20.0,

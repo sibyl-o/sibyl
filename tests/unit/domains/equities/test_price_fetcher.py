@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pandas as pd
 import pytest
 
 from sibyl.domains.equities.data.price_fetcher import EquityPriceFetcher

@@ -13,7 +13,6 @@ from sibyl.monitoring.daily_briefing import (
     DailyBriefing,
 )
 
-
 # ============================================================
 # Helpers
 # ============================================================
@@ -78,7 +77,7 @@ class TestInit:
         """LLM enabled when API key is set and anthropic available."""
         config = BriefingConfig(api_key="sk-test-key", enabled=True)
 
-        with patch("sibyl.monitoring.daily_briefing.anthropic") as mock_mod:
+        with patch("sibyl.monitoring.daily_briefing.anthropic"):
             gen = ClaudeBriefingGenerator(config=config)
 
         assert gen._use_llm is True

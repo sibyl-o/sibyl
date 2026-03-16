@@ -144,7 +144,7 @@ class ModelServingServer:
                 ),
                 timeout=self._predict_timeout,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             key = f"{domain}/{model_name}"
             logger.error(
                 "Async prediction for %s timed out after %.1fs",

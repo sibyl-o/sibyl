@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
-
 import pytest
 from typer.testing import CliRunner
 
@@ -13,7 +11,6 @@ from sibyl.cli import (
     VALID_STRATEGIES,
     _validate_option,
     app,
-    console,
 )
 
 runner = CliRunner()

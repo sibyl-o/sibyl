@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
@@ -80,24 +80,24 @@ class TestLoad:
 class TestLatestValue:
     def test_returns_last_value(self, provider: MacroDataProvider) -> None:
         macro = provider.load()
-        as_of = datetime(2025, 6, 1, tzinfo=timezone.utc)
+        as_of = datetime(2025, 6, 1, tzinfo=UTC)
         val = MacroDataProvider.latest_value(macro, "VIXCLS", as_of)
         assert val is not None
         assert isinstance(val, float)
 
     def test_none_macro_returns_none(self) -> None:
-        val = MacroDataProvider.latest_value(None, "VIXCLS", datetime.now(timezone.utc))
+        val = MacroDataProvider.latest_value(None, "VIXCLS", datetime.now(UTC))
         assert val is None
 
     def test_missing_series_returns_none(self, provider: MacroDataProvider) -> None:
         macro = provider.load()
-        val = MacroDataProvider.latest_value(macro, "NONEXISTENT", datetime.now(timezone.utc))
+        val = MacroDataProvider.latest_value(macro, "NONEXISTENT", datetime.now(UTC))
         assert val is None
 
     def test_before_data_start_returns_none(self, provider: MacroDataProvider) -> None:
         macro = provider.load()
         val = MacroDataProvider.latest_value(
-            macro, "VIXCLS", datetime(2020, 1, 1, tzinfo=timezone.utc)
+            macro, "VIXCLS", datetime(2020, 1, 1, tzinfo=UTC)
         )
         assert val is None
 
@@ -105,7 +105,7 @@ class TestLatestValue:
 class TestChangeValue:
     def test_returns_change(self, provider: MacroDataProvider) -> None:
         macro = provider.load()
-        as_of = datetime(2025, 6, 1, tzinfo=timezone.utc)
+        as_of = datetime(2025, 6, 1, tzinfo=UTC)
         val = MacroDataProvider.change_value(macro, "VIXCLS", as_of, 5)
         assert val is not None
         assert isinstance(val, float)
@@ -116,7 +116,7 @@ class TestChangeValue:
         val = MacroDataProvider.change_value(
             macro,
             "VIXCLS",
-            datetime(2025, 1, 2, tzinfo=timezone.utc),
+            datetime(2025, 1, 2, tzinfo=UTC),
             500,
         )
         assert val is None
@@ -125,7 +125,7 @@ class TestChangeValue:
 class TestRollingMean:
     def test_returns_mean(self, provider: MacroDataProvider) -> None:
         macro = provider.load()
-        as_of = datetime(2025, 6, 1, tzinfo=timezone.utc)
+        as_of = datetime(2025, 6, 1, tzinfo=UTC)
         val = MacroDataProvider.rolling_mean(macro, "VIXCLS", as_of, 10)
         assert val is not None
         assert isinstance(val, float)
@@ -135,7 +135,7 @@ class TestRollingMean:
         val = MacroDataProvider.rolling_mean(
             macro,
             "VIXCLS",
-            datetime(2025, 1, 2, tzinfo=timezone.utc),
+            datetime(2025, 1, 2, tzinfo=UTC),
             500,
         )
         assert val is None
@@ -144,7 +144,7 @@ class TestRollingMean:
 class TestSeriesArray:
     def test_returns_array(self, provider: MacroDataProvider) -> None:
         macro = provider.load()
-        as_of = datetime(2025, 6, 1, tzinfo=timezone.utc)
+        as_of = datetime(2025, 6, 1, tzinfo=UTC)
         arr = MacroDataProvider.series_array(macro, "VIXCLS", as_of, 20)
         assert arr is not None
         assert isinstance(arr, np.ndarray)
@@ -155,7 +155,7 @@ class TestSeriesArray:
         arr = MacroDataProvider.series_array(
             macro,
             "VIXCLS",
-            datetime(2025, 1, 10, tzinfo=timezone.utc),
+            datetime(2025, 1, 10, tzinfo=UTC),
             500,
         )
         assert arr is not None

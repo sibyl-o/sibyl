@@ -11,7 +11,6 @@ from sibyl.domains.equities.regularized_portfolio import (
     RegularizedPortfolioConfig,
 )
 
-
 # ---------------------------------------------------------------------------
 # Config defaults
 # ---------------------------------------------------------------------------

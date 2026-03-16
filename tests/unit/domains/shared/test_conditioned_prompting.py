@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import FrozenInstanceError
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -14,7 +14,6 @@ from sibyl.domains.shared.conditioned_prompting import (
     MarketConditionedPrompter,
     MarketState,
 )
-
 
 # ---------------------------------------------------------------------------
 # Config

@@ -28,8 +28,7 @@ Usage::
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
-from typing import List, Tuple
+from dataclasses import asdict, dataclass
 
 import numpy as np
 import structlog
@@ -68,8 +67,8 @@ class PMXTSnapshot:
 
     token_id: str
     timestamp_ms: int
-    bids: List[Tuple[float, float]]
-    asks: List[Tuple[float, float]]
+    bids: list[tuple[float, float]]
+    asks: list[tuple[float, float]]
 
 
 @dataclass

@@ -12,12 +12,11 @@ import pytest
 # Skip the entire module if torch is not installed
 torch = pytest.importorskip("torch")
 
-from sibyl.domains.crypto.mamba_model import (
+from sibyl.domains.crypto.mamba_model import (  # noqa: E402
     MambaCryptoModel,
     _MambaNetwork,
 )
-from sibyl.domains.crypto.mamba_trainer import MambaTrainer
-
+from sibyl.domains.crypto.mamba_trainer import MambaTrainer  # noqa: E402
 
 # -- _MambaNetwork tests -----------------------------------------------
 

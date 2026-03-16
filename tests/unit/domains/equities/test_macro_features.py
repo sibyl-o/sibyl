@@ -13,7 +13,6 @@ from sibyl.domains.equities.macro_features import (
     MacroFeatureSet,
 )
 
-
 # -- helpers ---------------------------------------------------------------
 
 

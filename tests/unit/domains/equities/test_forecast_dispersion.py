@@ -13,7 +13,6 @@ from sibyl.domains.equities.forecast_dispersion import (
     ForecastDispersionResult,
 )
 
-
 # ============================================================
 # ForecastDispersionConfig
 # ============================================================

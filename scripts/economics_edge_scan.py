@@ -16,6 +16,10 @@ import argparse
 import asyncio
 import sys
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from rich.console import Console
 
 # ---------------------------------------------------------------------------
 # Kalshi fee model: taker fee = 0.07 × P × (1 - P) per contract side
@@ -32,17 +36,24 @@ def kalshi_fee_cents(price_cents: int) -> float:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Economics edge scan vs Kalshi markets")
-    ap.add_argument("--min-edge", type=float, default=3.0,
-                    help="Minimum net edge (cents) to highlight (default: 3)")
-    ap.add_argument("--series", type=str, default=None,
-                    help="Filter to a single series ticker (e.g. KXFEDDECISION)")
-    ap.add_argument("--model-dir", type=str, default="",
-                    help="Path to economics model directory")
+    ap.add_argument(
+        "--min-edge",
+        type=float,
+        default=3.0,
+        help="Minimum net edge (cents) to highlight (default: 3)",
+    )
+    ap.add_argument(
+        "--series",
+        type=str,
+        default=None,
+        help="Filter to a single series ticker (e.g. KXFEDDECISION)",
+    )
+    ap.add_argument("--model-dir", type=str, default="", help="Path to economics model directory")
     args = ap.parse_args()
 
     try:
         from rich.console import Console
-        from rich.table import Table
+        from rich.table import Table  # noqa: F401
     except ImportError:
         print("pip install rich", file=sys.stderr)
         sys.exit(1)
@@ -59,9 +70,8 @@ async def _scan(args: argparse.Namespace, console: Console) -> None:
     )
     from sibyl.domains.economics.model import EconomicsPredictionModel
     from sibyl.domains.economics.parser import EconomicsContractParser
-    from sibyl.exchanges.kalshi.client import KalshiClient
-
     from sibyl.exchanges.kalshi.auth import KalshiAuth
+    from sibyl.exchanges.kalshi.client import KalshiClient
 
     auth = KalshiAuth.from_env()
     client = KalshiClient(auth=auth)
@@ -74,6 +84,7 @@ async def _scan(args: argparse.Namespace, console: Console) -> None:
     # Filter series if requested
     if args.series:
         from sibyl.domains.economics import market_scanner
+
         original = market_scanner.ECONOMICS_SERIES_TICKERS
         market_scanner.ECONOMICS_SERIES_TICKERS = [
             s for s in original if s.upper() == args.series.upper()
@@ -90,7 +101,7 @@ async def _scan(args: argparse.Namespace, console: Console) -> None:
         return
 
     table = Table(
-        title=f"Active Economics Markets ({summary.markets_found} found, {summary.markets_parsed} parsed)",
+        title=f"Active Economics Markets ({summary.markets_found} found, {summary.markets_parsed} parsed)",  # noqa: E501
         show_header=True,
         header_style="bold cyan",
         title_style="bold",
@@ -106,7 +117,9 @@ async def _scan(args: argparse.Namespace, console: Console) -> None:
 
     rows = []
     for mkt in sorted(summary.active, key=lambda m: m.ticker):
-        mid_cents = (mkt.yes_bid + mkt.yes_ask) / 2.0 if (mkt.yes_bid + mkt.yes_ask) > 0 else mkt.last_price
+        mid_cents = (
+            (mkt.yes_bid + mkt.yes_ask) / 2.0 if (mkt.yes_bid + mkt.yes_ask) > 0 else mkt.last_price
+        )
         if mid_cents <= 0:
             continue
 
@@ -115,7 +128,8 @@ async def _scan(args: argparse.Namespace, console: Console) -> None:
 
         try:
             result = model.predict_full(
-                mkt.ticker, mkt.parsed,
+                mkt.ticker,
+                mkt.parsed,
                 as_of=datetime.now(UTC),
             )
             model_prob_cents = result["probability"] * 100.0
@@ -142,16 +156,18 @@ async def _scan(args: argparse.Namespace, console: Console) -> None:
             signal = "[bold red]BUY NO[/bold red]"
             edge_style = "red"
 
-        rows.append((
-            mkt.ticker,
-            mkt.title[:50],
-            f"{mid_cents:.0f}¢",
-            f"{model_prob_cents:.1f}¢",
-            f"{gross_edge:+.1f}¢",
-            f"{fees:.1f}¢",
-            f"[{edge_style}]{net_edge:+.1f}¢[/{edge_style}]",
-            signal,
-        ))
+        rows.append(
+            (
+                mkt.ticker,
+                mkt.title[:50],
+                f"{mid_cents:.0f}¢",
+                f"{model_prob_cents:.1f}¢",
+                f"{gross_edge:+.1f}¢",
+                f"{fees:.1f}¢",
+                f"[{edge_style}]{net_edge:+.1f}¢[/{edge_style}]",
+                signal,
+            )
+        )
 
     for row in rows:
         table.add_row(*row)
@@ -161,7 +177,9 @@ async def _scan(args: argparse.Namespace, console: Console) -> None:
 
     # Summary
     actionable = sum(1 for r in rows if "BUY" in r[7])
-    console.print(f"\n  Actionable signals (|net edge| ≥ {args.min_edge}¢): [bold]{actionable}[/bold]")
+    console.print(
+        f"\n  Actionable signals (|net edge| ≥ {args.min_edge}¢): [bold]{actionable}[/bold]"
+    )
     console.print()
 
 

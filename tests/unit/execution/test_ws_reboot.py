@@ -70,7 +70,7 @@ class TestWSRebootLoop:
         # Run ws_loop briefly — should attempt, exhaust retries, reboot, retry
         try:
             await asyncio.wait_for(trader._ws_loop(), timeout=0.3)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
+        except (TimeoutError, asyncio.CancelledError):
             pass
 
         # Should have connected more times than max_reconnect (because of reboot)
@@ -122,7 +122,7 @@ class TestWSDeadAlert:
 
         try:
             await asyncio.wait_for(trader._ws_loop(), timeout=0.3)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
+        except (TimeoutError, asyncio.CancelledError):
             pass
 
         assert trader._ws_died_at is not None
@@ -158,7 +158,7 @@ class TestWSReconnectClearsState:
 
         try:
             await asyncio.wait_for(trader._ws_loop(), timeout=0.5)
-        except (asyncio.TimeoutError, asyncio.CancelledError):
+        except (TimeoutError, asyncio.CancelledError):
             pass
 
         # After successful reconnect, death state should be cleared

@@ -7,18 +7,11 @@ live exchange connections.
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
-
-import pytest
-
-
 # ── Import the functions under test from the script ──────────
-
 # We import directly from the script module
 import importlib.util
 import sys
+from pathlib import Path
 
 _spec = importlib.util.spec_from_file_location(
     "paper_edge_harvester",

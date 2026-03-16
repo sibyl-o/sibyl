@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-import pytest
-
 from sibyl.config.schema import ExecutionTimingConfig, SibylConfig
 from sibyl.execution.execution_timing import ExecutionTimingAnalyzer
 

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from sibyl.domains.weather.market_scanner import WeatherScanResult
 from sibyl.domains.weather.threshold_arb import ThresholdArbScanner
 

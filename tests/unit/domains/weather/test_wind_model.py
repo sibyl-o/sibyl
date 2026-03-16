@@ -11,7 +11,6 @@ from sibyl.domains.weather.model import WeatherPredictionModel
 from sibyl.domains.weather.parser import WeatherContractParser
 from sibyl.domains.weather.threshold_arb import ThresholdArbScanner
 
-
 # -------------------------------------------------------------------
 # Parser tests
 # -------------------------------------------------------------------

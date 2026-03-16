@@ -685,7 +685,7 @@ class TestAlertManagerIntegration:
         mon.check_parquet(path)
         # Should have called alert with "Data Stale"
         alert_mgr.alert.assert_any_call(
-            pytest.approx(alert_mgr.alert.call_args_list[0][0][0], abs=0),  # noqa: dummy
+            pytest.approx(alert_mgr.alert.call_args_list[0][0][0], abs=0),
             "Data Stale",
             pytest.approx(alert_mgr.alert.call_args_list[0][0][2], abs=0),
         )

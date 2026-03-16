@@ -6,10 +6,8 @@ import numpy as np
 import pytest
 
 from sibyl.backtesting.walk_forward import (
-    FoldResult,
     WalkForwardBacktester,
     WalkForwardConfig,
-    WalkForwardResult,
 )
 
 

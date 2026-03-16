@@ -17,7 +17,7 @@ import asyncio
 import logging
 import os
 import time
-from datetime import UTC, datetime
+from datetime import datetime
 
 import httpx
 import pandas as pd

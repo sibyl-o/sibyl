@@ -11,7 +11,6 @@ from sibyl.domains.equities.analysis_prompts import (
     PROMPT_VERSION,
 )
 
-
 # ------------------------------------------------------------------ #
 #  Prompt version alignment                                           #
 # ------------------------------------------------------------------ #

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import time
 
-import pytest
-
 from sibyl.config.schema import HawkesConfig, SibylConfig
 from sibyl.execution.hawkes_process import HawkesEstimator, HawkesParams
 

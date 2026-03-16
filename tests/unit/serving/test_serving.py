@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 
+if TYPE_CHECKING:
+    from sibyl.serving.server import ModelServingServer
+
+from sibyl.serving.client import ModelServingClient
 from sibyl.serving.manifest import (
     DeviceRequirements,
     InputSpec,
@@ -16,8 +20,6 @@ from sibyl.serving.manifest import (
     ServingManifest,
 )
 from sibyl.serving.model_loader import ModelHandle, ModelLoader
-from sibyl.serving.client import ModelServingClient
-
 
 # ---------------------------------------------------------------------------
 # Manifest tests
@@ -208,7 +210,7 @@ class TestModelLoader:
 class TestModelServingServer:
     """Tests for ModelServingServer."""
 
-    def _make_server(self) -> "ModelServingServer":
+    def _make_server(self) -> ModelServingServer:
         """Create a server with grpc mocked."""
         with patch("sibyl.serving.server.grpc", MagicMock()):
             from sibyl.serving.server import ModelServingServer

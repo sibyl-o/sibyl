@@ -12,12 +12,11 @@ import pytest
 # Skip the entire module if torch is not installed
 torch = pytest.importorskip("torch")
 
-from sibyl.domains.crypto.itransformer_model import (
+from sibyl.domains.crypto.itransformer_model import (  # noqa: E402
     ITransformerModel,
     _ITransformerNetwork,
 )
-from sibyl.domains.crypto.itransformer_trainer import ITransformerTrainer
-
+from sibyl.domains.crypto.itransformer_trainer import ITransformerTrainer  # noqa: E402
 
 # -- _ITransformerNetwork tests -------------------------------------------
 

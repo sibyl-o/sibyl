@@ -155,7 +155,7 @@ async def main_async(args: argparse.Namespace) -> None:
 
     # Summary report
     print(f"\n{'=' * 60}")
-    print(f"Batch Vol Surface Summary")
+    print("Batch Vol Surface Summary")
     print(f"{'=' * 60}")
     print(f"Universe: {len(tickers)} tickers")
     print(f"With IV data: {len(results)} ({100*len(results)/max(1,len(tickers)):.0f}%)")

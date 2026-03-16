@@ -15,9 +15,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from sibyl.domains.economics.parser import EconomicsContractParser
-from sibyl.domains.economics.model import EconomicsPredictionModel
 from sibyl.domains.economics.features import EconomicsFeatureExtractor
+from sibyl.domains.economics.model import EconomicsPredictionModel
+from sibyl.domains.economics.parser import EconomicsContractParser
 from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent
 
 pytestmark = pytest.mark.integration

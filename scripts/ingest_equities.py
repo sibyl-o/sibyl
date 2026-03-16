@@ -62,7 +62,10 @@ def _load_env() -> str:
 
 
 async def ingest_estimates(
-    client: httpx.AsyncClient, tickers: list[str], api_key: str, dry_run: bool,
+    client: httpx.AsyncClient,
+    tickers: list[str],
+    api_key: str,
+    dry_run: bool,
 ) -> dict[str, int]:
     """Fetch analyst estimates for all tickers."""
     from sibyl.domains.equities.data.estimates_fetcher import EstimatesFetcher
@@ -90,7 +93,11 @@ async def ingest_estimates(
                 if (i + 1) % 100 == 0:
                     logger.info(
                         "[estimates %d/%d] fetched=%d, rows=%d, errors=%d",
-                        i + 1, len(tickers), stats["fetched"], stats["rows"], stats["errors"],
+                        i + 1,
+                        len(tickers),
+                        stats["fetched"],
+                        stats["rows"],
+                        stats["errors"],
                     )
             except Exception:
                 stats["errors"] += 1
@@ -104,7 +111,10 @@ async def ingest_estimates(
 
 
 async def ingest_grades(
-    client: httpx.AsyncClient, tickers: list[str], api_key: str, dry_run: bool,
+    client: httpx.AsyncClient,
+    tickers: list[str],
+    api_key: str,
+    dry_run: bool,
 ) -> dict[str, int]:
     """Fetch analyst grades for all tickers."""
     from sibyl.domains.equities.data.grades_fetcher import GradesFetcher
@@ -132,7 +142,11 @@ async def ingest_grades(
                 if (i + 1) % 100 == 0:
                     logger.info(
                         "[grades %d/%d] fetched=%d, rows=%d, errors=%d",
-                        i + 1, len(tickers), stats["fetched"], stats["rows"], stats["errors"],
+                        i + 1,
+                        len(tickers),
+                        stats["fetched"],
+                        stats["rows"],
+                        stats["errors"],
                     )
             except Exception:
                 stats["errors"] += 1
@@ -146,7 +160,10 @@ async def ingest_grades(
 
 
 async def ingest_growth(
-    client: httpx.AsyncClient, tickers: list[str], api_key: str, dry_run: bool,
+    client: httpx.AsyncClient,
+    tickers: list[str],
+    api_key: str,
+    dry_run: bool,
 ) -> dict[str, int]:
     """Fetch financial growth for all tickers."""
     from sibyl.domains.equities.data.growth_fetcher import GrowthFetcher
@@ -174,7 +191,11 @@ async def ingest_growth(
                 if (i + 1) % 100 == 0:
                     logger.info(
                         "[growth %d/%d] fetched=%d, rows=%d, errors=%d",
-                        i + 1, len(tickers), stats["fetched"], stats["rows"], stats["errors"],
+                        i + 1,
+                        len(tickers),
+                        stats["fetched"],
+                        stats["rows"],
+                        stats["errors"],
                     )
             except Exception:
                 stats["errors"] += 1
@@ -188,7 +209,10 @@ async def ingest_growth(
 
 
 async def ingest_institutional(
-    client: httpx.AsyncClient, tickers: list[str], api_key: str, dry_run: bool,
+    client: httpx.AsyncClient,
+    tickers: list[str],
+    api_key: str,
+    dry_run: bool,
 ) -> dict[str, int]:
     """Fetch institutional holdings for all tickers."""
     from sibyl.domains.equities.data.institutional_fetcher import InstitutionalFetcher
@@ -216,7 +240,11 @@ async def ingest_institutional(
                 if (i + 1) % 100 == 0:
                     logger.info(
                         "[institutional %d/%d] fetched=%d, rows=%d, errors=%d",
-                        i + 1, len(tickers), stats["fetched"], stats["rows"], stats["errors"],
+                        i + 1,
+                        len(tickers),
+                        stats["fetched"],
+                        stats["rows"],
+                        stats["errors"],
                     )
             except Exception:
                 stats["errors"] += 1
@@ -230,7 +258,10 @@ async def ingest_institutional(
 
 
 async def ingest_short_interest(
-    client: httpx.AsyncClient, tickers: list[str], api_key: str, dry_run: bool,
+    client: httpx.AsyncClient,
+    tickers: list[str],
+    api_key: str,
+    dry_run: bool,
 ) -> dict[str, int]:
     """Fetch short interest data for all tickers."""
     from sibyl.domains.equities.data.short_interest_fetcher import ShortInterestFetcher
@@ -258,7 +289,11 @@ async def ingest_short_interest(
                 if (i + 1) % 100 == 0:
                     logger.info(
                         "[short_interest %d/%d] fetched=%d, rows=%d, errors=%d",
-                        i + 1, len(tickers), stats["fetched"], stats["rows"], stats["errors"],
+                        i + 1,
+                        len(tickers),
+                        stats["fetched"],
+                        stats["rows"],
+                        stats["errors"],
                     )
             except Exception:
                 stats["errors"] += 1
@@ -272,7 +307,10 @@ async def ingest_short_interest(
 
 
 async def ingest_insider(
-    client: httpx.AsyncClient, tickers: list[str], api_key: str, dry_run: bool,
+    client: httpx.AsyncClient,
+    tickers: list[str],
+    api_key: str,
+    dry_run: bool,
 ) -> dict[str, int]:
     """Fetch insider trading from FMP for all tickers.
 
@@ -303,16 +341,19 @@ async def ingest_insider(
 
             rows = []
             for entry in data:
-                rows.append({
-                    "date": entry.get("filingDate", entry.get("transactionDate", "")),
-                    "insider_name": entry.get("reportingName", ""),
-                    "title": entry.get("typeOfOwner", ""),
-                    "transaction_type": entry.get("transactionType", ""),
-                    "shares": entry.get("securitiesTransacted", 0) or 0,
-                    "price": entry.get("price", 0) or 0,
-                    "value": (entry.get("securitiesTransacted", 0) or 0) * (entry.get("price", 0) or 0),
-                    "shares_owned_after": entry.get("securitiesOwned", 0) or 0,
-                })
+                rows.append(
+                    {
+                        "date": entry.get("filingDate", entry.get("transactionDate", "")),
+                        "insider_name": entry.get("reportingName", ""),
+                        "title": entry.get("typeOfOwner", ""),
+                        "transaction_type": entry.get("transactionType", ""),
+                        "shares": entry.get("securitiesTransacted", 0) or 0,
+                        "price": entry.get("price", 0) or 0,
+                        "value": (entry.get("securitiesTransacted", 0) or 0)
+                        * (entry.get("price", 0) or 0),
+                        "shares_owned_after": entry.get("securitiesOwned", 0) or 0,
+                    }
+                )
 
             if rows:
                 df = pd.DataFrame(rows)
@@ -323,7 +364,11 @@ async def ingest_insider(
             if (i + 1) % 100 == 0:
                 logger.info(
                     "[insider %d/%d] fetched=%d, rows=%d, errors=%d",
-                    i + 1, len(tickers), stats["fetched"], stats["rows"], stats["errors"],
+                    i + 1,
+                    len(tickers),
+                    stats["fetched"],
+                    stats["rows"],
+                    stats["errors"],
                 )
         except Exception:
             stats["errors"] += 1
@@ -335,7 +380,12 @@ async def ingest_insider(
 
 
 ALL_PHASES = [
-    "estimates", "grades", "growth", "institutional", "short_interest", "insider",
+    "estimates",
+    "grades",
+    "growth",
+    "institutional",
+    "short_interest",
+    "insider",
 ]
 
 PHASE_FUNCTIONS = {
@@ -351,11 +401,14 @@ PHASE_FUNCTIONS = {
 async def main() -> None:
     parser = argparse.ArgumentParser(description="Bulk ingest equities data from FMP")
     parser.add_argument(
-        "--phases", default="all",
+        "--phases",
+        default="all",
         help="Comma-separated phases to run (or 'all'). Options: " + ", ".join(ALL_PHASES),
     )
     parser.add_argument("--dry-run", action="store_true", help="Print plan without fetching")
-    parser.add_argument("--tickers", default="", help="Comma-separated tickers (default: full universe)")
+    parser.add_argument(
+        "--tickers", default="", help="Comma-separated tickers (default: full universe)"
+    )
     args = parser.parse_args()
 
     api_key = _load_env()
@@ -378,12 +431,15 @@ async def main() -> None:
         tickers = [t.strip().upper() for t in args.tickers.split(",")]
     else:
         from sibyl.domains.equities.data.universe import EquityUniverse
+
         universe = EquityUniverse()
         tickers = universe.get_tickers()
 
     logger.info(
         "Ingestion plan: %d tickers, phases=%s, dry_run=%s",
-        len(tickers), phases, args.dry_run,
+        len(tickers),
+        phases,
+        args.dry_run,
     )
     logger.info(
         "Estimated API calls: ~%d (%.1f min at 750 calls/min)",
@@ -406,8 +462,12 @@ async def main() -> None:
             elapsed = time.monotonic() - phase_t0
             logger.info(
                 "Phase %s done in %.1fs: fetched=%d, rows=%d, errors=%d, skipped=%d",
-                phase, elapsed,
-                stats["fetched"], stats["rows"], stats["errors"], stats["skipped"],
+                phase,
+                elapsed,
+                stats["fetched"],
+                stats["rows"],
+                stats["errors"],
+                stats["skipped"],
             )
 
     total_elapsed = time.monotonic() - t0
@@ -418,14 +478,21 @@ async def main() -> None:
     logger.info("=" * 60)
     logger.info(
         "All phases complete in %.1fs: %d fetched, %d rows, %d errors",
-        total_elapsed, total_fetched, total_rows, total_errors,
+        total_elapsed,
+        total_fetched,
+        total_rows,
+        total_errors,
     )
 
     # Summary table
     for phase, stats in all_stats.items():
         logger.info(
             "  %-15s fetched=%-4d rows=%-6d errors=%-3d skipped=%-4d",
-            phase, stats["fetched"], stats["rows"], stats["errors"], stats["skipped"],
+            phase,
+            stats["fetched"],
+            stats["rows"],
+            stats["errors"],
+            stats["skipped"],
         )
 
 

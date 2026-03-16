@@ -11,8 +11,7 @@ from sibyl.exchanges.alpaca.schemas import (
     AlpacaOptionsContract,
     AlpacaOptionsSnapshot,
 )
-from sibyl.markets.base import ContractType, Order, OrderStatus, Side
-
+from sibyl.markets.base import Order, Side
 
 # ============================================================
 # Helpers

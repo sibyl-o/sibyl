@@ -113,7 +113,7 @@ class TestReconEscalation:
         # Run one iteration of the loop
         try:
             await asyncio.wait_for(trader._reconciliation_loop(), timeout=0.1)
-        except (asyncio.TimeoutError, Exception):
+        except (TimeoutError, Exception):
             pass
 
         # After 2nd critical (threshold=2), kill switch should fire
@@ -145,7 +145,7 @@ class TestReconEscalation:
 
         try:
             await asyncio.wait_for(trader._reconciliation_loop(), timeout=0.15)
-        except (asyncio.TimeoutError, Exception):
+        except (TimeoutError, Exception):
             pass
 
         # After clean report, counter should be reset

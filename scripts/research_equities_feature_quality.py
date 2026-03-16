@@ -25,7 +25,7 @@ from sibyl.domains.equities.data.options_flow_fetcher import OptionsFlowFetcher
 from sibyl.domains.equities.data.short_interest_fetcher import ShortInterestFetcher
 from sibyl.domains.equities.data.store import EquityDataStore
 from sibyl.domains.equities.data.universe import EquityUniverse
-from sibyl.domains.equities.extractor import EquitiesFeatureExtractor, NAN
+from sibyl.domains.equities.extractor import NAN, EquitiesFeatureExtractor
 from sibyl.domains.shared.macro_provider import MacroDataProvider
 
 
@@ -151,12 +151,16 @@ def _summarize_rows(
 
         for dt in candidate_dates:
             prices_pit = prices[prices["date"] <= dt]
-            fund_pit = fundamentals[fundamentals["date"] <= dt] if not fundamentals.empty else fundamentals
+            fund_pit = (
+                fundamentals[fundamentals["date"] <= dt] if not fundamentals.empty else fundamentals
+            )
             earn_pit = earnings[earnings["date"] <= dt] if not earnings.empty else earnings
 
             insider_signals = None
             if not insider.empty:
-                insider_pit = insider[(insider["date"] <= dt) & (insider["date"] >= dt - pd.Timedelta(days=90))]
+                insider_pit = insider[
+                    (insider["date"] <= dt) & (insider["date"] >= dt - pd.Timedelta(days=90))
+                ]
                 if not insider_pit.empty:
                     buys = insider_pit[insider_pit.get("transaction_type") == "P"]
                     sells = insider_pit[insider_pit.get("transaction_type") == "S"]
@@ -185,13 +189,17 @@ def _summarize_rows(
             if not institutional_df.empty:
                 pit = institutional_df[institutional_df["date"] <= dt]
                 if not pit.empty:
-                    inst_signals = InstitutionalFetcher.compute_institutional_signals(pit.to_dict("records"))
+                    inst_signals = InstitutionalFetcher.compute_institutional_signals(
+                        pit.to_dict("records")
+                    )
 
             short_signals = None
             if not short_df.empty:
                 pit = short_df[short_df["date"] <= dt]
                 if not pit.empty:
-                    short_signals = ShortInterestFetcher.compute_short_signals(pit.to_dict("records"))
+                    short_signals = ShortInterestFetcher.compute_short_signals(
+                        pit.to_dict("records")
+                    )
 
             estimates_data = _latest_before(estimates_df, dt) if not estimates_df.empty else None
 
@@ -342,7 +350,7 @@ def main() -> None:
     tickers = universe.get_tickers()[: args.max_tickers]
 
     print(
-        f"Building bounded audit matrix: {len(tickers)} tickers, up to {args.max_dates_per_ticker} dates/ticker"
+        f"Building bounded audit matrix: {len(tickers)} tickers, up to {args.max_dates_per_ticker} dates/ticker"  # noqa: E501
     )
     feature_df = _summarize_rows(store, tickers, args.max_dates_per_ticker)
 

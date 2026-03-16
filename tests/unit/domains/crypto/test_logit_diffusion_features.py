@@ -7,7 +7,6 @@ from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from sibyl.domains.base import ContractMetadata
 from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor

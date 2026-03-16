@@ -7,7 +7,7 @@ from collections import deque
 
 import pytest
 
-from sibyl.trading.stat_arb import PairState, ContractPairDef, StatArbConfig, StatArbStrategy
+from sibyl.trading.stat_arb import ContractPairDef, PairState, StatArbConfig, StatArbStrategy
 
 
 @pytest.fixture()
@@ -102,7 +102,7 @@ class TestLogModeEdgeThreshold:
 
     def test_log_threshold_conversion(self):
         """Log threshold from min_edge_cents=2 → log(1 + 2/50)."""
-        config = StatArbConfig(min_edge_cents=2)
+        StatArbConfig(min_edge_cents=2)
         expected = math.log(1 + 2 / 50.0)
         assert expected == pytest.approx(0.0392, abs=0.001)
 

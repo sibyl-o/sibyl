@@ -209,7 +209,7 @@ def _render(console, data: dict, vrp: dict | None) -> None:
     vrp_line = ""
     if vrp:
         vrp_val = vrp.get("vrp")
-        pnl = vrp.get("equity", 500000) - 500000
+        vrp.get("equity", 500000) - 500000
         if vrp_val is not None:
             vrp_line = (
                 f"VRP={vrp_val:.1f}  "

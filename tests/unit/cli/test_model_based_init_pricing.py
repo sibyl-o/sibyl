@@ -1,6 +1,6 @@
 """Test model-based initial pricing for paper contracts."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from sibyl.domains.base import ContractMetadata
 from sibyl.execution.price_feed import model_init_price

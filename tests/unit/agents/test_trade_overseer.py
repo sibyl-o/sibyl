@@ -15,7 +15,6 @@ from sibyl.agents.trade_overseer import (
 from sibyl.markets.base import Side
 from sibyl.trading.signal import Signal
 
-
 # ============================================================
 # Helpers
 # ============================================================
@@ -81,7 +80,7 @@ class TestInit:
         config = OverseerConfig(api_key="sk-test", enabled=True)
 
         with patch("sibyl.agents.trade_overseer._HAS_ANTHROPIC", True):
-            with patch("sibyl.agents.trade_overseer.anthropic") as mock_mod:
+            with patch("sibyl.agents.trade_overseer.anthropic"):
                 overseer = ClaudeTradingOverseer(config=config)
 
         assert overseer._use_llm is True

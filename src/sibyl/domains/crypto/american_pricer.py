@@ -240,7 +240,7 @@ class BAWPricer:
             Float probability in [0.01, 0.99], or None if computation fails.
         """
         try:
-            result = self.price_call(S, K=target, T=T, sigma=sigma)
+            self.price_call(S, K=target, T=T, sigma=sigma)
 
             # Normalize: approximate P(S > K) from option price
             # Using: C ≈ E[max(S-K, 0)] ≈ P(S>K) * E[S-K | S>K]

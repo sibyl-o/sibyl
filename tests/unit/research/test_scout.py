@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import textwrap
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,7 +14,6 @@ from sibyl.research.scout import (
     ScoutResult,
     SourceConfig,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixtures

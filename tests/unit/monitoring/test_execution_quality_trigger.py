@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from sibyl.monitoring.execution_quality_trigger import ExecutionQualityTrigger
 
 

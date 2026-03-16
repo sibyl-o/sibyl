@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pandas as pd
 import pytest
@@ -18,7 +18,7 @@ def analyzer() -> FilingAnalyzer:
 
 @pytest.fixture
 def as_of() -> datetime:
-    return datetime(2026, 3, 1, tzinfo=timezone.utc)
+    return datetime(2026, 3, 1, tzinfo=UTC)
 
 
 def _make_filings(

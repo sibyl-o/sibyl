@@ -6,7 +6,6 @@ Covers Items 8.4 (cMDA), 8.6 (Brier/ECE), 8.8 (Bonferroni), 8.9 (BIC).
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from sibyl.learning.bic_stepwise import BICStepwiseConfig, BICStepwiseSelector
 from sibyl.learning.bonferroni_screen import BonferroniScreen, BonferroniScreenConfig
@@ -45,7 +44,7 @@ class TestECE:
 
     def test_well_calibrated_low_ece(self):
         # Use 5 bins with 20 samples per bin for stable calibration
-        rng = np.random.default_rng(42)
+        np.random.default_rng(42)
         y = np.concatenate(
             [
                 np.zeros(20),

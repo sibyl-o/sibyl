@@ -1,7 +1,8 @@
 """Tests for WeatherPaperPriceFeed."""
 
-import pytest
 from unittest.mock import MagicMock
+
+import pytest
 
 from sibyl.domains.base import ContractMetadata
 from sibyl.execution.price_feed import WeatherPaperPriceFeed

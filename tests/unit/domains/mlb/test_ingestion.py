@@ -6,7 +6,6 @@ connections are made.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from datetime import date
 from typing import Any
 from unittest.mock import MagicMock, patch

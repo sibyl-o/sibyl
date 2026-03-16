@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from unittest.mock import MagicMock
-
-import pytest
+from datetime import UTC, datetime
 
 from sibyl.learning.settlement_bus import SettlementEvent
 from sibyl.trading.volatility_tracker import (
@@ -13,7 +10,7 @@ from sibyl.trading.volatility_tracker import (
     VolatilityTrackerConfig,
 )
 
-UTC = timezone.utc
+UTC = UTC
 
 
 def _event(pnl_cents: int) -> SettlementEvent:
@@ -127,7 +124,7 @@ class TestVolatilityTracker:
     def test_monotonic_kelly_decrease(self) -> None:
         """As vol increases past target, kelly_scale should decrease."""
         cfg = VolatilityTrackerConfig(target_vol=0.01, min_kelly_scale=0.3)
-        vt = VolatilityTracker(config=cfg)
+        VolatilityTracker(config=cfg)
 
         scales = []
         for magnitude in [100, 500, 1000, 2000, 5000]:

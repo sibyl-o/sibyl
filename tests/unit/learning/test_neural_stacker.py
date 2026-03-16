@@ -10,7 +10,6 @@ import pytest
 
 from sibyl.learning.neural_stacker import NeuralStacker
 
-
 # -------------------------------------------------------------------
 # Fixtures
 # -------------------------------------------------------------------

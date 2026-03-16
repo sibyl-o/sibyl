@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import json
-import math
 import tempfile
-from pathlib import Path
 
 import pytest
 
@@ -16,7 +13,6 @@ from sibyl.domains.weather.data.ensemble_fetcher import (
     _skewness,
     _std,
 )
-
 
 # -------------------------------------------------------------------
 # TestEnsembleForecastDataclass

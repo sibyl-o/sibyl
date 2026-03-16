@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from datetime import UTC
+from unittest.mock import MagicMock
 
 import numpy as np
-import pytest
 
 from sibyl.domains.base import ContractMetadata
 from sibyl.domains.equities.model import EquitiesPredictionModel, _normal_cdf
-
 
 # ------------------------------------------------------------------ #
 #  _normal_cdf helper                                                 #
@@ -143,14 +142,14 @@ class TestExtractFeatures:
 
     def test_as_of_forwarded_to_extractor(self) -> None:
         """as_of from context should be forwarded to extractor.extract()."""
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         model = EquitiesPredictionModel()
         mock_extractor = MagicMock()
         mock_extractor.extract.return_value = {}
         model._feature_extractor = mock_extractor
 
-        now = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        now = datetime(2026, 1, 15, tzinfo=UTC)
         model._extract_features("AAPL", {"as_of": now})
 
         call_kwargs = mock_extractor.extract.call_args.kwargs

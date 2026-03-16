@@ -173,7 +173,12 @@ async def process_ticker(
     async with sem:
         try:
             txns = await fetch_insider_for_ticker(
-                client, limiter, ticker, cik, days, max_form4s,
+                client,
+                limiter,
+                ticker,
+                cik,
+                days,
+                max_form4s,
             )
             if txns:
                 df = pd.DataFrame(txns)
@@ -193,9 +198,13 @@ async def process_ticker(
 async def main() -> None:
     parser = argparse.ArgumentParser(description="Bulk ingest insider data from SEC EDGAR")
     parser.add_argument("--days", type=int, default=730, help="Look back N days (default: 730)")
-    parser.add_argument("--max-form4s", type=int, default=10, help="Max Form 4s per ticker (default: 10)")
+    parser.add_argument(
+        "--max-form4s", type=int, default=10, help="Max Form 4s per ticker (default: 10)"
+    )
     parser.add_argument("--max-tickers", type=int, default=0, help="Limit tickers (0=all)")
-    parser.add_argument("--concurrency", type=int, default=3, help="Concurrent tickers (default: 3)")
+    parser.add_argument(
+        "--concurrency", type=int, default=3, help="Concurrent tickers (default: 3)"
+    )
     args = parser.parse_args()
 
     from sibyl.domains.equities.data.store import EquityDataStore
@@ -204,7 +213,7 @@ async def main() -> None:
     store = EquityDataStore("data/equities")
     tickers = EquityUniverse().get_tickers()
     if args.max_tickers > 0:
-        tickers = tickers[:args.max_tickers]
+        tickers = tickers[: args.max_tickers]
 
     limiter = RateLimiter(rate=8.0)  # 8 req/s (below SEC's 10/s limit)
     sem = asyncio.Semaphore(args.concurrency)
@@ -228,8 +237,15 @@ async def main() -> None:
                 continue
             tasks.append(
                 process_ticker(
-                    client, limiter, sem, store,
-                    ticker, cik, args.days, args.max_form4s, stats,
+                    client,
+                    limiter,
+                    sem,
+                    store,
+                    ticker,
+                    cik,
+                    args.days,
+                    args.max_form4s,
+                    stats,
                 )
             )
 
@@ -242,11 +258,14 @@ async def main() -> None:
                 await asyncio.sleep(15)
                 elapsed = time.time() - start
                 logger.info(
-                    "[insider %d/%d] fetched=%d, rows=%d, errors=%d, "
-                    "elapsed=%.0fs, rate=%.1f/s",
-                    stats["done"], total,
-                    stats["fetched"], stats["rows"], stats["errors"],
-                    elapsed, stats["done"] / max(elapsed, 1),
+                    "[insider %d/%d] fetched=%d, rows=%d, errors=%d, elapsed=%.0fs, rate=%.1f/s",
+                    stats["done"],
+                    total,
+                    stats["fetched"],
+                    stats["rows"],
+                    stats["errors"],
+                    elapsed,
+                    stats["done"] / max(elapsed, 1),
                 )
 
         monitor_task = asyncio.create_task(monitor())
@@ -255,10 +274,12 @@ async def main() -> None:
 
         elapsed = time.time() - start
         logger.info(
-            "Done in %.0fs: %d tickers with data, %d transactions, "
-            "%d skipped, %d errors",
-            elapsed, stats["fetched"], stats["rows"],
-            stats["skipped"], stats["errors"],
+            "Done in %.0fs: %d tickers with data, %d transactions, %d skipped, %d errors",
+            elapsed,
+            stats["fetched"],
+            stats["rows"],
+            stats["skipped"],
+            stats["errors"],
         )
 
 

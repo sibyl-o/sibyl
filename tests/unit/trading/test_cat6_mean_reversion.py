@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import math
 
-import pytest
-
 from sibyl.monitoring.cusum_detector import CUSUMConfig, CUSUMDetector
 from sibyl.trading.mean_reversion import MeanReversionConfig
 

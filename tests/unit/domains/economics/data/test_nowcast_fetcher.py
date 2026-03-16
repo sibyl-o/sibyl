@@ -42,7 +42,6 @@ class TestNowcastFetcher:
         data = NowcastData(source="gdpnow", estimate=2.5)
         fetcher._set_cache("gdpnow", data)
         # With 0s TTL, should expire immediately
-        import time
 
         time.sleep(0.01)
         assert fetcher._check_cache("gdpnow") is None

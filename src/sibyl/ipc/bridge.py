@@ -150,7 +150,7 @@ class DXBridge:
         Returns the number of files removed.  Called automatically on init
         to prevent stale IPC state from previous runs.
         """
-        now = time.monotonic()
+        time.monotonic()
         removed = 0
         try:
             for entry in self.base_dir.iterdir():

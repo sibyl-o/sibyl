@@ -23,7 +23,6 @@ import os
 import signal
 import sys
 import time
-import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -109,9 +108,7 @@ class PaperEconomicsTrader:
 
         # Auto-discovery settings
         self._auto_discover = trader_cfg.get("auto_discover_contracts", False)
-        self._refresh_interval = trader_cfg.get(
-            "contract_refresh_interval_seconds", 3600.0
-        )
+        self._refresh_interval = trader_cfg.get("contract_refresh_interval_seconds", 3600.0)
         self._last_discovery_time: float = 0.0
 
         self._running = True
@@ -237,7 +234,9 @@ class PaperEconomicsTrader:
                 self._last_discovery_time = time.monotonic()
                 logger.info(
                     "Auto-discovered %d contracts (%d new), total %d",
-                    len(discovered), len(new_tickers), len(self._contract_ids),
+                    len(discovered),
+                    len(new_tickers),
+                    len(self._contract_ids),
                 )
             else:
                 logger.warning("Auto-discovery returned 0 contracts")
@@ -310,7 +309,8 @@ class PaperEconomicsTrader:
             mid_cents = float(market["last_price"])
         if mid_cents <= 0:
             return {
-                "ticker": ticker, "actionable": False,
+                "ticker": ticker,
+                "actionable": False,
                 "reason": "no_market_price",
             }
 
@@ -440,8 +440,13 @@ class PaperEconomicsTrader:
 
         logger.info(
             "TRADE: %s %s %s x%d @ %d\u00a2  edge=%+.1f\u00a2  model=%.1f%%",
-            "BUY", side.upper(), ticker, quantity, price,
-            edge["net_edge_cents"], edge["model_prob"] * 100,
+            "BUY",
+            side.upper(),
+            ticker,
+            quantity,
+            price,
+            edge["net_edge_cents"],
+            edge["model_prob"] * 100,
         )
 
     def _update_unrealized_pnl(self, market_prices: dict[str, dict]) -> None:
@@ -514,7 +519,11 @@ class PaperEconomicsTrader:
             + self._state["unrealized_pnl_cents"]
         )
         total_pnl = self._state["realized_pnl_cents"] + self._state["unrealized_pnl_cents"]
-        pnl_pct = total_pnl / self._state["initial_equity_cents"] * 100 if self._state["initial_equity_cents"] > 0 else 0
+        pnl_pct = (
+            total_pnl / self._state["initial_equity_cents"] * 100
+            if self._state["initial_equity_cents"] > 0
+            else 0
+        )
         n_positions = len(self._state["positions"])
 
         # Header
@@ -522,7 +531,7 @@ class PaperEconomicsTrader:
         header = (
             f"[bold]Economics Paper Trader[/bold] -- {now_str}\n"
             f"Equity: [bold]${equity / 100:,.2f}[/bold]  "
-            f"P&L: [{pnl_color}]{'+' if total_pnl >= 0 else ''}{total_pnl / 100:.2f} ({pnl_pct:+.2f}%)[/{pnl_color}]  "
+            f"P&L: [{pnl_color}]{'+' if total_pnl >= 0 else ''}{total_pnl / 100:.2f} ({pnl_pct:+.2f}%)[/{pnl_color}]  "  # noqa: E501
             f"Trades: {self._state['trade_count']}  "
             f"Positions: {n_positions}  "
             f"Scan #{self._state.get('scan_count', 0)}"
@@ -695,8 +704,7 @@ class PaperEconomicsTrader:
         await self._init_components()
 
         logger.info(
-            "Economics Paper Trader starting "
-            "(poll=%ds, bankroll=$%d, min_edge=%dc, contracts=%d)",
+            "Economics Paper Trader starting (poll=%ds, bankroll=$%d, min_edge=%dc, contracts=%d)",
             self._poll_interval,
             self._bankroll_cents // 100,
             self._min_edge_cents,
@@ -742,23 +750,27 @@ class PaperEconomicsTrader:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Economics paper trading with live Kalshi prices"
-    )
+    parser = argparse.ArgumentParser(description="Economics paper trading with live Kalshi prices")
     parser.add_argument(
-        "--config", default="configs/paper_economics.toml",
+        "--config",
+        default="configs/paper_economics.toml",
         help="Config file path (default: configs/paper_economics.toml)",
     )
     parser.add_argument(
-        "--once", action="store_true",
+        "--once",
+        action="store_true",
         help="Run single evaluation cycle and exit",
     )
     parser.add_argument(
-        "--min-edge", type=float, default=None,
+        "--min-edge",
+        type=float,
+        default=None,
         help="Override minimum edge threshold (cents)",
     )
     parser.add_argument(
-        "--poll-interval", type=int, default=None,
+        "--poll-interval",
+        type=int,
+        default=None,
         help="Override poll interval (seconds)",
     )
     args = parser.parse_args()
@@ -767,7 +779,9 @@ def main() -> None:
 
     # CLI overrides
     if args.min_edge is not None:
-        config.setdefault("strategy", {}).setdefault("directional", {})["min_edge_cents"] = args.min_edge
+        config.setdefault("strategy", {}).setdefault("directional", {})["min_edge_cents"] = (
+            args.min_edge
+        )
     if args.poll_interval is not None:
         config.setdefault("trader", {})["poll_interval_seconds"] = args.poll_interval
 

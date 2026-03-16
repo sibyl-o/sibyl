@@ -9,9 +9,9 @@ import pytest
 
 from sibyl.exchanges.ibkr.auth import (
     DEFAULT_HOST,
-    IBKRAuth,
     LIVE_PORT,
     PAPER_PORT,
+    IBKRAuth,
 )
 
 

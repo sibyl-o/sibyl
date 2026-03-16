@@ -11,7 +11,6 @@ import pytest
 
 from sibyl.learning.bayesian_expert import BayesianExpert, _sigmoid
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------

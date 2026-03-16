@@ -10,18 +10,17 @@ import numpy as np
 import pytest
 
 from sibyl.execution.rl_execution import (
+    _ACTION_MAP,
     ExecutionAction,
     ExecutionReward,
     ExecutionState,
     RLExecutionAgent,
     RLExecutionConfig,
-    _ACTION_MAP,
     _PolicyValueNet,
     _softmax,
     _xavier_init,
     compute_reward,
 )
-
 
 # ---------------------------------------------------------------------------
 # TestRLExecutionConfig

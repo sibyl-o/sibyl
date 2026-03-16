@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -12,10 +12,7 @@ from sibyl.exchanges.ibkr.auth import IBKRAuth
 from sibyl.exchanges.ibkr.client import IBKRClient, IBKRClientConfig, IBKRProductType
 from sibyl.markets.base import (
     ContractNotFoundError,
-    Order,
     OrderStatus,
-    OrderType,
-    Side,
 )
 
 

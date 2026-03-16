@@ -20,11 +20,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
-import pytest
 
 from sibyl.domains.crypto.data.schema import FundingRate, PriceBar
 from sibyl.domains.crypto.data.store import CryptoDataStore
-
 
 # ── Helpers ───────────────────────────────────────────────
 

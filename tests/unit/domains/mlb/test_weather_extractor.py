@@ -11,16 +11,15 @@ import pandas as pd
 import pytest
 
 from sibyl.domains.mlb.features.weather import (
-    WeatherFeatureExtractor,
+    _DOME_HUMIDITY,
     _DOME_STADIUMS,
     _DOME_TEMP_F,
     _DOME_WIND_MPH,
-    _DOME_HUMIDITY,
     _STADIUMS,
-    _wind_hr_component,
+    WeatherFeatureExtractor,
     _find_closest_hour,
+    _wind_hr_component,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixtures

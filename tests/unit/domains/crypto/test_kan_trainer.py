@@ -12,13 +12,12 @@ import pytest
 # Skip the entire module if torch is not installed
 torch = pytest.importorskip("torch")
 
-from sibyl.domains.crypto.kan_model import (
+from sibyl.domains.crypto.kan_model import (  # noqa: E402
     KANModel,
     _KANLinear,
     _KANNetwork,
 )
-from sibyl.domains.crypto.kan_trainer import KANTrainer
-
+from sibyl.domains.crypto.kan_trainer import KANTrainer  # noqa: E402
 
 # -- _KANLinear tests ------------------------------------------------
 

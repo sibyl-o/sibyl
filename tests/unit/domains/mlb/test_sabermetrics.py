@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-
 import pandas as pd
 import pytest
 
@@ -13,10 +11,10 @@ from sibyl.domains.mlb.features.sabermetrics import (
     SabermetricsConfig,
 )
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
 
 @pytest.fixture
 def calc() -> SabermetricsCalculator:
@@ -33,11 +31,67 @@ def batting_df() -> pd.DataFrame:
     """Realistic 3-game batting boxscore for team NYY."""
     return pd.DataFrame(
         [
-            {"team": "NYY", "game_id": 1, "ab": 35, "h": 10, "doubles": 3, "triples": 0, "hr": 2, "bb": 4, "so": 8, "hbp": 1, "sf": 1, "slg": 0.486, "avg": 0.286},
-            {"team": "NYY", "game_id": 2, "ab": 33, "h": 8, "doubles": 2, "triples": 1, "hr": 1, "bb": 5, "so": 9, "hbp": 0, "sf": 0, "slg": 0.424, "avg": 0.242},
-            {"team": "NYY", "game_id": 3, "ab": 30, "h": 7, "doubles": 1, "triples": 0, "hr": 3, "bb": 6, "so": 10, "hbp": 1, "sf": 1, "slg": 0.533, "avg": 0.233},
+            {
+                "team": "NYY",
+                "game_id": 1,
+                "ab": 35,
+                "h": 10,
+                "doubles": 3,
+                "triples": 0,
+                "hr": 2,
+                "bb": 4,
+                "so": 8,
+                "hbp": 1,
+                "sf": 1,
+                "slg": 0.486,
+                "avg": 0.286,
+            },
+            {
+                "team": "NYY",
+                "game_id": 2,
+                "ab": 33,
+                "h": 8,
+                "doubles": 2,
+                "triples": 1,
+                "hr": 1,
+                "bb": 5,
+                "so": 9,
+                "hbp": 0,
+                "sf": 0,
+                "slg": 0.424,
+                "avg": 0.242,
+            },
+            {
+                "team": "NYY",
+                "game_id": 3,
+                "ab": 30,
+                "h": 7,
+                "doubles": 1,
+                "triples": 0,
+                "hr": 3,
+                "bb": 6,
+                "so": 10,
+                "hbp": 1,
+                "sf": 1,
+                "slg": 0.533,
+                "avg": 0.233,
+            },
             # Noise row for a different team
-            {"team": "BOS", "game_id": 1, "ab": 34, "h": 9, "doubles": 2, "triples": 0, "hr": 1, "bb": 3, "so": 7, "hbp": 0, "sf": 1, "slg": 0.412, "avg": 0.265},
+            {
+                "team": "BOS",
+                "game_id": 1,
+                "ab": 34,
+                "h": 9,
+                "doubles": 2,
+                "triples": 0,
+                "hr": 1,
+                "bb": 3,
+                "so": 7,
+                "hbp": 0,
+                "sf": 1,
+                "slg": 0.412,
+                "avg": 0.265,
+            },
         ]
     )
 
@@ -57,6 +111,7 @@ def pitching_df() -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # Config defaults
 # ---------------------------------------------------------------------------
+
 
 class TestSabermetricsConfig:
     def test_default_league_avg_woba(self):
@@ -82,6 +137,7 @@ class TestSabermetricsConfig:
 # ---------------------------------------------------------------------------
 # wOBA
 # ---------------------------------------------------------------------------
+
 
 class TestComputeWoba:
     def test_known_values(self, calc: SabermetricsCalculator):
@@ -117,6 +173,7 @@ class TestComputeWoba:
 # wRC+
 # ---------------------------------------------------------------------------
 
+
 class TestComputeWrcPlus:
     def test_league_average_woba_gives_100(self, calc: SabermetricsCalculator):
         wrc = calc.compute_wrc_plus(woba=0.320)
@@ -145,6 +202,7 @@ class TestComputeWrcPlus:
 # BABIP
 # ---------------------------------------------------------------------------
 
+
 class TestComputeBabip:
     def test_known_values(self, calc: SabermetricsCalculator):
         # H=150, HR=20, AB=500, SO=120, SF=10
@@ -166,6 +224,7 @@ class TestComputeBabip:
 # ISO
 # ---------------------------------------------------------------------------
 
+
 class TestComputeIso:
     def test_basic(self, calc: SabermetricsCalculator):
         iso = calc.compute_iso(slg=0.500, avg=0.280)
@@ -183,6 +242,7 @@ class TestComputeIso:
 # ---------------------------------------------------------------------------
 # FIP
 # ---------------------------------------------------------------------------
+
 
 class TestComputeFip:
     def test_known_values(self, calc: SabermetricsCalculator):
@@ -208,6 +268,7 @@ class TestComputeFip:
 # FIP-
 # ---------------------------------------------------------------------------
 
+
 class TestComputeFipMinus:
     def test_league_avg_fip_gives_100(self, calc: SabermetricsCalculator):
         fip_minus = calc.compute_fip_minus(fip=4.08)
@@ -226,6 +287,7 @@ class TestComputeFipMinus:
 # ---------------------------------------------------------------------------
 # extract_features (DataFrame integration)
 # ---------------------------------------------------------------------------
+
 
 class TestExtractFeatures:
     def test_returns_all_keys(
@@ -293,11 +355,18 @@ class TestExtractFeatures:
 # SabermetricProfile dataclass
 # ---------------------------------------------------------------------------
 
+
 class TestSabermetricProfile:
     def test_field_access(self):
         profile = SabermetricProfile(
-            team="NYY", n_games=30, woba=0.335, wrc_plus=112.0,
-            babip=0.298, iso=0.180, fip=3.45, fip_minus=85.0
+            team="NYY",
+            n_games=30,
+            woba=0.335,
+            wrc_plus=112.0,
+            babip=0.298,
+            iso=0.180,
+            fip=3.45,
+            fip_minus=85.0,
         )
         assert profile.team == "NYY"
         assert profile.n_games == 30
@@ -306,16 +375,28 @@ class TestSabermetricProfile:
 
     def test_mutable(self):
         profile = SabermetricProfile(
-            team="NYY", n_games=30, woba=0.335, wrc_plus=112.0,
-            babip=0.298, iso=0.180, fip=3.45, fip_minus=85.0
+            team="NYY",
+            n_games=30,
+            woba=0.335,
+            wrc_plus=112.0,
+            babip=0.298,
+            iso=0.180,
+            fip=3.45,
+            fip_minus=85.0,
         )
         profile.woba = 0.340
         assert profile.woba == 0.340
 
     def test_none_fields(self):
         profile = SabermetricProfile(
-            team="NYY", n_games=0, woba=None, wrc_plus=None,
-            babip=None, iso=None, fip=None, fip_minus=None
+            team="NYY",
+            n_games=0,
+            woba=None,
+            wrc_plus=None,
+            babip=None,
+            iso=None,
+            fip=None,
+            fip_minus=None,
         )
         assert profile.woba is None
         assert profile.fip is None
@@ -324,6 +405,7 @@ class TestSabermetricProfile:
 # ---------------------------------------------------------------------------
 # Batch consistency
 # ---------------------------------------------------------------------------
+
 
 class TestBatchConsistency:
     def test_extract_matches_individual_computations(

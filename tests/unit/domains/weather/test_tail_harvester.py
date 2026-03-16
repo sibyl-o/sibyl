@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from sibyl.domains.weather.tail_harvester import TailHarvesterConfig, EnsembleTailHarvester
+from sibyl.domains.weather.tail_harvester import EnsembleTailHarvester, TailHarvesterConfig
 
 pytestmark = pytest.mark.anyio
 
@@ -209,7 +209,7 @@ class TestEnsembleTailHarvester:
             registry=registry,
         )
         md = _make_market_data(yes_bid=15, yes_ask=19)
-        signals = await strategy.on_market_data("KXHIGH-26JAN15-CHI-T027", md)
+        await strategy.on_market_data("KXHIGH-26JAN15-CHI-T027", md)
         # Left tail: low threshold for daily_high means cheap YES
         # Should produce signal or at least not crash
 

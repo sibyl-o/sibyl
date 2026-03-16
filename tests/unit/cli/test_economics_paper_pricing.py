@@ -1,6 +1,5 @@
 """Test that economics contracts get realistic initial prices."""
 
-import pytest
 
 from sibyl.execution.price_feed import ECONOMICS_BASE_RATES, get_economics_init_price
 

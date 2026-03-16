@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from sibyl.domains.base import ContractMetadata
-from sibyl.markets.base import MarketData, OrderBook, OrderBookLevel, Side
+from sibyl.markets.base import MarketData, OrderBook, OrderBookLevel
 from sibyl.trading.weather_straddle import (
     WeatherStraddleConfig,
     WeatherStraddleStrategy,

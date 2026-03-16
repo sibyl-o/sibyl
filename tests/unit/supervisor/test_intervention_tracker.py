@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-import pytest
-
 from sibyl.supervisor.intervention_tracker import InterventionTracker
 from sibyl.supervisor.state import Intervention, SupervisorState
 

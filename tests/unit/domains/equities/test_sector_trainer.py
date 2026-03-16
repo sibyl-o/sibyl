@@ -15,7 +15,6 @@ from sibyl.domains.equities.sector_trainer import (
     SectorTrainerConfig,
 )
 
-
 # ------------------------------------------------------------------ #
 #  Config defaults                                                     #
 # ------------------------------------------------------------------ #

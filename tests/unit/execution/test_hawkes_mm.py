@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from sibyl.execution.hawkes_mm import HawkesMarketMaker, HawkesMMConfig, HawkesQuote
 

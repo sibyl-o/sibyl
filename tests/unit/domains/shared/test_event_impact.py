@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import math
 import time
-from unittest.mock import patch
 
 import pytest
 
 from sibyl.domains.shared.event_impact import (
     EventImpactConfig,
     EventImpactTracker,
-    EventRecord,
-    ImpactSummary,
 )
 
 

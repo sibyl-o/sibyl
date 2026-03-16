@@ -10,7 +10,6 @@ import pytest
 
 from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
 
-
 # ------------------------------------------------------------------ #
 #  Config defaults                                                    #
 # ------------------------------------------------------------------ #
@@ -467,7 +466,7 @@ class TestNaNColumnPruning:
 
     def test_prune_all_nan_columns(self) -> None:
         """Columns that are 100% NaN should be dropped."""
-        trainer = EquitiesModelTrainer(
+        EquitiesModelTrainer(
             config=EquitiesTrainerConfig(
                 nan_threshold=0.90,
                 use_boruta=False,
@@ -489,7 +488,7 @@ class TestNaNColumnPruning:
             [tickers, dates],
             names=["ticker", "date"],
         )
-        target = pd.Series(rng.uniform(0, 1, n), index=feature_df.index)
+        pd.Series(rng.uniform(0, 1, n), index=feature_df.index)
 
         # Run the split to get train/val/test — the pruning happens in train()
         # but we can test the concept directly

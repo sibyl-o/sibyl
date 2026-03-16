@@ -190,7 +190,6 @@ class TestAllFeaturesReturned:
 
 # ── Inflation regime features (Item 2.6) ─────────────────────────────
 
-import numpy as np
 
 
 def _make_macro_with_cpi_hy(

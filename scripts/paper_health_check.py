@@ -21,7 +21,6 @@ Usage:
 from __future__ import annotations
 
 import json
-import os
 import sys
 import time
 from datetime import UTC, datetime
@@ -103,9 +102,7 @@ def check_state_file(filename: str, stale_threshold_s: int) -> dict[str, Any]:
     # Kill switch
     ks = data.get("kill_switch", {})
     if isinstance(ks, dict):
-        result["kill_switch"] = bool(
-            ks.get("triggered") or ks.get("active") or ks.get("killed")
-        )
+        result["kill_switch"] = bool(ks.get("triggered") or ks.get("active") or ks.get("killed"))
     elif isinstance(ks, bool):
         result["kill_switch"] = ks
 
@@ -118,14 +115,11 @@ def check_state_file(filename: str, stale_threshold_s: int) -> dict[str, Any]:
         result["position_count"] = len(positions)
 
     # P&L
-    result["pnl_cents"] = (
-        data.get("realized_pnl_cents", 0)
-        + data.get("unrealized_pnl_cents", 0)
-    )
+    result["pnl_cents"] = data.get("realized_pnl_cents", 0) + data.get("unrealized_pnl_cents", 0)
 
     # Settlement dates from positions
     now = datetime.now(UTC)
-    for pos in (positions.values() if isinstance(positions, dict) else positions):
+    for pos in positions.values() if isinstance(positions, dict) else positions:
         if not isinstance(pos, dict):
             continue
         settlement = pos.get("settlement_date") or pos.get("expiry") or pos.get("expires_at")
@@ -136,11 +130,13 @@ def check_state_file(filename: str, stale_threshold_s: int) -> dict[str, Any]:
                     dt = dt.replace(tzinfo=UTC)
                 days_until = (dt - now).total_seconds() / 86400
                 if days_until > -1:  # Include recently expired
-                    result["upcoming_settlements"].append({
-                        "contract": pos.get("ticker", pos.get("contract_id", "?")),
-                        "settlement_date": settlement,
-                        "days_until": round(days_until, 1),
-                    })
+                    result["upcoming_settlements"].append(
+                        {
+                            "contract": pos.get("ticker", pos.get("contract_id", "?")),
+                            "settlement_date": settlement,
+                            "days_until": round(days_until, 1),
+                        }
+                    )
             except (ValueError, TypeError):
                 pass
 
@@ -166,7 +162,9 @@ def run_health_check(*, json_output: bool = False, quiet: bool = False) -> int:
         if alive:
             info_lines.append(f"  [OK]  {name} (PID {pid}) — running")
         elif state["exists"] and not state["stale"]:
-            info_lines.append(f"  [OK]  {name} — no PID file but state is fresh ({state['age_s']:.0f}s)")
+            info_lines.append(
+                f"  [OK]  {name} — no PID file but state is fresh ({state['age_s']:.0f}s)"
+            )
         elif state["exists"]:
             age_str = _format_age(state["age_s"])
             warnings.append(f"  [WARN] {name} — not running, state stale ({age_str})")
@@ -187,7 +185,7 @@ def run_health_check(*, json_output: bool = False, quiet: bool = False) -> int:
             pnl = state["pnl_cents"]
             pnl_str = f"${pnl / 100:+.2f}" if pnl != 0 else "$0.00"
             info_lines.append(
-                f"         trades={state['trade_count']}  positions={state['position_count']}  pnl={pnl_str}"
+                f"         trades={state['trade_count']}  positions={state['position_count']}  pnl={pnl_str}"  # noqa: E501
             )
 
     # Sort all settlements
@@ -206,7 +204,9 @@ def run_health_check(*, json_output: bool = False, quiet: bool = False) -> int:
 
     # Text output
     if not quiet:
-        print(f"=== Sibyl Paper Trading Health Check — {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')} ===")
+        print(
+            f"=== Sibyl Paper Trading Health Check — {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')} ==="  # noqa: E501
+        )
         print()
         print("Process Status:")
         for line in info_lines:

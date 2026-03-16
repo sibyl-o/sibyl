@@ -11,7 +11,6 @@ from sibyl.domains.shared.ordinal_regression import (
     OrdinalRegressionModel,
 )
 
-
 # -------------------------------------------------------------------
 # Config
 # -------------------------------------------------------------------

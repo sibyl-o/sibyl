@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import MagicMock
-
-import pytest
 
 from sibyl.learning.settlement_bus import SettlementEvent
 from sibyl.monitoring.signal_correlation import (
@@ -19,7 +17,7 @@ from sibyl.monitoring.signal_correlation import (
     _ranks,
 )
 
-UTC = timezone.utc
+UTC = UTC
 
 
 def _event(prob: float, outcome: bool, pnl: int = 100) -> SettlementEvent:

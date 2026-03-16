@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from sibyl.exchanges.ibkr.auth import IBKRAuth
-from sibyl.exchanges.ibkr.gateway import GatewayConnection, GatewayStatus
+from sibyl.exchanges.ibkr.gateway import GatewayConnection
 from sibyl.markets.base import ConnectionError as MarketConnectionError
 
 

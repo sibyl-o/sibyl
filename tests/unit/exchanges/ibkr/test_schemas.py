@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import pytest
-
 from sibyl.exchanges.ibkr.schemas import (
-    IBKRContractSpec,
     equity_contract,
     forecastex_contract,
     futures_contract,

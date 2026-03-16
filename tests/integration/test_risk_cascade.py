@@ -19,7 +19,6 @@ from __future__ import annotations
 import pytest
 
 from sibyl.monitoring.flash_crash import FlashCrashConfig, FlashCrashDetector
-from sibyl.risk.kill_switch import KillSwitchConfig
 from sibyl.risk.position_limits import LimitConfig
 from sibyl.risk.risk_manager import RiskManager, RiskManagerConfig
 from sibyl.risk.tail_risk import CVaRGate, TailRiskConfig
@@ -176,7 +175,6 @@ class TestRiskLayersExecuteInOrder:
 
     def test_position_limits_block_overexposure(self) -> None:
         """Excessive quantity triggers position limit block (Layer 2)."""
-        from sibyl.markets.base import Position, Side
 
         rm = RiskManager(
             bankroll_cents=10_000,  # Small bankroll ($100)

@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import time
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock
 
 import pandas as pd
 import pytest
 
 from sibyl.domains.equities.ingestion import (
+    _FMP_GATED_ENDPOINTS,
     VALID_SOURCES,
     EquityIngestion,
-    _FMP_GATED_ENDPOINTS,
 )
 
 

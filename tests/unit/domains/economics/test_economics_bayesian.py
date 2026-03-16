@@ -9,7 +9,6 @@ import pytest
 
 from sibyl.domains.economics.bayesian_expert import EconomicsBayesianExpert
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
