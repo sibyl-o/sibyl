@@ -205,8 +205,12 @@ async def scan(args: argparse.Namespace) -> None:
         cost = qty * best["buy_price"]
 
         console.print("\n[bold]Best trade:[/bold]")
+        ticker = best["ticker"]
+        side = best["side"]
+        bp = best["buy_price"]
         console.print(
-            f"  {best['ticker']}: BUY {best['side']} @ {best['buy_price']}¢ × {qty} = ${cost / 100:.2f}"  # noqa: E501
+            f"  {ticker}: BUY {side} @ {bp}¢"
+            f" × {qty} = ${cost / 100:.2f}"
         )
         console.print(f"  Net edge: {best['net']:+.1f}¢  |  Half-Kelly: {best['kelly']:.1%}")
 

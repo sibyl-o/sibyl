@@ -100,8 +100,13 @@ async def _scan(args: argparse.Namespace, console: Console) -> None:
         console.print("[yellow]No active economics markets found.[/yellow]")
         return
 
+    title = (
+        f"Active Economics Markets"
+        f" ({summary.markets_found} found,"
+        f" {summary.markets_parsed} parsed)"
+    )
     table = Table(
-        title=f"Active Economics Markets ({summary.markets_found} found, {summary.markets_parsed} parsed)",  # noqa: E501
+        title=title,
         show_header=True,
         header_style="bold cyan",
         title_style="bold",

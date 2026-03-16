@@ -27,7 +27,10 @@ pytestmark = pytest.mark.integration
 
 
 class TestSettlementUpdatesStackerWeights:
-    """Publish settlement → DirichletStacker._alphas changes → next combine() uses updated weights."""  # noqa: E501
+    """Publish settlement -> DirichletStacker._alphas changes.
+
+    Next combine() uses updated weights.
+    """
 
     def test_settlement_updates_stacker_weights(self) -> None:
         bus = SettlementBus()
@@ -262,7 +265,8 @@ class TestFullSubscriberWiring:
             alert_manager=None,
         )
 
-        # Expect: PerModelTracker + BayesianRefitTrigger(crypto) + EloRefitTrigger(nfl) + CalibrationDriftDetector  # noqa: E501
+        # Expect: PerModelTracker + BayesianRefitTrigger(crypto)
+        # + EloRefitTrigger(nfl) + CalibrationDriftDetector
         assert bus.subscriber_count == 4
         assert len(subscribers) == 4
 

@@ -252,7 +252,9 @@ class ForecastExPaperTrader:
         """Rich console output for current cycle."""
         console.print(f"\n[bold]ForecastEx Weather Scan[/] — {datetime.now(UTC):%H:%M:%S UTC}")
         console.print(
-            f"  Candidates: {len(candidates)}  |  Forecasts: {n_fetched}  |  Signals: {len(signals)}"  # noqa: E501
+            f"  Candidates: {len(candidates)}"
+            f"  |  Forecasts: {n_fetched}"
+            f"  |  Signals: {len(signals)}"
         )
 
         if not signals:

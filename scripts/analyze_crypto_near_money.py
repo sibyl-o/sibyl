@@ -635,12 +635,24 @@ def main() -> None:
         acc_delta = near_money_r["accuracy"] - all_r["accuracy"]
         auc_delta = near_money_r.get("auc", 0) - all_r.get("auc", 0)
 
+        nm_n = near_money_r["n"]
+        all_n = all_r["n"]
+        all_acc = all_r["accuracy"]
+        nm_acc = near_money_r["accuracy"]
+        all_auc = all_r.get("auc", 0)
+        nm_auc = near_money_r.get("auc", 0)
+        edge_acc = near_money_r.get("edge_over_bs_acc", 0)
+        edge_brier = near_money_r.get("edge_over_bs_brier", 0)
         lines = [
-            f"Near-money contracts: {near_money_r['n']:,} / {all_r['n']:,} ({nm_pct:.1f}% of validation set)",  # noqa: E501
-            f"Accuracy: {all_r['accuracy']:.1%} -> {near_money_r['accuracy']:.1%} ({acc_delta:+.1%})",  # noqa: E501
-            f"AUC: {all_r.get('auc', 0):.4f} -> {near_money_r.get('auc', 0):.4f} ({auc_delta:+.4f})",  # noqa: E501
-            f"Model edge over BS (near-money): {near_money_r.get('edge_over_bs_acc', 0):+.1%} accuracy, "  # noqa: E501
-            f"{near_money_r.get('edge_over_bs_brier', 0):+.4f} Brier",
+            f"Near-money contracts: {nm_n:,} / {all_n:,}"
+            f" ({nm_pct:.1f}% of validation set)",
+            f"Accuracy: {all_acc:.1%} -> {nm_acc:.1%}"
+            f" ({acc_delta:+.1%})",
+            f"AUC: {all_auc:.4f} -> {nm_auc:.4f}"
+            f" ({auc_delta:+.4f})",
+            f"Model edge over BS (near-money):"
+            f" {edge_acc:+.1%} accuracy,"
+            f" {edge_brier:+.4f} Brier",
             "",
             "Interpretation:",
         ]

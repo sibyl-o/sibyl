@@ -100,7 +100,9 @@ def main() -> None:
     console = Console()
 
     console.print(
-        f"\n[bold]VRP Historical Analysis[/bold] — lookback={args.lookback}d, threshold={args.threshold}"  # noqa: E501
+        f"\n[bold]VRP Historical Analysis[/bold]"
+        f" — lookback={args.lookback}d,"
+        f" threshold={args.threshold}"
     )
     console.print(f"  VIX: {VIX_PATH}")
     console.print(f"  SPY: {SPY_PATH}\n")

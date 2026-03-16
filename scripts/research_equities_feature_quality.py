@@ -350,7 +350,9 @@ def main() -> None:
     tickers = universe.get_tickers()[: args.max_tickers]
 
     print(
-        f"Building bounded audit matrix: {len(tickers)} tickers, up to {args.max_dates_per_ticker} dates/ticker"  # noqa: E501
+        f"Building bounded audit matrix:"
+        f" {len(tickers)} tickers,"
+        f" up to {args.max_dates_per_ticker} dates/ticker"
     )
     feature_df = _summarize_rows(store, tickers, args.max_dates_per_ticker)
 

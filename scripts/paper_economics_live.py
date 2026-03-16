@@ -531,7 +531,11 @@ class PaperEconomicsTrader:
         header = (
             f"[bold]Economics Paper Trader[/bold] -- {now_str}\n"
             f"Equity: [bold]${equity / 100:,.2f}[/bold]  "
-            f"P&L: [{pnl_color}]{'+' if total_pnl >= 0 else ''}{total_pnl / 100:.2f} ({pnl_pct:+.2f}%)[/{pnl_color}]  "  # noqa: E501
+            f"P&L: [{pnl_color}]"
+            f"{'+' if total_pnl >= 0 else ''}"
+            f"{total_pnl / 100:.2f}"
+            f" ({pnl_pct:+.2f}%)"
+            f"[/{pnl_color}]  "
             f"Trades: {self._state['trade_count']}  "
             f"Positions: {n_positions}  "
             f"Scan #{self._state.get('scan_count', 0)}"

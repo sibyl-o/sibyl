@@ -99,8 +99,11 @@ class BinanceKline(BaseModel):
     def from_raw(cls, row: list[Any]) -> BinanceKline:
         """Create from a raw Binance kline array."""
         if not isinstance(row, (list, tuple)) or len(row) < 6:
+            rtype = type(row).__name__
+            rlen = len(row) if isinstance(row, (list, tuple)) else "N/A"
             raise ValueError(
-                f"Expected list with >= 6 elements, got {type(row).__name__} len={len(row) if isinstance(row, (list, tuple)) else 'N/A'}"  # noqa: E501
+                f"Expected list with >= 6 elements,"
+                f" got {rtype} len={rlen}"
             )
         return cls(
             timestamp_ms=int(row[0]),
@@ -296,8 +299,10 @@ class OKXOpenInterestEntry(BaseModel):
     def from_raw(cls, row: list[Any]) -> OKXOpenInterestEntry:
         """Create from a raw OKX rubik array row."""
         if not isinstance(row, (list, tuple)) or len(row) < 2:
+            rlen = len(row) if isinstance(row, (list, tuple)) else "N/A"
             raise ValueError(
-                f"Expected list with >= 2 elements, got len={len(row) if isinstance(row, (list, tuple)) else 'N/A'}"  # noqa: E501
+                f"Expected list with >= 2 elements,"
+                f" got len={rlen}"
             )
         return cls(
             timestamp_ms=int(row[0]),

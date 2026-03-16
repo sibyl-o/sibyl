@@ -184,8 +184,11 @@ def run_health_check(*, json_output: bool = False, quiet: bool = False) -> int:
         if state["exists"]:
             pnl = state["pnl_cents"]
             pnl_str = f"${pnl / 100:+.2f}" if pnl != 0 else "$0.00"
+            tc = state["trade_count"]
+            pc = state["position_count"]
             info_lines.append(
-                f"         trades={state['trade_count']}  positions={state['position_count']}  pnl={pnl_str}"  # noqa: E501
+                f"         trades={tc}"
+                f"  positions={pc}  pnl={pnl_str}"
             )
 
     # Sort all settlements
@@ -204,8 +207,10 @@ def run_health_check(*, json_output: bool = False, quiet: bool = False) -> int:
 
     # Text output
     if not quiet:
+        ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
         print(
-            f"=== Sibyl Paper Trading Health Check — {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')} ==="  # noqa: E501
+            f"=== Sibyl Paper Trading Health Check"
+            f" — {ts} ==="
         )
         print()
         print("Process Status:")

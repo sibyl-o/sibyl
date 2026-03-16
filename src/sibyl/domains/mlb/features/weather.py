@@ -177,7 +177,7 @@ class WeatherFeatureExtractor:
         features["wind_speed_mph"] = wind
 
         # Compute HR wind component: positive = tailwind toward outfield
-        if (  # noqa: E501
+        if (
             wind is not None
             and not math.isnan(wind)
             and wind_dir is not None

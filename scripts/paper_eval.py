@@ -78,7 +78,8 @@ def load_trade_log(path: str) -> TradeLogData:
                     signals.append(record)
                 else:
                     # Blocked signals come from signal events with risk_approved=False.
-                    # Separate risk_breach events duplicate these — skip them to avoid double-counting.  # noqa: E501
+                    # Separate risk_breach events duplicate
+                    # these — skip them to avoid double-counting.
                     risk_breaches.append(record)
             elif event == "fill":
                 fills.append(record)
@@ -444,10 +445,20 @@ def display_report(pnl: dict, trades: dict, cal: dict, risk: dict) -> None:
     """Display evaluation report using Rich."""
     # Header panel
     duration = pnl.get("duration_days", 0)
+    start = pnl.get("start_date", "?")[:10]
+    end = pnl.get("end_date", "?")[:10]
+    ret = pnl.get("net_return_pct", 0)
+    sharpe = pnl.get("sharpe", 0)
+    max_dd = pnl.get("max_dd_pct", 0)
+    snaps = pnl.get("n_snapshots", 0)
+    fills = trades.get("n_fills", 0)
+    setts = trades.get("n_settlements", 0)
     header_lines = [
-        f"Duration: {duration:.1f} days  ({pnl.get('start_date', '?')[:10]} to {pnl.get('end_date', '?')[:10]})",  # noqa: E501
-        f"Return: {pnl.get('net_return_pct', 0):+.2f}%   Sharpe: {pnl.get('sharpe', 0):.2f}   Max DD: {pnl.get('max_dd_pct', 0):.2f}%",  # noqa: E501
-        f"Snapshots: {pnl.get('n_snapshots', 0):,}   Fills: {trades.get('n_fills', 0)}   Settlements: {trades.get('n_settlements', 0)}",  # noqa: E501
+        f"Duration: {duration:.1f} days  ({start} to {end})",
+        f"Return: {ret:+.2f}%   Sharpe: {sharpe:.2f}"
+        f"   Max DD: {max_dd:.2f}%",
+        f"Snapshots: {snaps:,}   Fills: {fills}"
+        f"   Settlements: {setts}",
     ]
     console.print(
         Panel(

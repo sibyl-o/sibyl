@@ -140,9 +140,12 @@ def main() -> None:
         "holdings": {},
     }
 
-    print(
-        f"\n{'Ticker':<8} {'Score':>5} {'ROIC':>7} {'P/E':>7} {'FCF Yld':>8} {'Alt-Z':>7} {'Sector'}"  # noqa: E501
+    hdr = (
+        f"\n{'Ticker':<8} {'Score':>5} {'ROIC':>7}"
+        f" {'P/E':>7} {'FCF Yld':>8}"
+        f" {'Alt-Z':>7} {'Sector'}"
     )
+    print(hdr)
     print("-" * 65)
 
     for ticker, r in selected:

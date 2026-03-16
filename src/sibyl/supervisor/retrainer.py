@@ -112,9 +112,10 @@ class SupervisorRetrainer:
             if state.active_retraining is not None:
                 pid = state.active_retraining.get("pid")
                 if pid and _is_process_running(pid):
+                    domain = state.active_retraining.get("domain")
                     return {
                         "status": "busy",
-                        "detail": f"Retrain already active for {state.active_retraining.get('domain')}",  # noqa: E501
+                        "detail": f"Retrain already active for {domain}",
                     }
                 # Stale lock — clear it (also handled by expire_stale_retraining)
                 state.active_retraining = None
