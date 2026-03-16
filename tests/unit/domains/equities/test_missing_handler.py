@@ -120,24 +120,15 @@ class TestFitTransform:
         result, report = handler.fit_transform(df)
 
         # Row where date_idx=0, ticker_idx=0 should be marked missing
-        row_00 = result[
-            (result["date"] == pd.Timestamp("2024-01-01"))
-            & (result["ticker"] == "T0")
-        ]
+        row_00 = result[(result["date"] == pd.Timestamp("2024-01-01")) & (result["ticker"] == "T0")]
         assert row_00["feat_0_missing"].values[0] == 1
 
         # Row where date_idx=2, ticker_idx=3 should be marked missing
-        row_23 = result[
-            (result["date"] == pd.Timestamp("2024-01-03"))
-            & (result["ticker"] == "T3")
-        ]
+        row_23 = result[(result["date"] == pd.Timestamp("2024-01-03")) & (result["ticker"] == "T3")]
         assert row_23["feat_0_missing"].values[0] == 1
 
         # A non-missing row should be 0
-        row_11 = result[
-            (result["date"] == pd.Timestamp("2024-01-02"))
-            & (result["ticker"] == "T1")
-        ]
+        row_11 = result[(result["date"] == pd.Timestamp("2024-01-02")) & (result["ticker"] == "T1")]
         assert row_11["feat_0_missing"].values[0] == 0
 
     def test_no_nan_remaining_after_fill(self):
@@ -172,9 +163,7 @@ class TestFitTransform:
         df = _make_panel(
             nan_positions={"feat_0": [(0, 0)]},
         )
-        cfg = MissingHandlerConfig(
-            add_missingness_indicators=False, min_observations=1
-        )
+        cfg = MissingHandlerConfig(add_missingness_indicators=False, min_observations=1)
         handler = MissingHandler(cfg)
         result, report = handler.fit_transform(df)
 
@@ -214,15 +203,13 @@ class TestCrossSectionalFill:
 
         # Date 2024-01-01: median of [10, 20] = 15
         filled_c_d1 = result[
-            (result["date"] == pd.Timestamp("2024-01-01"))
-            & (result["ticker"] == "C")
+            (result["date"] == pd.Timestamp("2024-01-01")) & (result["ticker"] == "C")
         ]["feat"].values[0]
         assert filled_c_d1 == pytest.approx(15.0)
 
         # Date 2024-01-02: median of [100, 300] = 200
         filled_b_d2 = result[
-            (result["date"] == pd.Timestamp("2024-01-02"))
-            & (result["ticker"] == "B")
+            (result["date"] == pd.Timestamp("2024-01-02")) & (result["ticker"] == "B")
         ]["feat"].values[0]
         assert filled_b_d2 == pytest.approx(200.0)
 
@@ -248,9 +235,7 @@ class TestCrossSectionalFill:
         result, _ = handler.fit_transform(df)
 
         # Date 2024-01-02: all NaN -> overall median of [10, 30] = 20
-        vals_d2 = result[result["date"] == pd.Timestamp("2024-01-02")][
-            "feat"
-        ].values
+        vals_d2 = result[result["date"] == pd.Timestamp("2024-01-02")]["feat"].values
         assert vals_d2[0] == pytest.approx(20.0)
         assert vals_d2[1] == pytest.approx(20.0)
 
@@ -370,17 +355,11 @@ class TestTransform:
 
         assert "feat_0_missing" in result.columns
         # The NaN at (1, 2) should be marked
-        row_12 = result[
-            (result["date"] == pd.Timestamp("2024-01-02"))
-            & (result["ticker"] == "T2")
-        ]
+        row_12 = result[(result["date"] == pd.Timestamp("2024-01-02")) & (result["ticker"] == "T2")]
         assert row_12["feat_0_missing"].values[0] == 1
 
         # Non-missing row should be 0
-        row_00 = result[
-            (result["date"] == pd.Timestamp("2024-01-01"))
-            & (result["ticker"] == "T0")
-        ]
+        row_00 = result[(result["date"] == pd.Timestamp("2024-01-01")) & (result["ticker"] == "T0")]
         assert row_00["feat_0_missing"].values[0] == 0
 
     def test_transform_drops_extra_columns(self):
@@ -497,9 +476,7 @@ class TestStrategies:
     def test_unknown_strategy_raises(self):
         """Unknown strategy raises ValueError."""
         df = _make_panel()
-        handler = MissingHandler(
-            MissingHandlerConfig(strategy="magic", min_observations=1)
-        )
+        handler = MissingHandler(MissingHandlerConfig(strategy="magic", min_observations=1))
         with pytest.raises(ValueError, match="Unknown strategy"):
             handler.fit_transform(df)
 

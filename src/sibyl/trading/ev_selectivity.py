@@ -169,9 +169,7 @@ class EVSelectivityAnalyzer:
         expected_profit = self._compute_expected_profit(qualifying)
         n_qualifying = len(qualifying)
         selectivity_score = n_qualifying / n_total if n_total > 0 else 0.0
-        profit_per_bet = (
-            expected_profit / n_qualifying if n_qualifying > 0 else 0.0
-        )
+        profit_per_bet = expected_profit / n_qualifying if n_qualifying > 0 else 0.0
 
         logger.info(
             "ev_selectivity.result",
@@ -324,7 +322,8 @@ class EVSelectivityAnalyzer:
 
         for threshold in thresholds:
             qualifying = self.filter_opportunities(
-                opportunities, float(threshold),
+                opportunities,
+                float(threshold),
             )
             profit = self._compute_expected_profit(qualifying)
             curve.append((float(threshold), profit))

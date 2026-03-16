@@ -107,7 +107,8 @@ class _GLUBlock(_BaseModule):  # type: ignore[valid-type, misc]
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         h = self.bn(self.fc(x))
         h1, h2 = h.chunk(2, dim=-1)
-        return h1 * torch.sigmoid(h2)
+        result: torch.Tensor = h1 * torch.sigmoid(h2)
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -128,7 +129,8 @@ class _AttentiveTransformer(_BaseModule):  # type: ignore[valid-type, misc]
     def forward(self, x: torch.Tensor, prior_scales: torch.Tensor) -> torch.Tensor:
         h = self.bn(self.fc(x))
         h = h * prior_scales
-        return self.sparsemax(h)
+        result: torch.Tensor = self.sparsemax(h)
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -231,7 +233,7 @@ class _TabNetEncoder(_BaseModule):  # type: ignore[valid-type, misc]
                 h = shared_layer(h)
 
             # Pass through step-independent layers
-            for ind_layer in self.step_independent[step]:
+            for ind_layer in self.step_independent[step]:  # type: ignore[attr-defined]
                 h = ind_layer(h)
 
             # Aggregate outputs
@@ -388,7 +390,7 @@ class TabNetModel:
         X_t = torch.tensor(X, dtype=torch.float32)
         with torch.no_grad():
             _, importance, _ = self._encoder(X_t)
-        return importance.numpy()
+        return np.asarray(importance.numpy())
 
     def save(self, path: str | Path) -> None:
         """Save model to directory (config.json + tabnet.pt).

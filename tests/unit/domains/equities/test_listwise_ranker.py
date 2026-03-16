@@ -15,6 +15,7 @@ from sibyl.domains.equities.listwise_ranker import (
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _synthetic_dataset(
     n_dates: int = 5,
     n_stocks: int = 10,
@@ -38,6 +39,7 @@ def _synthetic_dataset(
 # ===================================================================
 # TestListwiseRankerConfig
 # ===================================================================
+
 
 class TestListwiseRankerConfig:
     def test_defaults(self):
@@ -80,6 +82,7 @@ class TestListwiseRankerConfig:
 # TestTrain
 # ===================================================================
 
+
 class TestTrain:
     def test_basic_training(self):
         ranker = ListwiseRanker(ListwiseRankerConfig(n_estimators=10))
@@ -107,6 +110,7 @@ class TestTrain:
 # ===================================================================
 # TestPredictRanks
 # ===================================================================
+
 
 class TestPredictRanks:
     def test_predict_shape(self):
@@ -136,6 +140,7 @@ class TestPredictRanks:
 # ===================================================================
 # TestAssignQuintiles
 # ===================================================================
+
 
 class TestAssignQuintiles:
     def test_known_scores(self):
@@ -196,6 +201,7 @@ class TestAssignQuintiles:
 # TestComputeNDCG
 # ===================================================================
 
+
 class TestComputeNDCG:
     def test_perfect_ranking(self):
         y_true = np.array([3.0, 2.0, 1.0, 0.0])
@@ -244,6 +250,7 @@ class TestComputeNDCG:
 # TestEvaluate
 # ===================================================================
 
+
 class TestEvaluate:
     def test_evaluate_returns_metrics(self):
         ranker = ListwiseRanker(ListwiseRankerConfig(n_estimators=10))
@@ -271,6 +278,7 @@ class TestEvaluate:
 # ===================================================================
 # TestEdgeCases
 # ===================================================================
+
 
 class TestEdgeCases:
     def test_all_same_scores(self):

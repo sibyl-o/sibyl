@@ -128,7 +128,10 @@ class EventImpactTracker:
 
         logger.debug(
             "Event recorded: id=%s source=%s category=%s price=%.4f",
-            event_id, source, category, current_price,
+            event_id,
+            source,
+            category,
+            current_price,
         )
         return event_id
 
@@ -180,9 +183,12 @@ class EventImpactTracker:
 
         if n_events == 0:
             return ImpactSummary(
-                n_events=0, n_complete=0,
-                mean_impact_by_label={}, median_impact_by_label={},
-                by_source={}, by_category={},
+                n_events=0,
+                n_complete=0,
+                mean_impact_by_label={},
+                median_impact_by_label={},
+                by_source={},
+                by_category={},
             )
 
         labels = self._config.measurement_labels

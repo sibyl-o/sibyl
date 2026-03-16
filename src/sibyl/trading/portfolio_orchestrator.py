@@ -82,7 +82,7 @@ class RegimeAdaptiveCovariance:
         # Shrink off-diag toward zero (identity target)
         corr_shrunk = (1.0 - shrink) * corr + shrink * np.eye(len(corr))
 
-        return D @ corr_shrunk @ D
+        return np.asarray(D @ corr_shrunk @ D)
 
 
 @dataclass

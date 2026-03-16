@@ -177,9 +177,7 @@ class PMXTLOBIngester:
         # Track snapshot for Kyle's lambda rolling window.
         self._snapshot_history.append(snapshot)
         if len(self._snapshot_history) > self.config.kyle_lambda_lookback:
-            self._snapshot_history = self._snapshot_history[
-                -self.config.kyle_lambda_lookback :
-            ]
+            self._snapshot_history = self._snapshot_history[-self.config.kyle_lambda_lookback :]
 
         kyle_est = 0.0
         if len(self._snapshot_history) >= 2:

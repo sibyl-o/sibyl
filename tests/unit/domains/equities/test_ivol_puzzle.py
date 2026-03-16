@@ -55,8 +55,13 @@ class TestSignal:
 
     def test_mutable(self):
         sig = IVOLSignal(
-            ivol=0.25, ivol_rank=0.8, capm_alpha=0.0,
-            capm_beta=1.0, r_squared=0.5, residual_std=0.01, ivol_z=0.0,
+            ivol=0.25,
+            ivol_rank=0.8,
+            capm_alpha=0.0,
+            capm_beta=1.0,
+            r_squared=0.5,
+            residual_std=0.01,
+            ivol_z=0.0,
         )
         sig.ivol_rank = 0.3
         assert sig.ivol_rank == 0.3
@@ -233,10 +238,7 @@ class TestCrossSection:
         n = 200
         mkt = rng.normal(0, 0.01, n)
 
-        returns_dict = {
-            f"S{i}": mkt + rng.normal(0, 0.002 * (i + 1), n)
-            for i in range(5)
-        }
+        returns_dict = {f"S{i}": mkt + rng.normal(0, 0.002 * (i + 1), n) for i in range(5)}
 
         calc = IVOLCalculator(IVOLConfig(min_observations=10))
         signals = calc.compute_cross_section(returns_dict, mkt)
@@ -262,8 +264,13 @@ class TestExtractFeatures:
         feats = calc.extract_features(stock, mkt)
 
         expected_keys = {
-            "ivol", "ivol_rank", "capm_alpha", "capm_beta",
-            "r_squared", "residual_std", "ivol_z",
+            "ivol",
+            "ivol_rank",
+            "capm_alpha",
+            "capm_beta",
+            "r_squared",
+            "residual_std",
+            "ivol_z",
         }
         assert set(feats.keys()) == expected_keys
 

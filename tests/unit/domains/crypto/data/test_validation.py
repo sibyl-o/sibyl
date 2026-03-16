@@ -44,8 +44,20 @@ class TestBinanceKline:
 
     def test_from_raw_with_extra_fields(self):
         """Binance klines have 12 fields; we only validate first 6."""
-        row = [1700000000000, "42000", "43000", "41000", "42500", "1234",
-               1700086399999, "52000000", 5000, "1230.5", "51500000", "0"]
+        row = [
+            1700000000000,
+            "42000",
+            "43000",
+            "41000",
+            "42500",
+            "1234",
+            1700086399999,
+            "52000000",
+            5000,
+            "1230.5",
+            "51500000",
+            "0",
+        ]
         kline = BinanceKline.from_raw(row)
         assert kline.open == 42000.0
 
@@ -53,31 +65,43 @@ class TestBinanceKline:
         with pytest.raises(ValidationError, match="positive"):
             BinanceKline(
                 timestamp_ms=-1,
-                open=42000.0, high=43000.0, low=41000.0,
-                close=42500.0, volume=1234.5,
+                open=42000.0,
+                high=43000.0,
+                low=41000.0,
+                close=42500.0,
+                volume=1234.5,
             )
 
     def test_zero_price_rejected(self):
         with pytest.raises(ValidationError, match="price must be > 0"):
             BinanceKline(
                 timestamp_ms=1700000000000,
-                open=0.0, high=43000.0, low=41000.0,
-                close=42500.0, volume=1234.5,
+                open=0.0,
+                high=43000.0,
+                low=41000.0,
+                close=42500.0,
+                volume=1234.5,
             )
 
     def test_negative_volume_rejected(self):
         with pytest.raises(ValidationError, match="volume must be >= 0"):
             BinanceKline(
                 timestamp_ms=1700000000000,
-                open=42000.0, high=43000.0, low=41000.0,
-                close=42500.0, volume=-1.0,
+                open=42000.0,
+                high=43000.0,
+                low=41000.0,
+                close=42500.0,
+                volume=-1.0,
             )
 
     def test_zero_volume_accepted(self):
         kline = BinanceKline(
             timestamp_ms=1700000000000,
-            open=42000.0, high=43000.0, low=41000.0,
-            close=42500.0, volume=0.0,
+            open=42000.0,
+            high=43000.0,
+            low=41000.0,
+            close=42500.0,
+            volume=0.0,
         )
         assert kline.volume == 0.0
 
@@ -85,8 +109,11 @@ class TestBinanceKline:
         with pytest.raises(ValidationError, match="high.*low"):
             BinanceKline(
                 timestamp_ms=1700000000000,
-                open=42000.0, high=40000.0, low=41000.0,
-                close=42500.0, volume=1234.5,
+                open=42000.0,
+                high=40000.0,
+                low=41000.0,
+                close=42500.0,
+                volume=1234.5,
             )
 
     def test_from_raw_too_short(self):
@@ -206,13 +233,15 @@ class TestFearGreedEntry:
 class TestOKXFundingRateEntry:
     def test_valid_entry(self):
         entry = OKXFundingRateEntry(
-            fundingRate="0.0001", fundingTime="1700000000000",
+            fundingRate="0.0001",
+            fundingTime="1700000000000",
         )
         assert float(entry.fundingRate) == pytest.approx(0.0001)
 
     def test_negative_rate_accepted(self):
         entry = OKXFundingRateEntry(
-            fundingRate="-0.0002", fundingTime="1700000000000",
+            fundingRate="-0.0002",
+            fundingTime="1700000000000",
         )
         assert float(entry.fundingRate) < 0
 
@@ -231,20 +260,23 @@ class TestOKXFundingRateEntry:
 class TestBybitFundingRateEntry:
     def test_valid_entry(self):
         entry = BybitFundingRateEntry(
-            fundingRate="0.0003", fundingRateTimestamp="1700000000000",
+            fundingRate="0.0003",
+            fundingRateTimestamp="1700000000000",
         )
         assert float(entry.fundingRate) == pytest.approx(0.0003)
 
     def test_non_numeric_rate_rejected(self):
         with pytest.raises(ValidationError, match="numeric"):
             BybitFundingRateEntry(
-                fundingRate="xyz", fundingRateTimestamp="1700000000000",
+                fundingRate="xyz",
+                fundingRateTimestamp="1700000000000",
             )
 
     def test_negative_timestamp_rejected(self):
         with pytest.raises(ValidationError, match="positive"):
             BybitFundingRateEntry(
-                fundingRate="0.0001", fundingRateTimestamp="-1",
+                fundingRate="0.0001",
+                fundingRateTimestamp="-1",
             )
 
 
@@ -281,7 +313,8 @@ class TestOKXOpenInterestEntry:
 class TestBybitOpenInterestEntry:
     def test_valid_entry(self):
         entry = BybitOpenInterestEntry(
-            openInterest="48000.0", timestamp="1700000000000",
+            openInterest="48000.0",
+            timestamp="1700000000000",
         )
         assert float(entry.openInterest) == pytest.approx(48000.0)
 
@@ -363,7 +396,10 @@ class TestValidateRows:
             [1700086400000, "42500", "44000", "42000", "43500", "2345"],
         ]
         valid, stats = validate_rows(
-            raw, BinanceKline, source="test", from_raw=True,
+            raw,
+            BinanceKline,
+            source="test",
+            from_raw=True,
         )
         assert len(valid) == 2
         assert stats.valid_rows == 2
@@ -392,7 +428,9 @@ class TestValidateRows:
         ]
         with caplog.at_level(logging.ERROR, logger="sibyl.domains.crypto.data.validation"):
             valid, stats = validate_rows(
-                raw, FREDObservation, source="test_high_fail",
+                raw,
+                FREDObservation,
+                source="test_high_fail",
             )
         assert stats.invalid_rows == 2
         assert stats.failure_rate > 0.10
@@ -405,7 +443,9 @@ class TestValidateRows:
         ]
         with caplog.at_level(logging.ERROR, logger="sibyl.domains.crypto.data.validation"):
             valid, stats = validate_rows(
-                raw, FREDObservation, source="test_low_fail",
+                raw,
+                FREDObservation,
+                source="test_low_fail",
             )
         assert stats.invalid_rows == 1
         assert stats.failure_rate < 0.10
@@ -420,7 +460,10 @@ class TestValidateRows:
             [1700086400000, "42500", "44000", "42000", "43500", "2345"],
         ]
         valid, stats = validate_rows(
-            raw, BinanceKline, source="test", from_raw=True,
+            raw,
+            BinanceKline,
+            source="test",
+            from_raw=True,
         )
         assert len(valid) == 2
         assert stats.invalid_rows == 1

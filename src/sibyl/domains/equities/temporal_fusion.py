@@ -46,10 +46,7 @@ _BaseModule = nn.Module if nn is not None else object
 def _check_torch() -> None:
     """Raise ImportError if torch is not available."""
     if torch is None:
-        msg = (
-            "EquitiesTFTModel requires PyTorch. "
-            "Install with: pip install 'sibyl[deep]'"
-        )
+        msg = "EquitiesTFTModel requires PyTorch. Install with: pip install 'sibyl[deep]'"
         raise ImportError(msg)
 
 
@@ -111,9 +108,7 @@ class _GatedResidualNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         super().__init__()
         self.fc1 = nn.Linear(input_dim + context_dim, hidden_dim)
         self.fc2 = nn.Linear(hidden_dim, output_dim * 2)  # *2 for GLU split
-        self.skip = (
-            nn.Linear(input_dim, output_dim) if input_dim != output_dim else None
-        )
+        self.skip = nn.Linear(input_dim, output_dim) if input_dim != output_dim else None
         self.norm = nn.LayerNorm(output_dim)
         self.dropout = nn.Dropout(dropout)
 
@@ -165,7 +160,10 @@ class _TemporalFusionNetwork(_BaseModule):  # type: ignore[valid-type, misc]
 
         # Static context encoder
         self.static_grn = _GatedResidualNetwork(
-            static_dim, hidden_dim, hidden_dim, dropout,
+            static_dim,
+            hidden_dim,
+            hidden_dim,
+            dropout,
         )
 
         # Temporal input projection (conditioned on static context)
@@ -249,9 +247,13 @@ class _TemporalFusionNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         h = self.temporal_grn(temporal, context=ctx_expanded)
         lstm_out, _ = self.lstm(h)
         _, attn_weights = self.attention(
-            lstm_out, lstm_out, lstm_out, average_attn_weights=False,
+            lstm_out,
+            lstm_out,
+            lstm_out,
+            average_attn_weights=False,
         )
-        return attn_weights  # (B, n_heads, L, L)
+        result: torch.Tensor = attn_weights  # (B, n_heads, L, L)
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -335,7 +337,8 @@ class EquitiesTFTModel:
         t_val = torch.nan_to_num(t_val, nan=0.0)
 
         optimizer = torch.optim.Adam(
-            self._net.parameters(), lr=cfg.learning_rate,
+            self._net.parameters(),
+            lr=cfg.learning_rate,
         )
         loss_fn = nn.BCELoss()
 
@@ -424,7 +427,7 @@ class EquitiesTFTModel:
             out = self._net(s, t)
             probs = out.squeeze(-1).cpu().numpy()
 
-        return probs
+        return np.asarray(probs)
 
     def attention_weights(
         self,
@@ -482,9 +485,9 @@ class EquitiesTFTModel:
         meta = json.loads((load_dir / "config.json").read_text())
 
         fitted = meta.pop("fitted", True)
-        config = EquitiesTFTConfig(**{
-            k: v for k, v in meta.items() if k in EquitiesTFTConfig.__dataclass_fields__
-        })
+        config = EquitiesTFTConfig(
+            **{k: v for k, v in meta.items() if k in EquitiesTFTConfig.__dataclass_fields__}
+        )
         model = cls(config=config)
         model._net.load_state_dict(
             torch.load(

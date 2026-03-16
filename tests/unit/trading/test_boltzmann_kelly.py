@@ -14,6 +14,7 @@ from sibyl.trading.boltzmann_kelly import (
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture
 def calculator() -> BoltzmannKellyCalculator:
     return BoltzmannKellyCalculator()
@@ -41,6 +42,7 @@ def heavy_tail_pnl() -> np.ndarray:
 # ---------------------------------------------------------------------------
 # Config tests
 # ---------------------------------------------------------------------------
+
 
 class TestBoltzmannKellyConfig:
     def test_defaults(self) -> None:
@@ -75,6 +77,7 @@ class TestBoltzmannKellyConfig:
 # kelly_fraction tests
 # ---------------------------------------------------------------------------
 
+
 class TestKellyFraction:
     def test_basic(self, calculator: BoltzmannKellyCalculator) -> None:
         # edge=0.10, cost=0.50 → kelly = 0.10 / (1 - 0.50) = 0.20
@@ -108,6 +111,7 @@ class TestKellyFraction:
 # boltzmann_adjustment tests
 # ---------------------------------------------------------------------------
 
+
 class TestBoltzmannAdjustment:
     def test_always_reduces(self, calculator: BoltzmannKellyCalculator) -> None:
         # exp(-1.0 / tail_index) < 1 for any positive temperature
@@ -117,14 +121,16 @@ class TestBoltzmannAdjustment:
             assert adj > 0.0
 
     def test_higher_temperature_more_conservative(
-        self, calculator: BoltzmannKellyCalculator,
+        self,
+        calculator: BoltzmannKellyCalculator,
     ) -> None:
         adj_low = calculator.boltzmann_adjustment(0.20, 0.5, 3.0)
         adj_high = calculator.boltzmann_adjustment(0.20, 3.0, 3.0)
         assert adj_high < adj_low
 
     def test_heavier_tails_more_conservative(
-        self, calculator: BoltzmannKellyCalculator,
+        self,
+        calculator: BoltzmannKellyCalculator,
     ) -> None:
         # Lower tail_index = heavier tails → smaller adjustment
         adj_heavy = calculator.boltzmann_adjustment(0.20, 1.0, 1.5)
@@ -146,9 +152,12 @@ class TestBoltzmannAdjustment:
 # estimate_tail_index tests
 # ---------------------------------------------------------------------------
 
+
 class TestEstimateTailIndex:
     def test_normal_returns_higher_tail(
-        self, calculator: BoltzmannKellyCalculator, normal_pnl: np.ndarray,
+        self,
+        calculator: BoltzmannKellyCalculator,
+        normal_pnl: np.ndarray,
     ) -> None:
         tail = calculator.estimate_tail_index(normal_pnl)
         # Normal distribution has no power-law tail; Hill estimator will
@@ -156,7 +165,9 @@ class TestEstimateTailIndex:
         assert tail > 2.0
 
     def test_heavy_tail_returns_lower_index(
-        self, calculator: BoltzmannKellyCalculator, heavy_tail_pnl: np.ndarray,
+        self,
+        calculator: BoltzmannKellyCalculator,
+        heavy_tail_pnl: np.ndarray,
     ) -> None:
         tail = calculator.estimate_tail_index(heavy_tail_pnl)
         # t(2) has theoretical tail index ~2
@@ -194,9 +205,12 @@ class TestEstimateTailIndex:
 # wealth_entropy tests
 # ---------------------------------------------------------------------------
 
+
 class TestWealthEntropy:
     def test_positive(
-        self, calculator: BoltzmannKellyCalculator, normal_pnl: np.ndarray,
+        self,
+        calculator: BoltzmannKellyCalculator,
+        normal_pnl: np.ndarray,
     ) -> None:
         ent = calculator.wealth_entropy(normal_pnl)
         assert ent > 0.0
@@ -210,7 +224,8 @@ class TestWealthEntropy:
         assert ent == pytest.approx(0.0)
 
     def test_uniform_higher_entropy(
-        self, calculator: BoltzmannKellyCalculator,
+        self,
+        calculator: BoltzmannKellyCalculator,
     ) -> None:
         # More dispersed wealth → higher entropy
         # Constant gains produce linearly growing wealth (1.01, 1.02, ...)
@@ -229,6 +244,7 @@ class TestWealthEntropy:
 # compute (integration) tests
 # ---------------------------------------------------------------------------
 
+
 class TestCompute:
     def test_not_enough_trades(self, calculator: BoltzmannKellyCalculator) -> None:
         short_history = np.array([0.01, 0.02, -0.01])
@@ -238,7 +254,9 @@ class TestCompute:
         assert result.wealth_entropy == 0.0
 
     def test_enough_trades_adjusts(
-        self, calculator: BoltzmannKellyCalculator, normal_pnl: np.ndarray,
+        self,
+        calculator: BoltzmannKellyCalculator,
+        normal_pnl: np.ndarray,
     ) -> None:
         # edge=0.10, cost=0.50 → kelly = 0.10 / 0.50 = 0.20
         result = calculator.compute(0.10, 0.50, normal_pnl)
@@ -256,14 +274,18 @@ class TestCompute:
         assert result.kelly_fraction == result.adjusted_fraction
 
     def test_zero_edge_compute(
-        self, calculator: BoltzmannKellyCalculator, normal_pnl: np.ndarray,
+        self,
+        calculator: BoltzmannKellyCalculator,
+        normal_pnl: np.ndarray,
     ) -> None:
         result = calculator.compute(0.0, 0.50, normal_pnl)
         assert result.kelly_fraction == 0.0
         assert result.adjusted_fraction == 0.0
 
     def test_negative_edge_compute(
-        self, calculator: BoltzmannKellyCalculator, normal_pnl: np.ndarray,
+        self,
+        calculator: BoltzmannKellyCalculator,
+        normal_pnl: np.ndarray,
     ) -> None:
         result = calculator.compute(-0.05, 0.50, normal_pnl)
         assert result.kelly_fraction == 0.0
@@ -289,7 +311,9 @@ class TestCompute:
         assert result.adjusted_fraction <= result.kelly_fraction
 
     def test_result_has_correct_temperature(
-        self, calculator: BoltzmannKellyCalculator, normal_pnl: np.ndarray,
+        self,
+        calculator: BoltzmannKellyCalculator,
+        normal_pnl: np.ndarray,
     ) -> None:
         result = calculator.compute(0.10, 0.50, normal_pnl)
         assert result.temperature == 1.0

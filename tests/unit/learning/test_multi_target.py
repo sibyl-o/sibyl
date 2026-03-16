@@ -36,16 +36,20 @@ def _make_data(
     prob_tr = 1 / (1 + np.exp(-X_tr["f0"].values))
     prob_va = 1 / (1 + np.exp(-X_va["f0"].values))
 
-    y_tr = pd.DataFrame({
-        "home_win": (prob_tr > 0.5).astype(int),
-        "spread": X_tr["f1"].values * 3 + rng.normal(0, 1, n_train),
-        "total": 5 + X_tr["f2"].values * 2 + rng.normal(0, 0.5, n_train),
-    })
-    y_va = pd.DataFrame({
-        "home_win": (prob_va > 0.5).astype(int),
-        "spread": X_va["f1"].values * 3 + rng.normal(0, 1, n_val),
-        "total": 5 + X_va["f2"].values * 2 + rng.normal(0, 0.5, n_val),
-    })
+    y_tr = pd.DataFrame(
+        {
+            "home_win": (prob_tr > 0.5).astype(int),
+            "spread": X_tr["f1"].values * 3 + rng.normal(0, 1, n_train),
+            "total": 5 + X_tr["f2"].values * 2 + rng.normal(0, 0.5, n_train),
+        }
+    )
+    y_va = pd.DataFrame(
+        {
+            "home_win": (prob_va > 0.5).astype(int),
+            "spread": X_va["f1"].values * 3 + rng.normal(0, 1, n_val),
+            "total": 5 + X_va["f2"].values * 2 + rng.normal(0, 0.5, n_val),
+        }
+    )
     return X_tr, y_tr, X_va, y_va
 
 
@@ -107,7 +111,10 @@ class TestMultiTargetTrainer:
         cfg = MultiTargetConfig(compare_strategies=False)
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr, y_tr, X_va, y_va,
+            X_tr,
+            y_tr,
+            X_va,
+            y_va,
             xgb_params={"n_estimators": 10, "max_depth": 3},
             target_types={"home_win": "classification"},
         )
@@ -124,7 +131,10 @@ class TestMultiTargetTrainer:
         cfg = MultiTargetConfig(compare_strategies=True)
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr, y_tr, X_va, y_va,
+            X_tr,
+            y_tr,
+            X_va,
+            y_va,
             xgb_params={"n_estimators": 10, "max_depth": 3},
             target_types={"home_win": "classification"},
         )
@@ -138,7 +148,10 @@ class TestMultiTargetTrainer:
         cfg = MultiTargetConfig(compare_strategies=False)
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr, y_tr, X_va, y_va,
+            X_tr,
+            y_tr,
+            X_va,
+            y_va,
             xgb_params={"n_estimators": 10, "max_depth": 3},
             target_types={"home_win": "classification"},
         )
@@ -154,7 +167,10 @@ class TestMultiTargetTrainer:
         cfg = MultiTargetConfig(compare_strategies=False)
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr, y_tr, X_va, y_va,
+            X_tr,
+            y_tr,
+            X_va,
+            y_va,
             xgb_params={"n_estimators": 10, "max_depth": 3},
         )
         spread_metrics = result.per_target_metrics["spread"]
@@ -169,12 +185,16 @@ class TestMultiTargetTrainer:
         cfg = MultiTargetConfig(compare_strategies=False)
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr, y_tr, X_va, y_va,
+            X_tr,
+            y_tr,
+            X_va,
+            y_va,
             xgb_params={"n_estimators": 10, "max_depth": 3},
             target_types={"home_win": "classification"},
         )
         preds = trainer.predict(
-            result.model, X_va,
+            result.model,
+            X_va,
             target_types={"home_win": "classification"},
             target_names=["home_win", "spread", "total"],
         )
@@ -187,11 +207,15 @@ class TestMultiTargetTrainer:
         cfg = MultiTargetConfig(compare_strategies=False)
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr, y_tr, X_va, y_va,
+            X_tr,
+            y_tr,
+            X_va,
+            y_va,
             xgb_params={"n_estimators": 10, "max_depth": 3},
         )
         preds = trainer.predict(
-            result.model, X_va,
+            result.model,
+            X_va,
             target_names=["home_win", "spread", "total"],
         )
         # Spread can be negative, total > 1 — no sigmoid clamping
@@ -203,7 +227,10 @@ class TestMultiTargetTrainer:
         cfg = MultiTargetConfig(compare_strategies=False)
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr, y_tr, X_va, y_va,
+            X_tr,
+            y_tr,
+            X_va,
+            y_va,
             xgb_params={"n_estimators": 10, "max_depth": 3},
         )
         assert len(result.feature_importances) > 0
@@ -217,7 +244,10 @@ class TestMultiTargetTrainer:
         cfg = MultiTargetConfig(compare_strategies=False)
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr, y_tr, X_va, y_va,
+            X_tr,
+            y_tr,
+            X_va,
+            y_va,
             xgb_params={"n_estimators": 10, "max_depth": 3},
             sample_weights=weights,
         )
@@ -229,7 +259,10 @@ class TestMultiTargetTrainer:
         cfg = MultiTargetConfig(compare_strategies=False)
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr.values, y_tr, X_va.values, y_va,
+            X_tr.values,
+            y_tr,
+            X_va.values,
+            y_va,
             xgb_params={"n_estimators": 10, "max_depth": 3},
         )
         assert result.model is not None
@@ -242,7 +275,10 @@ class TestMultiTargetTrainer:
         cfg = MultiTargetConfig(compare_strategies=False)
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr, y_tr_single, X_va, y_va_single,
+            X_tr,
+            y_tr_single,
+            X_va,
+            y_va_single,
             xgb_params={"n_estimators": 10, "max_depth": 3},
             target_types={"home_win": "classification"},
         )
@@ -257,7 +293,10 @@ class TestMultiTargetTrainer:
         )
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr, y_tr, X_va, y_va,
+            X_tr,
+            y_tr,
+            X_va,
+            y_va,
             xgb_params={"n_estimators": 10, "max_depth": 3},
         )
         # All targets get regression metrics
@@ -273,7 +312,10 @@ class TestMultiTargetTrainer:
         )
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr, y_tr, X_va, y_va,
+            X_tr,
+            y_tr,
+            X_va,
+            y_va,
             xgb_params={"n_estimators": 10, "max_depth": 3},
         )
         assert result.strategy_used == "one_output_per_tree"
@@ -284,7 +326,10 @@ class TestMultiTargetTrainer:
         cfg = MultiTargetConfig(compare_strategies=False)
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr, y_tr, X_va, y_va,
+            X_tr,
+            y_tr,
+            X_va,
+            y_va,
             xgb_params={"n_estimators": 10, "max_depth": 3},
         )
         preds = trainer.predict(result.model, X_va)
@@ -297,12 +342,17 @@ class TestMultiTargetTrainer:
         cfg = MultiTargetConfig(compare_strategies=False)
         trainer = MultiTargetTrainer(cfg)
         result = trainer.train(
-            X_tr, y_tr, X_va, y_va,
+            X_tr,
+            y_tr,
+            X_va,
+            y_va,
             xgb_params={"n_estimators": 10, "max_depth": 3},
             target_types={"home_win": "classification"},
         )
         metrics = trainer.evaluate(
-            result.model, X_va, y_va,
+            result.model,
+            X_va,
+            y_va,
             target_types={"home_win": "classification"},
         )
         assert set(metrics.keys()) == {"home_win", "spread", "total"}

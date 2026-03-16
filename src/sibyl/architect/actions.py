@@ -177,10 +177,12 @@ class ActionCatalog:
         # PortfolioOrchestrator integration — triggers allocation.json rewrite
         # For paper trading, this is informational only
         try:
+            import pandas as pd
+
             from sibyl.trading.portfolio_orchestrator import PortfolioOrchestrator
 
             orchestrator = PortfolioOrchestrator()
-            orchestrator.run()
+            orchestrator.allocate(pd.DataFrame())
             logger.info("Portfolio rebalance completed")
         except Exception:
             logger.warning("Rebalance failed", exc_info=True)

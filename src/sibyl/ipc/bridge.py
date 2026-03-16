@@ -170,9 +170,7 @@ class DXBridge:
                 except FileNotFoundError:
                     pass
                 except OSError as exc:
-                    logger.warning(
-                        "IPC cleanup: error checking %s: %s", entry.name, exc
-                    )
+                    logger.warning("IPC cleanup: error checking %s: %s", entry.name, exc)
         except OSError as exc:
             logger.warning("IPC cleanup: error listing %s: %s", self.base_dir, exc)
         return removed

@@ -272,7 +272,8 @@ class AutoencoderDriftDetector:
     # -- Internal ---------------------------------------------------------
 
     def _forward(
-        self, X: np.ndarray,
+        self,
+        X: np.ndarray,
     ) -> tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]:
         """Forward pass through the autoencoder.
 

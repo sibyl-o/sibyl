@@ -80,13 +80,15 @@ class NHLIngestion:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    _ALLOWED_TABLES = frozenset({
-        "nhl_games",
-        "nhl_standings",
-        "nhl_rosters",
-        "nhl_goalie_stats",
-        "nhl_skater_stats",
-    })
+    _ALLOWED_TABLES = frozenset(
+        {
+            "nhl_games",
+            "nhl_standings",
+            "nhl_rosters",
+            "nhl_goalie_stats",
+            "nhl_skater_stats",
+        }
+    )
 
     def _delete_season(self, table: str, season: int) -> None:
         """Delete all rows for *season* from *table* (idempotent reload).
@@ -95,9 +97,7 @@ class NHLIngestion:
             ValueError: If *table* is not in the whitelist.
         """
         if table not in self._ALLOWED_TABLES:
-            raise ValueError(
-                f"Table {table!r} not in allowed list: {sorted(self._ALLOWED_TABLES)}"
-            )
+            raise ValueError(f"Table {table!r} not in allowed list: {sorted(self._ALLOWED_TABLES)}")
         self._db.execute(f"DELETE FROM {table} WHERE season = %s", (season,))
         logger.debug("Deleted season %d from %s", season, table)
 

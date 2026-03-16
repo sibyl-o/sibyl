@@ -149,14 +149,8 @@ class ActiveExtensionBuilder:
         # budget constraint to hold.
         n_long_pos = sum(1 for w in weights.values() if w > 0)
         n_short_pos = sum(1 for w in weights.values() if w < 0)
-        min_long_cap = (
-            self._config.long_budget / n_long_pos if n_long_pos > 0 else 1.0
-        )
-        min_short_cap = (
-            self._config.short_budget / n_short_pos
-            if n_short_pos > 0
-            else 1.0
-        )
+        min_long_cap = self._config.long_budget / n_long_pos if n_long_pos > 0 else 1.0
+        min_short_cap = self._config.short_budget / n_short_pos if n_short_pos > 0 else 1.0
         effective_cap = max(
             self._config.max_single_weight,
             min_long_cap,
@@ -166,17 +160,12 @@ class ActiveExtensionBuilder:
         for _ in range(10):
             weights = self._clip_single_name(weights, cap=effective_cap)
             weights = self._renormalize(weights)
-            if all(
-                abs(w) <= effective_cap + 1e-12
-                for w in weights.values()
-            ):
+            if all(abs(w) <= effective_cap + 1e-12 for w in weights.values()):
                 break
 
         # Step 3: sector neutrality — adjust tilts while preserving budgets
         if self._config.sector_neutral:
-            weights = self._apply_sector_neutrality(
-                weights, sectors, benchmark_weights
-            )
+            weights = self._apply_sector_neutrality(weights, sectors, benchmark_weights)
             # Re-normalize after sector adjustments
             weights = self._renormalize(weights)
 
@@ -187,13 +176,10 @@ class ActiveExtensionBuilder:
         gross = sum(abs(w) for w in weights.values())
         net = sum(weights.values())
         active_share = self._compute_active_share(weights, benchmark_weights)
-        sector_tilts = self._compute_sector_tilts(
-            weights, sectors, benchmark_weights
-        )
+        sector_tilts = self._compute_sector_tilts(weights, sectors, benchmark_weights)
 
         logger.info(
-            "ActiveExtension: %d long, %d short, gross=%.2f, net=%.4f, "
-            "active_share=%.4f",
+            "ActiveExtension: %d long, %d short, gross=%.2f, net=%.4f, active_share=%.4f",
             len(long_weights),
             len(short_weights),
             gross,
@@ -225,9 +211,7 @@ class ActiveExtensionBuilder:
 
         Returns (long_weights, short_weights) where short weights are negative.
         """
-        sorted_tickers = sorted(
-            scores.items(), key=lambda x: x[1], reverse=True
-        )
+        sorted_tickers = sorted(scores.items(), key=lambda x: x[1], reverse=True)
         n = len(sorted_tickers)
 
         if n == 1:
@@ -259,9 +243,7 @@ class ActiveExtensionBuilder:
         long_weights: dict[str, float] = {}
         if total_shifted > 1e-15:
             for i, (ticker, _) in enumerate(long_tickers):
-                long_weights[ticker] = float(
-                    shifted[i] / total_shifted * self._config.long_budget
-                )
+                long_weights[ticker] = float(shifted[i] / total_shifted * self._config.long_budget)
         else:
             # All scores identical: equal weight
             for ticker, _ in long_tickers:
@@ -304,9 +286,7 @@ class ActiveExtensionBuilder:
                         excess += abs(w) - cap
                         result[t] = -cap
                         any_clipped = True
-                    elif (sign == 1 and 0 < w < cap) or (
-                        sign == -1 and -cap < w < 0
-                    ):
+                    elif (sign == 1 and 0 < w < cap) or (sign == -1 and -cap < w < 0):
                         uncapped.append(t)
 
                 # Redistribute excess proportionally

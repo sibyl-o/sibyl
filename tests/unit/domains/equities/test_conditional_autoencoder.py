@@ -21,6 +21,7 @@ from sibyl.domains.equities.conditional_autoencoder import (  # noqa: E402
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _synthetic_data(
     T: int = 20,
     N: int = 10,
@@ -53,6 +54,7 @@ def _synthetic_data(
 # ===================================================================
 # TestConditionalAEConfig
 # ===================================================================
+
 
 class TestConditionalAEConfig:
     def test_defaults(self):
@@ -99,6 +101,7 @@ class TestConditionalAEConfig:
 # TestCharacteristicNetwork
 # ===================================================================
 
+
 class TestCharacteristicNetwork:
     def test_output_shape(self):
         net = _CharacteristicNetwork(n_characteristics=8, n_factors=5)
@@ -137,6 +140,7 @@ class TestCharacteristicNetwork:
 # TestFactorNetwork
 # ===================================================================
 
+
 class TestFactorNetwork:
     def test_output_shape(self):
         net = _FactorNetwork(n_assets=10, n_factors=5)
@@ -172,6 +176,7 @@ class TestFactorNetwork:
 # ===================================================================
 # TestConditionalAutoencoder
 # ===================================================================
+
 
 class TestConditionalAutoencoder:
     def test_creation_default_config(self):
@@ -372,6 +377,7 @@ class TestConditionalAutoencoder:
 # TestSaveLoad
 # ===================================================================
 
+
 class TestSaveLoad:
     def test_save_creates_files(self, tmp_path):
         chars, rets = _synthetic_data(T=10, N=5, P=4, K=2)
@@ -395,9 +401,7 @@ class TestSaveLoad:
         save_dir = str(tmp_path / "cae_model")
         model.save(save_dir)
 
-        meta = json.loads(
-            (tmp_path / "cae_model" / "config.json").read_text()
-        )
+        meta = json.loads((tmp_path / "cae_model" / "config.json").read_text())
         assert meta["n_factors"] == 3
         assert meta["n_epochs"] == 5
         assert meta["fitted"] is True
@@ -426,9 +430,5 @@ class TestSaveLoad:
         factors_after = loaded.extract_factors(rets)
 
         np.testing.assert_allclose(pred_before, pred_after, atol=1e-6)
-        np.testing.assert_allclose(
-            loadings_before, loadings_after, atol=1e-6
-        )
-        np.testing.assert_allclose(
-            factors_before, factors_after, atol=1e-6
-        )
+        np.testing.assert_allclose(loadings_before, loadings_after, atol=1e-6)
+        np.testing.assert_allclose(factors_before, factors_after, atol=1e-6)

@@ -388,8 +388,7 @@ class TestGroupAwareSplit:
                 in_train = g_indices & train_set
                 in_test = g_indices & test_set
                 assert in_train == g_indices or in_test == g_indices, (
-                    f"Group {g} split across train ({len(in_train)}) "
-                    f"and test ({len(in_test)})"
+                    f"Group {g} split across train ({len(in_train)}) and test ({len(in_test)})"
                 )
 
     def test_group_temporal_ordering(self):
@@ -451,9 +450,7 @@ class TestGroupAwareSplit:
         """Groups can have different numbers of samples."""
         # Group A: 10 samples, Group B: 2, Group C: 3, Group D: 5
         timestamps = np.arange(20, dtype=np.float64)
-        groups = np.array(
-            ["A"] * 10 + ["B"] * 2 + ["C"] * 3 + ["D"] * 5
-        )
+        groups = np.array(["A"] * 10 + ["B"] * 2 + ["C"] * 3 + ["D"] * 5)
         s = CPCVSplitter(n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.0)
         splits = s.split(timestamps, groups=groups)
         assert len(splits) == 4
@@ -467,9 +464,7 @@ class TestGroupAwareSplit:
     def test_string_group_labels(self):
         """Group labels can be strings (e.g., game_id, event_slug)."""
         timestamps = np.arange(15, dtype=np.float64)
-        groups = np.array(
-            ["game_001"] * 5 + ["game_002"] * 5 + ["game_003"] * 5
-        )
+        groups = np.array(["game_001"] * 5 + ["game_002"] * 5 + ["game_003"] * 5)
         s = CPCVSplitter(n_groups=3, n_test_groups=1, purge_window=0, embargo_pct=0.0)
         splits = s.split(timestamps, groups=groups)
         assert len(splits) == 3
@@ -523,9 +518,7 @@ class TestGroupPurgeEmbargo:
         groups = np.array(["A"] * 5 + ["B"] * 5 + ["C"] * 5 + ["D"] * 5)
 
         # Large embargo (10%) on 20 samples = 2 samples
-        s = CPCVSplitter(
-            n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.10
-        )
+        s = CPCVSplitter(n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.10)
         splits = s.split(timestamps, groups=groups)
 
         # When test is block 0 (group A, indices 0-4), embargo zone includes
@@ -533,9 +526,7 @@ class TestGroupPurgeEmbargo:
         # in the embargo zone, so ALL of group B should be excluded.
         a_test_split = [sp for sp in splits if sp.test_groups == (0,)][0]
         train_groups_in_split = set(groups[a_test_split.train_indices])
-        assert "B" not in train_groups_in_split, (
-            "Group B should be entirely excluded by embargo"
-        )
+        assert "B" not in train_groups_in_split, "Group B should be entirely excluded by embargo"
         # Groups C and D should still be present
         assert "C" in train_groups_in_split
         assert "D" in train_groups_in_split
@@ -546,9 +537,7 @@ class TestGroupPurgeEmbargo:
         groups = np.array(["A"] * 5 + ["B"] * 5 + ["C"] * 5 + ["D"] * 5)
 
         # purge_window=3 around test boundary
-        s = CPCVSplitter(
-            n_groups=4, n_test_groups=1, purge_window=3, embargo_pct=0.0
-        )
+        s = CPCVSplitter(n_groups=4, n_test_groups=1, purge_window=3, embargo_pct=0.0)
         splits = s.split(timestamps, groups=groups)
 
         # When test is block 0 (group A, indices 0-4), purge removes
@@ -564,12 +553,8 @@ class TestGroupPurgeEmbargo:
         timestamps = np.arange(20, dtype=np.float64)
         groups = np.array(["A"] * 5 + ["B"] * 5 + ["C"] * 5 + ["D"] * 5)
 
-        s_no_groups = CPCVSplitter(
-            n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.10
-        )
-        s_groups = CPCVSplitter(
-            n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.10
-        )
+        s_no_groups = CPCVSplitter(n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.10)
+        s_groups = CPCVSplitter(n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.10)
 
         splits_no = s_no_groups.split(timestamps)
         splits_yes = s_groups.split(timestamps, groups=groups)
@@ -583,9 +568,7 @@ class TestGroupPurgeEmbargo:
         timestamps = np.arange(20, dtype=np.float64)
         groups = np.array(["A"] * 5 + ["B"] * 5 + ["C"] * 5 + ["D"] * 5)
 
-        s = CPCVSplitter(
-            n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.0
-        )
+        s = CPCVSplitter(n_groups=4, n_test_groups=1, purge_window=0, embargo_pct=0.0)
         splits = s.split(timestamps, groups=groups)
 
         for sp in splits:
@@ -609,9 +592,7 @@ class TestGroupAwareEvaluate:
         y = (rng.rand(n) > 0.5).astype(int)
         groups = np.array([f"g{i // 5}" for i in range(n)])  # 6 groups of 5
 
-        s = CPCVSplitter(
-            n_groups=3, n_test_groups=1, purge_window=0, embargo_pct=0.0
-        )
+        s = CPCVSplitter(n_groups=3, n_test_groups=1, purge_window=0, embargo_pct=0.0)
         result = s.evaluate(timestamps, X, y, _SimpleModel, groups=groups)
         assert isinstance(result, CPCVResult)
         assert result.n_splits == 3

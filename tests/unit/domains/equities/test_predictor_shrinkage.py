@@ -214,16 +214,12 @@ class TestGetEffectiveWeights:
         assert weights["custom_signal"] == pytest.approx(0.6)
 
     def test_mixed_weights(self):
-        weights = self.applier.get_effective_weights(
-            ["dividend_yield", "magic_number"]
-        )
+        weights = self.applier.get_effective_weights(["dividend_yield", "magic_number"])
         assert weights["dividend_yield"] == pytest.approx(1.0)
         assert weights["magic_number"] == pytest.approx(0.6)
 
     def test_custom_config_weights(self):
-        cfg = PredictorShrinkageConfig(
-            peer_reviewed_shrink=0.9, data_mined_shrink=0.4
-        )
+        cfg = PredictorShrinkageConfig(peer_reviewed_shrink=0.9, data_mined_shrink=0.4)
         applier = PredictorShrinkageApplier(config=cfg)
         weights = applier.get_effective_weights(["roe", "xyz"])
         assert weights["roe"] == pytest.approx(0.9)

@@ -130,9 +130,7 @@ class TestGenerate:
         assert all(s.scenario_type == "historical" for s in scenarios)
 
     def test_tail_method(self, returns_3x5: np.ndarray):
-        gen = StressScenarioGenerator(
-            StressConfig(generator="tail", tail_percentile=0.05)
-        )
+        gen = StressScenarioGenerator(StressConfig(generator="tail", tail_percentile=0.05))
         scenarios = gen.generate(returns_3x5, ["A", "B", "C"])
         assert len(scenarios) > 0
         assert all(s.scenario_type == "tail" for s in scenarios)
@@ -325,9 +323,7 @@ class TestStressCorrelation:
 class TestPortfolioImpact:
     def test_finite_values(self, returns_3x5: np.ndarray, gen: StressScenarioGenerator):
         scenarios = gen.copula_scenarios(returns_3x5, n=100)
-        impact = gen.portfolio_impact(
-            scenarios, {"A": 0.5, "B": 0.3, "C": 0.2}
-        )
+        impact = gen.portfolio_impact(scenarios, {"A": 0.5, "B": 0.3, "C": 0.2})
         for key in ("worst_case", "expected_shortfall", "var_95", "mean_loss"):
             assert key in impact
             assert np.isfinite(impact[key])
@@ -341,16 +337,12 @@ class TestPortfolioImpact:
 
     def test_worst_case_le_var95(self, returns_3x5: np.ndarray, gen: StressScenarioGenerator):
         scenarios = gen.copula_scenarios(returns_3x5, n=200)
-        impact = gen.portfolio_impact(
-            scenarios, {"A": 0.4, "B": 0.4, "C": 0.2}
-        )
+        impact = gen.portfolio_impact(scenarios, {"A": 0.4, "B": 0.4, "C": 0.2})
         assert impact["worst_case"] <= impact["var_95"]
 
     def test_expected_shortfall_le_var95(
         self, returns_3x5: np.ndarray, gen: StressScenarioGenerator
     ):
         scenarios = gen.copula_scenarios(returns_3x5, n=200)
-        impact = gen.portfolio_impact(
-            scenarios, {"A": 0.4, "B": 0.4, "C": 0.2}
-        )
+        impact = gen.portfolio_impact(scenarios, {"A": 0.4, "B": 0.4, "C": 0.2})
         assert impact["expected_shortfall"] <= impact["var_95"] + 1e-10

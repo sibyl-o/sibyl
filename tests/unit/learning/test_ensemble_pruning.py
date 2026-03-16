@@ -120,9 +120,7 @@ class TestPrune:
             ExpertProfile(name="b", latency_ms=20.0, accuracy=0.85),
             ExpertProfile(name="c", latency_ms=15.0, accuracy=0.88),
         ]
-        pruner = HardwareAwareEnsemblePruner(
-            EnsemblePruningConfig(latency_budget_ms=100.0)
-        )
+        pruner = HardwareAwareEnsemblePruner(EnsemblePruningConfig(latency_budget_ms=100.0))
         result = pruner.prune(experts)
         assert len(result.kept_experts) == 3
         assert result.dropped_experts == []
@@ -169,9 +167,7 @@ class TestPrune:
             ExpertProfile(name="b", latency_ms=2.0, accuracy=0.85),
             ExpertProfile(name="c", latency_ms=3.0, accuracy=0.80),
         ]
-        pruner = HardwareAwareEnsemblePruner(
-            EnsemblePruningConfig(latency_budget_ms=100.0)
-        )
+        pruner = HardwareAwareEnsemblePruner(EnsemblePruningConfig(latency_budget_ms=100.0))
         result = pruner.prune(experts)
         assert len(result.kept_experts) == 3
         assert result.dropped_experts == []
@@ -184,9 +180,7 @@ class TestPrune:
 
 class TestProfileExpert:
     def test_timing_works(self):
-        pruner = HardwareAwareEnsemblePruner(
-            EnsemblePruningConfig(profiling_samples=5)
-        )
+        pruner = HardwareAwareEnsemblePruner(EnsemblePruningConfig(profiling_samples=5))
         X = np.random.default_rng(42).standard_normal((10, 3))
 
         def fast_fn(x: np.ndarray) -> np.ndarray:
@@ -199,9 +193,7 @@ class TestProfileExpert:
         assert len(profile.predictions) == 10
 
     def test_fast_function(self):
-        pruner = HardwareAwareEnsemblePruner(
-            EnsemblePruningConfig(profiling_samples=10)
-        )
+        pruner = HardwareAwareEnsemblePruner(EnsemblePruningConfig(profiling_samples=10))
         X = np.ones((5, 2))
 
         profile = pruner.profile_expert(lambda x: x.sum(axis=1), X, name="sum")
@@ -209,9 +201,7 @@ class TestProfileExpert:
         assert profile.latency_ms < 100.0
 
     def test_slow_function(self):
-        pruner = HardwareAwareEnsemblePruner(
-            EnsemblePruningConfig(profiling_samples=3)
-        )
+        pruner = HardwareAwareEnsemblePruner(EnsemblePruningConfig(profiling_samples=3))
         X = np.ones((5, 2))
 
         def slow_fn(x: np.ndarray) -> np.ndarray:
@@ -230,18 +220,14 @@ class TestProfileExpert:
 
 class TestValueScore:
     def test_high_accuracy_fast_is_high(self):
-        pruner = HardwareAwareEnsemblePruner(
-            EnsemblePruningConfig(latency_budget_ms=100.0)
-        )
+        pruner = HardwareAwareEnsemblePruner(EnsemblePruningConfig(latency_budget_ms=100.0))
         profile = ExpertProfile(name="good", latency_ms=5.0, accuracy=0.95)
         score = pruner._compute_value_score(profile)
         # 0.7*0.95 - 0.3*(5/100) = 0.665 - 0.015 = 0.65
         assert score == pytest.approx(0.65, abs=1e-6)
 
     def test_low_accuracy_slow_is_low(self):
-        pruner = HardwareAwareEnsemblePruner(
-            EnsemblePruningConfig(latency_budget_ms=100.0)
-        )
+        pruner = HardwareAwareEnsemblePruner(EnsemblePruningConfig(latency_budget_ms=100.0))
         profile = ExpertProfile(name="bad", latency_ms=90.0, accuracy=0.50)
         score = pruner._compute_value_score(profile)
         # 0.7*0.50 - 0.3*(90/100) = 0.35 - 0.27 = 0.08
@@ -299,12 +285,24 @@ class TestEnsembleAccuracy:
         pruner = HardwareAwareEnsemblePruner()
         y_val = np.array([1, 0, 1, 0, 1])
         experts = [
-            ExpertProfile(name="a", latency_ms=1.0, accuracy=0.0,
-                          predictions=np.array([0.9, 0.1, 0.8, 0.2, 0.7])),
-            ExpertProfile(name="b", latency_ms=1.0, accuracy=0.0,
-                          predictions=np.array([0.8, 0.3, 0.9, 0.1, 0.6])),
-            ExpertProfile(name="c", latency_ms=1.0, accuracy=0.0,
-                          predictions=np.array([0.7, 0.2, 0.6, 0.4, 0.8])),
+            ExpertProfile(
+                name="a",
+                latency_ms=1.0,
+                accuracy=0.0,
+                predictions=np.array([0.9, 0.1, 0.8, 0.2, 0.7]),
+            ),
+            ExpertProfile(
+                name="b",
+                latency_ms=1.0,
+                accuracy=0.0,
+                predictions=np.array([0.8, 0.3, 0.9, 0.1, 0.6]),
+            ),
+            ExpertProfile(
+                name="c",
+                latency_ms=1.0,
+                accuracy=0.0,
+                predictions=np.array([0.7, 0.2, 0.6, 0.4, 0.8]),
+            ),
         ]
         acc = pruner._compute_ensemble_accuracy(experts, y_val)
         # Majority vote: all predict [1, 0, 1, 0, 1] → 100% accuracy
@@ -323,8 +321,9 @@ class TestEnsembleAccuracy:
         """If only some experts have predictions, fall back to mean."""
         pruner = HardwareAwareEnsemblePruner()
         experts = [
-            ExpertProfile(name="a", latency_ms=1.0, accuracy=0.80,
-                          predictions=np.array([0.9, 0.1])),
+            ExpertProfile(
+                name="a", latency_ms=1.0, accuracy=0.80, predictions=np.array([0.9, 0.1])
+            ),
             ExpertProfile(name="b", latency_ms=1.0, accuracy=0.90),
         ]
         acc = pruner._compute_ensemble_accuracy(experts, y_val=np.array([1, 0]))
@@ -393,9 +392,7 @@ class TestEdgeCases:
             ExpertProfile(name="a", latency_ms=5.0, accuracy=0.90),
             ExpertProfile(name="b", latency_ms=10.0, accuracy=0.85),
         ]
-        pruner = HardwareAwareEnsemblePruner(
-            EnsemblePruningConfig(latency_budget_ms=100.0)
-        )
+        pruner = HardwareAwareEnsemblePruner(EnsemblePruningConfig(latency_budget_ms=100.0))
         result = pruner.prune(experts)
         assert len(result.kept_profiles) == 2
         assert result.kept_profiles[0].name in ("a", "b")

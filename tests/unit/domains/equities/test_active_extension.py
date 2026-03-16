@@ -26,9 +26,7 @@ class TestActiveExtensionConfig:
         assert cfg.tracking_error_target == 0.03
 
     def test_custom_values(self):
-        cfg = ActiveExtensionConfig(
-            long_budget=1.50, short_budget=0.50, max_single_weight=0.10
-        )
+        cfg = ActiveExtensionConfig(long_budget=1.50, short_budget=0.50, max_single_weight=0.10)
         assert cfg.long_budget == 1.50
         assert cfg.short_budget == 0.50
         assert cfg.max_single_weight == 0.10
@@ -293,9 +291,7 @@ class TestBenchmarkFallback:
 
 class TestEdgeCases:
     def test_two_stocks(self):
-        builder = ActiveExtensionBuilder(
-            ActiveExtensionConfig(sector_neutral=False)
-        )
+        builder = ActiveExtensionBuilder(ActiveExtensionConfig(sector_neutral=False))
         result = builder.construct(
             alpha_scores={"A": 10.0, "B": 1.0},
             sectors={"A": "Tech", "B": "Health"},

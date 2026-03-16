@@ -456,9 +456,7 @@ totally_fake_key = true
         config_path.write_bytes(toml_content)
 
         runner = CliRunner()
-        result = runner.invoke(
-            app, ["config", "validate", "-c", str(config_path), "--strict"]
-        )
+        result = runner.invoke(app, ["config", "validate", "-c", str(config_path), "--strict"])
         assert result.exit_code == 1
         assert "totally_fake_key" in result.output
 

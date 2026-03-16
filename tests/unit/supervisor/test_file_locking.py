@@ -88,9 +88,7 @@ class TestLockedState:
                 with locked_state(state_path) as s:
                     # Read-modify-write: increment trade count in refit_history
                     current = len(s.refit_history)
-                    s.refit_history.append(
-                        {"thread": thread_id, "seq": current}
-                    )
+                    s.refit_history.append({"thread": thread_id, "seq": current})
             results.append(thread_id)
 
         t1 = threading.Thread(target=increment, args=(1,))
@@ -162,9 +160,7 @@ class TestStaleRetrainingExpiry:
     def test_no_expiry_by_default(self, tmp_path):
         """Without expire_stale_retraining, old locks are not cleared."""
         state_path = tmp_path / "state.json"
-        old_time = (
-            datetime.now(UTC) - timedelta(hours=STALE_RETRAINING_HOURS + 1)
-        ).isoformat()
+        old_time = (datetime.now(UTC) - timedelta(hours=STALE_RETRAINING_HOURS + 1)).isoformat()
         self._make_state_with_active_retraining(state_path, old_time)
 
         with locked_state(state_path) as s:
@@ -174,9 +170,7 @@ class TestStaleRetrainingExpiry:
     def test_expires_old_retraining(self, tmp_path):
         """Stale locks older than STALE_RETRAINING_HOURS are cleared."""
         state_path = tmp_path / "state.json"
-        old_time = (
-            datetime.now(UTC) - timedelta(hours=STALE_RETRAINING_HOURS + 1)
-        ).isoformat()
+        old_time = (datetime.now(UTC) - timedelta(hours=STALE_RETRAINING_HOURS + 1)).isoformat()
         self._make_state_with_active_retraining(state_path, old_time)
 
         with locked_state(state_path, expire_stale_retraining=True) as s:
@@ -185,9 +179,7 @@ class TestStaleRetrainingExpiry:
     def test_preserves_fresh_retraining(self, tmp_path):
         """Recent active_retraining is NOT expired."""
         state_path = tmp_path / "state.json"
-        recent_time = (
-            datetime.now(UTC) - timedelta(hours=1)
-        ).isoformat()
+        recent_time = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
         self._make_state_with_active_retraining(state_path, recent_time)
 
         with locked_state(state_path, expire_stale_retraining=True) as s:
@@ -197,9 +189,7 @@ class TestStaleRetrainingExpiry:
     def test_expires_unparseable_timestamp(self, tmp_path):
         """Bad started_at timestamp is treated as stale."""
         state_path = tmp_path / "state.json"
-        self._make_state_with_active_retraining(
-            state_path, "not-a-timestamp"
-        )
+        self._make_state_with_active_retraining(state_path, "not-a-timestamp")
 
         with locked_state(state_path, expire_stale_retraining=True) as s:
             assert s.active_retraining is None

@@ -759,8 +759,7 @@ class LoBoostConformalPredictor:
 
         self._fitted = True
         logger.info(
-            "LoBoost fitted: n=%d, resolution=%d (eff=%d), groups=%d/%d, "
-            "global_q=%.4f, alpha=%.3f",
+            "LoBoost fitted: n=%d, resolution=%d (eff=%d), groups=%d/%d, global_q=%.4f, alpha=%.3f",
             n_total,
             self._resolution,
             effective_resolution,

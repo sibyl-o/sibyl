@@ -52,8 +52,7 @@ def _check_torch() -> None:
     """Raise RuntimeError if PyTorch is not available."""
     if torch is None:
         raise RuntimeError(
-            "TokenizedTransformerPipeline requires PyTorch. "
-            "Install with: pip install 'sibyl[deep]'"
+            "TokenizedTransformerPipeline requires PyTorch. Install with: pip install 'sibyl[deep]'"
         )
 
 
@@ -238,9 +237,7 @@ class TokenizedTransformerPipeline:
         """
         _check_torch()
         if not self._fitted:
-            raise RuntimeError(
-                "Pipeline not fitted. Call fit() first."
-            )
+            raise RuntimeError("Pipeline not fitted. Call fit() first.")
 
         X = np.asarray(X, dtype=np.float64)
         if X.ndim == 1:
@@ -396,7 +393,7 @@ class TokenizedTransformerPipeline:
         model.eval()
         with torch.no_grad():
             final_logits = model(tok_tensor).squeeze(-1).numpy()
-        return final_logits
+        return np.asarray(final_logits)
 
     def _forward_logits(self, tokens: np.ndarray) -> np.ndarray:
         """Run forward pass and return raw logits."""
@@ -407,7 +404,7 @@ class TokenizedTransformerPipeline:
         tok_tensor = torch.from_numpy(tokens.astype(np.int64))
         with torch.no_grad():
             logits = model(tok_tensor).squeeze(-1).numpy()
-        return logits
+        return np.asarray(logits)
 
     # ------------------------------------------------------------------
     # Calibration

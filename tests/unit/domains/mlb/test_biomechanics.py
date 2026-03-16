@@ -19,6 +19,7 @@ from sibyl.domains.mlb.features.biomechanics import (
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture()
 def calc() -> BiomechanicsCalculator:
     return BiomechanicsCalculator()
@@ -39,20 +40,23 @@ def _make_statcast(
 ) -> pd.DataFrame:
     """Create a synthetic Statcast-style DataFrame."""
     pitch_labels = ["FF", "SL", "CH", "CU", "SI"][:n_pitch_types]
-    return pd.DataFrame({
-        "pitcher": [pitcher_id] * n,
-        "release_pos_x": rng.normal(-1.5, release_x_spread, n),
-        "release_pos_z": rng.normal(5.8, 0.05, n),
-        "release_speed": rng.normal(93.0, 2.0, n),
-        "release_spin_rate": rng.normal(2300.0, 200.0, n),
-        "spin_axis": rng.uniform(100, 260, n),
-        "pitch_type": rng.choice(pitch_labels, n).tolist(),
-    })
+    return pd.DataFrame(
+        {
+            "pitcher": [pitcher_id] * n,
+            "release_pos_x": rng.normal(-1.5, release_x_spread, n),
+            "release_pos_z": rng.normal(5.8, 0.05, n),
+            "release_speed": rng.normal(93.0, 2.0, n),
+            "release_spin_rate": rng.normal(2300.0, 200.0, n),
+            "spin_axis": rng.uniform(100, 260, n),
+            "pitch_type": rng.choice(pitch_labels, n).tolist(),
+        }
+    )
 
 
 # ---------------------------------------------------------------------------
 # TestBiomechanicsConfig
 # ---------------------------------------------------------------------------
+
 
 class TestBiomechanicsConfig:
     def test_defaults(self):
@@ -70,6 +74,7 @@ class TestBiomechanicsConfig:
 # ---------------------------------------------------------------------------
 # TestPitchProfile
 # ---------------------------------------------------------------------------
+
 
 class TestPitchProfile:
     def test_creation(self):
@@ -89,6 +94,7 @@ class TestPitchProfile:
 # ---------------------------------------------------------------------------
 # TestComputeReleaseClusters
 # ---------------------------------------------------------------------------
+
 
 class TestComputeReleaseClusters:
     def test_basic_clustering(self, rng):
@@ -128,6 +134,7 @@ class TestComputeReleaseClusters:
 # TestReleasePointEntropy
 # ---------------------------------------------------------------------------
 
+
 class TestReleasePointEntropy:
     def test_uniform_distribution_max_entropy(self, calc):
         """Uniform distribution across k clusters has entropy = log(k)."""
@@ -150,6 +157,7 @@ class TestReleasePointEntropy:
 # ---------------------------------------------------------------------------
 # TestVelocityTrend
 # ---------------------------------------------------------------------------
+
 
 class TestVelocityTrend:
     def test_increasing_velocity(self, calc):
@@ -180,6 +188,7 @@ class TestVelocityTrend:
 # TestSpinAxisConsistency
 # ---------------------------------------------------------------------------
 
+
 class TestSpinAxisConsistency:
     def test_all_same_angle(self, calc):
         """All pitches with identical spin axis -> consistency = 1."""
@@ -207,6 +216,7 @@ class TestSpinAxisConsistency:
 # TestPitchMixEntropy
 # ---------------------------------------------------------------------------
 
+
 class TestPitchMixEntropy:
     def test_single_pitch_type(self, calc):
         """Only fastballs -> entropy = 0."""
@@ -233,6 +243,7 @@ class TestPitchMixEntropy:
 # TestTunnelingScore
 # ---------------------------------------------------------------------------
 
+
 class TestTunnelingScore:
     def test_same_release_all_types(self, calc):
         """All pitch types from same release point -> perfect tunneling."""
@@ -244,10 +255,12 @@ class TestTunnelingScore:
     def test_separate_clusters_poor_tunneling(self, calc, rng):
         """Each pitch type from a different release point -> low tunneling."""
         n_per = 50
-        points = np.vstack([
-            rng.normal([0, 0], 0.01, (n_per, 2)),
-            rng.normal([10, 10], 0.01, (n_per, 2)),
-        ])
+        points = np.vstack(
+            [
+                rng.normal([0, 0], 0.01, (n_per, 2)),
+                rng.normal([10, 10], 0.01, (n_per, 2)),
+            ]
+        )
         types = ["FF"] * n_per + ["CU"] * n_per
         score = calc.tunneling_score(points, types)
         assert score < 0.1  # Very low tunneling
@@ -268,6 +281,7 @@ class TestTunnelingScore:
 # ---------------------------------------------------------------------------
 # TestExtractFeatures
 # ---------------------------------------------------------------------------
+
 
 class TestExtractFeatures:
     def test_synthetic_statcast_all_keys(self, calc, rng):

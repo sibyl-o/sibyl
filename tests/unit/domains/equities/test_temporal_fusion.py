@@ -124,8 +124,12 @@ class TestTemporalFusionNetwork:
 
     def test_forward_shape(self) -> None:
         net = _TemporalFusionNetwork(
-            static_dim=11, temporal_dim=20, hidden_dim=32,
-            n_heads=4, n_temporal_layers=1, dropout=0.0,
+            static_dim=11,
+            temporal_dim=20,
+            hidden_dim=32,
+            n_heads=4,
+            n_temporal_layers=1,
+            dropout=0.0,
         )
         s = torch.randn(4, 11)
         t = torch.randn(4, 10, 20)
@@ -134,8 +138,12 @@ class TestTemporalFusionNetwork:
 
     def test_attention_weights_shape(self) -> None:
         net = _TemporalFusionNetwork(
-            static_dim=5, temporal_dim=8, hidden_dim=16,
-            n_heads=2, n_temporal_layers=1, dropout=0.0,
+            static_dim=5,
+            temporal_dim=8,
+            hidden_dim=16,
+            n_heads=2,
+            n_temporal_layers=1,
+            dropout=0.0,
         )
         s = torch.randn(3, 5)
         t = torch.randn(3, 7, 8)
@@ -145,8 +153,12 @@ class TestTemporalFusionNetwork:
     def test_output_range(self) -> None:
         """Output should be in [0, 1] (sigmoid head)."""
         net = _TemporalFusionNetwork(
-            static_dim=5, temporal_dim=8, hidden_dim=16,
-            n_heads=2, n_temporal_layers=1, dropout=0.0,
+            static_dim=5,
+            temporal_dim=8,
+            hidden_dim=16,
+            n_heads=2,
+            n_temporal_layers=1,
+            dropout=0.0,
         )
         net.eval()
         s = torch.randn(10, 5)
@@ -241,7 +253,8 @@ class TestEquitiesTFTModel:
         assert w.shape == (5, 2, 10, 10)  # (N, n_heads, L, L)
 
     def test_attention_weights_single_sample(
-        self, small_config: EquitiesTFTConfig,
+        self,
+        small_config: EquitiesTFTConfig,
     ) -> None:
         s, t, y = _make_data(40, static_dim=5, temporal_dim=8, seq_length=10)
         model = EquitiesTFTModel(config=small_config)
@@ -250,7 +263,9 @@ class TestEquitiesTFTModel:
         assert w.shape == (1, 2, 10, 10)
 
     def test_save_load_roundtrip(
-        self, small_config: EquitiesTFTConfig, tmp_path: Path,
+        self,
+        small_config: EquitiesTFTConfig,
+        tmp_path: Path,
     ) -> None:
         s, t, y = _make_data(40, static_dim=5, temporal_dim=8, seq_length=10)
         model = EquitiesTFTModel(config=small_config)
@@ -274,7 +289,9 @@ class TestEquitiesTFTModel:
         np.testing.assert_allclose(p1, p2, atol=1e-6)
 
     def test_save_config_json_contents(
-        self, small_config: EquitiesTFTConfig, tmp_path: Path,
+        self,
+        small_config: EquitiesTFTConfig,
+        tmp_path: Path,
     ) -> None:
         model = EquitiesTFTModel(config=small_config)
         s, t, y = _make_data(40, static_dim=5, temporal_dim=8, seq_length=10)

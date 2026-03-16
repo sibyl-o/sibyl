@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import structlog
 
@@ -92,12 +93,13 @@ class ICLVolForecaster:
 
     def __init__(self, config: ICLVolConfig | None = None) -> None:
         self.config = config or ICLVolConfig()
+        self._client: Any = None
         try:
             import anthropic
 
             self._client = anthropic.Anthropic()
         except ImportError:
-            self._client = None
+            pass
 
     # -- Public API ---------------------------------------------------------
 
@@ -140,7 +142,8 @@ class ICLVolForecaster:
             messages=[{"role": "user", "content": prompt}],
         )
 
-        response_text = response.content[0].text
+        text_blocks = [b for b in response.content if hasattr(b, "text")]
+        response_text = text_blocks[0].text if text_blocks else ""
         prediction = self.parse_response(response_text)
         prediction.n_examples_used = len(examples)
         return prediction
@@ -202,8 +205,7 @@ class ICLVolForecaster:
             return list(example_bank)
 
         scored = [
-            (self._feature_distance(current_features, ex.features), ex)
-            for ex in example_bank
+            (self._feature_distance(current_features, ex.features), ex) for ex in example_bank
         ]
         scored.sort(key=lambda t: t[0])
         return [ex for _, ex in scored[:n]]
@@ -257,9 +259,7 @@ class ICLVolForecaster:
 
     # -- Internal -----------------------------------------------------------
 
-    def _feature_distance(
-        self, a: dict[str, float], b: dict[str, float]
-    ) -> float:
+    def _feature_distance(self, a: dict[str, float], b: dict[str, float]) -> float:
         """Euclidean distance on shared feature keys."""
         shared = set(a.keys()) & set(b.keys())
         if not shared:
@@ -271,9 +271,7 @@ class ICLVolForecaster:
         n_labels = len(self.config.regime_labels)
         return ICLVolPrediction(
             predicted_regime="normal",
-            regime_probabilities={
-                k: 1.0 / n_labels for k in self.config.regime_labels
-            },
+            regime_probabilities={k: 1.0 / n_labels for k in self.config.regime_labels},
             vol_forecast=0.2,
             confidence=0.0,
             reasoning="",

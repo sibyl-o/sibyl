@@ -495,9 +495,7 @@ class TestTemporalTierEnforcement:
         """Without temporal_tiers, results should be identical."""
         X, y = _make_causal_data()
         sel_no_tier = CausalFeatureSelector(CausalSelectorConfig(alpha=0.05))
-        sel_with_none = CausalFeatureSelector(
-            CausalSelectorConfig(alpha=0.05, temporal_tiers=None)
-        )
+        sel_with_none = CausalFeatureSelector(CausalSelectorConfig(alpha=0.05, temporal_tiers=None))
         r1 = sel_no_tier.select(X, y)
         r2 = sel_with_none.select(X, y)
         assert r1.causal_features == r2.causal_features
@@ -519,9 +517,7 @@ class TestTemporalTierEnforcement:
             feature_tiers={"macro": 0, "intraday": 2},
             target_tier=3,
         )
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers))
         result = selector.select(X, y)
 
         # Both should still be causal to target (tier 0→3 and 2→3 are valid)
@@ -545,9 +541,7 @@ class TestTemporalTierEnforcement:
             feature_tiers={"cause": 1, "noise": 1},
             target_tier=3,
         )
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers))
         result = selector.select(X, y)
 
         # No directed edge FROM target to any feature
@@ -570,9 +564,7 @@ class TestTemporalTierEnforcement:
             feature_tiers={"x1": 1, "x2": 1},  # same tier
             target_tier=3,
         )
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers))
         result = selector.select(X, y)
         # Should not crash; features in same tier can have edges either way
         assert isinstance(result, CausalResult)
@@ -585,9 +577,7 @@ class TestTemporalTierEnforcement:
             default_tier=1,
             target_tier=3,
         )
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers))
         result = selector.select(X, y)
         # Should work fine with default tier assignment
         assert isinstance(result, CausalResult)
@@ -607,9 +597,7 @@ class TestTemporalTierEnforcement:
             feature_tiers={"macro": 0},
             target_tier=3,
         )
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers))
         result = selector.select(X, y)
         # Tier 0 → tier 3 is valid (low → high)
         assert "macro" in result.causal_features
@@ -629,9 +617,7 @@ class TestTemporalTierEnforcement:
             feature_tiers={"slow": 0, "fast": 2},
             target_tier=3,
         )
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers))
         result = selector.select(X, y)
 
         # Verify no tier violation in directed edges
@@ -656,24 +642,30 @@ class TestTemporalTierEnforcement:
         intra2 = rng.standard_normal(n)
         target = macro1 + daily1 + intra1 + rng.standard_normal(n) * 0.1
 
-        X = pd.DataFrame({
-            "macro1": macro1, "macro2": macro2,
-            "daily1": daily1, "daily2": daily2,
-            "intra1": intra1, "intra2": intra2,
-        })
+        X = pd.DataFrame(
+            {
+                "macro1": macro1,
+                "macro2": macro2,
+                "daily1": daily1,
+                "daily2": daily2,
+                "intra1": intra1,
+                "intra2": intra2,
+            }
+        )
         y = pd.Series(target, name="target")
 
         tiers = TemporalTierConfig(
             feature_tiers={
-                "macro1": 0, "macro2": 0,
-                "daily1": 1, "daily2": 1,
-                "intra1": 2, "intra2": 2,
+                "macro1": 0,
+                "macro2": 0,
+                "daily1": 1,
+                "daily2": 1,
+                "intra1": 2,
+                "intra2": 2,
             },
             target_tier=3,
         )
-        selector = CausalFeatureSelector(
-            CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers)
-        )
+        selector = CausalFeatureSelector(CausalSelectorConfig(alpha=0.05, temporal_tiers=tiers))
         result = selector.select(X, y)
         assert isinstance(result, CausalResult)
         # No tier violations
@@ -690,9 +682,7 @@ class TestTemporalTierEnforcement:
         """Config with temporal_tiers=None should work identically to no config."""
         X, y = _make_causal_data()
         sel_default = CausalFeatureSelector()
-        sel_none = CausalFeatureSelector(
-            CausalSelectorConfig(temporal_tiers=None)
-        )
+        sel_none = CausalFeatureSelector(CausalSelectorConfig(temporal_tiers=None))
         r1 = sel_default.select(X, y)
         r2 = sel_none.select(X, y)
         assert r1.causal_features == r2.causal_features

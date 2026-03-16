@@ -295,35 +295,55 @@ class TestSizePosition:
         calc = KellyOptionsCalculator(config=config)
 
         small = calc.size_position(
-            probability=0.7, strike=150.0, premium=3.0,
-            spot=145.0, dte=30, portfolio_value=50_000.0,
+            probability=0.7,
+            strike=150.0,
+            premium=3.0,
+            spot=145.0,
+            dte=30,
+            portfolio_value=50_000.0,
         )
         large = calc.size_position(
-            probability=0.7, strike=150.0, premium=3.0,
-            spot=145.0, dte=30, portfolio_value=500_000.0,
+            probability=0.7,
+            strike=150.0,
+            premium=3.0,
+            spot=145.0,
+            dte=30,
+            portfolio_value=500_000.0,
         )
         assert large.contracts >= small.contracts
 
     def test_vol_scaling_iv_gt_rv(self) -> None:
         """High IV reduces contracts vs no vol scaling."""
         config_no_vol = KellyOptionsConfig(
-            vol_scaling=False, min_expected_value=0.01,
+            vol_scaling=False,
+            min_expected_value=0.01,
         )
         config_vol = KellyOptionsConfig(
-            vol_scaling=True, min_expected_value=0.01,
+            vol_scaling=True,
+            min_expected_value=0.01,
         )
         calc_no = KellyOptionsCalculator(config_no_vol)
         calc_vol = KellyOptionsCalculator(config_vol)
 
         base = calc_no.size_position(
-            probability=0.7, strike=150.0, premium=3.0,
-            spot=145.0, dte=30, portfolio_value=200_000.0,
-            iv=0.5, rv=0.25,
+            probability=0.7,
+            strike=150.0,
+            premium=3.0,
+            spot=145.0,
+            dte=30,
+            portfolio_value=200_000.0,
+            iv=0.5,
+            rv=0.25,
         )
         scaled = calc_vol.size_position(
-            probability=0.7, strike=150.0, premium=3.0,
-            spot=145.0, dte=30, portfolio_value=200_000.0,
-            iv=0.5, rv=0.25,
+            probability=0.7,
+            strike=150.0,
+            premium=3.0,
+            spot=145.0,
+            dte=30,
+            portfolio_value=200_000.0,
+            iv=0.5,
+            rv=0.25,
         )
         assert scaled.contracts <= base.contracts
 
@@ -331,8 +351,12 @@ class TestSizePosition:
         config = KellyOptionsConfig(min_expected_value=0.01)
         calc = KellyOptionsCalculator(config=config)
         result = calc.size_position(
-            probability=0.7, strike=150.0, premium=3.0,
-            spot=145.0, dte=30, portfolio_value=100_000.0,
+            probability=0.7,
+            strike=150.0,
+            premium=3.0,
+            spot=145.0,
+            dte=30,
+            portfolio_value=100_000.0,
         )
         for key in ("delta", "gamma", "theta", "vega"):
             assert key in result.greeks_impact
@@ -341,8 +365,12 @@ class TestSizePosition:
         config = KellyOptionsConfig(min_expected_value=0.01)
         calc = KellyOptionsCalculator(config=config)
         result = calc.size_position(
-            probability=0.7, strike=150.0, premium=3.0,
-            spot=145.0, dte=30, portfolio_value=100_000.0,
+            probability=0.7,
+            strike=150.0,
+            premium=3.0,
+            spot=145.0,
+            dte=30,
+            portfolio_value=100_000.0,
         )
         assert isinstance(result, KellyOptionsResult)
         assert isinstance(result.kelly_fraction, float)
@@ -428,8 +456,12 @@ class TestGreeksApproximation:
         config = KellyOptionsConfig(min_expected_value=0.01)
         calc = KellyOptionsCalculator(config=config)
         result = calc.size_position(
-            probability=0.7, strike=150.0, premium=5.0,
-            spot=148.0, dte=30, portfolio_value=100_000.0,
+            probability=0.7,
+            strike=150.0,
+            premium=5.0,
+            spot=148.0,
+            dte=30,
+            portfolio_value=100_000.0,
         )
         if result.contracts > 0:
             assert result.greeks_impact["theta"] < 0
@@ -439,8 +471,12 @@ class TestGreeksApproximation:
         config = KellyOptionsConfig(min_expected_value=0.01)
         calc = KellyOptionsCalculator(config=config)
         result = calc.size_position(
-            probability=0.9, strike=150.0, premium=5.0,
-            spot=155.0, dte=30, portfolio_value=100_000.0,
+            probability=0.9,
+            strike=150.0,
+            premium=5.0,
+            spot=155.0,
+            dte=30,
+            portfolio_value=100_000.0,
         )
         if result.contracts > 0:
             assert result.greeks_impact["delta"] > 0
@@ -448,9 +484,16 @@ class TestGreeksApproximation:
     def test_zero_contracts_zero_greeks(self, calc: KellyOptionsCalculator) -> None:
         """Zero contracts → all greeks zero."""
         result = calc.size_position(
-            probability=0.0, strike=100.0, premium=5.0,
-            spot=100.0, dte=30, portfolio_value=100_000.0,
+            probability=0.0,
+            strike=100.0,
+            premium=5.0,
+            spot=100.0,
+            dte=30,
+            portfolio_value=100_000.0,
         )
         assert result.greeks_impact == {
-            "delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0,
+            "delta": 0.0,
+            "gamma": 0.0,
+            "theta": 0.0,
+            "vega": 0.0,
         }

@@ -790,9 +790,7 @@ class SibylConfig:
                 changes.append(f"trader.{attr}: {old_val!r} -> {new_val!r}")
 
         # 6. monitoring.*
-        changes.extend(
-            self._reload_dataclass("monitoring", self.monitoring, other.monitoring)
-        )
+        changes.extend(self._reload_dataclass("monitoring", self.monitoring, other.monitoring))
 
         # Update reload tracking
         self._reload_count += 1

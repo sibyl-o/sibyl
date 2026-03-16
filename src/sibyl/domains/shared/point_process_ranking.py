@@ -144,11 +144,7 @@ class PointProcessRankingModel:
                 team_events[:] = team_events[-self._config.max_history :]
 
             # Extract only win timestamps
-            win_ts = [
-                e["timestamp"]
-                for e in team_events
-                if e.get("outcome", 0) == 1
-            ]
+            win_ts = [e["timestamp"] for e in team_events if e.get("outcome", 0) == 1]
             self._win_times[team] = np.array(win_ts, dtype=np.float64)
 
         logger.info(
@@ -282,9 +278,7 @@ class PointProcessRankingModel:
                 team: {
                     "n_events": len(self._events.get(team, [])),
                     "n_wins": len(self._win_times.get(team, [])),
-                    "win_times": self._win_times.get(
-                        team, np.array([])
-                    ).tolist(),
+                    "win_times": self._win_times.get(team, np.array([])).tolist(),
                 }
                 for team in self._events
             },
@@ -302,16 +296,11 @@ class PointProcessRankingModel:
         model = cls(config=cfg)
 
         for team, tdata in data["teams"].items():
-            model._win_times[team] = np.array(
-                tdata["win_times"], dtype=np.float64
-            )
+            model._win_times[team] = np.array(tdata["win_times"], dtype=np.float64)
             # Reconstruct minimal events list for team tracking
             model._events[team] = [
-                {"team": team, "timestamp": ts, "outcome": 1}
-                for ts in tdata["win_times"]
+                {"team": team, "timestamp": ts, "outcome": 1} for ts in tdata["win_times"]
             ]
 
-        model._effective_alpha = data.get(
-            "effective_alpha", cfg.excitation_strength
-        )
+        model._effective_alpha = data.get("effective_alpha", cfg.excitation_strength)
         return model

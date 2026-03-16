@@ -12,6 +12,7 @@ import logging
 import math
 from dataclasses import dataclass
 from datetime import date
+from typing import cast
 
 import pandas as pd
 
@@ -38,7 +39,7 @@ def _parse_game_date(game: dict) -> date | None:
     if isinstance(raw, date):
         return raw
     try:
-        return pd.Timestamp(raw).date()
+        return cast(date, pd.Timestamp(raw).date())
     except Exception:
         return None
 
@@ -191,17 +192,12 @@ class XGoalsCalculator:
 
         # Rolling xG differentials per window.
         for w in self._config.windows:
-            features[f"xg_diff_{w}"] = self.rolling_xg_differential(
-                team_xg, opp_xg, w
-            )
+            features[f"xg_diff_{w}"] = self.rolling_xg_differential(team_xg, opp_xg, w)
 
         # Shot quality trend — slope of per-game xG diff over largest window.
         largest_w = max(self._config.windows)
         if len(team_xg) >= largest_w:
-            diffs = [
-                t - o
-                for t, o in zip(team_xg[-largest_w:], opp_xg[-largest_w:])
-            ]
+            diffs = [t - o for t, o in zip(team_xg[-largest_w:], opp_xg[-largest_w:])]
             features["shot_quality_trend"] = _linear_slope(diffs)
         else:
             features["shot_quality_trend"] = None
@@ -210,9 +206,7 @@ class XGoalsCalculator:
         total_shots = sum(team_shots)
         total_goals = sum(team_goals)
         if total_shots > 0:
-            features["danger_zone_pct"] = (
-                total_goals / total_shots
-            ) / _LEAGUE_AVG_SH_PCT
+            features["danger_zone_pct"] = (total_goals / total_shots) / _LEAGUE_AVG_SH_PCT
         else:
             features["danger_zone_pct"] = None
 
@@ -220,9 +214,7 @@ class XGoalsCalculator:
         if len(team_goals) >= largest_w:
             recent_goals = team_goals[-largest_w:]
             recent_xg = team_xg[-largest_w:]
-            features["xg_overperformance"] = (
-                sum(recent_goals) - sum(recent_xg)
-            ) / largest_w
+            features["xg_overperformance"] = (sum(recent_goals) - sum(recent_xg)) / largest_w
         else:
             features["xg_overperformance"] = None
 
@@ -232,9 +224,11 @@ class XGoalsCalculator:
         names: list[str] = []
         for w in self._config.windows:
             names.append(f"xg_diff_{w}")
-        names.extend([
-            "shot_quality_trend",
-            "danger_zone_pct",
-            "xg_overperformance",
-        ])
+        names.extend(
+            [
+                "shot_quality_trend",
+                "danger_zone_pct",
+                "xg_overperformance",
+            ]
+        )
         return names

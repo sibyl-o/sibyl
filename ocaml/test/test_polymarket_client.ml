@@ -119,8 +119,8 @@ let test_order_body_buy () =
     (body |> member "price" |> to_string);
   Alcotest.(check string) "size" "10"
     (body |> member "size" |> to_string);
-  Alcotest.(check string) "type" "GTC"
-    (body |> member "type" |> to_string)
+  Alcotest.(check string) "orderType" "GTC"
+    (body |> member "orderType" |> to_string)
 
 let test_order_body_sell () =
   let order =

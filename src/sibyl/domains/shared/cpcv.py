@@ -213,8 +213,7 @@ class CPCVSplitter:
         n_samples = len(timestamps)
         if len(groups) != n_samples:
             raise ValueError(
-                f"groups length ({len(groups)}) must match "
-                f"timestamps length ({n_samples})"
+                f"groups length ({len(groups)}) must match timestamps length ({n_samples})"
             )
 
         # Discover unique groups, their sample indices, and earliest timestamp
@@ -233,20 +232,14 @@ class CPCVSplitter:
             if timestamps[i] < group_first_ts[key]:
                 group_first_ts[key] = timestamps[i]
 
-        sorted_group_keys = sorted(
-            group_indices_map.keys(), key=lambda g: group_first_ts[g]
-        )
+        sorted_group_keys = sorted(group_indices_map.keys(), key=lambda g: group_first_ts[g])
         n_unique = len(sorted_group_keys)
         if n_unique < self._n_groups:
-            raise ValueError(
-                f"Need at least {self._n_groups} unique groups, "
-                f"got {n_unique}"
-            )
+            raise ValueError(f"Need at least {self._n_groups} unique groups, got {n_unique}")
 
         # Assign groups to CPCV blocks (roughly equal-count temporal blocks)
         group_blocks: list[list[Any]] = [
-            list(chunk)
-            for chunk in np.array_split(sorted_group_keys, self._n_groups)
+            list(chunk) for chunk in np.array_split(sorted_group_keys, self._n_groups)
         ]
 
         # Build per-block index arrays
@@ -261,16 +254,10 @@ class CPCVSplitter:
 
         splits: list[CPCVSplit] = []
         for test_block_ids in combinations(range(self._n_groups), self._n_test_groups):
-            train_block_ids = tuple(
-                b for b in range(self._n_groups) if b not in test_block_ids
-            )
+            train_block_ids = tuple(b for b in range(self._n_groups) if b not in test_block_ids)
 
-            test_idx = np.concatenate(
-                [block_indices[b] for b in test_block_ids]
-            )
-            train_idx = np.concatenate(
-                [block_indices[b] for b in train_block_ids]
-            )
+            test_idx = np.concatenate([block_indices[b] for b in test_block_ids])
+            train_idx = np.concatenate([block_indices[b] for b in train_block_ids])
 
             # Group-aware purge & embargo
             if self._purge_window > 0 or self._embargo_pct > 0:
@@ -291,8 +278,7 @@ class CPCVSplitter:
             )
 
         logger.info(
-            "CPCV (grouped): %d splits from C(%d, %d), "
-            "%d unique groups, purge=%d, embargo=%.2f%%",
+            "CPCV (grouped): %d splits from C(%d, %d), %d unique groups, purge=%d, embargo=%.2f%%",
             len(splits),
             self._n_groups,
             self._n_test_groups,
@@ -561,11 +547,13 @@ class CPCVSplitter:
         if not groups_to_exclude:
             return train_idx
 
-        mask = np.array([
-            (groups[idx].item() if hasattr(groups[idx], "item") else groups[idx])
-            not in groups_to_exclude
-            for idx in train_idx
-        ])
+        mask = np.array(
+            [
+                (groups[idx].item() if hasattr(groups[idx], "item") else groups[idx])
+                not in groups_to_exclude
+                for idx in train_idx
+            ]
+        )
         return np.asarray(train_idx[mask])
 
     @staticmethod

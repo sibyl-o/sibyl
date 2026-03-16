@@ -48,10 +48,7 @@ _BaseModule = nn.Module if nn is not None else object
 def _check_torch() -> None:
     """Raise ImportError if torch is not available."""
     if torch is None:
-        msg = (
-            "ConditionalAutoencoder requires PyTorch. "
-            "Install with: pip install 'sibyl[deep]'"
-        )
+        msg = "ConditionalAutoencoder requires PyTorch. Install with: pip install 'sibyl[deep]'"
         raise ImportError(msg)
 
 
@@ -183,9 +180,7 @@ class ConditionalAutoencoder:
         self._n_assets: int = 0
         self._device: Any = torch.device("cpu")
 
-    def _build_networks(
-        self, n_characteristics: int, n_assets: int
-    ) -> None:
+    def _build_networks(self, n_characteristics: int, n_assets: int) -> None:
         """Initialize the two sub-networks."""
         self._n_characteristics = n_characteristics
         self._n_assets = n_assets
@@ -227,9 +222,7 @@ class ConditionalAutoencoder:
         """
         _check_torch()
 
-        characteristics = np.nan_to_num(
-            characteristics.astype(np.float32), nan=0.0
-        )
+        characteristics = np.nan_to_num(characteristics.astype(np.float32), nan=0.0)
         returns = np.nan_to_num(returns.astype(np.float32), nan=0.0)
 
         T, N, P = characteristics.shape
@@ -239,8 +232,7 @@ class ConditionalAutoencoder:
         assert self._factor_net is not None
 
         optimizer = torch.optim.Adam(
-            list(self._char_net.parameters())
-            + list(self._factor_net.parameters()),
+            list(self._char_net.parameters()) + list(self._factor_net.parameters()),
             lr=self.config.learning_rate,
             weight_decay=self.config.weight_decay,
         )
@@ -260,12 +252,10 @@ class ConditionalAutoencoder:
 
             for start in range(0, T, self.config.batch_size):
                 batch_idx = perm[start : start + self.config.batch_size]
-                batch_chars = torch.from_numpy(
-                    characteristics[batch_idx]
-                ).to(self._device)  # (B, N, P)
-                batch_returns = torch.from_numpy(returns[batch_idx]).to(
+                batch_chars = torch.from_numpy(characteristics[batch_idx]).to(
                     self._device
-                )  # (B, N)
+                )  # (B, N, P)
+                batch_returns = torch.from_numpy(returns[batch_idx]).to(self._device)  # (B, N)
 
                 B = batch_chars.shape[0]
 
@@ -317,9 +307,7 @@ class ConditionalAutoencoder:
         )
         return history
 
-    def predict_returns(
-        self, characteristics: np.ndarray
-    ) -> np.ndarray:
+    def predict_returns(self, characteristics: np.ndarray) -> np.ndarray:
         """Predict returns given firm characteristics.
 
         Uses the most recent factor estimates. For multi-period prediction,
@@ -344,9 +332,7 @@ class ConditionalAutoencoder:
         if single:
             characteristics = characteristics[np.newaxis, ...]
 
-        characteristics = np.nan_to_num(
-            characteristics.astype(np.float32), nan=0.0
-        )
+        characteristics = np.nan_to_num(characteristics.astype(np.float32), nan=0.0)
         T, N, P = characteristics.shape
 
         assert self._char_net is not None
@@ -359,16 +345,14 @@ class ConditionalAutoencoder:
             chars_t = torch.from_numpy(characteristics).to(self._device)
             chars_flat = chars_t.reshape(T * N, P)
             betas_flat = self._char_net(chars_flat)
-            betas = betas_flat.reshape(
-                T, N, self.config.n_factors
-            )  # (T, N, K)
+            betas = betas_flat.reshape(T, N, self.config.n_factors)  # (T, N, K)
 
             # Use unit factors for prediction when no returns available
             # The factor loadings themselves encode the expected return
             # structure
-            factors = torch.ones(
-                T, self.config.n_factors, device=self._device
-            ) / self.config.n_factors
+            factors = (
+                torch.ones(T, self.config.n_factors, device=self._device) / self.config.n_factors
+            )
 
             predicted = torch.einsum("tnk,tk->tn", betas, factors)
 
@@ -407,11 +391,9 @@ class ConditionalAutoencoder:
             factors = self._factor_net(r_t)  # (T, K)
 
         result = factors.cpu().numpy()
-        return result[0] if single else result
+        return np.asarray(result[0] if single else result)
 
-    def factor_loadings(
-        self, characteristics: np.ndarray
-    ) -> np.ndarray:
+    def factor_loadings(self, characteristics: np.ndarray) -> np.ndarray:
         """Compute factor loadings (betas) for given characteristics.
 
         Parameters
@@ -429,9 +411,7 @@ class ConditionalAutoencoder:
             msg = "Model not fitted. Call fit() first."
             raise RuntimeError(msg)
 
-        characteristics = np.nan_to_num(
-            characteristics.astype(np.float32), nan=0.0
-        )
+        characteristics = np.nan_to_num(characteristics.astype(np.float32), nan=0.0)
 
         assert self._char_net is not None
         self._char_net.eval()
@@ -440,7 +420,7 @@ class ConditionalAutoencoder:
             chars_t = torch.from_numpy(characteristics).to(self._device)
             betas = self._char_net(chars_t)  # (N, K)
 
-        return betas.cpu().numpy()
+        return np.asarray(betas.cpu().numpy())
 
     def save(self, path: str) -> None:
         """Save model weights and config to directory."""
@@ -498,9 +478,7 @@ class ConditionalAutoencoder:
         model._n_assets = meta["n_assets"]
 
         if meta["n_characteristics"] > 0 and meta["n_assets"] > 0:
-            model._build_networks(
-                meta["n_characteristics"], meta["n_assets"]
-            )
+            model._build_networks(meta["n_characteristics"], meta["n_assets"])
             model._char_net.load_state_dict(
                 torch.load(
                     load_dir / "char_net.pt",

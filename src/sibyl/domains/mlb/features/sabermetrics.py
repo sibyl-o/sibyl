@@ -246,9 +246,7 @@ class SabermetricsCalculator:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _filter_team_games(
-        df: pd.DataFrame | None, team: str, n_games: int
-    ) -> pd.DataFrame | None:
+    def _filter_team_games(df: pd.DataFrame | None, team: str, n_games: int) -> pd.DataFrame | None:
         """Filter to a team's most recent *n_games* by game_id ordering."""
         if df is None or df.empty:
             return None

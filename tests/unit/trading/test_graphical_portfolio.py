@@ -124,12 +124,8 @@ class TestOptimize:
             assert w <= cfg.max_weight + 1e-9
 
     def test_high_alpha_sparser(self, five_asset_returns):
-        low = GraphicalPortfolioOptimizer(
-            GraphicalPortfolioConfig(alpha_lasso=0.01)
-        )
-        high = GraphicalPortfolioOptimizer(
-            GraphicalPortfolioConfig(alpha_lasso=1.0)
-        )
+        low = GraphicalPortfolioOptimizer(GraphicalPortfolioConfig(alpha_lasso=0.01))
+        high = GraphicalPortfolioOptimizer(GraphicalPortfolioConfig(alpha_lasso=1.0))
         r_low = low.optimize(five_asset_returns)
         r_high = high.optimize(five_asset_returns)
         assert r_high.sparsity_ratio >= r_low.sparsity_ratio
@@ -157,9 +153,7 @@ class TestOptimize:
 
     def test_precision_matrix_symmetric(self, optimizer, five_asset_returns):
         result = optimizer.optimize(five_asset_returns)
-        np.testing.assert_allclose(
-            result.precision_matrix, result.precision_matrix.T, atol=1e-8
-        )
+        np.testing.assert_allclose(result.precision_matrix, result.precision_matrix.T, atol=1e-8)
 
 
 # ── TestGraphicalLasso ────────────────────────────────────────────────
@@ -168,9 +162,7 @@ class TestOptimize:
 class TestGraphicalLasso:
     def test_diagonal_case(self, diagonal_returns):
         """Uncorrelated assets should yield near-diagonal precision."""
-        opt = GraphicalPortfolioOptimizer(
-            GraphicalPortfolioConfig(alpha_lasso=0.05)
-        )
+        opt = GraphicalPortfolioOptimizer(GraphicalPortfolioConfig(alpha_lasso=0.05))
         result = opt.optimize(diagonal_returns)
         prec = result.precision_matrix
         # Off-diagonal should be small relative to diagonal
@@ -194,9 +186,7 @@ class TestGraphicalLasso:
                 "E": rng.normal(0, 1.5, n),
             }
         )
-        opt = GraphicalPortfolioOptimizer(
-            GraphicalPortfolioConfig(alpha_lasso=0.01)
-        )
+        opt = GraphicalPortfolioOptimizer(GraphicalPortfolioConfig(alpha_lasso=0.01))
         result = opt.optimize(returns)
         # A-B edge (same block) should be stronger than A-E edge
         prec = result.precision_matrix
@@ -311,9 +301,7 @@ class TestEdgeCases:
                 "Z": rng.normal(0, 0.01, 200),
             }
         )
-        opt = GraphicalPortfolioOptimizer(
-            GraphicalPortfolioConfig(alpha_lasso=0.5)
-        )
+        opt = GraphicalPortfolioOptimizer(GraphicalPortfolioConfig(alpha_lasso=0.5))
         result = opt.optimize(data)
         assert sum(result.weights.values()) == pytest.approx(1.0, abs=1e-6)
         for w in result.weights.values():

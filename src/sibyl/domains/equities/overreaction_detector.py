@@ -122,7 +122,8 @@ class OverreactionDetector:
 
         price_z = self._compute_zscore(price_arr, self.config.price_window)
         sentiment_z = self._compute_zscore(
-            sentiment_arr, self.config.sentiment_window,
+            sentiment_arr,
+            self.config.sentiment_window,
         )
 
         divergence = self._compute_divergence(price_z, sentiment_z)
@@ -218,7 +219,7 @@ class OverreactionDetector:
         # Use at most ``lookback`` observations ending just before the
         # recent window.
         if len(clean) > lookback + window:
-            history = clean[-(lookback + window): -window]
+            history = clean[-(lookback + window) : -window]
         else:
             history = clean[:-window]
 

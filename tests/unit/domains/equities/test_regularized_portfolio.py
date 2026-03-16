@@ -15,6 +15,7 @@ from sibyl.domains.equities.regularized_portfolio import (
 # Config defaults
 # ---------------------------------------------------------------------------
 
+
 class TestConfigDefaults:
     def test_default_values(self):
         cfg = RegularizedPortfolioConfig()
@@ -36,6 +37,7 @@ class TestConfigDefaults:
 # ---------------------------------------------------------------------------
 # Side assignment
 # ---------------------------------------------------------------------------
+
 
 class TestSideAssignment:
     def test_quintile_assignment_10_tickers(self):
@@ -77,6 +79,7 @@ class TestSideAssignment:
 # Weight computation
 # ---------------------------------------------------------------------------
 
+
 class TestWeightComputation:
     def test_dollar_neutral_gross_one(self):
         """Gross exposure should be ~1.0, net exposure near 0."""
@@ -107,6 +110,7 @@ class TestWeightComputation:
 # ---------------------------------------------------------------------------
 # Regularization
 # ---------------------------------------------------------------------------
+
 
 class TestRegularization:
     def test_no_prev_weights_pure_ridge(self):
@@ -153,6 +157,7 @@ class TestRegularization:
 # Clipping
 # ---------------------------------------------------------------------------
 
+
 class TestClipping:
     def test_max_weight_respected(self):
         # 20 tickers / 5 quintiles = 4 per quintile → 8 positions
@@ -176,6 +181,7 @@ class TestClipping:
 # ---------------------------------------------------------------------------
 # Cost estimation
 # ---------------------------------------------------------------------------
+
 
 class TestCostEstimation:
     def test_cost_from_turnover(self):
@@ -208,6 +214,7 @@ class TestCostEstimation:
 # Turnover calculation in full pipeline
 # ---------------------------------------------------------------------------
 
+
 class TestTurnover:
     def test_turnover_with_prev_weights(self):
         scores = {f"T{i}": float(i) for i in range(10)}
@@ -231,6 +238,7 @@ class TestTurnover:
 # Edge cases
 # ---------------------------------------------------------------------------
 
+
 class TestEdgeCases:
     def test_empty_scores(self):
         builder = RegularizedPortfolioBuilder()
@@ -242,8 +250,18 @@ class TestEdgeCases:
 
     def test_all_same_score(self):
         """When all scores are identical, deviations are zero — use equal weights."""
-        scores = {"A": 5.0, "B": 5.0, "C": 5.0, "D": 5.0, "E": 5.0,
-                  "F": 5.0, "G": 5.0, "H": 5.0, "I": 5.0, "J": 5.0}
+        scores = {
+            "A": 5.0,
+            "B": 5.0,
+            "C": 5.0,
+            "D": 5.0,
+            "E": 5.0,
+            "F": 5.0,
+            "G": 5.0,
+            "H": 5.0,
+            "I": 5.0,
+            "J": 5.0,
+        }
         builder = RegularizedPortfolioBuilder()
         result = builder.compute_weights(scores)
         # Should still produce valid weights without NaN
@@ -263,6 +281,7 @@ class TestEdgeCases:
 # ---------------------------------------------------------------------------
 # PortfolioResult fields
 # ---------------------------------------------------------------------------
+
 
 class TestPortfolioResult:
     def test_result_fields_present(self):

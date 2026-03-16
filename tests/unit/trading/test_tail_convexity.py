@@ -48,27 +48,45 @@ class TestTailConvexityConfig:
 class TestTailConvexityScore:
     def test_is_rich_property(self):
         score = TailConvexityScore(
-            trr=1.3, regime="rich", realized_tail_vol=0.2,
-            implied_tail_vol=0.26, composite_score=0.7,
-            skew_z=0.0, kurtosis_z=0.0, sell_signal=True, n_observations=100,
+            trr=1.3,
+            regime="rich",
+            realized_tail_vol=0.2,
+            implied_tail_vol=0.26,
+            composite_score=0.7,
+            skew_z=0.0,
+            kurtosis_z=0.0,
+            sell_signal=True,
+            n_observations=100,
         )
         assert score.is_rich
         assert not score.is_cheap
 
     def test_is_cheap_property(self):
         score = TailConvexityScore(
-            trr=0.7, regime="cheap", realized_tail_vol=0.3,
-            implied_tail_vol=0.21, composite_score=0.3,
-            skew_z=0.0, kurtosis_z=0.0, sell_signal=False, n_observations=100,
+            trr=0.7,
+            regime="cheap",
+            realized_tail_vol=0.3,
+            implied_tail_vol=0.21,
+            composite_score=0.3,
+            skew_z=0.0,
+            kurtosis_z=0.0,
+            sell_signal=False,
+            n_observations=100,
         )
         assert score.is_cheap
         assert not score.is_rich
 
     def test_neutral(self):
         score = TailConvexityScore(
-            trr=1.05, regime="neutral", realized_tail_vol=0.2,
-            implied_tail_vol=0.21, composite_score=0.5,
-            skew_z=0.0, kurtosis_z=0.0, sell_signal=False, n_observations=100,
+            trr=1.05,
+            regime="neutral",
+            realized_tail_vol=0.2,
+            implied_tail_vol=0.21,
+            composite_score=0.5,
+            skew_z=0.0,
+            kurtosis_z=0.0,
+            sell_signal=False,
+            n_observations=100,
         )
         assert not score.is_rich
         assert not score.is_cheap

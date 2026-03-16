@@ -67,8 +67,7 @@ def _check_torch() -> None:
     """Raise ImportError if PyTorch is not available."""
     if torch is None:
         raise ImportError(
-            "GNNMatchupModel requires PyTorch. "
-            "Install with: pip install 'sibyl[deep]'"
+            "GNNMatchupModel requires PyTorch. Install with: pip install 'sibyl[deep]'"
         )
 
 
@@ -186,7 +185,8 @@ class _GATLayer(_BaseModule):  # type: ignore[valid-type, misc]
 
         # Handle empty graph -- no edges means no aggregation
         if E == 0:
-            return self.proj(h.reshape(N, -1))
+            result: torch.Tensor = self.proj(h.reshape(N, -1))
+            return result
 
         src, tgt = edge_index[0], edge_index[1]
 
@@ -223,7 +223,8 @@ class _GATLayer(_BaseModule):  # type: ignore[valid-type, misc]
 
         # Concat heads and project
         out = out.reshape(N, -1)  # (N, n_heads * out_dim)
-        return self.proj(out)
+        final: torch.Tensor = self.proj(out)
+        return final
 
 
 # ---------------------------------------------------------------------------
@@ -365,17 +366,12 @@ class GNNMatchupModel:
         """
         method = method or self.config.graph_type
         if method not in _VALID_GRAPH_TYPES:
-            raise ValueError(
-                f"Unknown graph_type '{method}'. "
-                f"Must be one of {_VALID_GRAPH_TYPES}"
-            )
+            raise ValueError(f"Unknown graph_type '{method}'. Must be one of {_VALID_GRAPH_TYPES}")
 
         if method == "correlation":
             return self._build_correlation_edges(data)
         if method == "matchup":
-            raise ValueError(
-                "Use build_matchup_graph() for matchup graphs."
-            )
+            raise ValueError("Use build_matchup_graph() for matchup graphs.")
         # custom -- return fully connected (no self-loops)
         n_nodes = data.shape[1] if data.ndim == 2 else data.shape[0]
         src, tgt = [], []
@@ -388,9 +384,7 @@ class GNNMatchupModel:
         weights = np.ones(edge_index.shape[1], dtype=np.float32)
         return edge_index, weights
 
-    def _build_correlation_edges(
-        self, returns: np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray]:
+    def _build_correlation_edges(self, returns: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Build edges from a correlation matrix.
 
         Parameters
@@ -511,7 +505,7 @@ class GNNMatchupModel:
             edge_weights_map[(hi, ai)] = edge_weights_map.get((hi, ai), 0.0) + w
             edge_weights_map[(ai, hi)] = edge_weights_map.get((ai, hi), 0.0) + w
 
-        for (s, t) in edge_weights_map:
+        for s, t in edge_weights_map:
             src.append(s)
             tgt.append(t)
 
@@ -675,8 +669,7 @@ class GNNMatchupModel:
         self._classifier.to("cpu")  # type: ignore[union-attr]
 
         logger.info(
-            "GNNMatchup training complete: %d nodes, %d edges, "
-            "%d epochs, best_val=%.4f",
+            "GNNMatchup training complete: %d nodes, %d edges, %d epochs, best_val=%.4f",
             N,
             edge_index.shape[1],
             epoch + 1,  # noqa: F821
@@ -714,9 +707,7 @@ class GNNMatchupModel:
         """
         _check_torch()
         if not self._fitted:
-            raise RuntimeError(
-                "GNNMatchupModel has not been trained. Call fit() first."
-            )
+            raise RuntimeError("GNNMatchupModel has not been trained. Call fit() first.")
 
         x = torch.from_numpy(node_features.astype(np.float32))
         x = torch.nan_to_num(x, nan=0.0)

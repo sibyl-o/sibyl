@@ -109,8 +109,7 @@ class TabPFNFeatureGenerator:
         self.config = config or TabPFNGeneratorConfig()
         if self.config.output_type not in _VALID_OUTPUT_TYPES:
             raise ValueError(
-                f"output_type must be one of {_VALID_OUTPUT_TYPES}, "
-                f"got '{self.config.output_type}'"
+                f"output_type must be one of {_VALID_OUTPUT_TYPES}, got '{self.config.output_type}'"
             )
         self._fitted: bool = False
         self._train_X: np.ndarray | None = None
@@ -139,9 +138,7 @@ class TabPFNFeatureGenerator:
         if X.ndim != 2:
             raise ValueError(f"X_train must be 2-D, got {X.ndim}-D")
         if len(X) != len(y):
-            raise ValueError(
-                f"X_train and y_train length mismatch: {len(X)} vs {len(y)}"
-            )
+            raise ValueError(f"X_train and y_train length mismatch: {len(X)} vs {len(y)}")
         if len(X) == 0:
             raise ValueError("Training data must not be empty")
 
@@ -176,9 +173,7 @@ class TabPFNFeatureGenerator:
             Array of shape ``(n_samples, n_generated_features)``.
         """
         if not self._fitted:
-            raise RuntimeError(
-                "TabPFNFeatureGenerator has not been fitted yet — call fit() first"
-            )
+            raise RuntimeError("TabPFNFeatureGenerator has not been fitted yet — call fit() first")
 
         X = np.asarray(X, dtype=np.float64)
         if X.ndim != 2:
@@ -269,8 +264,8 @@ class TabPFNFeatureGenerator:
         proba = clf.predict_proba(X)
         # TabPFN returns (n_samples, 2) — take P(Y=1)
         if proba.ndim == 2 and proba.shape[1] >= 2:
-            return proba[:, 1].astype(np.float64)
-        return proba.ravel().astype(np.float64)
+            return np.asarray(proba[:, 1].astype(np.float64))
+        return np.asarray(proba.ravel().astype(np.float64))
 
     def _tabpfn_ensemble(self, X: np.ndarray) -> np.ndarray:
         """Run *n_ensemble* TabPFN predictions and aggregate statistics."""
@@ -285,8 +280,7 @@ class TabPFNFeatureGenerator:
 
         eps = 1e-7
         logit_stack = np.log(
-            np.clip(prob_stack, eps, 1.0 - eps)
-            / np.clip(1.0 - prob_stack, eps, 1.0 - eps)
+            np.clip(prob_stack, eps, 1.0 - eps) / np.clip(1.0 - prob_stack, eps, 1.0 - eps)
         )
         logit_mean = logit_stack.mean(axis=1, keepdims=True)
         logit_std = logit_stack.std(axis=1, keepdims=True)

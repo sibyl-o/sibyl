@@ -212,9 +212,7 @@ class TestInventoryRisk:
         result = small_analyzer.inventory_risk(positions)
         assert result > 0.0
 
-    def test_mean_reverting_lower_risk(
-        self, small_analyzer: LPMicrostructureAnalyzer
-    ) -> None:
+    def test_mean_reverting_lower_risk(self, small_analyzer: LPMicrostructureAnalyzer) -> None:
         """Mean-reverting positions have lower risk than trending."""
         trending = np.arange(1.0, 21.0)
         mean_reverting = np.array([1.0, -1.0] * 10, dtype=np.float64)
@@ -354,13 +352,8 @@ class TestAnalyzePipeline:
 
     def test_window_caps_trades(self) -> None:
         """When trades exceed window_size, only recent trades used."""
-        analyzer = LPMicrostructureAnalyzer(
-            LPMicroConfig(window_size=10, min_observations=5)
-        )
-        trades = [
-            _make_trade(price=52, midpoint=50, side=1, future_midpoint=50)
-            for _ in range(20)
-        ]
+        analyzer = LPMicrostructureAnalyzer(LPMicroConfig(window_size=10, min_observations=5))
+        trades = [_make_trade(price=52, midpoint=50, side=1, future_midpoint=50) for _ in range(20)]
         result = analyzer.analyze(trades)
         assert result.n_trades == 10
 
@@ -373,9 +366,7 @@ class TestAnalyzePipeline:
 class TestEdgeCases:
     """Edge cases and error handling."""
 
-    def test_insufficient_data_raises(
-        self, default_analyzer: LPMicrostructureAnalyzer
-    ) -> None:
+    def test_insufficient_data_raises(self, default_analyzer: LPMicrostructureAnalyzer) -> None:
         """ValueError when trades < min_observations."""
         trades = [_make_trade(price=50, midpoint=50, side=1) for _ in range(5)]
         with pytest.raises(ValueError, match="Need at least 30"):
@@ -383,10 +374,7 @@ class TestEdgeCases:
 
     def test_all_buys(self, small_analyzer: LPMicrostructureAnalyzer) -> None:
         """All buy-side trades still produce valid analysis."""
-        trades = [
-            _make_trade(price=52, midpoint=50, side=1, future_midpoint=50)
-            for _ in range(10)
-        ]
+        trades = [_make_trade(price=52, midpoint=50, side=1, future_midpoint=50) for _ in range(10)]
         result = small_analyzer.analyze(trades)
         assert result.n_trades == 10
         assert result.effective_spread_bps > 0.0
@@ -394,16 +382,13 @@ class TestEdgeCases:
     def test_all_sells(self, small_analyzer: LPMicrostructureAnalyzer) -> None:
         """All sell-side trades still produce valid analysis."""
         trades = [
-            _make_trade(price=48, midpoint=50, side=-1, future_midpoint=50)
-            for _ in range(10)
+            _make_trade(price=48, midpoint=50, side=-1, future_midpoint=50) for _ in range(10)
         ]
         result = small_analyzer.analyze(trades)
         assert result.n_trades == 10
         assert result.effective_spread_bps > 0.0
 
-    def test_single_side_information_share(
-        self, small_analyzer: LPMicrostructureAnalyzer
-    ) -> None:
+    def test_single_side_information_share(self, small_analyzer: LPMicrostructureAnalyzer) -> None:
         """All same direction => trade_dirs has zero variance => info share 0."""
         trade_dirs = np.ones(10)
         midpoint_changes = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], dtype=np.float64)
@@ -412,13 +397,8 @@ class TestEdgeCases:
 
     def test_exact_min_observations(self) -> None:
         """Exactly min_observations trades should work."""
-        analyzer = LPMicrostructureAnalyzer(
-            LPMicroConfig(window_size=100, min_observations=5)
-        )
-        trades = [
-            _make_trade(price=52, midpoint=50, side=1, future_midpoint=50)
-            for _ in range(5)
-        ]
+        analyzer = LPMicrostructureAnalyzer(LPMicroConfig(window_size=100, min_observations=5))
+        trades = [_make_trade(price=52, midpoint=50, side=1, future_midpoint=50) for _ in range(5)]
         result = analyzer.analyze(trades)
         assert result.n_trades == 5
 

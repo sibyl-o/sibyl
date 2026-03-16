@@ -100,11 +100,16 @@ class CLVTracker:
         clv_pct = clv_cents / entry_price_cents if entry_price_cents > 0 else 0.0
 
         record = CLVRecord(
-            contract_id=contract_id, domain=domain, side=side.lower(),
+            contract_id=contract_id,
+            domain=domain,
+            side=side.lower(),
             entry_price_cents=entry_price_cents,
-            closing_price_cents=closing_price_cents, model_prob=model_prob,
-            clv_cents=clv_cents, clv_pct=clv_pct,
-            timestamp=timestamp, outcome=outcome,
+            closing_price_cents=closing_price_cents,
+            model_prob=model_prob,
+            clv_cents=clv_cents,
+            clv_pct=clv_pct,
+            timestamp=timestamp,
+            outcome=outcome,
         )
         self._records.append(record)
         return record
@@ -115,9 +120,15 @@ class CLVTracker:
 
         if not records:
             return CLVSummary(
-                n_bets=0, mean_clv_cents=0.0, median_clv_cents=0.0,
-                std_clv_cents=0.0, positive_clv_rate=0.0, mean_clv_pct=0.0,
-                skill_tier="negative", t_statistic=0.0, p_value=1.0,
+                n_bets=0,
+                mean_clv_cents=0.0,
+                median_clv_cents=0.0,
+                std_clv_cents=0.0,
+                positive_clv_rate=0.0,
+                mean_clv_pct=0.0,
+                skill_tier="negative",
+                t_statistic=0.0,
+                p_value=1.0,
                 is_significant=False,
             )
 
@@ -144,13 +155,17 @@ class CLVTracker:
         roi_corr = self._roi_clv_correlation(records)
 
         return CLVSummary(
-            n_bets=n, mean_clv_cents=round(mean_clv, 4),
+            n_bets=n,
+            mean_clv_cents=round(mean_clv, 4),
             median_clv_cents=round(median_clv, 4),
             std_clv_cents=round(std_clv, 4),
             positive_clv_rate=round(positive_rate, 4),
-            mean_clv_pct=round(mean_pct, 6), skill_tier=skill_tier,
-            t_statistic=round(t_stat, 4), p_value=round(p_val, 6),
-            is_significant=is_sig, per_domain=per_domain,
+            mean_clv_pct=round(mean_pct, 6),
+            skill_tier=skill_tier,
+            t_statistic=round(t_stat, 4),
+            p_value=round(p_val, 6),
+            is_significant=is_sig,
+            per_domain=per_domain,
             roi_vs_clv_correlation=round(roi_corr, 4),
         )
 
@@ -169,12 +184,18 @@ class CLVTracker:
         }
 
     def get_records(
-        self, *, domain: str | None = None, last_n: int | None = None,
+        self,
+        *,
+        domain: str | None = None,
+        last_n: int | None = None,
     ) -> list[CLVRecord]:
         return self._filter_records(domain=domain, last_n=last_n)
 
     def _filter_records(
-        self, *, domain: str | None = None, last_n: int | None = None,
+        self,
+        *,
+        domain: str | None = None,
+        last_n: int | None = None,
     ) -> list[CLVRecord]:
         records = self._records
         if domain is not None:
@@ -212,7 +233,7 @@ class CLVTracker:
         if len(settled) < 5:
             return 0.0
         clvs = np.array([r.clv_cents for r in settled])
-        outcomes = np.array([float(r.outcome) for r in settled])
+        outcomes = np.array([float(r.outcome) for r in settled if r.outcome is not None])
         std_c, std_o = float(np.std(clvs)), float(np.std(outcomes))
         if std_c == 0 or std_o == 0:
             return 0.0

@@ -84,9 +84,7 @@ class TestConformalGBDTConfig:
 
 class TestConformalGBDTInterval:
     def test_fields(self):
-        iv = ConformalGBDTInterval(
-            lower=0.2, upper=0.8, alpha=0.1, leaf_group=3, width=0.6
-        )
+        iv = ConformalGBDTInterval(lower=0.2, upper=0.8, alpha=0.1, leaf_group=3, width=0.6)
         assert iv.lower == 0.2
         assert iv.upper == 0.8
         assert iv.alpha == 0.1
@@ -94,16 +92,12 @@ class TestConformalGBDTInterval:
         assert iv.width == pytest.approx(0.6)
 
     def test_frozen(self):
-        iv = ConformalGBDTInterval(
-            lower=0.0, upper=1.0, alpha=0.1, leaf_group=0, width=1.0
-        )
+        iv = ConformalGBDTInterval(lower=0.0, upper=1.0, alpha=0.1, leaf_group=0, width=1.0)
         with pytest.raises(AttributeError):
             iv.lower = 0.5  # type: ignore[misc]
 
     def test_width_consistency(self):
-        iv = ConformalGBDTInterval(
-            lower=0.3, upper=0.9, alpha=0.05, leaf_group=1, width=0.6
-        )
+        iv = ConformalGBDTInterval(lower=0.3, upper=0.9, alpha=0.05, leaf_group=1, width=0.6)
         assert iv.width == pytest.approx(iv.upper - iv.lower)
 
 
@@ -276,9 +270,7 @@ class TestClusterAssignment:
 
     def test_merge_small_clusters(self):
         """When min_samples_per_group is very large, clusters merge down."""
-        cfg = ConformalGBDTConfig(
-            n_leaf_groups=50, min_samples_per_group=80
-        )
+        cfg = ConformalGBDTConfig(n_leaf_groups=50, min_samples_per_group=80)
         pred = ConformalGBDTPredictor(cfg)
         # 100 samples, requesting 50 groups with min 80 each — must collapse
         rng = np.random.RandomState(42)

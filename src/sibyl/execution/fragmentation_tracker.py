@@ -72,9 +72,7 @@ class FragmentationTracker:
         if window_size < 1:
             raise ValueError(f"window_size must be >= 1, got {window_size}")
         if alert_threshold_bps < 0:
-            raise ValueError(
-                f"alert_threshold_bps must be >= 0, got {alert_threshold_bps}"
-            )
+            raise ValueError(f"alert_threshold_bps must be >= 0, got {alert_threshold_bps}")
         self._window_size = window_size
         self._alert_threshold_bps = alert_threshold_bps
         self._history: dict[str, deque[FragmentationRecord]] = {}
@@ -129,9 +127,7 @@ class FragmentationTracker:
     def stats(self) -> dict[str, int]:
         """Summary statistics."""
         total_records = sum(len(d) for d in self._history.values())
-        fragmented = sum(
-            1 for cid in self._history if self.is_fragmented(cid)
-        )
+        fragmented = sum(1 for cid in self._history if self.is_fragmented(cid))
         return {
             "tracked_contracts": len(self._history),
             "total_records": total_records,

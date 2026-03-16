@@ -99,10 +99,7 @@ class NFLDatabase:
     def dsn(self) -> str:
         """Return the libpq DSN string (excludes password for log safety)."""
         c = self.config
-        return (
-            f"host={c.host} port={c.port} dbname={c.dbname} "
-            f"user={c.user} connect_timeout=10"
-        )
+        return f"host={c.host} port={c.port} dbname={c.dbname} user={c.user} connect_timeout=10"
 
     def _get_pool(self) -> psycopg2.pool.ThreadedConnectionPool:
         """Return the connection pool, creating it if needed.
@@ -165,9 +162,11 @@ class NFLDatabase:
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(
-                        "NFL fetch_all transient error (attempt %d/%d), "
-                        "retrying in %.1fs: %s",
-                        attempt + 1, _MAX_RETRIES, delay, exc,
+                        "NFL fetch_all transient error (attempt %d/%d), retrying in %.1fs: %s",
+                        attempt + 1,
+                        _MAX_RETRIES,
+                        delay,
+                        exc,
                     )
                     time.sleep(delay)
                 else:
@@ -195,9 +194,11 @@ class NFLDatabase:
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(
-                        "NFL fetch_one transient error (attempt %d/%d), "
-                        "retrying in %.1fs: %s",
-                        attempt + 1, _MAX_RETRIES, delay, exc,
+                        "NFL fetch_one transient error (attempt %d/%d), retrying in %.1fs: %s",
+                        attempt + 1,
+                        _MAX_RETRIES,
+                        delay,
+                        exc,
                     )
                     time.sleep(delay)
                 else:
@@ -226,7 +227,10 @@ class NFLDatabase:
                     logger.warning(
                         "NFL fetch_dataframe transient error (attempt %d/%d), "
                         "retrying in %.1fs: %s",
-                        attempt + 1, _MAX_RETRIES, delay, exc,
+                        attempt + 1,
+                        _MAX_RETRIES,
+                        delay,
+                        exc,
                     )
                     time.sleep(delay)
                 else:
@@ -254,9 +258,11 @@ class NFLDatabase:
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(
-                        "NFL execute transient error (attempt %d/%d), "
-                        "retrying in %.1fs: %s",
-                        attempt + 1, _MAX_RETRIES, delay, exc,
+                        "NFL execute transient error (attempt %d/%d), retrying in %.1fs: %s",
+                        attempt + 1,
+                        _MAX_RETRIES,
+                        delay,
+                        exc,
                     )
                     time.sleep(delay)
                 else:

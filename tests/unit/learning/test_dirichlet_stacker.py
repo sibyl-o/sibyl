@@ -335,8 +335,18 @@ class TestConsensusFilter:
     def test_12_expert_high_threshold(self):
         """12-expert scenario (full Dirichlet stack) with high threshold."""
         experts = [
-            "ml", "bs", "options", "tabpfn", "tft", "chronos_lite",
-            "patch_tst", "mamba", "itransformer", "kan", "wavenet", "bayesian",
+            "ml",
+            "bs",
+            "options",
+            "tabpfn",
+            "tft",
+            "chronos_lite",
+            "patch_tst",
+            "mamba",
+            "itransformer",
+            "kan",
+            "wavenet",
+            "bayesian",
         ]
         s = DirichletStacker(expert_names=experts)
 

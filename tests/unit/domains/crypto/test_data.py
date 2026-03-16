@@ -304,7 +304,8 @@ class TestLoadWithMetadata:
         store.save("BTC", "1d", bars)
 
         result = store.load_with_metadata(
-            "BTC", "1d",
+            "BTC",
+            "1d",
             start=datetime(2024, 3, 1, tzinfo=UTC),
             end=datetime(2024, 9, 1, tzinfo=UTC),
         )

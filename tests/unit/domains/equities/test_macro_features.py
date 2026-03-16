@@ -244,10 +244,12 @@ class TestCompute:
         assert result.regime_flags == {}
 
     def test_all_nan_series(self):
-        df = pd.DataFrame({
-            "timestamp": pd.date_range("2024-01-02", periods=5, freq="B", tz="UTC"),
-            "value": [np.nan, np.nan, np.nan, np.nan, np.nan],
-        })
+        df = pd.DataFrame(
+            {
+                "timestamp": pd.date_range("2024-01-02", periods=5, freq="B", tz="UTC"),
+                "value": [np.nan, np.nan, np.nan, np.nan, np.nan],
+            }
+        )
         # MacroDataProvider drops NaN rows, so simulate that
         df = df.dropna(subset=["value"])
         calc = MacroFeatureCalculator()

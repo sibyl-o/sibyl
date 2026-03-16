@@ -82,7 +82,8 @@ class PMXTDataLoader:
         if not self._data_dir.exists():
             return []
         return sorted(
-            d.name for d in self._data_dir.iterdir()
+            d.name
+            for d in self._data_dir.iterdir()
             if d.is_dir() and (d / "snapshots.parquet").exists()
         )
 
@@ -185,8 +186,8 @@ class PMXTDataLoader:
 
                 for level in levels:
                     if isinstance(level, dict):
-                        price = int(level.get("price", level.get("price_cents", 0)))
-                        qty = int(level.get("quantity", level.get("size", 0)))
+                        price = int(level.get("price", level.get("price_cents", 0)) or 0)
+                        qty = int(level.get("quantity", level.get("size", 0)) or 0)
                     elif isinstance(level, (list, tuple)) and len(level) >= 2:
                         price, qty = int(level[0]), int(level[1])
                     else:

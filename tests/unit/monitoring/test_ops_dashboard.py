@@ -1141,9 +1141,7 @@ class TestBearerAuth:
         assert r.status_code == 401
 
     def test_api_accepted_with_valid_token(self, authed_client):
-        r = authed_client.get(
-            "/api/status", headers={"Authorization": "Bearer test-secret-123"}
-        )
+        r = authed_client.get("/api/status", headers={"Authorization": "Bearer test-secret-123"})
         assert r.status_code == 200
 
     def test_root_exempt_from_auth(self, authed_client):

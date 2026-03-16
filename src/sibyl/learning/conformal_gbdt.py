@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -88,8 +89,8 @@ class ConformalGBDTPredictor:
 
     def __init__(self, config: ConformalGBDTConfig | None = None) -> None:
         self._config = config or ConformalGBDTConfig()
-        self._model = None
-        self._kmeans = None
+        self._model: Any = None
+        self._kmeans: Any = None
         self._group_quantiles: dict[int, float] = {}
         self._global_quantile: float = 0.0
         self._fitted = False
@@ -116,7 +117,7 @@ class ConformalGBDTPredictor:
 
     def fit(
         self,
-        model: object,
+        model: Any,
         X_cal: np.ndarray,
         y_cal: np.ndarray,
     ) -> None:
@@ -224,11 +225,7 @@ class ConformalGBDTPredictor:
         intervals = self.predict_interval(X_test)
         y_arr = np.asarray(y_test, dtype=np.float64)
 
-        covered = sum(
-            1
-            for iv, y in zip(intervals, y_arr)
-            if iv.lower <= y <= iv.upper
-        )
+        covered = sum(1 for iv, y in zip(intervals, y_arr) if iv.lower <= y <= iv.upper)
         widths = [iv.width for iv in intervals]
         groups_used = len({iv.leaf_group for iv in intervals})
 
@@ -242,14 +239,14 @@ class ConformalGBDTPredictor:
 
     def _extract_leaf_ids(
         self,
-        model: object,
+        model: Any,
         X: np.ndarray,
     ) -> np.ndarray:
         """Return leaf-ID matrix of shape ``(n_samples, n_trees)``."""
         import xgboost as xgb
 
         dmat = xgb.DMatrix(X)
-        leaf_ids = model.predict(dmat, pred_leaf=True)
+        leaf_ids = np.asarray(model.predict(dmat, pred_leaf=True))
         if leaf_ids.ndim == 1:
             leaf_ids = leaf_ids.reshape(-1, 1)
         return leaf_ids
@@ -282,7 +279,7 @@ class ConformalGBDTPredictor:
                 random_state=42,
                 n_init=10,
             )
-            labels = km.fit_predict(leaf_float)
+            labels = np.asarray(km.fit_predict(leaf_float))
 
             # Check minimum group size
             _, counts = np.unique(labels, return_counts=True)
@@ -295,7 +292,7 @@ class ConformalGBDTPredictor:
 
         # Fallback: single group
         km = KMeans(n_clusters=1, random_state=42, n_init=10)
-        labels = km.fit_predict(leaf_float)
+        labels = np.asarray(km.fit_predict(leaf_float))
         self._kmeans = km
         return labels
 

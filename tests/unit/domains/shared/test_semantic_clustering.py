@@ -141,9 +141,7 @@ class TestCluster:
         assert len(result.cluster_labels) == 4
         assert all(cid in result.cluster_labels for cid in ["c1", "c2", "c3", "c4"])
 
-    def test_similar_contracts_clustered(
-        self, crypto_contracts: list[ContractDescription]
-    ) -> None:
+    def test_similar_contracts_clustered(self, crypto_contracts: list[ContractDescription]) -> None:
         clusterer = SemanticMarketClusterer(SemanticClusterConfig(n_clusters=2))
         result = clusterer.cluster(crypto_contracts)
         assert result.n_clusters_found >= 1
@@ -152,9 +150,7 @@ class TestCluster:
         # At least 2 of the 3 BTC contracts should be together
         assert len(btc_labels) <= 2
 
-    def test_diverse_contracts_spread(
-        self, diverse_contracts: list[ContractDescription]
-    ) -> None:
+    def test_diverse_contracts_spread(self, diverse_contracts: list[ContractDescription]) -> None:
         clusterer = SemanticMarketClusterer(SemanticClusterConfig(n_clusters=3))
         result = clusterer.cluster(diverse_contracts)
         assert result.n_clusters_found >= 2
@@ -334,9 +330,7 @@ class TestTokenize:
         assert "world foo" in tokens
 
     def test_unigram_only(self) -> None:
-        clusterer = SemanticMarketClusterer(
-            SemanticClusterConfig(ngram_range=(1, 1))
-        )
+        clusterer = SemanticMarketClusterer(SemanticClusterConfig(ngram_range=(1, 1)))
         tokens = clusterer._tokenize("hello world")
         assert "hello" in tokens
         assert "world" in tokens
@@ -363,8 +357,7 @@ class TestEdgeCases:
     def test_all_identical(self) -> None:
         clusterer = SemanticMarketClusterer(SemanticClusterConfig(n_clusters=3))
         contracts = [
-            ContractDescription(f"c{i}", "identical text identical text")
-            for i in range(6)
+            ContractDescription(f"c{i}", "identical text identical text") for i in range(6)
         ]
         result = clusterer.cluster(contracts)
         # All should be in same cluster since text is identical

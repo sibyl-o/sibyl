@@ -20,6 +20,7 @@ from sibyl.domains.equities.firm_characteristics import (
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_price_df(n: int = 300, seed: int = 42) -> pd.DataFrame:
     """Create a synthetic OHLCV price DataFrame."""
     rng = np.random.default_rng(seed)
@@ -27,9 +28,12 @@ def _make_price_df(n: int = 300, seed: int = 42) -> pd.DataFrame:
     close = 100.0 * np.cumprod(1 + rng.normal(0.0003, 0.015, n))
     volume = rng.integers(100_000, 10_000_000, size=n).astype(float)
     return pd.DataFrame(
-        {"close": close, "volume": volume,
-         "high": close * (1 + rng.uniform(0, 0.02, n)),
-         "low": close * (1 - rng.uniform(0, 0.02, n))},
+        {
+            "close": close,
+            "volume": volume,
+            "high": close * (1 + rng.uniform(0, 0.02, n)),
+            "low": close * (1 - rng.uniform(0, 0.02, n)),
+        },
         index=dates,
     )
 
@@ -69,6 +73,7 @@ def _make_fundamentals(**overrides: float) -> dict[str, float]:
 # TestFirmCharConfig
 # ---------------------------------------------------------------------------
 
+
 class TestFirmCharConfig:
     def test_defaults(self):
         cfg = FirmCharConfig()
@@ -79,8 +84,10 @@ class TestFirmCharConfig:
 
     def test_custom(self):
         cfg = FirmCharConfig(
-            lookback_months=6, min_price=10.0,
-            min_market_cap=5e8, winsorize_pct=0.05,
+            lookback_months=6,
+            min_price=10.0,
+            min_market_cap=5e8,
+            winsorize_pct=0.05,
         )
         assert cfg.lookback_months == 6
         assert cfg.min_price == 10.0
@@ -96,6 +103,7 @@ class TestFirmCharConfig:
 # ---------------------------------------------------------------------------
 # TestFirmCharResult
 # ---------------------------------------------------------------------------
+
 
 class TestFirmCharResult:
     def test_creation(self):
@@ -117,6 +125,7 @@ class TestFirmCharResult:
 # ---------------------------------------------------------------------------
 # TestHelpers
 # ---------------------------------------------------------------------------
+
 
 class TestHelpers:
     def test_is_nan_true(self):
@@ -149,6 +158,7 @@ class TestHelpers:
 # ---------------------------------------------------------------------------
 # TestMomentumFeatures
 # ---------------------------------------------------------------------------
+
 
 class TestMomentumFeatures:
     def test_sufficient_data(self):
@@ -205,6 +215,7 @@ class TestMomentumFeatures:
 # TestValueFeatures
 # ---------------------------------------------------------------------------
 
+
 class TestValueFeatures:
     def test_all_present(self):
         calc = FirmCharacteristicsCalculator()
@@ -237,6 +248,7 @@ class TestValueFeatures:
 # TestSizeFeatures
 # ---------------------------------------------------------------------------
 
+
 class TestSizeFeatures:
     def test_basic(self):
         calc = FirmCharacteristicsCalculator()
@@ -258,6 +270,7 @@ class TestSizeFeatures:
 # ---------------------------------------------------------------------------
 # TestVolatilityFeatures
 # ---------------------------------------------------------------------------
+
 
 class TestVolatilityFeatures:
     def test_sufficient_data(self):
@@ -297,6 +310,7 @@ class TestVolatilityFeatures:
 # ---------------------------------------------------------------------------
 # TestLiquidityFeatures
 # ---------------------------------------------------------------------------
+
 
 class TestLiquidityFeatures:
     def test_amihud_formula(self):
@@ -355,13 +369,22 @@ class TestLiquidityFeatures:
 # TestProfitabilityFeatures
 # ---------------------------------------------------------------------------
 
+
 class TestProfitabilityFeatures:
     def test_all_present(self):
         calc = FirmCharacteristicsCalculator()
         prof = calc.profitability_features(_make_fundamentals())
         assert len(prof) == 8
-        for key in ["roe", "roa", "gross_profit_margin", "operating_margin",
-                     "asset_turnover", "cash_flow_to_assets", "accruals", "earnings_quality"]:
+        for key in [
+            "roe",
+            "roa",
+            "gross_profit_margin",
+            "operating_margin",
+            "asset_turnover",
+            "cash_flow_to_assets",
+            "accruals",
+            "earnings_quality",
+        ]:
             assert key in prof
             assert not _is_nan(prof[key])
 
@@ -375,7 +398,9 @@ class TestProfitabilityFeatures:
         """Accruals = (NI - OCF) / TA per Sloan (1996)."""
         calc = FirmCharacteristicsCalculator()
         fund = _make_fundamentals(
-            net_income=5e9, operating_cash_flow=6e9, total_assets=6e10,
+            net_income=5e9,
+            operating_cash_flow=6e9,
+            total_assets=6e10,
         )
         prof = calc.profitability_features(fund)
         expected = (5e9 - 6e9) / 6e10
@@ -385,6 +410,7 @@ class TestProfitabilityFeatures:
 # ---------------------------------------------------------------------------
 # TestInvestmentFeatures
 # ---------------------------------------------------------------------------
+
 
 class TestInvestmentFeatures:
     def test_asset_growth(self):
@@ -404,14 +430,20 @@ class TestInvestmentFeatures:
 # TestFrictionFeatures
 # ---------------------------------------------------------------------------
 
+
 class TestFrictionFeatures:
     def test_all_keys(self):
         calc = FirmCharacteristicsCalculator()
         pdf = _make_price_df(50)
         fric = calc.friction_features(pdf["close"], pdf["volume"], _make_fundamentals())
         assert len(fric) == 5
-        for key in ["bid_ask_est", "price_impact", "turnover_volatility",
-                     "short_interest_ratio", "days_to_cover"]:
+        for key in [
+            "bid_ask_est",
+            "price_impact",
+            "turnover_volatility",
+            "short_interest_ratio",
+            "days_to_cover",
+        ]:
             assert key in fric
 
     def test_short_interest_ratio(self):
@@ -424,6 +456,7 @@ class TestFrictionFeatures:
 # ---------------------------------------------------------------------------
 # TestRiskFeatures
 # ---------------------------------------------------------------------------
+
 
 class TestRiskFeatures:
     def test_beta_known(self):
@@ -477,6 +510,7 @@ class TestRiskFeatures:
 # TestWinsorize
 # ---------------------------------------------------------------------------
 
+
 class TestWinsorize:
     def test_clips_extremes(self):
         calc = FirmCharacteristicsCalculator(FirmCharConfig(winsorize_pct=0.1))
@@ -507,6 +541,7 @@ class TestWinsorize:
 # ---------------------------------------------------------------------------
 # TestComputeAll
 # ---------------------------------------------------------------------------
+
 
 class TestComputeAll:
     def test_aggregates_all_categories(self):
@@ -585,20 +620,46 @@ class TestComputeAll:
 # TestWinsorizeCharacteristics
 # ---------------------------------------------------------------------------
 
+
 class TestWinsorizeCharacteristics:
     def test_cross_sectional(self):
         calc = FirmCharacteristicsCalculator(FirmCharConfig(winsorize_pct=0.1))
         results = [
-            FirmCharResult(ticker="A", date="2025-01-01",
-                           characteristics={"beta": 0.5}, n_valid=1, category_counts={}),
-            FirmCharResult(ticker="B", date="2025-01-01",
-                           characteristics={"beta": 1.0}, n_valid=1, category_counts={}),
-            FirmCharResult(ticker="C", date="2025-01-01",
-                           characteristics={"beta": 1.5}, n_valid=1, category_counts={}),
-            FirmCharResult(ticker="D", date="2025-01-01",
-                           characteristics={"beta": 2.0}, n_valid=1, category_counts={}),
-            FirmCharResult(ticker="E", date="2025-01-01",
-                           characteristics={"beta": 100.0}, n_valid=1, category_counts={}),
+            FirmCharResult(
+                ticker="A",
+                date="2025-01-01",
+                characteristics={"beta": 0.5},
+                n_valid=1,
+                category_counts={},
+            ),
+            FirmCharResult(
+                ticker="B",
+                date="2025-01-01",
+                characteristics={"beta": 1.0},
+                n_valid=1,
+                category_counts={},
+            ),
+            FirmCharResult(
+                ticker="C",
+                date="2025-01-01",
+                characteristics={"beta": 1.5},
+                n_valid=1,
+                category_counts={},
+            ),
+            FirmCharResult(
+                ticker="D",
+                date="2025-01-01",
+                characteristics={"beta": 2.0},
+                n_valid=1,
+                category_counts={},
+            ),
+            FirmCharResult(
+                ticker="E",
+                date="2025-01-01",
+                characteristics={"beta": 100.0},
+                n_valid=1,
+                category_counts={},
+            ),
         ]
         calc.winsorize_characteristics(results)
         # The extreme 100.0 should be clipped

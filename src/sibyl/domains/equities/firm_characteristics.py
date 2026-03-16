@@ -240,9 +240,17 @@ class FirmCharacteristicsCalculator:
 
         if n < 2:
             keys = [
-                "ret_1m", "ret_3m", "ret_6m", "ret_12m", "ret_12_1m",
-                "industry_rel_momentum", "momentum_reversal", "seasonality_11m",
-                "high_52w_ratio", "ret_volatility_ratio", "acceleration",
+                "ret_1m",
+                "ret_3m",
+                "ret_6m",
+                "ret_12m",
+                "ret_12_1m",
+                "industry_rel_momentum",
+                "momentum_reversal",
+                "seasonality_11m",
+                "high_52w_ratio",
+                "ret_volatility_ratio",
+                "acceleration",
                 "momentum_quality",
             ]
             return {k: np.nan for k in keys}
@@ -292,7 +300,7 @@ class FirmCharacteristicsCalculator:
 
         # Risk-adjusted momentum: ret_3m / vol_3m
         if n > 3 * _TRADING_DAYS_PER_MONTH:
-            ret_3m = prices.pct_change().iloc[-3 * _TRADING_DAYS_PER_MONTH:]
+            ret_3m = prices.pct_change().iloc[-3 * _TRADING_DAYS_PER_MONTH :]
             vol_3m = float(ret_3m.std())
             r3 = feats.get("ret_3m", np.nan)
             feats["ret_volatility_ratio"] = float(r3 / vol_3m) if vol_3m > _EPSILON else np.nan
@@ -369,9 +377,7 @@ class FirmCharacteristicsCalculator:
         feats["sales_to_price"] = _safe_div(revenue, mcap)
         feats["enterprise_value_multiple"] = _safe_div(ev, ebitda)
         feats["book_leverage"] = _safe_div(total_debt, total_assets)
-        feats["net_debt_to_ebitda"] = _safe_div(
-            _safe_sub(total_debt, cash), ebitda
-        )
+        feats["net_debt_to_ebitda"] = _safe_div(_safe_sub(total_debt, cash), ebitda)
 
         return feats
 
@@ -402,9 +408,7 @@ class FirmCharacteristicsCalculator:
             float(np.log(total_assets)) if _is_positive(total_assets) else np.nan
         )
         book_eq = fundamentals.get("book_equity", np.nan)
-        feats["log_book_equity"] = (
-            float(np.log(book_eq)) if _is_positive(book_eq) else np.nan
-        )
+        feats["log_book_equity"] = float(np.log(book_eq)) if _is_positive(book_eq) else np.nan
         # Cross-sectional rank placeholder (needs universe-level data)
         feats["market_cap_rank"] = np.nan
 
@@ -433,9 +437,14 @@ class FirmCharacteristicsCalculator:
 
         if n < 2:
             keys = [
-                "realized_vol_1m", "realized_vol_3m", "idiosyncratic_vol",
-                "total_vol", "downside_vol", "vol_of_vol",
-                "max_daily_return", "skewness",
+                "realized_vol_1m",
+                "realized_vol_3m",
+                "idiosyncratic_vol",
+                "total_vol",
+                "downside_vol",
+                "vol_of_vol",
+                "max_daily_return",
+                "skewness",
             ]
             return {k: np.nan for k in keys}
 
@@ -448,7 +457,7 @@ class FirmCharacteristicsCalculator:
             feats["realized_vol_1m"] = float(np.nanstd(vals) * ann)
 
         if n >= 3 * _TRADING_DAYS_PER_MONTH:
-            feats["realized_vol_3m"] = float(np.nanstd(vals[-3 * _TRADING_DAYS_PER_MONTH:]) * ann)
+            feats["realized_vol_3m"] = float(np.nanstd(vals[-3 * _TRADING_DAYS_PER_MONTH :]) * ann)
         else:
             feats["realized_vol_3m"] = float(np.nanstd(vals) * ann)
 
@@ -490,7 +499,9 @@ class FirmCharacteristicsCalculator:
     # ------------------------------------------------------------------
 
     def liquidity_features(
-        self, prices: pd.Series, volume: pd.Series,
+        self,
+        prices: pd.Series,
+        volume: pd.Series,
     ) -> dict[str, float]:
         """Liquidity/trading activity characteristics.
 
@@ -507,8 +518,12 @@ class FirmCharacteristicsCalculator:
 
         if n < 2:
             keys = [
-                "amihud_illiquidity", "turnover", "dollar_volume",
-                "bid_ask_spread", "zero_trading_days", "roll_spread",
+                "amihud_illiquidity",
+                "turnover",
+                "dollar_volume",
+                "bid_ask_spread",
+                "zero_trading_days",
+                "roll_spread",
             ]
             return {k: np.nan for k in keys}
 
@@ -716,7 +731,9 @@ class FirmCharacteristicsCalculator:
     # ------------------------------------------------------------------
 
     def risk_features(
-        self, returns: pd.Series, market_returns: pd.Series,
+        self,
+        returns: pd.Series,
+        market_returns: pd.Series,
     ) -> dict[str, float]:
         """Risk characteristics relative to the market.
 
@@ -733,8 +750,12 @@ class FirmCharacteristicsCalculator:
 
         if n_ret < 5:
             keys = [
-                "beta", "beta_squared", "coskewness",
-                "downside_beta", "tail_risk", "max_drawdown",
+                "beta",
+                "beta_squared",
+                "coskewness",
+                "downside_beta",
+                "tail_risk",
+                "max_drawdown",
             ]
             return {k: np.nan for k in keys}
 
@@ -760,7 +781,7 @@ class FirmCharacteristicsCalculator:
                 if var_m > _EPSILON:
                     beta = float(cov_matrix[0, 1] / var_m)
                     feats["beta"] = beta
-                    feats["beta_squared"] = beta ** 2
+                    feats["beta_squared"] = beta**2
 
                     # Coskewness: E[r_i * r_m^2] / (std_i * std_m^2)
                     r_dm = r_a - np.mean(r_a)
@@ -768,9 +789,7 @@ class FirmCharacteristicsCalculator:
                     std_i = np.std(r_a)
                     std_m = np.std(m_a)
                     if std_i > _EPSILON and std_m > _EPSILON:
-                        feats["coskewness"] = float(
-                            np.mean(r_dm * m_dm ** 2) / (std_i * std_m ** 2)
-                        )
+                        feats["coskewness"] = float(np.mean(r_dm * m_dm**2) / (std_i * std_m**2))
                     else:
                         feats["coskewness"] = np.nan
 
@@ -780,9 +799,7 @@ class FirmCharacteristicsCalculator:
                         cov_down = np.cov(r_a[down_mask], m_a[down_mask])
                         var_m_down = cov_down[1, 1]
                         feats["downside_beta"] = (
-                            float(cov_down[0, 1] / var_m_down)
-                            if var_m_down > _EPSILON
-                            else np.nan
+                            float(cov_down[0, 1] / var_m_down) if var_m_down > _EPSILON else np.nan
                         )
                     else:
                         feats["downside_beta"] = np.nan
@@ -844,7 +861,8 @@ class FirmCharacteristicsCalculator:
         return result
 
     def winsorize_characteristics(
-        self, results: list[FirmCharResult],
+        self,
+        results: list[FirmCharResult],
     ) -> list[FirmCharResult]:
         """Cross-sectionally winsorize all characteristics.
 

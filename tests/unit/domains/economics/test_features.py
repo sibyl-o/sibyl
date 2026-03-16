@@ -191,7 +191,6 @@ class TestAllFeaturesReturned:
 # ── Inflation regime features (Item 2.6) ─────────────────────────────
 
 
-
 def _make_macro_with_cpi_hy(
     n: int = 60,
     cpi_direction: str = "up",

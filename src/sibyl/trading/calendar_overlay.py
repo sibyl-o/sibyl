@@ -382,8 +382,7 @@ class CalendarOverlay:
         Tilt scales linearly: stronger as expiry approaches.
         """
         active = (
-            hours_to_expiry is not None
-            and hours_to_expiry <= self.config.settlement_drift_hours
+            hours_to_expiry is not None and hours_to_expiry <= self.config.settlement_drift_hours
         )
         if active and hours_to_expiry is not None:
             # Stronger as expiry nears: 0.2 at edge, 0.5 at expiry

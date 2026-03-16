@@ -101,10 +101,7 @@ class BinanceKline(BaseModel):
         if not isinstance(row, (list, tuple)) or len(row) < 6:
             rtype = type(row).__name__
             rlen = len(row) if isinstance(row, (list, tuple)) else "N/A"
-            raise ValueError(
-                f"Expected list with >= 6 elements,"
-                f" got {rtype} len={rlen}"
-            )
+            raise ValueError(f"Expected list with >= 6 elements, got {rtype} len={rlen}")
         return cls(
             timestamp_ms=int(row[0]),
             open=float(row[1]),
@@ -300,10 +297,7 @@ class OKXOpenInterestEntry(BaseModel):
         """Create from a raw OKX rubik array row."""
         if not isinstance(row, (list, tuple)) or len(row) < 2:
             rlen = len(row) if isinstance(row, (list, tuple)) else "N/A"
-            raise ValueError(
-                f"Expected list with >= 2 elements,"
-                f" got len={rlen}"
-            )
+            raise ValueError(f"Expected list with >= 2 elements, got len={rlen}")
         return cls(
             timestamp_ms=int(row[0]),
             oi_contracts=float(row[1]),

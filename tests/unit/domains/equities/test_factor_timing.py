@@ -86,9 +86,7 @@ class TestComputeSignals:
         rng = np.random.default_rng(42)
         n = 300
         factors = ("value", "momentum", "quality", "size", "low_vol")
-        return {
-            f: pd.Series(rng.normal(0.0005, 0.01, n)) for f in factors
-        }
+        return {f: pd.Series(rng.normal(0.0005, 0.01, n)) for f in factors}
 
     @pytest.fixture()
     def macro_neutral(self):

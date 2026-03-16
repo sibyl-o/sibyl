@@ -156,10 +156,7 @@ class SpreadDistributionModel:
         """
         n = len(margins)
         if n < self._config.min_games_for_fit:
-            msg = (
-                f"Need >= {self._config.min_games_for_fit} games for fit, "
-                f"got {n}"
-            )
+            msg = f"Need >= {self._config.min_games_for_fit} games for fit, got {n}"
             raise ValueError(msg)
 
         margins = np.asarray(margins, dtype=np.float64)
@@ -250,6 +247,4 @@ class SpreadDistributionModel:
         Returns:
             Dict mapping percentile -> margin value.
         """
-        return {
-            pct: expected_margin + z * std for pct, z in _Z_SCORES.items()
-        }
+        return {pct: expected_margin + z * std for pct, z in _Z_SCORES.items()}

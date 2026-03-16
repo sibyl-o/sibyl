@@ -138,9 +138,7 @@ class TestAnalyze:
 
     def test_gradual_drift(self) -> None:
         """Gradual drift below threshold should not trigger steam."""
-        tracker = OddsMovementTracker(
-            OddsMovementConfig(sharp_threshold_pct=3.0)
-        )
+        tracker = OddsMovementTracker(OddsMovementConfig(sharp_threshold_pct=3.0))
         # Each step is +0.5 cent — never crosses 3.0 threshold in any window
         snapshots = [
             OddsSnapshot(timestamp_mins=0, price=50),
@@ -340,9 +338,7 @@ class TestEdgeCases:
 
     def test_constant_price(self) -> None:
         tracker = OddsMovementTracker()
-        snapshots = [
-            OddsSnapshot(timestamp_mins=i * 10, price=50) for i in range(10)
-        ]
+        snapshots = [OddsSnapshot(timestamp_mins=i * 10, price=50) for i in range(10)]
         signal = tracker.analyze(snapshots)
         assert signal.is_steam is False
         assert signal.total_movement == 0.0
@@ -357,9 +353,7 @@ class TestEdgeCases:
 
     def test_two_snapshots_below_window(self) -> None:
         """Two snapshots within min_time_window should not detect steam."""
-        tracker = OddsMovementTracker(
-            OddsMovementConfig(min_time_window_mins=30)
-        )
+        tracker = OddsMovementTracker(OddsMovementConfig(min_time_window_mins=30))
         snapshots = [
             OddsSnapshot(timestamp_mins=0, price=50),
             OddsSnapshot(timestamp_mins=20, price=55),  # big move but too fast

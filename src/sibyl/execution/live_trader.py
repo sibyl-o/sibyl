@@ -544,7 +544,7 @@ class LiveTrader:
             if not all_ok:
                 # Block all legs in this pair
                 for leg in pair_legs:
-                    _arb_blocked_ids.add(id(leg))
+                    _arb_blocked_ids.add(str(id(leg)))
                 logger.warning(
                     "Arb pair %s rejected atomically — %d legs blocked",
                     pair_id[:8],
@@ -555,7 +555,7 @@ class LiveTrader:
             self._signals_generated += 1
 
             # Skip arb legs whose pair failed atomic risk check
-            if id(signal) in _arb_blocked_ids:
+            if str(id(signal)) in _arb_blocked_ids:
                 self._signals_blocked += 1
                 continue
 

@@ -188,7 +188,9 @@ def _replay_settlements(
     if replayed > 0:
         logger.info(
             "Replayed %d new settlements (offset %d -> %d)",
-            replayed, start_offset, len(lines),
+            replayed,
+            start_offset,
+            len(lines),
         )
 
     return len(lines)
@@ -233,7 +235,9 @@ class SupervisorWatcher:
         ]:
             if settlements_path.exists():
                 self._last_replayed_offset = _replay_settlements(
-                    triggers, settlements_path, self._last_replayed_offset,
+                    triggers,
+                    settlements_path,
+                    self._last_replayed_offset,
                 )
                 self._save_replay_offset(self._last_replayed_offset)
                 break  # Use first found

@@ -43,16 +43,28 @@ def institutional_holdings():
     return pd.DataFrame(
         {
             "quarter": [
-                "2025Q3", "2025Q3", "2025Q3",
-                "2025Q4", "2025Q4", "2025Q4",
+                "2025Q3",
+                "2025Q3",
+                "2025Q3",
+                "2025Q4",
+                "2025Q4",
+                "2025Q4",
             ],
             "holder": [
-                "Vanguard", "BlackRock", "Fidelity",
-                "Vanguard", "BlackRock", "Fidelity",
+                "Vanguard",
+                "BlackRock",
+                "Fidelity",
+                "Vanguard",
+                "BlackRock",
+                "Fidelity",
             ],
             "shares": [
-                100_000, 80_000, 50_000,
-                120_000, 70_000, 60_000,
+                100_000,
+                80_000,
+                50_000,
+                120_000,
+                70_000,
+                60_000,
             ],
         }
     )

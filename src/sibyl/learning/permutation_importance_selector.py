@@ -59,9 +59,7 @@ class PermutationImportanceSelector:
         random_state: int | None = None,
     ) -> None:
         if metric not in self.SUPPORTED_METRICS:
-            raise ValueError(
-                f"metric must be one of {self.SUPPORTED_METRICS}, got {metric!r}"
-            )
+            raise ValueError(f"metric must be one of {self.SUPPORTED_METRICS}, got {metric!r}")
         if n_repeats < 1:
             raise ValueError(f"n_repeats must be >= 1, got {n_repeats}")
         self._metric = metric

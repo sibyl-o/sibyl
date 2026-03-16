@@ -96,9 +96,7 @@ class FMPMacroFetcher:
                         )
                     except (ValueError, TypeError):
                         continue
-            result: dict[str, float] = {
-                s: float(np.mean(vs)) for s, vs in aggregated.items()
-            }
+            result: dict[str, float] = {s: float(np.mean(vs)) for s, vs in aggregated.items()}
 
             if result:
                 self._set_cache("sector_perf", result)

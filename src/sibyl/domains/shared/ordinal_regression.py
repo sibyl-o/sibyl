@@ -94,16 +94,12 @@ class OrdinalRegressionModel:
         n_samples, n_features = X.shape
 
         if y.shape[0] != n_samples:
-            raise ValueError(
-                f"X has {n_samples} samples but y has {y.shape[0]}"
-            )
+            raise ValueError(f"X has {n_samples} samples but y has {y.shape[0]}")
 
         K = len(self.config.categories)
         unique_labels = np.unique(y)
         if np.any(unique_labels < 0) or np.any(unique_labels >= K):
-            raise ValueError(
-                f"Labels must be in range [0, {K - 1}], got {unique_labels}"
-            )
+            raise ValueError(f"Labels must be in range [0, {K - 1}], got {unique_labels}")
 
         X_adj = self._apply_sos(X, sos)
 
@@ -206,13 +202,8 @@ class OrdinalRegressionModel:
         cat_probs = self._category_probs_from_cumulative(cum_probs)
 
         categories = self.config.categories
-        category_probs = {
-            categories[k]: float(cat_probs[k]) for k in range(len(categories))
-        }
-        cumulative_probs = {
-            categories[k]: float(cum_probs[k])
-            for k in range(len(cum_probs))
-        }
+        category_probs = {categories[k]: float(cat_probs[k]) for k in range(len(categories))}
+        cumulative_probs = {categories[k]: float(cum_probs[k]) for k in range(len(cum_probs))}
         # Last category has cumulative prob 1.0
         cumulative_probs[categories[-1]] = 1.0
 
@@ -237,7 +228,7 @@ class OrdinalRegressionModel:
         )
         if result.ndim == 0:
             return float(result)
-        return result
+        return np.asarray(result)
 
     def _cumulative_probs(self, x: np.ndarray) -> np.ndarray:
         """Compute P(Y <= k) = sigmoid(theta_k - x @ beta) for each threshold.
@@ -247,15 +238,12 @@ class OrdinalRegressionModel:
         """
         assert self._thresholds is not None and self._beta is not None
         linear = x @ self._beta
-        cum = np.array([
-            self._sigmoid(self._thresholds[k] - linear)
-            for k in range(len(self._thresholds))
-        ])
+        cum = np.array(
+            [self._sigmoid(self._thresholds[k] - linear) for k in range(len(self._thresholds))]
+        )
         return cum
 
-    def _category_probs_from_cumulative(
-        self, cum_probs: np.ndarray
-    ) -> np.ndarray:
+    def _category_probs_from_cumulative(self, cum_probs: np.ndarray) -> np.ndarray:
         """Convert cumulative P(Y <= k) to category P(Y = k).
 
         P(Y = 0) = P(Y <= 0)
@@ -293,8 +281,8 @@ class OrdinalRegressionModel:
             k = y[i]
             nll -= np.log(max(cat_probs[k], eps))
 
-        l2 = self.config.regularization * float(np.sum(self._beta ** 2))
-        return nll / n + l2
+        l2 = self.config.regularization * float(np.sum(self._beta**2))
+        return float(nll / n + l2)
 
     def _gradient_step(self, X: np.ndarray, y: np.ndarray) -> None:
         """One gradient descent update for thresholds and beta.
@@ -314,10 +302,9 @@ class OrdinalRegressionModel:
 
         for i in range(n):
             linear = X[i] @ self._beta
-            cum = np.array([
-                self._sigmoid(self._thresholds[k] - linear)
-                for k in range(n_thresholds)
-            ])
+            cum = np.array(
+                [self._sigmoid(self._thresholds[k] - linear) for k in range(n_thresholds)]
+            )
             cat_probs = self._category_probs_from_cumulative(cum)
 
             yi = y[i]
@@ -353,15 +340,11 @@ class OrdinalRegressionModel:
         self._thresholds -= lr * grad_theta
         self._beta -= lr * grad_beta
 
-    def _apply_sos(
-        self, X: np.ndarray, sos: np.ndarray | None
-    ) -> np.ndarray:
+    def _apply_sos(self, X: np.ndarray, sos: np.ndarray | None) -> np.ndarray:
         """Apply strength-of-schedule adjustment to features."""
         if sos is None:
             return X.copy()
         sos = np.asarray(sos, dtype=np.float64)
         if sos.shape[0] != X.shape[0]:
-            raise ValueError(
-                f"SOS has {sos.shape[0]} entries but X has {X.shape[0]} rows"
-            )
+            raise ValueError(f"SOS has {sos.shape[0]} entries but X has {X.shape[0]} rows")
         return X * (1.0 + self.config.sos_weight * sos.reshape(-1, 1))

@@ -173,12 +173,8 @@ class TestDAGDiscovery:
 class TestRegimeDetection:
     def test_returns_valid_regime(self):
         rng = np.random.RandomState(42)
-        returns = pd.DataFrame(
-            rng.randn(200, 3), columns=["A", "B", "target"]
-        )
-        alloc = CausalRegimeAllocator(
-            CausalRegimeConfig(min_regime_obs=10)
-        )
+        returns = pd.DataFrame(rng.randn(200, 3), columns=["A", "B", "target"])
+        alloc = CausalRegimeAllocator(CausalRegimeConfig(min_regime_obs=10))
         alloc.fit(returns)
         regime, probs = alloc.detect_regime(np.array([0.01, 0.02, -0.01]))
         assert isinstance(regime, str)
@@ -187,12 +183,8 @@ class TestRegimeDetection:
 
     def test_probabilities_sum_to_one(self):
         rng = np.random.RandomState(42)
-        returns = pd.DataFrame(
-            rng.randn(200, 3), columns=["A", "B", "target"]
-        )
-        alloc = CausalRegimeAllocator(
-            CausalRegimeConfig(min_regime_obs=10)
-        )
+        returns = pd.DataFrame(rng.randn(200, 3), columns=["A", "B", "target"])
+        alloc = CausalRegimeAllocator(CausalRegimeConfig(min_regime_obs=10))
         alloc.fit(returns)
         _, probs = alloc.detect_regime(rng.randn(20))
         assert sum(probs.values()) == pytest.approx(1.0, abs=1e-6)
@@ -206,13 +198,9 @@ class TestRegimeDetection:
     def test_all_same_regime_labels(self):
         """When all labels are the same, should still work."""
         rng = np.random.RandomState(42)
-        returns = pd.DataFrame(
-            rng.randn(200, 3), columns=["A", "B", "target"]
-        )
+        returns = pd.DataFrame(rng.randn(200, 3), columns=["A", "B", "target"])
         labels = np.zeros(200, dtype=int)
-        alloc = CausalRegimeAllocator(
-            CausalRegimeConfig(min_regime_obs=10)
-        )
+        alloc = CausalRegimeAllocator(CausalRegimeConfig(min_regime_obs=10))
         alloc.fit(returns, regime_labels=labels)
         regime, probs = alloc.detect_regime(rng.randn(20))
         assert isinstance(regime, str)
@@ -229,12 +217,8 @@ class TestAllocation:
         x = rng.randn(300)
         y = 0.8 * x + 0.2 * rng.randn(300)
         target = 0.8 * y + 0.2 * rng.randn(300)
-        returns = pd.DataFrame(
-            {"X": x, "Y": y, "target": target}
-        )
-        alloc = CausalRegimeAllocator(
-            CausalRegimeConfig(min_regime_obs=10)
-        )
+        returns = pd.DataFrame({"X": x, "Y": y, "target": target})
+        alloc = CausalRegimeAllocator(CausalRegimeConfig(min_regime_obs=10))
         alloc.fit(returns)
         return alloc
 
@@ -317,9 +301,7 @@ class TestAllocation:
 class TestCausalShrinkage:
     def test_non_causal_shrunk(self):
         """Non-causal assets should have reduced weight after shrinkage."""
-        alloc = CausalRegimeAllocator(
-            CausalRegimeConfig(shrinkage_strength=0.8)
-        )
+        alloc = CausalRegimeAllocator(CausalRegimeConfig(shrinkage_strength=0.8))
         alloc._var_names = ["A", "B", "target"]
         dag = [("A", "target")]  # A is causal, B is not
         weights = np.array([0.5, 0.5])
@@ -329,9 +311,7 @@ class TestCausalShrinkage:
 
     def test_all_causal_no_shrinkage(self):
         """When all assets are causal parents, no shrinkage occurs."""
-        alloc = CausalRegimeAllocator(
-            CausalRegimeConfig(shrinkage_strength=0.8)
-        )
+        alloc = CausalRegimeAllocator(CausalRegimeConfig(shrinkage_strength=0.8))
         alloc._var_names = ["A", "B", "target"]
         dag = [("A", "target"), ("B", "target")]
         weights = np.array([0.5, 0.5])
@@ -339,9 +319,7 @@ class TestCausalShrinkage:
         np.testing.assert_allclose(shrunk, [0.5, 0.5], atol=1e-6)
 
     def test_zero_shrinkage_preserves_weights(self):
-        alloc = CausalRegimeAllocator(
-            CausalRegimeConfig(shrinkage_strength=0.0)
-        )
+        alloc = CausalRegimeAllocator(CausalRegimeConfig(shrinkage_strength=0.0))
         alloc._var_names = ["A", "B", "target"]
         dag = [("A", "target")]
         weights = np.array([0.3, 0.7])
@@ -349,9 +327,7 @@ class TestCausalShrinkage:
         np.testing.assert_allclose(shrunk, [0.3, 0.7], atol=1e-6)
 
     def test_full_shrinkage_zeros_non_causal(self):
-        alloc = CausalRegimeAllocator(
-            CausalRegimeConfig(shrinkage_strength=1.0)
-        )
+        alloc = CausalRegimeAllocator(CausalRegimeConfig(shrinkage_strength=1.0))
         alloc._var_names = ["A", "B", "target"]
         dag = [("A", "target")]
         weights = np.array([0.5, 0.5])
@@ -398,12 +374,8 @@ class TestFitAndAllocate:
         target = 0.8 * y + 0.2 * rng.randn(300)
         returns = pd.DataFrame({"X": x, "Y": y, "target": target})
 
-        alloc = CausalRegimeAllocator(
-            CausalRegimeConfig(min_regime_obs=10)
-        )
-        result = alloc.fit_and_allocate(
-            returns, scores={"X": 1.0, "Y": 2.0}
-        )
+        alloc = CausalRegimeAllocator(CausalRegimeConfig(min_regime_obs=10))
+        result = alloc.fit_and_allocate(returns, scores={"X": 1.0, "Y": 2.0})
 
         assert isinstance(result, CausalRegimeResult)
         assert result.n_observations == 300
@@ -416,9 +388,7 @@ class TestFitAndAllocate:
         returns = pd.DataFrame(rng.randn(200, 3), columns=["A", "B", "C"])
         labels = np.random.RandomState(0).randint(0, 3, size=200)
 
-        alloc = CausalRegimeAllocator(
-            CausalRegimeConfig(min_regime_obs=10)
-        )
+        alloc = CausalRegimeAllocator(CausalRegimeConfig(min_regime_obs=10))
         alloc.fit(returns, regime_labels=labels)
         result = alloc.allocate({"A": 1.0, "B": 2.0}, regime="normal")
         assert sum(result.values()) == pytest.approx(1.0, abs=1e-6)

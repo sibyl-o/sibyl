@@ -277,9 +277,7 @@ class MarketEfficiencyTester:
             return 1.0, 1.0
 
         # q-period returns
-        q_returns = np.array(
-            [np.sum(returns[i : i + q]) for i in range(n - q + 1)]
-        )
+        q_returns = np.array([np.sum(returns[i : i + q]) for i in range(n - q + 1)])
         sigma2_q = np.sum((q_returns - q * mu) ** 2) / (n - q + 1)
 
         vr = sigma2_q / (q * sigma2_1)
@@ -387,10 +385,10 @@ class MarketEfficiencyTester:
                 cumulative = np.cumsum(demeaned)
 
                 r = float(np.max(cumulative) - np.min(cumulative))
-                s = float(np.std(returns, ddof=0))
+                s_std = float(np.std(returns, ddof=0))
 
-                if s > 0:
-                    rs_values.append(r / s)
+                if s_std > 0:
+                    rs_values.append(r / s_std)
 
             if rs_values:
                 avg_rs = sum(rs_values) / len(rs_values)
@@ -417,9 +415,7 @@ class MarketEfficiencyTester:
         # Clamp to [0, 1] for numerical safety
         return max(0.0, min(1.0, hurst))
 
-    def batch_test(
-        self, price_dict: dict[str, np.ndarray]
-    ) -> dict[str, EfficiencyResult]:
+    def batch_test(self, price_dict: dict[str, np.ndarray]) -> dict[str, EfficiencyResult]:
         """Test multiple price series.
 
         Args:

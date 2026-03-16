@@ -53,9 +53,7 @@ class TestMatchupConfig:
         assert cfg.upset_bonus == 0.05
 
     def test_custom_values(self) -> None:
-        cfg = MatchupConfig(
-            n_samples=50_000, home_advantage_elo=60.0, upset_bonus=0.10
-        )
+        cfg = MatchupConfig(n_samples=50_000, home_advantage_elo=60.0, upset_bonus=0.10)
         assert cfg.n_samples == 50_000
         assert cfg.home_advantage_elo == 60.0
         assert cfg.upset_bonus == 0.10
@@ -80,9 +78,7 @@ class TestPredict:
         assert 0.50 < result.home_win_prob < 0.60
         assert abs(result.home_win_prob + result.away_win_prob - 1.0) < 1e-9
 
-    def test_strong_vs_weak(
-        self, model: BayesianMatchupModel, strong_vs_weak: tuple
-    ) -> None:
+    def test_strong_vs_weak(self, model: BayesianMatchupModel, strong_vs_weak: tuple) -> None:
         strong, weak = strong_vs_weak
         result = model.predict(strong, weak)
         assert result.home_win_prob > 0.85
@@ -95,35 +91,27 @@ class TestPredict:
         result = model.predict(weak, strong)
         assert result.home_win_prob < 0.20
 
-    def test_home_advantage_effect(
-        self, small_model: BayesianMatchupModel
-    ) -> None:
+    def test_home_advantage_effect(self, small_model: BayesianMatchupModel) -> None:
         r1 = Glicko2Rating(mu=0.0, phi=0.5, sigma=0.06)
         r2 = Glicko2Rating(mu=0.0, phi=0.5, sigma=0.06)
 
         result_home = small_model.predict(r1, r2)
 
         # Without home advantage
-        no_hfa = BayesianMatchupModel(
-            MatchupConfig(n_samples=5_000, home_advantage_elo=0.0)
-        )
+        no_hfa = BayesianMatchupModel(MatchupConfig(n_samples=5_000, home_advantage_elo=0.0))
         result_neutral = no_hfa.predict(r1, r2)
 
         # Home advantage should increase home win prob
         assert result_home.home_win_prob > result_neutral.home_win_prob
 
-    def test_result_ratings_stored(
-        self, model: BayesianMatchupModel
-    ) -> None:
+    def test_result_ratings_stored(self, model: BayesianMatchupModel) -> None:
         home = Glicko2Rating(mu=1.0, phi=0.8)
         away = Glicko2Rating(mu=-0.5, phi=0.6)
         result = model.predict(home, away)
         assert result.home_rating is home
         assert result.away_rating is away
 
-    def test_effective_sample_size(
-        self, model: BayesianMatchupModel
-    ) -> None:
+    def test_effective_sample_size(self, model: BayesianMatchupModel) -> None:
         home = Glicko2Rating()
         away = Glicko2Rating()
         result = model.predict(home, away)
@@ -149,15 +137,11 @@ class TestSampleWinProb:
         assert np.all(samples >= 0.0)
         assert np.all(samples <= 1.0)
 
-    def test_home_advantage_shifts_distribution(
-        self, small_model: BayesianMatchupModel
-    ) -> None:
+    def test_home_advantage_shifts_distribution(self, small_model: BayesianMatchupModel) -> None:
         r = Glicko2Rating(mu=0.0, phi=0.5, sigma=0.06)
         samples_hfa = small_model._sample_win_prob(r, r, 5000)
 
-        no_hfa = BayesianMatchupModel(
-            MatchupConfig(n_samples=5_000, home_advantage_elo=0.0)
-        )
+        no_hfa = BayesianMatchupModel(MatchupConfig(n_samples=5_000, home_advantage_elo=0.0))
         samples_neutral = no_hfa._sample_win_prob(r, r, 5000)
 
         assert np.mean(samples_hfa) > np.mean(samples_neutral)
@@ -190,9 +174,7 @@ class TestLogisticWinProb:
 
 
 class TestBatchPredict:
-    def test_multiple_matchups(
-        self, small_model: BayesianMatchupModel
-    ) -> None:
+    def test_multiple_matchups(self, small_model: BayesianMatchupModel) -> None:
         matchups = [
             (Glicko2Rating(mu=1.0), Glicko2Rating(mu=-1.0)),
             (Glicko2Rating(mu=0.0), Glicko2Rating(mu=0.0)),
@@ -213,9 +195,7 @@ class TestBatchPredict:
 
 
 class TestCalibrationCheck:
-    def test_perfect_predictions(
-        self, small_model: BayesianMatchupModel
-    ) -> None:
+    def test_perfect_predictions(self, small_model: BayesianMatchupModel) -> None:
         # Strong home teams always win
         strong = Glicko2Rating(mu=3.0, phi=0.3)
         weak = Glicko2Rating(mu=-2.0, phi=0.3)
@@ -226,9 +206,7 @@ class TestCalibrationCheck:
         assert cal["mean_actual"] == 1.0
         assert cal["n_games"] == 10.0
 
-    def test_random_predictions(
-        self, small_model: BayesianMatchupModel
-    ) -> None:
+    def test_random_predictions(self, small_model: BayesianMatchupModel) -> None:
         r = Glicko2Rating(mu=0.0, phi=0.5)
         results = [small_model.predict(r, r) for _ in range(20)]
         # Half home wins, half away
@@ -238,9 +216,7 @@ class TestCalibrationCheck:
         assert cal["mean_actual"] == pytest.approx(0.5)
         assert cal["n_games"] == 20.0
 
-    def test_length_mismatch_raises(
-        self, model: BayesianMatchupModel
-    ) -> None:
+    def test_length_mismatch_raises(self, model: BayesianMatchupModel) -> None:
         r = Glicko2Rating()
         results = [model.predict(r, r)]
         with pytest.raises(ValueError, match="Length mismatch"):
@@ -267,14 +243,8 @@ class TestUncertainty:
         result_high = model.predict(high_rd, opponent)
         result_low = model.predict(low_rd, opponent)
 
-        ci_width_high = (
-            result_high.confidence_interval[1]
-            - result_high.confidence_interval[0]
-        )
-        ci_width_low = (
-            result_low.confidence_interval[1]
-            - result_low.confidence_interval[0]
-        )
+        ci_width_high = result_high.confidence_interval[1] - result_high.confidence_interval[0]
+        ci_width_low = result_low.confidence_interval[1] - result_low.confidence_interval[0]
         assert ci_width_high > ci_width_low
 
     def test_low_rd_narrow_ci(self, model: BayesianMatchupModel) -> None:
@@ -282,9 +252,7 @@ class TestUncertainty:
         tight = Glicko2Rating(mu=1.0, phi=0.1, sigma=0.06)
         opponent = Glicko2Rating(mu=0.0, phi=0.1, sigma=0.06)
         result = model.predict(tight, opponent)
-        ci_width = (
-            result.confidence_interval[1] - result.confidence_interval[0]
-        )
+        ci_width = result.confidence_interval[1] - result.confidence_interval[0]
         # Should be relatively narrow
         assert ci_width < 0.30
 
@@ -302,23 +270,17 @@ class TestUpsetProbability:
         result = model.predict(strong, weak)
         assert result.upset_probability > 0.0
 
-    def test_upset_equals_min_prob(
-        self, model: BayesianMatchupModel
-    ) -> None:
+    def test_upset_equals_min_prob(self, model: BayesianMatchupModel) -> None:
         home = Glicko2Rating(mu=1.0, phi=0.5)
         away = Glicko2Rating(mu=-0.5, phi=0.5)
         result = model.predict(home, away)
         expected = min(result.home_win_prob, result.away_win_prob)
         assert result.upset_probability == pytest.approx(expected)
 
-    def test_equal_teams_upset_near_half(
-        self, small_model: BayesianMatchupModel
-    ) -> None:
+    def test_equal_teams_upset_near_half(self, small_model: BayesianMatchupModel) -> None:
         r = Glicko2Rating(mu=0.0, phi=0.5, sigma=0.06)
         # No HFA for this test
-        no_hfa = BayesianMatchupModel(
-            MatchupConfig(n_samples=5_000, home_advantage_elo=0.0)
-        )
+        no_hfa = BayesianMatchupModel(MatchupConfig(n_samples=5_000, home_advantage_elo=0.0))
         result = no_hfa.predict(r, r)
         # Equal teams → upset prob ≈ 0.5
         assert result.upset_probability == pytest.approx(0.5, abs=0.02)
@@ -354,7 +316,5 @@ class TestEdgeCases:
         home = Glicko2Rating(mu=0.0, phi=5.0, sigma=0.06)
         away = Glicko2Rating(mu=0.0, phi=5.0, sigma=0.06)
         result = model.predict(home, away)
-        ci_width = (
-            result.confidence_interval[1] - result.confidence_interval[0]
-        )
+        ci_width = result.confidence_interval[1] - result.confidence_interval[0]
         assert ci_width > 0.3

@@ -94,8 +94,7 @@ class BayesianPortfolioOptimizer:
             returns = returns.reshape(-1, 1)
         if returns.shape[1] != len(tickers):
             raise ValueError(
-                f"returns has {returns.shape[1]} columns but "
-                f"{len(tickers)} tickers provided"
+                f"returns has {returns.shape[1]} columns but {len(tickers)} tickers provided"
             )
         self._returns = returns
         self._tickers = list(tickers)
@@ -158,9 +157,7 @@ class BayesianPortfolioOptimizer:
     # Internal methods
     # ------------------------------------------------------------------
 
-    def _posterior_mean_cov(
-        self, returns: np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray]:
+    def _posterior_mean_cov(self, returns: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Compute posterior mean and covariance via conjugate NIW prior.
 
         Normal-Inverse-Wishart conjugate update:
@@ -177,7 +174,7 @@ class BayesianPortfolioOptimizer:
         # Sample statistics
         x_bar = returns.mean(axis=0)  # (N,)
         centered = returns - x_bar
-        s_matrix = (centered.T @ centered)  # scatter matrix (N, N)
+        s_matrix = centered.T @ centered  # scatter matrix (N, N)
 
         # Ledoit-Wolf diagonal shrinkage for stability
         sample_cov = s_matrix / max(n_obs - 1, 1)
@@ -197,11 +194,7 @@ class BayesianPortfolioOptimizer:
         mu_n = (kappa_0 * mu_0 + n_obs * x_bar) / kappa_n
 
         diff = x_bar - mu_0
-        psi_n = (
-            psi_0
-            + s_matrix
-            + (kappa_0 * n_obs / kappa_n) * np.outer(diff, diff)
-        )
+        psi_n = psi_0 + s_matrix + (kappa_0 * n_obs / kappa_n) * np.outer(diff, diff)
 
         # Posterior predictive covariance for the mean
         # E[Sigma | data] = Psi_n / (nu_n - p - 1) for IW
@@ -237,14 +230,12 @@ class BayesianPortfolioOptimizer:
             sample_cov = np.atleast_2d(np.cov(returns, rowvar=False))
             w_mkt = np.ones(n_assets) / n_assets
             pi = cfg.risk_aversion * sample_cov @ w_mkt
-            return pi
+            return np.asarray(pi)
 
         # "custom" or unknown: fall back to sample mean
-        return returns.mean(axis=0)
+        return np.asarray(returns.mean(axis=0))
 
-    def _sample_portfolios(
-        self, mean: np.ndarray, cov: np.ndarray
-    ) -> np.ndarray:
+    def _sample_portfolios(self, mean: np.ndarray, cov: np.ndarray) -> np.ndarray:
         """Draw posterior samples and solve MV for each.
 
         Returns:
@@ -283,9 +274,7 @@ class BayesianPortfolioOptimizer:
 
         return all_weights
 
-    def _mean_variance_weights(
-        self, mu: np.ndarray, cov: np.ndarray
-    ) -> np.ndarray:
+    def _mean_variance_weights(self, mu: np.ndarray, cov: np.ndarray) -> np.ndarray:
         """Solve unconstrained mean-variance and project to simplex.
 
         w_raw = (1/gamma) * Sigma^{-1} * mu
@@ -307,8 +296,8 @@ class BayesianPortfolioOptimizer:
         total = w_raw.sum()
         if total < 1e-12:
             # All negative or zero — fall back to equal weight
-            return np.ones(n) / n
-        return w_raw / total
+            return np.asarray(np.ones(n) / n)
+        return np.asarray(w_raw / total)
 
     def _clip_and_renormalize(self, weights: np.ndarray) -> np.ndarray:
         """Clip weights to [min_weight, max_weight] and renormalize.
@@ -326,9 +315,7 @@ class BayesianPortfolioOptimizer:
                 break
             w = w / total
             # Check convergence
-            if np.all(w >= cfg.min_weight - 1e-12) and np.all(
-                w <= cfg.max_weight + 1e-12
-            ):
+            if np.all(w >= cfg.min_weight - 1e-12) and np.all(w <= cfg.max_weight + 1e-12):
                 break
 
         return w

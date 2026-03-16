@@ -148,7 +148,7 @@ class FeedbackLoop:
             except Exception:
                 pass
 
-        return record
+        return dict(record)
 
     # -- Confounder detection ------------------------------------------------
 

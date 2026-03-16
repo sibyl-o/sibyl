@@ -17,6 +17,7 @@ from sibyl.learning.tabpfn_generator import (
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_data(
     n: int = 50,
     d: int = 10,

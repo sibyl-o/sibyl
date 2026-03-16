@@ -85,9 +85,7 @@ class TestCheckTorch:
 # Torch-dependent tests
 # ---------------------------------------------------------------------------
 
-pytestmark_torch = pytest.mark.skipif(
-    not HAS_TORCH, reason="torch not installed"
-)
+pytestmark_torch = pytest.mark.skipif(not HAS_TORCH, reason="torch not installed")
 
 
 @pytest.fixture
@@ -122,9 +120,7 @@ def returns_data(rng):
     n_assets = 5
     returns = rng.standard_normal((n_time, n_assets)).astype(np.float32)
     # Make assets 0 and 1 highly correlated
-    returns[:, 1] = returns[:, 0] * 0.9 + rng.standard_normal(n_time).astype(
-        np.float32
-    ) * 0.1
+    returns[:, 1] = returns[:, 0] * 0.9 + rng.standard_normal(n_time).astype(np.float32) * 0.1
     return returns
 
 
@@ -226,9 +222,7 @@ class TestGNNEncoder:
     def test_output_shape(self):
         from sibyl.domains.shared.gnn_matchup import _GNNEncoder
 
-        encoder = _GNNEncoder(
-            input_dim=8, hidden_dim=16, n_layers=3, n_heads=4, dropout=0.0
-        )
+        encoder = _GNNEncoder(input_dim=8, hidden_dim=16, n_layers=3, n_heads=4, dropout=0.0)
         x = torch.randn(10, 8)
         edge_index = torch.tensor([[0, 1, 2], [1, 2, 0]], dtype=torch.long)
         out = encoder(x, edge_index)
@@ -237,9 +231,7 @@ class TestGNNEncoder:
     def test_preserves_node_count(self):
         from sibyl.domains.shared.gnn_matchup import _GNNEncoder
 
-        encoder = _GNNEncoder(
-            input_dim=4, hidden_dim=8, n_layers=2, n_heads=2, dropout=0.0
-        )
+        encoder = _GNNEncoder(input_dim=4, hidden_dim=8, n_layers=2, n_heads=2, dropout=0.0)
         x = torch.randn(7, 4)
         edge_index = torch.tensor([[0, 1], [1, 0]], dtype=torch.long)
         out = encoder(x, edge_index)
@@ -248,9 +240,7 @@ class TestGNNEncoder:
     def test_single_layer(self):
         from sibyl.domains.shared.gnn_matchup import _GNNEncoder
 
-        encoder = _GNNEncoder(
-            input_dim=8, hidden_dim=16, n_layers=1, n_heads=2, dropout=0.0
-        )
+        encoder = _GNNEncoder(input_dim=8, hidden_dim=16, n_layers=1, n_heads=2, dropout=0.0)
         x = torch.randn(5, 8)
         edge_index = torch.tensor([[0, 1], [1, 0]], dtype=torch.long)
         out = encoder(x, edge_index)
@@ -277,12 +267,8 @@ class TestCorrelationGraph:
             GNNMatchupModel,
         )
 
-        low = GNNMatchupModel(
-            config=GNNMatchupConfig(correlation_threshold=0.1)
-        )
-        high = GNNMatchupModel(
-            config=GNNMatchupConfig(correlation_threshold=0.8)
-        )
+        low = GNNMatchupModel(config=GNNMatchupConfig(correlation_threshold=0.1))
+        high = GNNMatchupModel(config=GNNMatchupConfig(correlation_threshold=0.8))
         ei_low, _ = low.build_graph(returns_data, method="correlation")
         ei_high, _ = high.build_graph(returns_data, method="correlation")
         assert ei_high.shape[1] <= ei_low.shape[1]
@@ -300,9 +286,7 @@ class TestCorrelationGraph:
 
         model = GNNMatchupModel()
         tickers = ["BTC", "ETH", "SOL", "BNB", "XRP"]
-        edge_index, out_tickers = model.build_correlation_graph(
-            returns_data, tickers
-        )
+        edge_index, out_tickers = model.build_correlation_graph(returns_data, tickers)
         assert out_tickers == tickers
         assert edge_index.shape[0] == 2
 
@@ -361,9 +345,7 @@ class TestMatchupGraph:
         from sibyl.domains.shared.gnn_matchup import GNNMatchupModel
 
         model = GNNMatchupModel()
-        df = pd.DataFrame(
-            {"home_team": ["A", "B"], "away_team": ["B", "A"]}
-        )
+        df = pd.DataFrame({"home_team": ["A", "B"], "away_team": ["B", "A"]})
         edge_index, teams = model.build_matchup_graph(["A", "B"], df)
         assert edge_index.shape[1] > 0
 
@@ -373,9 +355,7 @@ class TestMatchupGraph:
         from sibyl.domains.shared.gnn_matchup import GNNMatchupModel
 
         model = GNNMatchupModel()
-        df = pd.DataFrame(
-            {"home_team": [], "away_team": [], "game_date": []}
-        )
+        df = pd.DataFrame({"home_team": [], "away_team": [], "game_date": []})
         edge_index, _ = model.build_matchup_graph(["A", "B"], df)
         assert edge_index.shape[1] == 0
 
@@ -426,9 +406,7 @@ class TestFitAndPredict:
         )
 
         node_features, edge_index, labels = synthetic_graph
-        model = GNNMatchupModel(
-            config=GNNMatchupConfig(n_epochs=5, hidden_dim=16, n_layers=2)
-        )
+        model = GNNMatchupModel(config=GNNMatchupConfig(n_epochs=5, hidden_dim=16, n_layers=2))
         history = model.fit(node_features, edge_index, labels)
         assert "train_loss" in history
         assert "val_loss" in history
@@ -443,9 +421,7 @@ class TestFitAndPredict:
         )
 
         node_features, edge_index, labels = synthetic_graph
-        model = GNNMatchupModel(
-            config=GNNMatchupConfig(n_epochs=5, hidden_dim=16, n_layers=2)
-        )
+        model = GNNMatchupModel(config=GNNMatchupConfig(n_epochs=5, hidden_dim=16, n_layers=2))
         model.fit(node_features, edge_index, labels)
         probs = model.predict_proba(node_features, edge_index)
         assert probs.shape == (node_features.shape[0],)
@@ -457,9 +433,7 @@ class TestFitAndPredict:
         )
 
         node_features, edge_index, labels = synthetic_graph
-        model = GNNMatchupModel(
-            config=GNNMatchupConfig(n_epochs=5, hidden_dim=16, n_layers=2)
-        )
+        model = GNNMatchupModel(config=GNNMatchupConfig(n_epochs=5, hidden_dim=16, n_layers=2))
         model.fit(node_features, edge_index, labels)
         probs = model.predict_proba(node_features, edge_index)
         assert np.all(probs >= 0.0)
@@ -483,9 +457,7 @@ class TestFitAndPredict:
         # Inject NaN
         node_features[3, 2] = np.nan
         node_features[7, 0] = np.nan
-        model = GNNMatchupModel(
-            config=GNNMatchupConfig(n_epochs=3, hidden_dim=16, n_layers=2)
-        )
+        model = GNNMatchupModel(config=GNNMatchupConfig(n_epochs=3, hidden_dim=16, n_layers=2))
         history = model.fit(node_features, edge_index, labels)
         assert len(history["train_loss"]) > 0
 
@@ -501,9 +473,7 @@ class TestFitAndPredict:
         edge_index = np.zeros((2, 0), dtype=np.int64)
         labels = rng.integers(0, 2, size=n_nodes).astype(np.float32)
 
-        model = GNNMatchupModel(
-            config=GNNMatchupConfig(n_epochs=3, hidden_dim=16, n_layers=2)
-        )
+        model = GNNMatchupModel(config=GNNMatchupConfig(n_epochs=3, hidden_dim=16, n_layers=2))
         model.fit(node_features, edge_index, labels)
         assert model.is_fitted
         probs = model.predict_proba(node_features, edge_index)
@@ -524,9 +494,7 @@ class TestFitAndPredict:
         edge_index = np.array([src, tgt], dtype=np.int64)
         labels = rng.integers(0, 2, size=n_nodes).astype(np.float32)
 
-        model = GNNMatchupModel(
-            config=GNNMatchupConfig(n_epochs=3, hidden_dim=16, n_layers=2)
-        )
+        model = GNNMatchupModel(config=GNNMatchupConfig(n_epochs=3, hidden_dim=16, n_layers=2))
         model.fit(node_features, edge_index, labels)
         assert model.is_fitted
 
@@ -538,14 +506,8 @@ class TestFitAndPredict:
         )
 
         node_features, edge_index, labels = synthetic_graph
-        model = GNNMatchupModel(
-            config=GNNMatchupConfig(
-                n_epochs=200, hidden_dim=16, n_layers=2
-            )
-        )
-        history = model.fit(
-            node_features, edge_index, labels, patience=2
-        )
+        model = GNNMatchupModel(config=GNNMatchupConfig(n_epochs=200, hidden_dim=16, n_layers=2))
+        history = model.fit(node_features, edge_index, labels, patience=2)
         # Should stop well before 200 epochs
         assert len(history["train_loss"]) < 200
 
@@ -605,9 +567,7 @@ class TestSaveLoad:
         save_path = str(tmp_path / "cfg_test")
         model.save(save_path)
 
-        meta = json.loads(
-            (tmp_path / "cfg_test" / "config.json").read_text()
-        )
+        meta = json.loads((tmp_path / "cfg_test" / "config.json").read_text())
         assert meta["hidden_dim"] == 32
         assert meta["n_layers"] == 4
         assert meta["n_heads"] == 8

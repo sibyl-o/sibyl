@@ -111,12 +111,14 @@ class _FactorAutoencoder(_BaseModule):  # type: ignore[valid-type, misc]
         encoder_layers: list[nn.Module] = []
         prev_dim = input_dim
         for h_dim in hidden_dims:
-            encoder_layers.extend([
-                nn.Linear(prev_dim, h_dim),
-                nn.BatchNorm1d(h_dim),
-                nn.ReLU(),
-                nn.Dropout(dropout),
-            ])
+            encoder_layers.extend(
+                [
+                    nn.Linear(prev_dim, h_dim),
+                    nn.BatchNorm1d(h_dim),
+                    nn.ReLU(),
+                    nn.Dropout(dropout),
+                ]
+            )
             prev_dim = h_dim
         # Final encoder projection to bottleneck (no dropout/activation)
         encoder_layers.append(nn.Linear(prev_dim, n_factors))
@@ -126,12 +128,14 @@ class _FactorAutoencoder(_BaseModule):  # type: ignore[valid-type, misc]
         decoder_layers: list[nn.Module] = []
         prev_dim = n_factors
         for h_dim in reversed(hidden_dims):
-            decoder_layers.extend([
-                nn.Linear(prev_dim, h_dim),
-                nn.BatchNorm1d(h_dim),
-                nn.ReLU(),
-                nn.Dropout(dropout),
-            ])
+            decoder_layers.extend(
+                [
+                    nn.Linear(prev_dim, h_dim),
+                    nn.BatchNorm1d(h_dim),
+                    nn.ReLU(),
+                    nn.Dropout(dropout),
+                ]
+            )
             prev_dim = h_dim
         # Final decoder projection back to input space
         decoder_layers.append(nn.Linear(prev_dim, input_dim))
@@ -228,16 +232,12 @@ class DLFactorAlphaModel:
         )
         self._net.to(device)
 
-        optimizer = torch.optim.Adam(
-            self._net.parameters(), lr=self.config.learning_rate
-        )
+        optimizer = torch.optim.Adam(self._net.parameters(), lr=self.config.learning_rate)
 
         X_tensor = torch.from_numpy(X).to(device)
         dataset = torch.utils.data.TensorDataset(X_tensor)
         batch_size = min(self.config.batch_size, n_samples)
-        loader = torch.utils.data.DataLoader(
-            dataset, batch_size=batch_size, shuffle=True
-        )
+        loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, shuffle=True)
 
         self._net.train()
         for epoch in range(self.config.n_epochs):
@@ -303,7 +303,7 @@ class DLFactorAlphaModel:
         self._net.eval()
         with torch.no_grad():
             _, factors = self._net(x)
-        return factors.cpu().numpy()
+        return np.asarray(factors.cpu().numpy())
 
     def alpha_signal(self, returns: np.ndarray) -> np.ndarray:
         """Compute alpha signal as reconstruction residual.
@@ -331,7 +331,7 @@ class DLFactorAlphaModel:
             reconstruction, _ = self._net(x)
         residual = x - reconstruction
         # Aggregate across features — mean residual per stock
-        return residual.mean(dim=1).cpu().numpy()
+        return np.asarray(residual.mean(dim=1).cpu().numpy())
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
         """Convert alpha signal to probability-like score in [0, 1].
@@ -352,7 +352,7 @@ class DLFactorAlphaModel:
         """
         alpha = self.alpha_signal(X)
         # Sigmoid transform: 1 / (1 + exp(-alpha))
-        return 1.0 / (1.0 + np.exp(-alpha))
+        return np.asarray(1.0 / (1.0 + np.exp(-alpha)))
 
     # -------------------------------------------------------------- #
     #  Persistence                                                     #
@@ -390,6 +390,8 @@ class DLFactorAlphaModel:
         (save_dir / "config.json").write_text(json.dumps(meta, indent=2))
 
         # Save training statistics for standardization at inference time
+        assert self._train_mean is not None
+        assert self._train_std is not None
         np.savez(
             save_dir / "stats.npz",
             mean=self._train_mean,

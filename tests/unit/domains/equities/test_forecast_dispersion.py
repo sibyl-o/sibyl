@@ -87,9 +87,7 @@ class TestForecastDispersionExtractor:
         estimates = np.array([2.10, 2.15, 1.95, 2.30, 2.05])
         result = extractor.extract(estimates)
         assert result.n_analysts == 5
-        assert result.forecast_dispersion == pytest.approx(
-            float(np.std(estimates, ddof=1))
-        )
+        assert result.forecast_dispersion == pytest.approx(float(np.std(estimates, ddof=1)))
         assert result.forecast_cv > 0
         assert math.isnan(result.revision_momentum)  # no prior in extract()
 
@@ -238,9 +236,7 @@ class TestExtractFeatures:
         extractor = ForecastDispersionExtractor()
         current = np.array([2.0, 2.5, 3.0])
         hist = np.array([0.1, 0.2, 0.15, 0.12])
-        features = extractor.extract_features(
-            current, historical_dispersions=hist
-        )
+        features = extractor.extract_features(current, historical_dispersions=hist)
         assert not math.isnan(features["uncertainty_z"])
 
     def test_uncertainty_z_constant_history(self) -> None:

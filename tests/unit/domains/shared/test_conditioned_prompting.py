@@ -177,9 +177,7 @@ class TestFormatMarketContext:
 
     def test_all_fields_present(self):
         prompter = MarketConditionedPrompter()
-        state = MarketState(
-            price=55.0, volume=8000.0, spread=3.0, regime="volatile"
-        )
+        state = MarketState(price=55.0, volume=8000.0, spread=3.0, regime="volatile")
         ctx = prompter.format_market_context(state)
         assert "55.0" in ctx
         assert "8,000" in ctx
@@ -223,9 +221,7 @@ class TestParseResponse:
         return MarketConditionedPrompter()
 
     def test_valid_json(self, prompter):
-        resp = json.dumps(
-            {"probability": 0.72, "confidence": 0.85, "reasoning": "Strong signal"}
-        )
+        resp = json.dumps({"probability": 0.72, "confidence": 0.85, "reasoning": "Strong signal"})
         pred = prompter.parse_response(resp)
         assert pred.probability == pytest.approx(0.72)
         assert pred.confidence == pytest.approx(0.85)

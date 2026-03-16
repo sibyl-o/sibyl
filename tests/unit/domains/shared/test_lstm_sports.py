@@ -198,9 +198,7 @@ class TestFit:
         m2 = LSTMSportsModel(cfg)
         h2 = m2.fit(X, y, random_state=99)
 
-        np.testing.assert_allclose(
-            h1["train_loss"], h2["train_loss"], atol=1e-4
-        )
+        np.testing.assert_allclose(h1["train_loss"], h2["train_loss"], atol=1e-4)
 
 
 # ---------------------------------------------------------------------------
@@ -312,9 +310,7 @@ class TestExtractHidden:
         )
 
         X, y = synth_sequences
-        cfg = LSTMSportsConfig(
-            input_dim=20, hidden_dim=64, n_epochs=3, bidirectional=True
-        )
+        cfg = LSTMSportsConfig(input_dim=20, hidden_dim=64, n_epochs=3, bidirectional=True)
         model = LSTMSportsModel(cfg)
         model.fit(X, y, random_state=42)
 
@@ -404,9 +400,7 @@ class TestPrepareSequences:
         model = LSTMSportsModel(cfg)
 
         # Override seq_length via parameter
-        seqs, labels = model.prepare_sequences(
-            games_df, feat_cols, seq_length=3
-        )
+        seqs, labels = model.prepare_sequences(games_df, feat_cols, seq_length=3)
         assert seqs.shape[1] == 3
         # 2 teams * (25 - 3) = 44 sequences
         assert seqs.shape[0] == 44

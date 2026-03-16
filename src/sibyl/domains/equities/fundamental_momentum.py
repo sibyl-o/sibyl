@@ -91,8 +91,8 @@ class FundamentalMomentumCalculator:
         mu = np.nanmean(values)
         sigma = np.nanstd(values, ddof=0)
         if sigma < _EPSILON:
-            return np.where(np.isnan(values), np.nan, 0.0)
-        return (values - mu) / sigma
+            return np.asarray(np.where(np.isnan(values), np.nan, 0.0))
+        return np.asarray((values - mu) / sigma)
 
     def compute_interactions(
         self,
@@ -141,9 +141,7 @@ class FundamentalMomentumCalculator:
             return m_val - f_val
         raise ValueError(f"Unknown interaction method: {method}")
 
-    def value_momentum_spread(
-        self, pe_zscore: float, mom_12m_zscore: float
-    ) -> float:
+    def value_momentum_spread(self, pe_zscore: float, mom_12m_zscore: float) -> float:
         """Composite value-momentum spread: -z(PE) + z(mom_252).
 
         Cheap stocks (low PE, negative z-score) with positive momentum
@@ -190,14 +188,12 @@ class FundamentalMomentumCalculator:
 
         return out
 
-    def _interact_arrays(
-        self, f_arr: np.ndarray, m_arr: np.ndarray, method: str
-    ) -> np.ndarray:
+    def _interact_arrays(self, f_arr: np.ndarray, m_arr: np.ndarray, method: str) -> np.ndarray:
         """Vectorised interaction for arrays."""
         if method == "product":
-            return f_arr * m_arr
+            return np.asarray(f_arr * m_arr)
         if method == "ratio":
-            return f_arr / (m_arr + _EPSILON)
+            return np.asarray(f_arr / (m_arr + _EPSILON))
         if method == "residual":
-            return m_arr - f_arr
+            return np.asarray(m_arr - f_arr)
         raise ValueError(f"Unknown interaction method: {method}")

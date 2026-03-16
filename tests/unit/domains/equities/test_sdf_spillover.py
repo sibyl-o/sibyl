@@ -47,18 +47,14 @@ class TestSDFSpilloverConfig:
 # ------------------------------------------------------------------ #
 
 
-def _make_returns(
-    n: int = 300, k: int = 4, seed: int = 42
-) -> dict[str, np.ndarray]:
+def _make_returns(n: int = 300, k: int = 4, seed: int = 42) -> dict[str, np.ndarray]:
     """Generate synthetic uncorrelated return series."""
     rng = np.random.default_rng(seed)
     domains = [f"domain_{i}" for i in range(k)]
     return {d: rng.standard_normal(n) * 0.01 for d in domains}
 
 
-def _make_leading_returns(
-    n: int = 300, seed: int = 42
-) -> dict[str, np.ndarray]:
+def _make_leading_returns(n: int = 300, seed: int = 42) -> dict[str, np.ndarray]:
     """Generate returns where domain A leads domain B by one period."""
     rng = np.random.default_rng(seed)
     shocks_a = rng.standard_normal(n) * 0.02
@@ -114,17 +110,13 @@ class TestComputeBasic:
     def test_spillover_index_range(self):
         """Spillover index must be in [0, 100]."""
         returns = _make_returns(n=200, k=4)
-        analyzer = SDFSpilloverAnalyzer(
-            SDFSpilloverConfig(var_lags=2, spillover_horizon=5)
-        )
+        analyzer = SDFSpilloverAnalyzer(SDFSpilloverConfig(var_lags=2, spillover_horizon=5))
         result = analyzer.compute(returns)
         assert 0.0 <= result.spillover_index <= 100.0
 
     def test_directional_has_correct_domains(self):
         returns = _make_returns(n=200, k=3)
-        analyzer = SDFSpilloverAnalyzer(
-            SDFSpilloverConfig(var_lags=2, spillover_horizon=5)
-        )
+        analyzer = SDFSpilloverAnalyzer(SDFSpilloverConfig(var_lags=2, spillover_horizon=5))
         result = analyzer.compute(returns)
         domains = list(returns.keys())
         for from_d in domains:
@@ -135,26 +127,20 @@ class TestComputeBasic:
     def test_net_spillover_sums_near_zero(self):
         """Net spillover across all domains should sum to approximately 0."""
         returns = _make_returns(n=300, k=4)
-        analyzer = SDFSpilloverAnalyzer(
-            SDFSpilloverConfig(var_lags=2, spillover_horizon=5)
-        )
+        analyzer = SDFSpilloverAnalyzer(SDFSpilloverConfig(var_lags=2, spillover_horizon=5))
         result = analyzer.compute(returns)
         total_net = sum(result.net_spillover.values())
         assert abs(total_net) < 1e-6
 
     def test_dominant_channel_is_valid_domain(self):
         returns = _make_returns(n=200, k=4)
-        analyzer = SDFSpilloverAnalyzer(
-            SDFSpilloverConfig(var_lags=2, spillover_horizon=5)
-        )
+        analyzer = SDFSpilloverAnalyzer(SDFSpilloverConfig(var_lags=2, spillover_horizon=5))
         result = analyzer.compute(returns)
         assert result.dominant_channel in returns
 
     def test_result_is_spillover_result(self):
         returns = _make_returns(n=200, k=3)
-        analyzer = SDFSpilloverAnalyzer(
-            SDFSpilloverConfig(var_lags=2, spillover_horizon=5)
-        )
+        analyzer = SDFSpilloverAnalyzer(SDFSpilloverConfig(var_lags=2, spillover_horizon=5))
         result = analyzer.compute(returns)
         assert isinstance(result, SpilloverResult)
 
@@ -198,9 +184,7 @@ class TestFEVD:
         data = np.random.default_rng(42).standard_normal((200, 3)) * 0.01
         analyzer = SDFSpilloverAnalyzer()
         coeffs, cov = analyzer._fit_var(data, lags=3)
-        fevd = analyzer._forecast_error_variance_decomposition(
-            coeffs, cov, horizon=10
-        )
+        fevd = analyzer._forecast_error_variance_decomposition(coeffs, cov, horizon=10)
         row_sums = fevd.sum(axis=1)
         np.testing.assert_allclose(row_sums, 1.0, atol=1e-10)
 
@@ -208,9 +192,7 @@ class TestFEVD:
         data = np.random.default_rng(42).standard_normal((200, 3)) * 0.01
         analyzer = SDFSpilloverAnalyzer()
         coeffs, cov = analyzer._fit_var(data, lags=3)
-        fevd = analyzer._forecast_error_variance_decomposition(
-            coeffs, cov, horizon=10
-        )
+        fevd = analyzer._forecast_error_variance_decomposition(coeffs, cov, horizon=10)
         assert np.all(fevd >= -1e-12)
 
     def test_fevd_shape(self):
@@ -218,9 +200,7 @@ class TestFEVD:
         data = np.random.default_rng(42).standard_normal((200, K)) * 0.01
         analyzer = SDFSpilloverAnalyzer()
         coeffs, cov = analyzer._fit_var(data, lags=2)
-        fevd = analyzer._forecast_error_variance_decomposition(
-            coeffs, cov, horizon=5
-        )
+        fevd = analyzer._forecast_error_variance_decomposition(coeffs, cov, horizon=5)
         assert fevd.shape == (K, K)
 
 
@@ -233,9 +213,7 @@ class TestEdgeCases:
     def test_single_domain_zero_spillover(self):
         """Single domain should produce spillover index of exactly 0."""
         returns = {"only": np.random.default_rng(42).standard_normal(100)}
-        analyzer = SDFSpilloverAnalyzer(
-            SDFSpilloverConfig(var_lags=2, spillover_horizon=5)
-        )
+        analyzer = SDFSpilloverAnalyzer(SDFSpilloverConfig(var_lags=2, spillover_horizon=5))
         result = analyzer.compute(returns)
         assert result.spillover_index == 0.0
         assert result.dominant_channel == "only"
@@ -248,9 +226,7 @@ class TestEdgeCases:
             "a": rng.standard_normal(100) * 0.01,
             "b": rng.standard_normal(100) * 0.01,
         }
-        analyzer = SDFSpilloverAnalyzer(
-            SDFSpilloverConfig(var_lags=2, spillover_horizon=5)
-        )
+        analyzer = SDFSpilloverAnalyzer(SDFSpilloverConfig(var_lags=2, spillover_horizon=5))
         result = analyzer.compute(returns)
         assert 0.0 <= result.spillover_index <= 100.0
         assert len(result.net_spillover) == 2
@@ -263,9 +239,7 @@ class TestEdgeCases:
             "a": base + rng.standard_normal(200) * 1e-8,
             "b": base + rng.standard_normal(200) * 1e-8,
         }
-        analyzer = SDFSpilloverAnalyzer(
-            SDFSpilloverConfig(var_lags=2, spillover_horizon=5)
-        )
+        analyzer = SDFSpilloverAnalyzer(SDFSpilloverConfig(var_lags=2, spillover_horizon=5))
         result = analyzer.compute(returns)
         # Highly correlated series should show high spillover
         assert result.spillover_index >= 0.0
@@ -279,9 +253,7 @@ class TestEdgeCases:
             "a": rng.standard_normal(n) * 0.01,
             "b": rng.standard_normal(n) * 0.01,
         }
-        analyzer = SDFSpilloverAnalyzer(
-            SDFSpilloverConfig(var_lags=lags, spillover_horizon=3)
-        )
+        analyzer = SDFSpilloverAnalyzer(SDFSpilloverConfig(var_lags=lags, spillover_horizon=3))
         result = analyzer.compute(returns)
         assert 0.0 <= result.spillover_index <= 100.0
 
@@ -293,9 +265,7 @@ class TestEdgeCases:
             "a": rng.standard_normal(n),
             "b": rng.standard_normal(n),
         }
-        analyzer = SDFSpilloverAnalyzer(
-            SDFSpilloverConfig(var_lags=lags)
-        )
+        analyzer = SDFSpilloverAnalyzer(SDFSpilloverConfig(var_lags=lags))
         with pytest.raises(ValueError, match="at least"):
             analyzer.compute(returns)
 
@@ -323,25 +293,19 @@ class TestKnownStructure:
     def test_leading_domain_has_higher_spillover(self):
         """If A leads B, spillover A->B should exceed B->A."""
         returns = _make_leading_returns(n=500, seed=42)
-        analyzer = SDFSpilloverAnalyzer(
-            SDFSpilloverConfig(var_lags=3, spillover_horizon=10)
-        )
+        analyzer = SDFSpilloverAnalyzer(SDFSpilloverConfig(var_lags=3, spillover_horizon=10))
         result = analyzer.compute(returns)
 
         # A->B = directional["A"]["B"]
         a_to_b = result.directional["A"]["B"]
         # B->A = directional["B"]["A"]
         b_to_a = result.directional["B"]["A"]
-        assert a_to_b > b_to_a, (
-            f"A->B ({a_to_b:.2f}) should exceed B->A ({b_to_a:.2f})"
-        )
+        assert a_to_b > b_to_a, f"A->B ({a_to_b:.2f}) should exceed B->A ({b_to_a:.2f})"
 
     def test_leading_domain_is_net_transmitter(self):
         """Domain A should be a net transmitter when it leads B."""
         returns = _make_leading_returns(n=500, seed=42)
-        analyzer = SDFSpilloverAnalyzer(
-            SDFSpilloverConfig(var_lags=3, spillover_horizon=10)
-        )
+        analyzer = SDFSpilloverAnalyzer(SDFSpilloverConfig(var_lags=3, spillover_horizon=10))
         result = analyzer.compute(returns)
         assert result.net_spillover["A"] > 0
         assert result.net_spillover["B"] < 0

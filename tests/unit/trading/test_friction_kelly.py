@@ -153,8 +153,10 @@ class TestEdgeCases:
 
     def test_all_disabled(self):
         cfg = FrictionKellyConfig(
-            spread_enabled=False, fill_enabled=False,
-            cost_enabled=False, impact_enabled=False,
+            spread_enabled=False,
+            fill_enabled=False,
+            cost_enabled=False,
+            impact_enabled=False,
         )
         damper = FrictionKellyDamper(cfg)
         result = damper.damp(0.20, spread_cents=20.0, fill_probability=0.01)

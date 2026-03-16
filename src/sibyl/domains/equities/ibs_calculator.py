@@ -81,15 +81,11 @@ class IBSCalculator:
             df["ibs_raw"].ewm(span=self._config.smoothing_window, adjust=False).mean()
         )
         df["ibs_percentile"] = (
-            df["ibs_raw"]
-            .rolling(window=self._config.lookback_days, min_periods=1)
-            .rank(pct=True)
+            df["ibs_raw"].rolling(window=self._config.lookback_days, min_periods=1).rank(pct=True)
         )
         return df
 
-    def generate_signal(
-        self, ibs_raw: float, ibs_history: np.ndarray | list[float]
-    ) -> str:
+    def generate_signal(self, ibs_raw: float, ibs_history: np.ndarray | list[float]) -> str:
         """Return 'buy', 'sell', or 'neutral' based on percentile rank.
 
         Args:

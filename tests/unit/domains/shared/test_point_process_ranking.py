@@ -50,15 +50,11 @@ class TestPointProcessConfig:
             PointProcessConfig(decay_rate=-1.0)
 
     def test_invalid_baseline_intensity(self):
-        with pytest.raises(
-            ValueError, match="baseline_intensity must be non-negative"
-        ):
+        with pytest.raises(ValueError, match="baseline_intensity must be non-negative"):
             PointProcessConfig(baseline_intensity=-0.1)
 
     def test_invalid_excitation_strength(self):
-        with pytest.raises(
-            ValueError, match="excitation_strength must be non-negative"
-        ):
+        with pytest.raises(ValueError, match="excitation_strength must be non-negative"):
             PointProcessConfig(excitation_strength=-0.01)
 
     def test_invalid_max_history(self):
@@ -66,13 +62,9 @@ class TestPointProcessConfig:
             PointProcessConfig(max_history=0)
 
     def test_invalid_branching_ratio_cap(self):
-        with pytest.raises(
-            ValueError, match="branching_ratio_cap must be in"
-        ):
+        with pytest.raises(ValueError, match="branching_ratio_cap must be in"):
             PointProcessConfig(branching_ratio_cap=0.0)
-        with pytest.raises(
-            ValueError, match="branching_ratio_cap must be in"
-        ):
+        with pytest.raises(ValueError, match="branching_ratio_cap must be in"):
             PointProcessConfig(branching_ratio_cap=1.5)
 
 
@@ -181,9 +173,7 @@ class TestIntensity:
 
 class TestExcitationDecay:
     def test_excitation_decays_over_time(self):
-        cfg = PointProcessConfig(
-            decay_rate=0.1, baseline_intensity=0.5, excitation_strength=0.05
-        )
+        cfg = PointProcessConfig(decay_rate=0.1, baseline_intensity=0.5, excitation_strength=0.05)
         model = PointProcessRankingModel(config=cfg)
         model.fit([{"team": "A", "timestamp": 0.0, "outcome": 1}])
 
@@ -194,9 +184,7 @@ class TestExcitationDecay:
         assert exc_near > exc_mid > exc_far > 0
 
     def test_very_old_wins_negligible_excitation(self):
-        cfg = PointProcessConfig(
-            decay_rate=0.1, baseline_intensity=0.5, excitation_strength=0.05
-        )
+        cfg = PointProcessConfig(decay_rate=0.1, baseline_intensity=0.5, excitation_strength=0.05)
         model = PointProcessRankingModel(config=cfg)
         model.fit([{"team": "A", "timestamp": 0.0, "outcome": 1}])
 
@@ -310,10 +298,7 @@ class TestRanking:
         rankings = model.rank(["A", "B", "C"], as_of=5.0)
 
         intensities = [r.intensity for r in rankings]
-        assert all(
-            abs(intensities[i] - intensities[0]) < 1e-10
-            for i in range(len(intensities))
-        )
+        assert all(abs(intensities[i] - intensities[0]) < 1e-10 for i in range(len(intensities)))
 
     def test_ranking_dataclass_fields(self):
         model = PointProcessRankingModel()
@@ -351,17 +336,12 @@ class TestMaxHistory:
         cfg = PointProcessConfig(max_history=5)
         model = PointProcessRankingModel(config=cfg)
         # 10 wins, but max_history=5 so only last 5 matter
-        events = [
-            {"team": "A", "timestamp": float(i), "outcome": 1}
-            for i in range(10)
-        ]
+        events = [{"team": "A", "timestamp": float(i), "outcome": 1} for i in range(10)]
         model.fit(events)
         # Should have exactly 5 win times
         assert len(model._win_times["A"]) == 5
         # Should keep the most recent (timestamps 5-9)
-        np.testing.assert_array_equal(
-            model._win_times["A"], [5.0, 6.0, 7.0, 8.0, 9.0]
-        )
+        np.testing.assert_array_equal(model._win_times["A"], [5.0, 6.0, 7.0, 8.0, 9.0])
 
 
 # ── Persistence tests ────────────────────────────────────────────────
@@ -406,9 +386,5 @@ class TestPersistence:
 
         # Intensities should match
         t = 5.0
-        assert abs(
-            model.intensity("KC", t) - loaded.intensity("KC", t)
-        ) < 1e-10
-        assert abs(
-            model.intensity("BUF", t) - loaded.intensity("BUF", t)
-        ) < 1e-10
+        assert abs(model.intensity("KC", t) - loaded.intensity("KC", t)) < 1e-10
+        assert abs(model.intensity("BUF", t) - loaded.intensity("BUF", t)) < 1e-10

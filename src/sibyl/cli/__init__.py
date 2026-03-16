@@ -123,8 +123,7 @@ def _validate_option(value: str, valid: tuple[str, ...], label: str) -> None:
     if value and value not in valid:
         valid_list = ", ".join(valid)
         console.print(
-            f"[red]Invalid {label}: [bold]{value}[/bold][/]\n"
-            f"  Valid options: {valid_list}"
+            f"[red]Invalid {label}: [bold]{value}[/bold][/]\n  Valid options: {valid_list}"
         )
         raise typer.Exit(1)
 
@@ -197,9 +196,7 @@ def run(
         cfg = load_config(config)
     except Exception as e:
         path_display = config or "(auto-discovered)"
-        console.print(
-            f"[red]Failed to load config [bold]{path_display}[/bold]: {e}[/]"
-        )
+        console.print(f"[red]Failed to load config [bold]{path_display}[/bold]: {e}[/]")
         raise typer.Exit(1) from e
 
     # Configure structured logging
@@ -5487,9 +5484,7 @@ def architect(
         # Wire actions
         from sibyl.architect.actions import ActionCatalog
 
-        daemon.wire_actions(
-            ActionCatalog(guardrails=cfg.guardrails, dry_run=dry_run)
-        )
+        daemon.wire_actions(ActionCatalog(guardrails=cfg.guardrails, dry_run=dry_run))
 
         async def _run() -> None:
             await daemon.start()
@@ -5599,10 +5594,7 @@ def architect(
                 for c in confounders:
                     console.print(f"  • {c}")
             if result.get("follow_up_in_hours"):
-                console.print(
-                    f"\n[dim]Suggested re-check: "
-                    f"{result['follow_up_in_hours']}h[/]"
-                )
+                console.print(f"\n[dim]Suggested re-check: {result['follow_up_in_hours']}h[/]")
         else:
             console.print("\n[bold]Reasoning result (heuristic):[/]")
             console.print(json.dumps(result, indent=2, default=str))

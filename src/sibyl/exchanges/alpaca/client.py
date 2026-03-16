@@ -506,8 +506,7 @@ class AlpacaClient(MarketClient):
 
             # Skip if filtering by order_id and this doesn't match
             if order_id and (
-                alpaca_order.order_id != order_id
-                and alpaca_order.client_order_id != order_id
+                alpaca_order.order_id != order_id and alpaca_order.client_order_id != order_id
             ):
                 continue
 

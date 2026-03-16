@@ -77,8 +77,7 @@ class HorizonOptimizer:
             raise ValueError("horizons must be non-empty")
         if metric_direction not in ("minimize", "maximize"):
             raise ValueError(
-                f"metric_direction must be 'minimize' or 'maximize', "
-                f"got {metric_direction!r}"
+                f"metric_direction must be 'minimize' or 'maximize', got {metric_direction!r}"
             )
         self._horizons = list(horizons)
         self._metric_name = metric_name
@@ -142,7 +141,10 @@ class HorizonOptimizer:
 
         logger.info(
             "Best horizon=%d, %s=%.4f (direction=%s)",
-            best.horizon, self._metric_name, best_value, self._direction,
+            best.horizon,
+            self._metric_name,
+            best_value,
+            self._direction,
         )
 
         return HorizonOptimizationResult(

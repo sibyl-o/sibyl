@@ -140,11 +140,7 @@ class VolMRAnalyzer:
         raw_weighted = returns * raw_signals
         filt_weighted = returns * filtered_signals
         avg_raw = float(np.mean(raw_weighted[raw_signals != 0])) if n_raw > 0 else 0.0
-        avg_filt = (
-            float(np.mean(filt_weighted[filtered_signals != 0]))
-            if n_filtered > 0
-            else 0.0
-        )
+        avg_filt = float(np.mean(filt_weighted[filtered_signals != 0])) if n_filtered > 0 else 0.0
 
         degradation = raw_sharpe - filtered_sharpe
 
@@ -296,7 +292,7 @@ class VolMRAnalyzer:
         if sigma < 1e-12:
             return 0.0
 
-        return (mu / sigma) * np.sqrt(self._config.annualization)
+        return float((mu / sigma) * np.sqrt(self._config.annualization))
 
     def _compute_drawdown_series(self, returns: np.ndarray) -> np.ndarray:
         """Running drawdown (fractional) from equity peak.
@@ -319,4 +315,4 @@ class VolMRAnalyzer:
         equity = np.cumprod(1.0 + returns)
         peak = np.maximum.accumulate(equity)
         dd = (peak - equity) / np.where(peak > 0, peak, 1.0)
-        return dd
+        return np.asarray(dd)

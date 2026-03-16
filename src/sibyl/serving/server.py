@@ -151,9 +151,7 @@ class ModelServingServer:
                 key,
                 self._predict_timeout,
             )
-            raise TimeoutError(
-                f"Prediction for {key} timed out after {self._predict_timeout:.1f}s"
-            )
+            raise TimeoutError(f"Prediction for {key} timed out after {self._predict_timeout:.1f}s")
 
     def ensemble_predict(
         self,

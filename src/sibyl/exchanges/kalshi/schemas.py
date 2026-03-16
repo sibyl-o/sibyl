@@ -82,7 +82,7 @@ def _dollar_to_cents(data: dict, field: str) -> int:
             val = int(float(data[f"{field}_dollars"]) * 100)
         except (ValueError, TypeError):
             pass
-    return val
+    return int(val)
 
 
 def _fp_to_int(data: dict, field: str) -> int:
@@ -93,7 +93,7 @@ def _fp_to_int(data: dict, field: str) -> int:
             val = int(float(data[f"{field}_fp"]))
         except (ValueError, TypeError):
             pass
-    return val
+    return int(val)
 
 
 # ---------------------------------------------------------------------------

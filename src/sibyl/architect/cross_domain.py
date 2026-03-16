@@ -29,7 +29,7 @@ def _pearson(x: list[float], y: list[float]) -> float:
     sy = (sum((yi - my) ** 2 for yi in y) / n) ** 0.5
     if sx < 1e-12 or sy < 1e-12:
         return 0.0
-    return cov / (sx * sy)
+    return float(cov / (sx * sy))
 
 
 class CrossDomainCorrelator:

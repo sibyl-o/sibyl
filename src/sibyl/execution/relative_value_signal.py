@@ -52,9 +52,7 @@ class RVSignalConfig:
         if abs(total) < 1e-10:
             raise ValueError("At least one weight must be non-zero")
         if self.signal_threshold < 0:
-            raise ValueError(
-                f"signal_threshold must be >= 0, got {self.signal_threshold}"
-            )
+            raise ValueError(f"signal_threshold must be >= 0, got {self.signal_threshold}")
 
 
 class RelativeValueSignal:

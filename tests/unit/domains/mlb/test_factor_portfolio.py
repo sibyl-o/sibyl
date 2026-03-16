@@ -132,9 +132,7 @@ class TestBuild:
             "a": rng.normal(-0.01, 0.02, 200),
             "b": rng.normal(-0.01, 0.02, 200),
         }
-        cfg = MLBFactorPortfolioConfig(
-            min_sharpe=1.0, equal_weight_fallback=False
-        )
+        cfg = MLBFactorPortfolioConfig(min_sharpe=1.0, equal_weight_fallback=False)
         fp = MLBFactorPortfolio(cfg)
         result = fp.build(rets)
         assert result.factor_weights["a"] == 0.0

@@ -208,15 +208,11 @@ class SkewShiftTracker:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _compute_skew(
-        self, put_ivs: np.ndarray, call_ivs: np.ndarray
-    ) -> float:
+    def _compute_skew(self, put_ivs: np.ndarray, call_ivs: np.ndarray) -> float:
         """Compute the put-call skew as mean(put_IV) - mean(call_IV)."""
         return float(np.mean(put_ivs) - np.mean(call_ivs))
 
-    def _compute_change(
-        self, current_skew: float, history: np.ndarray | None
-    ) -> float:
+    def _compute_change(self, current_skew: float, history: np.ndarray | None) -> float:
         """Compute period-over-period skew change.
 
         Returns the difference between the current skew and the last
@@ -229,9 +225,7 @@ class SkewShiftTracker:
             return 0.0
         return current_skew - float(history[-1])
 
-    def _compute_zscore(
-        self, current_skew: float, history: np.ndarray
-    ) -> float:
+    def _compute_zscore(self, current_skew: float, history: np.ndarray) -> float:
         """Compute the z-score of *current_skew* vs *history*.
 
         Uses at most ``zscore_window`` trailing values.  Returns 0
@@ -255,4 +249,4 @@ class SkewShiftTracker:
         large negative z-scores approach 0 (complacency).  A z-score
         of 0 maps to 0.5 (neutral).
         """
-        return 1.0 / (1.0 + np.exp(-zscore))
+        return float(1.0 / (1.0 + np.exp(-zscore)))

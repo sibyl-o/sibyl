@@ -96,9 +96,7 @@ class TestLatestValue:
 
     def test_before_data_start_returns_none(self, provider: MacroDataProvider) -> None:
         macro = provider.load()
-        val = MacroDataProvider.latest_value(
-            macro, "VIXCLS", datetime(2020, 1, 1, tzinfo=UTC)
-        )
+        val = MacroDataProvider.latest_value(macro, "VIXCLS", datetime(2020, 1, 1, tzinfo=UTC))
         assert val is None
 
 

@@ -438,7 +438,7 @@ class LOBReplayEngine:
         total_size = sum(f["size"] for f in fills)
         if total_size <= 0:
             return 0.0
-        return total_cost / total_size
+        return float(total_cost / total_size)
 
     @staticmethod
     def _compute_implementation_shortfall(decision_price: float, fills: list[dict]) -> float:
@@ -457,4 +457,4 @@ class LOBReplayEngine:
         if total_size <= 0:
             return 0.0
         avg_price = total_cost / total_size
-        return (avg_price - decision_price) / decision_price * 10_000.0
+        return float((avg_price - decision_price) / decision_price * 10_000.0)

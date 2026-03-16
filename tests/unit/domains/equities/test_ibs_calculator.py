@@ -22,8 +22,10 @@ class TestIBSConfig:
 
     def test_custom_values(self):
         cfg = IBSConfig(
-            lookback_days=60, low_threshold=0.1,
-            high_threshold=0.9, smoothing_window=10,
+            lookback_days=60,
+            low_threshold=0.1,
+            high_threshold=0.9,
+            smoothing_window=10,
         )
         assert cfg.lookback_days == 60
         assert cfg.low_threshold == 0.1
@@ -42,16 +44,22 @@ class TestIBSConfig:
 class TestIBSSignal:
     def test_creation(self):
         sig = IBSSignal(
-            ticker="AAPL", date="2025-01-15",
-            ibs_raw=0.3, ibs_percentile=0.25, signal="buy",
+            ticker="AAPL",
+            date="2025-01-15",
+            ibs_raw=0.3,
+            ibs_percentile=0.25,
+            signal="buy",
         )
         assert sig.ticker == "AAPL"
         assert sig.signal == "buy"
 
     def test_mutable(self):
         sig = IBSSignal(
-            ticker="AAPL", date="2025-01-15",
-            ibs_raw=0.3, ibs_percentile=0.25, signal="buy",
+            ticker="AAPL",
+            date="2025-01-15",
+            ibs_raw=0.3,
+            ibs_percentile=0.25,
+            signal="buy",
         )
         sig.signal = "neutral"
         assert sig.signal == "neutral"
@@ -122,12 +130,14 @@ class TestComputeBatch:
         assert (result["ibs_percentile"] <= 1.0).all()
 
     def test_flat_bars_produce_half(self):
-        df = pd.DataFrame({
-            "open": [100.0, 100.0],
-            "high": [100.0, 100.0],
-            "low": [100.0, 100.0],
-            "close": [100.0, 100.0],
-        })
+        df = pd.DataFrame(
+            {
+                "open": [100.0, 100.0],
+                "high": [100.0, 100.0],
+                "low": [100.0, 100.0],
+                "close": [100.0, 100.0],
+            }
+        )
         calc = IBSCalculator()
         result = calc.compute_batch(df)
         assert (result["ibs_raw"] == 0.5).all()
@@ -202,12 +212,14 @@ class TestBacktestIBS:
     def test_no_trades(self):
         """All IBS values are high → no buy signals → zero trades."""
         # Close always at high → IBS = 1.0 for every bar
-        df = pd.DataFrame({
-            "open": [100.0, 101.0, 102.0, 103.0, 104.0],
-            "high": [105.0, 106.0, 107.0, 108.0, 109.0],
-            "low": [95.0, 96.0, 97.0, 98.0, 99.0],
-            "close": [105.0, 106.0, 107.0, 108.0, 109.0],
-        })
+        df = pd.DataFrame(
+            {
+                "open": [100.0, 101.0, 102.0, 103.0, 104.0],
+                "high": [105.0, 106.0, 107.0, 108.0, 109.0],
+                "low": [95.0, 96.0, 97.0, 98.0, 99.0],
+                "close": [105.0, 106.0, 107.0, 108.0, 109.0],
+            }
+        )
         calc = IBSCalculator()
         result = calc.backtest_ibs(df)
         assert result["n_trades"] == 0

@@ -143,10 +143,7 @@ class IVSkewAnalyzer:
         rr = self.risk_reversal(call_25d, put_25d)
 
         # Term structure
-        ivs_by_tenor = {
-            t: _get(iv_surface, f"{t}d")
-            for t in self._cfg.term_tenors
-        }
+        ivs_by_tenor = {t: _get(iv_surface, f"{t}d") for t in self._cfg.term_tenors}
         ts = self.term_structure_slope(ivs_by_tenor)
 
         # Butterfly: average of 25D wings minus ATM
@@ -156,11 +153,7 @@ class IVSkewAnalyzer:
         # Z-score of skew
         skew_z = 0.0
         if history is not None and "put_call_skew" in history.columns:
-            hist_vals = (
-                history["put_call_skew"]
-                .dropna()
-                .values[-self._cfg.z_score_lookback :]
-            )
+            hist_vals = history["put_call_skew"].dropna().values[-self._cfg.z_score_lookback :]
             if len(hist_vals) >= 2 and np.isfinite(skew):
                 skew_z = self.z_score(skew, hist_vals)
 
@@ -195,9 +188,7 @@ class IVSkewAnalyzer:
         Positive = contango (normal upward term structure).
         Negative = backwardation (fear / event-driven).
         """
-        valid = {
-            t: v for t, v in ivs_by_tenor.items() if np.isfinite(v)
-        }
+        valid = {t: v for t, v in ivs_by_tenor.items() if np.isfinite(v)}
         if len(valid) < 2:
             return float("nan")
         sorted_tenors = sorted(valid.keys())

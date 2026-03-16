@@ -20,7 +20,11 @@ def default_bt() -> WalkForwardBacktester:
 def small_bt() -> WalkForwardBacktester:
     """Small windows for unit testing."""
     cfg = WalkForwardConfig(
-        train_bars=50, test_bars=20, embargo_bars=2, anchored=True, min_train_bars=30,
+        train_bars=50,
+        test_bars=20,
+        embargo_bars=2,
+        anchored=True,
+        min_train_bars=30,
     )
     return WalkForwardBacktester(cfg)
 
@@ -61,8 +65,11 @@ class TestGenerateFolds:
 
     def test_rolling_folds(self):
         cfg = WalkForwardConfig(
-            train_bars=50, test_bars=20, embargo_bars=2,
-            anchored=False, min_train_bars=30,
+            train_bars=50,
+            test_bars=20,
+            embargo_bars=2,
+            anchored=False,
+            min_train_bars=30,
         )
         bt = WalkForwardBacktester(cfg)
         folds = bt.generate_folds(200)
@@ -86,8 +93,11 @@ class TestGenerateFolds:
 
     def test_exact_fit(self):
         cfg = WalkForwardConfig(
-            train_bars=10, test_bars=5, embargo_bars=0,
-            anchored=True, min_train_bars=5,
+            train_bars=10,
+            test_bars=5,
+            embargo_bars=0,
+            anchored=True,
+            min_train_bars=5,
         )
         bt = WalkForwardBacktester(cfg)
         folds = bt.generate_folds(15)
@@ -96,8 +106,12 @@ class TestGenerateFolds:
 
     def test_custom_step_bars(self):
         cfg = WalkForwardConfig(
-            train_bars=50, test_bars=20, embargo_bars=2,
-            anchored=True, min_train_bars=30, step_bars=10,
+            train_bars=50,
+            test_bars=20,
+            embargo_bars=2,
+            anchored=True,
+            min_train_bars=30,
+            step_bars=10,
         )
         bt = WalkForwardBacktester(cfg)
         folds = bt.generate_folds(200)
@@ -106,8 +120,11 @@ class TestGenerateFolds:
 
     def test_partial_last_fold(self):
         cfg = WalkForwardConfig(
-            train_bars=10, test_bars=20, embargo_bars=0,
-            anchored=True, min_train_bars=5,
+            train_bars=10,
+            test_bars=20,
+            embargo_bars=0,
+            anchored=True,
+            min_train_bars=5,
         )
         bt = WalkForwardBacktester(cfg)
         folds = bt.generate_folds(25)
@@ -200,18 +217,21 @@ class TestRun:
 class TestSimplePnL:
     def test_correct_bet_positive(self):
         pnl = WalkForwardBacktester._simple_pnl(
-            np.array([0.7]), np.array([1]),
+            np.array([0.7]),
+            np.array([1]),
         )
         assert pnl[0] > 0
 
     def test_wrong_bet_negative(self):
         pnl = WalkForwardBacktester._simple_pnl(
-            np.array([0.7]), np.array([0]),
+            np.array([0.7]),
+            np.array([0]),
         )
         assert pnl[0] < 0
 
     def test_no_edge_zero(self):
         pnl = WalkForwardBacktester._simple_pnl(
-            np.array([0.51]), np.array([1]),
+            np.array([0.51]),
+            np.array([1]),
         )
         assert pnl[0] == 0.0

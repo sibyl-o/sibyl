@@ -34,7 +34,7 @@ class TestConfigLoadErrorHandling:
         assert result.exit_code == 1
         assert "Failed to load config" in result.output
         # Path may be line-wrapped by Rich console, so check basename
-        assert bad_config.name in result.output
+        assert bad_config.name in result.output.replace("\n", "")
 
     def test_valid_config_no_error_message(self, tmp_path):
         """A valid TOML config proceeds past the config load step.
@@ -44,9 +44,7 @@ class TestConfigLoadErrorHandling:
         """
         good_config = tmp_path / "good.toml"
         good_config.write_text("[trader]\nmode = 'paper'\n")
-        result = runner.invoke(
-            app, ["run", "--config", str(good_config), "--domain", "bogus"]
-        )
+        result = runner.invoke(app, ["run", "--config", str(good_config), "--domain", "bogus"])
         assert "Failed to load config" not in result.output
         # It should proceed to domain validation and fail there
         assert "Invalid domain" in result.output

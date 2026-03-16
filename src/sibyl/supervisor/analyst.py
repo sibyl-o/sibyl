@@ -142,7 +142,8 @@ class SupervisorAnalyst:
 
         if digest is None:
             digest = self._generate_heuristic_from_snapshot(
-                pending_snapshot, state_summary,
+                pending_snapshot,
+                state_summary,
             )
 
         # Save digest
@@ -220,7 +221,8 @@ class SupervisorAnalyst:
     ) -> dict[str, Any]:
         """Basic digest when Claude unavailable (legacy signature)."""
         return self._generate_heuristic_from_snapshot(
-            state.pending_refits, state_summary,
+            state.pending_refits,
+            state_summary,
         )
 
     def _generate_heuristic_from_snapshot(

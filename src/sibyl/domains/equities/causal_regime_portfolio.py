@@ -85,9 +85,7 @@ class CausalRegimeResult:
 # ---------------------------------------------------------------------------
 
 
-def _partial_correlation(
-    data: np.ndarray, i: int, j: int, cond: list[int]
-) -> float:
+def _partial_correlation(data: np.ndarray, i: int, j: int, cond: list[int]) -> float:
     """Partial correlation between columns *i* and *j* given *cond*."""
     idx = [i, j, *cond]
     sub = data[:, idx]
@@ -194,9 +192,7 @@ class CausalRegimeAllocator:
         # --- DAG discovery ---
         self._dag_edges = self.discover_dag(data, self._var_names)
         target = self._var_names[-1]
-        self._causal_parents = [
-            src for src, dst in self._dag_edges if dst == target
-        ]
+        self._causal_parents = [src for src, dst in self._dag_edges if dst == target]
         # Also check reverse direction for undirected edges stored as (target, src)
         for src, dst in self._dag_edges:
             if src == target and dst not in self._causal_parents:
@@ -207,8 +203,7 @@ class CausalRegimeAllocator:
 
         self._fitted = True
         logger.info(
-            "CausalRegimeAllocator fit: %d obs, %d vars, %d DAG edges, "
-            "%d causal parents of '%s'",
+            "CausalRegimeAllocator fit: %d obs, %d vars, %d DAG edges, %d causal parents of '%s'",
             n_obs,
             n_vars,
             len(self._dag_edges),
@@ -220,9 +215,7 @@ class CausalRegimeAllocator:
     # DAG discovery (PC algorithm)
     # ------------------------------------------------------------------
 
-    def discover_dag(
-        self, data: np.ndarray, var_names: list[str]
-    ) -> list[tuple[str, str]]:
+    def discover_dag(self, data: np.ndarray, var_names: list[str]) -> list[tuple[str, str]]:
         """Discover a DAG from data using the PC algorithm.
 
         Parameters
@@ -254,11 +247,7 @@ class CausalRegimeAllocator:
                 for j in range(i + 1, n_vars):
                     if adj[i, j] == 0:
                         continue
-                    nbrs = [
-                        k
-                        for k in range(n_vars)
-                        if adj[i, k] == 1 and k != j
-                    ]
+                    nbrs = [k for k in range(n_vars) if adj[i, k] == 1 and k != j]
                     if len(nbrs) < cond_size:
                         continue
                     for cond_set in itertools.combinations(nbrs, cond_size):
@@ -300,12 +289,7 @@ class CausalRegimeAllocator:
                     for k in range(n_vars):
                         if k == i or k == j:
                             continue
-                        if (
-                            dag[k, i] == 1
-                            and dag[i, k] == 0
-                            and dag[k, j] == 0
-                            and dag[j, k] == 0
-                        ):
+                        if dag[k, i] == 1 and dag[i, k] == 0 and dag[k, j] == 0 and dag[j, k] == 0:
                             dag[i, j] = 1
                             dag[j, i] = 0
                             changed = True
@@ -323,10 +307,7 @@ class CausalRegimeAllocator:
                     edges.append((var_names[i], var_names[j]))
                     seen.add((i, j))
                 elif (
-                    dag[i, j] == 1
-                    and dag[j, i] == 1
-                    and (i, j) not in seen
-                    and (j, i) not in seen
+                    dag[i, j] == 1 and dag[j, i] == 1 and (i, j) not in seen and (j, i) not in seen
                 ):
                     # Undirected edge: include as i -> j (lower index first)
                     edges.append((var_names[i], var_names[j]))
@@ -354,10 +335,9 @@ class CausalRegimeAllocator:
         # Compute features: mean return + rolling vol of target (last col)
         target_col = data[:, -1]
         window = min(20, n_obs)
-        rolling_vol = np.array([
-            np.std(target_col[max(0, t - window + 1) : t + 1])
-            for t in range(n_obs)
-        ])
+        rolling_vol = np.array(
+            [np.std(target_col[max(0, t - window + 1) : t + 1]) for t in range(n_obs)]
+        )
         features = np.column_stack([target_col, rolling_vol])
 
         if regime_labels is not None and len(regime_labels) == n_obs:
@@ -386,9 +366,7 @@ class CausalRegimeAllocator:
         self._regime_names = names
 
     @staticmethod
-    def _kmeans(
-        X: np.ndarray, k: int, n_iter: int = 10
-    ) -> np.ndarray:
+    def _kmeans(X: np.ndarray, k: int, n_iter: int = 10) -> np.ndarray:
         """Minimal K-Means clustering (no sklearn dependency)."""
         n = X.shape[0]
         if n <= k:
@@ -401,9 +379,7 @@ class CausalRegimeAllocator:
         labels = np.zeros(n, dtype=int)
         for _ in range(n_iter):
             # Assign
-            dists = np.array([
-                np.linalg.norm(X - c, axis=1) for c in centroids
-            ])  # (k, n)
+            dists = np.array([np.linalg.norm(X - c, axis=1) for c in centroids])  # (k, n)
             labels = dists.argmin(axis=0)
             # Update
             for c_idx in range(k):
@@ -412,9 +388,7 @@ class CausalRegimeAllocator:
                     centroids[c_idx] = X[mask].mean(axis=0)
         return labels
 
-    def detect_regime(
-        self, recent_data: np.ndarray
-    ) -> tuple[str, dict[str, float]]:
+    def detect_regime(self, recent_data: np.ndarray) -> tuple[str, dict[str, float]]:
         """Detect current regime from recent observations.
 
         Parameters
@@ -434,9 +408,7 @@ class CausalRegimeAllocator:
         vol = float(np.std(recent_data)) if len(recent_data) > 1 else 0.0
         point = np.array([mean_ret, vol])
 
-        dists = np.array([
-            np.linalg.norm(point - c) for c in self._centroids
-        ])
+        dists = np.array([np.linalg.norm(point - c) for c in self._centroids])
 
         # Convert distances to probabilities (inverse distance weighting)
         if np.all(dists < 1e-15):
@@ -447,18 +419,14 @@ class CausalRegimeAllocator:
 
         best_idx = int(np.argmax(probs))
         regime_name = self._regime_names[best_idx]
-        regime_probs = {
-            name: float(probs[i]) for i, name in enumerate(self._regime_names)
-        }
+        regime_probs = {name: float(probs[i]) for i, name in enumerate(self._regime_names)}
         return regime_name, regime_probs
 
     # ------------------------------------------------------------------
     # Allocation
     # ------------------------------------------------------------------
 
-    def allocate(
-        self, scores: dict[str, float], regime: str | None = None
-    ) -> dict[str, float]:
+    def allocate(self, scores: dict[str, float], regime: str | None = None) -> dict[str, float]:
         """Produce portfolio weights from alpha scores and regime.
 
         Parameters
@@ -499,9 +467,7 @@ class CausalRegimeAllocator:
                 weights = abs_scores / total
 
             # Apply causal shrinkage
-            weights = self.causal_shrinkage(
-                weights, self._dag_edges, assets
-            )
+            weights = self.causal_shrinkage(weights, self._dag_edges, assets)
 
         # Regime scaling: stress -> reduce concentration, expansion -> allow it
         regime = regime or "normal"
@@ -511,7 +477,7 @@ class CausalRegimeAllocator:
             weights = 0.5 * weights + 0.5 * eq
         elif regime == "expansion":
             # Sharpen toward highest-conviction picks
-            weights = weights ** 1.5
+            weights = weights**1.5
             total = weights.sum()
             if total > 1e-15:
                 weights = weights / total

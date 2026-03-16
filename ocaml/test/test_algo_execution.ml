@@ -191,7 +191,9 @@ let test_vwap_small_quantity () =
     List.map slices ~f:(fun (s : Sibyl_trading.Almgren_chriss.trade_slice) ->
       s.quantity)
   in
-  Alcotest.(check (list int)) "sparse" [ 1; 1; 0; 0; 0 ] quantities
+  (* After merging undersized slices and filtering out 0-quantity entries,
+     only the two non-zero slices remain *)
+  Alcotest.(check (list int)) "sparse" [ 1; 1 ] quantities
 
 (* ── Runner ── *)
 

@@ -115,9 +115,7 @@ class TaskGroup:
     ) -> None:
         """Core execution loop (may raise CancelledError to outer handler)."""
         last_error: str | None = None
-        max_attempts = 1 + (
-            self._config.max_retries if self._config.retry_policy != "none" else 0
-        )
+        max_attempts = 1 + (self._config.max_retries if self._config.retry_policy != "none" else 0)
 
         for attempt in range(max_attempts):
             if self._cancel_requested:
@@ -247,9 +245,7 @@ class TaskGroup:
                 for tid, task in self._tasks.items():
                     if not task.done():
                         task.cancel()
-                        self._results.append(
-                            TaskResult(task_id=tid, status="timeout")
-                        )
+                        self._results.append(TaskResult(task_id=tid, status="timeout"))
                 # Wait for cancellation to propagate
                 await asyncio.gather(*self._tasks.values(), return_exceptions=True)
         return False
@@ -319,9 +315,7 @@ async def race(*coros: Coroutine[Any, Any, Any]) -> tuple[str, Any]:
         t = asyncio.create_task(c, name=name)
         tasks[t] = name
 
-    done, pending = await asyncio.wait(
-        tasks.keys(), return_when=asyncio.FIRST_COMPLETED
-    )
+    done, pending = await asyncio.wait(tasks.keys(), return_when=asyncio.FIRST_COMPLETED)
 
     # Cancel losers
     for p in pending:

@@ -176,8 +176,7 @@ class TestComputeSignals:
                 pass
         # Verify at least one sector differs
         diffs = [
-            abs(sig_skip.momentum_scores[s] - sig_no_skip.momentum_scores[s])
-            for s in _SECTORS
+            abs(sig_skip.momentum_scores[s] - sig_no_skip.momentum_scores[s]) for s in _SECTORS
         ]
         assert max(diffs) > 1e-6
 
@@ -237,7 +236,7 @@ class TestTrailingReturn:
     def test_positive_returns(self, model: SectorMomentumModel):
         rets = pd.Series([0.01] * 63)  # 3 months of 1% daily
         val = model._compute_trailing_return(rets, months=3)
-        expected = (1.01 ** 63) - 1
+        expected = (1.01**63) - 1
         assert abs(val - expected) < 1e-8
 
     def test_zero_returns(self, model: SectorMomentumModel):
@@ -262,7 +261,7 @@ class TestTrailingReturn:
         rets = pd.Series([0.01] * 84)
         val = model._compute_trailing_return(rets, months=3)
         # Should compute over days [0:63] not [21:84]
-        expected = (1.01 ** 63) - 1
+        expected = (1.01**63) - 1
         assert abs(val - expected) < 1e-8
 
 

@@ -140,7 +140,8 @@ class TestAdjust:
         # interaction = 0.5 * 0.20 = 0.10
         expected_interaction = 0.5 * (1.20 - 1.0)
         assert signal.park_handedness_interaction == pytest.approx(
-            expected_interaction, abs=1e-9,
+            expected_interaction,
+            abs=1e-9,
         )
 
     def test_raw_park_factor_preserved(self, adjuster: PersonnelParkAdjuster):

@@ -679,9 +679,7 @@ class CryptoModelTrainer:
                         perm_y = val_cal_prune_df["label"].values
                     perm_selected = perm_selector.select(model, perm_X, perm_y)
                     if len(perm_selected) >= 5:
-                        pruned_features = [
-                            f for f in pruned_features if f in perm_selected
-                        ]
+                        pruned_features = [f for f in pruned_features if f in perm_selected]
                         min_feature_importance = 0
                         logger.info(
                             "Permutation importance kept %d/%d features",

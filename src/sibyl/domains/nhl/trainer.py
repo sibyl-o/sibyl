@@ -405,8 +405,10 @@ class NHLModelTrainer:
 
             mt_trainer = MultiTargetTrainer(MultiTargetConfig(compare_strategies=True))
             multi_target_result = mt_trainer.train(
-                X_train, y_train[["home_win", "spread", "total"]],
-                X_val_es, y_val_es[["home_win", "spread", "total"]],
+                X_train,
+                y_train[["home_win", "spread", "total"]],
+                X_val_es,
+                y_val_es[["home_win", "spread", "total"]],
                 xgb_params=params,
                 sample_weights=sample_weights,
                 target_types={"home_win": "classification"},
@@ -510,12 +512,14 @@ class NHLModelTrainer:
             from sibyl.learning.multi_target import MultiTargetTrainer
 
             mt_preds = MultiTargetTrainer().predict(
-                multi_target_result.model, X_val_cal_final,
+                multi_target_result.model,
+                X_val_cal_final,
                 target_types={"home_win": "classification"},
                 target_names=["home_win", "spread", "total"],
             )
             win_probs_va = mt_preds["home_win"]
         else:
+            assert win_prob_model is not None
             win_probs_va = win_prob_model.predict_proba(X_val_cal_final)[:, 1]
         venn_abers = self._fit_venn_abers(win_probs_va, y_val_cal["home_win"].values)
 
@@ -544,10 +548,11 @@ class NHLModelTrainer:
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
         if multi_target_result is not None:
-            multi_target_result.model.save_model(
-                str(self.output_dir / "multi_target_model.json")
-            )
+            multi_target_result.model.save_model(str(self.output_dir / "multi_target_model.json"))
         else:
+            assert spread_model is not None
+            assert total_model is not None
+            assert win_prob_model is not None
             spread_model.save_model(str(self.output_dir / "spread_model.json"))
             total_model.save_model(str(self.output_dir / "total_model.json"))
             win_prob_model.save_model(str(self.output_dir / "win_prob_model.json"))

@@ -210,10 +210,7 @@ class CUSUMDetector:
     @property
     def _effective_threshold(self) -> float:
         """Return the active threshold, adaptive or fixed."""
-        if (
-            self._config.adaptive_threshold
-            and self._n >= self._config.adaptive_warmup
-        ):
+        if self._config.adaptive_threshold and self._n >= self._config.adaptive_warmup:
             std = self.observed_std
             if std is not None and std > 0:
                 return self._config.adaptive_multiplier * std

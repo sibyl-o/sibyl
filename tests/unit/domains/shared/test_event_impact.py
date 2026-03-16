@@ -40,7 +40,10 @@ class TestEventImpactTracker:
     def test_record_event_returns_uuid(self):
         tracker = EventImpactTracker()
         eid = tracker.record_event(
-            "BTC drops 5%", "cryptocompare", "crypto", 50000.0,
+            "BTC drops 5%",
+            "cryptocompare",
+            "crypto",
+            50000.0,
         )
         assert isinstance(eid, str)
         assert len(eid) == 12
@@ -169,7 +172,11 @@ class TestEventImpactTracker:
     def test_wall_clock_override(self):
         tracker = EventImpactTracker()
         tracker.record_event(
-            "Test", "src", "crypto", 100.0, wall_clock=1700000000.0,
+            "Test",
+            "src",
+            "crypto",
+            100.0,
+            wall_clock=1700000000.0,
         )
         events = tracker.get_events()
         assert events[0].wall_clock_at == 1700000000.0

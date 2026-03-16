@@ -134,9 +134,7 @@ class TestBuildPrompt:
 class TestParseResponse:
     def test_valid_json(self) -> None:
         predictor = _make_predictor()
-        resp = json.dumps(
-            {"direction": "up", "confidence": 0.82, "reasoning": "Strong earnings"}
-        )
+        resp = json.dumps({"direction": "up", "confidence": 0.82, "reasoning": "Strong earnings"})
         result = predictor.parse_response(resp)
         assert result.direction == "up"
         assert result.confidence == 0.82
@@ -250,9 +248,7 @@ class TestPredict:
         mock_client = MagicMock()
         predictor._client = mock_client
 
-        response_json = json.dumps(
-            {"direction": "down", "confidence": 0.9, "reasoning": "Bearish"}
-        )
+        response_json = json.dumps({"direction": "down", "confidence": 0.9, "reasoning": "Bearish"})
         mock_block = MagicMock()
         mock_block.text = response_json
         mock_response = MagicMock()

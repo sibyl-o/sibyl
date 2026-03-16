@@ -129,7 +129,7 @@ class ConsensusFetcher:
         # Check cache
         cached = self._check_cache(indicator)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[no-any-return]
 
         # Try FMP API
         result = self._fetch_fmp(indicator)
@@ -242,7 +242,7 @@ class ConsensusFetcher:
         cache_key = f"_hist_{indicator}"
         cached = self._check_cache(cache_key)
         if cached is not None:
-            return cached
+            return cached  # type: ignore[no-any-return]
 
         try:
             resp = httpx.get(
@@ -379,7 +379,7 @@ class ConsensusFetcher:
         """
         cached = self._check_cache("_treasury")
         if cached is not None:
-            return cached
+            return cached  # type: ignore[no-any-return]
 
         if not _HAS_HTTPX:
             return None

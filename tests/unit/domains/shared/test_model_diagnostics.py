@@ -200,20 +200,24 @@ class TestRollingBrier:
 class TestBrierTrend:
     def test_improving_model_negative_slope(self, diag):
         """Decreasing rolling Brier = negative trend."""
-        preds_good = np.concatenate([
-            np.full(100, 0.5),  # early: mediocre
-            np.array([0.9, 0.1] * 50),  # late: accurate
-        ])
+        preds_good = np.concatenate(
+            [
+                np.full(100, 0.5),  # early: mediocre
+                np.array([0.9, 0.1] * 50),  # late: accurate
+            ]
+        )
         outcomes = np.array([1, 0] * 100, dtype=float)
         report = diag.evaluate(preds_good, outcomes)
         assert report.brier_trend < 0
 
     def test_worsening_model_positive_slope(self, diag):
         """Increasing rolling Brier = positive trend."""
-        preds_bad = np.concatenate([
-            np.array([0.9, 0.1] * 50),  # early: accurate
-            np.full(100, 0.5),  # late: mediocre
-        ])
+        preds_bad = np.concatenate(
+            [
+                np.array([0.9, 0.1] * 50),  # early: accurate
+                np.full(100, 0.5),  # late: mediocre
+            ]
+        )
         outcomes = np.array([1, 0] * 100, dtype=float)
         report = diag.evaluate(preds_bad, outcomes)
         assert report.brier_trend > 0

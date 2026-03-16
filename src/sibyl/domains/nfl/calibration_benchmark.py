@@ -115,8 +115,7 @@ class CalibrationBenchmark:
         models : dict mapping model name to (predictions, outcomes) tuples.
         """
         scores = [
-            self.evaluate_model(preds, outs, name=name)
-            for name, (preds, outs) in models.items()
+            self.evaluate_model(preds, outs, name=name) for name, (preds, outs) in models.items()
         ]
         scores.sort(key=lambda s: s.brier)
         return scores
@@ -176,17 +175,11 @@ class CalibrationBenchmark:
         ci_upper = float(np.percentile(bootstrap_scores, 100 * (1 - alpha / 2)))
         return ci_lower, ci_upper
 
-    def _compute_ece(
-        self, predictions: np.ndarray, outcomes: np.ndarray
-    ) -> float:
+    def _compute_ece(self, predictions: np.ndarray, outcomes: np.ndarray) -> float:
         """Delegate to calibration_metrics.expected_calibration_error."""
-        return expected_calibration_error(
-            outcomes, predictions, n_bins=self._config.n_bins
-        )
+        return expected_calibration_error(outcomes, predictions, n_bins=self._config.n_bins)
 
-    def _compute_mce(
-        self, predictions: np.ndarray, outcomes: np.ndarray
-    ) -> float:
+    def _compute_mce(self, predictions: np.ndarray, outcomes: np.ndarray) -> float:
         """Maximum Calibration Error: max |predicted - actual| across bins."""
         predictions = np.asarray(predictions, dtype=float)
         outcomes = np.asarray(outcomes, dtype=float)
@@ -206,9 +199,7 @@ class CalibrationBenchmark:
                 max_error = max(max_error, abs(avg_pred - avg_actual))
         return max_error
 
-    def _compute_log_loss(
-        self, predictions: np.ndarray, outcomes: np.ndarray
-    ) -> float:
+    def _compute_log_loss(self, predictions: np.ndarray, outcomes: np.ndarray) -> float:
         """Binary log-loss with clipping to avoid log(0)."""
         predictions = np.asarray(predictions, dtype=float)
         outcomes = np.asarray(outcomes, dtype=float)

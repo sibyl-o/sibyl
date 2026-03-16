@@ -1182,8 +1182,10 @@ class TestCVaRGateAdaptiveWindow:
     def test_selector_none_uses_fixed_window(self):
         """Without window_selector, gate uses config.window_days."""
         config = TailRiskConfig(
-            window_days=200, refit_interval_trades=1,
-            min_observations=10, min_refit_observations=10,
+            window_days=200,
+            refit_interval_trades=1,
+            min_observations=10,
+            min_refit_observations=10,
             threshold_quantile=0.70,
         )
         gate = CVaRGate(config=config, window_selector=None)
@@ -1199,8 +1201,10 @@ class TestCVaRGateAdaptiveWindow:
         aw_cfg = AdaptiveWindowConfig(base_window=60, transition_regime_mult=0.5)
         selector = AdaptiveWindowSelector(aw_cfg)
         config = TailRiskConfig(
-            window_days=60, refit_interval_trades=1,
-            min_observations=5, threshold_quantile=0.70,
+            window_days=60,
+            refit_interval_trades=1,
+            min_observations=5,
+            threshold_quantile=0.70,
         )
         gate = CVaRGate(config=config, window_selector=selector)
         returns = make_fat_tailed_returns(n=300)
@@ -1213,8 +1217,10 @@ class TestCVaRGateAdaptiveWindow:
 
         selector = AdaptiveWindowSelector()
         config = TailRiskConfig(
-            window_days=60, refit_interval_trades=1,
-            min_observations=5, threshold_quantile=0.70,
+            window_days=60,
+            refit_interval_trades=1,
+            min_observations=5,
+            threshold_quantile=0.70,
         )
         gate = CVaRGate(config=config, window_selector=selector)
         returns = make_fat_tailed_returns(n=300)
@@ -1227,13 +1233,18 @@ class TestCVaRGateAdaptiveWindow:
 
         # Use wide config so even contracted window is big enough to fit
         aw_cfg = AdaptiveWindowConfig(
-            base_window=100, min_window=30, max_window=200,
-            transition_regime_mult=0.5, vol_high_mult=0.8,
+            base_window=100,
+            min_window=30,
+            max_window=200,
+            transition_regime_mult=0.5,
+            vol_high_mult=0.8,
         )
         selector = AdaptiveWindowSelector(aw_cfg)
         config = TailRiskConfig(
-            window_days=100, refit_interval_trades=1,
-            min_observations=10, min_refit_observations=10,
+            window_days=100,
+            refit_interval_trades=1,
+            min_observations=10,
+            min_refit_observations=10,
             threshold_quantile=0.70,
         )
         gate = CVaRGate(config=config, window_selector=selector)

@@ -88,10 +88,14 @@ class FrictionKellyDamper:
         reason = ", ".join(parts) if parts else "no friction"
 
         return FrictionDampResult(
-            raw_kelly=raw_kelly, damped_kelly=round(damped, 6),
-            spread_damper=round(spread_d, 4), fill_damper=round(fill_d, 4),
-            cost_damper=round(cost_d, 4), impact_damper=round(impact_d, 4),
-            composite_damper=round(composite, 4), reason=reason,
+            raw_kelly=raw_kelly,
+            damped_kelly=round(damped, 6),
+            spread_damper=round(spread_d, 4),
+            fill_damper=round(fill_d, 4),
+            cost_damper=round(cost_d, 4),
+            impact_damper=round(impact_d, 4),
+            composite_damper=round(composite, 4),
+            reason=reason,
         )
 
     def _spread_damper(self, spread_cents: float | None) -> float:

@@ -103,7 +103,10 @@ class CryptoDataFetcher:
                     break
 
                 validated, stats = validate_rows(
-                    data, BinanceKline, source="binance_klines", from_raw=True,
+                    data,
+                    BinanceKline,
+                    source="binance_klines",
+                    from_raw=True,
                 )
                 cumulative_stats.total_rows += stats.total_rows
                 cumulative_stats.valid_rows += stats.valid_rows
@@ -113,7 +116,8 @@ class CryptoDataFetcher:
                 for kline in validated:
                     bar = PriceBar(
                         timestamp=datetime.fromtimestamp(
-                            kline.timestamp_ms / 1000, tz=UTC,
+                            kline.timestamp_ms / 1000,
+                            tz=UTC,
                         ),
                         open=kline.open,
                         high=kline.high,
@@ -130,8 +134,7 @@ class CryptoDataFetcher:
                 cursor_ms = last_ts_ms + 1
 
         logger.info(
-            "Fetched %d %s klines for %s (%s to %s) "
-            "[validated: %d/%d, invalid: %d]",
+            "Fetched %d %s klines for %s (%s to %s) [validated: %d/%d, invalid: %d]",
             len(all_bars),
             interval,
             asset,

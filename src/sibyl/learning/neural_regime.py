@@ -111,7 +111,7 @@ class _RegimeLSTM(_BaseModule):  # type: ignore[valid-type, misc]
         _, (h_n, _) = self.lstm(x)
         # Use last layer's hidden state
         last_hidden = h_n[-1]  # (batch, hidden_size)
-        logits = self.head(last_hidden)  # (batch, n_states)
+        logits: torch.Tensor = self.head(last_hidden)  # (batch, n_states)
         return logits
 
 

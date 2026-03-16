@@ -3405,8 +3405,8 @@ class TestPriceBucketEdge:
     @pytest.mark.parametrize(
         "price,expected_mult",
         [
-            (2, 4.0),   # 0-5
-            (5, 2.2),   # 5-15 (boundary)
+            (2, 4.0),  # 0-5
+            (5, 2.2),  # 5-15 (boundary)
             (14, 2.2),  # 5-15
             (15, 1.4),  # 15-30 (boundary)
             (29, 1.4),  # 15-30

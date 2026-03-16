@@ -114,10 +114,14 @@ class MacroFeatureCalculator:
         if slope is not None:
             lookback = self.config.z_score_lookback
             dgs10_arr = self._history(
-                macro_data.get("DGS10", pd.DataFrame()), ts, lookback,
+                macro_data.get("DGS10", pd.DataFrame()),
+                ts,
+                lookback,
             )
             dgs2_arr = self._history(
-                macro_data.get("DGS2", pd.DataFrame()), ts, lookback,
+                macro_data.get("DGS2", pd.DataFrame()),
+                ts,
+                lookback,
             )
             if dgs10_arr is not None and dgs2_arr is not None:
                 min_len = min(len(dgs10_arr), len(dgs2_arr))
@@ -127,7 +131,8 @@ class MacroFeatureCalculator:
         if cs is not None:
             cs_arr = self._history(
                 macro_data.get("BAMLH0A0HYM2", pd.DataFrame()),
-                ts, self.config.z_score_lookback,
+                ts,
+                self.config.z_score_lookback,
             )
             if cs_arr is not None:
                 result.regime_flags["credit"] = self.regime_indicator(cs, cs_arr)
@@ -248,7 +253,7 @@ class MacroFeatureCalculator:
         if filtered is None or filtered.empty:
             return None
         vals = filtered["value"].values.astype(float)
-        return vals[-lookback:] if len(vals) >= lookback else vals
+        return np.asarray(vals[-lookback:] if len(vals) >= lookback else vals)
 
     @staticmethod
     def _filter_as_of(

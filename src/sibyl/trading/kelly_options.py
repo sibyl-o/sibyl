@@ -344,7 +344,7 @@ class KellyOptionsCalculator:
         kelly = max(0.0, min(kelly, self._config.max_kelly_fraction))
 
         if kelly <= 0:
-            return {leg.get("name", f"leg_{i}"): 0 for i, leg in enumerate(legs)}
+            return {str(leg.get("name", f"leg_{i}")): 0 for i, leg in enumerate(legs)}
 
         # Dollar budget from Kelly
         budget = kelly * portfolio_value
@@ -357,7 +357,7 @@ class KellyOptionsCalculator:
 
         result: dict[str, int] = {}
         for i, leg in enumerate(legs):
-            name = leg.get("name", f"leg_{i}")
+            name = str(leg.get("name", f"leg_{i}"))
             result[name] = units
 
         return result

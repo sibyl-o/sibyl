@@ -189,7 +189,8 @@ class _KANNetwork(_BaseModule):  # type: ignore[valid-type, misc]
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """``(B, F) -> (B, 1)`` probabilities."""
         x = self.kan_layers(x)
-        return self.head(x)
+        result: torch.Tensor = self.head(x)
+        return result
 
 
 class KANHybridModel:
@@ -324,17 +325,13 @@ class KANHybridModel:
             Probabilities in ``[0, 1]``, shape ``(n_samples,)``.
         """
         if not self._fitted:
-            raise RuntimeError(
-                "KANHybridModel has not been trained. Call fit() first."
-            )
+            raise RuntimeError("KANHybridModel has not been trained. Call fit() first.")
 
         kan_preds = self._predict_kan(X)
         xgb_residual = self._xgb.predict(X)
 
         w = self.config.blend_weight
-        blended = w * kan_preds + (1.0 - w) * np.clip(
-            kan_preds + xgb_residual, 0.0, 1.0
-        )
+        blended = w * kan_preds + (1.0 - w) * np.clip(kan_preds + xgb_residual, 0.0, 1.0)
         return np.clip(blended, 0.0, 1.0)  # type: ignore[no-any-return]
 
     # ------------------------------------------------------------------

@@ -81,6 +81,7 @@ class TestHorizonOptimizer:
 
     def test_single_horizon(self):
         """Degenerate case: single horizon still works."""
+
         def train_fn(horizon: int):
             return "model", {"brier": 0.20}
 
@@ -134,6 +135,7 @@ class TestHorizonOptimizer:
 
     def test_failed_horizon_skipped(self):
         """Horizons that raise exceptions are skipped."""
+
         def train_fn(horizon: int):
             if horizon == 3:
                 raise RuntimeError("boom")
@@ -154,6 +156,7 @@ class TestHorizonOptimizer:
 
     def test_missing_metric_handled(self):
         """If metric is missing from some horizons, treated as inf/nan."""
+
         def train_fn(horizon: int):
             if horizon == 1:
                 return None, {"other": 1.0}  # missing "brier"

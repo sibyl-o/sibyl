@@ -147,9 +147,7 @@ class HangoverEffectModel:
 
         letdown = self._compute_letdown(margins_arr)
         travel = self._compute_travel(away_arr)
-        lookahead = self._compute_lookahead(
-            next_opponent_strength, recent_margin
-        )
+        lookahead = self._compute_lookahead(next_opponent_strength, recent_margin)
 
         # Weighted composite
         tw = self._config.travel_weight

@@ -37,4 +37,18 @@
    (>= 0.17.0))
   (ppx_compare
    (>= 0.17.0))
+  (x509
+   (>= 0.16.0))
+  (mirage-crypto-pk
+   (>= 0.11.0))
+  (mirage-crypto-rng-async
+   (>= 0.11.0))
+  (async_ssl
+   (>= 0.17.0))
+  (conduit-async
+   (>= 6.2.0))
+  (base64
+   (>= 3.5.0))
+  (cstruct
+   (>= 6.2.0))
   (alcotest :with-test)))

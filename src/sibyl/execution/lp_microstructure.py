@@ -127,8 +127,7 @@ class LPMicrostructureAnalyzer:
         """
         if len(trades) < self._config.min_observations:
             raise ValueError(
-                f"Need at least {self._config.min_observations} trades, "
-                f"got {len(trades)}"
+                f"Need at least {self._config.min_observations} trades, got {len(trades)}"
             )
 
         # Limit to window_size most recent trades
@@ -138,9 +137,7 @@ class LPMicrostructureAnalyzer:
         midpoints = np.array([t["midpoint"] for t in recent], dtype=np.float64)
         sides = np.array([t["side"] for t in recent], dtype=np.float64)
         quantities = np.array([t["quantity"] for t in recent], dtype=np.float64)
-        future_midpoints = np.array(
-            [t["future_midpoint"] for t in recent], dtype=np.float64
-        )
+        future_midpoints = np.array([t["future_midpoint"] for t in recent], dtype=np.float64)
 
         eff_spread = self.effective_spread(prices, midpoints, sides)
         real_spread = self.realized_spread(prices, midpoints, sides, future_midpoints)
@@ -201,9 +198,7 @@ class LPMicrostructureAnalyzer:
             return 0.0
         return float(raw / mean_mid * 10_000)
 
-    def adverse_selection_component(
-        self, effective: float, realized: float
-    ) -> float:
+    def adverse_selection_component(self, effective: float, realized: float) -> float:
         """Compute adverse selection component.
 
         AS = effective_spread - realized_spread.
@@ -235,9 +230,7 @@ class LPMicrostructureAnalyzer:
         LP PnL = mean(side * (future_midpoint - price)).
         Negative means LP is profitable (they sold high / bought low).
         """
-        pnls = [
-            t["side"] * (t["future_midpoint"] - t["price"]) for t in trades
-        ]
+        pnls = [t["side"] * (t["future_midpoint"] - t["price"]) for t in trades]
         return float(np.mean(pnls))
 
     def information_share(

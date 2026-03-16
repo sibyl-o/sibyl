@@ -155,9 +155,7 @@ class WalkForwardBacktester:
         n_bars = len(preds)
 
         if len(labs) != n_bars:
-            raise ValueError(
-                f"predictions ({n_bars}) and labels ({len(labs)}) length mismatch"
-            )
+            raise ValueError(f"predictions ({n_bars}) and labels ({len(labs)}) length mismatch")
 
         pnl_arr = np.asarray(pnl, dtype=float) if pnl is not None else None
 
@@ -204,11 +202,17 @@ class WalkForwardBacktester:
 
             fold = FoldResult(
                 fold_idx=idx,
-                train_start=tr_s, train_end=tr_e,
-                test_start=te_s, test_end=te_e,
-                n_train=tr_e - tr_s, n_test=n_test,
-                accuracy=accuracy, brier=brier, sharpe=sharpe,
-                mean_return=mean_r, max_drawdown_pct=max_dd,
+                train_start=tr_s,
+                train_end=tr_e,
+                test_start=te_s,
+                test_end=te_e,
+                n_train=tr_e - tr_s,
+                n_test=n_test,
+                accuracy=accuracy,
+                brier=brier,
+                sharpe=sharpe,
+                mean_return=mean_r,
+                max_drawdown_pct=max_dd,
                 predictions=test_preds.tolist(),
                 labels=test_labels.tolist(),
                 pnl_series=fold_pnl,

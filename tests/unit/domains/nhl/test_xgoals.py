@@ -17,11 +17,17 @@ from sibyl.domains.nhl.features.xgoals import (
 # Helpers
 # -------------------------------------------------------------------
 
+
 def _make_games_df(rows: list[dict]) -> pd.DataFrame:
     """Build a synthetic games DataFrame from a list of row dicts."""
     cols = [
-        "game_date", "home_team", "away_team",
-        "home_shots", "away_shots", "home_score", "away_score",
+        "game_date",
+        "home_team",
+        "away_team",
+        "home_shots",
+        "away_shots",
+        "home_score",
+        "away_score",
     ]
     for row in rows:
         for c in cols:
@@ -42,21 +48,24 @@ def _generate_season(
         is_home = i % 2 == 0
         home = team if is_home else opponent
         away = opponent if is_home else team
-        rows.append({
-            "game_date": d.date(),
-            "home_team": home,
-            "away_team": away,
-            "home_shots": 28 + (i % 7),
-            "away_shots": 25 + (i % 5),
-            "home_score": 2 + (i % 4),
-            "away_score": 1 + (i % 3),
-        })
+        rows.append(
+            {
+                "game_date": d.date(),
+                "home_team": home,
+                "away_team": away,
+                "home_shots": 28 + (i % 7),
+                "away_shots": 25 + (i % 5),
+                "home_score": 2 + (i % 4),
+                "away_score": 1 + (i % 3),
+            }
+        )
     return _make_games_df(rows)
 
 
 # ===================================================================
 # TestXGoalsConfig
 # ===================================================================
+
 
 class TestXGoalsConfig:
     def test_defaults(self):
@@ -75,6 +84,7 @@ class TestXGoalsConfig:
 # ===================================================================
 # TestParseGameDate
 # ===================================================================
+
 
 class TestParseGameDate:
     def test_string_date(self):
@@ -95,6 +105,7 @@ class TestParseGameDate:
 # ===================================================================
 # TestLinearSlope
 # ===================================================================
+
 
 class TestLinearSlope:
     def test_positive_slope(self):
@@ -121,6 +132,7 @@ class TestLinearSlope:
 # TestComputeXG
 # ===================================================================
 
+
 class TestComputeXG:
     def setup_method(self):
         self.calc = XGoalsCalculator()
@@ -136,14 +148,18 @@ class TestComputeXG:
     def test_rebound_bonus(self):
         base = self.calc.compute_xg(shot_distance=10, shot_angle=10)
         rebound = self.calc.compute_xg(
-            shot_distance=10, shot_angle=10, is_rebound=True,
+            shot_distance=10,
+            shot_angle=10,
+            is_rebound=True,
         )
         assert rebound > base
 
     def test_rush_bonus(self):
         base = self.calc.compute_xg(shot_distance=15, shot_angle=5)
         rush = self.calc.compute_xg(
-            shot_distance=15, shot_angle=5, is_rush=True,
+            shot_distance=15,
+            shot_angle=5,
+            is_rush=True,
         )
         assert rush > base
 
@@ -164,7 +180,9 @@ class TestComputeXG:
     def test_shot_type_tip_higher_than_backhand(self):
         tip = self.calc.compute_xg(shot_distance=15, shot_angle=10, shot_type="tip")
         back = self.calc.compute_xg(
-            shot_distance=15, shot_angle=10, shot_type="backhand",
+            shot_distance=15,
+            shot_angle=10,
+            shot_type="backhand",
         )
         assert tip > back
 
@@ -172,6 +190,7 @@ class TestComputeXG:
 # ===================================================================
 # TestRollingXGDifferential
 # ===================================================================
+
 
 class TestRollingXGDifferential:
     def setup_method(self):
@@ -199,6 +218,7 @@ class TestRollingXGDifferential:
 # TestExtractFeatures
 # ===================================================================
 
+
 class TestExtractFeatures:
     def setup_method(self):
         self.calc = XGoalsCalculator()
@@ -206,17 +226,25 @@ class TestExtractFeatures:
 
     def test_all_keys_present(self):
         features = self.calc.extract_features(
-            self.df, "BOS", target_date=date(2026, 1, 1),
+            self.df,
+            "BOS",
+            target_date=date(2026, 1, 1),
         )
         expected_keys = {
-            "xg_diff_5", "xg_diff_10", "xg_diff_20",
-            "shot_quality_trend", "danger_zone_pct", "xg_overperformance",
+            "xg_diff_5",
+            "xg_diff_10",
+            "xg_diff_20",
+            "shot_quality_trend",
+            "danger_zone_pct",
+            "xg_overperformance",
         }
         assert set(features.keys()) == expected_keys
 
     def test_sufficient_data_produces_values(self):
         features = self.calc.extract_features(
-            self.df, "BOS", target_date=date(2026, 1, 1),
+            self.df,
+            "BOS",
+            target_date=date(2026, 1, 1),
         )
         assert features["xg_diff_5"] is not None
         assert features["xg_diff_10"] is not None
@@ -228,7 +256,9 @@ class TestExtractFeatures:
     def test_insufficient_data_returns_none(self):
         small_df = _generate_season("BOS", "TOR", n_games=3)
         features = self.calc.extract_features(
-            small_df, "BOS", target_date=date(2026, 1, 1),
+            small_df,
+            "BOS",
+            target_date=date(2026, 1, 1),
         )
         # Windows of 5, 10, 20 all need more than 3 games.
         assert features["xg_diff_5"] is None
@@ -238,19 +268,25 @@ class TestExtractFeatures:
     def test_empty_df(self):
         empty = _make_games_df([])
         features = self.calc.extract_features(
-            empty, "BOS", target_date=date(2026, 1, 1),
+            empty,
+            "BOS",
+            target_date=date(2026, 1, 1),
         )
         assert all(v is None for v in features.values())
 
     def test_none_df(self):
         features = self.calc.extract_features(
-            None, "BOS", target_date=date(2026, 1, 1),
+            None,
+            "BOS",
+            target_date=date(2026, 1, 1),
         )
         assert all(v is None for v in features.values())
 
     def test_danger_zone_pct_positive(self):
         features = self.calc.extract_features(
-            self.df, "BOS", target_date=date(2026, 1, 1),
+            self.df,
+            "BOS",
+            target_date=date(2026, 1, 1),
         )
         pct = features["danger_zone_pct"]
         assert pct is not None
@@ -259,7 +295,9 @@ class TestExtractFeatures:
     def test_custom_windows(self):
         calc = XGoalsCalculator(config=XGoalsConfig(windows=(3, 7)))
         features = calc.extract_features(
-            self.df, "BOS", target_date=date(2026, 1, 1),
+            self.df,
+            "BOS",
+            target_date=date(2026, 1, 1),
         )
         assert "xg_diff_3" in features
         assert "xg_diff_7" in features
@@ -269,7 +307,9 @@ class TestExtractFeatures:
         # Use a target_date that only includes the first few games.
         early = date(2025, 10, 10)
         features = self.calc.extract_features(
-            self.df, "BOS", target_date=early,
+            self.df,
+            "BOS",
+            target_date=early,
         )
         # Only ~3 games before Oct 10 → xg_diff_5 should be None.
         assert features["xg_diff_5"] is None

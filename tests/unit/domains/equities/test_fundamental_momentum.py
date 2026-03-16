@@ -62,8 +62,11 @@ class TestFMInteractionResult:
 
     def test_mutable(self):
         result = FMInteractionResult(
-            ticker="MSFT", date="2025-01-01",
-            interactions={}, value_momentum_spread=0.0, n_valid_features=0,
+            ticker="MSFT",
+            date="2025-01-01",
+            interactions={},
+            value_momentum_spread=0.0,
+            n_valid_features=0,
         )
         result.n_valid_features = 5
         assert result.n_valid_features == 5
@@ -213,10 +216,12 @@ class TestComputeInteractionsResidual:
             )
         )
         r1 = calc.compute_interactions(
-            fundamentals={"pe": 2.0}, momentum={"mom_21": 3.0},
+            fundamentals={"pe": 2.0},
+            momentum={"mom_21": 3.0},
         )
         r2 = calc.compute_interactions(
-            fundamentals={"pe": 3.0}, momentum={"mom_21": 2.0},
+            fundamentals={"pe": 3.0},
+            momentum={"mom_21": 2.0},
         )
         assert r1["pe_x_mom_21"] == pytest.approx(-r2["pe_x_mom_21"])
 
@@ -283,12 +288,11 @@ class TestComputeInteractionsEdgeCases:
         assert "pe_x_mom_63" not in result
 
     def test_unknown_method_raises(self):
-        calc = FundamentalMomentumCalculator(
-            FundamentalMomentumConfig(interaction_method="bogus")
-        )
+        calc = FundamentalMomentumCalculator(FundamentalMomentumConfig(interaction_method="bogus"))
         with pytest.raises(ValueError, match="Unknown interaction method"):
             calc.compute_interactions(
-                fundamentals={"pe": 1.0}, momentum={"mom_21": 0.5},
+                fundamentals={"pe": 1.0},
+                momentum={"mom_21": 0.5},
             )
 
 
@@ -323,17 +327,19 @@ class TestBatchCompute:
     def cross_section_df(self):
         """5-stock cross section with fundamentals and momentum."""
         rng = np.random.default_rng(42)
-        return pd.DataFrame({
-            "ticker": ["AAPL", "MSFT", "GOOG", "AMZN", "META"],
-            "pe": [25.0, 30.0, 22.0, 80.0, 15.0],
-            "pb": [40.0, 12.0, 6.0, 15.0, 5.0],
-            "roe": [1.5, 0.4, 0.3, 0.2, 0.35],
-            "dividend_yield": [0.005, 0.008, 0.0, 0.0, 0.0],
-            "mom_21": rng.normal(0, 0.05, 5),
-            "mom_63": rng.normal(0, 0.08, 5),
-            "mom_126": rng.normal(0, 0.12, 5),
-            "mom_252": rng.normal(0, 0.20, 5),
-        })
+        return pd.DataFrame(
+            {
+                "ticker": ["AAPL", "MSFT", "GOOG", "AMZN", "META"],
+                "pe": [25.0, 30.0, 22.0, 80.0, 15.0],
+                "pb": [40.0, 12.0, 6.0, 15.0, 5.0],
+                "roe": [1.5, 0.4, 0.3, 0.2, 0.35],
+                "dividend_yield": [0.005, 0.008, 0.0, 0.0, 0.0],
+                "mom_21": rng.normal(0, 0.05, 5),
+                "mom_63": rng.normal(0, 0.08, 5),
+                "mom_126": rng.normal(0, 0.12, 5),
+                "mom_252": rng.normal(0, 0.20, 5),
+            }
+        )
 
     def test_adds_interaction_columns(self, cross_section_df):
         calc = FundamentalMomentumCalculator()
@@ -361,11 +367,13 @@ class TestBatchCompute:
 
     def test_missing_column_fills_nan(self):
         """DataFrame missing a momentum column → NaN interactions."""
-        df = pd.DataFrame({
-            "pe": [10.0, 20.0, 30.0],
-            "mom_21": [0.01, 0.02, 0.03],
-            # mom_63, mom_126, mom_252 missing
-        })
+        df = pd.DataFrame(
+            {
+                "pe": [10.0, 20.0, 30.0],
+                "mom_21": [0.01, 0.02, 0.03],
+                # mom_63, mom_126, mom_252 missing
+            }
+        )
         calc = FundamentalMomentumCalculator(
             FundamentalMomentumConfig(
                 fundamental_ratios=("pe",),
@@ -388,5 +396,6 @@ class TestBatchCompute:
         mom21_z = calc.z_score_normalize(cross_section_df["mom_21"].values)
         expected = pe_z * mom21_z
         np.testing.assert_array_almost_equal(
-            result["pe_x_mom_21"].values, expected,
+            result["pe_x_mom_21"].values,
+            expected,
         )

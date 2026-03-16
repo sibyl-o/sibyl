@@ -80,18 +80,28 @@ class DualExchangeExecutor:
             else:
                 kalshi_signals.append((idx, sig))
 
-        coros: list[tuple[str, list[tuple[int, Signal]], asyncio.coroutines]] = []
+        coros: list[tuple[str, list[tuple[int, Signal]], Any]] = []
         if kalshi_signals:
-            coros.append(("kalshi", kalshi_signals,
-                          self.kalshi.submit_signals([s for _, s in kalshi_signals])))
+            coros.append(
+                (
+                    "kalshi",
+                    kalshi_signals,
+                    self.kalshi.submit_signals([s for _, s in kalshi_signals]),
+                )
+            )
         if poly_signals:
-            coros.append(("polymarket", poly_signals,
-                          self.polymarket.submit_signals([s for _, s in poly_signals])))
+            coros.append(
+                (
+                    "polymarket",
+                    poly_signals,
+                    self.polymarket.submit_signals([s for _, s in poly_signals]),
+                )
+            )
 
         if not coros:
             return []
 
-        gathered = await asyncio.gather(*[c for _, _, c in coros])
+        gathered: list[Any] = await asyncio.gather(*[c for _, _, c in coros])
 
         # Reconstruct results in original signal order
         result_by_idx: dict[int, Order] = {}

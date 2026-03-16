@@ -360,9 +360,12 @@ class DiscreteTokenizer:
 
         method = self._config.method
         if method == "quantile":
+            assert self._boundaries is not None
+            assert self._bin_centers is not None
             np.save(save_dir / "boundaries.npy", self._boundaries)
             np.save(save_dir / "bin_centers.npy", self._bin_centers)
         elif method == "kmeans":
+            assert self._centroids is not None
             np.save(save_dir / "centroids.npy", self._centroids)
         elif method == "vqvae":
             _check_torch()
@@ -456,7 +459,7 @@ class DiscreteTokenizer:
         """Reconstruct from bin centers."""
         assert self._bin_centers is not None
         tokens_clipped = np.clip(tokens, 0, len(self._bin_centers) - 1)
-        return self._bin_centers[tokens_clipped]
+        return np.asarray(self._bin_centers[tokens_clipped])
 
     # ---------------------------------------------------------------
     # K-means tokenization (pure numpy)
@@ -506,13 +509,13 @@ class DiscreteTokenizer:
         assert self._centroids is not None
         dists = np.sum((data[:, None, :] - self._centroids[None, :, :]) ** 2, axis=2)
         tokens = np.argmin(dists, axis=1)
-        return tokens.astype(np.int64)
+        return np.asarray(tokens.astype(np.int64))
 
     def _kmeans_decode(self, tokens: np.ndarray) -> np.ndarray:
         """Return centroid values."""
         assert self._centroids is not None
         tokens_clipped = np.clip(tokens, 0, len(self._centroids) - 1)
-        return self._centroids[tokens_clipped]
+        return np.asarray(self._centroids[tokens_clipped])
 
     # ---------------------------------------------------------------
     # VQ-VAE tokenization (torch)
@@ -592,7 +595,7 @@ class DiscreteTokenizer:
             z = self._encoder(X)
             _quantized, _loss, indices = self._quantizer(z)
 
-        return indices.cpu().numpy().astype(np.int64)
+        return np.asarray(indices.cpu().numpy().astype(np.int64))
 
     def _vqvae_decode(self, tokens: np.ndarray) -> np.ndarray:
         """Decode via quantizer embedding lookup + decoder."""
@@ -608,4 +611,4 @@ class DiscreteTokenizer:
         # Squeeze trailing dim for 1-D input data
         if self._input_dim == 1 and result.ndim == 2 and result.shape[1] == 1:
             result = result.ravel()
-        return result
+        return np.asarray(result)

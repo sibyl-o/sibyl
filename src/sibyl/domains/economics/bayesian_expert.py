@@ -80,6 +80,7 @@ class EconomicsBayesianExpert(BayesianExpert):
         self._regime_sigma_coef_draws = regime_sigma_coef_draws or []
         self._regime_sigma_intercept_draws = regime_sigma_intercept_draws or []
         self._is_distributional = is_distributional
+        self._sigma_constant: bool | float = False
 
     @property
     def is_fitted(self) -> bool:

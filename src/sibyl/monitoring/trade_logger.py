@@ -24,6 +24,7 @@ import logging.handlers
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from sibyl.risk.kill_switch import KillSwitchEvent
 from sibyl.risk.risk_manager import RiskCheckResult
@@ -59,7 +60,7 @@ class _JsonFormatter(logging.Formatter):
 class _MonitoredRotatingHandler(logging.handlers.RotatingFileHandler):
     """RotatingFileHandler that counts I/O failures for health monitoring."""
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.failed_writes: int = 0
 

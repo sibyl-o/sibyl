@@ -101,8 +101,15 @@ class MultiTargetTrainer:
             results: dict[str, tuple[Any, dict[str, dict[str, float]]]] = {}
             for strat in ["multi_output_tree", "one_output_per_tree"]:
                 model = self._fit_model(
-                    xgb, params, strat, X_train, y_tr, X_val, y_va,
-                    sample_weights, early_stopping_rounds,
+                    xgb,
+                    params,
+                    strat,
+                    X_train,
+                    y_tr,
+                    X_val,
+                    y_va,
+                    sample_weights,
+                    early_stopping_rounds,
                 )
                 metrics = self.evaluate(model, X_val, y_val, target_types)
                 results[strat] = (model, metrics)
@@ -121,8 +128,15 @@ class MultiTargetTrainer:
                 comparison[strat] = val
         else:
             model = self._fit_model(
-                xgb, params, cfg.strategy, X_train, y_tr, X_val, y_va,
-                sample_weights, early_stopping_rounds,
+                xgb,
+                params,
+                cfg.strategy,
+                X_train,
+                y_tr,
+                X_val,
+                y_va,
+                sample_weights,
+                early_stopping_rounds,
             )
             per_target_metrics = self.evaluate(model, X_val, y_val, target_types)
             best_strat = cfg.strategy
@@ -140,9 +154,7 @@ class MultiTargetTrainer:
                 avg_imp = imp_raw.mean(axis=0)
             else:
                 avg_imp = imp_raw
-            feature_importances = {
-                name: float(val) for name, val in zip(names, avg_imp)
-            }
+            feature_importances = {name: float(val) for name, val in zip(names, avg_imp)}
         except Exception:
             feature_importances = {}
 
@@ -206,9 +218,7 @@ class MultiTargetTrainer:
                 # Brier score
                 target_metrics["brier"] = float(np.mean((y_pred - y_true) ** 2))
                 # Accuracy (threshold 0.5)
-                target_metrics["accuracy"] = float(
-                    np.mean((y_pred >= 0.5).astype(int) == y_true)
-                )
+                target_metrics["accuracy"] = float(np.mean((y_pred >= 0.5).astype(int) == y_true))
             else:
                 # MSE / RMSE / MAE
                 target_metrics["mse"] = float(np.mean((y_pred - y_true) ** 2))
@@ -222,10 +232,12 @@ class MultiTargetTrainer:
     @staticmethod
     def _sigmoid(z: np.ndarray) -> np.ndarray:
         """Numerically stable sigmoid."""
-        return np.where(
-            z >= 0,
-            1.0 / (1.0 + np.exp(-z)),
-            np.exp(z) / (1.0 + np.exp(z)),
+        return np.asarray(
+            np.where(
+                z >= 0,
+                1.0 / (1.0 + np.exp(-z)),
+                np.exp(z) / (1.0 + np.exp(z)),
+            )
         )
 
     @staticmethod
@@ -249,7 +261,8 @@ class MultiTargetTrainer:
         )
         try:
             model.fit(
-                X_train, y_train,
+                X_train,
+                y_train,
                 eval_set=[(X_val, y_val)],
                 sample_weight=sample_weights,
                 verbose=False,
@@ -257,11 +270,13 @@ class MultiTargetTrainer:
         except Exception as e:
             logger.warning(
                 "multi_target %s early stopping failed (%s), retrying without",
-                strategy, e,
+                strategy,
+                e,
             )
             model.set_params(early_stopping_rounds=None)
             model.fit(
-                X_train, y_train,
+                X_train,
+                y_train,
                 sample_weight=sample_weights,
                 verbose=False,
             )

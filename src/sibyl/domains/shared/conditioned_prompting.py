@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from typing import Any
 
 import structlog
 
@@ -92,16 +93,15 @@ class MarketConditionedPrompter:
 
     def __init__(self, config: ConditionedPromptConfig | None = None) -> None:
         self.config = config or ConditionedPromptConfig()
+        self._client: Any = None
         try:
             import anthropic
 
             self._client = anthropic.Anthropic()
         except ImportError:
-            self._client = None
+            pass
 
-    def predict(
-        self, contract_title: str, market_state: MarketState
-    ) -> ConditionedPrediction:
+    def predict(self, contract_title: str, market_state: MarketState) -> ConditionedPrediction:
         """Generate a market-conditioned prediction for a contract.
 
         Args:
@@ -134,7 +134,8 @@ class MarketConditionedPrompter:
             messages=[{"role": "user", "content": prompt}],
         )
 
-        raw_text = response.content[0].text
+        text_blocks = [b for b in response.content if hasattr(b, "text")]
+        raw_text = text_blocks[0].text  # type: ignore[union-attr]
         prediction = self.parse_response(raw_text)
         prediction.raw_response = raw_text
         prediction.market_context_used = list(self.config.market_context_fields)
@@ -148,9 +149,7 @@ class MarketConditionedPrompter:
 
         return prediction
 
-    def build_prompt(
-        self, contract_title: str, market_state: MarketState
-    ) -> str:
+    def build_prompt(self, contract_title: str, market_state: MarketState) -> str:
         """Build a structured prompt with embedded market context.
 
         Args:

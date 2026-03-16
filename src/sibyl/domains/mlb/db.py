@@ -152,7 +152,10 @@ class MLBDatabase:
                     logger.warning(
                         "MLB fetch_dataframe transient error (attempt %d/%d), "
                         "retrying in %.1fs: %s",
-                        attempt + 1, _MAX_RETRIES, delay, exc,
+                        attempt + 1,
+                        _MAX_RETRIES,
+                        delay,
+                        exc,
                     )
                     time.sleep(delay)
                 else:
@@ -188,9 +191,11 @@ class MLBDatabase:
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(
-                        "MLB execute transient error (attempt %d/%d), "
-                        "retrying in %.1fs: %s",
-                        attempt + 1, _MAX_RETRIES, delay, exc,
+                        "MLB execute transient error (attempt %d/%d), retrying in %.1fs: %s",
+                        attempt + 1,
+                        _MAX_RETRIES,
+                        delay,
+                        exc,
                     )
                     time.sleep(delay)
                 else:
@@ -229,9 +234,11 @@ class MLBDatabase:
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(
-                        "MLB execute_many transient error (attempt %d/%d), "
-                        "retrying in %.1fs: %s",
-                        attempt + 1, _MAX_RETRIES, delay, exc,
+                        "MLB execute_many transient error (attempt %d/%d), retrying in %.1fs: %s",
+                        attempt + 1,
+                        _MAX_RETRIES,
+                        delay,
+                        exc,
                     )
                     time.sleep(delay)
                 else:
@@ -279,7 +286,10 @@ class MLBDatabase:
                     logger.warning(
                         "MLB execute_many_dicts transient error (attempt %d/%d), "
                         "retrying in %.1fs: %s",
-                        attempt + 1, _MAX_RETRIES, delay, exc,
+                        attempt + 1,
+                        _MAX_RETRIES,
+                        delay,
+                        exc,
                     )
                     time.sleep(delay)
                 else:

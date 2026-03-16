@@ -298,9 +298,16 @@ def test_ten_effects_returned(overlay: CalendarOverlay) -> None:
     assert len(effects) == 10
     names = {e.name for e in effects}
     expected = {
-        "fomc_pre_drift", "turn_of_month", "opex_week", "pre_holiday",
-        "seasonal_nov_apr", "btc_asia_open", "fomc_blackout",
-        "expiry_cluster", "settlement_drift", "weekend_liquidity",
+        "fomc_pre_drift",
+        "turn_of_month",
+        "opex_week",
+        "pre_holiday",
+        "seasonal_nov_apr",
+        "btc_asia_open",
+        "fomc_blackout",
+        "expiry_cluster",
+        "settlement_drift",
+        "weekend_liquidity",
     }
     assert names == expected
 

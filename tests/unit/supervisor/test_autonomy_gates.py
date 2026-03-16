@@ -52,25 +52,43 @@ class TestAutonomyGateConfig:
 class TestAutonomyState:
     def test_can_act(self):
         state = AutonomyState(
-            level=ACT_CONFIRM, level_name="act-confirm", reason="test",
-            success_rate=0.7, n_interventions=20, n_successful=14,
-            hours_active=200.0, health_ok=True, crisis_mode=False,
+            level=ACT_CONFIRM,
+            level_name="act-confirm",
+            reason="test",
+            success_rate=0.7,
+            n_interventions=20,
+            n_successful=14,
+            hours_active=200.0,
+            health_ok=True,
+            crisis_mode=False,
         )
         assert state.can_act is True
 
     def test_cannot_act_observe(self):
         state = AutonomyState(
-            level=OBSERVE, level_name="observe", reason="test",
-            success_rate=0.0, n_interventions=0, n_successful=0,
-            hours_active=0.0, health_ok=True, crisis_mode=False,
+            level=OBSERVE,
+            level_name="observe",
+            reason="test",
+            success_rate=0.0,
+            n_interventions=0,
+            n_successful=0,
+            hours_active=0.0,
+            health_ok=True,
+            crisis_mode=False,
         )
         assert state.can_act is False
 
     def test_is_autonomous(self):
         state = AutonomyState(
-            level=AUTONOMOUS, level_name="autonomous", reason="test",
-            success_rate=0.8, n_interventions=35, n_successful=28,
-            hours_active=800.0, health_ok=True, crisis_mode=False,
+            level=AUTONOMOUS,
+            level_name="autonomous",
+            reason="test",
+            success_rate=0.8,
+            n_interventions=35,
+            n_successful=28,
+            hours_active=800.0,
+            health_ok=True,
+            crisis_mode=False,
         )
         assert state.is_autonomous is True
 
@@ -84,7 +102,8 @@ class TestObserveLevel:
     def test_too_few_interventions(self, evaluator):
         interventions = _make_interventions(3, 1.0)
         state = evaluator.evaluate(
-            interventions, first_intervention_time=_hours_ago(48),
+            interventions,
+            first_intervention_time=_hours_ago(48),
         )
         assert state.level == OBSERVE
 
@@ -98,21 +117,24 @@ class TestRecommendLevel:
     def test_meets_recommend_criteria(self, evaluator):
         interventions = _make_interventions(8, 0.75)
         state = evaluator.evaluate(
-            interventions, first_intervention_time=_hours_ago(48),
+            interventions,
+            first_intervention_time=_hours_ago(48),
         )
         assert state.level == RECOMMEND
 
     def test_insufficient_success_rate(self, evaluator):
         interventions = _make_interventions(10, 0.30)
         state = evaluator.evaluate(
-            interventions, first_intervention_time=_hours_ago(48),
+            interventions,
+            first_intervention_time=_hours_ago(48),
         )
         assert state.level == OBSERVE
 
     def test_insufficient_maturity(self, evaluator):
         interventions = _make_interventions(10, 0.80)
         state = evaluator.evaluate(
-            interventions, first_intervention_time=_hours_ago(12),
+            interventions,
+            first_intervention_time=_hours_ago(12),
         )
         assert state.level == OBSERVE
 
@@ -121,7 +143,8 @@ class TestActConfirmLevel:
     def test_meets_act_confirm_criteria(self, evaluator):
         interventions = _make_interventions(20, 0.75)
         state = evaluator.evaluate(
-            interventions, first_intervention_time=_hours_ago(200),
+            interventions,
+            first_intervention_time=_hours_ago(200),
         )
         assert state.level == ACT_CONFIRM
 
@@ -130,7 +153,8 @@ class TestActConfirmLevel:
         evaluator = GateEvaluator(cfg)
         interventions = _make_interventions(40, 0.90)
         state = evaluator.evaluate(
-            interventions, first_intervention_time=_hours_ago(800),
+            interventions,
+            first_intervention_time=_hours_ago(800),
         )
         assert state.level == RECOMMEND
 
@@ -141,7 +165,8 @@ class TestAutonomousLevel:
         evaluator = GateEvaluator(cfg)
         interventions = _make_interventions(35, 0.80)
         state = evaluator.evaluate(
-            interventions, first_intervention_time=_hours_ago(800),
+            interventions,
+            first_intervention_time=_hours_ago(800),
         )
         assert state.level == AUTONOMOUS
 
@@ -149,7 +174,8 @@ class TestAutonomousLevel:
         """Default global_max = ACT_CONFIRM -> never autonomous."""
         interventions = _make_interventions(40, 0.90)
         state = evaluator.evaluate(
-            interventions, first_intervention_time=_hours_ago(800),
+            interventions,
+            first_intervention_time=_hours_ago(800),
         )
         assert state.level <= ACT_CONFIRM
 
@@ -223,7 +249,8 @@ class TestEdgeCases:
             {"outcome": "improved"},
         ]
         state = evaluator.evaluate(
-            interventions, first_intervention_time=_hours_ago(48),
+            interventions,
+            first_intervention_time=_hours_ago(48),
         )
         # 7 resolved (5 improved + 1 worsened + 1 neutral, pending excluded)
         assert state.n_interventions == 7
@@ -238,7 +265,8 @@ class TestEdgeCases:
     def test_invalid_timestamp(self, evaluator):
         interventions = _make_interventions(10, 0.80)
         state = evaluator.evaluate(
-            interventions, first_intervention_time="not-a-date",
+            interventions,
+            first_intervention_time="not-a-date",
         )
         assert state.hours_active == 0.0
 

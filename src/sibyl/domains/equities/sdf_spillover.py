@@ -96,16 +96,12 @@ class SDFSpilloverAnalyzer:
         arrays = [np.asarray(returns[d], dtype=np.float64) for d in domains]
         lengths = {len(a) for a in arrays}
         if len(lengths) != 1:
-            raise ValueError(
-                f"All return arrays must have the same length, got {lengths}"
-            )
+            raise ValueError(f"All return arrays must have the same length, got {lengths}")
 
         T = arrays[0].shape[0]
         min_obs = self.config.var_lags + 2
         if T < min_obs:
-            raise ValueError(
-                f"Need at least {min_obs} observations, got {T}"
-            )
+            raise ValueError(f"Need at least {min_obs} observations, got {T}")
 
         data = np.column_stack(arrays)  # (T, K)
 
@@ -140,9 +136,7 @@ class SDFSpilloverAnalyzer:
             dominant_channel=dominant,
         )
 
-    def _fit_var(
-        self, data: np.ndarray, lags: int
-    ) -> tuple[np.ndarray, np.ndarray]:
+    def _fit_var(self, data: np.ndarray, lags: int) -> tuple[np.ndarray, np.ndarray]:
         """Fit VAR(p) model via OLS.
 
         Parameters
@@ -283,9 +277,7 @@ class SDFSpilloverAnalyzer:
 
         return result
 
-    def _net_spillover(
-        self, fevd: np.ndarray, domains: list[str]
-    ) -> dict[str, float]:
+    def _net_spillover(self, fevd: np.ndarray, domains: list[str]) -> dict[str, float]:
         """Net spillover: total transmitted minus total received.
 
         Positive = net transmitter, negative = net receiver.
@@ -295,13 +287,9 @@ class SDFSpilloverAnalyzer:
 
         for idx, domain in enumerate(domains):
             # Transmitted TO others: sum of column idx excluding diagonal
-            to_others = float(
-                sum(fevd[i, idx] for i in range(K) if i != idx) * 100.0
-            )
+            to_others = float(sum(fevd[i, idx] for i in range(K) if i != idx) * 100.0)
             # Received FROM others: sum of row idx excluding diagonal
-            from_others = float(
-                sum(fevd[idx, j] for j in range(K) if j != idx) * 100.0
-            )
+            from_others = float(sum(fevd[idx, j] for j in range(K) if j != idx) * 100.0)
             net[domain] = to_others - from_others
 
         return net

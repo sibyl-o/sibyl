@@ -391,9 +391,7 @@ class TradeExecutor:
         """Submit a single signal. Convenience wrapper."""
         results = await self.submit_signals([signal])
         if not results:
-            raise RuntimeError(
-                f"submit_signals returned empty list for {signal.contract_id}"
-            )
+            raise RuntimeError(f"submit_signals returned empty list for {signal.contract_id}")
         return results[0]
 
     # -------------------------------------------------------------------
@@ -743,9 +741,13 @@ class TradeExecutor:
 
         return order
 
-    _TERMINAL_STATUSES = frozenset({
-        OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED,
-    })
+    _TERMINAL_STATUSES = frozenset(
+        {
+            OrderStatus.FILLED,
+            OrderStatus.CANCELLED,
+            OrderStatus.REJECTED,
+        }
+    )
 
     def _handle_result(self, order: Order, signal: Signal) -> None:
         """Process order result — update stats, track fees, invoke callbacks."""

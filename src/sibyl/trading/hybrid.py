@@ -233,9 +233,7 @@ class HybridStrategy(TradingStrategy):
             meta = self._registry.parse_contract(contract_id)
             if meta is not None:
                 contract_domain = meta.domain
-        min_edge = self._compute_effective_min_edge(
-            market_price_cents, domain=contract_domain
-        )
+        min_edge = self._compute_effective_min_edge(market_price_cents, domain=contract_domain)
 
         # Route based on edge magnitude vs bucket-adjusted threshold
         if abs(edge_cents) >= min_edge:

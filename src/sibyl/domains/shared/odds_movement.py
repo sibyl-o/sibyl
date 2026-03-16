@@ -174,9 +174,7 @@ class OddsMovementTracker:
 
         return signal
 
-    def extract_features(
-        self, snapshots: list[OddsSnapshot]
-    ) -> dict[str, float]:
+    def extract_features(self, snapshots: list[OddsSnapshot]) -> dict[str, float]:
         """Extract a flat feature dictionary from odds movement analysis.
 
         Args:
@@ -189,21 +187,15 @@ class OddsMovementTracker:
         return {
             "odds_steam_move": signal.steam_move,
             "odds_reverse_line_move": signal.reverse_line_move,
-            "odds_sharp_direction_up": 1.0
-            if signal.sharp_direction == "up"
-            else 0.0,
-            "odds_sharp_direction_down": 1.0
-            if signal.sharp_direction == "down"
-            else 0.0,
+            "odds_sharp_direction_up": 1.0 if signal.sharp_direction == "up" else 0.0,
+            "odds_sharp_direction_down": 1.0 if signal.sharp_direction == "down" else 0.0,
             "odds_movement_velocity": signal.movement_velocity,
             "odds_total_movement": signal.total_movement,
             "odds_n_movements": float(signal.n_movements),
             "odds_is_steam": 1.0 if signal.is_steam else 0.0,
         }
 
-    def _detect_steam_moves(
-        self, snapshots: list[OddsSnapshot]
-    ) -> list[tuple[int, float]]:
+    def _detect_steam_moves(self, snapshots: list[OddsSnapshot]) -> list[tuple[int, float]]:
         """Find sharp price moves exceeding the threshold.
 
         A steam move is detected when the price changes by at least
@@ -225,9 +217,7 @@ class OddsMovementTracker:
         moves: list[tuple[int, float]] = []
 
         prices = np.array([s.price for s in snapshots], dtype=np.float64)
-        times = np.array(
-            [s.timestamp_mins for s in snapshots], dtype=np.float64
-        )
+        times = np.array([s.timestamp_mins for s in snapshots], dtype=np.float64)
 
         for i in range(1, len(snapshots)):
             # Look back from index i — scan from most recent anchor first
@@ -243,9 +233,7 @@ class OddsMovementTracker:
 
         return moves
 
-    def _detect_reverse_line_move(
-        self, snapshots: list[OddsSnapshot]
-    ) -> float:
+    def _detect_reverse_line_move(self, snapshots: list[OddsSnapshot]) -> float:
         """Detect a reverse line move pattern.
 
         A reverse line move occurs when the overall price trend reverses
@@ -323,9 +311,7 @@ class OddsMovementTracker:
 
         return float(velocity)
 
-    def _compute_total_movement(
-        self, snapshots: list[OddsSnapshot]
-    ) -> float:
+    def _compute_total_movement(self, snapshots: list[OddsSnapshot]) -> float:
         """Compute cumulative price change from first to last snapshot.
 
         Args:

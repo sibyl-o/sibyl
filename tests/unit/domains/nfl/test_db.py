@@ -142,7 +142,9 @@ class TestNFLDatabase:
     @patch("sibyl.domains.nfl.db.time.sleep")
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
     def test_get_connection_retries_on_transient_error(
-        self, mock_pool_class: MagicMock, mock_sleep: MagicMock,
+        self,
+        mock_pool_class: MagicMock,
+        mock_sleep: MagicMock,
     ) -> None:
         """Test that get_connection retries on OperationalError."""
         mock_pool = MagicMock()
@@ -158,7 +160,6 @@ class TestNFLDatabase:
             pass
 
         # We need to simulate the transient error happening during use
-
 
         # Instead, test via fetch_all which has inline retry
         mock_cursor_good = MagicMock()
@@ -178,7 +179,9 @@ class TestNFLDatabase:
     @patch("sibyl.domains.nfl.db.time.sleep")
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
     def test_fetch_all_raises_after_max_retries(
-        self, mock_pool_class: MagicMock, mock_sleep: MagicMock,
+        self,
+        mock_pool_class: MagicMock,
+        mock_sleep: MagicMock,
     ) -> None:
         """Test that fetch_all raises after 3 transient failures."""
         mock_pool = MagicMock()
@@ -338,7 +341,10 @@ class TestNFLDatabase:
 
         expected_dsn = "host=testhost port=5432 dbname=testdb user=testuser connect_timeout=10"
         mock_pool_class.assert_called_once_with(
-            2, 20, expected_dsn, password="testpass",
+            2,
+            20,
+            expected_dsn,
+            password="testpass",
         )
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")

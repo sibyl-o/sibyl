@@ -1028,10 +1028,7 @@ class TestConfigHotReload:
     async def test_apply_config_reload_updates_poll_interval(self, tmp_path):
         """_apply_config_reload updates poll_interval from new TOML."""
         toml_path = tmp_path / "sibyl.toml"
-        toml_path.write_text(
-            "[trader]\n"
-            "poll_interval_seconds = 30.0\n"
-        )
+        toml_path.write_text("[trader]\npoll_interval_seconds = 30.0\n")
 
         from sibyl.config.schema import SibylConfig
 
@@ -1069,10 +1066,7 @@ class TestConfigHotReload:
         """_apply_config_reload does not touch exchange credentials."""
         toml_path = tmp_path / "sibyl.toml"
         toml_path.write_text(
-            "[exchange.kalshi]\n"
-            'api_key = "new_key"\n'
-            "[risk]\n"
-            "bankroll_cents = 500000\n"
+            '[exchange.kalshi]\napi_key = "new_key"\n[risk]\nbankroll_cents = 500000\n'
         )
 
         from sibyl.config.schema import SibylConfig

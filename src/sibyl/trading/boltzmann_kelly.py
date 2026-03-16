@@ -97,10 +97,7 @@ class BoltzmannKellyCalculator:
         kelly = self.kelly_fraction(edge, cost)
 
         # Not enough history for tail estimation
-        if (
-            not self._config.tail_adjustment
-            or len(pnl_history) < self._config.min_trades
-        ):
+        if not self._config.tail_adjustment or len(pnl_history) < self._config.min_trades:
             return BoltzmannKellyResult(
                 kelly_fraction=kelly,
                 adjusted_fraction=kelly,

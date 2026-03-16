@@ -695,6 +695,7 @@ class MLBModelTrainer:
             )
             win_probs_va = mt_preds["home_win"]
         else:
+            assert win_prob_model is not None
             win_probs_va = win_prob_model.predict_proba(X_val_cal_final)[:, 1]
         venn_abers = self._fit_venn_abers(win_probs_va, y_val_cal["home_win"].values)
 
@@ -725,6 +726,9 @@ class MLBModelTrainer:
         if multi_target_result is not None:
             multi_target_result.model.save_model(str(self.output_dir / "multi_target_model.json"))
         else:
+            assert spread_model is not None
+            assert total_model is not None
+            assert win_prob_model is not None
             spread_model.save_model(str(self.output_dir / "spread_model.json"))
             total_model.save_model(str(self.output_dir / "total_model.json"))
             win_prob_model.save_model(str(self.output_dir / "win_prob_model.json"))

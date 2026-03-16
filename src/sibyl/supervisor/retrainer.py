@@ -136,15 +136,15 @@ class SupervisorRetrainer:
             prod_metrics = prod_entry.metrics if prod_entry else None
 
             # Snapshot pre-metrics
-            pre_metrics = {
+            pre_metrics: dict[str, Any] = {
                 "accuracy_posterior": refit.accuracy_posterior,
                 "n_observations": refit.n_observations,
             }
-            if prod_entry:
-                pre_metrics["production_accuracy"] = prod_metrics.get("accuracy")  # type: ignore[union-attr, assignment]
+            if prod_entry and prod_metrics is not None:
+                pre_metrics["production_accuracy"] = prod_metrics.get("accuracy")
                 pre_metrics["production_auc"] = prod_metrics.get("auc") or prod_metrics.get(
                     "roc_auc"
-                )  # type: ignore[union-attr, assignment]
+                )
 
             if self._config.dry_run:
                 logger.info(

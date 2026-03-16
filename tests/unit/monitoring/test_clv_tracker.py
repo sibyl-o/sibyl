@@ -24,9 +24,13 @@ def populated_tracker() -> CLVTracker:
         side = "yes" if rng.random() > 0.3 else "no"
         outcome = int(rng.random() > 0.4)
         t.record_bet(
-            contract_id=f"CONTRACT-{i}", domain=rng.choice(["nfl", "mlb", "nhl"]),
-            side=side, entry_price_cents=int(entry), closing_price_cents=int(closing),
-            model_prob=float(entry) / 100.0 + rng.normal(0, 0.05), outcome=outcome,
+            contract_id=f"CONTRACT-{i}",
+            domain=rng.choice(["nfl", "mlb", "nhl"]),
+            side=side,
+            entry_price_cents=int(entry),
+            closing_price_cents=int(closing),
+            model_prob=float(entry) / 100.0 + rng.normal(0, 0.05),
+            outcome=outcome,
         )
     return t
 
@@ -46,8 +50,12 @@ class TestCLVConfig:
 class TestRecordBet:
     def test_yes_side_clv(self, tracker):
         record = tracker.record_bet(
-            contract_id="C1", domain="nfl", side="yes",
-            entry_price_cents=45, closing_price_cents=52, model_prob=0.55,
+            contract_id="C1",
+            domain="nfl",
+            side="yes",
+            entry_price_cents=45,
+            closing_price_cents=52,
+            model_prob=0.55,
         )
         assert record.clv_cents == 7.0
         assert record.side == "yes"
@@ -55,53 +63,81 @@ class TestRecordBet:
 
     def test_no_side_clv(self, tracker):
         record = tracker.record_bet(
-            contract_id="C2", domain="mlb", side="no",
-            entry_price_cents=60, closing_price_cents=55, model_prob=0.40,
+            contract_id="C2",
+            domain="mlb",
+            side="no",
+            entry_price_cents=60,
+            closing_price_cents=55,
+            model_prob=0.40,
         )
         assert record.clv_cents == 5.0
 
     def test_negative_clv(self, tracker):
         record = tracker.record_bet(
-            contract_id="C3", domain="nfl", side="yes",
-            entry_price_cents=50, closing_price_cents=45, model_prob=0.55,
+            contract_id="C3",
+            domain="nfl",
+            side="yes",
+            entry_price_cents=50,
+            closing_price_cents=45,
+            model_prob=0.55,
         )
         assert record.clv_cents == -5.0
 
     def test_clv_pct(self, tracker):
         record = tracker.record_bet(
-            contract_id="C4", domain="nfl", side="yes",
-            entry_price_cents=40, closing_price_cents=48, model_prob=0.50,
+            contract_id="C4",
+            domain="nfl",
+            side="yes",
+            entry_price_cents=40,
+            closing_price_cents=48,
+            model_prob=0.50,
         )
         assert record.clv_pct == pytest.approx(8.0 / 40.0)
 
     def test_zero_entry_price(self, tracker):
         record = tracker.record_bet(
-            contract_id="C5", domain="nfl", side="yes",
-            entry_price_cents=0, closing_price_cents=10, model_prob=0.10,
+            contract_id="C5",
+            domain="nfl",
+            side="yes",
+            entry_price_cents=0,
+            closing_price_cents=10,
+            model_prob=0.10,
         )
         assert record.clv_pct == 0.0
 
     def test_case_insensitive_side(self, tracker):
         record = tracker.record_bet(
-            contract_id="C6", domain="nfl", side="YES",
-            entry_price_cents=50, closing_price_cents=55, model_prob=0.55,
+            contract_id="C6",
+            domain="nfl",
+            side="YES",
+            entry_price_cents=50,
+            closing_price_cents=55,
+            model_prob=0.55,
         )
         assert record.side == "yes"
         assert record.clv_cents == 5.0
 
     def test_with_outcome(self, tracker):
         record = tracker.record_bet(
-            contract_id="C7", domain="nfl", side="yes",
-            entry_price_cents=50, closing_price_cents=55,
-            model_prob=0.55, outcome=1,
+            contract_id="C7",
+            domain="nfl",
+            side="yes",
+            entry_price_cents=50,
+            closing_price_cents=55,
+            model_prob=0.55,
+            outcome=1,
         )
         assert record.outcome == 1
 
     def test_with_timestamp(self, tracker):
         record = tracker.record_bet(
-            contract_id="C8", domain="nfl", side="yes",
-            entry_price_cents=50, closing_price_cents=55,
-            model_prob=0.55, timestamp="2026-03-12T10:00:00Z",
+            contract_id="C8",
+            domain="nfl",
+            side="yes",
+            entry_price_cents=50,
+            closing_price_cents=55,
+            model_prob=0.55,
+            timestamp="2026-03-12T10:00:00Z",
         )
         assert record.timestamp == "2026-03-12T10:00:00Z"
 
@@ -153,8 +189,12 @@ class TestSkillTier:
         tracker = CLVTracker()
         for i in range(40):
             tracker.record_bet(
-                contract_id=f"C{i}", domain="nfl", side="yes",
-                entry_price_cents=45, closing_price_cents=50, model_prob=0.55,
+                contract_id=f"C{i}",
+                domain="nfl",
+                side="yes",
+                entry_price_cents=45,
+                closing_price_cents=50,
+                model_prob=0.55,
             )
         assert tracker.summarize().skill_tier == "elite"
 
@@ -162,8 +202,12 @@ class TestSkillTier:
         tracker = CLVTracker()
         for i in range(40):
             tracker.record_bet(
-                contract_id=f"C{i}", domain="nfl", side="yes",
-                entry_price_cents=55, closing_price_cents=50, model_prob=0.55,
+                contract_id=f"C{i}",
+                domain="nfl",
+                side="yes",
+                entry_price_cents=55,
+                closing_price_cents=50,
+                model_prob=0.55,
             )
         assert tracker.summarize().skill_tier == "negative"
 
@@ -178,8 +222,12 @@ class TestDegradationCheck:
         tracker = CLVTracker(cfg)
         for i in range(30):
             tracker.record_bet(
-                contract_id=f"C{i}", domain="nfl", side="yes",
-                entry_price_cents=55, closing_price_cents=50, model_prob=0.55,
+                contract_id=f"C{i}",
+                domain="nfl",
+                side="yes",
+                entry_price_cents=55,
+                closing_price_cents=50,
+                model_prob=0.55,
             )
         result = tracker.check_degradation()
         assert result["degraded"] is True
@@ -189,8 +237,12 @@ class TestDegradationCheck:
         tracker = CLVTracker(cfg)
         for i in range(30):
             tracker.record_bet(
-                contract_id=f"C{i}", domain="nfl", side="yes",
-                entry_price_cents=45, closing_price_cents=50, model_prob=0.55,
+                contract_id=f"C{i}",
+                domain="nfl",
+                side="yes",
+                entry_price_cents=45,
+                closing_price_cents=50,
+                model_prob=0.55,
             )
         result = tracker.check_degradation()
         assert result["degraded"] is False
@@ -200,7 +252,11 @@ class TestDegradationCheck:
         tracker = CLVTracker(cfg)
         for i in range(40):
             tracker.record_bet(
-                contract_id=f"C{i}", domain="nfl", side="yes",
-                entry_price_cents=55, closing_price_cents=50, model_prob=0.55,
+                contract_id=f"C{i}",
+                domain="nfl",
+                side="yes",
+                entry_price_cents=55,
+                closing_price_cents=50,
+                model_prob=0.55,
             )
         assert tracker.check_degradation()["degraded"] is False

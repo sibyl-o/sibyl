@@ -69,7 +69,9 @@ class FearGreedFetcher:
             return []
 
         validated, stats = validate_rows(
-            data, FearGreedEntry, source="fear_greed",
+            data,
+            FearGreedEntry,
+            source="fear_greed",
         )
         self._last_validation_stats = stats
 
@@ -86,8 +88,7 @@ class FearGreedFetcher:
 
         points.sort(key=lambda p: p.timestamp)
         logger.info(
-            "Fear & Greed: fetched %d observations "
-            "[validated: %d/%d, invalid: %d]",
+            "Fear & Greed: fetched %d observations [validated: %d/%d, invalid: %d]",
             len(points),
             stats.valid_rows,
             stats.total_rows,

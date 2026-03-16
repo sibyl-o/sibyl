@@ -163,9 +163,7 @@ class TestGenerate:
     def test_noise_applied(self, sample_data):
         """Synthetic X should differ from any original sample (noise > 0)."""
         X, y = sample_data
-        aug = XGenBoostAugmentor(
-            XGenBoostConfig(noise_scale=1.0, **_FAST)
-        )
+        aug = XGenBoostAugmentor(XGenBoostConfig(noise_scale=1.0, **_FAST))
         aug.fit(X, y)
         result = aug.generate(n=20)
         # With noise_scale=1.0, it is astronomically unlikely that any
@@ -282,9 +280,11 @@ class TestEdgeCases:
         X = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
         y = np.array([0, 1])
         aug = XGenBoostAugmentor(
-            XGenBoostConfig(n_synthetic=5, min_samples_per_leaf=1, **{
-                k: v for k, v in _FAST.items() if k != "min_samples_per_leaf"
-            })
+            XGenBoostConfig(
+                n_synthetic=5,
+                min_samples_per_leaf=1,
+                **{k: v for k, v in _FAST.items() if k != "min_samples_per_leaf"},
+            )
         )
         result = aug.fit_generate(X, y, n=5)
         assert result.n_generated == 5
@@ -305,9 +305,11 @@ class TestEdgeCases:
         X = rng.standard_normal((3, 2)).astype(np.float32)
         y = np.array([0, 1, 0])
         aug = XGenBoostAugmentor(
-            XGenBoostConfig(n_synthetic=10, min_samples_per_leaf=1, **{
-                k: v for k, v in _FAST.items() if k != "min_samples_per_leaf"
-            })
+            XGenBoostConfig(
+                n_synthetic=10,
+                min_samples_per_leaf=1,
+                **{k: v for k, v in _FAST.items() if k != "min_samples_per_leaf"},
+            )
         )
         result = aug.fit_generate(X, y, n=10)
         assert result.n_generated == 10

@@ -624,7 +624,9 @@ class TestEventImpactQuality:
             tracker.record_event(f"Event {i}", "src", "crypto", 100.0)
 
         result = DataQualityMonitor.check_event_impact_quality(
-            tracker, min_events=10, min_completeness=0.80,
+            tracker,
+            min_events=10,
+            min_completeness=0.80,
         )
         assert result["is_healthy"] is True
         assert result["n_events"] == 15
@@ -636,7 +638,8 @@ class TestEventImpactQuality:
         tracker = EventImpactTracker()
         tracker.record_event("A", "src", "crypto", 100.0)
         result = DataQualityMonitor.check_event_impact_quality(
-            tracker, min_events=10,
+            tracker,
+            min_events=10,
         )
         assert result["is_healthy"] is False
         assert any("Too few" in issue for issue in result["issues"])
@@ -649,7 +652,9 @@ class TestEventImpactQuality:
             tracker.record_event(f"Event {i}", "src", "crypto", 100.0)
         # All have pending T+15m/1h/2h → completeness = 0
         result = DataQualityMonitor.check_event_impact_quality(
-            tracker, min_events=10, min_completeness=0.80,
+            tracker,
+            min_events=10,
+            min_completeness=0.80,
         )
         assert result["is_healthy"] is False
         assert result["completeness"] == 0.0
@@ -699,7 +704,9 @@ class TestAlertManagerIntegration:
 
         alert_mgr = MagicMock()
         path = _make_hourly_parquet(
-            tmp_path / "nan.parquet", hours=200, include_nans=0.5,
+            tmp_path / "nan.parquet",
+            hours=200,
+            include_nans=0.5,
         )
         mon = DataQualityMonitor(
             DataQualityConfig(nan_ratio_threshold=0.05),

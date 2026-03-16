@@ -29,10 +29,7 @@ from sibyl.domains.crypto.data.store import CryptoDataStore
 
 def _bars(dates: list[datetime], extra_cols: dict | None = None) -> list[PriceBar]:
     """Create PriceBar list from dates. Extra cols are ignored (PriceBar is fixed)."""
-    return [
-        PriceBar(d, open=100.0, high=110.0, low=90.0, close=105.0, volume=500.0)
-        for d in dates
-    ]
+    return [PriceBar(d, open=100.0, high=110.0, low=90.0, close=105.0, volume=500.0) for d in dates]
 
 
 def _read_schema(schema_path: Path) -> dict:
@@ -147,19 +144,23 @@ class TestSchemaColumnAddition:
         schema_path = store._schema_path_for(path)
 
         # Write initial 2-column data
-        df1 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
-            "value": [1.0],
-        })
+        df1 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
+                "value": [1.0],
+            }
+        )
         store._save_df(path, df1)
         assert _read_schema(schema_path)["version"] == 1
 
         # Write data with an extra column
-        df2 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
-            "value": [2.0],
-            "extra": [99.0],
-        })
+        df2 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
+                "value": [2.0],
+                "extra": [99.0],
+            }
+        )
         store._save_df(path, df2)
 
         meta = _read_schema(schema_path)
@@ -171,17 +172,21 @@ class TestSchemaColumnAddition:
         store = CryptoDataStore(data_dir=tmp_path / "crypto")
         path = tmp_path / "crypto" / "test.parquet"
 
-        df1 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
-            "value": [1.0],
-        })
+        df1 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
+                "value": [1.0],
+            }
+        )
         store._save_df(path, df1)
 
-        df2 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
-            "value": [2.0],
-            "new_feat": [42.0],
-        })
+        df2 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
+                "value": [2.0],
+                "new_feat": [42.0],
+            }
+        )
         with caplog.at_level(logging.INFO, logger="sibyl.domains.crypto.data.store"):
             store._save_df(path, df2)
 
@@ -192,17 +197,21 @@ class TestSchemaColumnAddition:
         store = CryptoDataStore(data_dir=tmp_path / "crypto")
         path = tmp_path / "crypto" / "test.parquet"
 
-        df1 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
-            "value": [1.0],
-        })
+        df1 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
+                "value": [1.0],
+            }
+        )
         store._save_df(path, df1)
 
-        df2 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
-            "value": [2.0],
-            "extra": [99.0],
-        })
+        df2 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
+                "value": [2.0],
+                "extra": [99.0],
+            }
+        )
         store._save_df(path, df2)
 
         result = pd.read_parquet(path)
@@ -226,18 +235,22 @@ class TestSchemaColumnRemoval:
         path = tmp_path / "crypto" / "test.parquet"
 
         # Write initial data with 3 columns
-        df1 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
-            "value": [1.0],
-            "extra": [10.0],
-        })
+        df1 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
+                "value": [1.0],
+                "extra": [10.0],
+            }
+        )
         store._save_df(path, df1)
 
         # Write data missing "extra"
-        df2 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
-            "value": [2.0],
-        })
+        df2 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
+                "value": [2.0],
+            }
+        )
         store._save_df(path, df2)
 
         result = pd.read_parquet(path)
@@ -254,21 +267,25 @@ class TestSchemaColumnRemoval:
         store = CryptoDataStore(data_dir=tmp_path / "crypto")
         path = tmp_path / "crypto" / "test.parquet"
 
-        df1 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
-            "value": [1.0],
-            "extra": [10.0],
-        })
+        df1 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
+                "value": [1.0],
+                "extra": [10.0],
+            }
+        )
         store._save_df(path, df1)
         assert _read_schema(store._schema_path_for(path))["version"] == 1
 
         # Write without "extra" — schema should still track "extra" after merge,
         # so columns remain the same → version stays 1
         # (the combined DF will have all columns from both old and new data)
-        df2 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
-            "value": [2.0],
-        })
+        df2 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
+                "value": [2.0],
+            }
+        )
         store._save_df(path, df2)
 
         # After reconcile, new_df gets "extra" as NaN → combined has same cols → version 1
@@ -280,17 +297,21 @@ class TestSchemaColumnRemoval:
         store = CryptoDataStore(data_dir=tmp_path / "crypto")
         path = tmp_path / "crypto" / "test.parquet"
 
-        df1 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
-            "value": [1.0],
-            "old_col": [10.0],
-        })
+        df1 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
+                "value": [1.0],
+                "old_col": [10.0],
+            }
+        )
         store._save_df(path, df1)
 
-        df2 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
-            "value": [2.0],
-        })
+        df2 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
+                "value": [2.0],
+            }
+        )
         with caplog.at_level(logging.WARNING, logger="sibyl.domains.crypto.data.store"):
             store._save_df(path, df2)
 
@@ -308,19 +329,23 @@ class TestSchemaColumnAddAndRemove:
         store = CryptoDataStore(data_dir=tmp_path / "crypto")
         path = tmp_path / "crypto" / "test.parquet"
 
-        df1 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
-            "value": [1.0],
-            "old_col": [10.0],
-        })
+        df1 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
+                "value": [1.0],
+                "old_col": [10.0],
+            }
+        )
         store._save_df(path, df1)
 
         # New data drops "old_col" but adds "new_col"
-        df2 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
-            "value": [2.0],
-            "new_col": [42.0],
-        })
+        df2 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
+                "value": [2.0],
+                "new_col": [42.0],
+            }
+        )
         store._save_df(path, df2)
 
         result = pd.read_parquet(path)
@@ -344,29 +369,35 @@ class TestSchemaMultipleVersions:
         path = tmp_path / "crypto" / "test.parquet"
 
         # v1: {timestamp, a}
-        df1 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
-            "a": [1.0],
-        })
+        df1 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
+                "a": [1.0],
+            }
+        )
         store._save_df(path, df1)
         assert _read_schema(store._schema_path_for(path))["version"] == 1
 
         # v2: add "b"
-        df2 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
-            "a": [2.0],
-            "b": [20.0],
-        })
+        df2 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
+                "a": [2.0],
+                "b": [20.0],
+            }
+        )
         store._save_df(path, df2)
         assert _read_schema(store._schema_path_for(path))["version"] == 2
 
         # v3: add "c"
-        df3 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-03"], utc=True),
-            "a": [3.0],
-            "b": [30.0],
-            "c": [300.0],
-        })
+        df3 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-03"], utc=True),
+                "a": [3.0],
+                "b": [30.0],
+                "c": [300.0],
+            }
+        )
         store._save_df(path, df3)
         assert _read_schema(store._schema_path_for(path))["version"] == 3
 
@@ -383,20 +414,24 @@ class TestSchemaCorruptHandling:
         schema_path = store._schema_path_for(path)
 
         # Write valid data first
-        df1 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
-            "value": [1.0],
-        })
+        df1 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-01"], utc=True),
+                "value": [1.0],
+            }
+        )
         store._save_df(path, df1)
 
         # Corrupt the schema file
         schema_path.write_text("NOT VALID JSON {{{{")
 
         # Should still work — treats corrupt schema as absent
-        df2 = pd.DataFrame({
-            "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
-            "value": [2.0],
-        })
+        df2 = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(["2024-01-02"], utc=True),
+                "value": [2.0],
+            }
+        )
         count = store._save_df(path, df2)
         assert count == 2
 

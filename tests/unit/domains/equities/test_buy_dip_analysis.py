@@ -122,9 +122,7 @@ class TestDetectDips:
 
     def test_multiple_dips(self):
         """Two separate dip events are both detected."""
-        prices = np.array(
-            [100.0] * 10 + [90.0] + [100.0] * 20 + [90.0] + [100.0] * 10
-        )
+        prices = np.array([100.0] * 10 + [90.0] + [100.0] * 20 + [90.0] + [100.0] * 10)
         analyzer = BuyDipAnalyzer(BuyDipConfig(dip_threshold_pct=-5.0, lookback_window=10))
         dips = analyzer.detect_dips(prices)
         assert len(dips) >= 2

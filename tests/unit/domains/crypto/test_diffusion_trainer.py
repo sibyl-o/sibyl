@@ -41,7 +41,7 @@ class TestDiffusionForecasterModel:
         assert cfg.n_gru_layers == 2
         assert cfg.n_diffusion_steps == 100
         assert cfg.n_inference_steps == 50
-        assert cfg.n_samples == 5
+        assert cfg.n_samples == 100
         assert cfg.beta_start == 0.0001
         assert cfg.beta_end == 0.02
         assert cfg.dropout == 0.1

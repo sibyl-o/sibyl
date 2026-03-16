@@ -144,7 +144,10 @@ class NHLDatabase:
                     logger.warning(
                         "NHL fetch_dataframe transient error (attempt %d/%d), "
                         "retrying in %.1fs: %s",
-                        attempt + 1, _MAX_RETRIES, delay, exc,
+                        attempt + 1,
+                        _MAX_RETRIES,
+                        delay,
+                        exc,
                     )
                     time.sleep(delay)
                 else:
@@ -176,9 +179,11 @@ class NHLDatabase:
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(
-                        "NHL execute transient error (attempt %d/%d), "
-                        "retrying in %.1fs: %s",
-                        attempt + 1, _MAX_RETRIES, delay, exc,
+                        "NHL execute transient error (attempt %d/%d), retrying in %.1fs: %s",
+                        attempt + 1,
+                        _MAX_RETRIES,
+                        delay,
+                        exc,
                     )
                     time.sleep(delay)
                 else:
@@ -211,9 +216,11 @@ class NHLDatabase:
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(
-                        "NHL execute_many transient error (attempt %d/%d), "
-                        "retrying in %.1fs: %s",
-                        attempt + 1, _MAX_RETRIES, delay, exc,
+                        "NHL execute_many transient error (attempt %d/%d), retrying in %.1fs: %s",
+                        attempt + 1,
+                        _MAX_RETRIES,
+                        delay,
+                        exc,
                     )
                     time.sleep(delay)
                 else:
@@ -255,8 +262,11 @@ class NHLDatabase:
                             logger.warning(
                                 "NHL execute_many_dicts: skipped bad row (%d errors so far): %s",
                                 errors,
-                                {k: v for k, v in params.items()
-                                 if k in ("game_id", "player_id", "season")},
+                                {
+                                    k: v
+                                    for k, v in params.items()
+                                    if k in ("game_id", "player_id", "season")
+                                },
                                 exc_info=True,
                             )
                 conn.commit()
@@ -275,7 +285,10 @@ class NHLDatabase:
                     logger.warning(
                         "NHL execute_many_dicts transient error (attempt %d/%d), "
                         "retrying in %.1fs: %s",
-                        attempt + 1, _MAX_RETRIES, delay, exc,
+                        attempt + 1,
+                        _MAX_RETRIES,
+                        delay,
+                        exc,
                     )
                     time.sleep(delay)
                 else:

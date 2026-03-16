@@ -164,9 +164,7 @@ class FedStatementFetcher:
             name = f.stem  # e.g. "2026-01-29_statement"
             date_str = name.split("_")[0]
             try:
-                file_date = datetime.strptime(date_str, "%Y-%m-%d").replace(
-                    tzinfo=UTC
-                )
+                file_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=UTC)
                 if as_of is not None and file_date > as_of.replace(tzinfo=UTC):
                     continue
                 text = f.read_text(encoding="utf-8")
@@ -222,9 +220,7 @@ class FedStatementFetcher:
         """Try FOMC meeting dates in reverse order until one succeeds."""
         for date_str in reversed(_FOMC_DATES):
             if as_of is not None:
-                meeting = datetime.strptime(date_str, "%Y-%m-%d").replace(
-                    tzinfo=UTC
-                )
+                meeting = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=UTC)
                 if meeting > as_of.replace(tzinfo=UTC):
                     continue
             result = self._fetch_doc(_FED_STATEMENT_URL, date_str, "statement")
@@ -239,9 +235,7 @@ class FedStatementFetcher:
         """Try FOMC meeting dates in reverse order until one succeeds."""
         for date_str in reversed(_FOMC_DATES):
             if as_of is not None:
-                meeting = datetime.strptime(date_str, "%Y-%m-%d").replace(
-                    tzinfo=UTC
-                )
+                meeting = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=UTC)
                 if meeting > as_of.replace(tzinfo=UTC):
                     continue
             result = self._fetch_doc(_FED_MINUTES_URL, date_str, "minutes")

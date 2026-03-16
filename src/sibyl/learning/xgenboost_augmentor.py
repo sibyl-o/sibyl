@@ -142,9 +142,7 @@ class XGenBoostAugmentor:
             If :meth:`fit` has not been called.
         """
         if self._leaf_data is None:
-            raise RuntimeError(
-                "XGenBoostAugmentor has not been fitted. Call fit() first."
-            )
+            raise RuntimeError("XGenBoostAugmentor has not been fitted. Call fit() first.")
 
         n_samples = n if n is not None else self.config.n_synthetic
 
@@ -166,9 +164,7 @@ class XGenBoostAugmentor:
 
         # Draw leaf assignments for each synthetic sample
         rng = np.random.default_rng(self.config.random_seed)
-        chosen_leaves = rng.choice(
-            len(leaf_ids_list), size=n_samples, p=leaf_probs
-        )
+        chosen_leaves = rng.choice(len(leaf_ids_list), size=n_samples, p=leaf_probs)
 
         # Count samples per leaf
         leaf_distribution: dict[int, int] = {}
@@ -248,12 +244,10 @@ class XGenBoostAugmentor:
         # apply() returns shape (n_samples, n_estimators)
         leaf_matrix = self._model.apply(X)
         if leaf_matrix.ndim == 1:
-            return leaf_matrix.astype(np.int64)
+            return np.asarray(leaf_matrix.astype(np.int64))
 
         # Hash each row to a single integer
-        leaf_ids = np.array(
-            [hash(tuple(row)) for row in leaf_matrix], dtype=np.int64
-        )
+        leaf_ids = np.array([hash(tuple(row)) for row in leaf_matrix], dtype=np.int64)
         return leaf_ids
 
     def _group_by_leaf(

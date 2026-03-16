@@ -142,9 +142,7 @@ class BiomechanicsCalculator:
         max_entropy = math.log(n_types)
         return raw_entropy / max_entropy if max_entropy > 0 else 0.0
 
-    def tunneling_score(
-        self, release_points: np.ndarray, pitch_types: list[str]
-    ) -> float:
+    def tunneling_score(self, release_points: np.ndarray, pitch_types: list[str]) -> float:
         """Measure how well different pitch types share release points.
 
         Higher = better tunneling (harder to read pitches).
@@ -169,9 +167,7 @@ class BiomechanicsCalculator:
             mask = types_arr == ptype
             group = release_points[mask]
             group_mean = group.mean(axis=0)
-            between_var += len(group) * float(
-                np.sum((group_mean - overall_mean) ** 2)
-            )
+            between_var += len(group) * float(np.sum((group_mean - overall_mean) ** 2))
 
         ratio = between_var / total_var
         return float(max(0.0, min(1.0, 1.0 - ratio)))
@@ -225,9 +221,7 @@ class BiomechanicsCalculator:
         if len(clean) < _MIN_PITCHES:
             return none_result
 
-        release_points = clean[["release_pos_x", "release_pos_z"]].values.astype(
-            float
-        )
+        release_points = clean[["release_pos_x", "release_pos_z"]].values.astype(float)
         velocities = clean["release_speed"].values.astype(float)
         spin_axes = clean["spin_axis"].values.astype(float)
         pitch_types = clean["pitch_type"].tolist()

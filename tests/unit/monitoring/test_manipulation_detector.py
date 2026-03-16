@@ -252,9 +252,7 @@ class TestCompositeCheck:
 
     def test_alert_details_populated(self) -> None:
         """Alert should include all sub-scores in details."""
-        det = ManipulationDetector(
-            ManipulationConfig(min_trades=2, concentration_threshold=0.5)
-        )
+        det = ManipulationDetector(ManipulationConfig(min_trades=2, concentration_threshold=0.5))
         det.update_trade(50, 10, "yes", participant_id="A")
         det.update_trade(50, 10, "yes", participant_id="A")
         alert = det.check()
@@ -299,9 +297,7 @@ class TestEdgeCases:
 
     def test_window_eviction(self) -> None:
         """Trades older than window should be evicted."""
-        det = ManipulationDetector(
-            ManipulationConfig(wash_trade_window=5, min_trades=1)
-        )
+        det = ManipulationDetector(ManipulationConfig(wash_trade_window=5, min_trades=1))
         # Fill window with clean trades
         for i in range(10):
             det.update_trade(50, 10, "yes", participant_id=f"P{i}")

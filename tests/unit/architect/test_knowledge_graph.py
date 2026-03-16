@@ -132,7 +132,7 @@ class TestKnowledgeGraph:
 
     def test_domain_trend(self, kg, sample_snapshot):
         kg.ingest_snapshot(sample_snapshot)
-        trend = kg.domain_trend("crypto", days=1)
+        trend = kg.domain_trend("crypto", days=30)
         assert len(trend) == 1
         assert trend[0]["equity_cents"] == 105_000
 

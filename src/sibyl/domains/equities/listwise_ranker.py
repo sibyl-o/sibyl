@@ -115,7 +115,8 @@ class ListwiseRanker:
         if early_stopping is not None:
             callbacks.append(
                 xgb.callback.EarlyStopping(
-                    rounds=early_stopping, metric_name=self._config.eval_metric,
+                    rounds=early_stopping,
+                    metric_name=self._config.eval_metric,
                 )
             )
 

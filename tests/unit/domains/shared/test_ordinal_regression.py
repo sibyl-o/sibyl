@@ -15,6 +15,7 @@ from sibyl.domains.shared.ordinal_regression import (
 # Config
 # -------------------------------------------------------------------
 
+
 class TestConfig:
     def test_defaults(self):
         cfg = OrdinalRegressionConfig()
@@ -48,6 +49,7 @@ class TestConfig:
 # OrdinalPrediction
 # -------------------------------------------------------------------
 
+
 class TestOrdinalPrediction:
     def test_creation(self):
         pred = OrdinalPrediction(
@@ -75,16 +77,19 @@ class TestOrdinalPrediction:
 # Fit
 # -------------------------------------------------------------------
 
+
 class TestFit:
     def test_simple_3class(self):
         """Three clearly separated classes should be learnable."""
         rng = np.random.RandomState(42)
         n = 150
-        X = np.concatenate([
-            rng.normal(-2, 0.5, (n, 1)),
-            rng.normal(0, 0.5, (n, 1)),
-            rng.normal(2, 0.5, (n, 1)),
-        ])
+        X = np.concatenate(
+            [
+                rng.normal(-2, 0.5, (n, 1)),
+                rng.normal(0, 0.5, (n, 1)),
+                rng.normal(2, 0.5, (n, 1)),
+            ]
+        )
         y = np.array([0] * n + [1] * n + [2] * n)
 
         model = OrdinalRegressionModel()
@@ -96,10 +101,12 @@ class TestFit:
         """Binary case: K=2 categories should work fine."""
         rng = np.random.RandomState(123)
         n = 100
-        X = np.concatenate([
-            rng.normal(-1, 0.5, (n, 1)),
-            rng.normal(1, 0.5, (n, 1)),
-        ])
+        X = np.concatenate(
+            [
+                rng.normal(-1, 0.5, (n, 1)),
+                rng.normal(1, 0.5, (n, 1)),
+            ]
+        )
         y = np.array([0] * n + [1] * n)
 
         cfg = OrdinalRegressionConfig(categories=("no", "yes"))
@@ -111,11 +118,13 @@ class TestFit:
         """Loss should decrease over iterations."""
         rng = np.random.RandomState(7)
         n = 60
-        X = np.concatenate([
-            rng.normal(-1, 0.3, (n, 2)),
-            rng.normal(0, 0.3, (n, 2)),
-            rng.normal(1, 0.3, (n, 2)),
-        ])
+        X = np.concatenate(
+            [
+                rng.normal(-1, 0.3, (n, 2)),
+                rng.normal(0, 0.3, (n, 2)),
+                rng.normal(1, 0.3, (n, 2)),
+            ]
+        )
         y = np.array([0] * n + [1] * n + [2] * n)
 
         model = OrdinalRegressionModel()
@@ -124,9 +133,7 @@ class TestFit:
         model.fit(X, y)
         loss_early = model._compute_loss(X, y)
 
-        model2 = OrdinalRegressionModel(
-            config=OrdinalRegressionConfig(max_iter=200)
-        )
+        model2 = OrdinalRegressionModel(config=OrdinalRegressionConfig(max_iter=200))
         model2.fit(X, y)
         loss_late = model2._compute_loss(X, y)
         assert loss_late <= loss_early
@@ -143,16 +150,19 @@ class TestFit:
 # Predict
 # -------------------------------------------------------------------
 
+
 class TestPredict:
     @pytest.fixture()
     def fitted_model(self):
         rng = np.random.RandomState(42)
         n = 100
-        X = np.concatenate([
-            rng.normal(-2, 0.5, (n, 1)),
-            rng.normal(0, 0.5, (n, 1)),
-            rng.normal(2, 0.5, (n, 1)),
-        ])
+        X = np.concatenate(
+            [
+                rng.normal(-2, 0.5, (n, 1)),
+                rng.normal(0, 0.5, (n, 1)),
+                rng.normal(2, 0.5, (n, 1)),
+            ]
+        )
         y = np.array([0] * n + [1] * n + [2] * n)
         model = OrdinalRegressionModel()
         model.fit(X, y)
@@ -184,15 +194,18 @@ class TestPredict:
 # PredictOne
 # -------------------------------------------------------------------
 
+
 class TestPredictOne:
     def test_predict_one(self):
         rng = np.random.RandomState(42)
         n = 80
-        X = np.concatenate([
-            rng.normal(-2, 0.5, (n, 1)),
-            rng.normal(0, 0.5, (n, 1)),
-            rng.normal(2, 0.5, (n, 1)),
-        ])
+        X = np.concatenate(
+            [
+                rng.normal(-2, 0.5, (n, 1)),
+                rng.normal(0, 0.5, (n, 1)),
+                rng.normal(2, 0.5, (n, 1)),
+            ]
+        )
         y = np.array([0] * n + [1] * n + [2] * n)
         model = OrdinalRegressionModel()
         model.fit(X, y)
@@ -205,11 +218,13 @@ class TestPredictOne:
     def test_predict_one_with_sos(self):
         rng = np.random.RandomState(42)
         n = 60
-        X = np.concatenate([
-            rng.normal(-1, 0.3, (n, 1)),
-            rng.normal(0, 0.3, (n, 1)),
-            rng.normal(1, 0.3, (n, 1)),
-        ])
+        X = np.concatenate(
+            [
+                rng.normal(-1, 0.3, (n, 1)),
+                rng.normal(0, 0.3, (n, 1)),
+                rng.normal(1, 0.3, (n, 1)),
+            ]
+        )
         y = np.array([0] * n + [1] * n + [2] * n)
         model = OrdinalRegressionModel()
         model.fit(X, y)
@@ -221,6 +236,7 @@ class TestPredictOne:
 # -------------------------------------------------------------------
 # Sigmoid
 # -------------------------------------------------------------------
+
 
 class TestSigmoid:
     def test_zero(self):
@@ -240,15 +256,18 @@ class TestSigmoid:
 # Cumulative Probs
 # -------------------------------------------------------------------
 
+
 class TestCumulativeProbs:
     def test_monotonically_increasing(self):
         rng = np.random.RandomState(42)
         n = 60
-        X = np.concatenate([
-            rng.normal(-1, 0.3, (n, 1)),
-            rng.normal(0, 0.3, (n, 1)),
-            rng.normal(1, 0.3, (n, 1)),
-        ])
+        X = np.concatenate(
+            [
+                rng.normal(-1, 0.3, (n, 1)),
+                rng.normal(0, 0.3, (n, 1)),
+                rng.normal(1, 0.3, (n, 1)),
+            ]
+        )
         y = np.array([0] * n + [1] * n + [2] * n)
         model = OrdinalRegressionModel()
         model.fit(X, y)
@@ -275,6 +294,7 @@ class TestCumulativeProbs:
 # -------------------------------------------------------------------
 # Category Probs
 # -------------------------------------------------------------------
+
 
 class TestCategoryProbs:
     def test_sum_to_one(self):
@@ -305,6 +325,7 @@ class TestCategoryProbs:
 # -------------------------------------------------------------------
 # Edge Cases
 # -------------------------------------------------------------------
+
 
 class TestEdgeCases:
     def test_unfitted_predict_raises(self):

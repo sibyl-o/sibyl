@@ -1013,7 +1013,7 @@ def create_live_trader(
         if dname in domain_names:
             plugin = registry._plugins.get(dname)
             if plugin is not None:
-                plugin._registry = registry
+                plugin._registry = registry  # type: ignore[attr-defined]
 
     # Wire FRED macro data into economics plugin
     if "economics" in domain_names:

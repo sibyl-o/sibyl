@@ -21,11 +21,13 @@ from sibyl.compat.cow_guard import (
 
 @pytest.fixture
 def sample_df() -> pd.DataFrame:
-    return pd.DataFrame({
-        "a": [1.0, 2.0, np.nan, 4.0, 5.0],
-        "b": [10, 20, 30, 40, 50],
-        "c": ["x", "y", "z", "w", "v"],
-    })
+    return pd.DataFrame(
+        {
+            "a": [1.0, 2.0, np.nan, 4.0, 5.0],
+            "b": [10, 20, 30, 40, 50],
+            "c": ["x", "y", "z", "w", "v"],
+        }
+    )
 
 
 class TestCoWInfo:

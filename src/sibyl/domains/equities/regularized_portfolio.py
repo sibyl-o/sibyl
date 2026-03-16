@@ -96,9 +96,7 @@ class RegularizedPortfolioBuilder:
         raw = np.zeros(len(all_tickers))
         # Long side: positive weights
         if long_tickers:
-            long_deviations = np.array(
-                [abs(scores[t] - median_score) for t in long_tickers]
-            )
+            long_deviations = np.array([abs(scores[t] - median_score) for t in long_tickers])
             total = long_deviations.sum()
             if total > 0:
                 raw[:n_long] = long_deviations / total * 0.5
@@ -108,9 +106,7 @@ class RegularizedPortfolioBuilder:
         # Short side: negative weights
         if short_tickers:
             n_short = len(short_tickers)
-            short_deviations = np.array(
-                [abs(scores[t] - median_score) for t in short_tickers]
-            )
+            short_deviations = np.array([abs(scores[t] - median_score) for t in short_tickers])
             total = short_deviations.sum()
             if total > 0:
                 raw[n_long:] = -(short_deviations / total * 0.5)
@@ -156,9 +152,7 @@ class RegularizedPortfolioBuilder:
             estimated_cost=cost,
         )
 
-    def _assign_sides(
-        self, scores: dict[str, float]
-    ) -> tuple[list[str], list[str]]:
+    def _assign_sides(self, scores: dict[str, float]) -> tuple[list[str], list[str]]:
         """Assign tickers to long/short sides via quintile sorting.
 
         Returns
@@ -191,9 +185,7 @@ class RegularizedPortfolioBuilder:
 
         return long_tickers, short_tickers
 
-    def _regularize(
-        self, raw_weights: np.ndarray, prev_weights: np.ndarray
-    ) -> np.ndarray:
+    def _regularize(self, raw_weights: np.ndarray, prev_weights: np.ndarray) -> np.ndarray:
         """Apply ridge + turnover regularization.
 
         Closed-form solution:
@@ -234,11 +226,9 @@ class RegularizedPortfolioBuilder:
             ):
                 break
 
-        return signs * magnitudes
+        return np.asarray(signs * magnitudes)
 
-    def _apply_costs(
-        self, weights: dict[str, float], prev_weights: dict[str, float]
-    ) -> float:
+    def _apply_costs(self, weights: dict[str, float], prev_weights: dict[str, float]) -> float:
         """Estimate transaction costs from turnover.
 
         Returns
@@ -247,8 +237,5 @@ class RegularizedPortfolioBuilder:
             Estimated cost as a fraction of portfolio value.
         """
         all_tickers = set(weights) | set(prev_weights)
-        turnover = sum(
-            abs(weights.get(t, 0.0) - prev_weights.get(t, 0.0))
-            for t in all_tickers
-        )
+        turnover = sum(abs(weights.get(t, 0.0) - prev_weights.get(t, 0.0)) for t in all_tickers)
         return turnover * self.config.cost_bps / 10_000.0

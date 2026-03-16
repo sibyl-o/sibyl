@@ -263,9 +263,7 @@ class TestCompute:
         # Composite is finite
         assert math.isfinite(signal.composite_signal)
 
-    def test_flat_surface_near_zero(
-        self, analyzer: IVSkewAnalyzer, flat_surface: dict[str, float]
-    ):
+    def test_flat_surface_near_zero(self, analyzer: IVSkewAnalyzer, flat_surface: dict[str, float]):
         signal = analyzer.compute(flat_surface)
         assert signal.put_call_skew == pytest.approx(0.0, abs=1e-9)
         assert signal.term_slope == pytest.approx(0.0, abs=1e-9)
@@ -300,9 +298,7 @@ class TestCompute:
         assert math.isnan(signal.term_slope)
         assert math.isnan(signal.butterfly)
 
-    def test_composite_is_finite(
-        self, analyzer: IVSkewAnalyzer, bearish_surface: dict[str, float]
-    ):
+    def test_composite_is_finite(self, analyzer: IVSkewAnalyzer, bearish_surface: dict[str, float]):
         signal = analyzer.compute(bearish_surface)
         assert math.isfinite(signal.composite_signal)
 
@@ -323,13 +319,9 @@ class TestCompute:
         signal = analyzer.compute(bearish_surface, history=bad_hist)
         assert signal.skew_zscore == 0.0
 
-    def test_history_all_nan(
-        self, analyzer: IVSkewAnalyzer, bearish_surface: dict[str, float]
-    ):
+    def test_history_all_nan(self, analyzer: IVSkewAnalyzer, bearish_surface: dict[str, float]):
         """History with all-NaN put_call_skew → z-score stays 0."""
-        nan_hist = pd.DataFrame(
-            {"put_call_skew": [float("nan")] * 10}
-        )
+        nan_hist = pd.DataFrame({"put_call_skew": [float("nan")] * 10})
         signal = analyzer.compute(bearish_surface, history=nan_hist)
         assert signal.skew_zscore == 0.0
 

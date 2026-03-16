@@ -102,9 +102,7 @@ class DirichletStacker:
         if min_agreement <= 0.0:
             return expert_probs, 1.0, False
 
-        contributing = {
-            name: p for name, p in expert_probs.items() if name in self._expert_names
-        }
+        contributing = {name: p for name, p in expert_probs.items() if name in self._expert_names}
         if len(contributing) <= 1:
             return expert_probs, 1.0, False
 
@@ -195,8 +193,7 @@ class DirichletStacker:
         # Normalize to responsibilities and update alphas.
         # Apply min_responsibility floor to prevent alpha collapse to a single expert.
         responsibilities = [
-            max(self._min_responsibility, ll / total_ll)
-            for ll in likelihoods.values()
+            max(self._min_responsibility, ll / total_ll) for ll in likelihoods.values()
         ]
         # Renormalize after flooring so responsibilities still sum to 1.0
         total = sum(responsibilities)
@@ -248,8 +245,7 @@ class DirichletStacker:
                 continue
 
             responsibilities = [
-                max(self._min_responsibility, ll / total_ll)
-                for ll in likelihoods.values()
+                max(self._min_responsibility, ll / total_ll) for ll in likelihoods.values()
             ]
             total_r = sum(responsibilities)
             if total_r > 0:

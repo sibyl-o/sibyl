@@ -145,9 +145,7 @@ class PredictorShrinkageApplier:
 
     # -- public API ---------------------------------------------------------
 
-    def categorize_features(
-        self, feature_names: list[str]
-    ) -> dict[str, PredictorCategory]:
+    def categorize_features(self, feature_names: list[str]) -> dict[str, PredictorCategory]:
         """Classify features by substring match against the peer-reviewed catalog.
 
         A feature is ``PEER_REVIEWED`` if its lowercased name contains any
@@ -165,9 +163,7 @@ class PredictorShrinkageApplier:
             lower = name.lower()
             matched = any(pred in lower for pred in PEER_REVIEWED_PREDICTORS)
             categories[name] = (
-                PredictorCategory.PEER_REVIEWED
-                if matched
-                else PredictorCategory.DATA_MINED
+                PredictorCategory.PEER_REVIEWED if matched else PredictorCategory.DATA_MINED
             )
         return categories
 
@@ -227,9 +223,7 @@ class PredictorShrinkageApplier:
             n_unknown=n_unk,
         )
 
-    def get_effective_weights(
-        self, feature_names: list[str]
-    ) -> dict[str, float]:
+    def get_effective_weights(self, feature_names: list[str]) -> dict[str, float]:
         """Return the shrinkage multiplier for each feature.
 
         This is a convenience method that does *not* require importance
@@ -243,9 +237,7 @@ class PredictorShrinkageApplier:
             Mapping of feature name to its shrinkage multiplier.
         """
         categories = self.categorize_features(feature_names)
-        return {
-            name: self._multiplier_for(cat) for name, cat in categories.items()
-        }
+        return {name: self._multiplier_for(cat) for name, cat in categories.items()}
 
     # -- private helpers ----------------------------------------------------
 

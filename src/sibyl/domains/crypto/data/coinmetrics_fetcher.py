@@ -142,8 +142,7 @@ class CoinMetricsFetcher:
 
             points.sort(key=lambda p: p.timestamp)
             logger.info(
-                "Coin Metrics: fetched %d observations for %s/%s "
-                "[validated: %d/%d, invalid: %d]",
+                "Coin Metrics: fetched %d observations for %s/%s [validated: %d/%d, invalid: %d]",
                 len(points),
                 asset,
                 metric,

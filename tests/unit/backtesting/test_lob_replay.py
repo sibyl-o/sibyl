@@ -48,9 +48,14 @@ class TestLOBReplayConfig:
 class TestLOBFillResult:
     def test_frozen(self):
         r = LOBFillResult(
-            filled=True, fill_price_cents=55, fill_quantity=10,
-            requested_quantity=10, slippage_cents=5.0,
-            levels_consumed=1, remaining_quantity=0, partial=False,
+            filled=True,
+            fill_price_cents=55,
+            fill_quantity=10,
+            requested_quantity=10,
+            slippage_cents=5.0,
+            levels_consumed=1,
+            remaining_quantity=0,
+            partial=False,
         )
         with pytest.raises(AttributeError):
             r.filled = False  # type: ignore[misc]
@@ -299,8 +304,10 @@ class TestPMXTDataLoader:
 class TestPMXTMarketData:
     def test_time_range_empty(self):
         data = PMXTMarketData(
-            condition_id="X", token_id="X",
-            snapshots_df=pd.DataFrame(), trades_df=pd.DataFrame(),
+            condition_id="X",
+            token_id="X",
+            snapshots_df=pd.DataFrame(),
+            trades_df=pd.DataFrame(),
         )
         assert data.time_range is None
 
@@ -316,13 +323,15 @@ def _write_snapshot_parquet(path: Path, n_hours: int = 10) -> None:
     base = datetime(2025, 1, 1, tzinfo=UTC)
     for i in range(n_hours + 1):
         ts = base + timedelta(hours=i)
-        rows.append({
-            "timestamp": ts,
-            "bids": json.dumps([{"price": 45, "quantity": 100}]),
-            "asks": json.dumps([{"price": 55, "quantity": 100}]),
-            "mid_price": 50.0,
-            "spread": 10.0,
-        })
+        rows.append(
+            {
+                "timestamp": ts,
+                "bids": json.dumps([{"price": 45, "quantity": 100}]),
+                "asks": json.dumps([{"price": 55, "quantity": 100}]),
+                "mid_price": 50.0,
+                "spread": 10.0,
+            }
+        )
     df = pd.DataFrame(rows)
     df.to_parquet(path)
 

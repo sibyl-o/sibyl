@@ -121,7 +121,7 @@ class CryptoDataStore:
         if not schema_path.exists():
             return None
         try:
-            return json.loads(schema_path.read_text())
+            return dict(json.loads(schema_path.read_text()))
         except (json.JSONDecodeError, OSError):
             return None
 

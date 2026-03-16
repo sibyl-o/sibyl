@@ -46,9 +46,13 @@ class TestWindowRecommendation:
 
     def test_frozen(self):
         rec = WindowRecommendation(
-            window_size=60, base_window=60,
-            regime_mult=1.0, vol_mult=1.0, staleness_mult=1.0,
-            composite_mult=1.0, reason="test",
+            window_size=60,
+            base_window=60,
+            regime_mult=1.0,
+            vol_mult=1.0,
+            staleness_mult=1.0,
+            composite_mult=1.0,
+            reason="test",
         )
         with pytest.raises(AttributeError):
             rec.window_size = 100  # type: ignore[misc]

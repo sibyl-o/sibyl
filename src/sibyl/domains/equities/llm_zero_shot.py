@@ -96,8 +96,8 @@ class LLMZeroShotPrediction:
 _SYSTEM_PROMPT = (
     "You are a quantitative equity analyst. Given market context for a stock, "
     "predict the most likely short-term directional move. Respond ONLY with a "
-    "JSON object containing exactly three keys: \"direction\" (one of \"up\", "
-    "\"down\", \"neutral\"), \"confidence\" (float 0-1), and \"reasoning\" "
+    'JSON object containing exactly three keys: "direction" (one of "up", '
+    '"down", "neutral"), "confidence" (float 0-1), and "reasoning" '
     "(brief explanation). No markdown fences, no extra text."
 )
 
@@ -203,8 +203,8 @@ class LLMZeroShotPredictor:
             f"Analyze the following stock and predict its short-term directional move.\n\n"
             f"Ticker: {ticker}\n"
             f"Market Context:\n{context_block}\n\n"
-            f"Respond with a JSON object containing \"direction\" (up/down/neutral), "
-            f"\"confidence\" (0-1 float), and \"reasoning\" (brief explanation)."
+            f'Respond with a JSON object containing "direction" (up/down/neutral), '
+            f'"confidence" (0-1 float), and "reasoning" (brief explanation).'
         )
 
     def parse_response(self, response_text: str) -> LLMZeroShotPrediction:

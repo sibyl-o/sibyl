@@ -47,7 +47,9 @@ class SkillXGoalsCalculator:
         self._config = config or SkillXGoalsConfig()
 
     def offensive_skill_factor(
-        self, team_shooting_pct: float, n_games: int,
+        self,
+        team_shooting_pct: float,
+        n_games: int,
     ) -> float:
         """Shooting pct differential vs league avg, regressed to mean.
 
@@ -60,7 +62,10 @@ class SkillXGoalsCalculator:
         return raw * regression
 
     def defensive_skill_factor(
-        self, goals_against: float, xga: float, n_games: int,
+        self,
+        goals_against: float,
+        xga: float,
+        n_games: int,
     ) -> float:
         """Defensive quality: (xGA - actual GA) / n_games, regressed.
 
@@ -73,7 +78,10 @@ class SkillXGoalsCalculator:
         return raw * regression
 
     def goalie_gsaa(
-        self, saves: int, shots_against: int, n_games: int,
+        self,
+        saves: int,
+        shots_against: int,
+        n_games: int,
     ) -> float:
         """Goals Saved Above Average per game, regressed to mean.
 
@@ -169,9 +177,7 @@ class SkillXGoalsCalculator:
             raw_xg_diff = (xg_for - xga) / n
 
             # Offensive skill
-            team_sh_pct = (
-                goals_for / shots_for if shots_for > 0 else 0.0
-            )
+            team_sh_pct = goals_for / shots_for if shots_for > 0 else 0.0
             off_skill = self.offensive_skill_factor(team_sh_pct, n)
 
             # Defensive skill

@@ -171,16 +171,12 @@ class TestComputeSVIVol:
 
 
 class TestComputeVolga:
-    def test_flat_surface_near_zero(
-        self, sizer: VolgaSizer, flat_svi: SVIParams
-    ) -> None:
+    def test_flat_surface_near_zero(self, sizer: VolgaSizer, flat_svi: SVIParams) -> None:
         # Flat surface has zero curvature in vol(k) since b=0
         volga = sizer.compute_volga(flat_svi, k=0.0)
         assert abs(volga) < 1e-2
 
-    def test_curved_surface_nonzero(
-        self, sizer: VolgaSizer, curved_svi: SVIParams
-    ) -> None:
+    def test_curved_surface_nonzero(self, sizer: VolgaSizer, curved_svi: SVIParams) -> None:
         volga = sizer.compute_volga(curved_svi, k=0.0)
         # Curved surface should have measurable volga
         assert abs(volga) > 0.0
@@ -199,9 +195,7 @@ class TestComputeVolga:
 
 
 class TestCompute:
-    def test_low_volga_minimal_damping(
-        self, sizer: VolgaSizer, flat_svi: SVIParams
-    ) -> None:
+    def test_low_volga_minimal_damping(self, sizer: VolgaSizer, flat_svi: SVIParams) -> None:
         result = sizer.compute(flat_svi, base_size=0.04)
         # Flat surface → near-zero volga → damping ≈ 1.0
         assert result.damping_factor > 0.95
@@ -265,9 +259,7 @@ class TestDamping:
 
 
 class TestExtractFeatures:
-    def test_correct_keys(
-        self, sizer: VolgaSizer, curved_svi: SVIParams
-    ) -> None:
+    def test_correct_keys(self, sizer: VolgaSizer, curved_svi: SVIParams) -> None:
         features = sizer.extract_features(curved_svi, base_size=0.03)
         expected_keys = {
             "volga",
@@ -279,9 +271,7 @@ class TestExtractFeatures:
         }
         assert set(features.keys()) == expected_keys
 
-    def test_values_are_floats(
-        self, sizer: VolgaSizer, curved_svi: SVIParams
-    ) -> None:
+    def test_values_are_floats(self, sizer: VolgaSizer, curved_svi: SVIParams) -> None:
         features = sizer.extract_features(curved_svi, base_size=0.03)
         for key, value in features.items():
             assert isinstance(value, float), f"{key} is not float: {type(value)}"
@@ -293,9 +283,7 @@ class TestExtractFeatures:
 
 
 class TestEdgeCases:
-    def test_zero_base_size(
-        self, sizer: VolgaSizer, curved_svi: SVIParams
-    ) -> None:
+    def test_zero_base_size(self, sizer: VolgaSizer, curved_svi: SVIParams) -> None:
         result = sizer.compute(curved_svi, base_size=0.0)
         assert result.adjusted_size == 0.0
         assert result.damping_factor == 1.0
@@ -307,8 +295,6 @@ class TestEdgeCases:
         assert result.svi_vol_atm > 0.0
         assert result.adjusted_size >= 0.0
 
-    def test_negative_base_size(
-        self, sizer: VolgaSizer, curved_svi: SVIParams
-    ) -> None:
+    def test_negative_base_size(self, sizer: VolgaSizer, curved_svi: SVIParams) -> None:
         result = sizer.compute(curved_svi, base_size=-0.01)
         assert result.adjusted_size == 0.0

@@ -114,9 +114,7 @@ class _LSTMEncoder(_BaseModule):  # type: ignore[valid-type, misc]
         )
         self.head = nn.Linear(self.effective_hidden, 1)
 
-    def forward(
-        self, x: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Forward pass.
 
         Args:
@@ -230,9 +228,7 @@ class LSTMSportsModel:
         train_ds = TensorDataset(X_train, y_train)
         train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True)
 
-        optimizer = torch.optim.Adam(
-            self._net.parameters(), lr=self._config.learning_rate
-        )
+        optimizer = torch.optim.Adam(self._net.parameters(), lr=self._config.learning_rate)
         criterion = nn.BCEWithLogitsLoss()
 
         best_val_loss = float("inf")
@@ -267,9 +263,7 @@ class LSTMSportsModel:
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
                 patience_counter = 0
-                best_state = {
-                    k: v.clone() for k, v in self._net.state_dict().items()
-                }
+                best_state = {k: v.clone() for k, v in self._net.state_dict().items()}
             else:
                 patience_counter += 1
 
@@ -347,15 +341,13 @@ class LSTMSportsModel:
         """
         sequences = np.asarray(sequences, dtype=np.float32)
         if len(sequences) == 0:
-            return np.empty(
-                (0, self._net.effective_hidden), dtype=np.float32
-            )
+            return np.empty((0, self._net.effective_hidden), dtype=np.float32)
 
         self._net.eval()
         with torch.no_grad():
             x = torch.from_numpy(sequences)
             _, hidden = self._net(x)
-            return hidden.numpy().astype(np.float64)
+            return np.asarray(hidden.numpy().astype(np.float64))
 
     # ----- data helpers ----------------------------------------------------
 

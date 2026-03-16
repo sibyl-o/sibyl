@@ -66,9 +66,7 @@ class TestCompute:
     def test_custom_weights(self) -> None:
         """Custom weights change the signal magnitude."""
         # Only Hasbrouck matters
-        config = RVSignalConfig(
-            hasbrouck_weight=1.0, latency_arb_weight=0.0, mean_rev_weight=0.0
-        )
+        config = RVSignalConfig(hasbrouck_weight=1.0, latency_arb_weight=0.0, mean_rev_weight=0.0)
         rv = RelativeValueSignal(config)
         sig = rv.compute(hasbrouck_is=0.8, latency_arb_bps=100.0, mean_rev_z=2.0)
         # Should only reflect Hasbrouck: 2 * (0.8 - 0.5) = 0.6
@@ -77,18 +75,14 @@ class TestCompute:
 
     def test_hasbrouck_center(self) -> None:
         """IS=0.5 contributes zero to signal."""
-        config = RVSignalConfig(
-            hasbrouck_weight=1.0, latency_arb_weight=0.0, mean_rev_weight=0.0
-        )
+        config = RVSignalConfig(hasbrouck_weight=1.0, latency_arb_weight=0.0, mean_rev_weight=0.0)
         rv = RelativeValueSignal(config)
         sig = rv.compute(hasbrouck_is=0.5)
         assert abs(sig) < 1e-10
 
     def test_tanh_normalization(self) -> None:
         """Latency arb component uses tanh(bps/100) for normalization."""
-        config = RVSignalConfig(
-            hasbrouck_weight=0.0, latency_arb_weight=1.0, mean_rev_weight=0.0
-        )
+        config = RVSignalConfig(hasbrouck_weight=0.0, latency_arb_weight=1.0, mean_rev_weight=0.0)
         rv = RelativeValueSignal(config)
         sig = rv.compute(latency_arb_bps=100.0)
         expected = float(np.tanh(100.0 / 100.0))

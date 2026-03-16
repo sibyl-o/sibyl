@@ -44,10 +44,10 @@ class OwnershipSignals:
     institutional_change: float = 0.0
     """Quarter-over-quarter change in total institutional ownership."""
 
-    n_institutional_buyers: int = 0
+    n_institutional_buyers: float = 0
     """Number of institutions that increased holdings."""
 
-    n_institutional_sellers: int = 0
+    n_institutional_sellers: float = 0
     """Number of institutions that decreased holdings."""
 
     concentration_hhi: float = 0.0

@@ -281,15 +281,9 @@ class DataQualityMonitor:
         issues: list[str] = []
 
         if summary.n_events < min_events:
-            issues.append(
-                f"Too few events: {summary.n_events} < {min_events} minimum"
-            )
+            issues.append(f"Too few events: {summary.n_events} < {min_events} minimum")
 
-        completeness = (
-            summary.n_complete / summary.n_events
-            if summary.n_events > 0
-            else 0.0
-        )
+        completeness = summary.n_complete / summary.n_events if summary.n_events > 0 else 0.0
         if summary.n_events >= min_events and completeness < min_completeness:
             issues.append(
                 f"Low completeness: {completeness:.1%} < {min_completeness:.1%} threshold"

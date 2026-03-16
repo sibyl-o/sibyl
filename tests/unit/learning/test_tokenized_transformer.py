@@ -20,9 +20,7 @@ from sibyl.learning.tokenized_transformer import (
 # ---------------------------------------------------------------------------
 
 
-def _make_data(
-    n: int = 100, d: int = 5, seed: int = 42
-) -> tuple[np.ndarray, np.ndarray]:
+def _make_data(n: int = 100, d: int = 5, seed: int = 42) -> tuple[np.ndarray, np.ndarray]:
     rng = np.random.default_rng(seed)
     X = rng.standard_normal((n, d))
     y = (X[:, 0] > 0).astype(np.float64)
@@ -39,9 +37,7 @@ def _make_mock_model(n_samples: int, logit_value: float = 0.5):
     # squeeze(-1) returns array; numpy() returns ndarray
     result_tensor = MagicMock()
     squeezed = MagicMock()
-    squeezed.numpy = MagicMock(
-        return_value=np.full(n_samples, logit_value, dtype=np.float32)
-    )
+    squeezed.numpy = MagicMock(return_value=np.full(n_samples, logit_value, dtype=np.float32))
     # For backward compat
     squeezed.backward = MagicMock()
     squeezed.item = MagicMock(return_value=float(logit_value))
@@ -156,9 +152,7 @@ class TestInit:
 
 class TestFitTokenizer:
     def test_quantile_binning_shape(self) -> None:
-        pipe = TokenizedTransformerPipeline(
-            TokenizedTransformerConfig(vocab_size=16)
-        )
+        pipe = TokenizedTransformerPipeline(TokenizedTransformerConfig(vocab_size=16))
         X, _ = _make_data(100, d=3)
         pipe._fit_tokenizer(X)
         assert pipe._tokenizer_fitted
@@ -167,9 +161,7 @@ class TestFitTokenizer:
 
     def test_quantile_monotonic(self) -> None:
         """Boundaries should be monotonically non-decreasing."""
-        pipe = TokenizedTransformerPipeline(
-            TokenizedTransformerConfig(vocab_size=8)
-        )
+        pipe = TokenizedTransformerPipeline(TokenizedTransformerConfig(vocab_size=8))
         X, _ = _make_data(200, d=2)
         pipe._fit_tokenizer(X)
         assert pipe._boundaries is not None
@@ -178,9 +170,7 @@ class TestFitTokenizer:
             assert np.all(diffs >= 0)
 
     def test_fit_single_feature(self) -> None:
-        pipe = TokenizedTransformerPipeline(
-            TokenizedTransformerConfig(vocab_size=4)
-        )
+        pipe = TokenizedTransformerPipeline(TokenizedTransformerConfig(vocab_size=4))
         X = np.array([[1.0], [2.0], [3.0], [4.0], [5.0]])
         pipe._fit_tokenizer(X)
         assert pipe._boundaries is not None
@@ -194,9 +184,7 @@ class TestFitTokenizer:
 
 class TestTokenize:
     def test_correct_token_range(self) -> None:
-        pipe = TokenizedTransformerPipeline(
-            TokenizedTransformerConfig(vocab_size=16)
-        )
+        pipe = TokenizedTransformerPipeline(TokenizedTransformerConfig(vocab_size=16))
         X, _ = _make_data(50, d=4)
         pipe._fit_tokenizer(X)
         tokens = pipe._tokenize(X)
@@ -206,9 +194,7 @@ class TestTokenize:
 
     def test_edge_values(self) -> None:
         """Extreme values should be clamped to first/last bin."""
-        pipe = TokenizedTransformerPipeline(
-            TokenizedTransformerConfig(vocab_size=8)
-        )
+        pipe = TokenizedTransformerPipeline(TokenizedTransformerConfig(vocab_size=8))
         X_train = np.linspace(0, 1, 100).reshape(-1, 1)
         pipe._fit_tokenizer(X_train)
 
@@ -218,9 +204,7 @@ class TestTokenize:
         assert tokens[1, 0] == 7  # vocab_size - 1
 
     def test_integer_dtype(self) -> None:
-        pipe = TokenizedTransformerPipeline(
-            TokenizedTransformerConfig(vocab_size=32)
-        )
+        pipe = TokenizedTransformerPipeline(TokenizedTransformerConfig(vocab_size=32))
         X, _ = _make_data(30, d=2)
         pipe._fit_tokenizer(X)
         tokens = pipe._tokenize(X)
@@ -261,9 +245,7 @@ class TestCalibrateTemperature:
 
 class TestApplyCalibration:
     def test_identity_at_temp_1(self) -> None:
-        pipe = TokenizedTransformerPipeline(
-            TokenizedTransformerConfig(temperature=1.0)
-        )
+        pipe = TokenizedTransformerPipeline(TokenizedTransformerConfig(temperature=1.0))
         pipe._temperature = 1.0
         result = pipe._apply_calibration(0.7)
         assert abs(result - 0.7) < 1e-6
@@ -285,9 +267,7 @@ class TestApplyCalibration:
         assert cal > 0.7
 
     def test_none_calibration_passthrough(self) -> None:
-        pipe = TokenizedTransformerPipeline(
-            TokenizedTransformerConfig(calibration_method="none")
-        )
+        pipe = TokenizedTransformerPipeline(TokenizedTransformerConfig(calibration_method="none"))
         pipe._temperature = 2.0  # should be ignored
         result = pipe._apply_calibration(0.8)
         assert result == 0.8

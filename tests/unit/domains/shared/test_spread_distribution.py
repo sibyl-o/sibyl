@@ -19,6 +19,7 @@ from sibyl.domains.shared.spread_distribution import (
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_rating(elo: float) -> Glicko2Rating:
     """Create a Glicko2Rating from an Elo-scale value."""
     return Glicko2Rating(mu=(elo - 1500.0) / _SCALE)

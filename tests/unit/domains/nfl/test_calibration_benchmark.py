@@ -263,9 +263,7 @@ class TestEdgeCases:
     def test_single_prediction(self):
         """Single prediction should work without error."""
         bench = CalibrationBenchmark(BenchmarkConfig(bootstrap_n=50))
-        score = bench.evaluate_model(
-            np.array([0.7]), np.array([1.0]), name="single"
-        )
+        score = bench.evaluate_model(np.array([0.7]), np.array([1.0]), name="single")
         assert score.n_predictions == 1
         assert score.brier == pytest.approx(0.09)
 

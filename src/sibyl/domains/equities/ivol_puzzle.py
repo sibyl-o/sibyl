@@ -197,9 +197,7 @@ class IVOLCalculator:
             signals[ticker] = self.compute(stock_ret, market_returns)
 
         # Rank by IVOL (ascending: low IVOL = low rank = 0)
-        valid = {
-            t: s.ivol for t, s in signals.items() if np.isfinite(s.ivol)
-        }
+        valid = {t: s.ivol for t, s in signals.items() if np.isfinite(s.ivol)}
         if len(valid) <= 1:
             # Single stock or all NaN — set rank to 0.5 for valid, NaN for invalid
             for ticker, sig in signals.items():

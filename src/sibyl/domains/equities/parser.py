@@ -62,6 +62,10 @@ class EquitiesContractParser(ContractParser):
         upper = contract_id.upper().strip()
         if not _TICKER_PATTERN.match(upper):
             return None
+        # Reject known prediction market prefixes (consistent with can_handle)
+        for prefix in _EXCLUDED_PREFIXES:
+            if upper.startswith(prefix):
+                return None
 
         return ContractMetadata(
             domain="equities",

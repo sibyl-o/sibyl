@@ -71,9 +71,7 @@ class TestSelect:
     def test_signal_feature_selected_brier(self) -> None:
         """Informative feature should be selected with Brier metric."""
         X, y, model = _make_dataset()
-        selector = PermutationImportanceSelector(
-            metric="brier", n_repeats=3, random_state=42
-        )
+        selector = PermutationImportanceSelector(metric="brier", n_repeats=3, random_state=42)
         selected = selector.select(model, X, y)
         assert "signal" in selected
 
@@ -91,21 +89,15 @@ class TestSelect:
     def test_signal_feature_selected_auc(self) -> None:
         """Informative feature should be selected with AUC metric."""
         X, y, model = _make_dataset()
-        selector = PermutationImportanceSelector(
-            metric="auc", n_repeats=3, random_state=42
-        )
+        selector = PermutationImportanceSelector(metric="auc", n_repeats=3, random_state=42)
         selected = selector.select(model, X, y)
         assert "signal" in selected
 
     def test_threshold_filtering(self) -> None:
         """Higher threshold removes more features."""
         X, y, model = _make_dataset()
-        low_thresh = PermutationImportanceSelector(
-            metric="brier", threshold=0.0, random_state=42
-        )
-        high_thresh = PermutationImportanceSelector(
-            metric="brier", threshold=0.1, random_state=42
-        )
+        low_thresh = PermutationImportanceSelector(metric="brier", threshold=0.0, random_state=42)
+        high_thresh = PermutationImportanceSelector(metric="brier", threshold=0.1, random_state=42)
         low_selected = low_thresh.select(model, X, y)
         high_selected = high_thresh.select(model, X, y)
         assert len(high_selected) <= len(low_selected)
@@ -118,9 +110,7 @@ class TestComputeImportances:
     def test_signal_most_important(self) -> None:
         """Signal feature should have the highest importance."""
         X, y, model = _make_dataset()
-        selector = PermutationImportanceSelector(
-            metric="brier", n_repeats=5, random_state=42
-        )
+        selector = PermutationImportanceSelector(metric="brier", n_repeats=5, random_state=42)
         importances = selector.compute_importances(model, X, y)
         assert importances["signal"] > importances["noise"]
         assert importances["signal"] > importances["irrelevant"]
@@ -135,18 +125,14 @@ class TestComputeImportances:
     def test_signal_positive_importance(self) -> None:
         """Signal feature should have positive importance."""
         X, y, model = _make_dataset()
-        selector = PermutationImportanceSelector(
-            metric="brier", n_repeats=5, random_state=42
-        )
+        selector = PermutationImportanceSelector(metric="brier", n_repeats=5, random_state=42)
         importances = selector.compute_importances(model, X, y)
         assert importances["signal"] > 0
 
     def test_auc_importances_consistent(self) -> None:
         """AUC metric should also rank signal highest."""
         X, y, model = _make_dataset()
-        selector = PermutationImportanceSelector(
-            metric="auc", n_repeats=5, random_state=42
-        )
+        selector = PermutationImportanceSelector(metric="auc", n_repeats=5, random_state=42)
         importances = selector.compute_importances(model, X, y)
         assert importances["signal"] > importances["noise"]
 

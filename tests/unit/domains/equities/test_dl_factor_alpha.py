@@ -93,27 +93,21 @@ class TestFactorAutoencoder:
     """Tests for the internal _FactorAutoencoder network."""
 
     def test_output_shapes(self) -> None:
-        net = _FactorAutoencoder(
-            input_dim=10, n_factors=3, hidden_dims=(16, 8), dropout=0.0
-        )
+        net = _FactorAutoencoder(input_dim=10, n_factors=3, hidden_dims=(16, 8), dropout=0.0)
         x = torch.randn(5, 10)
         reconstruction, factors = net(x)
         assert reconstruction.shape == (5, 10)
         assert factors.shape == (5, 3)
 
     def test_single_hidden_layer(self) -> None:
-        net = _FactorAutoencoder(
-            input_dim=20, n_factors=5, hidden_dims=(32,), dropout=0.0
-        )
+        net = _FactorAutoencoder(input_dim=20, n_factors=5, hidden_dims=(32,), dropout=0.0)
         x = torch.randn(8, 20)
         reconstruction, factors = net(x)
         assert reconstruction.shape == (8, 20)
         assert factors.shape == (8, 5)
 
     def test_deep_hidden_layers(self) -> None:
-        net = _FactorAutoencoder(
-            input_dim=15, n_factors=4, hidden_dims=(64, 32, 16), dropout=0.1
-        )
+        net = _FactorAutoencoder(input_dim=15, n_factors=4, hidden_dims=(64, 32, 16), dropout=0.1)
         x = torch.randn(3, 15)
         net.eval()
         reconstruction, factors = net(x)
@@ -121,9 +115,7 @@ class TestFactorAutoencoder:
         assert factors.shape == (3, 4)
 
     def test_single_sample(self) -> None:
-        net = _FactorAutoencoder(
-            input_dim=10, n_factors=3, hidden_dims=(16,), dropout=0.0
-        )
+        net = _FactorAutoencoder(input_dim=10, n_factors=3, hidden_dims=(16,), dropout=0.0)
         net.eval()
         x = torch.randn(1, 10)
         reconstruction, factors = net(x)
@@ -131,9 +123,7 @@ class TestFactorAutoencoder:
         assert factors.shape == (1, 3)
 
     def test_gradients_flow(self) -> None:
-        net = _FactorAutoencoder(
-            input_dim=10, n_factors=3, hidden_dims=(16, 8), dropout=0.0
-        )
+        net = _FactorAutoencoder(input_dim=10, n_factors=3, hidden_dims=(16, 8), dropout=0.0)
         x = torch.randn(5, 10, requires_grad=True)
         reconstruction, _ = net(x)
         loss = reconstruction.sum()
@@ -179,9 +169,7 @@ class TestDLFactorAlphaModelCreation:
 class TestFit:
     """Tests for the fit() method."""
 
-    def test_fit_basic(
-        self, small_config: DLFactorConfig, synthetic_returns: np.ndarray
-    ) -> None:
+    def test_fit_basic(self, small_config: DLFactorConfig, synthetic_returns: np.ndarray) -> None:
         model = DLFactorAlphaModel(config=small_config)
         model.fit(synthetic_returns)
         assert model.is_fitted
@@ -214,9 +202,7 @@ class TestFit:
         """Fit with fewer samples than batch_size."""
         rng = np.random.default_rng(0)
         data = rng.normal(0, 0.01, (5, 10)).astype(np.float32)
-        config = DLFactorConfig(
-            n_factors=2, hidden_dims=(8,), n_epochs=3, batch_size=256
-        )
+        config = DLFactorConfig(n_factors=2, hidden_dims=(8,), n_epochs=3, batch_size=256)
         model = DLFactorAlphaModel(config=config)
         model.fit(data)
         assert model.is_fitted
@@ -410,9 +396,7 @@ class TestEdgeCases:
 
     def test_single_stock_single_feature(self) -> None:
         """Minimal dimensions: 1 feature, 1 factor."""
-        config = DLFactorConfig(
-            n_factors=1, hidden_dims=(4,), n_epochs=3, batch_size=8
-        )
+        config = DLFactorConfig(n_factors=1, hidden_dims=(4,), n_epochs=3, batch_size=8)
         model = DLFactorAlphaModel(config=config)
         data = np.array([[0.01], [0.02], [-0.01], [0.03]], dtype=np.float32)
         model.fit(data)
@@ -421,9 +405,7 @@ class TestEdgeCases:
 
     def test_batch_size_larger_than_dataset(self) -> None:
         """batch_size > n_samples should still work."""
-        config = DLFactorConfig(
-            n_factors=2, hidden_dims=(8,), n_epochs=3, batch_size=1000
-        )
+        config = DLFactorConfig(n_factors=2, hidden_dims=(8,), n_epochs=3, batch_size=1000)
         model = DLFactorAlphaModel(config=config)
         rng = np.random.default_rng(42)
         data = rng.normal(0, 0.01, (10, 5)).astype(np.float32)
@@ -434,9 +416,7 @@ class TestEdgeCases:
 
     def test_all_zeros_input(self) -> None:
         """All-zero input should produce valid output."""
-        config = DLFactorConfig(
-            n_factors=2, hidden_dims=(8,), n_epochs=3, batch_size=32
-        )
+        config = DLFactorConfig(n_factors=2, hidden_dims=(8,), n_epochs=3, batch_size=32)
         model = DLFactorAlphaModel(config=config)
         data = np.zeros((20, 5), dtype=np.float32)
         # std will be 0, but code handles it (sets to 1.0)
@@ -446,9 +426,7 @@ class TestEdgeCases:
 
     def test_constant_column(self) -> None:
         """One constant feature column should not crash."""
-        config = DLFactorConfig(
-            n_factors=2, hidden_dims=(8,), n_epochs=3, batch_size=32
-        )
+        config = DLFactorConfig(n_factors=2, hidden_dims=(8,), n_epochs=3, batch_size=32)
         model = DLFactorAlphaModel(config=config)
         rng = np.random.default_rng(42)
         data = rng.normal(0, 0.01, (30, 5)).astype(np.float32)

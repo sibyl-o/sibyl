@@ -111,7 +111,9 @@ class DerivativesFetcher:
         data = resp.json().get("data", [])
 
         validated, stats = validate_rows(
-            data, OKXFundingRateEntry, source=f"okx_funding_{asset}",
+            data,
+            OKXFundingRateEntry,
+            source=f"okx_funding_{asset}",
         )
         self._last_validation_stats = stats
 
@@ -161,7 +163,10 @@ class DerivativesFetcher:
         data = resp.json().get("data", [])
 
         validated, stats = validate_rows(
-            data, OKXOpenInterestEntry, source=f"okx_oi_{asset}", from_raw=True,
+            data,
+            OKXOpenInterestEntry,
+            source=f"okx_oi_{asset}",
+            from_raw=True,
         )
         self._last_validation_stats = stats
 
@@ -218,14 +223,17 @@ class DerivativesFetcher:
         items = resp.json().get("result", {}).get("list", [])
 
         validated, stats = validate_rows(
-            items, BybitFundingRateEntry, source=f"bybit_funding_{asset}",
+            items,
+            BybitFundingRateEntry,
+            source=f"bybit_funding_{asset}",
         )
         self._last_validation_stats = stats
 
         rates: list[FundingRate] = []
         for item in validated:
             ts = datetime.fromtimestamp(
-                int(item.fundingRateTimestamp) / 1000, tz=UTC,
+                int(item.fundingRateTimestamp) / 1000,
+                tz=UTC,
             )
             rates.append(FundingRate(timestamp=ts, rate=float(item.fundingRate)))
 
@@ -276,7 +284,9 @@ class DerivativesFetcher:
         items = resp.json().get("result", {}).get("list", [])
 
         validated, stats = validate_rows(
-            items, BybitOpenInterestEntry, source=f"bybit_oi_{asset}",
+            items,
+            BybitOpenInterestEntry,
+            source=f"bybit_oi_{asset}",
         )
         self._last_validation_stats = stats
 

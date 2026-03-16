@@ -199,7 +199,7 @@ class StateCollector:
         registry_path = self._data_dir.parent / "models" / "registry.json"
         data = self._read_json(registry_path)
         if isinstance(data, dict):
-            return data.get("models", [])
+            return list(data.get("models", []))
         if isinstance(data, list):
             return data
         return []
@@ -242,7 +242,7 @@ class StateCollector:
         if not path.exists():
             return {}
         try:
-            return json.loads(path.read_text())
+            return dict(json.loads(path.read_text()))
         except (json.JSONDecodeError, OSError):
             logger.warning("Failed to read %s", path)
             return {}

@@ -116,7 +116,9 @@ class MacroFetcher:
             return []
 
         validated, stats = validate_rows(
-            observations, FREDObservation, source=f"fred_{series_id}",
+            observations,
+            FREDObservation,
+            source=f"fred_{series_id}",
         )
         self._last_validation_stats = stats
 

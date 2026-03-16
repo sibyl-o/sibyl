@@ -47,13 +47,9 @@ class StressConfig:
         if self.n_scenarios < 1:
             raise ValueError(f"n_scenarios must be >= 1, got {self.n_scenarios}")
         if not (0.0 < self.tail_percentile < 1.0):
-            raise ValueError(
-                f"tail_percentile must be in (0, 1), got {self.tail_percentile}"
-            )
+            raise ValueError(f"tail_percentile must be in (0, 1), got {self.tail_percentile}")
         if not (0.0 <= self.correlation_stress <= 1.0):
-            raise ValueError(
-                f"correlation_stress must be in [0, 1], got {self.correlation_stress}"
-            )
+            raise ValueError(f"correlation_stress must be in [0, 1], got {self.correlation_stress}")
 
 
 @dataclass
@@ -262,9 +258,7 @@ class StressScenarioGenerator:
 
         synthetic = np.empty((n, n_assets), dtype=np.float64)
         for j in range(n_assets):
-            indices = np.clip(
-                (uniform[:, j] * n_days).astype(int), 0, n_days - 1
-            )
+            indices = np.clip((uniform[:, j] * n_days).astype(int), 0, n_days - 1)
             synthetic[:, j] = sorted_returns[indices, j]
 
         # Build scenarios
@@ -273,9 +267,7 @@ class StressScenarioGenerator:
         for i in range(n):
             ret = synthetic[i]
             if overall_std > 0:
-                severity = float(
-                    np.clip(abs(ret.mean()) / (3.0 * overall_std), 0.0, 1.0)
-                )
+                severity = float(np.clip(abs(ret.mean()) / (3.0 * overall_std), 0.0, 1.0))
             else:
                 severity = 0.0
             scenarios.append(
@@ -330,9 +322,7 @@ class StressScenarioGenerator:
         for i, day_returns in enumerate(tail_days):
             stressed = day_returns * severity_multiplier
             if overall_std > 0:
-                severity = float(
-                    np.clip(abs(stressed.mean()) / (3.0 * overall_std), 0.0, 1.0)
-                )
+                severity = float(np.clip(abs(stressed.mean()) / (3.0 * overall_std), 0.0, 1.0))
             else:
                 severity = 0.0
             scenarios.append(

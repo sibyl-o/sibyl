@@ -14,6 +14,7 @@ from sibyl.domains.shared.win_strength import (
 # TestConfig
 # ------------------------------------------------------------------
 
+
 class TestConfig:
     """WinStrengthConfig frozen dataclass tests."""
 
@@ -40,6 +41,7 @@ class TestConfig:
 # ------------------------------------------------------------------
 # TestSignal
 # ------------------------------------------------------------------
+
 
 class TestSignal:
     """WinStrengthSignal mutable dataclass tests."""
@@ -74,6 +76,7 @@ class TestSignal:
 # ------------------------------------------------------------------
 # TestCompute
 # ------------------------------------------------------------------
+
 
 class TestCompute:
     """Tests for compute() with various margin profiles."""
@@ -126,6 +129,7 @@ class TestCompute:
 # TestExtractFeatures
 # ------------------------------------------------------------------
 
+
 class TestExtractFeatures:
     """Tests for extract_features() — flat feature dict."""
 
@@ -156,6 +160,7 @@ class TestExtractFeatures:
 # TestQualityScore
 # ------------------------------------------------------------------
 
+
 class TestQualityScore:
     """Tests for the composite quality_score."""
 
@@ -183,6 +188,7 @@ class TestQualityScore:
 # TestCloseWinPct
 # ------------------------------------------------------------------
 
+
 class TestCloseWinPct:
     """Tests for close win percentage."""
 
@@ -209,6 +215,7 @@ class TestCloseWinPct:
 # TestBlowoutPct
 # ------------------------------------------------------------------
 
+
 class TestBlowoutPct:
     """Tests for blowout percentage."""
 
@@ -234,6 +241,7 @@ class TestBlowoutPct:
 # ------------------------------------------------------------------
 # TestDominanceIndex
 # ------------------------------------------------------------------
+
 
 class TestDominanceIndex:
     """Tests for recency-weighted dominance index."""
@@ -263,6 +271,7 @@ class TestDominanceIndex:
 # TestConsistency
 # ------------------------------------------------------------------
 
+
 class TestConsistency:
     """Tests for consistency metric (1 - CV)."""
 
@@ -282,6 +291,7 @@ class TestConsistency:
 # ------------------------------------------------------------------
 # TestEdgeCases
 # ------------------------------------------------------------------
+
 
 class TestEdgeCases:
     """Edge cases: empty, single, all losses, zero margins."""

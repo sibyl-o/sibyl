@@ -210,12 +210,8 @@ class KrakenClient(MarketClient):
                     if attempt < self._config.max_retries:
                         await asyncio.sleep(self._backoff_ms(attempt) / 1000)
                         continue
-                    raise MarketError(
-                        f"HTTP {response.status_code}: {response.text}"
-                    )
-                raise MarketError(
-                    f"HTTP {response.status_code}: {response.text}"
-                )
+                    raise MarketError(f"HTTP {response.status_code}: {response.text}")
+                raise MarketError(f"HTTP {response.status_code}: {response.text}")
 
             data = response.json()
             errors = data.get("error", [])
@@ -283,12 +279,8 @@ class KrakenClient(MarketClient):
                     if attempt < self._config.max_retries:
                         await asyncio.sleep(self._backoff_ms(attempt) / 1000)
                         continue
-                    raise MarketError(
-                        f"HTTP {response.status_code}: {response.text}"
-                    )
-                raise MarketError(
-                    f"HTTP {response.status_code}: {response.text}"
-                )
+                    raise MarketError(f"HTTP {response.status_code}: {response.text}")
+                raise MarketError(f"HTTP {response.status_code}: {response.text}")
 
             resp_data = response.json()
             errors = resp_data.get("error", [])
@@ -439,9 +431,7 @@ class KrakenClient(MarketClient):
         ofs = 0
 
         while True:
-            result = await self._private_request(
-                "/TradesHistory", data={"ofs": str(ofs)}
-            )
+            result = await self._private_request("/TradesHistory", data={"ofs": str(ofs)})
             trades = result.get("trades", {})
             if not trades:
                 break

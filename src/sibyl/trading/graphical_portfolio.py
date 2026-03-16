@@ -115,8 +115,7 @@ class GraphicalPortfolioOptimizer:
 
         if n_obs < self._config.min_observations:
             raise ValueError(
-                f"Need at least {self._config.min_observations} observations, "
-                f"got {n_obs}"
+                f"Need at least {self._config.min_observations} observations, got {n_obs}"
             )
         if n_assets < 1:
             raise ValueError("Need at least 1 asset")
@@ -153,9 +152,7 @@ class GraphicalPortfolioOptimizer:
         # Weights from precision matrix
         raw_weights = self._precision_to_weights(precision)
 
-        weights_dict = {
-            name: float(w) for name, w in zip(asset_names, raw_weights)
-        }
+        weights_dict = {name: float(w) for name, w in zip(asset_names, raw_weights)}
 
         sparsity = self._compute_sparsity(precision)
         cond = float(np.linalg.cond(covariance))
@@ -182,9 +179,7 @@ class GraphicalPortfolioOptimizer:
             n_edges=n_edges,
         )
 
-    def _graphical_lasso(
-        self, S: np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray]:
+    def _graphical_lasso(self, S: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Coordinate descent graphical LASSO (Friedman et al. 2008).
 
         Estimates a sparse precision matrix Theta = Sigma^{-1} by solving:
@@ -226,9 +221,7 @@ class GraphicalPortfolioOptimizer:
                 s_12 = S[idx, j]
 
                 # Solve LASSO subproblem for beta
-                beta = self._coordinate_descent_lasso(
-                    W_11, s_12, alpha
-                )
+                beta = self._coordinate_descent_lasso(W_11, s_12, alpha)
 
                 # Update W column/row j
                 w_12 = W_11 @ beta
@@ -238,9 +231,7 @@ class GraphicalPortfolioOptimizer:
             # Check convergence: max change in W
             diff = np.max(np.abs(W - W_old))
             if diff < self._config.tol:
-                logger.debug(
-                    "glasso_converged", iteration=iteration + 1, diff=diff
-                )
+                logger.debug("glasso_converged", iteration=iteration + 1, diff=diff)
                 break
         else:
             logger.warning(
@@ -260,9 +251,7 @@ class GraphicalPortfolioOptimizer:
             w_12 = W[idx, j]
 
             # Use converged w_12 as target (not raw S column).
-            beta = self._coordinate_descent_lasso(
-                W_11, w_12, alpha
-            )
+            beta = self._coordinate_descent_lasso(W_11, w_12, alpha)
 
             denom = W[j, j] - w_12 @ beta
             theta_jj = 1.0 / max(denom, 1e-10)  # numerical floor

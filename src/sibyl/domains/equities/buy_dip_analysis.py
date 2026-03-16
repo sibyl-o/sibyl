@@ -211,9 +211,7 @@ class BuyDipAnalyzer:
             Mapping of *holding_period* -> list of fractional returns.
         """
         prices = np.asarray(price_series, dtype=float)
-        result: dict[int, list[float]] = {
-            hp: [] for hp in self._config.holding_periods
-        }
+        result: dict[int, list[float]] = {hp: [] for hp in self._config.holding_periods}
 
         for idx in dip_indices:
             buy_price = prices[idx]

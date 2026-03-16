@@ -16,6 +16,7 @@ from sibyl.domains.mlb.features.strikeout_matchup import (
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture()
 def model() -> StrikeoutMatchupModel:
     return StrikeoutMatchupModel()
@@ -35,6 +36,7 @@ def custom_model() -> StrikeoutMatchupModel:
 # ---------------------------------------------------------------------------
 # TestConfig
 # ---------------------------------------------------------------------------
+
 
 class TestConfig:
     def test_defaults(self):
@@ -58,6 +60,7 @@ class TestConfig:
 # ---------------------------------------------------------------------------
 # TestSignal
 # ---------------------------------------------------------------------------
+
 
 class TestSignal:
     def test_creation(self):
@@ -92,6 +95,7 @@ class TestSignal:
 # ---------------------------------------------------------------------------
 # TestPredict
 # ---------------------------------------------------------------------------
+
 
 class TestPredict:
     def test_basic_r_vs_r(self, model: StrikeoutMatchupModel):
@@ -153,6 +157,7 @@ class TestPredict:
 # TestExtractFeatures
 # ---------------------------------------------------------------------------
 
+
 class TestExtractFeatures:
     def test_correct_keys(self, model: StrikeoutMatchupModel):
         feats = model.extract_features(
@@ -204,6 +209,7 @@ class TestExtractFeatures:
 # TestRegressToMean
 # ---------------------------------------------------------------------------
 
+
 class TestRegressToMean:
     def test_large_sample_near_observed(self, model: StrikeoutMatchupModel):
         """With many PA, regressed rate stays near the observed rate."""
@@ -230,6 +236,7 @@ class TestRegressToMean:
 # TestInteraction
 # ---------------------------------------------------------------------------
 
+
 class TestInteraction:
     def test_high_k_matchup(self, model: StrikeoutMatchupModel):
         """Both high K → interaction above league average."""
@@ -253,6 +260,7 @@ class TestInteraction:
 # ---------------------------------------------------------------------------
 # TestPlatoonAdjustment
 # ---------------------------------------------------------------------------
+
 
 class TestPlatoonAdjustment:
     def test_same_hand_r_vs_r(self, model: StrikeoutMatchupModel):
@@ -285,6 +293,7 @@ class TestPlatoonAdjustment:
 # TestConfidence
 # ---------------------------------------------------------------------------
 
+
 class TestConfidence:
     def test_high_pa(self, model: StrikeoutMatchupModel):
         """Both above min_pa → confidence = 1.0."""
@@ -305,6 +314,7 @@ class TestConfidence:
 # ---------------------------------------------------------------------------
 # TestEdgeCases
 # ---------------------------------------------------------------------------
+
 
 class TestEdgeCases:
     def test_zero_rates(self, model: StrikeoutMatchupModel):

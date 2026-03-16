@@ -60,8 +60,8 @@ class AutonomyGateConfig:
 
     # Maturity (hours since first intervention)
     min_hours_for_recommend: float = 24.0
-    min_hours_for_act_confirm: float = 168.0   # 1 week
-    min_hours_for_autonomous: float = 720.0    # 30 days
+    min_hours_for_act_confirm: float = 168.0  # 1 week
+    min_hours_for_autonomous: float = 720.0  # 30 days
 
     # Health checks — any failure downgrades to OBSERVE
     max_calibration_drift: float = 0.10
@@ -139,14 +139,11 @@ class GateEvaluator:
 
         # Filter to resolved interventions
         resolved = [
-            i for i in interventions
-            if i.get("outcome") in ("improved", "worsened", "neutral")
+            i for i in interventions if i.get("outcome") in ("improved", "worsened", "neutral")
         ]
 
         n_resolved = len(resolved)
-        n_successful = sum(
-            1 for i in resolved if i["outcome"] == "improved"
-        )
+        n_successful = sum(1 for i in resolved if i["outcome"] == "improved")
         success_rate = n_successful / n_resolved if n_resolved > 0 else 0.0
 
         # Hours active
@@ -156,9 +153,7 @@ class GateEvaluator:
                 first_dt = datetime.fromisoformat(first_intervention_time)
                 if first_dt.tzinfo is None:
                     first_dt = first_dt.replace(tzinfo=UTC)
-                hours_active = (
-                    datetime.now(UTC) - first_dt
-                ).total_seconds() / 3600.0
+                hours_active = (datetime.now(UTC) - first_dt).total_seconds() / 3600.0
             except ValueError:
                 pass
 
@@ -213,10 +208,7 @@ class GateEvaluator:
                     f"({success_rate:.0%}), {hours_active:.0f}h active"
                 )
             else:
-                reason = (
-                    f"observe: {n_resolved} resolved interventions, "
-                    f"{hours_active:.0f}h active"
-                )
+                reason = f"observe: {n_resolved} resolved interventions, {hours_active:.0f}h active"
 
         # Apply global cap
         level = min(level, cfg.global_max_level)

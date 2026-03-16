@@ -205,9 +205,9 @@ class NeuralStacker:
             # dL/dz for output layer (BCE + sigmoid): p - y
             delta = p_clip - y  # (batch, 1)
 
-            grads: list[tuple[np.ndarray, np.ndarray]] = [
-                (np.empty(0), np.empty(0))
-            ] * len(self._layers)
+            grads: list[tuple[np.ndarray, np.ndarray]] = [(np.empty(0), np.empty(0))] * len(
+                self._layers
+            )
 
             for i in range(len(self._layers) - 1, -1, -1):
                 # Gradient for weights and bias at layer i
@@ -251,9 +251,7 @@ class NeuralStacker:
         if min_agreement <= 0.0:
             return expert_probs, 1.0, False
 
-        contributing = {
-            name: p for name, p in expert_probs.items() if name in self._expert_names
-        }
+        contributing = {name: p for name, p in expert_probs.items() if name in self._expert_names}
         if len(contributing) <= 1:
             return expert_probs, 1.0, False
 

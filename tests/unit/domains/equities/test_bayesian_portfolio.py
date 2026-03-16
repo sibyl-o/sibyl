@@ -240,11 +240,13 @@ class TestEdgeCases:
         rng = np.random.default_rng(42)
         base = rng.normal(0.001, 0.02, size=(200, 1))
         # Three assets: base + tiny noise
-        returns = np.hstack([
-            base,
-            base + rng.normal(0, 0.001, size=(200, 1)),
-            base + rng.normal(0, 0.001, size=(200, 1)),
-        ])
+        returns = np.hstack(
+            [
+                base,
+                base + rng.normal(0, 0.001, size=(200, 1)),
+                base + rng.normal(0, 0.001, size=(200, 1)),
+            ]
+        )
         tickers = ["A", "B", "C"]
         cfg = BayesianPortfolioConfig(min_weight=0.0, max_weight=1.0)
         opt = BayesianPortfolioOptimizer(cfg)
@@ -320,8 +322,8 @@ class TestRiskAversion:
             results[gamma] = opt.optimize()
 
         # HHI (Herfindahl index) — lower = more diversified
-        hhi_low = sum(w ** 2 for w in results[0.5].weights.values())
-        hhi_high = sum(w ** 2 for w in results[5.0].weights.values())
+        hhi_low = sum(w**2 for w in results[0.5].weights.values())
+        hhi_high = sum(w**2 for w in results[5.0].weights.values())
         # Higher gamma => lower HHI (more diversified) — or at least not more concentrated
         # This is a soft check; the relationship holds in expectation
         assert hhi_high <= hhi_low + 0.05  # generous tolerance

@@ -125,7 +125,7 @@ class TailConvexityScorer:
 
         arr = np.array(list(self._returns))
         if len(arr) > cfg.realized_window:
-            arr = arr[-cfg.realized_window:]
+            arr = arr[-cfg.realized_window :]
 
         threshold = np.percentile(arr, cfg.realized_tail_percentile)
         tail_returns = arr[arr <= threshold]

@@ -108,16 +108,14 @@ class ConfigAdjuster:
         """
         if key not in self.ALLOWED_KEYS:
             logger.warning(
-                "Rejected unknown config key %r (value=%r, reason=%r). "
-                "Allowed keys: %s",
+                "Rejected unknown config key %r (value=%r, reason=%r). Allowed keys: %s",
                 key,
                 value,
                 reason,
                 ", ".join(sorted(self.ALLOWED_KEYS)),
             )
             raise ValueError(
-                f"Unknown config key {key!r}. "
-                f"Allowed keys: {', '.join(sorted(self.ALLOWED_KEYS))}"
+                f"Unknown config key {key!r}. Allowed keys: {', '.join(sorted(self.ALLOWED_KEYS))}"
             )
 
         if bounds is not None:

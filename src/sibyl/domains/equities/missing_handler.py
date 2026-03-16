@@ -83,9 +83,7 @@ class MissingHandler:
             obs_counts = df.groupby(ticker_col)[feature_cols].apply(
                 lambda g: g.notna().any(axis=1).sum()
             )
-            keep_tickers = obs_counts[
-                obs_counts >= self._config.min_observations
-            ].index
+            keep_tickers = obs_counts[obs_counts >= self._config.min_observations].index
             n_before = df[ticker_col].nunique()
             df = df[df[ticker_col].isin(keep_tickers)].copy()
             n_after = df[ticker_col].nunique()
@@ -149,9 +147,7 @@ class MissingHandler:
                     ind_col = f"{col}_missing"
                     df[ind_col] = nan_mask[col].astype(int)
                     # Re-index to match df after possible row drops
-                    df[ind_col] = (
-                        df[ind_col].reindex(df.index).fillna(0).astype(int)
-                    )
+                    df[ind_col] = df[ind_col].reindex(df.index).fillna(0).astype(int)
                     self._indicator_features.append(ind_col)
                     n_indicators += 1
 
@@ -221,9 +217,7 @@ class MissingHandler:
                         df.loc[mask, col] = date_medians.loc[mask, col]
             # Fallback: learned overall median
             remaining_fills = {
-                c: self._fill_values[c]
-                for c in feature_cols
-                if c in self._fill_values
+                c: self._fill_values[c] for c in feature_cols if c in self._fill_values
             }
             df[feature_cols] = df[feature_cols].fillna(remaining_fills)
         elif self._config.strategy == "forward_fill":
@@ -234,9 +228,7 @@ class MissingHandler:
                 df = df.sort_values(date_col)
                 df[feature_cols] = df[feature_cols].ffill()
             remaining_fills = {
-                c: self._fill_values[c]
-                for c in feature_cols
-                if c in self._fill_values
+                c: self._fill_values[c] for c in feature_cols if c in self._fill_values
             }
             df[feature_cols] = df[feature_cols].fillna(remaining_fills)
         elif self._config.strategy == "zero":
@@ -279,9 +271,7 @@ class MissingHandler:
                     df.loc[mask, col] = date_medians.loc[mask, col]
 
         # Fallback: overall median for any remaining NaN
-        df[feature_cols] = df[feature_cols].fillna(
-            {c: self._fill_values[c] for c in feature_cols}
-        )
+        df[feature_cols] = df[feature_cols].fillna({c: self._fill_values[c] for c in feature_cols})
         return df
 
     def _add_indicators(

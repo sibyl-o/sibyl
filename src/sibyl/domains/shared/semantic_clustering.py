@@ -98,9 +98,7 @@ class SemanticMarketClusterer:
     # Public API
     # ------------------------------------------------------------------
 
-    def cluster(
-        self, contracts: list[ContractDescription]
-    ) -> SemanticClusterResult:
+    def cluster(self, contracts: list[ContractDescription]) -> SemanticClusterResult:
         """Cluster contracts by textual similarity.
 
         Parameters
@@ -244,9 +242,7 @@ class SemanticMarketClusterer:
 
         # Select top features by document frequency
         most_common = df_counter.most_common(self.config.max_features)
-        vocab: dict[str, int] = {
-            term: idx for idx, (term, _) in enumerate(most_common)
-        }
+        vocab: dict[str, int] = {term: idx for idx, (term, _) in enumerate(most_common)}
         n_features = len(vocab)
 
         if n_features == 0:
@@ -284,9 +280,7 @@ class SemanticMarketClusterer:
     # K-means (from scratch)
     # ------------------------------------------------------------------
 
-    def _kmeans(
-        self, X: np.ndarray, k: int, max_iter: int = 100
-    ) -> np.ndarray:
+    def _kmeans(self, X: np.ndarray, k: int, max_iter: int = 100) -> np.ndarray:
         """Simple k-means clustering.
 
         Parameters
@@ -316,15 +310,7 @@ class SemanticMarketClusterer:
         for c in range(1, k):
             # Distance to nearest existing centroid
             dists = np.array(
-                [
-                    np.min(
-                        [
-                            np.sum((X[i] - centroids[j]) ** 2)
-                            for j in range(c)
-                        ]
-                    )
-                    for i in range(n)
-                ]
+                [np.min([np.sum((X[i] - centroids[j]) ** 2) for j in range(c)]) for i in range(n)]
             )
             total = dists.sum()
             if total == 0:
@@ -374,9 +360,7 @@ class SemanticMarketClusterer:
             return 0.0
         return float(np.dot(a, b) / (norm_a * norm_b))
 
-    def _compute_silhouette(
-        self, X: np.ndarray, labels: np.ndarray
-    ) -> float:
+    def _compute_silhouette(self, X: np.ndarray, labels: np.ndarray) -> float:
         """Simplified silhouette score (mean over all samples).
 
         For each sample *i*:

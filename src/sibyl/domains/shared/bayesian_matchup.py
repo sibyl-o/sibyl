@@ -55,9 +55,7 @@ class BayesianMatchupModel:
     def __init__(self, config: MatchupConfig | None = None) -> None:
         self._config = config or MatchupConfig()
 
-    def predict(
-        self, home: Glicko2Rating, away: Glicko2Rating
-    ) -> MatchupResult:
+    def predict(self, home: Glicko2Rating, away: Glicko2Rating) -> MatchupResult:
         """Predict win probability for home vs away via MC sampling.
 
         Draws N samples from each team's rating posterior, computes
@@ -91,9 +89,7 @@ class BayesianMatchupModel:
             upset_probability=upset_prob,
         )
 
-    def _sample_win_prob(
-        self, home: Glicko2Rating, away: Glicko2Rating, n: int
-    ) -> np.ndarray:
+    def _sample_win_prob(self, home: Glicko2Rating, away: Glicko2Rating, n: int) -> np.ndarray:
         """Draw n rating samples for each team, compute win prob per sample.
 
         home_sample ~ N(home.mu + hfa, home.phi^2)
@@ -122,9 +118,7 @@ class BayesianMatchupModel:
         # Residual phi is small since we already sampled the uncertainty;
         # use sigma (volatility) as residual uncertainty proxy
         residual_phi = math.sqrt(home.sigma**2 + away.sigma**2)
-        g_val = 1.0 / math.sqrt(
-            1.0 + 3.0 * residual_phi**2 / (math.pi**2)
-        )
+        g_val = 1.0 / math.sqrt(1.0 + 3.0 * residual_phi**2 / (math.pi**2))
 
         probs = 1.0 / (1.0 + np.exp(-g_val * diff))
         return probs
@@ -169,10 +163,7 @@ class BayesianMatchupModel:
             Dict with brier_score, mean_predicted, mean_actual, n_games.
         """
         if len(results) != len(outcomes):
-            msg = (
-                f"Length mismatch: {len(results)} results "
-                f"vs {len(outcomes)} outcomes"
-            )
+            msg = f"Length mismatch: {len(results)} results vs {len(outcomes)} outcomes"
             raise ValueError(msg)
 
         if not results:

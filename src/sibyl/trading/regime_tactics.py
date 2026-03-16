@@ -252,8 +252,6 @@ class RegimeExecutionTactics:
         # Overlay character-based adjustment if present
         character = getattr(state, "character", None)
         if character is not None:
-            min_edge, kelly = self.adjust_for_character(
-                min_edge, kelly, character
-            )
+            min_edge, kelly = self.adjust_for_character(min_edge, kelly, character)
 
         return min_edge, max(0.01, kelly)

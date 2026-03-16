@@ -33,7 +33,9 @@ Usage::
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import structlog
@@ -44,6 +46,7 @@ logger = structlog.get_logger(__name__)
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
+
 
 @dataclass(frozen=True)
 class EnsemblePruningConfig:
@@ -70,6 +73,7 @@ class EnsemblePruningConfig:
 # Expert profile (mutable — latency / predictions filled after profiling)
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class ExpertProfile:
     """Profiled metadata for a single ensemble expert."""
@@ -83,6 +87,7 @@ class ExpertProfile:
 # ---------------------------------------------------------------------------
 # Pruning result
 # ---------------------------------------------------------------------------
+
 
 @dataclass
 class PruningResult:
@@ -99,6 +104,7 @@ class PruningResult:
 # ---------------------------------------------------------------------------
 # Main class
 # ---------------------------------------------------------------------------
+
 
 class HardwareAwareEnsemblePruner:
     """Greedy latency-budgeted ensemble pruner.
@@ -195,7 +201,7 @@ class HardwareAwareEnsemblePruner:
 
     def profile_expert(
         self,
-        expert_fn: callable,
+        expert_fn: Callable[..., Any],
         X: np.ndarray,
         name: str,
     ) -> ExpertProfile:
@@ -236,7 +242,7 @@ class HardwareAwareEnsemblePruner:
 
         # Compute accuracy from predictions + y_val if available.
         acc = 0.0
-        if predictions is not None and hasattr(X, '__len__'):
+        if predictions is not None and hasattr(X, "__len__"):
             # predictions are the model's output; accuracy requires labels
             # which profile_expert doesn't have — leave at 0.0.
             # Callers should set accuracy on the returned profile if known.
@@ -308,15 +314,11 @@ class HardwareAwareEnsemblePruner:
 
         # Try majority vote if predictions and labels are present
         if y_val is not None:
-            preds_list = [
-                e.predictions for e in kept if e.predictions is not None
-            ]
+            preds_list = [e.predictions for e in kept if e.predictions is not None]
             if preds_list and len(preds_list) == len(kept):
                 y = np.asarray(y_val).ravel()
                 # Stack predictions and majority-vote
-                stacked = np.column_stack(
-                    [np.asarray(p).ravel() for p in preds_list]
-                )
+                stacked = np.column_stack([np.asarray(p).ravel() for p in preds_list])
                 # Binary classification: threshold at 0.5 then majority
                 binary = (stacked >= 0.5).astype(int)
                 majority = (binary.sum(axis=1) > (len(kept) / 2.0)).astype(int)
