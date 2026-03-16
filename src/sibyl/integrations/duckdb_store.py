@@ -59,7 +59,7 @@ class DuckDBQueryEngine:
 
     def __del__(self) -> None:
         """Safety net: close connection if not already closed."""
-        if not self._closed:
+        if not getattr(self, "_closed", True):
             try:
                 self.close()
             except Exception:
