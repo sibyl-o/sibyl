@@ -36,7 +36,8 @@ class TestConfigLoadErrorHandling:
         result = runner.invoke(app, ["run", "--config", str(bad_config)])
         assert result.exit_code == 1
         assert "Failed to load config" in result.output
-        assert str(bad_config) in result.output
+        # Path may be line-wrapped by Rich console, so check basename
+        assert bad_config.name in result.output
 
     def test_valid_config_no_error_message(self, tmp_path):
         """A valid TOML config proceeds past the config load step.

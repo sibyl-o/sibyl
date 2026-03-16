@@ -6,6 +6,8 @@ from sibyl.architect.cross_domain import CrossDomainCorrelator, _pearson
 from sibyl.architect.knowledge_graph import KnowledgeGraph
 from sibyl.architect.state_collector import DomainSnapshot, SystemSnapshot
 
+_has_duckdb = pytest.importorskip("duckdb") is not None
+
 
 @pytest.fixture
 def kg():
@@ -130,6 +132,7 @@ class TestCrossDomainCorrelator:
         # 5 choose 2 = 10 pairs
         assert len(report["pnl_correlations"]) == 10
 
+    @pytest.mark.skipif(not _has_duckdb, reason="duckdb not installed")
     def test_correlated_pairs_above_threshold(self, correlator, kg):
         """When historical data shows correlation above threshold."""
         snap = _make_snapshot(

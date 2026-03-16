@@ -8,6 +8,8 @@ import pytest
 from sibyl.architect.feedback import _CONFOUNDER_WEIGHTS, FeedbackLoop
 from sibyl.architect.knowledge_graph import KnowledgeGraph
 
+_has_duckdb = pytest.importorskip("duckdb") is not None
+
 
 @pytest.fixture
 def kg():
@@ -31,6 +33,7 @@ class TestConfounderDetection:
         confounders = feedback._detect_confounders(kg, "crypto", start, now)
         assert confounders == []
 
+    @pytest.mark.skipif(not _has_duckdb, reason="duckdb not installed")
     def test_regime_change_detected(self, kg, feedback):
         now = datetime.now(UTC)
         start = now - timedelta(days=7)
@@ -45,6 +48,7 @@ class TestConfounderDetection:
         confounders = feedback._detect_confounders(kg, "crypto", start, now)
         assert any(c["type"] == "regime_change" for c in confounders)
 
+    @pytest.mark.skipif(not _has_duckdb, reason="duckdb not installed")
     def test_multiple_interventions_detected(self, kg, feedback):
         now = datetime.now(UTC)
         start = now - timedelta(days=7)
@@ -141,6 +145,7 @@ class TestEvaluatePending:
         evaluated = feedback.evaluate_pending(kg)
         assert evaluated == 0  # Too recent
 
+    @pytest.mark.skipif(not _has_duckdb, reason="duckdb not installed")
     def test_old_enough_evaluated(self, kg, feedback):
         old = datetime.now(UTC) - timedelta(days=8)
         # Insert old intervention
@@ -188,6 +193,7 @@ class TestGetTrackRecord:
         record = feedback.get_track_record(kg)
         assert record == {}
 
+    @pytest.mark.skipif(not _has_duckdb, reason="duckdb not installed")
     def test_track_record_aggregation(self, kg, feedback):
         # Insert interventions with known outcomes
         for i, outcome in enumerate(["improved", "improved", "worsened"]):
