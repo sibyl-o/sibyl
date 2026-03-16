@@ -6,7 +6,7 @@
 
 **Prediction Market Trading System**
 
-Crypto · Economics · NFL · MLB · NHL · Weather · Equities
+Crypto · Economics · Equities · NFL · MLB · NHL · Weather
 
 </div>
 
