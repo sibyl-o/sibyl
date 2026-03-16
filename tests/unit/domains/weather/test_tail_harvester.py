@@ -93,7 +93,7 @@ class TestEnsembleTailHarvester:
             "ensemble": ensemble,
             "forecast_high_f": 35.0,
         }
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
         return EnsembleTailHarvester(
             config=TailHarvesterConfig(bankroll_cents=100_000),
             registry=registry,
@@ -112,7 +112,7 @@ class TestEnsembleTailHarvester:
         ensemble = _make_ensemble(p10=33.0, p25=34.0, p75=36.0, p90=37.0)
         plugin = MagicMock()
         plugin.get_prediction_context.return_value = {"ensemble": ensemble}
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
         strategy = EnsembleTailHarvester(registry=registry)
         md = _make_market_data()
         signals = await strategy.on_market_data("KXHIGH-26JAN15-CHI-T045", md)
@@ -124,7 +124,7 @@ class TestEnsembleTailHarvester:
         ensemble = _make_ensemble()
         plugin = MagicMock()
         plugin.get_prediction_context.return_value = {"ensemble": ensemble}
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
         strategy = EnsembleTailHarvester(
             config=TailHarvesterConfig(max_market_price_cents=20, bankroll_cents=100_000),
             registry=registry,
@@ -138,7 +138,7 @@ class TestEnsembleTailHarvester:
         registry = _make_registry()
         plugin = MagicMock()
         plugin.get_prediction_context.return_value = {}
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
         strategy = EnsembleTailHarvester(registry=registry)
         md = _make_market_data()
         signals = await strategy.on_market_data("KXHIGH-26JAN15-CHI-T045", md)
@@ -153,7 +153,7 @@ class TestEnsembleTailHarvester:
             "ensemble": ensemble,
             "forecast_high_f": 35.0,
         }
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
         strategy_no_skew = EnsembleTailHarvester(
             config=TailHarvesterConfig(use_skew=False, bankroll_cents=100_000),
             registry=registry,
@@ -176,7 +176,7 @@ class TestEnsembleTailHarvester:
         ensemble = _make_ensemble()
         plugin = MagicMock()
         plugin.get_prediction_context.return_value = {"ensemble": ensemble}
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
         strategy = EnsembleTailHarvester(registry=registry)
         md = _make_market_data()
         signals = await strategy.on_market_data("KXHIGH-26JAN15-CHI-T035", md)
@@ -203,7 +203,7 @@ class TestEnsembleTailHarvester:
         ensemble = _make_ensemble(p10=25.0, p25=30.0, p75=40.0, p90=48.0)
         plugin = MagicMock()
         plugin.get_prediction_context.return_value = {"ensemble": ensemble}
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
         strategy = EnsembleTailHarvester(
             config=TailHarvesterConfig(bankroll_cents=100_000),
             registry=registry,
@@ -265,7 +265,7 @@ class TestEnsembleTailHarvester:
         ensemble = _make_ensemble()
         plugin = MagicMock()
         plugin.get_prediction_context.return_value = {"ensemble": ensemble}
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
         strategy = EnsembleTailHarvester(registry=registry)
         md = _make_market_data()
         signals = await strategy.on_market_data("KXSNOW-26JAN15-CHI-T05", md)
@@ -278,7 +278,7 @@ class TestEnsembleTailHarvester:
         ensemble.temp_high_p90 = None  # Missing p90
         plugin = MagicMock()
         plugin.get_prediction_context.return_value = {"ensemble": ensemble}
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
         strategy = EnsembleTailHarvester(registry=registry)
         md = _make_market_data()
         signals = await strategy.on_market_data("KXHIGH-26JAN15-CHI-T045", md)
@@ -291,7 +291,7 @@ class TestEnsembleTailHarvester:
         ensemble = _make_ensemble(p75=40.0, p90=48.0)
         plugin = MagicMock()
         plugin.get_prediction_context.return_value = {"ensemble": ensemble}
-        registry.get_plugin.return_value = plugin
+        registry.get_plugin_by_name.return_value = plugin
         strategy = EnsembleTailHarvester(
             config=TailHarvesterConfig(min_ensemble_prob=0.40),
             registry=registry,

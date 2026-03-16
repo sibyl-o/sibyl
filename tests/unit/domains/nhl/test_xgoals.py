@@ -21,7 +21,7 @@ def _make_games_df(rows: list[dict]) -> pd.DataFrame:
     """Build a synthetic games DataFrame from a list of row dicts."""
     cols = [
         "game_date", "home_team", "away_team",
-        "home_shots", "away_shots", "home_goals", "away_goals",
+        "home_shots", "away_shots", "home_score", "away_score",
     ]
     for row in rows:
         for c in cols:
@@ -48,8 +48,8 @@ def _generate_season(
             "away_team": away,
             "home_shots": 28 + (i % 7),
             "away_shots": 25 + (i % 5),
-            "home_goals": 2 + (i % 4),
-            "away_goals": 1 + (i % 3),
+            "home_score": 2 + (i % 4),
+            "away_score": 1 + (i % 3),
         })
     return _make_games_df(rows)
 

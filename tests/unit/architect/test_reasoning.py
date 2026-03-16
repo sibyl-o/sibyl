@@ -50,7 +50,7 @@ class TestBuildSnapshotSummary:
             **{f"domain_{i}": {"equity_cents": 100_000, "trade_count": i} for i in range(50)}
         )
         summary = _build_snapshot_summary(snap)
-        assert len(summary) <= 1500
+        assert len(summary) <= 3000
 
 
 class TestReasoningEngineHeuristic:

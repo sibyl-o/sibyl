@@ -39,7 +39,7 @@ def _make_registry(prob: float = 0.65, lead_days: int = 2) -> MagicMock:
         "forecast_high_f": 35.0,
         "forecast_low_f": 20.0,
     }
-    registry.get_plugin.return_value = plugin
+    registry.get_plugin_by_name.return_value = plugin
     return registry
 
 

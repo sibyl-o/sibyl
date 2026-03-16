@@ -49,7 +49,7 @@ def _make_registry(
         "forecast_low_f": 20.0,
         "hrrr": hrrr_data,
     }
-    registry.get_plugin.return_value = plugin
+    registry.get_plugin_by_name.return_value = plugin
     return registry
 
 
@@ -87,7 +87,7 @@ class TestHRRROverrideStrategy:
     async def test_no_hrrr_data_passthrough(self) -> None:
         """Without HRRR data, no signal."""
         registry = _make_registry(hrrr_high=None)
-        registry.get_plugin.return_value.get_prediction_context.return_value = {
+        registry.get_plugin_by_name.return_value.get_prediction_context.return_value = {
             "forecast_high_f": 35.0,
             "forecast_low_f": 20.0,
         }
@@ -157,7 +157,7 @@ class TestHRRROverrideStrategy:
         hrrr_data = MagicMock()
         hrrr_data.forecast_high_f = 42.0
         hrrr_data.forecast_low_f = 15.0
-        registry.get_plugin.return_value.get_prediction_context.return_value = {
+        registry.get_plugin_by_name.return_value.get_prediction_context.return_value = {
             "forecast_high_f": 35.0,
             "forecast_low_f": 22.0,
             "hrrr": hrrr_data,
