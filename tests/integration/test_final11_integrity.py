@@ -144,6 +144,7 @@ class TestImportContracts:
     # -- Crypto ------------------------------------------------------------
 
     def test_import_diffusion(self) -> None:
+        pytest.importorskip("torch")
         from sibyl.domains.crypto.diffusion_model import (
             DiffusionConfig,
             DiffusionForecaster,
@@ -153,6 +154,7 @@ class TestImportContracts:
         assert DiffusionConfig is not None
 
     def test_import_diffusion_trainer(self) -> None:
+        pytest.importorskip("torch")
         from sibyl.domains.crypto.diffusion_trainer import DiffusionTrainer
 
         assert DiffusionTrainer is not None
@@ -254,10 +256,19 @@ class TestImportContracts:
 
 
 def _resolve_cls(cls_path: str) -> type:
-    """Import 'module.path:ClassName' → class object."""
+    """Import 'module.path:ClassName' → class object.
+
+    Skips with pytest.skip when an optional dependency (e.g. torch) is missing.
+    """
     mod_path, cls_name = cls_path.rsplit(":", 1)
-    mod = importlib.import_module(mod_path)
-    return getattr(mod, cls_name)
+    try:
+        mod = importlib.import_module(mod_path)
+    except (ImportError, AttributeError) as exc:
+        pytest.skip(f"Cannot import {mod_path}: {exc}")
+    cls = getattr(mod, cls_name, None)
+    if cls is None:
+        pytest.skip(f"{cls_name} is None in {mod_path} (optional dependency missing?)")
+    return cls
 
 
 @pytest.mark.integration

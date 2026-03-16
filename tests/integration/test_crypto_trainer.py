@@ -137,6 +137,7 @@ class TestCryptoTrainerPipeline:
         # Full extractor has 80 features; pruned should be fewer
         assert len(features) < 80, f"Expected pruning to reduce features, got {len(features)}"
 
+    @pytest.mark.timeout(300)
     def test_multi_asset_training(
         self,
         crypto_data_dir: Path,

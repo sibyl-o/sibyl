@@ -267,8 +267,9 @@ class TestFullSubscriberWiring:
 
         # Expect: PerModelTracker + BayesianRefitTrigger(crypto)
         # + EloRefitTrigger(nfl) + CalibrationDriftDetector
-        assert bus.subscriber_count == 4
-        assert len(subscribers) == 4
+        # + SignalCorrelationMonitor
+        assert bus.subscriber_count == 5
+        assert len(subscribers) == 5
 
         # Publish an event — should reach all without error
         event = make_settlement_event(domain="crypto")
