@@ -369,7 +369,7 @@ class TabNetModel:
             output, _, _ = self._encoder(X_t)
             logits = self._head(output)
             probs = torch.sigmoid(logits).squeeze(-1)
-        return probs.numpy()
+        return np.asarray(probs.numpy())
 
     def feature_importance(self, X: np.ndarray) -> np.ndarray:
         """Compute per-sample feature importance from attention masks.

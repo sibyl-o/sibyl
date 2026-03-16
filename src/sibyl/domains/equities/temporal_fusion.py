@@ -461,7 +461,7 @@ class EquitiesTFTModel:
             t = torch.nan_to_num(t, nan=0.0)
             weights = self._net.get_attention_weights(s, t).cpu().numpy()
 
-        return weights
+        return np.asarray(weights)
 
     def save(self, path: str) -> None:
         """Save model weights and config to *path* directory."""

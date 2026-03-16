@@ -720,7 +720,7 @@ class GNNMatchupModel:
             logits = self._classifier(h).squeeze(-1)  # type: ignore[misc]
             probs = torch.sigmoid(logits).cpu().numpy()
 
-        return probs
+        return np.asarray(probs)
 
     # ------------------------------------------------------------------
     # Persistence

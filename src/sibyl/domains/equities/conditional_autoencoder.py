@@ -357,7 +357,7 @@ class ConditionalAutoencoder:
             predicted = torch.einsum("tnk,tk->tn", betas, factors)
 
         result = predicted.cpu().numpy()
-        return result[0] if single else result
+        return np.asarray(result[0]) if single else np.asarray(result)
 
     def extract_factors(self, returns: np.ndarray) -> np.ndarray:
         """Extract latent factors from a cross-section of returns.
