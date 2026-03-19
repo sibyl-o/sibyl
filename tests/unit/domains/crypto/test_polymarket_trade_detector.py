@@ -123,7 +123,7 @@ class TestWSEventHandling:
         detector._market_leaders = {"tok1": {"0xabc"}}
         detector._leaders = {"0xabc": _make_profile()}
         # Will fail the HTTP call (no server), but should increment counter
-        signals = await detector.handle_ws_trade_event("tok1")
+        await detector.handle_ws_trade_event("tok1")
         assert detector.ws_events_received == 1
 
 

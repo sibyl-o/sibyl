@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -14,8 +12,8 @@ from sibyl.domains.crypto.polymarket_wallet_monitor import (
     LeaderProfile,
     LeaderSignal,
     PolymarketWalletMonitor,
-    TradeEvent,
     TrackedPosition,
+    TradeEvent,
     WalletMonitorConfig,
     classify_bucket,
     compute_convergence,
