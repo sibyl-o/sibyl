@@ -15,9 +15,7 @@ def matcher() -> UniversalContractMatcher:
     return UniversalContractMatcher(similarity_threshold=0.85)
 
 
-def _kalshi(
-    ticker: str, title: str = "", price: int = 50
-) -> list[dict]:
+def _kalshi(ticker: str, title: str = "", price: int = 50) -> list[dict]:
     """Helper to build a single-item kalshi market list."""
     return [{"ticker": ticker, "title": title, "yes_price_cents": price}]
 
@@ -105,9 +103,7 @@ class TestFuzzyMatching:
             "2028 presidential election winner prediction market",
             55,
         )
-        match = matcher.match_fuzzy(
-            "Presidential election 2028 winner prediction", kalshi
-        )
+        match = matcher.match_fuzzy("Presidential election 2028 winner prediction", kalshi)
         assert match is not None
 
     def test_below_threshold(self, matcher: UniversalContractMatcher) -> None:
@@ -131,9 +127,7 @@ class TestFuzzyMatching:
 
 class TestFindMatches:
     @pytest.mark.asyncio
-    async def test_economics_domain(
-        self, matcher: UniversalContractMatcher
-    ) -> None:
+    async def test_economics_domain(self, matcher: UniversalContractMatcher) -> None:
         kalshi = _kalshi("KXCPI-26MAR", "CPI data", 45)
         match = await matcher.find_matches(
             token_id="poly_tok",
@@ -146,9 +140,7 @@ class TestFindMatches:
         assert match.match_method == "regex"
 
     @pytest.mark.asyncio
-    async def test_general_domain_fuzzy(
-        self, matcher: UniversalContractMatcher
-    ) -> None:
+    async def test_general_domain_fuzzy(self, matcher: UniversalContractMatcher) -> None:
         matcher._similarity_threshold = 0.5
         kalshi = _kalshi("ENT-1", "Oscar best picture winner 2027", 40)
         match = await matcher.find_matches(
@@ -161,9 +153,7 @@ class TestFindMatches:
         assert match is None or match.polymarket_token_id == "poly_tok"
 
     @pytest.mark.asyncio
-    async def test_no_kalshi_markets(
-        self, matcher: UniversalContractMatcher
-    ) -> None:
+    async def test_no_kalshi_markets(self, matcher: UniversalContractMatcher) -> None:
         match = await matcher.find_matches(
             token_id="poly_tok",
             market_title="Bitcoin above $100K",
@@ -173,9 +163,7 @@ class TestFindMatches:
         assert match is None
 
     @pytest.mark.asyncio
-    async def test_crypto_falls_through_to_fuzzy(
-        self, matcher: UniversalContractMatcher
-    ) -> None:
+    async def test_crypto_falls_through_to_fuzzy(self, matcher: UniversalContractMatcher) -> None:
         """Crypto domain tries regex first, then fuzzy."""
         kalshi = _kalshi("KXBTC-SPECIAL", "Some random title", 50)
         match = await matcher.find_matches(

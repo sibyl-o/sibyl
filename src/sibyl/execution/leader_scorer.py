@@ -176,9 +176,7 @@ class LeaderScorer:
                 self._scores.pop(record.wallet, None)
         return updated
 
-    def _wallet_records(
-        self, wallet: str, days: int | None = None
-    ) -> list[LeaderTradeRecord]:
+    def _wallet_records(self, wallet: str, days: int | None = None) -> list[LeaderTradeRecord]:
         """Get records for a wallet, optionally filtered to last N days."""
         cutoff = datetime.now(UTC) - timedelta(days=days) if days else None
         return [

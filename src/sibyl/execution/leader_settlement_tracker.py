@@ -184,9 +184,7 @@ class LeaderSettlementTracker:
             else:
                 win = not event.outcome
 
-            belief = self._beliefs.setdefault(
-                record.leader_wallet, BayesianLeaderBelief()
-            )
+            belief = self._beliefs.setdefault(record.leader_wallet, BayesianLeaderBelief())
             belief.update(win)
 
             logger.debug(

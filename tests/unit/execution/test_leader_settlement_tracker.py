@@ -104,9 +104,7 @@ class TestBayesianBelief:
 
 
 class TestTrackAndSettle:
-    def test_track_copy_trade(
-        self, tracker: LeaderSettlementTracker, scorer: LeaderScorer
-    ) -> None:
+    def test_track_copy_trade(self, tracker: LeaderSettlementTracker, scorer: LeaderScorer) -> None:
         record = _make_copy_record()
         tracker.track_copy_trade(record)
         assert tracker.pending_count == 1
@@ -125,9 +123,7 @@ class TestTrackAndSettle:
         assert scorer._records[0].outcome is True
         assert scorer._records[0].pnl_cents is not None
 
-    def test_settlement_updates_belief(
-        self, tracker: LeaderSettlementTracker
-    ) -> None:
+    def test_settlement_updates_belief(self, tracker: LeaderSettlementTracker) -> None:
         record = _make_copy_record(side="BUY")
         tracker.track_copy_trade(record)
 
@@ -148,9 +144,7 @@ class TestTrackAndSettle:
         belief = tracker.get_belief("0xabc")
         assert belief.mean < 0.5  # loss
 
-    def test_pending_cleared_after_settlement(
-        self, tracker: LeaderSettlementTracker
-    ) -> None:
+    def test_pending_cleared_after_settlement(self, tracker: LeaderSettlementTracker) -> None:
         record = _make_copy_record()
         tracker.track_copy_trade(record)
         assert tracker.pending_count == 1
@@ -159,9 +153,7 @@ class TestTrackAndSettle:
         tracker.on_settlement(event)
         assert tracker.pending_count == 0
 
-    def test_unrelated_settlement(
-        self, tracker: LeaderSettlementTracker
-    ) -> None:
+    def test_unrelated_settlement(self, tracker: LeaderSettlementTracker) -> None:
         record = _make_copy_record(token_id="tok1")
         tracker.track_copy_trade(record)
 
@@ -177,9 +169,7 @@ class TestTrackAndSettle:
 
 
 class TestSettlementBusIntegration:
-    def test_bus_subscribe_and_publish(
-        self, tracker: LeaderSettlementTracker
-    ) -> None:
+    def test_bus_subscribe_and_publish(self, tracker: LeaderSettlementTracker) -> None:
         bus = SettlementBus()
         bus.subscribe(tracker)
         assert bus.subscriber_count == 1
@@ -198,9 +188,7 @@ class TestSettlementBusIntegration:
 
 
 class TestPersistence:
-    def test_jsonl_append(
-        self, tracker: LeaderSettlementTracker, tmp_path: Path
-    ) -> None:
+    def test_jsonl_append(self, tracker: LeaderSettlementTracker, tmp_path: Path) -> None:
         record = _make_copy_record()
         tracker.track_copy_trade(record)
 
@@ -212,9 +200,7 @@ class TestPersistence:
         assert data["token_id"] == "tok1"
         assert data["domain"] == "crypto"
 
-    def test_jsonl_multiple_appends(
-        self, tracker: LeaderSettlementTracker, tmp_path: Path
-    ) -> None:
+    def test_jsonl_multiple_appends(self, tracker: LeaderSettlementTracker, tmp_path: Path) -> None:
         tracker.track_copy_trade(_make_copy_record(token_id="tok1"))
         tracker.track_copy_trade(_make_copy_record(token_id="tok2"))
 
@@ -250,9 +236,7 @@ class TestTrackerStats:
         assert tracker.settlement_count == 0
         assert tracker.tracked_leaders == 0
 
-    def test_tracked_leaders_count(
-        self, tracker: LeaderSettlementTracker
-    ) -> None:
+    def test_tracked_leaders_count(self, tracker: LeaderSettlementTracker) -> None:
         tracker.track_copy_trade(_make_copy_record(wallet="0x1"))
         tracker.track_copy_trade(_make_copy_record(wallet="0x2"))
 

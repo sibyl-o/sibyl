@@ -321,9 +321,7 @@ class PolymarketWalletMonitor:
                     )
                     data = await self._get(url)
                 except (httpx.HTTPError, Exception) as e:
-                    logger.warning(
-                        "Leaderboard fetch failed (%s offset %d): %s", period, offset, e
-                    )
+                    logger.warning("Leaderboard fetch failed (%s offset %d): %s", period, offset, e)
                     break
 
                 entries = data if isinstance(data, list) else data.get("data", [])

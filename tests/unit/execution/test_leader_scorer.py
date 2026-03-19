@@ -147,13 +147,9 @@ class TestWinRate:
 
     def test_90d_vs_30d_window(self, scorer: LeaderScorer) -> None:
         # Old trade (45 days ago) — only in 90d window
-        scorer.record_trade(
-            _make_record(token_id="old", outcome=True, pnl_cents=50, days_ago=45)
-        )
+        scorer.record_trade(_make_record(token_id="old", outcome=True, pnl_cents=50, days_ago=45))
         # Recent trade (5 days ago) — in both windows
-        scorer.record_trade(
-            _make_record(token_id="new", outcome=False, pnl_cents=-50, days_ago=5)
-        )
+        scorer.record_trade(_make_record(token_id="new", outcome=False, pnl_cents=-50, days_ago=5))
         quality = scorer.score("0xabc")
         assert quality.win_rate_30d == 0.0  # only the loss
         assert quality.win_rate_90d == 0.5  # 1 win, 1 loss
@@ -275,9 +271,7 @@ class TestAlphaDecay:
             outcome = i >= 3  # first 3 lose, last 3 win
             pnl = 50 if outcome else -50
             scorer.record_trade(
-                _make_record(
-                    token_id=f"t{i}", outcome=outcome, pnl_cents=pnl, days_ago=20 - i * 3
-                )
+                _make_record(token_id=f"t{i}", outcome=outcome, pnl_cents=pnl, days_ago=20 - i * 3)
             )
         quality = scorer.score("0xabc")
         assert quality.alpha_decay_slope > 0  # improving
