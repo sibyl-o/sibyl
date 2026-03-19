@@ -175,6 +175,7 @@ val exchange_of : instrument -> exchange option
 val expiry_date_of : instrument -> Date.t option
 val is_derivative : instrument -> bool
 val instrument_to_string : instrument -> string
+val exchange_of_string : string -> exchange
 val side_sign : side -> int
 val opposite_side : side -> side
 val mid_price_cents : orderbook -> int option

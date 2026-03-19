@@ -224,6 +224,14 @@ let instrument_to_string = function
     sprintf "%s-%s" f.underlying exp
   | Binary b -> sprintf "BINARY:%s/%s" b.domain b.contract_id
 
+let exchange_of_string = function
+  | "kalshi" -> Kalshi
+  | "polymarket" -> Polymarket
+  | "deribit" -> Deribit
+  | "ibkr" -> IBKR
+  | "alpaca" -> Alpaca
+  | _ -> Polymarket
+
 let side_sign = function
   | Buy -> 1
   | Sell -> -1

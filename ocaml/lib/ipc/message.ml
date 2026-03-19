@@ -165,6 +165,8 @@ type leader_signal =
   ; convergence_count : int       (** how many tracked leaders are in this position *)
   ; time_to_resolution_hours : float  (** hours until market resolves, -1 if unknown *)
   ; detected_at : string          (** ISO 8601 UTC *)
+  ; domain : string               [@default "general"]  (** classified domain *)
+  ; source_exchange : string      [@default "polymarket"]  (** where the leader traded *)
   }
 [@@deriving yojson]
 
@@ -179,6 +181,8 @@ type leader_exit =
   ; exit_size : int
   ; convergence_exit_count : int  (** how many leaders exited same market *)
   ; detected_at : string
+  ; domain : string               [@default "general"]  (** classified domain *)
+  ; source_exchange : string      [@default "polymarket"]  (** where the leader traded *)
   }
 [@@deriving yojson]
 

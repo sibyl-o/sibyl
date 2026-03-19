@@ -100,11 +100,13 @@ let signal_of_leader_signal (config : config) (ls : Sibyl_ipc.Message.leader_sig
       in
       if quantity <= 0 then None
       else
+        let domain = if String.is_empty ls.domain then "general" else ls.domain in
+        let exchange = exchange_of_string ls.source_exchange in
         let instrument =
           Binary
             { contract_id = ls.token_id
-            ; domain = "crypto"
-            ; exchange = Polymarket
+            ; domain
+            ; exchange
             }
         in
         Some
@@ -113,9 +115,9 @@ let signal_of_leader_signal (config : config) (ls : Sibyl_ipc.Message.leader_sig
           ; price_cents = entry_price_cents
           ; quantity
           ; reason =
-              sprintf "copy_trade leader=%s rank=%d roi=%.2f conv=%d kelly=%.3f bucket=%s"
+              sprintf "copy_trade leader=%s rank=%d roi=%.2f conv=%d kelly=%.3f bucket=%s domain=%s"
                 ls.leader_name ls.leader_rank ls.leader_roi
-                ls.convergence_count f ls.leader_bucket
+                ls.convergence_count f ls.leader_bucket domain
           }
 
 (** Convert a leader exit into a sell signal. *)
@@ -128,11 +130,13 @@ let signal_of_leader_exit (ls : Sibyl_ipc.Message.leader_exit)
     let price_cents = ls.exit_price_cents in
     if price_cents <= 0 || price_cents >= 100 then None
     else
+      let domain = if String.is_empty ls.domain then "general" else ls.domain in
+      let exchange = exchange_of_string ls.source_exchange in
       let instrument =
         Binary
           { contract_id = ls.token_id
-          ; domain = "crypto"
-          ; exchange = Polymarket
+          ; domain
+          ; exchange
           }
       in
       Some
@@ -141,8 +145,8 @@ let signal_of_leader_exit (ls : Sibyl_ipc.Message.leader_exit)
         ; price_cents
         ; quantity = qty
         ; reason =
-            sprintf "copy_exit leader=%s conv_exit=%d"
-              ls.leader_name ls.convergence_exit_count
+            sprintf "copy_exit leader=%s conv_exit=%d domain=%s"
+              ls.leader_name ls.convergence_exit_count domain
         }
 
 (** Create a CopyTrader strategy instance.

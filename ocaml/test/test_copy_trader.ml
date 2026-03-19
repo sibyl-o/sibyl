@@ -31,6 +31,8 @@ let make_leader_signal
     ?(convergence_count = 3)
     ?(time_to_resolution_hours = 480.0)
     ?(detected_at = "")
+    ?(domain = "general")
+    ?(source_exchange = "polymarket")
     ()
   : Sibyl_ipc.Message.leader_signal =
   let detected_at = if String.is_empty detected_at then now_iso () else detected_at in
@@ -38,6 +40,7 @@ let make_leader_signal
   ; token_id; market_title; side; leader_price_cents; leader_size
   ; current_yes_bid; current_yes_ask; leader_confidence
   ; convergence_count; time_to_resolution_hours; detected_at
+  ; domain; source_exchange
   }
 
 let make_leader_exit
@@ -50,11 +53,14 @@ let make_leader_exit
     ?(exit_size = 5000)
     ?(convergence_exit_count = 2)
     ?(detected_at = "")
+    ?(domain = "general")
+    ?(source_exchange = "polymarket")
     ()
   : Sibyl_ipc.Message.leader_exit =
   let detected_at = if String.is_empty detected_at then now_iso () else detected_at in
   { leader_wallet; leader_name; token_id; market_title
   ; exit_side; exit_price_cents; exit_size; convergence_exit_count; detected_at
+  ; domain; source_exchange
   }
 
 let write_leader_signals bridge ?(exits = []) signals =

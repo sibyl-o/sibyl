@@ -117,6 +117,8 @@ class LeaderSignal:
     convergence_count: int
     time_to_resolution_hours: float
     detected_at: str
+    domain: str = "general"
+    source_exchange: str = "polymarket"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -136,6 +138,8 @@ class LeaderSignal:
             "convergence_count": self.convergence_count,
             "time_to_resolution_hours": self.time_to_resolution_hours,
             "detected_at": self.detected_at,
+            "domain": self.domain,
+            "source_exchange": self.source_exchange,
         }
 
 
@@ -152,6 +156,8 @@ class LeaderExit:
     exit_size: int
     convergence_exit_count: int
     detected_at: str
+    domain: str = "general"
+    source_exchange: str = "polymarket"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -164,6 +170,8 @@ class LeaderExit:
             "exit_size": self.exit_size,
             "convergence_exit_count": self.convergence_exit_count,
             "detected_at": self.detected_at,
+            "domain": self.domain,
+            "source_exchange": self.source_exchange,
         }
 
 
@@ -254,6 +262,10 @@ class PolymarketWalletMonitor:
         config: WalletMonitorConfig | None = None,
         client: httpx.AsyncClient | None = None,
     ):
+        from sibyl.domains.shared.polymarket_domain_classifier import (
+            PolymarketDomainClassifier,
+        )
+
         self.config = config or WalletMonitorConfig()
         self._client = client
         self._owns_client = client is None
@@ -266,6 +278,7 @@ class PolymarketWalletMonitor:
         self._last_seen_trade: dict[str, str] = {}  # wallet -> last trade timestamp
         self._seen_trade_ids: set[str] = set()
         self._semaphore = asyncio.Semaphore(self.config.max_concurrent_requests)
+        self._classifier = PolymarketDomainClassifier()
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -283,54 +296,67 @@ class PolymarketWalletMonitor:
             return resp.json()
 
     async def refresh_leaderboard(self) -> int:
-        """Pull top N from leaderboard API, classify into buckets.
+        """Pull top N from leaderboard API across multiple time periods.
+
+        Queries ALL, 30D, and 90D periods. Merges results: keeps best
+        rank across periods to find leaders who are hot *right now* (30D),
+        not just historically profitable.
 
         Returns number of leaders loaded.
         """
         new_leaders: dict[str, LeaderProfile] = {}
-        rank = 1
 
-        for offset in range(0, self.config.track_top_n, self.config.batch_size):
-            limit = min(
-                self.config.batch_size,
-                self.config.track_top_n - offset,
-            )
-            try:
-                url = (
-                    f"{POLYMARKET_DATA_API}/v1/leaderboard"
-                    f"?category=OVERALL&timePeriod=ALL&orderBy=PNL"
-                    f"&limit={limit}&offset={offset}"
+        for period in ("ALL", "30D", "90D"):
+            rank = 1
+            for offset in range(0, self.config.track_top_n, self.config.batch_size):
+                limit = min(
+                    self.config.batch_size,
+                    self.config.track_top_n - offset,
                 )
-                data = await self._get(url)
-            except (httpx.HTTPError, Exception) as e:
-                logger.warning("Leaderboard fetch failed at offset %d: %s", offset, e)
-                break
+                try:
+                    url = (
+                        f"{POLYMARKET_DATA_API}/v1/leaderboard"
+                        f"?category=OVERALL&timePeriod={period}&orderBy=PNL"
+                        f"&limit={limit}&offset={offset}"
+                    )
+                    data = await self._get(url)
+                except (httpx.HTTPError, Exception) as e:
+                    logger.warning(
+                        "Leaderboard fetch failed (%s offset %d): %s", period, offset, e
+                    )
+                    break
 
-            entries = data if isinstance(data, list) else data.get("data", [])
-            for entry in entries:
-                wallet = entry.get("userAddress", entry.get("address", ""))
-                if not wallet:
-                    continue
-                pnl = float(entry.get("pnl", 0))
-                volume = float(entry.get("volume", 0))
-                name = entry.get("username") or wallet[:10]
-                profile = LeaderProfile(
-                    wallet=wallet,
-                    name=name,
-                    rank=rank,
-                    pnl=pnl,
-                    volume=volume,
-                    roi=pnl / volume if volume > 0 else 0,
-                    bucket=classify_bucket(pnl, volume),
-                    markets_traded=int(entry.get("marketsTraded", 0)),
-                )
-                new_leaders[wallet] = profile
-                rank += 1
+                entries = data if isinstance(data, list) else data.get("data", [])
+                for entry in entries:
+                    wallet = entry.get("userAddress", entry.get("address", ""))
+                    if not wallet:
+                        continue
+                    pnl = float(entry.get("pnl", 0))
+                    volume = float(entry.get("volume", 0))
+                    name = entry.get("username") or wallet[:10]
+
+                    existing = new_leaders.get(wallet)
+                    if existing is None or rank < existing.rank:
+                        # Keep best rank across periods
+                        new_leaders[wallet] = LeaderProfile(
+                            wallet=wallet,
+                            name=name,
+                            rank=rank,
+                            pnl=pnl,
+                            volume=volume,
+                            roi=pnl / volume if volume > 0 else 0,
+                            bucket=classify_bucket(pnl, volume),
+                            markets_traded=int(entry.get("marketsTraded", 0)),
+                        )
+                    rank += 1
 
         if new_leaders:
             self.leaders = new_leaders
             self._last_leaderboard_refresh = time.monotonic()
-            logger.info("Refreshed leaderboard: %d leaders tracked", len(self.leaders))
+            logger.info(
+                "Refreshed leaderboard: %d leaders tracked (multi-period merge)",
+                len(self.leaders),
+            )
 
         return len(self.leaders)
 
@@ -406,6 +432,10 @@ class PolymarketWalletMonitor:
         size = int(float(trade.get("size", 0)))
         price_cents = int(float(trade.get("avgPrice", trade.get("price", 0))) * 100)
         market_title = trade.get("title", trade.get("market_title", ""))
+        market_slug = trade.get("market_slug", trade.get("slug", ""))
+
+        # Classify domain from market title/slug
+        domain = self._classifier.classify(market_title, market_slug)
 
         # Estimate confidence from position size relative to volume
         confidence = min(1.0, max(0.01, profile.roi + 0.5))
@@ -429,6 +459,8 @@ class PolymarketWalletMonitor:
             convergence_count=0,
             time_to_resolution_hours=-1.0,
             detected_at=now_str,
+            domain=domain,
+            source_exchange="polymarket",
         )
 
     def _build_leader_exit(
@@ -443,6 +475,7 @@ class PolymarketWalletMonitor:
         exit_side = "SELL" if prev_side == "BUY" else "BUY"
         prev_price = exit_data.get("prev_price_cents", 50)
         prev_size = exit_data.get("prev_size", 0)
+        domain = exit_data.get("domain", "general")
 
         now_str = datetime.now(UTC).isoformat()
 
@@ -456,6 +489,8 @@ class PolymarketWalletMonitor:
             exit_size=prev_size,
             convergence_exit_count=0,
             detected_at=now_str,
+            domain=domain,
+            source_exchange="polymarket",
         )
 
     def _get_priority_wallets(self) -> list[tuple[str, LeaderProfile]]:
