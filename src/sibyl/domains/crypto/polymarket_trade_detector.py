@@ -21,6 +21,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from sibyl.domains.crypto.polymarket_wallet_monitor import (
     LeaderProfile,
@@ -72,9 +73,9 @@ class PolymarketTradeDetector:
         # wallet -> last trade timestamp
         self._last_seen_trade: dict[str, str] = {}
 
-        self._ws = None
+        self._ws: Any = None
         self._running = False
-        self._client = None
+        self._client: Any = None
         self._semaphore = asyncio.Semaphore(self.config.max_concurrent_confirms)
 
         # Stats
@@ -221,7 +222,7 @@ class PolymarketTradeDetector:
 
         signals: list[LeaderSignal] = []
         for wallet, result in zip(candidates, results, strict=False):
-            if isinstance(result, Exception):
+            if isinstance(result, BaseException):
                 continue
             profile = self._leaders.get(wallet)
             if not profile:

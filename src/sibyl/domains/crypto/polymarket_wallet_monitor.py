@@ -517,7 +517,7 @@ class PolymarketWalletMonitor:
         all_signals: list[LeaderSignal] = []
         all_exits: list[LeaderExit] = []
         for result in results:
-            if isinstance(result, Exception):
+            if isinstance(result, BaseException):
                 logger.debug("Wallet poll failed: %s", result)
                 continue
             sigs, exs = result
@@ -612,7 +612,7 @@ class PolymarketWalletMonitor:
 
         all_signals: list[LeaderSignal] = []
         for result in results:
-            if isinstance(result, Exception):
+            if isinstance(result, BaseException):
                 logger.debug("Trade poll failed: %s", result)
                 continue
             sigs, _events = result

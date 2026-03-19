@@ -276,13 +276,7 @@ class CopyTradeExecutor:
         import tempfile
         from pathlib import Path
 
-        try:
-            from sibyl.domains.crypto.polymarket_wallet_monitor import _json_dumps_pretty
-        except ImportError:
-            import json
-
-            def _json_dumps_pretty(obj):
-                return json.dumps(obj, indent=2).encode()
+        from sibyl.domains.crypto.polymarket_wallet_monitor import _json_dumps_pretty
 
         ipc_dir = Path(self.config.ipc_dir)
         ipc_dir.mkdir(parents=True, exist_ok=True)
