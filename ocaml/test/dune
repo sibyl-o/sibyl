@@ -78,7 +78,8 @@
   test_mm_calibration
   test_combinator
   test_exotic
-  test_effects_handler)
+  test_effects_handler
+  test_copy_trader)
  (libraries
   alcotest
   core

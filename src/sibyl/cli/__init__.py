@@ -5606,6 +5606,139 @@ def architect(
         raise typer.Exit(1)
 
 
+# ── Copy trader subcommands ──────────────────────────────────────────
+
+copy_app = typer.Typer(help="Copy trader: monitor top Polymarket wallets and mirror trades.")
+app.add_typer(copy_app, name="copy")
+
+
+@copy_app.command()
+def monitor(
+    top_n: int = typer.Option(200, help="Track top N wallets"),
+    poll: float = typer.Option(30.0, help="Poll interval in seconds"),
+    ipc_dir: str = typer.Option("/tmp/sibyl-dx", help="IPC directory"),
+) -> None:
+    """Run wallet monitor — polls Polymarket, writes IPC signals."""
+    import asyncio as _asyncio
+
+    from sibyl.domains.crypto.polymarket_wallet_monitor import (
+        PolymarketWalletMonitor,
+        WalletMonitorConfig,
+    )
+
+    cfg = WalletMonitorConfig(
+        track_top_n=top_n,
+        poll_interval_s=poll,
+        ipc_dir=ipc_dir,
+    )
+    mon = PolymarketWalletMonitor(config=cfg)
+    console.print(f"[green]Starting copy trader monitor[/] — tracking top {top_n}")
+    try:
+        _asyncio.run(mon.run())
+    except KeyboardInterrupt:
+        console.print("[yellow]Monitor stopped.[/]")
+
+
+@copy_app.command()
+def leaders(
+    top_n: int = typer.Option(200, help="Track top N wallets"),
+) -> None:
+    """Show tracked leaders and their stats."""
+    import asyncio as _asyncio
+
+    from sibyl.domains.crypto.polymarket_wallet_monitor import (
+        PolymarketWalletMonitor,
+        WalletMonitorConfig,
+    )
+
+    async def _fetch() -> PolymarketWalletMonitor:
+        cfg = WalletMonitorConfig(track_top_n=top_n)
+        mon = PolymarketWalletMonitor(config=cfg)
+        await mon.refresh_leaderboard()
+        return mon
+
+    mon = _asyncio.run(_fetch())
+
+    tbl = Table(title=f"Top {len(mon.leaders)} Polymarket Leaders")
+    tbl.add_column("Rank", justify="right")
+    tbl.add_column("Name")
+    tbl.add_column("PnL", justify="right")
+    tbl.add_column("ROI", justify="right")
+    tbl.add_column("Bucket")
+    tbl.add_column("Wallet")
+
+    for profile in sorted(mon.leaders.values(), key=lambda p: p.rank):
+        tbl.add_row(
+            str(profile.rank),
+            profile.name,
+            f"${profile.pnl:,.0f}",
+            f"{profile.roi:.1%}",
+            profile.bucket,
+            profile.wallet[:10] + "...",
+        )
+
+    console.print(tbl)
+
+
+@copy_app.command()
+def signals(
+    ipc_dir: str = typer.Option("/tmp/sibyl-dx", help="IPC directory"),
+) -> None:
+    """Show current leader signals from IPC."""
+    ipc_path = Path(ipc_dir) / "leader_signals.json"
+    if not ipc_path.exists():
+        console.print("[yellow]No leader signals file found.[/]")
+        raise typer.Exit(0)
+
+    data = json.loads(ipc_path.read_text())
+    sigs = data.get("signals", [])
+    exits = data.get("exits", [])
+
+    console.print(
+        f"[bold]Cycle {data.get('scan_cycle', '?')}[/] — "
+        f"{data.get('leaders_tracked', '?')} tracked, "
+        f"{data.get('leaders_active', '?')} active"
+    )
+
+    if sigs:
+        tbl = Table(title=f"{len(sigs)} Leader Signals")
+        tbl.add_column("Leader")
+        tbl.add_column("Bucket")
+        tbl.add_column("Side")
+        tbl.add_column("Price", justify="right")
+        tbl.add_column("Conv", justify="right")
+        tbl.add_column("Market")
+        for s in sigs:
+            tbl.add_row(
+                s.get("leader_name", "?"),
+                s.get("leader_bucket", "?"),
+                s.get("side", "?"),
+                f"{s.get('leader_price_cents', 0)}¢",
+                str(s.get("convergence_count", 0)),
+                s.get("market_title", "")[:50],
+            )
+        console.print(tbl)
+    else:
+        console.print("[dim]No entry signals.[/]")
+
+    if exits:
+        tbl2 = Table(title=f"{len(exits)} Leader Exits")
+        tbl2.add_column("Leader")
+        tbl2.add_column("Side")
+        tbl2.add_column("Price", justify="right")
+        tbl2.add_column("Conv Exit", justify="right")
+        tbl2.add_column("Token")
+        for e in exits:
+            tbl2.add_row(
+                e.get("leader_name", "?"),
+                e.get("exit_side", "?"),
+                f"{e.get('exit_price_cents', 0)}¢",
+                str(e.get("convergence_exit_count", 0)),
+                e.get("token_id", "")[:20],
+            )
+        console.print(tbl2)
+
+
 @app.command()
 def version() -> None:
     """Show version information."""

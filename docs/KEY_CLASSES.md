@@ -359,3 +359,10 @@
 ### OCaml Extensions
 - `Exotic` module (`ocaml/lib/pricing/exotic.ml`) — exotic option pricing: barrier, Asian, lookback, digital options
 - `Combinator` module (`ocaml/lib/contract/combinator.ml`) — contract combinator algebra: composable payoff structures
+
+### Copy Trader (OCaml + Python)
+- `Copy_trader` (`ocaml/lib/trading/copy_trader.ml`) — OCaml strategy: reads leader signals from IPC, filters by mode (Mirror/Convergence/Selective), ranks by convergence×ROI, sizes via Kelly with convergence boost, tracks positions, mirrors leader exits
+- `leader_signal` / `leader_exit` / `leader_signal_queue` (`ocaml/lib/ipc/message.ml`) — IPC types for wallet monitor → copy trader communication
+- `Bridge.read_leader_signals` / `clear_leader_signals` (`ocaml/lib/ipc/bridge.ml`) — IPC bridge methods for leader signal file I/O
+- `PolymarketWalletMonitor` (`domains/crypto/polymarket_wallet_monitor.py`) — Python service: polls Polymarket Data API, tracks top wallets, detects trades via position diffing, computes convergence across leaders, writes atomic IPC JSON
+- `classify_bucket` / `compute_convergence` (`domains/crypto/polymarket_wallet_monitor.py`) — wallet classification (conviction/specialist/active_trader/grinder/market_maker) and multi-leader convergence detection

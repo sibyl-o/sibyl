@@ -249,6 +249,7 @@ type ipc_file_status =
   ; hedge_weights_present : bool
   ; edges_present : bool
   ; arb_present : bool
+  ; leader_signals_present : bool
   }
 
 let check_files t =
@@ -262,6 +263,7 @@ let check_files t =
   ; hedge_weights_present = Sys_unix.file_exists_exn (path_of t "hedge_weights.json")
   ; edges_present = Sys_unix.file_exists_exn (path_of t "contract_edges.json")
   ; arb_present = Sys_unix.file_exists_exn (path_of t "arb_opportunities.json")
+  ; leader_signals_present = Sys_unix.file_exists_exn (path_of t "leader_signals.json")
   }
 
 let is_regime_stale t ~max_age_s =
@@ -343,3 +345,18 @@ let read_hedge_weights t =
   read_json
     ~path:(path_of t "hedge_weights.json")
     ~of_yojson:Message.hedge_weights_ipc_of_yojson
+
+(* ── Leader signals (Python writes, OCaml reads) ── *)
+
+let read_leader_signals t =
+  read_json
+    ~path:(path_of t "leader_signals.json")
+    ~of_yojson:Message.leader_signal_queue_of_yojson
+
+let clear_leader_signals t =
+  let path = path_of t "leader_signals.json" in
+  try
+    if Sys_unix.file_exists_exn path then Core_unix.unlink path;
+    Ok ()
+  with
+  | exn -> Error (sprintf "clear leader signals failed: %s" (Exn.to_string exn))

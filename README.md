@@ -486,12 +486,12 @@ The OCaml engine runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`). Py
 
 | Metric | Value |
 |--------|-------|
-| Source files | 89 lib + 81 test |
+| Source files | 87 lib + 82 test |
 | LOC | ~16K lib + ~18.5K test |
-| Tests | ~1085 across 78 suites |
+| Tests | ~1126 across 82 suites |
 | Pricing models | BS, SVI, SABR, Heston, Rough Heston |
 | Risk gates | 8 (vs Python's 6) |
-| Strategies | delta hedge, deep hedger (NN), vol arb, market maker |
+| Strategies | delta hedge, deep hedger (NN), vol arb, market maker, edge harvester, arb executor, copy trader |
 | Exchange | Deribit (REST+WS+HMAC), paper, backtest |
 | IPC | File-based `/tmp/sibyl-dx/` |
 
@@ -551,8 +551,8 @@ See `deploy/README.md` for unit descriptions and bootstrap scripts.
 | Python source | ~619 files, ~194K LOC |
 | R scripts | 39 files |
 | SQL/Stan | 4 SQL + 5 Stan |
-| OCaml source | 89 files, ~16K LOC |
-| Unit tests | 14227 Python + ~1085 OCaml |
+| OCaml source | 87 files, ~16K LOC |
+| Unit tests | 14645 Python + ~1126 OCaml |
 | Integration tests | 205 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) |
 | Research items | 296 (295 implemented, 1 superseded) |
@@ -708,11 +708,11 @@ sibyl version
 ## Development
 
 ```bash
-uv run pytest tests/ -q                         # Unit tests (14227)
-uv run pytest tests/ -o "addopts=" -q            # Unit + integration (14227 + 205)
+uv run pytest tests/ -q                         # Unit tests (14645)
+uv run pytest tests/ -o "addopts=" -q            # Unit + integration (14645 + 205)
 uv run ruff check src/ tests/                    # Lint
 uv run mypy src/sibyl/ --ignore-missing-imports  # Type check
-cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1085)
+cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1126)
 ```
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map and [docs/KEY_CLASSES.md](docs/KEY_CLASSES.md) for the full class catalog.

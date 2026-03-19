@@ -134,6 +134,10 @@ uv run sibyl dashboard                                               # Launch Op
 uv run sibyl train equities                                          # Train equities model
 uv run sibyl ingest equities all                                     # Ingest equities data
 uv run sibyl markets scan --domain equities                          # Scan equities universe
+uv run sibyl copy monitor                                                # Run Polymarket wallet monitor (writes IPC)
+uv run sibyl copy monitor --top-n 500 --poll 60                          # Track top 500, poll every 60s
+uv run sibyl copy leaders                                                # Show tracked leaders + stats
+uv run sibyl copy signals                                                # Show current leader signals from IPC
 uv run sibyl version
 
 # Paper trading scripts
@@ -176,7 +180,7 @@ git diff
 ```bash
 # Build + test (must be in ocaml/ dir with opam env)
 cd ocaml && eval $(opam env) && dune build
-dune test                                    # ~1085 tests across 78 suites
+dune test                                    # ~1126 tests across 82 suites
 dune test --force                            # Force re-run (no cache)
 
 # Paper trading

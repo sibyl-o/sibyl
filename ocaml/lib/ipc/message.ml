@@ -147,6 +147,51 @@ type hedge_weights_ipc =
   }
 [@@deriving yojson]
 
+(** Leader trade signal — Python wallet monitor writes, OCaml copy trader reads. *)
+type leader_signal =
+  { leader_wallet : string        (** 0x-prefixed address *)
+  ; leader_name : string          (** username or truncated address *)
+  ; leader_rank : int             (** leaderboard rank at time of signal *)
+  ; leader_roi : float            (** all-time ROI *)
+  ; leader_bucket : string        (** "conviction" | "specialist" | "grinder" | "market_maker" *)
+  ; token_id : string             (** Polymarket token/condition ID *)
+  ; market_title : string         (** human-readable market name *)
+  ; side : string                 (** "BUY" | "SELL" *)
+  ; leader_price_cents : int      (** price the leader traded at *)
+  ; leader_size : int             (** number of contracts leader bought *)
+  ; current_yes_bid : int         (** current orderbook bid *)
+  ; current_yes_ask : int         (** current orderbook ask *)
+  ; leader_confidence : float     (** derived: leader's implied conviction 0-1 *)
+  ; convergence_count : int       (** how many tracked leaders are in this position *)
+  ; time_to_resolution_hours : float  (** hours until market resolves, -1 if unknown *)
+  ; detected_at : string          (** ISO 8601 UTC *)
+  }
+[@@deriving yojson]
+
+(** Leader exit signal — when a tracked leader closes a position. *)
+type leader_exit =
+  { leader_wallet : string
+  ; leader_name : string
+  ; token_id : string
+  ; market_title : string
+  ; exit_side : string            (** "SELL" (sold YES) or "BUY" (sold NO / bought to close) *)
+  ; exit_price_cents : int
+  ; exit_size : int
+  ; convergence_exit_count : int  (** how many leaders exited same market *)
+  ; detected_at : string
+  }
+[@@deriving yojson]
+
+type leader_signal_queue =
+  { signals : leader_signal list
+  ; exits : leader_exit list
+  ; updated_at : string
+  ; scan_cycle : int
+  ; leaders_tracked : int
+  ; leaders_active : int
+  }
+[@@deriving yojson]
+
 (** Engine metrics snapshot — raw JSON from Metrics.snapshot, passed through.
     We manually derive yojson since Yojson.Safe.t doesn't have ppx converters. *)
 type metrics_ipc =

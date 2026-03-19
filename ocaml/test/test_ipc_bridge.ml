@@ -476,7 +476,8 @@ let test_check_files_all_missing () =
   Alcotest.(check bool) "vol_regime" false status.vol_regime_present;
   Alcotest.(check bool) "vol_arb" false status.vol_arb_present;
   Alcotest.(check bool) "edges" false status.edges_present;
-  Alcotest.(check bool) "arb" false status.arb_present
+  Alcotest.(check bool) "arb" false status.arb_present;
+  Alcotest.(check bool) "leader_signals" false status.leader_signals_present
 
 (* ── Test 28: check_files signals present ──── *)
 
