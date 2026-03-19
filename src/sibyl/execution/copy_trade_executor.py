@@ -335,7 +335,8 @@ class CopyTradeExecutor:
         regime_path = Path(self.config.ipc_dir) / "regime.json"
         try:
             data = json.loads(regime_path.read_text())
-            return data.get("regime")
+            val = data.get("regime")
+            return int(val) if val is not None else None
         except Exception:
             return None
 
