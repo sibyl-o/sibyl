@@ -19,8 +19,8 @@ import json
 import logging
 import tempfile
 import time
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -275,9 +275,7 @@ class PolymarketWalletMonitor:
         if new_leaders:
             self.leaders = new_leaders
             self._last_leaderboard_refresh = time.monotonic()
-            logger.info(
-                "Refreshed leaderboard: %d leaders tracked", len(self.leaders)
-            )
+            logger.info("Refreshed leaderboard: %d leaders tracked", len(self.leaders))
 
         return len(self.leaders)
 
@@ -316,12 +314,14 @@ class PolymarketWalletMonitor:
         # Check for exits (positions that disappeared)
         for token_id, prev in known.items():
             if token_id not in current_by_token:
-                exits.append({
-                    "token_id": token_id,
-                    "prev_size": prev.size,
-                    "prev_side": prev.side,
-                    "prev_price_cents": prev.avg_price_cents,
-                })
+                exits.append(
+                    {
+                        "token_id": token_id,
+                        "prev_size": prev.size,
+                        "prev_side": prev.side,
+                        "prev_price_cents": prev.avg_price_cents,
+                    }
+                )
 
         # Update known positions
         new_known: dict[str, TrackedPosition] = {}
@@ -330,7 +330,10 @@ class PolymarketWalletMonitor:
             side = pos.get("side", "BUY")
             price = int(float(pos.get("avgPrice", 0)) * 100)
             new_known[token_id] = TrackedPosition(
-                token_id=token_id, side=side, size=size, avg_price_cents=price,
+                token_id=token_id,
+                side=side,
+                size=size,
+                avg_price_cents=price,
             )
         self.known_positions[wallet] = new_known
 
@@ -352,7 +355,7 @@ class PolymarketWalletMonitor:
         # Estimate confidence from position size relative to volume
         confidence = min(1.0, max(0.01, profile.roi + 0.5))
 
-        now_str = datetime.now(timezone.utc).isoformat()
+        now_str = datetime.now(UTC).isoformat()
 
         return LeaderSignal(
             leader_wallet=wallet,
@@ -386,7 +389,7 @@ class PolymarketWalletMonitor:
         prev_price = exit_data.get("prev_price_cents", 50)
         prev_size = exit_data.get("prev_size", 0)
 
-        now_str = datetime.now(timezone.utc).isoformat()
+        now_str = datetime.now(UTC).isoformat()
 
         return LeaderExit(
             leader_wallet=wallet,
@@ -410,10 +413,7 @@ class PolymarketWalletMonitor:
 
         for wallet, profile in self.leaders.items():
             try:
-                url = (
-                    f"{POLYMARKET_DATA_API}/positions"
-                    f"?user={wallet}&limit=500"
-                )
+                url = f"{POLYMARKET_DATA_API}/positions?user={wallet}&limit=500"
                 positions = await self._get(url)
                 if not isinstance(positions, list):
                     positions = positions.get("data", [])
@@ -454,16 +454,12 @@ class PolymarketWalletMonitor:
         ipc_dir.mkdir(parents=True, exist_ok=True)
 
         self._scan_cycle += 1
-        leaders_active = len({
-            s.leader_wallet for s in signals
-        } | {
-            e.leader_wallet for e in exits
-        })
+        leaders_active = len({s.leader_wallet for s in signals} | {e.leader_wallet for e in exits})
 
         payload = {
             "signals": [s.to_dict() for s in signals],
             "exits": [e.to_dict() for e in exits],
-            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
             "scan_cycle": self._scan_cycle,
             "leaders_tracked": len(self.leaders),
             "leaders_active": leaders_active,
@@ -471,7 +467,9 @@ class PolymarketWalletMonitor:
 
         # Atomic write: tmp + rename
         tmp_fd, tmp_path = tempfile.mkstemp(
-            dir=str(ipc_dir), suffix=".tmp", prefix="leader_signals_",
+            dir=str(ipc_dir),
+            suffix=".tmp",
+            prefix="leader_signals_",
         )
         try:
             with open(tmp_fd, "w") as f:
@@ -489,8 +487,7 @@ class PolymarketWalletMonitor:
         now = time.monotonic()
         if (
             not self.leaders
-            or now - self._last_leaderboard_refresh
-            > self.config.leaderboard_refresh_m * 60
+            or now - self._last_leaderboard_refresh > self.config.leaderboard_refresh_m * 60
         ):
             await self.refresh_leaderboard()
 

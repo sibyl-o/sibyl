@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-
 from sibyl.domains.crypto.polymarket_wallet_monitor import (
     LeaderExit,
     LeaderProfile,
@@ -18,7 +16,6 @@ from sibyl.domains.crypto.polymarket_wallet_monitor import (
     compute_convergence,
     compute_exit_convergence,
 )
-
 
 # ── Bucket classification ──────────────────────────────────────────
 
@@ -170,7 +167,10 @@ class TestDiffPositions:
         # First scan: establish position
         self.monitor.known_positions["wallet1"] = {
             "tok1": TrackedPosition(
-                token_id="tok1", side="BUY", size=1000, avg_price_cents=42,
+                token_id="tok1",
+                side="BUY",
+                size=1000,
+                avg_price_cents=42,
             ),
         }
         # Second scan: position gone
@@ -183,7 +183,10 @@ class TestDiffPositions:
         # Establish initial position
         self.monitor.known_positions["wallet1"] = {
             "tok1": TrackedPosition(
-                token_id="tok1", side="BUY", size=500, avg_price_cents=42,
+                token_id="tok1",
+                side="BUY",
+                size=500,
+                avg_price_cents=42,
             ),
         }
         # New scan shows larger position
@@ -197,7 +200,10 @@ class TestDiffPositions:
     def test_unchanged_position_no_signal(self) -> None:
         self.monitor.known_positions["wallet1"] = {
             "tok1": TrackedPosition(
-                token_id="tok1", side="BUY", size=1000, avg_price_cents=42,
+                token_id="tok1",
+                side="BUY",
+                size=1000,
+                avg_price_cents=42,
             ),
         }
         positions = [
@@ -268,10 +274,17 @@ class TestIPCWrite:
     def test_write_format(self, tmp_path: Path) -> None:
         config = WalletMonitorConfig(ipc_dir=str(tmp_path))
         monitor = PolymarketWalletMonitor(config=config)
-        monitor.leaders = {"0xabc": LeaderProfile(
-            wallet="0xabc", name="test", rank=1,
-            pnl=100_000, volume=500_000, roi=0.20, bucket="specialist",
-        )}
+        monitor.leaders = {
+            "0xabc": LeaderProfile(
+                wallet="0xabc",
+                name="test",
+                rank=1,
+                pnl=100_000,
+                volume=500_000,
+                roi=0.20,
+                bucket="specialist",
+            )
+        }
 
         signals = [_make_signal()]
         exits = [_make_exit()]
