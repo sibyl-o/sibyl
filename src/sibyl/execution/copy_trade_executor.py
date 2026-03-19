@@ -15,8 +15,10 @@ Replaces the crypto-specific version at domains/crypto/copy_trade_executor.py.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -58,6 +60,19 @@ class CopyExecutorConfig:
     # Data paths
     leader_data_path: str = "data/leader_trades.parquet"
     copy_trades_path: str = "data/copy_trades.jsonl"
+    # Imp 1: Domain model blend
+    enable_model_blend: bool = False
+    model_blend_alpha: float = 0.4
+    # Imp 2: Bayesian belief scaling
+    enable_bayesian_scaling: bool = True
+    # Imp 3: Leader correlation
+    enable_leader_correlation: bool = False
+    # Imp 4: Regime-conditional sizing
+    enable_regime_sizing: bool = False
+    base_min_edge_cents: int = 3
+    # Imp 5: Maker positioning
+    enable_maker_positioning: bool = False
+    edge_half_life_hours: float = 2.0
 
 
 def kelly_fraction(
@@ -110,6 +125,16 @@ class CopyTradeExecutor:
         adversarial: Any = None,
         settlement_tracker: Any = None,
         contract_matcher: Any = None,
+        # Imp 1: domain model blend
+        model_prob_fn: Callable[[str, str, str], float | None] | None = None,
+        # Imp 3: leader correlation
+        correlation_tracker: Any = None,
+        # Imp 4: regime sizing
+        regime_tactics: Any = None,
+        vol_tracker: Any = None,
+        # Imp 5: maker positioning
+        fill_model: Any = None,
+        maker_taker: Any = None,
     ):
         self.config = config or CopyExecutorConfig()
         self._poly_client = polymarket_client
@@ -118,14 +143,24 @@ class CopyTradeExecutor:
         self._adversarial = adversarial
         self._tracker = settlement_tracker
         self._matcher = contract_matcher
+        self._model_prob_fn = model_prob_fn
+        self._correlation_tracker = correlation_tracker
+        self._regime_tactics = regime_tactics
+        self._vol_tracker = vol_tracker
+        self._fill_model = fill_model
+        self._maker_taker = maker_taker
 
         # token_id -> quantity held
         self._positions: dict[str, int] = {}
+        # token_id -> leader wallet for active positions (Imp 3)
+        self._active_leaders: dict[str, str] = {}
         self._daily_pnl_cents: int = 0
         self._daily_pnl_reset_day: str = ""
         self._kill_switch_active: bool = False
         self._orders_placed: int = 0
         self._orders_filled: int = 0
+        # Imp 6: herding penalties from batch (token_id -> penalty)
+        self._herding_penalties: dict[str, float] = {}
 
     @property
     def active_position_count(self) -> int:
@@ -202,26 +237,83 @@ class CopyTradeExecutor:
         return None
 
     def _compute_size(self, signal: LeaderSignal) -> int:
-        """Compute order size via Kelly + convergence boost + quality scaling."""
+        """Compute order size via Kelly + convergence + quality + overlays.
+
+        Flow:
+          1. entry_price from signal
+          2. model_prob: blend domain model + leader_confidence     [Imp 1]
+          3. effective_kelly_cap: regime-adjusted                   [Imp 4]
+          4. base_f = kelly_fraction(model_prob, entry_price, cap)
+          5. convergence boost
+          6. cap f at effective_kelly_cap
+          7. leader correlation discount                            [Imp 3]
+          8. quality scaling (existing LeaderScorer composite)
+          9. Bayesian belief scaling                                [Imp 2]
+         10. herding penalty                                        [Imp 6]
+         11. vol_tracker kelly_scale                                [Imp 4]
+         12. f <= 0 → return 0
+         13. quantity = bankroll * f / entry_price
+         14. min(quantity, max_position_per_market)
+         15. market impact cap (existing)
+        """
         if signal.side == "BUY":
             entry_price = signal.current_yes_ask
         else:
             entry_price = signal.current_yes_bid
 
+        domain = getattr(signal, "domain", "general")
+
+        # [Imp 1] Blend domain model probability with leader confidence
+        model_prob = signal.leader_confidence
+        if self.config.enable_model_blend and self._model_prob_fn is not None:
+            domain_prob = self._model_prob_fn(signal.token_id, signal.market_title, domain)
+            if domain_prob is not None:
+                alpha = self.config.model_blend_alpha
+                model_prob = alpha * domain_prob + (1.0 - alpha) * signal.leader_confidence
+
+        # [Imp 4] Regime-adjusted Kelly cap
+        effective_kelly_cap = self.config.kelly_fraction_cap
+        if self.config.enable_regime_sizing and self._regime_tactics is not None:
+            regime = self._read_regime()
+            _, effective_kelly_cap = self._regime_tactics.adjust(
+                self.config.base_min_edge_cents, self.config.kelly_fraction_cap, regime
+            )
+
         base_f = kelly_fraction(
-            model_prob=signal.leader_confidence,
+            model_prob=model_prob,
             entry_price_cents=entry_price,
-            cap=self.config.kelly_fraction_cap,
+            cap=effective_kelly_cap,
         )
 
         # Convergence boost
         boost = 1.0 + max(0, signal.convergence_count - 1) * self.config.convergence_weight
-        f = min(base_f * boost, self.config.kelly_fraction_cap)
+        f = min(base_f * boost, effective_kelly_cap)
+
+        # [Imp 3] Leader correlation discount
+        if self.config.enable_leader_correlation and self._correlation_tracker is not None:
+            active_wallets = list(set(self._active_leaders.values()))
+            f *= self._correlation_tracker.convergence_discount(
+                signal.leader_wallet, active_wallets
+            )
 
         # Quality scaling (Phase 2C)
         if self._scorer is not None:
             quality = self._scorer.score(signal.leader_wallet)
             f *= quality.composite_score
+
+        # [Imp 2] Bayesian belief scaling
+        if self.config.enable_bayesian_scaling and self._tracker is not None:
+            belief = self._tracker.get_belief(signal.leader_wallet)
+            f *= belief.mean  # Beta(2,2) prior → 0.5; rises with wins
+
+        # [Imp 6] Herding penalty from batch
+        herd_penalty = self._herding_penalties.get(signal.token_id, 1.0)
+        if herd_penalty < 1.0:
+            f *= herd_penalty
+
+        # [Imp 4] Volatility scaling
+        if self.config.enable_regime_sizing and self._vol_tracker is not None:
+            f *= self._vol_tracker.kelly_scale()
 
         if f <= 0:
             return 0
@@ -237,6 +329,15 @@ class CopyTradeExecutor:
             quantity = self._adversarial.cap_for_impact(quantity, visible_liquidity)
 
         return quantity
+
+    def _read_regime(self) -> int | None:
+        """Read current regime from IPC file."""
+        regime_path = Path(self.config.ipc_dir) / "regime.json"
+        try:
+            data = json.loads(regime_path.read_text())
+            return data.get("regime")
+        except Exception:
+            return None
 
     async def execute_signal(self, signal: LeaderSignal) -> dict | None:
         """Execute a copy trade signal. Returns fill info or None.
@@ -269,6 +370,40 @@ class CopyTradeExecutor:
         entry_price = signal.current_yes_ask if signal.side == "BUY" else signal.current_yes_bid
         domain = getattr(signal, "domain", "general")
         source_exchange = getattr(signal, "source_exchange", "polymarket")
+        order_style = "taker"
+
+        # [Imp 5] Maker/taker positioning
+        if self.config.enable_maker_positioning and self._maker_taker is not None:
+            spread = signal.current_yes_ask - signal.current_yes_bid
+            mid = (signal.current_yes_bid + signal.current_yes_ask) / 2.0
+            # Recompute model_prob for edge calculation (same logic as _compute_size)
+            m_prob = signal.leader_confidence
+            if self.config.enable_model_blend and self._model_prob_fn is not None:
+                d_prob = self._model_prob_fn(signal.token_id, signal.market_title, domain)
+                if d_prob is not None:
+                    m_prob = (
+                        self.config.model_blend_alpha * d_prob
+                        + (1.0 - self.config.model_blend_alpha) * signal.leader_confidence
+                    )
+            edge = abs(m_prob * 100.0 - mid)
+            fill_prob = 0.5
+            if self._fill_model is not None and self._fill_model.is_fitted:
+                fill_prob = self._fill_model.predict(
+                    spread_bps=spread * 100,
+                    depth_ratio=max(1.0, signal.leader_size / max(quantity, 1)),
+                    mid_vol=0.02,
+                    size_pct=quantity / max(signal.leader_size * 5, 100),
+                    horizon_s=self.config.edge_half_life_hours * 3600,
+                )
+            decision = self._maker_taker.recommend(
+                edge, fill_prob, float(spread), self.config.edge_half_life_hours
+            )
+            if decision.style == "maker":
+                order_style = "maker"
+                if signal.side == "BUY":
+                    entry_price = signal.current_yes_bid + 1
+                else:
+                    entry_price = signal.current_yes_ask - 1
 
         fill_info: dict[str, Any] = {
             "token_id": signal.token_id,
@@ -280,6 +415,7 @@ class CopyTradeExecutor:
             "domain": domain,
             "source_exchange": source_exchange,
             "execution_exchange": source_exchange,
+            "order_style": order_style,
             "timestamp": datetime.now(UTC).isoformat(),
             "dry_run": self.config.dry_run,
         }
@@ -323,6 +459,7 @@ class CopyTradeExecutor:
                 domain,
             )
             self._positions[signal.token_id] = self._positions.get(signal.token_id, 0) + quantity
+            self._active_leaders[signal.token_id] = signal.leader_wallet
             self._orders_placed += 1
 
             # Record for settlement tracking (Phase 3B)
@@ -356,6 +493,7 @@ class CopyTradeExecutor:
             self._orders_placed += 1
             self._orders_filled += 1
             self._positions[signal.token_id] = self._positions.get(signal.token_id, 0) + quantity
+            self._active_leaders[signal.token_id] = signal.leader_wallet
             fill_info["order_id"] = result.order_id
             fill_info["dry_run"] = False
             logger.info(
@@ -408,15 +546,16 @@ class CopyTradeExecutor:
 
     async def execute_batch(self, signals: list[LeaderSignal]) -> list[dict]:
         """Execute multiple signals, returning list of fills."""
-        # Check herding before executing
+        # [Imp 6] Check herding before executing and store penalties
+        self._herding_penalties = {}
         if self.config.enable_adversarial_checks and self._adversarial is not None:
             herd_penalties = self._adversarial.check_herding_velocity(
                 [s.to_dict() for s in signals]
             )
-            # Apply herding penalties by reducing convergence for herded markets
             for signal in signals:
                 penalty = herd_penalties.get(signal.token_id, 1.0)
                 if penalty < 1.0:
+                    self._herding_penalties[signal.token_id] = penalty
                     logger.info(
                         "Herding penalty %.2f for %s",
                         penalty,
@@ -428,6 +567,9 @@ class CopyTradeExecutor:
             fill = await self.execute_signal(signal)
             if fill:
                 fills.append(fill)
+
+        # Clear after batch
+        self._herding_penalties = {}
         return fills
 
     def write_fills_ipc(self, fills: list[dict]) -> None:
