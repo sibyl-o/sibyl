@@ -85,12 +85,13 @@ module Make (E : Sibyl_exchange.Exchange_intf.EXCHANGE) = struct
     | Error e ->
       return (Error e)
 
-  (** Collect orderbooks for all instruments. Returns (orderbooks, errors). *)
+  (** Collect orderbooks for all instruments. Returns (orderbooks, errors).
+      Uses bounded parallelism (up to 5 concurrent) for ~5x speedup. *)
   let collect_orderbooks state ~instruments =
     let obs = ref [] in
     let errors = ref [] in
     let%bind () =
-      Deferred.List.iter ~how:`Sequential instruments ~f:(fun inst ->
+      Deferred.List.iter ~how:(`Max_concurrent_jobs 5) instruments ~f:(fun inst ->
         let%bind ob_result = E.get_orderbook state.conn inst in
         (match ob_result with
          | Ok ob -> obs := ob :: !obs

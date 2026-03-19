@@ -553,6 +553,13 @@ let build_trading_context
           ~config:eh_strat_config ~bridge ()
       in
       (strat, Time_float.Span.of_sec 5.0)  (* 5s tick interval *)
+    | "copy_trader" ->
+      let bridge = Sibyl_ipc.Bridge.create () in
+      let strat =
+        Sibyl_trading.Copy_trader.create_strategy
+          ~config:Sibyl_trading.Copy_trader.default_config ~bridge ()
+      in
+      (strat, Time_float.Span.of_sec 1.0)  (* 1s tick — copy trader is latency-sensitive *)
     | name ->
       if not (String.equal name "delta_hedge") then
         eprintf "  Warning: unknown strategy '%s', defaulting to delta_hedge\n" name;

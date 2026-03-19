@@ -9,13 +9,14 @@ Rate limits (Polymarket Data API):
   - /positions: 150 req/10s
   - /trades: 200 req/10s
 
-With 200 leaders polled every 30s ≈ 6.7 req/s — well within limits.
+Tiered polling: top-N priority wallets poll every priority_poll_interval_s (5s),
+remaining wallets poll every poll_interval_s (30s). Concurrent HTTP via
+asyncio.gather + Semaphore to stay within rate limits.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import tempfile
 import time
@@ -26,10 +27,33 @@ from typing import Any
 
 import httpx
 
+try:
+    import orjson
+
+    _HAS_ORJSON = True
+except ImportError:
+    import json
+
+    _HAS_ORJSON = False
+
 logger = logging.getLogger(__name__)
 
 POLYMARKET_DATA_API = "https://data-api.polymarket.com"
 POLYMARKET_GAMMA_API = "https://gamma-api.polymarket.com"
+
+
+def _json_dumps(obj: Any) -> bytes:
+    """Fast JSON serialization — orjson if available, else stdlib json."""
+    if _HAS_ORJSON:
+        return orjson.dumps(obj)
+    return json.dumps(obj).encode()
+
+
+def _json_dumps_pretty(obj: Any) -> bytes:
+    """Pretty JSON for IPC files (human-readable)."""
+    if _HAS_ORJSON:
+        return orjson.dumps(obj, option=orjson.OPT_INDENT_2)
+    return json.dumps(obj, indent=2).encode()
 
 
 @dataclass
@@ -38,6 +62,9 @@ class WalletMonitorConfig:
 
     track_top_n: int = 200
     poll_interval_s: float = 30.0
+    priority_top_n: int = 50
+    priority_poll_interval_s: float = 5.0
+    max_concurrent_requests: int = 10
     leaderboard_refresh_m: float = 60.0
     min_trade_size_usd: float = 100.0
     track_exits: bool = True
@@ -196,8 +223,31 @@ def compute_exit_convergence(exits: list[LeaderExit]) -> None:
         ex.convergence_exit_count = market_exits.get(ex.token_id, 0)
 
 
+@dataclass
+class TradeEvent:
+    """A single trade from the /trades endpoint."""
+
+    trade_id: str
+    wallet: str
+    token_id: str
+    side: str
+    size: int
+    price_cents: int
+    timestamp: str
+    market_slug: str = ""
+
+
 class PolymarketWalletMonitor:
-    """Polls Polymarket Data API, detects leader trades, writes to IPC."""
+    """Polls Polymarket Data API, detects leader trades, writes to IPC.
+
+    Supports two detection modes:
+      1. Position diffing (scan_positions) — original, detects entries + exits
+      2. Trade polling (scan_trades) — faster, detects exact trades with prices
+
+    Tiered polling: top-N priority wallets poll at priority_poll_interval_s,
+    remaining wallets at poll_interval_s. All HTTP requests use asyncio.gather
+    bounded by a semaphore for rate limit safety.
+    """
 
     def __init__(
         self,
@@ -212,6 +262,10 @@ class PolymarketWalletMonitor:
         self.ipc_path = Path(self.config.ipc_dir) / "leader_signals.json"
         self._scan_cycle = 0
         self._last_leaderboard_refresh = 0.0
+        self._last_bulk_scan = 0.0
+        self._last_seen_trade: dict[str, str] = {}  # wallet -> last trade timestamp
+        self._seen_trade_ids: set[str] = set()
+        self._semaphore = asyncio.Semaphore(self.config.max_concurrent_requests)
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -221,11 +275,12 @@ class PolymarketWalletMonitor:
         return self._client
 
     async def _get(self, url: str) -> Any:
-        """GET request with error handling."""
-        client = await self._get_client()
-        resp = await client.get(url)
-        resp.raise_for_status()
-        return resp.json()
+        """GET request with error handling, bounded by semaphore."""
+        async with self._semaphore:
+            client = await self._get_client()
+            resp = await client.get(url)
+            resp.raise_for_status()
+            return resp.json()
 
     async def refresh_leaderboard(self) -> int:
         """Pull top N from leaderboard API, classify into buckets.
@@ -403,53 +458,181 @@ class PolymarketWalletMonitor:
             detected_at=now_str,
         )
 
-    async def scan_positions(self) -> tuple[list[LeaderSignal], list[LeaderExit]]:
-        """Poll each leader's current positions, detect new trades and exits.
+    def _get_priority_wallets(self) -> list[tuple[str, LeaderProfile]]:
+        """Get top-N priority wallets by rank."""
+        items = sorted(self.leaders.items(), key=lambda x: x[1].rank)
+        return items[: self.config.priority_top_n]
 
-        Returns (new_signals, exit_signals).
+    def _get_bulk_wallets(self) -> list[tuple[str, LeaderProfile]]:
+        """Get non-priority wallets (rank > priority_top_n)."""
+        items = sorted(self.leaders.items(), key=lambda x: x[1].rank)
+        return items[self.config.priority_top_n :]
+
+    async def _poll_wallet_positions(
+        self, wallet: str, profile: LeaderProfile
+    ) -> tuple[list[LeaderSignal], list[LeaderExit]]:
+        """Poll a single wallet's positions and diff. Semaphore-bounded."""
+        signals: list[LeaderSignal] = []
+        exits: list[LeaderExit] = []
+        try:
+            url = f"{POLYMARKET_DATA_API}/positions?user={wallet}&limit=500"
+            positions = await self._get(url)
+            if not isinstance(positions, list):
+                positions = positions.get("data", [])
+        except (httpx.HTTPError, Exception) as e:
+            logger.debug("Position fetch failed for %s: %s", wallet[:10], e)
+            return signals, exits
+
+        new_trades, exit_data = self._diff_positions(wallet, positions)
+
+        for trade in new_trades:
+            size = int(float(trade.get("size", 0)))
+            price = float(trade.get("avgPrice", trade.get("price", 0)))
+            usd_value = size * price
+            if usd_value < self.config.min_trade_size_usd:
+                continue
+            signals.append(self._build_leader_signal(wallet, profile, trade))
+
+        if self.config.track_exits:
+            for ed in exit_data:
+                exits.append(self._build_leader_exit(wallet, profile, ed))
+
+        return signals, exits
+
+    async def scan_positions(
+        self,
+        wallets: list[tuple[str, LeaderProfile]] | None = None,
+    ) -> tuple[list[LeaderSignal], list[LeaderExit]]:
+        """Poll leaders' positions concurrently, detect new trades and exits.
+
+        If wallets is None, scans all leaders. Otherwise scans only the given subset.
+        Uses asyncio.gather with semaphore-bounded HTTP for ~10x speedup.
         """
+        if wallets is None:
+            wallets = list(self.leaders.items())
+
+        tasks = [self._poll_wallet_positions(w, p) for w, p in wallets]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
         all_signals: list[LeaderSignal] = []
         all_exits: list[LeaderExit] = []
-
-        for wallet, profile in self.leaders.items():
-            try:
-                url = f"{POLYMARKET_DATA_API}/positions?user={wallet}&limit=500"
-                positions = await self._get(url)
-                if not isinstance(positions, list):
-                    positions = positions.get("data", [])
-            except (httpx.HTTPError, Exception) as e:
-                logger.debug("Position fetch failed for %s: %s", wallet[:10], e)
+        for result in results:
+            if isinstance(result, Exception):
+                logger.debug("Wallet poll failed: %s", result)
                 continue
+            sigs, exs = result
+            all_signals.extend(sigs)
+            all_exits.extend(exs)
 
-            new_trades, exits = self._diff_positions(wallet, positions)
-
-            # Filter by minimum trade size
-            for trade in new_trades:
-                size = int(float(trade.get("size", 0)))
-                price = float(trade.get("avgPrice", trade.get("price", 0)))
-                usd_value = size * price
-                if usd_value < self.config.min_trade_size_usd:
-                    continue
-                signal = self._build_leader_signal(wallet, profile, trade)
-                all_signals.append(signal)
-
-            if self.config.track_exits:
-                for exit_data in exits:
-                    exit_signal = self._build_leader_exit(wallet, profile, exit_data)
-                    all_exits.append(exit_signal)
-
-        # Compute convergence
         compute_convergence(all_signals)
         compute_exit_convergence(all_exits)
-
         return all_signals, all_exits
+
+    # ── Trade-based detection (Phase 2A) ──────────────────────────────
+
+    async def _poll_wallet_trades(
+        self, wallet: str, profile: LeaderProfile
+    ) -> tuple[list[LeaderSignal], list[TradeEvent]]:
+        """Poll /trades for a single wallet, return new signals + raw events."""
+        signals: list[LeaderSignal] = []
+        events: list[TradeEvent] = []
+        try:
+            url = f"{POLYMARKET_DATA_API}/trades?user={wallet}&limit=10"
+            data = await self._get(url)
+            if not isinstance(data, list):
+                data = data.get("data", data.get("trades", []))
+        except (httpx.HTTPError, Exception) as e:
+            logger.debug("Trades fetch failed for %s: %s", wallet[:10], e)
+            return signals, events
+
+        for trade in data:
+            trade_id = str(trade.get("id", trade.get("tradeId", "")))
+            if not trade_id or trade_id in self._seen_trade_ids:
+                continue
+
+            timestamp = trade.get("timestamp", trade.get("created_at", ""))
+            last_seen = self._last_seen_trade.get(wallet, "")
+            if last_seen and timestamp and timestamp <= last_seen:
+                continue
+
+            token_id = trade.get("tokenId", trade.get("asset_id", ""))
+            side = trade.get("side", "BUY")
+            size = int(float(trade.get("size", trade.get("amount", 0))))
+            price = float(trade.get("price", 0))
+            price_cents = int(price * 100) if price < 1.0 else int(price)
+
+            usd_value = size * price
+            if usd_value < self.config.min_trade_size_usd:
+                continue
+
+            self._seen_trade_ids.add(trade_id)
+            event = TradeEvent(
+                trade_id=trade_id,
+                wallet=wallet,
+                token_id=token_id,
+                side=side,
+                size=size,
+                price_cents=max(1, min(99, price_cents)),
+                timestamp=timestamp,
+                market_slug=trade.get("market_slug", ""),
+            )
+            events.append(event)
+
+            # Build signal from trade event
+            trade_dict = {
+                "tokenId": token_id,
+                "side": side,
+                "size": str(size),
+                "avgPrice": str(price),
+                "title": trade.get("title", trade.get("market_slug", "")),
+            }
+            signals.append(self._build_leader_signal(wallet, profile, trade_dict))
+
+        # Update last seen timestamp
+        if events:
+            newest = max(events, key=lambda e: e.timestamp)
+            self._last_seen_trade[wallet] = newest.timestamp
+
+        return signals, events
+
+    async def scan_trades(
+        self,
+        wallets: list[tuple[str, LeaderProfile]] | None = None,
+    ) -> tuple[list[LeaderSignal], list[LeaderExit]]:
+        """Poll /trades endpoint for leader wallets concurrently.
+
+        Returns (signals, exits). Exits are empty — use scan_positions
+        fallback for exit detection.
+        """
+        if wallets is None:
+            wallets = list(self.leaders.items())
+
+        tasks = [self._poll_wallet_trades(w, p) for w, p in wallets]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        all_signals: list[LeaderSignal] = []
+        for result in results:
+            if isinstance(result, Exception):
+                logger.debug("Trade poll failed: %s", result)
+                continue
+            sigs, _events = result
+            all_signals.extend(sigs)
+
+        compute_convergence(all_signals)
+        return all_signals, []
 
     def write_ipc(
         self,
         signals: list[LeaderSignal],
         exits: list[LeaderExit],
     ) -> Path:
-        """Write signals to IPC file atomically."""
+        """Write signals to IPC file atomically.
+
+        Uses orjson for ~5-10x faster serialization when available.
+        Skips fsync on tmpfs (/tmp) since it's in-memory.
+        """
+        import os
+
         ipc_dir = Path(self.config.ipc_dir)
         ipc_dir.mkdir(parents=True, exist_ok=True)
 
@@ -465,25 +648,37 @@ class PolymarketWalletMonitor:
             "leaders_active": leaders_active,
         }
 
-        # Atomic write: tmp + rename
+        data = _json_dumps_pretty(payload) + b"\n"
+
+        # Atomic write: tmp + rename (skip fsync on tmpfs)
         tmp_fd, tmp_path = tempfile.mkstemp(
             dir=str(ipc_dir),
             suffix=".tmp",
             prefix="leader_signals_",
         )
         try:
-            with open(tmp_fd, "w") as f:
-                json.dump(payload, f, indent=2)
-                f.write("\n")
+            os.write(tmp_fd, data)
+            # Skip fsync on tmpfs (/tmp) — it's in-memory, fsync is a no-op syscall
+            if not str(ipc_dir).startswith("/tmp"):
+                os.fsync(tmp_fd)
+            os.close(tmp_fd)
+            tmp_fd = -1
             Path(tmp_path).rename(self.ipc_path)
         except Exception:
+            if tmp_fd >= 0:
+                os.close(tmp_fd)
             Path(tmp_path).unlink(missing_ok=True)
             raise
 
         return self.ipc_path
 
     async def run_once(self) -> tuple[list[LeaderSignal], list[LeaderExit]]:
-        """Single scan cycle: refresh leaderboard if needed, scan, write IPC."""
+        """Single scan cycle: refresh leaderboard if needed, scan, write IPC.
+
+        Uses tiered polling:
+        - Priority wallets (top-N by rank): scanned every cycle via /trades
+        - Bulk wallets: scanned every bulk_interval via /positions (for exits)
+        """
         now = time.monotonic()
         if (
             not self.leaders
@@ -491,15 +686,51 @@ class PolymarketWalletMonitor:
         ):
             await self.refresh_leaderboard()
 
-        signals, exits = await self.scan_positions()
-        self.write_ipc(signals, exits)
-        return signals, exits
+        all_signals: list[LeaderSignal] = []
+        all_exits: list[LeaderExit] = []
+
+        # Priority wallets: fast /trades scan every cycle
+        priority = self._get_priority_wallets()
+        if priority:
+            sigs, exits = await self.scan_trades(priority)
+            all_signals.extend(sigs)
+            all_exits.extend(exits)
+
+        # Bulk wallets: /positions scan at slower interval (for exit detection)
+        bulk_due = (now - self._last_bulk_scan) >= self.config.poll_interval_s
+        if bulk_due:
+            bulk = self._get_bulk_wallets()
+            if bulk:
+                sigs, exits = await self.scan_positions(bulk)
+                all_signals.extend(sigs)
+                all_exits.extend(exits)
+            self._last_bulk_scan = now
+
+        # Also scan priority wallets via positions periodically for exit detection
+        if bulk_due and priority:
+            _sigs, exits = await self.scan_positions(priority)
+            all_exits.extend(exits)
+
+        # Re-compute convergence across all signals
+        if all_signals:
+            compute_convergence(all_signals)
+        if all_exits:
+            compute_exit_convergence(all_exits)
+
+        self.write_ipc(all_signals, all_exits)
+        return all_signals, all_exits
 
     async def run(self) -> None:
-        """Main loop: poll positions at configured interval."""
+        """Main loop: tiered polling at priority and bulk intervals.
+
+        Priority wallets poll at priority_poll_interval_s (default 5s).
+        Bulk wallets poll at poll_interval_s (default 30s).
+        """
         logger.info(
-            "Starting wallet monitor: tracking top %d, poll every %.0fs",
+            "Starting wallet monitor: %d leaders (top %d priority @ %.0fs, rest @ %.0fs)",
             self.config.track_top_n,
+            self.config.priority_top_n,
+            self.config.priority_poll_interval_s,
             self.config.poll_interval_s,
         )
         while True:
@@ -514,10 +745,103 @@ class PolymarketWalletMonitor:
                     )
             except Exception:
                 logger.exception("Monitor cycle failed")
-            await asyncio.sleep(self.config.poll_interval_s)
+            await asyncio.sleep(self.config.priority_poll_interval_s)
+
+    # ── Unix domain socket IPC (Phase 2C) ────────────────────────────
+
+    async def start_socket_server(self) -> None:
+        """Start a Unix domain socket server for push-based IPC.
+
+        Pushes newline-delimited JSON signals to connected OCaml clients
+        immediately on detection, eliminating file-polling latency.
+        """
+        import os
+
+        self._socket_path = Path(self.config.ipc_dir) / "copy_signals.sock"
+        # Clean up stale socket
+        if self._socket_path.exists():
+            os.unlink(str(self._socket_path))
+
+        self._socket_clients: list[asyncio.StreamWriter] = []
+        self._socket_server = await asyncio.start_unix_server(
+            self._handle_socket_client,
+            path=str(self._socket_path),
+        )
+        logger.info("Socket server listening at %s", self._socket_path)
+
+    async def _handle_socket_client(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        """Handle a new socket client connection."""
+        self._socket_clients.append(writer)
+        logger.info("Socket client connected (total: %d)", len(self._socket_clients))
+        try:
+            # Keep connection alive until client disconnects
+            while True:
+                data = await reader.read(1024)
+                if not data:
+                    break
+        except (ConnectionResetError, BrokenPipeError):
+            pass
+        finally:
+            self._socket_clients.remove(writer)
+            writer.close()
+            logger.info("Socket client disconnected (remaining: %d)", len(self._socket_clients))
+
+    async def push_signals_to_socket(self, signals: list[LeaderSignal]) -> int:
+        """Push signals to all connected socket clients.
+
+        Returns number of clients that received the data.
+        """
+        if not hasattr(self, "_socket_clients") or not self._socket_clients:
+            return 0
+
+        payload = {
+            "signals": [s.to_dict() for s in signals],
+            "updated_at": datetime.now(UTC).isoformat(),
+            "scan_cycle": self._scan_cycle,
+        }
+        line = _json_dumps(payload) + b"\n"
+
+        sent = 0
+        dead_clients: list[asyncio.StreamWriter] = []
+        for writer in self._socket_clients:
+            try:
+                writer.write(line)
+                await writer.drain()
+                sent += 1
+            except (ConnectionResetError, BrokenPipeError, OSError):
+                dead_clients.append(writer)
+
+        for dead in dead_clients:
+            self._socket_clients.remove(dead)
+            try:
+                dead.close()
+            except Exception:
+                pass
+
+        return sent
+
+    async def stop_socket_server(self) -> None:
+        """Stop the socket server and close all clients."""
+        if hasattr(self, "_socket_server") and self._socket_server:
+            self._socket_server.close()
+            await self._socket_server.wait_closed()
+        if hasattr(self, "_socket_clients"):
+            for writer in self._socket_clients:
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+            self._socket_clients.clear()
+        if hasattr(self, "_socket_path") and self._socket_path.exists():
+            import os
+
+            os.unlink(str(self._socket_path))
 
     async def close(self) -> None:
-        """Close HTTP client if we own it."""
+        """Close HTTP client and socket server if we own them."""
+        await self.stop_socket_server()
         if self._owns_client and self._client is not None:
             await self._client.aclose()
             self._client = None

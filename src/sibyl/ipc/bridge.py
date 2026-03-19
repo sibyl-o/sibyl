@@ -24,6 +24,14 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+try:
+    import orjson as _orjson
+
+    _HAS_ORJSON = True
+except ImportError:
+    _orjson = None  # type: ignore[assignment]
+    _HAS_ORJSON = False
+
 from sibyl.ipc.message import (
     ArbOpportunity,
     ArbQueue,
@@ -112,14 +120,19 @@ class DXBridge:
     # ── Atomic I/O ────────────────────────────────────────
 
     def _atomic_write(self, filename: str, content: str) -> None:
-        """Write content atomically via tmp file + os.rename."""
+        """Write content atomically via tmp file + os.rename.
+
+        Skips fsync on tmpfs (/tmp) — it's in-memory, fsync is a no-op syscall.
+        """
         target = self._path(filename)
         fd, tmp_path = tempfile.mkstemp(
             dir=str(self.base_dir), suffix=".tmp", prefix=f".{filename}."
         )
         try:
             os.write(fd, content.encode())
-            os.fsync(fd)
+            # Skip fsync on tmpfs — /tmp is in-memory, fsync costs a syscall for nothing
+            if not str(self.base_dir).startswith("/tmp"):
+                os.fsync(fd)
             os.close(fd)
             fd = -1  # Mark as closed
             os.rename(tmp_path, str(target))
@@ -134,13 +147,18 @@ class DXBridge:
             raise
 
     def _read_json(self, filename: str) -> dict | None:
-        """Read JSON from file. Returns None if missing, raises on corrupt."""
+        """Read JSON from file. Returns None if missing, raises on corrupt.
+
+        Uses orjson for faster deserialization when available.
+        """
         path = self._path(filename)
         try:
-            data = path.read_text()
+            raw = path.read_bytes()
         except FileNotFoundError:
             return None
-        return json.loads(data)  # type: ignore[no-any-return]
+        if _HAS_ORJSON:
+            return _orjson.loads(raw)  # type: ignore[no-any-return]
+        return json.loads(raw)  # type: ignore[no-any-return]
 
     # ── Stale file cleanup ──────────────────────────────────
 

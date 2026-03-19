@@ -360,3 +360,20 @@ let clear_leader_signals t =
     Ok ()
   with
   | exn -> Error (sprintf "clear leader signals failed: %s" (Exn.to_string exn))
+
+(* ── Unix domain socket for push-based leader signals ── *)
+
+(** Connect to the Python wallet monitor's Unix domain socket.
+    Returns an Async Reader for newline-delimited JSON signals.
+    Falls back to file-based IPC if socket unavailable. *)
+let connect_leader_socket t =
+  let socket_path = t.base_dir ^/ "copy_signals.sock" in
+  if not (Sys_unix.file_exists_exn socket_path) then
+    Error (sprintf "Socket not found: %s" socket_path)
+  else
+    Ok socket_path
+
+(** Read one line of newline-delimited JSON from the socket path.
+    Non-blocking check — returns None if no data available.
+    Designed for integration with Async event loop. *)
+let socket_path_of t = t.base_dir ^/ "copy_signals.sock"

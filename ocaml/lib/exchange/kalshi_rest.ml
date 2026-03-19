@@ -26,12 +26,14 @@ let create ~credentials ?(demo = true) () =
 let build_url t path =
   sprintf "%s%s" (Kalshi_auth.api_url ~demo:t.demo) path
 
-(** Build cohttp headers with Kalshi auth. *)
+(** Build cohttp headers with Kalshi auth.
+    Includes Connection: keep-alive for TCP connection reuse. *)
 let make_headers creds ~method_ ~path =
   let auth = Kalshi_auth.auth_headers creds ~method_ ~path in
   let headers =
     ("Content-Type", "application/json")
     :: ("Accept", "application/json")
+    :: ("Connection", "keep-alive")
     :: auth
   in
   Cohttp.Header.of_list headers

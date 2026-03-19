@@ -19,21 +19,25 @@ let create ~credentials =
   in
   { credentials; rate_limiter }
 
-(** Build cohttp headers with Polymarket auth (for CLOB endpoints). *)
+(** Build cohttp headers with Polymarket auth (for CLOB endpoints).
+    Includes Connection: keep-alive for TCP connection reuse. *)
 let make_auth_headers creds ~method_ ~path ?(body = "") () =
   let auth = Polymarket_auth.auth_headers creds ~method_ ~path ~body () in
   let headers =
     ("Content-Type", "application/json")
     :: ("Accept", "application/json")
+    :: ("Connection", "keep-alive")
     :: auth
   in
   Cohttp.Header.of_list headers
 
-(** Build cohttp headers without auth (for Gamma/Data endpoints). *)
+(** Build cohttp headers without auth (for Gamma/Data endpoints).
+    Includes Connection: keep-alive for TCP connection reuse. *)
 let make_headers () =
   Cohttp.Header.of_list
     [ "Content-Type", "application/json"
     ; "Accept", "application/json"
+    ; "Connection", "keep-alive"
     ]
 
 (** Execute an HTTP request with retry logic.
