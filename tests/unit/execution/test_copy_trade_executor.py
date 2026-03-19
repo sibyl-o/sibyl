@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
+from sibyl.domains.crypto.polymarket_wallet_monitor import LeaderSignal
 from sibyl.execution.copy_trade_executor import (
     CopyExecutorConfig,
     CopyTradeExecutor,
     kelly_fraction,
 )
-from sibyl.domains.crypto.polymarket_wallet_monitor import LeaderSignal
 
 
 def _make_signal(
@@ -131,8 +130,9 @@ class TestBasicFilters:
 
 class TestScorerIntegration:
     def test_domain_affinity_gate(self, tmp_path: Path) -> None:
-        from sibyl.execution.leader_scorer import LeaderScorer, LeaderTradeRecord
         from datetime import UTC, datetime, timedelta
+
+        from sibyl.execution.leader_scorer import LeaderScorer, LeaderTradeRecord
 
         scorer = LeaderScorer(data_path=tmp_path / "trades.parquet")
         # Record poor performance in politics domain
@@ -169,8 +169,9 @@ class TestScorerIntegration:
 
 class TestAdversarialIntegration:
     def test_pump_and_dump_gate(self) -> None:
-        from sibyl.execution.adversarial_detector import AdversarialDetector
         from datetime import UTC, datetime, timedelta
+
+        from sibyl.execution.adversarial_detector import AdversarialDetector
 
         adversarial = AdversarialDetector()
         now = datetime.now(UTC)
@@ -198,8 +199,9 @@ class TestAdversarialIntegration:
 
 class TestSizingWithQuality:
     def test_quality_scales_size(self, tmp_path: Path) -> None:
-        from sibyl.execution.leader_scorer import LeaderScorer, LeaderTradeRecord
         from datetime import UTC, datetime, timedelta
+
+        from sibyl.execution.leader_scorer import LeaderScorer, LeaderTradeRecord
 
         scorer = LeaderScorer(data_path=tmp_path / "trades.parquet")
         # Perfect leader

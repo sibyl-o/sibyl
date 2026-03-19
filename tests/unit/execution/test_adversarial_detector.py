@@ -8,7 +8,6 @@ import pytest
 
 from sibyl.execution.adversarial_detector import (
     AdversarialDetector,
-    TradeWithExit,
 )
 
 

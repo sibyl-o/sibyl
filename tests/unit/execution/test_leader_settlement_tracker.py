@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from sibyl.execution.leader_scorer import LeaderScorer, LeaderTradeRecord
+from sibyl.execution.leader_scorer import LeaderScorer
 from sibyl.execution.leader_settlement_tracker import (
     BayesianLeaderBelief,
     CopyTradeRecord,

@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from sibyl.execution.leader_scorer import (
-    LeaderQualityScore,
     LeaderScorer,
     LeaderTradeRecord,
 )
