@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -46,7 +47,7 @@ def _make_signal(
         leader_confidence=leader_confidence,
         convergence_count=convergence_count,
         time_to_resolution_hours=480.0,
-        detected_at="2026-03-19T15:00:00Z",
+        detected_at=datetime.now(UTC).isoformat(),
         domain=domain,
         source_exchange=source_exchange,
     )

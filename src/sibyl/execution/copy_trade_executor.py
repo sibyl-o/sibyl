@@ -73,6 +73,14 @@ class CopyExecutorConfig:
     # Imp 5: Maker positioning
     enable_maker_positioning: bool = False
     edge_half_life_hours: float = 2.0
+    # Stale signal gate
+    max_signal_age_seconds: float = 120.0
+    # Smart venue routing
+    enable_smart_routing: bool = False
+    # Thompson bandit sizing (mutually exclusive with enable_bayesian_scaling)
+    enable_thompson_sizing: bool = False
+    # IPC position sync
+    enable_ipc_position_sync: bool = False
 
 
 def kelly_fraction(
@@ -135,6 +143,10 @@ class CopyTradeExecutor:
         # Imp 5: maker positioning
         fill_model: Any = None,
         maker_taker: Any = None,
+        # Imp 7: smart venue routing
+        smart_router: Any = None,
+        # Imp 8: Thompson bandit leader weighting
+        leader_bandit: Any = None,
     ):
         self.config = config or CopyExecutorConfig()
         self._poly_client = polymarket_client
@@ -149,6 +161,8 @@ class CopyTradeExecutor:
         self._vol_tracker = vol_tracker
         self._fill_model = fill_model
         self._maker_taker = maker_taker
+        self._smart_router = smart_router
+        self._leader_bandit = leader_bandit
 
         # token_id -> quantity held
         self._positions: dict[str, int] = {}
@@ -161,6 +175,11 @@ class CopyTradeExecutor:
         self._orders_filled: int = 0
         # Imp 6: herding penalties from batch (token_id -> penalty)
         self._herding_penalties: dict[str, float] = {}
+        # IPC position sync cooldown
+        self._last_ipc_sync: float = 0.0
+        # Edge capture tracking
+        self._edge_captures: list[float] = []
+        self._fill_model_probs: dict[str, float] = {}  # token_id -> model_prob at fill
 
     @property
     def active_position_count(self) -> int:
@@ -207,6 +226,19 @@ class CopyTradeExecutor:
 
         if signal.convergence_count < self.config.min_convergence:
             return "convergence_filter"
+
+        # Stale signal gate
+        detected_at = getattr(signal, "detected_at", None)
+        if detected_at:
+            try:
+                detected = datetime.fromisoformat(str(detected_at))
+                if detected.tzinfo is None:
+                    detected = detected.replace(tzinfo=UTC)
+                age_s = (datetime.now(UTC) - detected).total_seconds()
+                if age_s > self.config.max_signal_age_seconds:
+                    return f"stale_{int(age_s)}s"
+            except (ValueError, TypeError):
+                pass
 
         # Slippage check
         if signal.side == "BUY":
@@ -301,8 +333,10 @@ class CopyTradeExecutor:
             quality = self._scorer.score(signal.leader_wallet)
             f *= quality.composite_score
 
-        # [Imp 2] Bayesian belief scaling
-        if self.config.enable_bayesian_scaling and self._tracker is not None:
+        # [Imp 2] Bayesian belief scaling OR Thompson bandit (mutually exclusive)
+        if self.config.enable_thompson_sizing and self._leader_bandit is not None:
+            f *= self._leader_bandit.sample_weight(signal.leader_wallet)
+        elif self.config.enable_bayesian_scaling and self._tracker is not None:
             belief = self._tracker.get_belief(signal.leader_wallet)
             f *= belief.mean  # Beta(2,2) prior → 0.5; rises with wins
 
@@ -340,12 +374,55 @@ class CopyTradeExecutor:
         except Exception:
             return None
 
+    def _sync_ocaml_positions(self) -> None:
+        """Read OCaml position ledger to prevent double-entry."""
+        if not self.config.enable_ipc_position_sync:
+            return
+        now = time.monotonic()
+        if now - self._last_ipc_sync < 5.0:
+            return
+        self._last_ipc_sync = now
+        pos_path = Path(self.config.ipc_dir) / "positions.json"
+        try:
+            data = json.loads(pos_path.read_text())
+            for token_id, qty in data.get("positions", {}).items():
+                if qty > 0 and token_id not in self._positions:
+                    self._positions[token_id] = qty
+                    logger.debug("IPC sync: added position %s=%d from OCaml", token_id[:10], qty)
+        except Exception:
+            pass
+
+    def on_copy_settlement(self, token_id: str, entry_price: int, outcome: bool) -> None:
+        """Track edge capture after settlement for quality monitoring."""
+        model_prob = self._fill_model_probs.pop(token_id, None)
+        if model_prob is None:
+            return
+        predicted_edge = abs(model_prob * 100 - entry_price)
+        realized_edge = float(100 - entry_price) if outcome else float(-entry_price)
+        if predicted_edge > 0:
+            self._edge_captures.append(realized_edge / predicted_edge)
+        if self.edge_capture_ratio < 0.5 and len(self._edge_captures) >= 10:
+            logger.warning(
+                "Edge capture ratio %.2f below 0.5 threshold (%d samples)",
+                self.edge_capture_ratio,
+                len(self._edge_captures),
+            )
+
+    @property
+    def edge_capture_ratio(self) -> float:
+        """Rolling edge capture ratio over last 50 settlements."""
+        if len(self._edge_captures) < 10:
+            return 1.0
+        recent = self._edge_captures[-50:]
+        return sum(recent) / len(recent)
+
     async def execute_signal(self, signal: LeaderSignal) -> dict | None:
         """Execute a copy trade signal. Returns fill info or None.
 
         Applies all risk filters, computes Kelly sizing, optionally
         checks cross-exchange prices, places order (or logs in dry_run mode).
         """
+        self._sync_ocaml_positions()
         rejection = self._filter_signal(signal)
         if rejection:
             logger.debug(
@@ -406,6 +483,34 @@ class CopyTradeExecutor:
                 else:
                     entry_price = signal.current_yes_ask - 1
 
+        # Smart venue routing (Phase 2 Imp 7)
+        execution_exchange = source_exchange
+        if self.config.enable_smart_routing and self._smart_router is not None:
+            try:
+                route = self._smart_router.route(
+                    contract_id=signal.token_id,
+                    side=signal.side,
+                    quantity=quantity,
+                )
+                venue = getattr(route, "venue", source_exchange)
+                if route is not None and venue != source_exchange:
+                    execution_exchange = route.venue
+                    if hasattr(route, "price_cents") and route.price_cents is not None:
+                        entry_price = route.price_cents
+            except Exception as e:
+                logger.debug("Smart routing failed, using source exchange: %s", e)
+
+        # Store model_prob for edge capture tracking
+        m_prob_for_tracking = signal.leader_confidence
+        if self.config.enable_model_blend and self._model_prob_fn is not None:
+            d_prob = self._model_prob_fn(signal.token_id, signal.market_title, domain)
+            if d_prob is not None:
+                m_prob_for_tracking = (
+                    self.config.model_blend_alpha * d_prob
+                    + (1.0 - self.config.model_blend_alpha) * signal.leader_confidence
+                )
+        self._fill_model_probs[signal.token_id] = m_prob_for_tracking
+
         fill_info: dict[str, Any] = {
             "token_id": signal.token_id,
             "side": signal.side,
@@ -415,10 +520,11 @@ class CopyTradeExecutor:
             "convergence": signal.convergence_count,
             "domain": domain,
             "source_exchange": source_exchange,
-            "execution_exchange": source_exchange,
+            "execution_exchange": execution_exchange,
             "order_style": order_style,
             "timestamp": datetime.now(UTC).isoformat(),
             "dry_run": self.config.dry_run,
+            "model_prob": m_prob_for_tracking,
         }
 
         # Cross-exchange price check (Phase 4B)

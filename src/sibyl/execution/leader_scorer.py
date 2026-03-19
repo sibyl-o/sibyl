@@ -64,10 +64,19 @@ class LeaderScorer:
     scores on demand. Persists to parquet for cross-session continuity.
     """
 
-    def __init__(self, data_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        data_path: Path | None = None,
+        decay_halflife_days: float = 14.0,
+        decay_penalty: float = 0.2,
+    ) -> None:
         self._data_path = data_path or Path("data/leader_trades.parquet")
         self._records: list[LeaderTradeRecord] = []
         self._scores: dict[str, LeaderQualityScore] = {}
+        self._decay_halflife_days = decay_halflife_days
+        self._decay_penalty = decay_penalty
+        # Recent settlement outcomes for real-time decay tracking
+        self._recent_outcomes: dict[str, list[tuple[datetime, bool]]] = {}
         self._load()
 
     def _load(self) -> None:
@@ -174,6 +183,9 @@ class LeaderScorer:
                     )
                 updated += 1
                 self._scores.pop(record.wallet, None)
+                # Track outcome for real-time decay analysis
+                win = (record.pnl_cents or 0) > 0
+                self._recent_outcomes.setdefault(record.wallet, []).append((record.entry_time, win))
         return updated
 
     def _wallet_records(self, wallet: str, days: int | None = None) -> list[LeaderTradeRecord]:
@@ -248,6 +260,33 @@ class LeaderScorer:
         # Simple slope: (last - first) / 2
         return (rates[-1] - rates[0]) / 2.0
 
+    def _recency_weighted_win_rate(self, wallet: str) -> float | None:
+        """Exponentially-weighted win rate using recent settlement outcomes.
+
+        Returns None if insufficient data (<5 outcomes).
+        Halflife is decay_halflife_days (default 14d).
+        """
+        outcomes = self._recent_outcomes.get(wallet, [])
+        if len(outcomes) < 5:
+            return None
+
+        now = datetime.now(UTC)
+        halflife_s = self._decay_halflife_days * 86400.0
+        ln2 = 0.6931471805599453
+
+        weighted_wins = 0.0
+        total_weight = 0.0
+        for entry_time, win in outcomes:
+            age_s = (now - entry_time).total_seconds()
+            weight = math.exp(-ln2 * age_s / halflife_s) if halflife_s > 0 else 1.0
+            total_weight += weight
+            if win:
+                weighted_wins += weight
+
+        if total_weight < 1e-9:
+            return None
+        return weighted_wins / total_weight
+
     def score(self, wallet: str) -> LeaderQualityScore:
         """Compute or return cached quality score for a wallet."""
         if wallet in self._scores:
@@ -280,6 +319,21 @@ class LeaderScorer:
             + 0.20 * max(domain_scores.values(), default=0.5)
         )
         composite = max(0.0, min(1.0, composite))
+
+        # Recency-weighted decay penalty: if recent performance is
+        # significantly worse than flat 30d, reduce composite score
+        recency_wr = self._recency_weighted_win_rate(wallet)
+        if recency_wr is not None and win_rate_30d > 0:
+            decay_gap = win_rate_30d - recency_wr
+            if decay_gap > 0.10:  # >10pp drop
+                composite *= 1.0 - self._decay_penalty
+                logger.debug(
+                    "Decay penalty for %s: flat=%.2f, recency=%.2f, gap=%.2f",
+                    wallet[:10],
+                    win_rate_30d,
+                    recency_wr,
+                    decay_gap,
+                )
 
         quality = LeaderQualityScore(
             wallet=wallet,

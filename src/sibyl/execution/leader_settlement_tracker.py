@@ -82,6 +82,7 @@ class LeaderSettlementTracker:
         self._beliefs: dict[str, BayesianLeaderBelief] = {}  # wallet -> belief
         self._settlement_count: int = 0
         self._load_pending()
+        self._load_beliefs()
 
     def _load_pending(self) -> None:
         """Load pending copy trades from JSONL persistence."""
@@ -134,6 +135,29 @@ class LeaderSettlementTracker:
 
         # Append to JSONL
         self._append_jsonl(record)
+
+    def _save_beliefs(self) -> None:
+        """Persist Bayesian beliefs to JSON sidecar file."""
+        path = self._persistence_path.with_suffix(".beliefs.json")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = {w: {"alpha": b.alpha, "beta": b.beta} for w, b in self._beliefs.items()}
+            path.write_text(json.dumps(data))
+        except Exception as e:
+            logger.warning("Failed to save beliefs: %s", e)
+
+    def _load_beliefs(self) -> None:
+        """Load Bayesian beliefs from JSON sidecar file."""
+        path = self._persistence_path.with_suffix(".beliefs.json")
+        if not path.exists():
+            return
+        try:
+            data = json.loads(path.read_text())
+            for w, v in data.items():
+                self._beliefs[w] = BayesianLeaderBelief(alpha=v["alpha"], beta=v["beta"])
+            logger.info("Loaded %d leader beliefs from %s", len(self._beliefs), path)
+        except Exception as e:
+            logger.warning("Failed to load beliefs: %s", e)
 
     def _append_jsonl(self, record: CopyTradeRecord) -> None:
         """Append a copy trade record to JSONL file."""
@@ -195,9 +219,10 @@ class LeaderSettlementTracker:
                 belief.n_updates,
             )
 
-        # Save scorer state periodically
+        # Save state periodically
         if self._settlement_count % 10 == 0 and self._settlement_count > 0:
             self._scorer.save()
+            self._save_beliefs()
 
     def get_belief(self, wallet: str) -> BayesianLeaderBelief:
         """Get Bayesian belief about a leader's reliability."""
