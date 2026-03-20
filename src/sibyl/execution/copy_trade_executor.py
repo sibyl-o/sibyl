@@ -348,9 +348,10 @@ class CopyTradeExecutor:
             return "convergence_filter"
 
         # Don't enter positions that would immediately trigger time-decay exit
+        # Negative TTR means unknown expiry — treat as far from expiry
         if self.config.enable_exit_management:
             ttr = getattr(signal, "time_to_resolution_hours", None)
-            if ttr is not None and ttr < self.config.exit_time_threshold_hours:
+            if ttr is not None and 0 < ttr < self.config.exit_time_threshold_hours:
                 return "near_expiry"
 
         # Stale signal gate
