@@ -138,6 +138,9 @@ uv run sibyl copy monitor                                                # Run P
 uv run sibyl copy monitor --top-n 500 --poll 60                          # Track top 500, poll every 60s
 uv run sibyl copy leaders                                                # Show tracked leaders + stats
 uv run sibyl copy signals                                                # Show current leader signals from IPC
+uv run sibyl kol kol-monitor                                                 # Run KOL sentiment monitor (TwStalker scrape, 15min poll)
+uv run sibyl kol kol-monitor --poll 300                                      # Custom poll interval (5min)
+uv run sibyl kol kol-status                                                  # Show latest KOL signals from IPC
 uv run sibyl version
 
 # Paper trading scripts

@@ -176,7 +176,7 @@ Direction: `T` = above, `B` = below. Fed decision actions: `H` = hold, `C` = cut
 
 | Metric | Value |
 |--------|-------|
-| Features | Expanded to match 57-feature Python extractor |
+| Features | Expanded to match 65-feature Python extractor (57 base + 8 KOL-thesis stress) |
 | MCMC | treedepth=14, adapt_delta=0.97 (improved convergence) |
 | Per-indicator | Additional CPI-specific K=1 Stan model (6 features) |
 | Artifact | `models/economics_bayesian_v3/bayesian/posterior.json` |

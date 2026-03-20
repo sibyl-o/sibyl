@@ -2,12 +2,12 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (as of 2026-03-20)
+## Summary Stats (as of 2026-03-19)
 
 > Note: Per-session entries below are complete through Phase 5. Sessions after Phase 5 (Phase 6, equities training, sector ETF, NHL audit, MLB v3, crypto alpha overhaul, etc.) are tracked in MEMORY.md session history.
 
-- 680 source files (632 Python + 39 R + 4 SQL + 5 Stan) + 90 OCaml lib + 39 deploy files, ~213K LOC src, ~212K LOC tests
-- 14878 unit tests + 220 integration tests (all passing)
+- 633 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 39 deploy files, ~202K LOC src, ~213K LOC tests
+- 14935 unit tests + 220 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 7 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based + Bayesian HMM, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS + GFS Ensemble), Equities (Claude LLM analyst, XGBoost outperformance, Polygon/FMP/SEC EDGAR data, Alpaca brokerage)
@@ -563,3 +563,11 @@ Copy trader enhancements with 5 new features + 15 integration tests (commit c617
 - **15 integration tests**: Full pipeline e2e (signal→sizing→fill→settlement→belief→re-size), belief feedback loop, herding, correlation, model blend, regime, stale, IPC sync, kill switch, IPC write, persistence, Thompson, edge capture, alpha decay, smart routing.
 - CI fix: Folded redundant `test_no_n_val_cal_key` into existing test (eliminated 30s timeout on 2-worker CI).
 - Stats: 680 source files (632 Python), 14878 unit tests + 220 integration. 1126 OCaml tests.
+
+### Twitter KOL Monitoring System (2026-03-19)
+@NoLimitGains monitoring — 3 parallel worktree agents + Phase 2 feature integration (4 commits):
+- **Scout twitter source** (`research/scout.py`): `scan_twitter()` method (TwStalker mirror URLs), `SourceConfig.twitter_handle` field, `ACCESS_FALLBACKS["twstalker"]`, `twitter-nolimitgains` config entry in research_sources.toml.
+- **Macro stress features**: 5 new FRED series (MORTGAGE30US, HOUST, PERMIT, MSACSR, DCOILWTICO) in macro_provider + economics extractor, 8 features (mortgage_rate_30y/change_12w, housing_starts_yoy, building_permits_yoy, months_supply_housing, wti_crude_level/roc_20d, housing_energy_stress_composite), equities ROC auto-generation for MORTGAGE30US/HOUST, `get_housing_energy_stress()` in CrossDomainSignalProvider.
+- **TwitterKOLMonitor** (`monitoring/twitter_kol_monitor.py`): TwStalker HTML scrape → JaccardDedup → keyword/LLM sentiment (ClaudeNewsAnalyzer) → regime shift detection → IPC signals, 6 features (consensus_sentiment/confidence, bullish_ratio, regime_shift, shift_direction_enc, n_kols), CLI `sibyl kol kol-monitor` + `sibyl kol kol-status`.
+- **Feature integration**: Wired 6 KOL signal features into crypto (197→203) + equities (248→254) extractors, added to supplementary set in `core_feature_names()`, bumped all test count assertions.
+- Stats: 633 Python source files, 14935 unit tests + 220 integration. Research scout: 35 sources, 6 types.

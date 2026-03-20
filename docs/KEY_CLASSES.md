@@ -182,6 +182,10 @@
 - `NewsSentimentConfig` — api_key, timeout=10, max_articles=50, lookback_hours=24
 - `StreamingTrader` — WebSocket + REST dual-mode trader: real-time market data via WS with exponential backoff reconnect, automatic REST fallback
 - `StreamingConfig` — WS configuration: reconnect_delay, max_reconnect_delay, fallback_to_rest
+- `TwitterKOLMonitor` — TwStalker scrape → JaccardDedup → keyword/LLM sentiment → regime shift detection → IPC atomic write, 6 features (consensus_sentiment/confidence, bullish_ratio, regime_shift, shift_direction_enc, n_kols)
+- `KOLMonitorConfig` — poll_interval_s=900, sentiment_shift_threshold=0.5, max_daily_llm_cost_usd=5.0, mirror_base_url (TwStalker)
+- `KOLSentimentSnapshot` — frozen dataclass: per-KOL sentiment_score (-1 to 1), confidence, regime (bullish/bearish/neutral), key_themes
+- `KOLSignal` — consensus across KOLs: weighted sentiment/confidence, bullish/bearish counts, regime_shift_detected, shift_direction
 
 ## H-Series: Alpha, Risk, Ensemble, Execution
 

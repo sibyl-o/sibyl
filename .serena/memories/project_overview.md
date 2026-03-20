@@ -34,16 +34,18 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
 
 ## Stats (as of 2026-03-19)
-- 670 source files (622 Python + 39 R + 4 SQL + 5 Stan) + 87 OCaml lib + 39 deploy files
-- ~198K LOC src, ~208K LOC tests
-- 14645 unit tests + 205 integration tests (all passing)
+- 633 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 39 deploy files
+- ~202K LOC src, ~213K LOC tests
+- 14935 unit tests + 220 integration tests (all passing)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Research registry: 296 items across 20 categories (295 implemented, 0 proposed, 1 superseded) — 100% complete
-- Crypto features: 197 (83 base + 114 supplementary), DirichletStacker: up to 12 experts (ml, bs, options, tabpfn, tft, chronos_lite, patch_tst, mamba, itransformer, kan, wavenet, bayesian)
+- Crypto features: 203 (83 base + 120 supplementary incl. 6 KOL signals), DirichletStacker: up to 12 experts (ml, bs, options, tabpfn, tft, chronos_lite, patch_tst, mamba, itransformer, kan, wavenet, bayesian)
 - Crypto trainer: 3 target modes (outcome/edge_residual/edge_class), consensus feature selector (--consensus), NaN pre-filter (--nan-filter)
 - Learning: ConsensusFeatureSelector, VolPercentileRegime, ActiveLearner, EnsembleDistiller, AttentionFeatureSelector, TemporalContrastiveEncoder, TransformerExpert, MultiTaskLearner, KANHybridModel, TabNetModel, DiscreteTokenizer
-- Economics features: 57 (12 groups, FRED + FMP + cross-domain)
-- Equities features: 248 (technical + fundamental + LLM-derived + insider + macro + cross-domain + financial scores)
+- Economics features: 65 (12 groups + 8 KOL-thesis stress, 22 FRED series + FMP + cross-domain)
+- Equities features: 254 (technical + fundamental + LLM-derived + insider + macro + cross-domain + financial scores + 6 KOL signals)
+- Research scout: 35 sources, 6 types (arxiv, reddit, web, github, hackernews, twitter)
+- TwitterKOLMonitor: TwStalker scrape → NLP → regime shift → IPC signals, CLI `sibyl kol`
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC), Economics Bayesian v3 (15 features, Rhat 1.004, ESS 1757)
 - MLB v3 code ready (151 features, 12 sub-extractors, inference pipeline wired, needs training)

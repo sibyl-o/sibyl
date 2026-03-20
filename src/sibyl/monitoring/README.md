@@ -270,3 +270,4 @@ sibyl report --checkpoint data/paper_state.json
 | `flash_crash.py` | `FlashCrashDetector`: composite CUSUM+VPIN+spread 3-signal detector, OK/WARNING/CRITICAL levels, KillSwitch trigger |
 | `signal_correlation.py` | `SignalCorrelationMonitor`: rolling Pearson/rank correlation between predictions and outcomes, AlertManager degradation alerting |
 | `execution_quality_trigger.py` | `ExecutionQualityTrigger`: rolling edge capture ratio (sum(captured)/sum(predicted)), retrain signal when ratio < threshold |
+| `twitter_kol_monitor.py` | `TwitterKOLMonitor`: TwStalker scrape → JaccardDedup → keyword/LLM sentiment → regime shift detection → IPC signals (6 features: consensus_sentiment/confidence, bullish_ratio, regime_shift, shift_direction_enc, n_kols) |

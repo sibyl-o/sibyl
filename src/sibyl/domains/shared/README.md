@@ -124,6 +124,6 @@ Simpler and faster than BorutaSHAPSelector. No SHAP dependency. Wired into crypt
 | `fomc_analysis.py` | `FOMCMinutesAnalyzer` -- keyword hawkish/dovish scoring of local FOMC text files (2 features) |
 | `logit_diffusion.py` | `LogitDiffusionCalibrator` (EM jump/diffusion separation), `implied_belief_vol()`, `first_passage_prob()`, `is_post_jump()` -- logit jump-diffusion pricing for prediction markets |
 | `macro_provider.py` | `MacroDataProvider` -- shared FRED parquet reader across economics + equities, 19 series, TTL-cached 4hr |
-| `cross_domain_signals.py` | `CrossDomainSignalProvider` -- bidirectional economics↔equities signals via DomainRegistry (regime/consensus/fed → equities; sector rotation/credit spread/VIX → economics) |
+| `cross_domain_signals.py` | `CrossDomainSignalProvider` -- bidirectional economics↔equities signals via DomainRegistry (regime/consensus/fed → equities; sector rotation/credit spread/VIX → economics), `get_housing_energy_stress()` composite housing+energy signals |
 | `fmp_macro_fetcher.py` | `FMPMacroFetcher` -- sector performance, treasury rates, market risk premium from FMP API |
 | `__init__.py` | Package init |
