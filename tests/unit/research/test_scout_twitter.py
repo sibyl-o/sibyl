@@ -9,7 +9,6 @@ import pytest
 
 from sibyl.research.scout import ResearchScout, SourceConfig
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------

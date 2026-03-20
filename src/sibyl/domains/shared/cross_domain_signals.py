@@ -479,17 +479,10 @@ class CrossDomainSignalProvider:
             # Housing stress: mortgage rate normalised + months supply normalised
             mort = macro.get("MORTGAGE30US")
             msacsr = macro.get("MSACSR")
-            if (
-                mort is not None
-                and len(mort) > 0
-                and msacsr is not None
-                and len(msacsr) > 0
-            ):
+            if mort is not None and len(mort) > 0 and msacsr is not None and len(msacsr) > 0:
                 rate = float(mort["value"].iloc[-1])
                 supply = float(msacsr["value"].iloc[-1])
-                result["housing_stress_composite"] = (
-                    rate / 7.0 - 1.0 + supply / 6.0 - 1.0
-                ) / 2.0
+                result["housing_stress_composite"] = (rate / 7.0 - 1.0 + supply / 6.0 - 1.0) / 2.0
 
             # Energy risk: WTI level normalised around $80
             wti = macro.get("DCOILWTICO")

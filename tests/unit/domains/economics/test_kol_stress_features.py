@@ -126,12 +126,14 @@ class TestComposite:
         # Manually verify: mortgage=7/7-1=0, housing_yoy=-(-0.1)=0.1,
         # supply=6/6-1=0, wti=80/80-1=0 -> mean=0.025
         housing_yoy = (1350.0 - 1500.0) / 1500.0
-        expected = np.mean([
-            7.0 / 7.0 - 1.0,
-            -housing_yoy,
-            6.0 / 6.0 - 1.0,
-            80.0 / 80.0 - 1.0,
-        ])
+        expected = np.mean(
+            [
+                7.0 / 7.0 - 1.0,
+                -housing_yoy,
+                6.0 / 6.0 - 1.0,
+                80.0 / 80.0 - 1.0,
+            ]
+        )
         assert composite == pytest.approx(float(expected))
 
     def test_composite_partial(self, extractor):
@@ -160,7 +162,12 @@ class TestEdgeCases:
 
     def test_empty_dataframe(self, extractor):
         """DataFrame with 0 rows -> no features."""
-        empty = pd.DataFrame({"timestamp": pd.Series(dtype="datetime64[ns, UTC]"), "value": pd.Series(dtype=float)})
+        empty = pd.DataFrame(
+            {
+                "timestamp": pd.Series(dtype="datetime64[ns, UTC]"),
+                "value": pd.Series(dtype=float),
+            }
+        )
         fred = {"MORTGAGE30US": empty, "HOUST": empty, "MSACSR": empty, "DCOILWTICO": empty}
         features = extractor._kol_stress_features(fred)
         assert features == {}
@@ -187,7 +194,6 @@ class TestIntegration:
     def test_extract_includes_stress_features(self, extractor):
         """Full extract() call produces all 8 KOL-stress features."""
         n = 30
-        ts = _ts(n)
         macro = {
             "DFF": _fred_df([5.33] * n),
             "DGS10": _fred_df([4.5] * n),
