@@ -347,6 +347,12 @@ class CopyTradeExecutor:
         if signal.convergence_count < self.config.min_convergence:
             return "convergence_filter"
 
+        # Don't enter positions that would immediately trigger time-decay exit
+        if self.config.enable_exit_management:
+            ttr = getattr(signal, "time_to_resolution_hours", None)
+            if ttr is not None and ttr < self.config.exit_time_threshold_hours:
+                return "near_expiry"
+
         # Stale signal gate
         detected_at = getattr(signal, "detected_at", None)
         if detected_at:
