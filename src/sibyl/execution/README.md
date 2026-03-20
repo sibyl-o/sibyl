@@ -208,3 +208,20 @@ Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and co
 | `execution_timing.py` | `ExecutionTimingAnalyzer`: hourly liquidity profiling, `optimal_delay_hours()` deferral, `LiquidityProfile` |
 | `maker_taker.py` | `MakerTakerOptimizer`: limit-vs-market E[P&L] comparison, `MakerTakerDecision` dataclass |
 | `execution_ml.py` | `ExecutionMLSelector`: XGBoost multiclass (10 features → ioc/limit_best/passive), `ExecutionMLTrainer` |
+| `copy_trade_executor.py` | `CopyTradeExecutor`: domain-agnostic copy trade execution (11 Kelly overlays, stale signal gate, smart venue routing, IPC position sync, edge capture tracking) |
+| `leader_scorer.py` | `LeaderScorer`: rolling trade performance, composite quality scoring, domain affinity, alpha decay penalty |
+| `leader_settlement_tracker.py` | `LeaderSettlementTracker`: SettlementBus subscriber, Beta posterior Bayesian beliefs, JSON sidecar persistence |
+| `leader_bandit.py` | `LeaderBanditSelector`: Thompson sampling for leader allocation (Beta-distributed arms, explore/exploit Kelly multiplier) |
+| `leader_correlation.py` | `LeaderCorrelationTracker`: pairwise outcome correlation, convergence discount for correlated leaders |
+| `adversarial_detector.py` | `AdversarialDetector`: pump-and-dump detection, herding velocity check, market impact cap |
+| `hawkes_mm.py` | `HawkesMarketMaker`: intensity-driven spread + Avellaneda-Stoikov inventory skew |
+| `latency_arb.py` | `LatencyArbDetector`: cross-exchange price divergence with BPS signals + cooldown |
+| `lob_replay.py` | `LOBReplayEngine`: limit order book replay for backtesting execution strategies |
+| `rl_execution.py` | `RLExecutionAgent`: pure-numpy PPO (7-dim state, 9 actions) for execution optimization |
+| `rl_scheduler.py` | `RLExecutionScheduler`: RL-based optimal execution scheduling |
+| `multi_venue_router.py` | `MultiVenueRouter`: N-venue domain-aware routing with APY carry |
+| `structured_concurrency.py` | `TaskGroup`, `DeadlineScope`: structured concurrency primitives |
+| `fragmentation_tracker.py` | `FragmentationTracker`: order fragmentation monitoring |
+| `lp_microstructure.py` | `LPMicrostructure`: liquidity provider microstructure analytics |
+| `pmxt_lob.py` | `PredictionMarketLOB`: prediction market limit order book model |
+| `relative_value_signal.py` | `RelativeValueSignal`: cross-contract relative value detection |

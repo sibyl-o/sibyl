@@ -2,12 +2,12 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (as of 2026-03-12)
+## Summary Stats (as of 2026-03-20)
 
 > Note: Per-session entries below are complete through Phase 5. Sessions after Phase 5 (Phase 6, equities training, sector ETF, NHL audit, MLB v3, crypto alpha overhaul, etc.) are tracked in MEMORY.md session history.
 
-- 564 source files (516 Python + 39 R + 4 SQL + 5 Stan) + 87 OCaml lib + 39 deploy files, ~166K LOC src, ~159K LOC tests
-- 11001 unit tests + 205 integration tests (all passing)
+- 680 source files (632 Python + 39 R + 4 SQL + 5 Stan) + 90 OCaml lib + 39 deploy files, ~213K LOC src, ~212K LOC tests
+- 14878 unit tests + 220 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 7 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based + Bayesian HMM, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS + GFS Ensemble), Equities (Claude LLM analyst, XGBoost outperformance, Polygon/FMP/SEC EDGAR data, Alpaca brokerage)
@@ -541,3 +541,25 @@ Fixed zero-trades bug — full trade lifecycle now operational:
 - **API key swap**: Anthropic credits are per-key (not per-workspace). Swapped `.env` key.
 - **yfinance** added as project dependency.
 - Stats: 512 source files (464 Python), 10201 unit tests + 113 integration.
+
+### Copy Trader Phase 1 — Signal Intelligence (2026-03-19)
+Copy trader signal pipeline with 6 Kelly overlays (commit 7e2ee0d + 5 CI fix commits):
+- **CopyTradeExecutor** (`execution/copy_trade_executor.py`): domain-agnostic executor with 6 overlays (domain model blend, Bayesian belief scaling, leader correlation discount, regime-conditional sizing, maker positioning, herding penalty).
+- **LeaderScorer** (`execution/leader_scorer.py`): rolling quality scoring (composite: win_rate + sharpe + drawdown + domain affinity), parquet persistence.
+- **LeaderSettlementTracker** (`execution/leader_settlement_tracker.py`): SettlementBus subscriber, Beta posterior Bayesian beliefs, CopyTradeRecord.
+- **LeaderCorrelationTracker** (`execution/leader_correlation.py`): pairwise outcome correlation, convergence_discount().
+- **AdversarialDetector** (`execution/adversarial_detector.py`): pump-and-dump detection, herding velocity, market impact cap.
+- Stats: 670 source files (622 Python), 14645 unit tests + 205 integration. 1126 OCaml tests.
+
+### Copy Trader Phase 2 — Execution Intelligence & Feedback Loops (2026-03-20)
+Copy trader enhancements with 5 new features + 15 integration tests (commit c6173b2):
+- **Stale signal gate**: `max_signal_age_seconds=120`, rejects signals with `detected_at` beyond threshold.
+- **Smart venue routing**: Optional SmartOrderRouter integration for cross-venue price comparison.
+- **IPC position sync**: Reads OCaml `positions.json` to prevent double-entry (5s cooldown).
+- **Edge capture tracking**: Rolling 50-sample ratio of realized vs predicted edge, warns below 0.5.
+- **Belief persistence**: JSON sidecar (`copy_trades.beliefs.json`) for Beta posterior survival across restarts.
+- **Alpha decay penalty**: Recency-weighted win rate (halflife=14d) vs flat 30d; >10pp gap triggers 20% composite penalty.
+- **Thompson bandit**: `LeaderBanditSelector` — Beta-sampled Kelly multiplier for explore/exploit leader allocation, mutually exclusive with Bayesian mean.
+- **15 integration tests**: Full pipeline e2e (signal→sizing→fill→settlement→belief→re-size), belief feedback loop, herding, correlation, model blend, regime, stale, IPC sync, kill switch, IPC write, persistence, Thompson, edge capture, alpha decay, smart routing.
+- CI fix: Folded redundant `test_no_n_val_cal_key` into existing test (eliminated 30s timeout on 2-worker CI).
+- Stats: 680 source files (632 Python), 14878 unit tests + 220 integration. 1126 OCaml tests.
