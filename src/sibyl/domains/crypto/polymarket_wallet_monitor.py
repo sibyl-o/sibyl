@@ -574,7 +574,7 @@ class PolymarketWalletMonitor:
         signals: list[LeaderSignal] = []
         events: list[TradeEvent] = []
         try:
-            url = f"{POLYMARKET_DATA_API}/trades?user={wallet}&limit=10"
+            url = f"{POLYMARKET_DATA_API}/v1/trades?maker={wallet}&limit=10"
             data = await self._get(url)
             if not isinstance(data, list):
                 data = data.get("data", data.get("trades", []))
@@ -583,16 +583,19 @@ class PolymarketWalletMonitor:
             return signals, events
 
         for trade in data:
-            trade_id = str(trade.get("id", trade.get("tradeId", "")))
+            trade_id = str(trade.get("transactionHash", trade.get("id", trade.get("tradeId", ""))))
             if not trade_id or trade_id in self._seen_trade_ids:
                 continue
 
             timestamp = trade.get("timestamp", trade.get("created_at", ""))
+            # Normalize unix epoch int to string for comparison
+            if isinstance(timestamp, (int, float)):
+                timestamp = str(int(timestamp))
             last_seen = self._last_seen_trade.get(wallet, "")
-            if last_seen and timestamp and timestamp <= last_seen:
+            if last_seen and timestamp and str(timestamp) <= str(last_seen):
                 continue
 
-            token_id = trade.get("tokenId", trade.get("asset_id", ""))
+            token_id = trade.get("asset", trade.get("tokenId", trade.get("asset_id", "")))
             side = trade.get("side", "BUY")
             size = int(float(trade.get("size", trade.get("amount", 0))))
             price = float(trade.get("price", 0))
