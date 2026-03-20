@@ -1,0 +1,39 @@
+# Sibyl — Copy Trader Paper Config
+# Usage: sibyl copy run --config configs/paper_copy_trader.toml
+#
+# Mirrors top Polymarket wallet trades in dry-run mode.
+# Pass --live to execute real orders (requires exchange credentials).
+
+[executor]
+dry_run = true
+bankroll_cents = 10_000          # $100 paper bankroll
+kelly_fraction_cap = 0.12
+max_position_per_market = 10
+max_simultaneous_positions = 20
+max_slippage_cents = 3
+min_convergence = 2
+min_leader_roi = 0.0
+max_leader_rank = 200
+max_daily_loss_cents = 500       # $5 daily loss kill switch
+enable_jitter = true
+enable_bayesian_scaling = true
+enable_adversarial_checks = true
+max_signal_age_seconds = 120.0
+
+# Phase 3 features — enable as confidence grows
+enable_exit_management = false
+exit_time_threshold_hours = 1.0
+profit_take_pct = 0.50
+stop_loss_cents = 15
+enable_dynamic_slippage = false
+enable_scale_out = false
+enable_edge_capture_feedback = false
+enable_vol_scaling = false
+enable_market_correlation = false
+
+[monitor]
+track_top_n = 200
+priority_top_n = 50
+poll_interval_s = 30.0
+priority_poll_interval_s = 5.0
+min_trade_size_usd = 100.0

@@ -5739,6 +5739,237 @@ def signals(
         console.print(tbl2)
 
 
+@copy_app.command("run")
+def copy_run(
+    config: str = typer.Option("", help="TOML config path"),
+    bankroll: int = typer.Option(10_000, help="Bankroll in cents"),
+    kelly_cap: float = typer.Option(0.12, help="Kelly fraction cap"),
+    min_convergence: int = typer.Option(2, help="Min leader convergence"),
+    top_n: int = typer.Option(200, help="Track top N wallets"),
+    poll: float = typer.Option(5.0, help="Executor poll interval seconds"),
+    ipc_dir: str = typer.Option("/tmp/sibyl-dx", help="IPC directory"),
+    live: bool = typer.Option(False, help="Live execution (default: dry run)"),
+) -> None:
+    """Run copy trader: monitor + executor + exit management in one loop."""
+    import asyncio as _asyncio
+    import signal as _signal
+
+    from sibyl.domains.crypto.polymarket_wallet_monitor import (
+        PolymarketWalletMonitor,
+        WalletMonitorConfig,
+    )
+    from sibyl.execution.copy_trade_executor import (
+        CopyExecutorConfig,
+        CopyTradeExecutor,
+    )
+    from sibyl.execution.leader_scorer import LeaderScorer
+
+    # Load TOML config if provided, otherwise use CLI flags
+    exec_kwargs: dict[str, Any] = {
+        "bankroll_cents": bankroll,
+        "kelly_fraction_cap": kelly_cap,
+        "min_convergence": min_convergence,
+        "ipc_dir": ipc_dir,
+        "dry_run": not live,
+        "enable_jitter": True,
+        "enable_bayesian_scaling": True,
+        "enable_adversarial_checks": True,
+    }
+    mon_kwargs: dict[str, Any] = {
+        "track_top_n": top_n,
+        "ipc_dir": ipc_dir,
+    }
+    if config:
+        import tomli
+
+        with open(config, "rb") as f:
+            toml = tomli.load(f)
+        # Map TOML sections to config objects
+        if "executor" in toml:
+            exec_kwargs.update(toml["executor"])
+        if "monitor" in toml:
+            mon_kwargs.update(toml["monitor"])
+        # Override dry_run from CLI --live flag
+        if live:
+            exec_kwargs["dry_run"] = False
+
+    exec_cfg = CopyExecutorConfig(**exec_kwargs)
+    mon_cfg = WalletMonitorConfig(**mon_kwargs)
+
+    scorer = LeaderScorer(data_path=Path("data/leader_trades.parquet"))
+    executor = CopyTradeExecutor(config=exec_cfg, scorer=scorer)
+    mon = PolymarketWalletMonitor(config=mon_cfg)
+
+    mode_str = "[red]LIVE[/]" if live else "[green]DRY RUN[/]"
+    console.print(
+        f"[bold]Copy trader {mode_str}[/] — "
+        f"bankroll={bankroll}¢, kelly={kelly_cap}, "
+        f"convergence>={min_convergence}, top-{top_n}"
+    )
+
+    async def _run() -> None:
+        import structlog
+
+        log = structlog.get_logger("copy_trader")
+        shutdown = _asyncio.Event()
+
+        def _handle_signal(*_: Any) -> None:
+            log.info("Shutdown signal received")
+            shutdown.set()
+
+        loop = _asyncio.get_running_loop()
+        for sig in (_signal.SIGTERM, _signal.SIGINT):
+            loop.add_signal_handler(sig, _handle_signal)
+
+        stats_interval = 60.0
+        last_stats = 0.0
+        import time as _time
+
+        async def _monitor_task() -> None:
+            """Run wallet monitor until shutdown."""
+            while not shutdown.is_set():
+                try:
+                    await mon.run_once()
+                except Exception:
+                    log.exception("Monitor cycle failed")
+                try:
+                    await _asyncio.wait_for(
+                        shutdown.wait(),
+                        timeout=mon_cfg.priority_poll_interval_s,
+                    )
+                    return  # shutdown signaled
+                except TimeoutError:
+                    pass
+
+        async def _executor_task() -> None:
+            """Read signals from monitor, execute, check exits."""
+            nonlocal last_stats
+            # Wait for monitor to do first scan
+            await _asyncio.sleep(mon_cfg.priority_poll_interval_s + 1)
+
+            while not shutdown.is_set():
+                try:
+                    # Read IPC signals written by monitor
+                    ipc_path = Path(ipc_dir) / "leader_signals.json"
+                    if ipc_path.exists():
+                        data = json.loads(ipc_path.read_text())
+                        raw_signals = data.get("signals", [])
+
+                        if raw_signals:
+                            from sibyl.domains.crypto.polymarket_wallet_monitor import (
+                                LeaderSignal,
+                            )
+
+                            parsed = []
+                            for s in raw_signals:
+                                try:
+                                    parsed.append(
+                                        LeaderSignal(
+                                            leader_wallet=s["leader_wallet"],
+                                            leader_name=s["leader_name"],
+                                            leader_rank=s["leader_rank"],
+                                            leader_roi=s["leader_roi"],
+                                            leader_bucket=s["leader_bucket"],
+                                            token_id=s["token_id"],
+                                            market_title=s["market_title"],
+                                            side=s["side"],
+                                            leader_price_cents=s["leader_price_cents"],
+                                            leader_size=s["leader_size"],
+                                            current_yes_bid=s["current_yes_bid"],
+                                            current_yes_ask=s["current_yes_ask"],
+                                            leader_confidence=s["leader_confidence"],
+                                            convergence_count=s["convergence_count"],
+                                            time_to_resolution_hours=s.get(
+                                                "time_to_resolution_hours", 480.0
+                                            ),
+                                            detected_at=s.get("detected_at", ""),
+                                            domain=s.get("domain", "general"),
+                                            source_exchange=s.get("source_exchange", "polymarket"),
+                                        )
+                                    )
+                                except (KeyError, TypeError):
+                                    continue
+
+                            if parsed:
+                                fills = await executor.execute_batch(parsed)
+                                if fills:
+                                    executor.write_fills_ipc(fills)
+                                    log.info(
+                                        "Executed %d/%d signals",
+                                        len(fills),
+                                        len(parsed),
+                                    )
+
+                    # Check exits on all positions
+                    if exec_cfg.enable_exit_management:
+                        for token_id in list(executor._positions.keys()):
+                            qty = executor._positions.get(token_id, 0)
+                            if qty <= 0:
+                                continue
+                            entry = executor._position_entries.get(token_id)
+                            if entry is None:
+                                continue
+                            entry_price, _, side = entry
+                            # Use mid price as proxy
+                            current = entry_price  # fallback
+                            ttr = 480.0  # fallback
+                            # Try reading from IPC signal data
+                            if ipc_path.exists():
+                                for s in raw_signals:
+                                    if s.get("token_id") == token_id:
+                                        current = (
+                                            s.get("current_yes_bid", entry_price)
+                                            + s.get("current_yes_ask", entry_price)
+                                        ) // 2
+                                        ttr = s.get("time_to_resolution_hours", 480.0)
+                                        break
+                            exit_info = executor.should_exit_position(token_id, current, ttr)
+                            if exit_info:
+                                log.info(
+                                    "EXIT %s: %s (qty=%d, price=%d¢)",
+                                    exit_info["reason"],
+                                    token_id[:10],
+                                    exit_info["quantity"],
+                                    exit_info["exit_price_cents"],
+                                )
+                                # Clear position on exit
+                                executor._positions.pop(token_id, None)
+                                executor._position_entries.pop(token_id, None)
+                                executor._active_leaders.pop(token_id, None)
+
+                    # Periodic stats log
+                    now = _time.monotonic()
+                    if now - last_stats > stats_interval:
+                        last_stats = now
+                        st = executor.stats
+                        log.info(
+                            "Stats: positions=%d, orders=%d, pnl=%d¢, kill_switch=%s",
+                            st["active_positions"],
+                            st["orders_placed"],
+                            st["daily_pnl_cents"],
+                            st["kill_switch_active"],
+                        )
+
+                except Exception:
+                    log.exception("Executor cycle failed")
+
+                try:
+                    await _asyncio.wait_for(shutdown.wait(), timeout=poll)
+                    return
+                except TimeoutError:
+                    pass
+
+        async with _asyncio.TaskGroup() as tg:
+            tg.create_task(_monitor_task())
+            tg.create_task(_executor_task())
+
+        # Shutdown: save scorer state
+        scorer.save()
+        log.info("Copy trader stopped. Final stats: %s", executor.stats)
+
+    _asyncio.run(_run())
+
+
 # ── KOL monitor subcommands ─────────────────────────────────────────────
 
 kol_app = typer.Typer(help="KOL monitor: track Twitter influencer sentiment.")
