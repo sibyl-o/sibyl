@@ -249,8 +249,8 @@ class CopyTradeExecutor:
         if qty <= 0:
             return None
 
-        # Rule 1: Time-decay exit
-        if time_to_resolution_hours < self.config.exit_time_threshold_hours:
+        # Rule 1: Time-decay exit (skip if TTR unknown/negative)
+        if 0 < time_to_resolution_hours < self.config.exit_time_threshold_hours:
             return {
                 "token_id": token_id,
                 "reason": "time_decay",

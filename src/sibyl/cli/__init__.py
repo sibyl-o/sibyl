@@ -5925,7 +5925,10 @@ def copy_run(
                                             s.get("current_yes_bid", entry_price)
                                             + s.get("current_yes_ask", entry_price)
                                         ) // 2
-                                        ttr = s.get("time_to_resolution_hours", 480.0)
+                                        raw_ttr = s.get("time_to_resolution_hours", 480.0)
+                                        # Only use positive TTR; negative = unknown
+                                        if raw_ttr > 0:
+                                            ttr = raw_ttr
                                         break
                             exit_info = executor.should_exit_position(token_id, current, ttr)
                             if exit_info:
