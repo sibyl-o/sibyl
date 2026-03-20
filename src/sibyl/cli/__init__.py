@@ -5812,6 +5812,10 @@ def copy_run(
 
         log = structlog.get_logger("copy_trader")
         shutdown = _asyncio.Event()
+        # Paper P&L tracking
+        paper_realized_cents: list[int] = [0]  # mutable container
+        paper_trades: list[int] = [0]
+        paper_wins: list[int] = [0]
 
         def _handle_signal(*_: Any) -> None:
             log.info("Shutdown signal received")
@@ -5925,30 +5929,100 @@ def copy_run(
                                         break
                             exit_info = executor.should_exit_position(token_id, current, ttr)
                             if exit_info:
+                                # Calculate realized P&L
+                                exit_qty = exit_info["quantity"]
+                                exit_price = exit_info["exit_price_cents"]
+                                if side == "BUY":
+                                    pnl = (exit_price - entry_price) * exit_qty
+                                else:
+                                    pnl = (entry_price - exit_price) * exit_qty
+                                paper_realized_cents[0] += pnl
+                                paper_trades[0] += 1
+                                if pnl > 0:
+                                    paper_wins[0] += 1
                                 log.info(
-                                    "EXIT %s: %s (qty=%d, price=%d¢)",
+                                    "EXIT %s: %s qty=%d entry=%d¢ exit=%d¢ pnl=%+d¢",
                                     exit_info["reason"],
                                     token_id[:10],
-                                    exit_info["quantity"],
-                                    exit_info["exit_price_cents"],
+                                    exit_qty,
+                                    entry_price,
+                                    exit_price,
+                                    pnl,
                                 )
                                 # Clear position on exit
                                 executor._positions.pop(token_id, None)
                                 executor._position_entries.pop(token_id, None)
                                 executor._active_leaders.pop(token_id, None)
 
-                    # Periodic stats log
+                    # Periodic stats + paper P&L
                     now = _time.monotonic()
                     if now - last_stats > stats_interval:
                         last_stats = now
                         st = executor.stats
+                        # Compute unrealized P&L across all positions
+                        unrealized = 0
+                        for tid, qty in executor._positions.items():
+                            if qty <= 0:
+                                continue
+                            ent = executor._position_entries.get(tid)
+                            if ent is None:
+                                continue
+                            ep, _, sd = ent
+                            # Use entry price as current (no live feed in dry run)
+                            # but check IPC for any matching signal prices
+                            cp = ep
+                            if ipc_path.exists():
+                                for s in raw_signals:
+                                    if s.get("token_id") == tid:
+                                        cp = (
+                                            s.get("current_yes_bid", ep)
+                                            + s.get("current_yes_ask", ep)
+                                        ) // 2
+                                        break
+                            if sd == "BUY":
+                                unrealized += (cp - ep) * qty
+                            else:
+                                unrealized += (ep - cp) * qty
+                        total_pnl = paper_realized_cents[0] + unrealized
+                        wr = (
+                            f"{paper_wins[0] / paper_trades[0] * 100:.0f}%"
+                            if paper_trades[0] > 0
+                            else "n/a"
+                        )
                         log.info(
-                            "Stats: positions=%d, orders=%d, pnl=%d¢, kill_switch=%s",
+                            "Stats: positions=%d orders=%d "
+                            "realized=%+d¢ unrealized=%+d¢ net=%+d¢ "
+                            "trades=%d wins=%s",
                             st["active_positions"],
                             st["orders_placed"],
-                            st["daily_pnl_cents"],
-                            st["kill_switch_active"],
+                            paper_realized_cents[0],
+                            unrealized,
+                            total_pnl,
+                            paper_trades[0],
+                            wr,
                         )
+                        # Write paper state file for dashboard
+                        from datetime import UTC, datetime
+
+                        state = {
+                            "initial_equity_cents": bankroll,
+                            "realized_pnl_cents": paper_realized_cents[0],
+                            "unrealized_pnl_cents": unrealized,
+                            "trade_count": st["orders_placed"],
+                            "winning_trades": paper_wins[0],
+                            "closed_trades": paper_trades[0],
+                            "positions": {t: q for t, q in executor._positions.items() if q > 0},
+                            "start_time": datetime.now(UTC).isoformat(),
+                            "kill_switch_active": st["kill_switch_active"],
+                        }
+                        state_path = (
+                            Path("/opt/sibyl/shared/state") / "paper_copy_trader_state.json"
+                        )
+                        try:
+                            state_path.parent.mkdir(parents=True, exist_ok=True)
+                            state_path.write_text(json.dumps(state, indent=2))
+                        except Exception:
+                            pass
 
                 except Exception:
                     log.exception("Executor cycle failed")

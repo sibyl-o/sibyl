@@ -20,12 +20,12 @@ enable_bayesian_scaling = true
 enable_adversarial_checks = true
 max_signal_age_seconds = 120.0
 
-# Phase 3 features — enable as confidence grows
-enable_exit_management = false
+# Phase 3 features
+enable_exit_management = true
 exit_time_threshold_hours = 1.0
 profit_take_pct = 0.50
 stop_loss_cents = 15
-enable_dynamic_slippage = false
+enable_dynamic_slippage = true
 enable_scale_out = false
 enable_edge_capture_feedback = false
 enable_vol_scaling = false
