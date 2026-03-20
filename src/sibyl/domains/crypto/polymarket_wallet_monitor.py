@@ -306,7 +306,8 @@ class PolymarketWalletMonitor:
         """
         new_leaders: dict[str, LeaderProfile] = {}
 
-        for period in ("ALL", "30D", "90D"):
+        # Note: Polymarket deprecated 30D/90D timePeriod params (~March 2026)
+        for period in ("ALL",):
             rank = 1
             for offset in range(0, self.config.track_top_n, self.config.batch_size):
                 limit = min(
@@ -326,12 +327,15 @@ class PolymarketWalletMonitor:
 
                 entries = data if isinstance(data, list) else data.get("data", [])
                 for entry in entries:
-                    wallet = entry.get("userAddress", entry.get("address", ""))
+                    wallet = entry.get(
+                        "proxyWallet",
+                        entry.get("userAddress", entry.get("address", "")),
+                    )
                     if not wallet:
                         continue
                     pnl = float(entry.get("pnl", 0))
-                    volume = float(entry.get("volume", 0))
-                    name = entry.get("username") or wallet[:10]
+                    volume = float(entry.get("vol", entry.get("volume", 0)))
+                    name = entry.get("userName", entry.get("username", "")) or wallet[:10]
 
                     existing = new_leaders.get(wallet)
                     if existing is None or rank < existing.rank:
