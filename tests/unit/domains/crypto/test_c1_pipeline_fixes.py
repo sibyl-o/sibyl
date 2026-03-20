@@ -121,6 +121,8 @@ class TestValCalSplit:
         assert "n_val_cal_calibrate" in metrics
         assert metrics["n_val_cal_prune"] > 0
         assert metrics["n_val_cal_calibrate"] > 0
+        # Old combined key should NOT be present (replaced by prune/calibrate)
+        assert "n_val_cal" not in metrics
 
     def test_four_way_split_proportions(self, tmp_path):
         """Check that splits sum to n_val and have correct proportions."""
@@ -148,23 +150,6 @@ class TestValCalSplit:
         assert n_es == int(n_val * 0.6)
         expected_prune_end = int(n_val * 0.6) + int(n_val * 0.28)
         assert n_prune == expected_prune_end - int(n_val * 0.6)
-
-    def test_no_n_val_cal_key(self, tmp_path):
-        """Old n_val_cal key should NOT be present."""
-        data_dir = tmp_path / "data"
-        output_dir = tmp_path / "model"
-        store = CryptoDataStore(data_dir)
-        store.save("BTC", "1d", _generate_price_data(500))
-
-        trainer = CryptoModelTrainer(str(data_dir), str(output_dir))
-        metrics = trainer.train(
-            assets=["BTC"],
-            val_year=2024,
-            strike_pcts=[0.95, 1.05],
-            expiry_days=[3, 7],
-        )
-
-        assert "n_val_cal" not in metrics
 
 
 # ── Phase 0B: Decay halflife ─────────────────────────────────────
