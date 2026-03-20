@@ -452,3 +452,50 @@ class CrossDomainSignalProvider:
             logger.debug("Analyst aggregate computation failed", exc_info=True)
 
         return result
+
+    # ------------------------------------------------------------------ #
+    #  Housing + Energy Stress (KOL-thesis)                               #
+    # ------------------------------------------------------------------ #
+
+    def get_housing_energy_stress(self) -> dict[str, float | None]:
+        """Composite housing + energy stress signals for cross-domain use.
+
+        Returns
+        -------
+        dict with keys: housing_stress_composite, energy_risk_composite.
+        Values are None when FRED data unavailable.
+        """
+        result: dict[str, float | None] = {
+            "housing_stress_composite": None,
+            "energy_risk_composite": None,
+        }
+        try:
+            from sibyl.domains.shared.macro_provider import MacroDataProvider
+
+            if self._macro_provider is None:
+                self._macro_provider = MacroDataProvider(data_dir="data/crypto")
+            macro = self._macro_provider.load()
+
+            # Housing stress: mortgage rate normalised + months supply normalised
+            mort = macro.get("MORTGAGE30US")
+            msacsr = macro.get("MSACSR")
+            if (
+                mort is not None
+                and len(mort) > 0
+                and msacsr is not None
+                and len(msacsr) > 0
+            ):
+                rate = float(mort["value"].iloc[-1])
+                supply = float(msacsr["value"].iloc[-1])
+                result["housing_stress_composite"] = (
+                    rate / 7.0 - 1.0 + supply / 6.0 - 1.0
+                ) / 2.0
+
+            # Energy risk: WTI level normalised around $80
+            wti = macro.get("DCOILWTICO")
+            if wti is not None and len(wti) > 0:
+                result["energy_risk_composite"] = float(wti["value"].iloc[-1]) / 80.0 - 1.0
+        except Exception:
+            logger.debug("Housing/energy stress signal failed", exc_info=True)
+
+        return result

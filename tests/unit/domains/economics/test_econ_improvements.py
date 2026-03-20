@@ -591,9 +591,9 @@ class TestSectorExtractorCrossDomain:
 
 class TestFeatureCounts:
     def test_economics_feature_count_is_67(self, extractor):
-        """After expansion: 57 → 61 → 67 features."""
+        """After expansion: 57 → 61 → 67 → 83 features."""
         names = extractor.feature_names()
-        assert len(names) == 75
+        assert len(names) == 83
 
     def test_new_fmp_features_present(self, extractor):
         names = extractor.feature_names()
@@ -606,12 +606,12 @@ class TestFeatureCounts:
         assert "equity_earnings_surprise_pct" in names
 
     def test_extract_includes_new_features(self, extractor):
-        """All 67 features returned by extract()."""
+        """All 83 features returned by extract()."""
         features = extractor.extract(
             macro=None,
             as_of=_AS_OF,
         )
-        assert len(features) == 75
+        assert len(features) == 83
         assert "fmp_defensive_rotation" in features
         assert "fmp_sector_dispersion" in features
         assert "equity_earnings_beat_ratio" in features

@@ -67,6 +67,12 @@ ECONOMICS_FRED_SERIES: list[str] = [
     "GDPC1",
     "PAYEMS",
     "PCE",
+    # Housing + energy stress (KOL-thesis)
+    "MORTGAGE30US",
+    "HOUST",
+    "PERMIT",
+    "MSACSR",
+    "DCOILWTICO",
 ]
 
 
@@ -129,6 +135,7 @@ class EconomicsFeatureExtractor:
         features.update(self._analyst_aggregate_features(analyst_aggregate))
         features.update(self._inflation_regime_features(macro, as_of))
         features.update(self._cat6_yield_calendar_features(macro, as_of))
+        features.update(self._kol_stress_features(macro))
 
         return features
 
@@ -232,6 +239,15 @@ class EconomicsFeatureExtractor:
             "tnote_2y_roc_12m",  # 2Y Treasury 12M rate of change (6.4)
             "market_price_of_risk",  # Nelson-Siegel implied MPR (6.13)
             "lei_proxy",  # LEI proxy from FRED leading indicators (6.8)
+            # KOL-thesis stress (8)
+            "mortgage_rate_30y",
+            "mortgage_rate_change_12w",
+            "housing_starts_yoy",
+            "building_permits_yoy",
+            "months_supply_housing",
+            "wti_crude_level",
+            "wti_crude_roc_20d",
+            "housing_energy_stress_composite",
         ]
         return {n: float("nan") for n in names}
 
@@ -1003,5 +1019,79 @@ class EconomicsFeatureExtractor:
             signals.append((dgs10_v - dgs2_v) / 5.0)  # normalize
         if signals:
             features["lei_proxy"] = float(np.mean(signals))
+
+        return features
+
+    def _kol_stress_features(
+        self,
+        macro: dict[str, pd.DataFrame] | None,
+    ) -> dict[str, float]:
+        """KOL-thesis macro stress indicators (housing + energy).
+
+        Computes 8 features from MORTGAGE30US, HOUST, PERMIT, MSACSR,
+        and DCOILWTICO FRED series.  The composite indicator averages
+        sign-adjusted, normalised components (higher = more stress).
+        """
+        features: dict[str, float] = {}
+        if macro is None:
+            return features
+
+        # Mortgage rate (weekly series)
+        mort = macro.get("MORTGAGE30US")
+        if mort is not None and len(mort) > 0:
+            features["mortgage_rate_30y"] = float(mort["value"].iloc[-1])
+            if len(mort) >= 12:
+                features["mortgage_rate_change_12w"] = float(
+                    mort["value"].iloc[-1] - mort["value"].iloc[-12]
+                )
+
+        # Housing starts YoY (monthly series)
+        houst = macro.get("HOUST")
+        if houst is not None and len(houst) >= 12:
+            latest = float(houst["value"].iloc[-1])
+            year_ago = float(houst["value"].iloc[-12])
+            features["housing_starts_yoy"] = (latest - year_ago) / max(year_ago, 1.0)
+
+        # Building permits YoY (monthly series)
+        permit = macro.get("PERMIT")
+        if permit is not None and len(permit) >= 12:
+            latest = float(permit["value"].iloc[-1])
+            year_ago = float(permit["value"].iloc[-12])
+            features["building_permits_yoy"] = (latest - year_ago) / max(year_ago, 1.0)
+
+        # Months supply of new houses (monthly)
+        msacsr = macro.get("MSACSR")
+        if msacsr is not None and len(msacsr) > 0:
+            features["months_supply_housing"] = float(msacsr["value"].iloc[-1])
+
+        # WTI crude oil (daily)
+        wti = macro.get("DCOILWTICO")
+        if wti is not None and len(wti) > 0:
+            features["wti_crude_level"] = float(wti["value"].iloc[-1])
+            if len(wti) >= 20:
+                features["wti_crude_roc_20d"] = float(
+                    (wti["value"].iloc[-1] - wti["value"].iloc[-20])
+                    / max(abs(float(wti["value"].iloc[-20])), 1e-9)
+                )
+
+        # Composite stress indicator (sign-adjusted normalised average)
+        # Higher mortgage = more stress, lower housing starts = more stress,
+        # higher months supply = more stress, higher oil = more stress
+        valid: list[float] = []
+        mort_val = features.get("mortgage_rate_30y")
+        if mort_val is not None:
+            valid.append(mort_val / 7.0 - 1.0)  # normalise around 7%
+        housing_yoy = features.get("housing_starts_yoy")
+        if housing_yoy is not None:
+            valid.append(-housing_yoy)  # negative housing starts = stress
+        supply_val = features.get("months_supply_housing")
+        if supply_val is not None:
+            valid.append(supply_val / 6.0 - 1.0)  # normalise around 6 months
+        wti_val = features.get("wti_crude_level")
+        if wti_val is not None:
+            valid.append(wti_val / 80.0 - 1.0)  # normalise around $80
+
+        if valid:
+            features["housing_energy_stress_composite"] = float(np.mean(valid))
 
         return features

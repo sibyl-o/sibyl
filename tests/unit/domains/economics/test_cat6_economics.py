@@ -58,7 +58,7 @@ class TestCat6EconomicsFeatureNames:
             assert feat in names, f"{feat} missing"
 
     def test_feature_count_71(self, extractor):
-        assert len(extractor.feature_names()) == 75
+        assert len(extractor.feature_names()) == 83
 
 
 class TestFOMCPreDrift:

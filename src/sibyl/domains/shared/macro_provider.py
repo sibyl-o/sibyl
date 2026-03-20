@@ -51,6 +51,12 @@ ALL_FRED_SERIES: list[str] = [
     # Equities-only (2)
     "DBAA",
     "DAAA",
+    # Housing + energy stress (KOL-thesis)
+    "MORTGAGE30US",
+    "HOUST",
+    "PERMIT",
+    "MSACSR",
+    "DCOILWTICO",
 ]
 
 # Default TTL: 4 hours (14400 seconds).

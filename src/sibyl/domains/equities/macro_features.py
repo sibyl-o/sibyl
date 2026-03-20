@@ -44,6 +44,9 @@ ROC_SERIES: list[str] = [
     "SP500",
     "NASDAQCOM",
     "WILL5000INDFC",
+    # Housing stress (KOL-thesis)
+    "MORTGAGE30US",
+    "HOUST",
 ]
 
 

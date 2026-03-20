@@ -60,11 +60,11 @@ def full_macro():
 class TestFeatureCount:
     def test_total_features_is_61(self, extractor):
         names = extractor.feature_names()
-        assert len(names) == 75
+        assert len(names) == 83
 
     def test_empty_features_all_nan(self, extractor, as_of):
         features = extractor.extract(None, as_of)
-        assert len(features) == 75
+        assert len(features) == 83
         # Calendar features are not NaN (they come from static data)
         nan_count = sum(1 for v in features.values() if math.isnan(v))
         # At least 40 should be NaN with no macro data
@@ -259,7 +259,7 @@ class TestPriorActuals:
 
 class TestFredSeriesConstant:
     def test_series_list_has_17_entries(self):
-        assert len(ECONOMICS_FRED_SERIES) == 17
+        assert len(ECONOMICS_FRED_SERIES) == 22
 
     def test_original_series_included(self):
         for s in ["DFF", "DGS10", "DGS2", "VIXCLS", "DTWEXBGS"]:
