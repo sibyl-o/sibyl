@@ -32,7 +32,7 @@ class SourceConfig:
     """Configuration for a single research source."""
 
     name: str
-    type: str  # "arxiv" | "reddit" | "web" | "github" | "hackernews"
+    type: str  # "arxiv" | "reddit" | "web" | "github" | "hackernews" | "twitter"
     access_method: str
     # "arxiv_mcp" | "webfetch_api" | "reddit_mcp" | "webfetch" | "github_mcp" | "hn_api" | ...
     domain_focus: list[str] = field(default_factory=list)
@@ -44,6 +44,7 @@ class SourceConfig:
     owner: str = ""  # github (repo owner)
     repo: str = ""  # github (repo name)
     hn_feed: str = "topstories"  # hackernews: topstories | newstories | beststories | showstories
+    twitter_handle: str = ""  # twitter: account handle (without @)
     max_results: int = 10
     min_score: int = 0
     sort: str = "top"
@@ -73,6 +74,7 @@ ACCESS_FALLBACKS: dict[str, list[str]] = {
     "reddit_mcp": [],
     "github_mcp": ["webfetch"],
     "hn_api": [],
+    "twstalker": ["firecrawl", "brave_cache"],
     "webfetch": ["tavily_advanced", "firecrawl", "brave_cache"],
     "tavily_advanced": ["firecrawl", "brave_cache"],
     "firecrawl": ["brave_cache"],
@@ -127,6 +129,7 @@ class ResearchScout:
                     owner=src.get("owner", ""),
                     repo=src.get("repo", ""),
                     hn_feed=src.get("hn_feed", "topstories"),
+                    twitter_handle=src.get("twitter_handle", ""),
                     max_results=src.get("max_results", 10),
                     min_score=src.get("min_score", 0),
                     sort=src.get("sort", "top"),
@@ -184,6 +187,7 @@ class ResearchScout:
             "web": self.scan_web,
             "github": self.scan_github,
             "hackernews": self.scan_hackernews,
+            "twitter": self.scan_twitter,
         }
         handler = handlers.get(source.type)
         if handler is None:
@@ -306,6 +310,28 @@ class ResearchScout:
             access_method=source.access_method,
             urls=[feed_url],
             titles=[", ".join(title_parts)],
+            domain_focus=source.domain_focus,
+            fetched_at=datetime.now(UTC).isoformat(),
+        )
+
+    def scan_twitter(self, source: SourceConfig) -> ScoutResult:
+        """Scan a Twitter account via TwStalker mirror."""
+        if not source.twitter_handle:
+            return ScoutResult(
+                source=source.name,
+                access_method=source.access_method,
+                urls=[],
+                titles=[],
+                domain_focus=source.domain_focus,
+                fetched_at=datetime.now(UTC).isoformat(),
+                error="twitter source requires twitter_handle",
+            )
+        handle = source.twitter_handle.lstrip("@")
+        return ScoutResult(
+            source=source.name,
+            access_method=source.access_method,
+            urls=[f"https://twstalker.com/{handle}"],
+            titles=[f"Twitter: @{handle}"],
             domain_focus=source.domain_focus,
             fetched_at=datetime.now(UTC).isoformat(),
         )

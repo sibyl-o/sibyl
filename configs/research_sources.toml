@@ -362,3 +362,15 @@ max_results = 20
 min_score = 50
 check_interval_days = 14
 domain_focus = ["infrastructure"]
+
+# ---------------------------------------------------------------------------
+# Twitter / X sources (via TwStalker mirror — no API key needed)
+# ---------------------------------------------------------------------------
+
+[[sources]]
+name = "twitter-nolimitgains"
+type = "twitter"
+access_method = "twstalker"
+twitter_handle = "NoLimitGains"
+check_interval_days = 3
+domain_focus = ["crypto", "economics", "equities"]
