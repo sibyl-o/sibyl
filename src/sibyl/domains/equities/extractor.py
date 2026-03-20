@@ -86,6 +86,7 @@ class EquitiesFeatureExtractor:
         regime_features: dict | None = None,
         options_iv_features: dict | None = None,
         filings_data: pd.DataFrame | None = None,
+        kol_signals: dict[str, float] | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -198,6 +199,22 @@ class EquitiesFeatureExtractor:
             ):
                 if key in options_iv_features:
                     features[key] = options_iv_features[key]
+
+        # KOL signal features (6)
+        _KOL_KEYS = (
+            "kol_consensus_sentiment",
+            "kol_consensus_confidence",
+            "kol_bullish_ratio",
+            "kol_regime_shift",
+            "kol_shift_direction_enc",
+            "kol_n_kols",
+        )
+        if kol_signals is not None:
+            for key in _KOL_KEYS:
+                features[key] = kol_signals.get(key, float("nan"))
+        else:
+            for key in _KOL_KEYS:
+                features[key] = float("nan")
 
         return features
 
@@ -501,6 +518,13 @@ class EquitiesFeatureExtractor:
             # --- Cat 14.4: Momentum Speed Mixing (2) ---
             "momentum_blend_3m_12m",  # 14.4 weighted 3M+12M momentum
             "momentum_speed_regime",  # 14.4 0=slow(12M), 1=mixed, 2=fast(3M)
+            # --- KOL Signals (6) ---
+            "kol_consensus_sentiment",
+            "kol_consensus_confidence",
+            "kol_bullish_ratio",
+            "kol_regime_shift",
+            "kol_shift_direction_enc",
+            "kol_n_kols",
         ]
         return {n: NAN for n in names}
 

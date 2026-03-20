@@ -68,7 +68,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 197
+        assert len(extractor.feature_names()) == 203
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -1019,6 +1019,13 @@ class TestBackwardCompat:
             "scof_autocorr",
             "dollar_speed",
             "scof_regime",
+            # KOL signals (require Twitter scraping + NLP)
+            "kol_consensus_sentiment",
+            "kol_consensus_confidence",
+            "kol_bullish_ratio",
+            "kol_regime_shift",
+            "kol_shift_direction_enc",
+            "kol_n_kols",
         }
         assert supplementary == expected_supplementary
 

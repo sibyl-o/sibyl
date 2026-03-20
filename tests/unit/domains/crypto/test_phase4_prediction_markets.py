@@ -560,7 +560,7 @@ class TestCryptoSeasonalityFeatures:
         extractor: CryptoFeatureExtractor,
     ) -> None:
         names = extractor.feature_names()
-        assert len(names) == 197, f"Expected 197 features, got {len(names)}"
+        assert len(names) == 203, f"Expected 203 features, got {len(names)}"
 
 
 # ===========================================================================

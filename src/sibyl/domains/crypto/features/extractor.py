@@ -133,6 +133,7 @@ class CryptoFeatureExtractor:
         ipc_vol_regime: dict | None = None,
         ipc_vol_arb: dict | None = None,
         cross_domain_econ: dict[str, float] | None = None,
+        kol_signals: dict[str, float] | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -406,6 +407,22 @@ class CryptoFeatureExtractor:
         # --- Cat 14.4: Momentum Speed Mixing (2) ---
         features.update(self._momentum_blend_features(close, macro))
 
+        # --- KOL signal features (6) ---
+        _KOL_KEYS = (
+            "kol_consensus_sentiment",
+            "kol_consensus_confidence",
+            "kol_bullish_ratio",
+            "kol_regime_shift",
+            "kol_shift_direction_enc",
+            "kol_n_kols",
+        )
+        if kol_signals is not None:
+            for key in _KOL_KEYS:
+                features[key] = kol_signals.get(key, float("nan"))
+        else:
+            for key in _KOL_KEYS:
+                features[key] = float("nan")
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -572,6 +589,13 @@ class CryptoFeatureExtractor:
             "days_to_us_holiday",
             "days_to_btc_futures_expiry",
             "cross_asset_stress_flag",
+            # KOL signals require Twitter scraping + NLP
+            "kol_consensus_sentiment",
+            "kol_consensus_confidence",
+            "kol_bullish_ratio",
+            "kol_regime_shift",
+            "kol_shift_direction_enc",
+            "kol_n_kols",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -825,6 +849,13 @@ class CryptoFeatureExtractor:
             # Momentum Speed Mixing (Cat 14.4)
             "momentum_blend_3m_12m",  # Weighted 3M+12M momentum, regime-tilted
             "momentum_speed_regime",  # 0=slow(12M), 1=mixed, 2=fast(3M)
+            # KOL Signals (6)
+            "kol_consensus_sentiment",
+            "kol_consensus_confidence",
+            "kol_bullish_ratio",
+            "kol_regime_shift",
+            "kol_shift_direction_enc",
+            "kol_n_kols",
         ]
         return {n: float("nan") for n in names}
 
