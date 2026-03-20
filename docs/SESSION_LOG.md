@@ -6,8 +6,8 @@
 
 > Note: Per-session entries below are complete through Phase 5. Sessions after Phase 5 (Phase 6, equities training, sector ETF, NHL audit, MLB v3, crypto alpha overhaul, etc.) are tracked in MEMORY.md session history.
 
-- 633 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 39 deploy files, ~202K LOC src, ~213K LOC tests
-- 14935 unit tests + 220 integration tests (all passing)
+- 633 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 39 deploy files, ~203K LOC src, ~213K LOC tests
+- 14972 unit tests + 220 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 7 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based + Bayesian HMM, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS + GFS Ensemble), Equities (Claude LLM analyst, XGBoost outperformance, Polygon/FMP/SEC EDGAR data, Alpaca brokerage)
@@ -19,7 +19,7 @@
 - Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination; ClaudeTradeReviewer post-settlement analysis
 - Portfolio: PortfolioOrchestrator (HRP + EntropyPooling + CorrelationRegime → allocation.json), BlackLitterman allocator, `sibyl allocate` CLI
 - Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 193 ML enhancement items tracked (192 implemented, 0 proposed, 1 superseded) across 17 categories, `sibyl research` CLI
+- Research registry: 296 items tracked (295 implemented, 0 proposed, 1 superseded) across 20 categories, `sibyl research` CLI
 
 ## Per-Session Changelog
 

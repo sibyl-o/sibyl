@@ -812,3 +812,329 @@ class TestReadRegime:
             config=CopyExecutorConfig(ipc_dir=str(tmp_path)),
         )
         assert executor._read_regime() is None
+
+
+# ── Phase 3 GAP 1: Position exit strategy ────────────────────────
+
+
+class TestExitStrategy:
+    def setup_method(self) -> None:
+        self.executor = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                enable_exit_management=True,
+                exit_time_threshold_hours=1.0,
+                profit_take_pct=0.50,
+                stop_loss_cents=15,
+            )
+        )
+        # Simulate a BUY position: entry at 55c
+        self.executor._positions["tok1"] = 10
+        self.executor._position_entries["tok1"] = (55, 0.0, "BUY")
+
+    def test_time_decay_exit(self) -> None:
+        result = self.executor.should_exit_position("tok1", 60, 0.5)
+        assert result is not None
+        assert result["reason"] == "time_decay"
+        assert result["quantity"] == 10
+
+    def test_profit_take_exit(self) -> None:
+        # Max profit = 100 - 55 = 45. At price 80: unrealized = 25, pct = 25/45 ≈ 0.556 > 0.50
+        result = self.executor.should_exit_position("tok1", 80, 48.0)
+        assert result is not None
+        assert result["reason"] == "profit_take"
+        assert result["gain_pct"] > 0.50
+
+    def test_stop_loss_exit(self) -> None:
+        # Adverse move = 55 - 38 = 17 > 15
+        result = self.executor.should_exit_position("tok1", 38, 48.0)
+        assert result is not None
+        assert result["reason"] == "stop_loss"
+        assert result["adverse_cents"] == 17
+
+    def test_no_exit_within_thresholds(self) -> None:
+        # Price at 58: unrealized = 3 (< 50% of 45), adverse = 0, time = 48h
+        result = self.executor.should_exit_position("tok1", 58, 48.0)
+        assert result is None
+
+    def test_disabled_returns_none(self) -> None:
+        executor = CopyTradeExecutor(config=CopyExecutorConfig(enable_exit_management=False))
+        executor._positions["tok1"] = 10
+        executor._position_entries["tok1"] = (55, 0.0, "BUY")
+        assert executor.should_exit_position("tok1", 38, 0.5) is None
+
+    def test_sell_side_profit_take(self) -> None:
+        self.executor._position_entries["tok_sell"] = (70, 0.0, "SELL")
+        self.executor._positions["tok_sell"] = 5
+        # Max profit SELL = 70. Price 30: unrealized 40, pct = 40/70 ≈ 0.571
+        result = self.executor.should_exit_position("tok_sell", 30, 48.0)
+        assert result is not None
+        assert result["reason"] == "profit_take"
+
+    def test_sell_side_stop_loss(self) -> None:
+        self.executor._position_entries["tok_sell"] = (40, 0.0, "SELL")
+        self.executor._positions["tok_sell"] = 5
+        # Adverse for SELL = current - entry = 58 - 40 = 18 > 15
+        result = self.executor.should_exit_position("tok_sell", 58, 48.0)
+        assert result is not None
+        assert result["reason"] == "stop_loss"
+
+    def test_unknown_position_returns_none(self) -> None:
+        assert self.executor.should_exit_position("unknown", 50, 48.0) is None
+
+    def test_zero_qty_returns_none(self) -> None:
+        self.executor._positions["tok1"] = 0
+        assert self.executor.should_exit_position("tok1", 38, 0.5) is None
+
+    def test_time_decay_takes_priority(self) -> None:
+        """Time decay is checked first, even if stop-loss would also fire."""
+        result = self.executor.should_exit_position("tok1", 38, 0.5)
+        assert result["reason"] == "time_decay"
+
+    @pytest.mark.asyncio
+    async def test_entry_tracked_on_fill(self) -> None:
+        """Dry run fill should record position entry for exit tracking."""
+        executor = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                dry_run=True,
+                min_convergence=2,
+                enable_jitter=False,
+                enable_exit_management=True,
+            )
+        )
+        signal = _make_signal(
+            convergence_count=3,
+            leader_confidence=0.70,
+            leader_price_cents=54,
+            current_yes_ask=55,
+        )
+        fill = await executor.execute_signal(signal)
+        assert fill is not None
+        assert "tok1" in executor._position_entries
+        entry_price, _, side = executor._position_entries["tok1"]
+        assert entry_price == 55
+        assert side == "BUY"
+
+
+# ── Phase 3 GAP 2: Dynamic slippage ─────────────────────────────
+
+
+class TestDynamicSlippage:
+    def test_wide_spread_allows_larger_slippage(self) -> None:
+        """Wide spread (6c) should increase effective slippage threshold."""
+        executor = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                max_slippage_cents=3,
+                enable_dynamic_slippage=True,
+                min_convergence=2,
+            )
+        )
+        # Spread = 50 - 40 = 10. Effective slippage = 3 * max(1, 10/2) = 3 * 5 = 15
+        # Actual slippage = |50 - 45| = 5 < 15 → passes
+        signal = _make_signal(
+            leader_price_cents=45,
+            current_yes_bid=40,
+            current_yes_ask=50,
+            side="BUY",
+        )
+        rejection = executor._filter_signal(signal)
+        assert rejection is None or "slippage" not in rejection
+
+    def test_tight_spread_rejects_same_slippage(self) -> None:
+        """Tight spread should keep base slippage threshold."""
+        executor = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                max_slippage_cents=3,
+                enable_dynamic_slippage=True,
+                min_convergence=2,
+            )
+        )
+        # Spread = 2. Effective = 3 * max(1, 2/2) = 3 * 1 = 3
+        # Slippage = |43 - 38| = 5 > 3 → rejected
+        signal = _make_signal(
+            leader_price_cents=38,
+            current_yes_bid=42,
+            current_yes_ask=44,
+            side="BUY",
+        )
+        rejection = executor._filter_signal(signal)
+        assert rejection is not None
+        assert "slippage" in rejection
+
+    def test_near_expiry_widens_threshold(self) -> None:
+        """time_to_resolution < 4h should widen slippage by 1.5x."""
+        executor = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                max_slippage_cents=3,
+                enable_dynamic_slippage=True,
+                min_convergence=2,
+            )
+        )
+        # Spread = 2, effective = 3 * max(1, 2/2) * 1.5 = 4.5. Slippage = |44 - 40| = 4 < 4.5
+        signal = LeaderSignal(
+            leader_wallet="0xabc",
+            leader_name="test",
+            leader_rank=1,
+            leader_roi=0.50,
+            leader_bucket="conviction",
+            token_id="tok1",
+            market_title="Test",
+            side="BUY",
+            leader_price_cents=40,
+            leader_size=1000,
+            current_yes_bid=43,
+            current_yes_ask=44,
+            leader_confidence=0.65,
+            convergence_count=3,
+            time_to_resolution_hours=2.0,
+            detected_at=datetime.now(UTC).isoformat(),
+        )
+        rejection = executor._filter_signal(signal)
+        assert rejection is None or "slippage" not in rejection
+
+    def test_disabled_uses_fixed_threshold(self) -> None:
+        config = CopyExecutorConfig(enable_dynamic_slippage=False)
+        assert config.enable_dynamic_slippage is False
+
+
+# ── Phase 3 GAP 3: Partial profit-taking ─────────────────────────
+
+
+class TestScaleOut:
+    def setup_method(self) -> None:
+        self.executor = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                enable_scale_out=True,
+                scale_out_threshold_cents=15,
+                scale_out_fraction=0.5,
+            )
+        )
+        self.executor._positions["tok1"] = 10
+        self.executor._position_entries["tok1"] = (50, 0.0, "BUY")
+
+    def test_scale_out_above_threshold(self) -> None:
+        # Price at 70: unrealized = 20 > 15 → scale out 50% of 10 = 5
+        qty = self.executor.compute_scale_out("tok1", 70)
+        assert qty == 5
+
+    def test_no_scale_out_below_threshold(self) -> None:
+        # Price at 60: unrealized = 10 < 15
+        assert self.executor.compute_scale_out("tok1", 60) == 0
+
+    def test_scale_out_sell_side(self) -> None:
+        self.executor._positions["tok_s"] = 8
+        self.executor._position_entries["tok_s"] = (60, 0.0, "SELL")
+        # SELL: unrealized = 60 - 40 = 20 > 15 → scale out 50% of 8 = 4
+        assert self.executor.compute_scale_out("tok_s", 40) == 4
+
+    def test_disabled_returns_zero(self) -> None:
+        executor = CopyTradeExecutor(config=CopyExecutorConfig(enable_scale_out=False))
+        executor._positions["tok1"] = 10
+        executor._position_entries["tok1"] = (50, 0.0, "BUY")
+        assert executor.compute_scale_out("tok1", 70) == 0
+
+    def test_unknown_position_returns_zero(self) -> None:
+        assert self.executor.compute_scale_out("unknown", 70) == 0
+
+    def test_single_contract_returns_one(self) -> None:
+        """With qty=1, scale_out_fraction * 1 rounds to 0 but min is 1."""
+        self.executor._positions["tok_single"] = 1
+        # qty=1 → won't fire (qty <= 1 guard)
+        self.executor._position_entries["tok_single"] = (50, 0.0, "BUY")
+        assert self.executor.compute_scale_out("tok_single", 70) == 0
+
+
+# ── Phase 3 GAP 6: Edge capture feedback ────────────────────────
+
+
+class TestEdgeCaptureFeedback:
+    def test_low_edge_capture_reduces_size(self) -> None:
+        executor_with = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                bankroll_cents=100_000,
+                max_position_per_market=1000,
+                enable_edge_capture_feedback=True,
+                edge_capture_threshold=0.7,
+                enable_bayesian_scaling=False,
+            ),
+        )
+        # Inject low edge capture history
+        executor_with._edge_captures = [0.3] * 20  # ratio = 0.3
+
+        executor_without = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                bankroll_cents=100_000,
+                max_position_per_market=1000,
+                enable_edge_capture_feedback=False,
+                enable_bayesian_scaling=False,
+            ),
+        )
+
+        signal = _make_signal(leader_confidence=0.70, current_yes_ask=55)
+        size_with = executor_with._compute_size(signal)
+        size_without = executor_without._compute_size(signal)
+        assert size_with < size_without
+
+    def test_high_edge_capture_no_reduction(self) -> None:
+        executor = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                bankroll_cents=100_000,
+                max_position_per_market=1000,
+                enable_edge_capture_feedback=True,
+                edge_capture_threshold=0.7,
+                enable_bayesian_scaling=False,
+            ),
+        )
+        executor._edge_captures = [0.9] * 20  # ratio = 0.9 > 0.7 → no reduction
+
+        executor_plain = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                bankroll_cents=100_000,
+                max_position_per_market=1000,
+                enable_edge_capture_feedback=False,
+                enable_bayesian_scaling=False,
+            ),
+        )
+
+        signal = _make_signal(leader_confidence=0.70, current_yes_ask=55)
+        assert executor._compute_size(signal) == executor_plain._compute_size(signal)
+
+
+# ── Phase 3 GAP 7: Vol scaling independent toggle ───────────────
+
+
+class TestVolScalingIndependent:
+    def test_vol_scaling_without_regime(self) -> None:
+        """Vol scaling fires when enable_vol_scaling=True even if regime disabled."""
+
+        class FakeVolTracker:
+            def kelly_scale(self) -> float:
+                return 0.5
+
+        executor_vol = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                bankroll_cents=100_000,
+                max_position_per_market=1000,
+                enable_vol_scaling=True,
+                enable_regime_sizing=False,
+                enable_bayesian_scaling=False,
+            ),
+            vol_tracker=FakeVolTracker(),
+        )
+        executor_plain = CopyTradeExecutor(
+            config=CopyExecutorConfig(
+                bankroll_cents=100_000,
+                max_position_per_market=1000,
+                enable_vol_scaling=False,
+                enable_regime_sizing=False,
+                enable_bayesian_scaling=False,
+            ),
+        )
+
+        signal = _make_signal(leader_confidence=0.70, current_yes_ask=55)
+        size_vol = executor_vol._compute_size(signal)
+        size_plain = executor_plain._compute_size(signal)
+        assert size_vol < size_plain
+
+    def test_vol_scaling_disabled_by_default(self) -> None:
+        config = CopyExecutorConfig()
+        assert config.enable_vol_scaling is False

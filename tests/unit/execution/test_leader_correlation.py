@@ -92,3 +92,74 @@ class TestConvergenceDiscount:
         tracker = LeaderCorrelationTracker()
         tracker.record_outcome("0xa", "tok1", True)
         assert tracker.convergence_discount("0xa", ["0xa"]) == 1.0
+
+
+# ── Phase 3 GAP 4: Market-level correlation ──────────────────────
+
+
+class TestMarketOutcomeRecording:
+    def test_record_market_outcome(self) -> None:
+        tracker = LeaderCorrelationTracker()
+        tracker.record_market_outcome("tok1", True)
+        assert tracker._market_outcomes["tok1"] is True
+
+
+class TestMarketPairCorrelation:
+    def test_insufficient_leaders_returns_none(self) -> None:
+        """Need _MIN_OVERLAP leaders trading both markets."""
+        tracker = LeaderCorrelationTracker()
+        for i in range(3):
+            tracker.record_outcome(f"w{i}", "tok_a", True)
+            tracker.record_outcome(f"w{i}", "tok_b", True)
+        assert tracker.market_pair_correlation("tok_a", "tok_b") is None
+
+    def test_perfectly_correlated_markets(self) -> None:
+        """Leaders who win on A also win on B → high correlation."""
+        tracker = LeaderCorrelationTracker()
+        for i in range(10):
+            win = i % 2 == 0
+            tracker.record_outcome(f"w{i}", "tok_a", win)
+            tracker.record_outcome(f"w{i}", "tok_b", win)
+        rho = tracker.market_pair_correlation("tok_a", "tok_b")
+        assert rho is not None
+        assert abs(rho - 1.0) < 1e-9
+
+    def test_uncorrelated_markets(self) -> None:
+        """Leaders have opposite outcomes on different markets."""
+        tracker = LeaderCorrelationTracker()
+        for i in range(10):
+            tracker.record_outcome(f"w{i}", "tok_a", i % 2 == 0)
+            tracker.record_outcome(f"w{i}", "tok_b", i % 2 == 1)
+        rho = tracker.market_pair_correlation("tok_a", "tok_b")
+        assert rho is not None
+        assert abs(rho - (-1.0)) < 1e-9
+
+    def test_no_common_leaders(self) -> None:
+        tracker = LeaderCorrelationTracker()
+        for i in range(5):
+            tracker.record_outcome(f"set_a_{i}", "tok_a", True)
+            tracker.record_outcome(f"set_b_{i}", "tok_b", True)
+        assert tracker.market_pair_correlation("tok_a", "tok_b") is None
+
+
+class TestPortfolioCorrelationDiscount:
+    def test_no_active_tokens_full_discount(self) -> None:
+        tracker = LeaderCorrelationTracker()
+        assert tracker.portfolio_correlation_discount("tok_new", []) == 1.0
+
+    def test_correlated_portfolio_reduces_discount(self) -> None:
+        tracker = LeaderCorrelationTracker()
+        for i in range(10):
+            win = i % 2 == 0
+            tracker.record_outcome(f"w{i}", "tok_a", win)
+            tracker.record_outcome(f"w{i}", "tok_b", win)
+        discount = tracker.portfolio_correlation_discount("tok_a", ["tok_a", "tok_b"])
+        assert discount < 1.0
+        assert discount >= 0.5  # floor
+
+    def test_no_overlap_full_discount(self) -> None:
+        tracker = LeaderCorrelationTracker()
+        for i in range(5):
+            tracker.record_outcome(f"set_a_{i}", "tok_a", True)
+            tracker.record_outcome(f"set_b_{i}", "tok_b", True)
+        assert tracker.portfolio_correlation_discount("tok_a", ["tok_b"]) == 1.0

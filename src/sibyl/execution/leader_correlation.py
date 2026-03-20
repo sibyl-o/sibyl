@@ -41,6 +41,8 @@ class LeaderCorrelationTracker:
     def __init__(self) -> None:
         # wallet -> {token_id: win (bool)}
         self._outcomes: dict[str, dict[str, bool]] = defaultdict(dict)
+        # token_id -> outcome (bool) for market-level correlation
+        self._market_outcomes: dict[str, bool] = {}
 
     # ── Recording ──────────────────────────────────────────────────
 
@@ -121,6 +123,83 @@ class LeaderCorrelationTracker:
         n_eff = n / denom
         discount = n_eff / n
 
+        return max(_DISCOUNT_FLOOR, min(_DISCOUNT_CEIL, discount))
+
+    # ── Market-level correlation (GAP 4) ──────────────────────────
+
+    def record_market_outcome(self, token_id: str, outcome: bool) -> None:
+        """Record a settlement outcome for a market (token_id).
+
+        Used for market-pair correlation tracking, independent of leaders.
+        """
+        self._market_outcomes[token_id] = outcome
+
+    def market_pair_correlation(self, token_a: str, token_b: str) -> float | None:
+        """Correlation between two markets based on historical outcomes.
+
+        Requires both markets to share at least _MIN_OVERLAP leaders who
+        traded both, using leader-level outcome data as the common vector.
+        """
+        # Build per-market outcome vectors indexed by leader wallet
+        market_a_leaders: dict[str, bool] = {}
+        market_b_leaders: dict[str, bool] = {}
+        for wallet, outcomes in self._outcomes.items():
+            if token_a in outcomes:
+                market_a_leaders[wallet] = outcomes[token_a]
+            if token_b in outcomes:
+                market_b_leaders[wallet] = outcomes[token_b]
+
+        common = set(market_a_leaders.keys()) & set(market_b_leaders.keys())
+        if len(common) < _MIN_OVERLAP:
+            return None
+
+        vals_a = [float(market_a_leaders[w]) for w in common]
+        vals_b = [float(market_b_leaders[w]) for w in common]
+        n = len(common)
+
+        mean_a = sum(vals_a) / n
+        mean_b = sum(vals_b) / n
+
+        cov = sum((a - mean_a) * (b - mean_b) for a, b in zip(vals_a, vals_b)) / n
+        var_a = sum((a - mean_a) ** 2 for a in vals_a) / n
+        var_b = sum((b - mean_b) ** 2 for b in vals_b) / n
+
+        denom = math.sqrt(var_a * var_b)
+        if denom < 1e-12:
+            return 0.0
+        return cov / denom
+
+    def portfolio_correlation_discount(
+        self, new_token_id: str, active_token_ids: list[str]
+    ) -> float:
+        """Compute portfolio-level discount based on market correlation.
+
+        Uses Kish ESS across held markets: discounts when new position
+        is correlated with existing portfolio positions.
+        Returns float in [_DISCOUNT_FLOOR, _DISCOUNT_CEIL].
+        """
+        others = [t for t in active_token_ids if t != new_token_id]
+        if not others:
+            return _DISCOUNT_CEIL
+
+        correlations: list[float] = []
+        for other in others:
+            rho = self.market_pair_correlation(new_token_id, other)
+            if rho is not None:
+                correlations.append(abs(rho))
+
+        if not correlations:
+            return _DISCOUNT_CEIL
+
+        avg_rho = sum(correlations) / len(correlations)
+        n = len(others) + 1
+
+        denom = 1.0 + (n - 1) * avg_rho
+        if denom < 1e-12:
+            return _DISCOUNT_CEIL
+
+        n_eff = n / denom
+        discount = n_eff / n
         return max(_DISCOUNT_FLOOR, min(_DISCOUNT_CEIL, discount))
 
     @property

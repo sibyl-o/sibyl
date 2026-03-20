@@ -208,11 +208,11 @@ Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and co
 | `execution_timing.py` | `ExecutionTimingAnalyzer`: hourly liquidity profiling, `optimal_delay_hours()` deferral, `LiquidityProfile` |
 | `maker_taker.py` | `MakerTakerOptimizer`: limit-vs-market E[P&L] comparison, `MakerTakerDecision` dataclass |
 | `execution_ml.py` | `ExecutionMLSelector`: XGBoost multiclass (10 features → ioc/limit_best/passive), `ExecutionMLTrainer` |
-| `copy_trade_executor.py` | `CopyTradeExecutor`: domain-agnostic copy trade execution (11 Kelly overlays, stale signal gate, smart venue routing, IPC position sync, edge capture tracking) |
-| `leader_scorer.py` | `LeaderScorer`: rolling trade performance, composite quality scoring, domain affinity, alpha decay penalty |
+| `copy_trade_executor.py` | `CopyTradeExecutor`: domain-agnostic copy trade execution (11 Kelly overlays, stale signal gate, smart venue routing, IPC position sync, edge capture tracking, exit management with time-decay/profit-take/stop-loss, dynamic slippage, partial scale-out, edge capture feedback, independent vol scaling) |
+| `leader_scorer.py` | `LeaderScorer`: rolling trade performance, composite quality scoring, domain affinity, alpha decay penalty, short-term drift detection |
 | `leader_settlement_tracker.py` | `LeaderSettlementTracker`: SettlementBus subscriber, Beta posterior Bayesian beliefs, JSON sidecar persistence |
 | `leader_bandit.py` | `LeaderBanditSelector`: Thompson sampling for leader allocation (Beta-distributed arms, explore/exploit Kelly multiplier) |
-| `leader_correlation.py` | `LeaderCorrelationTracker`: pairwise outcome correlation, convergence discount for correlated leaders |
+| `leader_correlation.py` | `LeaderCorrelationTracker`: pairwise leader outcome correlation, market-pair portfolio correlation, Kish ESS convergence discount |
 | `adversarial_detector.py` | `AdversarialDetector`: pump-and-dump detection, herding velocity check, market impact cap |
 | `hawkes_mm.py` | `HawkesMarketMaker`: intensity-driven spread + Avellaneda-Stoikov inventory skew |
 | `latency_arb.py` | `LatencyArbDetector`: cross-exchange price divergence with BPS signals + cooldown |

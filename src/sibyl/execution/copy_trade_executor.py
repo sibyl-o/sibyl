@@ -81,6 +81,24 @@ class CopyExecutorConfig:
     enable_thompson_sizing: bool = False
     # IPC position sync
     enable_ipc_position_sync: bool = False
+    # Phase 3: Exit management
+    enable_exit_management: bool = False
+    exit_time_threshold_hours: float = 1.0
+    profit_take_pct: float = 0.50
+    stop_loss_cents: int = 15
+    # Phase 3: Dynamic slippage
+    enable_dynamic_slippage: bool = False
+    # Phase 3: Partial profit-taking (scale-out)
+    enable_scale_out: bool = False
+    scale_out_threshold_cents: int = 15
+    scale_out_fraction: float = 0.5
+    # Phase 3: Market-level portfolio correlation
+    enable_market_correlation: bool = False
+    # Phase 3: Edge capture feedback
+    enable_edge_capture_feedback: bool = False
+    edge_capture_threshold: float = 0.7
+    # Phase 3: Vol scaling (independent of regime sizing)
+    enable_vol_scaling: bool = False
 
 
 def kelly_fraction(
@@ -168,6 +186,8 @@ class CopyTradeExecutor:
         self._positions: dict[str, int] = {}
         # token_id -> leader wallet for active positions (Imp 3)
         self._active_leaders: dict[str, str] = {}
+        # token_id -> (entry_price_cents, entry_time, side) for exit management
+        self._position_entries: dict[str, tuple[int, float, str]] = {}
         self._daily_pnl_cents: int = 0
         self._daily_pnl_reset_day: str = ""
         self._kill_switch_active: bool = False
@@ -203,6 +223,106 @@ class CopyTradeExecutor:
                 self._kill_switch_active = True
             return True
         return False
+
+    def should_exit_position(
+        self,
+        token_id: str,
+        current_price_cents: int,
+        time_to_resolution_hours: float,
+    ) -> dict | None:
+        """Check if an existing position should be exited.
+
+        Returns exit info dict with reason, or None if no exit needed.
+
+        Exit rules (checked in order):
+          1. Time-decay: flatten if time_to_resolution < threshold
+          2. Profit-take: exit if unrealized gain > profit_take_pct of max possible
+          3. Stop-loss: exit if price moved against by stop_loss_cents
+        """
+        if not self.config.enable_exit_management:
+            return None
+        entry = self._position_entries.get(token_id)
+        if entry is None:
+            return None
+        entry_price, _entry_time, side = entry
+        qty = self._positions.get(token_id, 0)
+        if qty <= 0:
+            return None
+
+        # Rule 1: Time-decay exit
+        if time_to_resolution_hours < self.config.exit_time_threshold_hours:
+            return {
+                "token_id": token_id,
+                "reason": "time_decay",
+                "exit_price_cents": current_price_cents,
+                "quantity": qty,
+                "time_to_resolution_hours": time_to_resolution_hours,
+            }
+
+        # Rule 2: Profit-take exit
+        if side == "BUY":
+            max_profit = 100 - entry_price
+            unrealized = current_price_cents - entry_price
+        else:
+            max_profit = entry_price
+            unrealized = entry_price - current_price_cents
+
+        if max_profit > 0 and unrealized > 0:
+            gain_pct = unrealized / max_profit
+            if gain_pct >= self.config.profit_take_pct:
+                return {
+                    "token_id": token_id,
+                    "reason": "profit_take",
+                    "exit_price_cents": current_price_cents,
+                    "quantity": qty,
+                    "gain_pct": gain_pct,
+                }
+
+        # Rule 3: Stop-loss exit
+        if side == "BUY":
+            adverse_move = entry_price - current_price_cents
+        else:
+            adverse_move = current_price_cents - entry_price
+
+        if adverse_move >= self.config.stop_loss_cents:
+            return {
+                "token_id": token_id,
+                "reason": "stop_loss",
+                "exit_price_cents": current_price_cents,
+                "quantity": qty,
+                "adverse_cents": adverse_move,
+            }
+
+        return None
+
+    def compute_scale_out(
+        self,
+        token_id: str,
+        current_price_cents: int,
+    ) -> int:
+        """Compute how many contracts to scale out of a position.
+
+        Returns 0 if no scale-out needed, otherwise the quantity to reduce.
+        Triggers when unrealized gain exceeds scale_out_threshold_cents.
+        """
+        if not self.config.enable_scale_out:
+            return 0
+        entry = self._position_entries.get(token_id)
+        if entry is None:
+            return 0
+        entry_price, _entry_time, side = entry
+        qty = self._positions.get(token_id, 0)
+        if qty <= 1:
+            return 0
+
+        if side == "BUY":
+            unrealized = current_price_cents - entry_price
+        else:
+            unrealized = entry_price - current_price_cents
+
+        if unrealized >= self.config.scale_out_threshold_cents:
+            return max(1, int(qty * self.config.scale_out_fraction))
+        return 0
 
     def _filter_signal(self, signal: LeaderSignal) -> str | None:
         """Check if signal passes all filters. Returns rejection reason or None."""
@@ -240,13 +360,20 @@ class CopyTradeExecutor:
             except (ValueError, TypeError):
                 pass
 
-        # Slippage check
+        # Slippage check (with optional dynamic scaling)
         if signal.side == "BUY":
             current_price = signal.current_yes_ask
         else:
             current_price = signal.current_yes_bid
         slippage = abs(current_price - signal.leader_price_cents)
-        if slippage > self.config.max_slippage_cents:
+        effective_slippage = self.config.max_slippage_cents
+        if self.config.enable_dynamic_slippage:
+            spread = signal.current_yes_ask - signal.current_yes_bid
+            effective_slippage *= max(1.0, spread / 2.0)
+            ttr = getattr(signal, "time_to_resolution_hours", None)
+            if ttr is not None and ttr < 4.0:
+                effective_slippage *= 1.5
+        if slippage > effective_slippage:
             return f"slippage_{slippage}c"
 
         # Leader quality gate (Phase 2C)
@@ -328,6 +455,13 @@ class CopyTradeExecutor:
                 signal.leader_wallet, active_wallets
             )
 
+        # [Phase 3 GAP 4] Market-level portfolio correlation discount
+        if self.config.enable_market_correlation and self._correlation_tracker is not None:
+            active_tokens = [t for t, q in self._positions.items() if q > 0]
+            f *= self._correlation_tracker.portfolio_correlation_discount(
+                signal.token_id, active_tokens
+            )
+
         # Quality scaling (Phase 2C)
         if self._scorer is not None:
             quality = self._scorer.score(signal.leader_wallet)
@@ -345,8 +479,22 @@ class CopyTradeExecutor:
         if herd_penalty < 1.0:
             f *= herd_penalty
 
+        # [Phase 3 GAP 6] Edge capture feedback
+        if self.config.enable_edge_capture_feedback:
+            ecr = self.edge_capture_ratio
+            if ecr < self.config.edge_capture_threshold:
+                f *= ecr
+
         # [Imp 4] Volatility scaling
         if self.config.enable_regime_sizing and self._vol_tracker is not None:
+            f *= self._vol_tracker.kelly_scale()
+
+        # [Phase 3 GAP 7] Independent vol scaling
+        if (
+            self.config.enable_vol_scaling
+            and not self.config.enable_regime_sizing
+            and self._vol_tracker is not None
+        ):
             f *= self._vol_tracker.kelly_scale()
 
         if f <= 0:
@@ -567,6 +715,11 @@ class CopyTradeExecutor:
             )
             self._positions[signal.token_id] = self._positions.get(signal.token_id, 0) + quantity
             self._active_leaders[signal.token_id] = signal.leader_wallet
+            self._position_entries[signal.token_id] = (
+                entry_price,
+                time.monotonic(),
+                signal.side,
+            )
             self._orders_placed += 1
 
             # Record for settlement tracking (Phase 3B)
@@ -601,6 +754,11 @@ class CopyTradeExecutor:
             self._orders_filled += 1
             self._positions[signal.token_id] = self._positions.get(signal.token_id, 0) + quantity
             self._active_leaders[signal.token_id] = signal.leader_wallet
+            self._position_entries[signal.token_id] = (
+                entry_price,
+                time.monotonic(),
+                signal.side,
+            )
             fill_info["order_id"] = result.order_id
             fill_info["dry_run"] = False
             logger.info(

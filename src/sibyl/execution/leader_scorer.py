@@ -69,12 +69,16 @@ class LeaderScorer:
         data_path: Path | None = None,
         decay_halflife_days: float = 14.0,
         decay_penalty: float = 0.2,
+        short_term_window: int = 5,
+        short_term_penalty: float = 0.5,
     ) -> None:
         self._data_path = data_path or Path("data/leader_trades.parquet")
         self._records: list[LeaderTradeRecord] = []
         self._scores: dict[str, LeaderQualityScore] = {}
         self._decay_halflife_days = decay_halflife_days
         self._decay_penalty = decay_penalty
+        self._short_term_window = short_term_window
+        self._short_term_penalty = short_term_penalty
         # Recent settlement outcomes for real-time decay tracking
         self._recent_outcomes: dict[str, list[tuple[datetime, bool]]] = {}
         self._load()
@@ -287,6 +291,19 @@ class LeaderScorer:
             return None
         return weighted_wins / total_weight
 
+    def _short_term_win_rate(self, wallet: str) -> float | None:
+        """Win rate over the last N settlements for a wallet.
+
+        Returns None if fewer than short_term_window outcomes recorded.
+        Uses _recent_outcomes (populated by update_from_settlement).
+        """
+        outcomes = self._recent_outcomes.get(wallet, [])
+        if len(outcomes) < self._short_term_window:
+            return None
+        recent = outcomes[-self._short_term_window :]
+        wins = sum(1 for _, win in recent if win)
+        return wins / len(recent)
+
     def score(self, wallet: str) -> LeaderQualityScore:
         """Compute or return cached quality score for a wallet."""
         if wallet in self._scores:
@@ -334,6 +351,18 @@ class LeaderScorer:
                     recency_wr,
                     decay_gap,
                 )
+
+        # [Phase 3 GAP 5] Short-term drift penalty: if last N trades have
+        # very low win rate, apply immediate penalty regardless of 30d stats
+        short_wr = self._short_term_win_rate(wallet)
+        if short_wr is not None and short_wr < 0.3:
+            composite *= self._short_term_penalty
+            logger.debug(
+                "Short-term drift penalty for %s: last %d WR=%.2f",
+                wallet[:10],
+                self._short_term_window,
+                short_wr,
+            )
 
         quality = LeaderQualityScore(
             wallet=wallet,

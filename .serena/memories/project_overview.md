@@ -35,8 +35,8 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 
 ## Stats (as of 2026-03-19)
 - 633 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 39 deploy files
-- ~202K LOC src, ~213K LOC tests
-- 14935 unit tests + 220 integration tests (all passing)
+- ~203K LOC src, ~213K LOC tests
+- 14972 unit tests + 220 integration tests (all passing)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Research registry: 296 items across 20 categories (295 implemented, 0 proposed, 1 superseded) — 100% complete
 - Crypto features: 203 (83 base + 120 supplementary incl. 6 KOL signals), DirichletStacker: up to 12 experts (ml, bs, options, tabpfn, tft, chronos_lite, patch_tst, mamba, itransformer, kan, wavenet, bayesian)

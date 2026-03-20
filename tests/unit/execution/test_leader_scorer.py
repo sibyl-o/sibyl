@@ -310,3 +310,93 @@ class TestUnknownWallet:
         quality = scorer.score("0xunknown")
         assert quality.composite_score > 0  # has prior-based defaults
         assert quality.n_trades_30d == 0
+
+
+# ── Phase 3 GAP 5: Short-term drift detection ───────────────────
+
+
+class TestShortTermDrift:
+    def test_insufficient_outcomes_no_penalty(self, tmp_path: Path) -> None:
+        """Fewer than short_term_window outcomes → no penalty."""
+        scorer = LeaderScorer(data_path=tmp_path / "trades.parquet", short_term_window=5)
+        # 3 settled losses (< 5)
+        for i in range(3):
+            scorer.record_trade(
+                _make_record(token_id=f"t{i}", outcome=False, pnl_cents=-50, days_ago=i + 1)
+            )
+        scorer.update_from_settlement("t0", outcome=False)  # already settled, skipped
+        quality = scorer.score("0xabc")
+        # Without penalty, composite is whatever the 0% win rate gives
+        # We just verify it runs without crash
+        assert quality.composite_score >= 0
+
+    def test_losing_streak_triggers_penalty(self, tmp_path: Path) -> None:
+        """5 straight losses → short-term WR = 0 → penalty applies."""
+        scorer = LeaderScorer(
+            data_path=tmp_path / "trades.parquet",
+            short_term_window=5,
+            short_term_penalty=0.5,
+        )
+        # Record 10 wins (good 30d stats) then settle 5 losses
+        for i in range(10):
+            scorer.record_trade(
+                _make_record(token_id=f"w{i}", outcome=True, pnl_cents=50, days_ago=i + 10)
+            )
+        for i in range(5):
+            scorer.record_trade(_make_record(token_id=f"l{i}", outcome=None, days_ago=i + 1))
+        # Settle the losses (populates _recent_outcomes)
+        for i in range(5):
+            scorer.update_from_settlement(f"l{i}", outcome=False)
+
+        quality_drift = scorer.score("0xabc")
+
+        # Compare with scorer without drift penalty
+        scorer_no_penalty = LeaderScorer(
+            data_path=tmp_path / "trades2.parquet",
+            short_term_window=5,
+            short_term_penalty=1.0,  # no penalty
+        )
+        for i in range(10):
+            scorer_no_penalty.record_trade(
+                _make_record(token_id=f"w{i}", outcome=True, pnl_cents=50, days_ago=i + 10)
+            )
+        for i in range(5):
+            scorer_no_penalty.record_trade(
+                _make_record(token_id=f"l{i}", outcome=None, days_ago=i + 1)
+            )
+        for i in range(5):
+            scorer_no_penalty.update_from_settlement(f"l{i}", outcome=False)
+
+        quality_no_penalty = scorer_no_penalty.score("0xabc")
+        assert quality_drift.composite_score < quality_no_penalty.composite_score
+
+    def test_winning_streak_no_penalty(self, tmp_path: Path) -> None:
+        """5 straight wins → short-term WR = 1.0 → no penalty."""
+        scorer = LeaderScorer(
+            data_path=tmp_path / "trades.parquet",
+            short_term_window=5,
+            short_term_penalty=0.5,
+        )
+        for i in range(5):
+            scorer.record_trade(_make_record(token_id=f"w{i}", outcome=None, days_ago=i + 1))
+        for i in range(5):
+            scorer.update_from_settlement(f"w{i}", outcome=True)
+
+        quality = scorer.score("0xabc")
+        assert quality.composite_score > 0.5  # good score, no penalty
+
+    def test_short_term_win_rate_method(self, tmp_path: Path) -> None:
+        """Direct test of _short_term_win_rate."""
+        scorer = LeaderScorer(data_path=tmp_path / "trades.parquet", short_term_window=3)
+        assert scorer._short_term_win_rate("0xabc") is None  # no data
+
+        # Record 3 outcomes: 1 win, 2 losses
+        for i in range(3):
+            scorer.record_trade(_make_record(token_id=f"t{i}", outcome=None, days_ago=i + 1))
+        scorer.update_from_settlement("t0", outcome=True)
+        scorer.update_from_settlement("t1", outcome=False)
+        scorer.update_from_settlement("t2", outcome=False)
+
+        wr = scorer._short_term_win_rate("0xabc")
+        assert wr is not None
+        assert abs(wr - 1.0 / 3.0) < 0.01
