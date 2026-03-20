@@ -5780,10 +5780,10 @@ def copy_run(
         "ipc_dir": ipc_dir,
     }
     if config:
-        import tomli
+        import tomllib
 
         with open(config, "rb") as f:
-            toml = tomli.load(f)
+            toml = tomllib.load(f)
         # Map TOML sections to config objects
         if "executor" in toml:
             exec_kwargs.update(toml["executor"])
