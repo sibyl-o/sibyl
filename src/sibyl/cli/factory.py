@@ -1480,6 +1480,34 @@ def create_live_trader(
                     len(mlb_contracts),
                 )
 
+    # Sync paper client with real Kalshi prices for NHL/MLB/Weather
+    # so fills happen at realistic market levels
+    if paper and _scan_client is not None and hasattr(client, "set_price"):
+        _synced = 0
+        for cid in contract_ids:
+            try:
+                _ob = asyncio.get_event_loop().run_until_complete(_scan_client.get_orderbook(cid))
+                if _ob.best_bid_cents and _ob.best_ask_cents:
+                    _mid = (_ob.best_bid_cents + _ob.best_ask_cents) // 2
+                    client.register_contract(cid, mid_price_cents=_mid)
+                    _synced += 1
+                else:
+                    # No orderbook — use last trade price
+                    _md = asyncio.get_event_loop().run_until_complete(
+                        _scan_client.get_market_data(cid)
+                    )
+                    if _md.last_price_cents > 0:
+                        client.register_contract(cid, mid_price_cents=_md.last_price_cents)
+                        _synced += 1
+            except Exception:
+                pass
+        if _synced:
+            logger.info(
+                "Synced %d/%d paper contracts with real Kalshi prices",
+                _synced,
+                len(contract_ids),
+            )
+
     trader_config = LiveTraderConfig(
         mode=mode,
         poll_interval_seconds=tc.poll_interval_seconds,
