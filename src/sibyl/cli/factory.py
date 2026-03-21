@@ -1428,6 +1428,8 @@ def create_live_trader(
                 )
 
     if paper and "weather" in domain_names and _scan_client is not None:
+        import asyncio
+
         auto_gen = tc.auto_generate_contracts
         if auto_gen or not contract_ids:
             _WEATHER_SERIES = [
@@ -1516,6 +1518,8 @@ def create_live_trader(
 
     # Sync paper client with real Kalshi prices for NHL/MLB/Weather
     # so fills happen at realistic market levels
+    import asyncio
+
     if paper and _scan_client is not None and hasattr(client, "set_price"):
 
         async def _sync_prices() -> int:
