@@ -1505,6 +1505,7 @@ def create_live_trader(
                 weather_contracts = _wloop.run_until_complete(_discover_weather_fresh())
                 _wloop.close()
             except Exception:
+                logger.warning("Weather Kalshi discovery failed", exc_info=True)
                 weather_contracts = []
             if weather_contracts:
                 contract_ids = contract_ids + weather_contracts
@@ -1548,6 +1549,7 @@ def create_live_trader(
             _synced = _loop.run_until_complete(_sync_prices())
             _loop.close()
         except Exception:
+            logger.warning("Paper price sync failed", exc_info=True)
             _synced = 0
         if _synced:
             logger.info(
