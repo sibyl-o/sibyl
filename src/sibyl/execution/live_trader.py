@@ -380,6 +380,15 @@ class LiveTrader:
             try:
                 md = await self._client.get_market_data(contract_id)
                 ob = await self._client.get_orderbook(contract_id)
+                # Sync paper client with real orderbook prices so fills
+                # happen at realistic market levels, not BS-implied
+                if ob is not None and hasattr(self._client, "set_price"):
+                    real_mid = (ob.best_bid_cents + ob.best_ask_cents) // 2
+                    if real_mid > 0:
+                        try:
+                            self._client.set_price(contract_id, real_mid)
+                        except Exception:
+                            pass
                 self._market_prices[contract_id] = md.last_price_cents
                 # Record price in shared tracker (for VPIN, streaming, etc.)
                 if self._price_history is not None:
