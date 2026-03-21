@@ -1446,7 +1446,7 @@ def create_live_trader(
             from sibyl.exchanges.kalshi.auth import KalshiAuth
             from sibyl.exchanges.kalshi.client import KalshiClient
 
-            _scan_client = KalshiClient(auth=KalshiAuth.from_env(), demo=True)
+            _scan_client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
         except Exception:
             logger.warning("Could not create Kalshi scan client for NHL/MLB", exc_info=True)
 
