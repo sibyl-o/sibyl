@@ -46,6 +46,13 @@ class MLBDomainPlugin(DomainPlugin):
         self._db: Any = None
         self._cached_context: dict[str, Any] = {}
         self._cache_time: float = 0.0
+        # Auto-initialize DB from environment if psycopg2 is available
+        try:
+            from sibyl.domains.mlb.db import MLBDatabase
+
+            self._db = MLBDatabase()
+        except Exception:
+            pass
 
     @property
     def name(self) -> str:

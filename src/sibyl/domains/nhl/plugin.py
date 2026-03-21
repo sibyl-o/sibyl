@@ -47,6 +47,13 @@ class NHLDomainPlugin(DomainPlugin):
         self._db: Any = None
         self._cached_context: dict[str, Any] = {}
         self._cache_time: float = 0.0
+        # Auto-initialize DB from environment if psycopg2 is available
+        try:
+            from sibyl.domains.nhl.db import NHLDatabase
+
+            self._db = NHLDatabase()
+        except Exception:
+            pass
 
     @property
     def name(self) -> str:
