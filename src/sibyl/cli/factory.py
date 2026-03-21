@@ -1441,7 +1441,7 @@ def create_live_trader(
     # Paper mode uses PaperMarketClient which lacks get_events/get_markets,
     # so we create a separate KalshiClient (demo mode) for scanning.
     _scan_client = None
-    if paper and ({"nhl", "mlb"} & set(domain_names)):
+    if paper and ({"nhl", "mlb", "weather"} & set(domain_names)):
         try:
             from sibyl.exchanges.kalshi.auth import KalshiAuth
             from sibyl.exchanges.kalshi.client import KalshiClient
@@ -1478,6 +1478,64 @@ def create_live_trader(
                 logger.info(
                     "Auto-generated %d MLB paper contracts via scanner",
                     len(mlb_contracts),
+                )
+
+    if paper and "weather" in domain_names and _scan_client is not None:
+        auto_gen = tc.auto_generate_contracts
+        if auto_gen or not contract_ids:
+            _WEATHER_SERIES = [
+                "KXHIGHNY",
+                "KXHIGHCH",
+                "KXHIGHLA",
+                "KXHIGHDC",
+                "KXHIGHMI",
+                "KXHIGHDAL",
+                "KXHIGHHOU",
+                "KXHIGHDEN",
+                "KXHIGHSF",
+                "KXHIGHATL",
+                "KXHIGHPHL",
+                "KXHIGHBOS",
+                "KXHIGHSEA",
+                "KXHIGHSTL",
+                "KXLOWNY",
+                "KXLOWCH",
+                "KXLOWLA",
+                "KXLOWDC",
+                "KXRAINNY",
+                "KXRAINCH",
+                "KXRAINLA",
+            ]
+
+            async def _discover_weather() -> list[str]:
+                found: list[str] = []
+                for series in _WEATHER_SERIES:
+                    try:
+                        events = await _scan_client.get_events(
+                            series_ticker=series, limit=5, status="open"
+                        )
+                        for ev in events[:3]:
+                            eticker = ev.get("event_ticker", "")
+                            markets = await _scan_client.get_markets(event_ticker=eticker, limit=10)
+                            for m in markets:
+                                t = m.get("ticker", "")
+                                if t:
+                                    found.append(t)
+                    except Exception:
+                        pass
+                return found
+
+            try:
+                _wloop = asyncio.new_event_loop()
+                weather_contracts = _wloop.run_until_complete(_discover_weather())
+                _wloop.close()
+            except Exception:
+                weather_contracts = []
+            if weather_contracts:
+                contract_ids = contract_ids + weather_contracts
+                logger.info(
+                    "Auto-generated %d weather paper contracts via Kalshi",
+                    len(weather_contracts),
                 )
 
     # Sync paper client with real Kalshi prices for NHL/MLB/Weather
