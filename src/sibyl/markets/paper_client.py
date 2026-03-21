@@ -255,6 +255,18 @@ class PaperMarketClient(MarketClient):
 
         # Try immediate fill
         market = self._markets[contract_id]
+        logger.info(
+            "paper_place: %s %s %d@%d¢ on %s (mid=%d bid=%d ask=%d ioc=%s)",
+            order.order_id[:8],
+            order.side.value,
+            order.quantity,
+            order.price_cents,
+            contract_id[:25],
+            market.mid_price_cents,
+            market.best_bid_cents,
+            market.best_ask_cents,
+            self._ioc_mode,
+        )
         fills = self._try_fill_order(order, market)
 
         if not fills and order.is_active:
