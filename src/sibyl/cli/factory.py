@@ -1379,63 +1379,10 @@ def create_live_trader(
                 len(econ_contracts),
             )
 
-    # Auto-generate weather contracts if enabled
-    if paper and "weather" in domain_names:
-        from sibyl.domains.weather.contract_generator import (
-            generate_paper_contracts as generate_wx_contracts,
-        )
-
-        # Try to use forecast service for smarter thresholds
-        wx_forecast_svc = None
-        wx_domain_cfg = config.domains.get("weather")
-        if wx_domain_cfg:
-            cache_dir = wx_domain_cfg.extra.get(
-                "cache_dir",
-                "data/weather/forecast_cache",
-            )
-            from sibyl.domains.weather.data.forecast_service import (
-                WeatherForecastService,
-            )
-
-            wx_forecast_svc = WeatherForecastService(cache_dir=cache_dir)
-            try:
-                import asyncio
-
-                loop = asyncio.get_event_loop()
-                if not loop.is_running():
-                    loop.run_until_complete(wx_forecast_svc.refresh())
-            except Exception:
-                logger.warning("Weather forecast refresh failed, using seasonal fallback")
-                wx_forecast_svc = None
-
-        wx_contracts = generate_wx_contracts(forecast_service=wx_forecast_svc)
-        if wx_contracts:
-            contract_ids = contract_ids + wx_contracts
-            logger.info(
-                "Auto-generated %d weather paper contracts",
-                len(wx_contracts),
-            )
-
-        # Weather price feed — raw GFS CDF (no bias correction)
-        from sibyl.markets.paper_client import PaperMarketClient as _PaperClient
-
-        if wx_forecast_svc is not None and isinstance(client, _PaperClient):
-            from sibyl.execution.price_feed import WeatherPaperPriceFeed
-
-            weather_price_feed = WeatherPaperPriceFeed(
-                client,
-                wx_forecast_svc,
-                registry,
-            )
-
-            # Compose crypto + weather price feeds
-            from sibyl.execution.price_feed import CompositePaperPriceFeed
-
-            feeds = []
-            if price_feed is not None:
-                feeds.append(price_feed)
-            feeds.append(weather_price_feed)  # type: ignore[arg-type]
-            price_feed = CompositePaperPriceFeed(feeds)  # type: ignore[assignment]
+    # Weather contracts: use real Kalshi contracts only (no synthetic)
+    # Synthetic ForecastEx contracts disabled — they don't exist on Kalshi
+    # and fill at fake 50c prices. Real contracts discovered below via
+    # _scan_client Kalshi API.
 
     # Auto-generate NHL/MLB contracts via Kalshi scanner.
     # Paper mode uses PaperMarketClient which lacks get_events/get_markets,
