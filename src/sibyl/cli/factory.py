@@ -1483,24 +1483,31 @@ def create_live_trader(
     # Sync paper client with real Kalshi prices for NHL/MLB/Weather
     # so fills happen at realistic market levels
     if paper and _scan_client is not None and hasattr(client, "set_price"):
-        _synced = 0
-        for cid in contract_ids:
-            try:
-                _ob = asyncio.get_event_loop().run_until_complete(_scan_client.get_orderbook(cid))
-                if _ob.best_bid_cents and _ob.best_ask_cents:
-                    _mid = (_ob.best_bid_cents + _ob.best_ask_cents) // 2
-                    client.register_contract(cid, mid_price_cents=_mid)
-                    _synced += 1
-                else:
-                    # No orderbook — use last trade price
-                    _md = asyncio.get_event_loop().run_until_complete(
-                        _scan_client.get_market_data(cid)
-                    )
-                    if _md.last_price_cents > 0:
-                        client.register_contract(cid, mid_price_cents=_md.last_price_cents)
-                        _synced += 1
-            except Exception:
-                pass
+
+        async def _sync_prices() -> int:
+            synced = 0
+            for cid in contract_ids:
+                try:
+                    _ob = await _scan_client.get_orderbook(cid)
+                    if _ob.best_bid_cents and _ob.best_ask_cents:
+                        _mid = (_ob.best_bid_cents + _ob.best_ask_cents) // 2
+                        client.register_contract(cid, mid_price_cents=_mid)
+                        synced += 1
+                    else:
+                        _md = await _scan_client.get_market_data(cid)
+                        if _md.last_price_cents > 0:
+                            client.register_contract(cid, mid_price_cents=_md.last_price_cents)
+                            synced += 1
+                except Exception:
+                    pass
+            return synced
+
+        try:
+            _loop = asyncio.new_event_loop()
+            _synced = _loop.run_until_complete(_sync_prices())
+            _loop.close()
+        except Exception:
+            _synced = 0
         if _synced:
             logger.info(
                 "Synced %d/%d paper contracts with real Kalshi prices",
