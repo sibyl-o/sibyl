@@ -40,6 +40,7 @@ class SettlementBus:
 
     def __init__(self) -> None:
         self._subscribers: list[SettlementSubscriber] = []
+        self._total_failures: int = 0
 
     def subscribe(self, subscriber: SettlementSubscriber) -> None:
         self._subscribers.append(subscriber)
@@ -51,16 +52,32 @@ class SettlementBus:
             event.contract_id,
             len(self._subscribers),
         )
+        failed: list[str] = []
         for sub in self._subscribers:
             try:
                 sub.on_settlement(event)
             except Exception:
+                failed.append(type(sub).__name__)
                 logger.exception(
                     "Subscriber %s failed on %s",
                     type(sub).__name__,
                     event.contract_id,
                 )
+        if failed:
+            self._total_failures += len(failed)
+            logger.warning(
+                "settlement_delivery_failures: %d/%d subscribers failed for %s: %s",
+                len(failed),
+                len(self._subscribers),
+                event.contract_id,
+                ", ".join(failed),
+            )
 
     @property
     def subscriber_count(self) -> int:
         return len(self._subscribers)
+
+    @property
+    def total_failures(self) -> int:
+        """Total number of failed subscriber deliveries since creation."""
+        return self._total_failures

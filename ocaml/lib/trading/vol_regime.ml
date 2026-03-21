@@ -127,17 +127,24 @@ let update t ~mid_price =
   end
 
 (** Percentile of current realized vol within the history buffer.
-    Returns 0.0 when history is empty. *)
+    Returns 0.5 when history is empty or all values are identical. *)
 let current_percentile t =
   let n = Ring.length t.vol_history in
   if n < 2 then 0.5   (* not enough history → middle *)
   else begin
     let current_rv = realized_vol t in
     let hist = Ring.to_array t.vol_history in
-    let below =
-      Array.count hist ~f:(fun v -> Float.(v < current_rv))
-    in
-    Float.of_int below /. Float.of_int n
+    (* Guard: if all vol snapshots are identical (std_dev = 0),
+       percentile is undefined — return 0.5 (Normal_vol). *)
+    let min_v = Array.fold hist ~init:Float.infinity ~f:Float.min in
+    let max_v = Array.fold hist ~init:Float.neg_infinity ~f:Float.max in
+    if Float.(max_v -. min_v < 1e-15) then 0.5
+    else begin
+      let below =
+        Array.count hist ~f:(fun v -> Float.(v < current_rv))
+      in
+      Float.of_int below /. Float.of_int n
+    end
   end
 
 (** Classify the current volatility regime. *)

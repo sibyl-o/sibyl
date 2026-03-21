@@ -158,6 +158,10 @@ class LiveTrader:
         except ImportError:
             pass
 
+        # Fill dedup: prevent double-counting if callback fires twice for same order
+        self._processed_fill_ids: set[str] = set()
+        self._max_fill_id_cache = 10_000  # Prevent unbounded growth
+
         # Reconciliation escalation counter
         self._consecutive_recon_critical = 0
 
@@ -458,11 +462,14 @@ class LiveTrader:
         else:
             self._consecutive_empty_cycles = 0
 
-        # Sweep stale maker orders
+        # Sweep stale maker orders + evict old tracked orders
         try:
             replacements = await self._executor.sweep_stale_orders()
             if replacements:
                 logger.info("Requoted %d stale maker orders", len(replacements))
+            evicted = self._executor.evict_stale_tracked()
+            if evicted:
+                logger.info("Evicted %d stale tracked orders (>24h)", evicted)
         except Exception:
             logger.warning("Stale order sweep error", exc_info=True)
 
@@ -726,7 +733,25 @@ class LiveTrader:
         """Sync callback from executor on fill events.
 
         Updates PnL, drawdown monitor, kill switch, and notifies strategy.
+        Deduplicates by order_id to prevent double-counted P&L.
         """
+        # Dedup: skip if we already processed this fill
+        fill_key = f"{getattr(order, 'order_id', '')}:{getattr(order, 'filled_quantity', 0)}"
+        processed = getattr(self, "_processed_fill_ids", None)
+        if processed is None:
+            self._processed_fill_ids = set()
+            processed = self._processed_fill_ids
+        if fill_key in processed:
+            logger.debug("Skipping duplicate fill callback for %s", order.order_id[:8])
+            return
+        processed.add(fill_key)
+        # Prevent unbounded growth of dedup cache
+        max_cache = getattr(self, "_max_fill_id_cache", 10_000)
+        if len(processed) > max_cache:
+            # Discard oldest half (set is unordered but this prevents unbounded growth)
+            to_keep = list(processed)[-max_cache // 2 :]
+            self._processed_fill_ids = set(to_keep)
+
         # Re-bind trace context from signal metadata (async boundary)
         fill_trace_id = (signal.metadata or {}).get("trace_id", "")
         if fill_trace_id:
@@ -747,7 +772,8 @@ class LiveTrader:
         # Feed VPIN estimator with fill data (map yes/no → buy/sell).
         # BVC classification needs price_change from PriceHistoryTracker.
         if self._vpin_estimator is not None:
-            vpin_side = "buy" if order.side.value == "yes" else "sell"
+            side_val = getattr(order.side, "value", str(order.side))
+            vpin_side = "sell" if side_val in ("sell", "no") else "buy"
             price_change = 0.0
             if self._price_history is not None:
                 price_change = self._price_history.last_price_change(

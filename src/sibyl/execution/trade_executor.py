@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -72,7 +73,7 @@ class CostModel:
 
     def per_side_cost_cents(self, price_cents: int) -> int:
         """Total cost per side in cents (slippage + fees)."""
-        pct_fee = round(price_cents * self.exchange_fee_pct)
+        pct_fee = math.ceil(price_cents * self.exchange_fee_pct)
         return self.slippage_cents + self.exchange_fee_cents + pct_fee
 
     def round_trip_cost_cents(self, price_cents: int) -> int:
@@ -100,7 +101,7 @@ class CostModel:
 
     def fee_cents(self, fill_price_cents: int, quantity: int) -> int:
         """Total fee for a fill (fixed + percentage, per contract)."""
-        pct_fee = round(fill_price_cents * self.exchange_fee_pct)
+        pct_fee = math.ceil(fill_price_cents * self.exchange_fee_pct)
         per_contract = self.exchange_fee_cents + pct_fee
         return per_contract * quantity
 
@@ -164,7 +165,7 @@ class DynamicCostModel(CostModel):
     ) -> int:
         """Per-side cost using order book estimate instead of fixed slippage."""
         estimated_slip = self.estimate_slippage(orderbook, side, quantity)
-        pct_fee = round(price_cents * self.exchange_fee_pct)
+        pct_fee = math.ceil(price_cents * self.exchange_fee_pct)
         return estimated_slip + self.exchange_fee_cents + pct_fee
 
     def net_edge_with_book(
@@ -823,6 +824,35 @@ class TradeExecutor:
         delay = base * (2**attempt)
         jitter = random.randint(0, delay // 2)
         return int(delay + jitter)
+
+    # -------------------------------------------------------------------
+    # TTL eviction for stale tracked orders
+    # -------------------------------------------------------------------
+
+    _MAX_TRACKED_AGE_SECONDS = 86400.0  # 24 hours — evict orders older than this
+
+    def evict_stale_tracked(self) -> int:
+        """Evict tracked orders older than _MAX_TRACKED_AGE_SECONDS.
+
+        Prevents unbounded memory growth from partial/open orders that
+        were never resolved (e.g., exchange filled them but we missed the update).
+
+        Returns count of evicted entries.
+        """
+        now = datetime.now(UTC)
+        stale_ids = [
+            oid
+            for oid, tracked in self._tracked.items()
+            if (now - tracked.submitted_at).total_seconds() > self._MAX_TRACKED_AGE_SECONDS
+        ]
+        for oid in stale_ids:
+            logger.info(
+                "Evicting stale tracked order %s (age > %ds)",
+                oid[:8],
+                int(self._MAX_TRACKED_AGE_SECONDS),
+            )
+            self._tracked.pop(oid, None)
+        return len(stale_ids)
 
     # -------------------------------------------------------------------
     # Diagnostics

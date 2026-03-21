@@ -40,7 +40,7 @@ NFL_PREFIXES = ("KXNFL", "KXSB", "KXAFC", "KXNFC")
 # ---------------------------------------------------------------------------
 _WIN_PATTERN = re.compile(r"KXNFL-(\d{2})-WIN-([A-Z]{2,3})$", re.IGNORECASE)
 _SPREAD_PATTERN = re.compile(
-    r"KXNFL-(\d{2})-SPREAD-([A-Z]{2,3})-([A-Z]{2,3})-([\d.+-]+)$",
+    r"KXNFL-(\d{2})-SPREAD-([A-Z]{2,3})-([A-Z]{2,3})-([+-]?\d+(?:\.\d+)?)$",
     re.IGNORECASE,
 )
 _TOTAL_PATTERN = re.compile(

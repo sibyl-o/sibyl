@@ -74,8 +74,14 @@ let test_stable_low_vol () =
   let t = V.create ~short_window:short ~long_window:long () in
   (* Fill history with volatile data first to establish a high baseline *)
   feed_volatile t ~base:100.0 ~amplitude:10.0 ~n:(short + long);
-  (* Now feed very stable prices to push current vol below 25th pct *)
-  feed_constant t ~price:100.0 ~n:(short + long);
+  (* Feed near-stable prices (tiny variance, not constant) to push vol
+     well below the volatile baseline.  Constant prices would yield
+     identical 0.0 vol snapshots, which the percentile guard maps to 0.5
+     (Normal_vol), so we use small jitter that produces distinguishable
+     but very low vol snapshots. *)
+  for i = 1 to short + long do
+    V.update t ~mid_price:(100.0 +. Float.of_int (i mod 5) *. 0.01)
+  done;
   Alcotest.(check vol_level_testable)
     "stable → Low_vol" R.Low_vol (V.classify t)
 
@@ -124,6 +130,19 @@ let test_realized_vol_constant () =
   feed_constant t ~price:50.0 ~n:10;
   Alcotest.(check (float 1e-12)) "rv=0 for constant" 0.0 (V.realized_vol t)
 
+(* ── Test 11: all identical vols → Normal_vol (not Low) ──── *)
+
+let test_identical_vols_normal () =
+  let short = 10 in
+  let long = 50 in
+  let t = V.create ~short_window:short ~long_window:long () in
+  (* Constant prices → all realized vol snapshots are 0.0.
+     When all vols are identical, percentile is undefined;
+     the guard returns 0.5 → Normal_vol. *)
+  feed_constant t ~price:100.0 ~n:(short + long);
+  Alcotest.(check vol_level_testable)
+    "constant → Normal_vol" R.Normal_vol (V.classify t)
+
 (* ── Runner ──────────────────────────────────────────────── *)
 
 let () =
@@ -144,6 +163,7 @@ let () =
       , [ Alcotest.test_case "insufficient_normal" `Quick test_insufficient_data_normal
         ; Alcotest.test_case "stable_low" `Quick test_stable_low_vol
         ; Alcotest.test_case "volatile_high" `Quick test_volatile_high_vol
+        ; Alcotest.test_case "identical_vols_normal" `Quick test_identical_vols_normal
         ] )
     ; ( "percentile"
       , [ Alcotest.test_case "bounds" `Quick test_percentile_bounds ] )

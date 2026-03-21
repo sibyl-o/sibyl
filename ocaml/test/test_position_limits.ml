@@ -144,12 +144,14 @@ let test_underlying_different_ok () =
     ~positions ~total_equity_cents:100_000_00 ~order in
   Alcotest.(check bool) "ETH approved independently" true result.approved
 
-(* ── Test 10: Margin reserve blocks ──────────── *)
+(* ── Test 10: Margin reserve blocks (binary = 100% margin) ── *)
 
 let test_margin_reserve_blocks () =
-  (* 30% of 100_000_00 = 30_000_00 min reserve *)
-  (* Available 31_000_00 - 15% of notional (10_000_00 * 15% = 1_500) = 29_500 < 30_000 *)
-  let order = make_order ~price_cents:10_000_00 ~quantity:1 () in
+  (* Binary contracts are fully collateralized (100% margin rate).
+     30% of 100_000_00 = 30_000_00 min reserve.
+     Available 31_000_00 - 100% of notional (2_000_00) = 29_000_00 < 30_000_00 → blocked *)
+  let binary = Binary { contract_id = "TEST-YES"; domain = "test"; exchange = Kalshi } in
+  let order = make_order ~instrument:binary ~price_cents:2_000_00 ~quantity:1 () in
   let result = Sibyl_risk.Position_limits.check_margin_reserve default_config
     ~available_margin_cents:31_000_00 ~total_equity_cents:100_000_00 ~order in
   Alcotest.(check bool) "blocked" false result.approved
@@ -223,7 +225,29 @@ let test_custom_config () =
     ~available_margin_cents:80_000_00 ~order in
   Alcotest.(check bool) "blocked at 5%" false result.approved
 
-(* ── Test 17: Short position counted ─────────── *)
+(* ── Test 17: Futures margin rate (5%) ────────── *)
+
+let test_margin_futures_rate () =
+  (* Futures use 5% margin rate.
+     30% of 100_000_00 = 30_000_00 min reserve.
+     Available 31_000_00 - 5% of notional (10_000_00 * 0.05 = 50_000) = 30_950_00 > 30_000_00 → approved *)
+  let order = make_order ~price_cents:10_000_00 ~quantity:1 () in
+  let result = Sibyl_risk.Position_limits.check_margin_reserve default_config
+    ~available_margin_cents:31_000_00 ~total_equity_cents:100_000_00 ~order in
+  Alcotest.(check bool) "futures approved" true result.approved
+
+(* ── Test 17b: Options margin rate (15%) ─────── *)
+
+let test_margin_options_rate () =
+  (* Options use 15% margin rate.
+     30% of 100_000_00 = 30_000_00 min reserve.
+     Available 31_000_00 - 15% of notional (10_000_00 * 0.15 = 150_000) = 29_500_00 < 30_000_00 → blocked *)
+  let order = make_order ~instrument:btc_option ~price_cents:10_000_00 ~quantity:1 () in
+  let result = Sibyl_risk.Position_limits.check_margin_reserve default_config
+    ~available_margin_cents:31_000_00 ~total_equity_cents:100_000_00 ~order in
+  Alcotest.(check bool) "options blocked" false result.approved
+
+(* ── Test 17c: Short position counted ─────────── *)
 
 let test_short_position_counted () =
   (* Short position uses absolute value for notional *)
@@ -268,8 +292,10 @@ let () =
         ; Alcotest.test_case "different_ok" `Quick test_underlying_different_ok
         ] )
     ; ( "margin"
-      , [ Alcotest.test_case "blocks" `Quick test_margin_reserve_blocks
+      , [ Alcotest.test_case "blocks_binary" `Quick test_margin_reserve_blocks
         ; Alcotest.test_case "ok" `Quick test_margin_reserve_ok
+        ; Alcotest.test_case "futures_rate" `Quick test_margin_futures_rate
+        ; Alcotest.test_case "options_rate" `Quick test_margin_options_rate
         ] )
     ; ( "edge"
       , [ Alcotest.test_case "empty_positions" `Quick test_empty_positions_ok

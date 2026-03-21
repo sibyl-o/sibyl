@@ -230,20 +230,22 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () =
   in
   let on_fill (fill : fill) =
     let contract_id = underlying_of fill.instrument in
+    let prev =
+      Hashtbl.find active_positions contract_id |> Option.value ~default:0
+    in
     match fill.side with
     | Buy ->
-      let prev =
-        Hashtbl.find active_positions contract_id |> Option.value ~default:0
-      in
       Hashtbl.set active_positions ~key:contract_id ~data:(prev + fill.quantity)
     | Sell ->
-      let prev =
-        Hashtbl.find active_positions contract_id |> Option.value ~default:0
-      in
-      let remaining = prev - fill.quantity in
-      if remaining <= 0
-      then Hashtbl.remove active_positions contract_id
-      else Hashtbl.set active_positions ~key:contract_id ~data:remaining
+      if prev > 0 then begin
+        (* Existing position — this is an exit/reduction *)
+        let remaining = prev - fill.quantity in
+        if remaining <= 0
+        then Hashtbl.remove active_positions contract_id
+        else Hashtbl.set active_positions ~key:contract_id ~data:remaining
+      end else
+        (* No existing position — this is a Sell entry (buying NO contracts) *)
+        Hashtbl.set active_positions ~key:contract_id ~data:fill.quantity
   in
   let portfolio_greeks () =
     Sibyl_contract.Greeks.zero

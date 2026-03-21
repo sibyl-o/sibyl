@@ -74,7 +74,12 @@ let order_body (ord : order) : Yojson.Safe.t =
       ("buy", "yes", "yes_price", ord.price_cents)
     | Sell ->
       (* Kalshi has no short selling — buying NO is the equivalent *)
-      ("buy", "no", "no_price", 100 - ord.price_cents)
+      let no_price = 100 - ord.price_cents in
+      if no_price < 1 || no_price > 99 then
+        failwith (sprintf "Invalid sell price: price_cents=%d → no_price=%d (must be 1-99)"
+          ord.price_cents no_price)
+      else
+        ("buy", "no", "no_price", no_price)
   in
   let base =
     [ "ticker", `String ticker

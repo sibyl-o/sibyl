@@ -170,6 +170,15 @@ let check_underlying_concentration
       ; original_quantity = order.quantity
       ; allowed_quantity = allowed_qty }
 
+(** Margin rate by instrument type.
+    - Binary contracts are fully collateralized (100%)
+    - Futures require initial margin (~5%)
+    - Options require premium + margin (~15%) *)
+let margin_rate_of_instrument = function
+  | Binary _ -> 1.0
+  | Future _ -> 0.05
+  | Option _ -> 0.15
+
 (** Check margin reserve (min available margin after order). *)
 let check_margin_reserve
   (config : config)
@@ -184,10 +193,10 @@ let check_margin_reserve
     let min_reserve =
       Float.to_int (Float.of_int total_equity_cents *. config.min_margin_reserve_pct)
     in
-    (* Estimate margin for order: 15% of notional as rough estimate *)
+    let margin_rate = margin_rate_of_instrument order.instrument in
     let order_margin =
       Float.to_int (Float.of_int (notional_cents ~price_cents:order.price_cents
-                                    ~quantity:order.quantity) *. 0.15)
+                                    ~quantity:order.quantity) *. margin_rate)
     in
     let remaining = available_margin_cents - order_margin in
     if remaining >= min_reserve then

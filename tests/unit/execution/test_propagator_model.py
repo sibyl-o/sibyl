@@ -490,9 +490,11 @@ class TestPropagatorCostModel:
         )
 
         # per_side_cost_cents (from CostModel)
-        # pct_fee = round(50 * 0.01) = round(0.5) = 0 (Python banker's rounding)
+        # pct_fee = ceil(50 * 0.01) = ceil(0.5) = 1 (conservative rounding for fees)
+        import math
+
         per_side = cost.per_side_cost_cents(50)
-        assert per_side == 2 + 1 + round(50 * 0.01)  # slippage + fee + pct_fee
+        assert per_side == 2 + 1 + math.ceil(50 * 0.01)  # slippage + fee + pct_fee
 
         # round_trip_cost_cents
         assert cost.round_trip_cost_cents(50) == 2 * per_side

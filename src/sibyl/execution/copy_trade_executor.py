@@ -191,6 +191,8 @@ class CopyTradeExecutor:
         self._daily_pnl_cents: int = 0
         self._daily_pnl_reset_day: str = ""
         self._kill_switch_active: bool = False
+        self._pnl_state_path = Path(self.config.ipc_dir) / "copy_pnl_state.json"
+        self._load_pnl_state()
         self._orders_placed: int = 0
         self._orders_filled: int = 0
         # Imp 6: herding penalties from batch (token_id -> penalty)
@@ -200,6 +202,37 @@ class CopyTradeExecutor:
         # Edge capture tracking
         self._edge_captures: list[float] = []
         self._fill_model_probs: dict[str, float] = {}  # token_id -> model_prob at fill
+
+    def _load_pnl_state(self) -> None:
+        """Load persisted daily PnL state from disk (survives restarts)."""
+        try:
+            if self._pnl_state_path.exists():
+                data = json.loads(self._pnl_state_path.read_text())
+                self._daily_pnl_cents = data.get("daily_pnl_cents", 0)
+                self._daily_pnl_reset_day = data.get("daily_pnl_reset_day", "")
+                self._kill_switch_active = data.get("kill_switch_active", False)
+                logger.info(
+                    "Loaded PnL state: day=%s pnl=%d kill_switch=%s",
+                    self._daily_pnl_reset_day,
+                    self._daily_pnl_cents,
+                    self._kill_switch_active,
+                )
+        except Exception:
+            logger.debug("Failed to load PnL state", exc_info=True)
+
+    def _persist_pnl_state(self) -> None:
+        """Persist daily PnL state to disk so kill switch survives restarts."""
+        try:
+            self._pnl_state_path.parent.mkdir(parents=True, exist_ok=True)
+            data = {
+                "daily_pnl_cents": self._daily_pnl_cents,
+                "daily_pnl_reset_day": self._daily_pnl_reset_day,
+                "kill_switch_active": self._kill_switch_active,
+                "updated_at": datetime.now(UTC).isoformat(),
+            }
+            self._pnl_state_path.write_text(json.dumps(data))
+        except Exception:
+            logger.debug("Failed to persist PnL state", exc_info=True)
 
     @property
     def active_position_count(self) -> int:
@@ -212,6 +245,7 @@ class CopyTradeExecutor:
             self._daily_pnl_cents = 0
             self._daily_pnl_reset_day = today
             self._kill_switch_active = False
+            self._persist_pnl_state()
 
         if abs(self._daily_pnl_cents) >= self.config.max_daily_loss_cents:
             if not self._kill_switch_active:
@@ -221,6 +255,7 @@ class CopyTradeExecutor:
                     self.config.max_daily_loss_cents,
                 )
                 self._kill_switch_active = True
+                self._persist_pnl_state()
             return True
         return False
 
