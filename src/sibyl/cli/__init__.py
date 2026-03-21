@@ -6026,6 +6026,25 @@ def copy_run(
                             state_path.write_text(json.dumps(state, indent=2))
                         except Exception:
                             pass
+                        # Keep fills IPC file current for health checks
+                        try:
+                            fills_path = Path(ipc_dir) / "copy_fills.json"
+                            fills_path.write_text(
+                                json.dumps(
+                                    {
+                                        "fills": [],
+                                        "updated_at": datetime.now(UTC).isoformat(),
+                                        "positions": {
+                                            t: q for t, q in executor._positions.items() if q > 0
+                                        },
+                                        "orders_placed": st["orders_placed"],
+                                        "orders_filled": st.get("orders_filled", 0),
+                                    },
+                                    indent=2,
+                                )
+                            )
+                        except Exception:
+                            pass
 
                 except Exception:
                     log.exception("Executor cycle failed")
