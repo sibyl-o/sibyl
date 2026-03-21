@@ -34,7 +34,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
 
 ## Stats (as of 2026-03-19)
-- 633 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 39 deploy files
+- 633 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 40 deploy files
 - ~203K LOC src, ~213K LOC tests
 - 14972 unit tests + 220 integration tests (all passing)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
@@ -53,7 +53,15 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Portfolio: PortfolioOrchestrator (HRP + EntropyPooling + CorrelationRegime → allocation.json), BlackLitterman allocator, `sibyl allocate` CLI
 - Claude-in-the-loop: ClaudeTradeReviewer (SettlementBus), ClaudeTradingOverseer, ClaudeBriefingGenerator
 - OpsDashboard: FastAPI web UI (port 8271), 15 API endpoints, systemd user service
-- Deploy: 20 systemd units (15 services + 5 timers), post-receive hook, 3 bootstraps
+- Deploy: 28 systemd units (21 services + 7 timers), post-receive hook, 3 bootstraps
+
+## Paper Trading (NucBox K11)
+- Host: sibyl@192.168.1.5, Debian 13, Ryzen 9 8945HS, 58GB RAM
+- Infrastructure: Docker + TimescaleDB PG16 (32 tables), R 4.5, uv, Python 3.13
+- All 17 API keys deployed to /etc/sibyl/env
+- 7 strategies in tmux `paper` session: Crypto v11, Copy Trader, NHL, Weather, MLB, Economics, VRP
+- Health check: /tmp/health_check.py (31/31 green)
+- Key fix: paper client prices synced from real Kalshi orderbook (not BS-implied) via set_price() in LiveTrader
 
 ## OCaml Sibyl-DX (Derivatives Engine)
 - Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx/`)

@@ -6,13 +6,13 @@
 
 > Note: Per-session entries below are complete through Phase 5. Sessions after Phase 5 (Phase 6, equities training, sector ETF, NHL audit, MLB v3, crypto alpha overhaul, etc.) are tracked in MEMORY.md session history.
 
-- 633 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 39 deploy files, ~203K LOC src, ~213K LOC tests
+- 633 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 40 deploy files, ~203K LOC src, ~213K LOC tests
 - 14972 unit tests + 220 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
 - 7 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based + Bayesian HMM, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS + GFS Ensemble), Equities (Claude LLM analyst, XGBoost outperformance, Polygon/FMP/SEC EDGAR data, Alpaca brokerage)
 - Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32/129, 0.879 AUC) — experimental, Crypto v13 (60/129, 0.883 AUC, 7-expert stacker) — experimental, Weather v2 (bias-corrected GFS, 4-season bias, ensemble), Economics Bayesian v1 (2-regime HMM, 17 features, Rhat 1.003) — production, Economics Bayesian v2 (distributional, 15 features, constant sigma, Rhat 1.008) — deprecated, Economics Bayesian v3 (v2 + improved MCMC + per-indicator CPI model) — staging, Equities v0 (staging placeholder, 108 features)
-- Production infra: 20 systemd units (15 services + 5 timers), deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning, local dev dashboard service
+- Production infra: 28 systemd units (21 services + 7 timers), deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning, local dev dashboard service
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
 - Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L, OpsDashboard (FastAPI, 15 endpoints)

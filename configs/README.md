@@ -26,7 +26,8 @@ Paper trading configuration profiles for local development and testing. Each TOM
   ├── paper_weather_v1.toml    Weather v1 (bias-corrected GFS), $1K bankroll
   ├── paper_weather_v2.toml    Weather v2 (ensemble + strategies), $1K bankroll
   ├── paper_equities.toml      Equities (Claude analyst + XGBoost), $15K bankroll
-  └── paper_all_domains.toml   All 7 domains, $20K bankroll, multi-domain
+  ├── paper_all_domains.toml   All 7 domains, $20K bankroll, multi-domain
+  └── paper_copy_trader.toml   Copy trader (Polymarket wallet mirroring), $100 bankroll
 ```
 
 ## Profile Comparison

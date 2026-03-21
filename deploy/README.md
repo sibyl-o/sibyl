@@ -1,6 +1,6 @@
 # Deploy
 
-Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 20 systemd units (15 services + 5 timers), PostgreSQL tuning, and a git-based deploy pipeline with atomic symlink swaps and rollback.
+Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 28 systemd units (21 services + 7 timers), PostgreSQL tuning, and a git-based deploy pipeline with atomic symlink swaps and rollback.
 
 ## Deployment Architecture
 
@@ -93,6 +93,8 @@ All bootstraps:
 | **Derivatives (OCaml)** | | | |
 | `sibyl-dx-live.service` | notify | always-on | OCaml derivatives engine (live) |
 | `sibyl-dx-paper.service` | notify | always-on | OCaml derivatives engine (paper) |
+| **Copy Trading** | | | |
+| `sibyl-copy-trader.service` | simple | always-on | Copy trader: monitor Polymarket wallets + execute (paper) |
 | **Monitoring** | | | |
 | `sibyl-monitor.service` | oneshot | timer-triggered | Paper trading monitor (collect→evaluate→execute) |
 | `sibyl-monitor.timer` | timer | `*:0/30` | Every 30 minutes (autonomous parameter tuning) |

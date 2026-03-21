@@ -134,8 +134,10 @@ uv run sibyl dashboard                                               # Launch Op
 uv run sibyl train equities                                          # Train equities model
 uv run sibyl ingest equities all                                     # Ingest equities data
 uv run sibyl markets scan --domain equities                          # Scan equities universe
-uv run sibyl copy monitor                                                # Run Polymarket wallet monitor (writes IPC)
-uv run sibyl copy monitor --top-n 500 --poll 60                          # Track top 500, poll every 60s
+uv run sibyl copy run --config configs/paper_copy_trader.toml  # Full orchestration
+sibyl copy monitor                                                # Run Polymarket wallet monitor (writes IPC)
+uv run sibyl copy run --config configs/paper_copy_trader.toml  # Full orchestration
+sibyl copy monitor --top-n 500 --poll 60                          # Track top 500, poll every 60s
 uv run sibyl copy leaders                                                # Show tracked leaders + stats
 uv run sibyl copy signals                                                # Show current leader signals from IPC
 uv run sibyl kol kol-monitor                                                 # Run KOL sentiment monitor (TwStalker scrape, 15min poll)

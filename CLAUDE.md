@@ -62,7 +62,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/equities/` | Equities plugin, Claude LLM analyst (15-signal structured analysis), XGBoost outperformance model, 254 features (technical + fundamental + LLM-derived + insider + macro + 6 cross-domain + 4 financial scores + 3 FMP technical + alt-ETF + momentum blend + 6 KOL signals), Polygon/FMP/SEC EDGAR data fetchers, universe screening (445 S&P 500 tickers, 11 GICS sectors), analysis cache, contract generator, EquitiesBayesianExpert (sector-regime Stan model), OptionsSignalGenerator (directional forecast → ATM option signal → IPC for OCaml sibyl-dx), CausalRegimeAllocator (PC DAG + regime portfolio), DLFactorAlphaModel (autoencoder latent factor alpha), FirmCharacteristicsCalculator (94-char Gu-Kelly-Xiu), ConditionalAutoencoder (time-varying factor loadings), ActiveExtensionBuilder (130/30 long-short), EquitiesTFTModel (temporal fusion transformer), BayesianPortfolioOptimizer (posterior sampling allocation), SDFSpilloverAnalyzer (Diebold-Yilmaz cross-domain), FactorTimingModel (macro-regime style rotation), IVSkewAnalyzer (options skew signals), OwnershipSignalGenerator (insider+institutional flow) |
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, FOMCMinutesAnalyzer (keyword hawkish/dovish scoring), Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test, TailGAN (WGAN-GP stress scenarios), VAEAugmentor (β-VAE tail-focused synthetic data), LogitDiffusionCalibrator (jump-diffusion pricing for prediction markets), MacroDataProvider (shared FRED parquet reader, TTL-cached), CrossDomainSignalProvider (inter-domain signal sharing: econ↔equities), FMPMacroFetcher (sector perf, treasury, risk premium), JaccardDedup (rolling headline deduplication), TextBaselineExpert (TF-IDF k-NN outcome prior), GNNMatchupModel (graph attention for cross-asset/team networks), LSTMSportsModel (LSTM sequence prediction for sports momentum), PointProcessRankingModel (Hawkes process team ranking), NetworkRankingModel (PageRank team ranking), TimeSeriesImputer (adaptive financial data imputation) |
 | `src/sibyl/models/` | Local model registry (JSON-backed catalog, lifecycle, CLI) |
-| `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor/execution-report/dashboard/allocate/copy/kol` |
+| `src/sibyl/cli/` | Typer CLI: `sibyl markets/model/research/compare/arb/calibrate/logs/monitor/execution-report/dashboard/allocate/copy(monitor/leaders/signals/run)/kol` |
 | `src/sibyl/research/` | Research registry (296 items, 20 categories, CLI with --phase filter), ResearchScout (35 sources: arxiv/reddit/web/github/hackernews/twitter), digest pipeline |
 | `src/sibyl/serving/` | gRPC model serving: server (load/predict/health endpoints), client (async inference), manifest (model artifact packaging), model_loader (dynamic model loading), proto definitions |
 | `src/sibyl/config/` | TOML config loader, schema (TraderConfig, MonitorConfig, PPOTunerConfig, AllocationConfig) |
@@ -72,7 +72,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/backtesting/` | MultiDomainBacktester (portfolio-level cross-domain backtesting, Kelly simulation, diversification ratio) |
 | `src/sibyl/cache.py` | TTLCache (monotonic-clock, lazy eviction) |
 | `src/sibyl/log_config.py` | Centralized structlog config, log_timing() context manager |
-| `deploy/` | 20 systemd units (15 services + 5 timers), post-receive hook, 3 bootstraps, PG tuning. Local dev: `sibyl-dashboard.service` (systemd user unit, port 8271) |
+| `deploy/` | 28 systemd units (21 services + 7 timers), post-receive hook, 3 bootstraps, PG tuning. Local dev: `sibyl-dashboard.service` (systemd user unit, port 8271) |
 
 ## Key ABCs & Hierarchies
 
@@ -179,12 +179,12 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 633 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 39 deploy files, ~203K LOC src, ~213K LOC tests
+- 633 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 40 deploy files, ~203K LOC src, ~213K LOC tests
 - 14972 unit tests + 220 integration tests (all passing)
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features), Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757, 0 divergences, CPI per-indicator model) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32 features from 129, 76.21% acc, 0.879 AUC, PBO 0.810, all 6 DL expert artifacts) — experimental, Crypto v13 (60 features from 129, 76.4% acc, 0.883 AUC) — experimental, Crypto v14 (32 features from 82, 84.5% acc, 0.941 AUC, 0.323 RMSE, PBO 0.000, edge_residual mode, 5 ensemble + 3 DL experts) — experimental, Equities v7a_short (cross_sectional_rank_21d, IC=0.053, hit=58.7%, 24 features) — experimental best, Weather v1 (bias-corrected GFS), Economics Bayesian v1/v2 — deprecated
-- Production infra: 20 systemd units (15 services + 5 timers), deploy hook, 3 bootstraps
+- Production infra: 28 systemd units (21 services + 7 timers), deploy hook, 3 bootstraps
 - Research registry: 296 items across 20 categories (295 implemented, 0 proposed, 1 superseded)
 - Research scout: 35 configured sources in `configs/research_sources.toml`, 6 types (arxiv, reddit, web, github, hackernews, twitter), IDF-weighted dedup
 
