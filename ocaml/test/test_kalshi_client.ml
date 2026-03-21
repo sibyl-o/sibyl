@@ -114,6 +114,40 @@ let test_order_body_sell_no () =
   Alcotest.(check int) "no_price" 40
     (body |> member "no_price" |> to_int)
 
+let test_order_body_sell_invalid_price () =
+  (* Sell at price_cents=100 → no_price=0, which is out of 1-99 range *)
+  let order =
+    { id = "test-3"
+    ; instrument = Binary { contract_id = "KXBTC-260315-T95000"
+                           ; domain = "crypto"; exchange = Kalshi }
+    ; side = Sell; price_cents = 100; quantity = 1
+    ; filled_quantity = 0; status = Pending
+    ; created_at = Time_ns.now ()
+    }
+  in
+  Alcotest.(check bool) "raises on invalid sell price" true
+    (try
+       let _ = Sibyl_exchange.Kalshi_client.order_body order in
+       false
+     with Failure msg ->
+       String.is_substring msg ~substring:"Invalid sell price")
+
+let test_order_body_sell_boundary_valid () =
+  (* Sell at price_cents=99 → no_price=1, which is the minimum valid *)
+  let order =
+    { id = "test-4"
+    ; instrument = Binary { contract_id = "KXBTC-260315-T95000"
+                           ; domain = "crypto"; exchange = Kalshi }
+    ; side = Sell; price_cents = 99; quantity = 1
+    ; filled_quantity = 0; status = Pending
+    ; created_at = Time_ns.now ()
+    }
+  in
+  let body = Sibyl_exchange.Kalshi_client.order_body order in
+  let open Yojson.Safe.Util in
+  Alcotest.(check int) "no_price at boundary" 1
+    (body |> member "no_price" |> to_int)
+
 (* ── Orderbook parsing tests ────────────────── *)
 
 let test_orderbook_parse () =
@@ -221,6 +255,8 @@ let () =
     "order_body", [
       Alcotest.test_case "buy_yes" `Quick test_order_body_buy_yes;
       Alcotest.test_case "sell_no" `Quick test_order_body_sell_no;
+      Alcotest.test_case "sell_invalid_price" `Quick test_order_body_sell_invalid_price;
+      Alcotest.test_case "sell_boundary_valid" `Quick test_order_body_sell_boundary_valid;
     ];
     "parsing", [
       Alcotest.test_case "orderbook" `Quick test_orderbook_parse;

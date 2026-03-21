@@ -110,7 +110,14 @@ let place_order conn (ord : order) =
   if not conn.connected then
     return (Error (Exchange_error.tag Auth_failed "Not connected"))
   else
-    let body = order_body ord in
+    (* order_body raises Failure on invalid sell prices — catch before entering Async *)
+    match
+      try Ok (order_body ord)
+      with Failure msg -> Error msg
+    with
+    | Error msg ->
+      return (Error (Exchange_error.tag Fatal msg))
+    | Ok body ->
     let%bind result = Kalshi_rest.post conn.rest "/portfolio/orders" ~body in
     (match result with
      | Error e -> return (Error e)
