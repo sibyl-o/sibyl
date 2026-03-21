@@ -1473,8 +1473,36 @@ def create_live_trader(
                 return found
 
             try:
+                # Create a fresh scan client inside the new loop
+                # (httpx async client is bound to its event loop)
+                async def _discover_weather_fresh() -> list[str]:
+                    from sibyl.exchanges.kalshi.auth import KalshiAuth
+                    from sibyl.exchanges.kalshi.client import KalshiClient
+
+                    _wc = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+                    found: list[str] = []
+                    for series in _WEATHER_SERIES:
+                        try:
+                            events = await _wc.get_events(
+                                series_ticker=series, limit=5, status="open"
+                            )
+                            for ev in events[:3]:
+                                eticker = ev.get("event_ticker", "")
+                                markets = await _wc.get_markets(event_ticker=eticker, limit=10)
+                                for m in markets:
+                                    t = m.get("ticker", "")
+                                    if t:
+                                        found.append(t)
+                        except Exception:
+                            pass
+                    try:
+                        await _wc.close()
+                    except Exception:
+                        pass
+                    return found
+
                 _wloop = asyncio.new_event_loop()
-                weather_contracts = _wloop.run_until_complete(_discover_weather())
+                weather_contracts = _wloop.run_until_complete(_discover_weather_fresh())
                 _wloop.close()
             except Exception:
                 weather_contracts = []
@@ -1490,21 +1518,29 @@ def create_live_trader(
     if paper and _scan_client is not None and hasattr(client, "set_price"):
 
         async def _sync_prices() -> int:
+            from sibyl.exchanges.kalshi.auth import KalshiAuth
+            from sibyl.exchanges.kalshi.client import KalshiClient
+
+            _sc = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
             synced = 0
             for cid in contract_ids:
                 try:
-                    _ob = await _scan_client.get_orderbook(cid)
+                    _ob = await _sc.get_orderbook(cid)
                     if _ob.best_bid_cents and _ob.best_ask_cents:
                         _mid = (_ob.best_bid_cents + _ob.best_ask_cents) // 2
                         client.register_contract(cid, mid_price_cents=_mid)
                         synced += 1
                     else:
-                        _md = await _scan_client.get_market_data(cid)
+                        _md = await _sc.get_market_data(cid)
                         if _md.last_price_cents > 0:
                             client.register_contract(cid, mid_price_cents=_md.last_price_cents)
                             synced += 1
                 except Exception:
                     pass
+            try:
+                await _sc.close()
+            except Exception:
+                pass
             return synced
 
         try:
