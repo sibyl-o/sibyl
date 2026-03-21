@@ -109,7 +109,7 @@ class NHLDomainPlugin(DomainPlugin):
                 df = self._db.fetch_dataframe(sql, (seasons,))
                 result[key] = df if df is not None else pd.DataFrame()
             except Exception:
-                logger.warning("Failed to query %s for NHL inference context", key)
+                logger.warning("Failed to query %s for NHL inference context", key, exc_info=True)
                 result[key] = pd.DataFrame()
 
         self._cached_context = result
