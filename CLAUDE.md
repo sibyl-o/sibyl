@@ -196,7 +196,7 @@ Located in `ocaml/` — runs alongside Python via file-based IPC (`/tmp/sibyl-dx
 
 - **OCaml handles**: Pricing (BS, SVI, SABR, Heston, Rough Heston), Greeks, delta hedge, deep hedger (NN policy), vol arb, market maker (Avellaneda-Stoikov), execution (Almgren-Chriss/TWAP/VWAP)
 - **Python handles**: ML signals, domain logic, model training, deep hedge training (CVaR loss)
-- **Stats**: 87 lib files, 82 test files, ~1126 tests across 82 suites
+- **Stats**: 87 lib files, 82 test files, ~1131 tests across 82 suites
 - **Risk hierarchy**: Kill Switch → VPIN → LiquidityGate → Greeks Risk → Position Limits → DataQualityGate → CVaRGate → MarginGate → Execute
 - **Production readiness**: Graceful shutdown (cancel orders → flatten → checkpoint → halt IPC → log), preflight connectivity checks, margin utilization gate, partial fill handling
 - **Strategies**: delta hedge, deep hedger (Bühler et al. 2019, NN policy + analytical fallback), vol arb (SVI/SABR/Heston/Rough Heston), market maker (Avellaneda-Stoikov), edge harvester (IPC-fed contract edges), arb executor (cross-exchange Kalshi↔Polymarket), copy trader (Polymarket wallet mimicry via IPC leader signals)

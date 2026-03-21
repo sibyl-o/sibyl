@@ -2,7 +2,7 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (as of 2026-03-19)
+## Summary Stats (as of 2026-03-21)
 
 > Note: Per-session entries below are complete through Phase 5. Sessions after Phase 5 (Phase 6, equities training, sector ETF, NHL audit, MLB v3, crypto alpha overhaul, etc.) are tracked in MEMORY.md session history.
 
@@ -571,3 +571,37 @@ Copy trader enhancements with 5 new features + 15 integration tests (commit c617
 - **TwitterKOLMonitor** (`monitoring/twitter_kol_monitor.py`): TwStalker HTML scrape → JaccardDedup → keyword/LLM sentiment (ClaudeNewsAnalyzer) → regime shift detection → IPC signals, 6 features (consensus_sentiment/confidence, bullish_ratio, regime_shift, shift_direction_enc, n_kols), CLI `sibyl kol kol-monitor` + `sibyl kol kol-status`.
 - **Feature integration**: Wired 6 KOL signal features into crypto (197→203) + equities (248→254) extractors, added to supplementary set in `core_feature_names()`, bumped all test count assertions.
 - Stats: 633 Python source files, 14935 unit tests + 220 integration. Research scout: 35 sources, 6 types.
+
+### Copy Trader Phase 3 — ROI Optimization (2026-03-20)
+7 gaps closed from copy trader ROI audit (commit before deploy):
+- **Exit strategy**: `should_exit_position()` with 3 rules (time-decay, adverse-move, take-profit).
+- **Dynamic slippage**: Spread+TTR scaling replaces fixed 2c slippage.
+- **Partial scale-out**: `compute_scale_out()` for graduated position reduction.
+- **Market-pair correlation**: Kish ESS discount on correlated positions.
+- **Intra-session drift**: Short-term WR penalty (last 20 fills) detects leader degradation.
+- **Edge capture feedback**: Kelly scaling based on rolling realized-vs-predicted edge ratio.
+- **Independent vol toggle**: Per-leader vol scaling enable/disable.
+- 13 new config fields, 37 new tests.
+- Stats: 633 Python source files, 14972 unit tests + 220 integration.
+
+### Copy Trader Deploy + NucBox Autonomous (2026-03-20)
+Full production deployment to NucBox K11:
+- `sibyl copy run` CLI orchestration, TOML config schema, systemd service (28 units).
+- Fixed 5 Polymarket API changes, exit management, P&L tracking, near-expiry filter.
+- NucBox infrastructure: Docker+TimescaleDB PG16, R 4.5, uv, 17 API credentials, MLB+NHL DB schemas.
+- Fixed crypto paper 0-fills (BS→real Kalshi orderbook price sync, paper_spread 6→2c).
+- All 7 domain paper traders running in tmux `paper` session (10 tabs). Health check 31/31 green.
+- Stats: 633 Python source files, 14972 unit tests + 220 integration. 1126 OCaml tests.
+
+### Production Readiness Audit (2026-03-21)
+Deterministic audit of 14 files across Python + OCaml (commit a616dbd):
+- **Python** (8 fixes): C6 TTL eviction in trade_executor, C7 PnL persistence in copy_trade_executor, D1 spread regex in NFL parser, H4 fill dedup in live_trader, H5 VPIN side mapping, H7 fee rounding (math.ceil), L1 failure tracking in settlement_bus, propagator test update.
+- **OCaml** (4 fixes): O1 copy_trader on_fill tracking, O3 kalshi_client sell price validation, O6 position_limits margin rates, O7 vol_regime div-by-zero guard.
+- 14 files changed, 302 insertions, 38 deletions.
+- Stats: 14972 unit tests + 220 integration. 1129 OCaml tests (+3 new).
+
+### Verification Re-Audit (2026-03-21)
+Follow-up fix from re-audit of all 12 issues (commit 95fea0b):
+- **O3 follow-up**: `kalshi_client.ml` — `order_body` raises `Failure` on invalid sell prices but `place_order` didn't catch it. Wrapped with `try Ok (order_body ord) with Failure msg -> Error msg` at sync/async boundary.
+- 2 new tests: `sell_invalid_price` (price_cents=100 → no_price=0, raises), `sell_boundary_valid` (price_cents=99 → no_price=1, succeeds).
+- Stats: 14972 unit tests + 220 integration. 1131 OCaml tests (+2 new).
