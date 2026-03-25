@@ -247,11 +247,11 @@ class CopyTradeExecutor:
             self._kill_switch_active = False
             self._persist_pnl_state()
 
-        if abs(self._daily_pnl_cents) >= self.config.max_daily_loss_cents:
+        if self._daily_pnl_cents <= -self.config.max_daily_loss_cents:
             if not self._kill_switch_active:
                 logger.warning(
-                    "Kill switch triggered: daily PnL %d cents exceeds limit %d",
-                    self._daily_pnl_cents,
+                    "Kill switch triggered: daily loss %d cents exceeds limit %d",
+                    -self._daily_pnl_cents,
                     self.config.max_daily_loss_cents,
                 )
                 self._kill_switch_active = True
@@ -583,7 +583,13 @@ class CopyTradeExecutor:
             pass
 
     def on_copy_settlement(self, token_id: str, entry_price: int, outcome: bool) -> None:
-        """Track edge capture after settlement for quality monitoring."""
+        """Track edge capture and accumulate daily PnL after settlement."""
+        # Accumulate daily PnL: won → gain (100 - entry), lost → loss (-entry)
+        pnl_cents = (100 - entry_price) if outcome else (-entry_price)
+        qty = self._positions.get(token_id, 1)
+        self._daily_pnl_cents += pnl_cents * qty
+        self._persist_pnl_state()
+
         model_prob = self._fill_model_probs.pop(token_id, None)
         if model_prob is None:
             return

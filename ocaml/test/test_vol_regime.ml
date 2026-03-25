@@ -143,6 +143,17 @@ let test_identical_vols_normal () =
   Alcotest.(check vol_level_testable)
     "constant → Normal_vol" R.Normal_vol (V.classify t)
 
+(* ── Test: single return must produce non-zero vol ──────── *)
+
+let test_single_return_nonzero_vol () =
+  (* With exactly 2 prices (1 return), vol must be non-zero when prices differ *)
+  let t = V.create ~short_window:30 ~long_window:50 () in
+  V.update t ~mid_price:100.0;
+  V.update t ~mid_price:105.0;
+  (* realized_vol should use |return| * sqrt(bars_per_year), not 0 *)
+  let rv = V.realized_vol t in
+  Alcotest.(check bool) "single return vol > 0" true Float.(rv > 0.0)
+
 (* ── Runner ──────────────────────────────────────────────── *)
 
 let () =
@@ -164,6 +175,7 @@ let () =
         ; Alcotest.test_case "stable_low" `Quick test_stable_low_vol
         ; Alcotest.test_case "volatile_high" `Quick test_volatile_high_vol
         ; Alcotest.test_case "identical_vols_normal" `Quick test_identical_vols_normal
+        ; Alcotest.test_case "single_return_nonzero" `Quick test_single_return_nonzero_vol
         ] )
     ; ( "percentile"
       , [ Alcotest.test_case "bounds" `Quick test_percentile_bounds ] )

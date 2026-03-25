@@ -34,7 +34,7 @@ let connect () =
   | Ok credentials ->
     let demo =
       match Sys.getenv "KALSHI_DEMO" with
-      | Some "false" -> false
+      | Some "true" -> true
       | _ -> false  (* default to production, matching Python *)
     in
     let rest = Kalshi_rest.create ~credentials ~demo () in
@@ -180,8 +180,12 @@ let get_positions conn =
                  |> Option.value ~default:0
                in
                let avg_price =
-                 Float.iround_nearest_exn
-                   (Float.of_int exposure /. Float.of_int quantity)
+                 if exposure = 0 then begin
+                   eprintf "kalshi_client: market_exposure missing/zero for %s, using 50c fallback\n%!" ticker;
+                   50  (* conservative mid-price fallback *)
+                 end else
+                   Float.iround_nearest_exn
+                     (Float.of_int exposure /. Float.of_int quantity)
                in
                Some
                  { instrument = Binary { contract_id = ticker

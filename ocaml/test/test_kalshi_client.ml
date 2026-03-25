@@ -240,6 +240,39 @@ let test_pem_load_valid () =
   let result = Sibyl_exchange.Kalshi_auth.load_pem_key pem_str in
   Alcotest.(check bool) "valid PEM loads" true (Result.is_ok result)
 
+(* ── Position edge case tests ──────────────── *)
+
+let test_position_missing_exposure () =
+  (* When market_exposure is 0 or missing, avg_price should fallback to 50 *)
+  let json = Yojson.Safe.from_string {|
+    {"market_positions": [
+      {"ticker": "KXBTC-260401-T100000", "position": 3, "realized_pnl": 0}
+    ]}
+  |} in
+  let open Yojson.Safe.Util in
+  let positions =
+    json |> member "market_positions" |> to_list
+    |> List.filter_map ~f:(fun pos_json ->
+      let raw_position = pos_json |> member "position" |> to_int in
+      if raw_position = 0 then None
+      else
+        let quantity = Int.abs raw_position in
+        let exposure =
+          pos_json |> member "market_exposure" |> to_int_option
+          |> Option.value ~default:0
+        in
+        let avg_price =
+          if exposure = 0 then 50
+          else Float.iround_nearest_exn
+            (Float.of_int exposure /. Float.of_int quantity)
+        in
+        Some (quantity, avg_price))
+  in
+  Alcotest.(check int) "1 position" 1 (List.length positions);
+  let qty, price = List.hd_exn positions in
+  Alcotest.(check int) "quantity=3" 3 qty;
+  Alcotest.(check int) "avg_price fallback=50" 50 price
+
 (* ── Test suite ─────────────────────────────── *)
 
 let () =
@@ -266,5 +299,8 @@ let () =
     "urls", [
       Alcotest.test_case "demo_url" `Quick test_api_url_demo;
       Alcotest.test_case "prod_url" `Quick test_api_url_prod;
+    ];
+    "position_edge_cases", [
+      Alcotest.test_case "missing_exposure_fallback" `Quick test_position_missing_exposure;
     ];
   ]

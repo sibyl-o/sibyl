@@ -1138,3 +1138,52 @@ class TestVolScalingIndependent:
     def test_vol_scaling_disabled_by_default(self) -> None:
         config = CopyExecutorConfig()
         assert config.enable_vol_scaling is False
+
+
+class TestKillSwitch:
+    """Tests for daily PnL kill switch (Issues #1 and #2)."""
+
+    def _make_executor(self, max_daily_loss: int = 500) -> CopyTradeExecutor:
+        return CopyTradeExecutor(
+            config=CopyExecutorConfig(max_daily_loss_cents=max_daily_loss),
+        )
+
+    def test_settlement_accumulates_pnl(self) -> None:
+        """on_copy_settlement must update _daily_pnl_cents."""
+        executor = self._make_executor()
+        executor._positions["tok1"] = 1
+        executor.on_copy_settlement("tok1", entry_price=40, outcome=True)
+        assert executor._daily_pnl_cents == 60  # won: 100 - 40
+
+    def test_settlement_loss_accumulates(self) -> None:
+        executor = self._make_executor()
+        executor._positions["tok1"] = 1
+        executor.on_copy_settlement("tok1", entry_price=40, outcome=False)
+        assert executor._daily_pnl_cents == -40  # lost: -40
+
+    def test_kill_switch_triggers_on_loss(self) -> None:
+        executor = self._make_executor(max_daily_loss=100)
+        executor._daily_pnl_cents = -100
+        assert executor._check_kill_switch() is True
+        assert executor._kill_switch_active is True
+
+    def test_kill_switch_does_not_trigger_on_profit(self) -> None:
+        """Large profits must NOT trigger the kill switch."""
+        executor = self._make_executor(max_daily_loss=100)
+        executor._daily_pnl_cents = 500  # large profit
+        assert executor._check_kill_switch() is False
+        assert executor._kill_switch_active is False
+
+    def test_settlement_scales_by_quantity(self) -> None:
+        executor = self._make_executor()
+        executor._positions["tok1"] = 5
+        executor.on_copy_settlement("tok1", entry_price=60, outcome=True)
+        assert executor._daily_pnl_cents == 200  # (100-60) * 5
+
+    def test_multiple_settlements_accumulate(self) -> None:
+        executor = self._make_executor()
+        executor._positions["tok1"] = 1
+        executor._positions["tok2"] = 1
+        executor.on_copy_settlement("tok1", entry_price=40, outcome=True)  # +60
+        executor.on_copy_settlement("tok2", entry_price=70, outcome=False)  # -70
+        assert executor._daily_pnl_cents == -10

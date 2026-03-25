@@ -877,7 +877,8 @@
       "va_width_median": 0.005000753882494768,
       "va_width_q25": 0.003831417624521105,
       "va_width_q75": 0.0091429830359111,
-      "va_width_pct_over_030": 0.0
+      "va_width_pct_over_030": 0.0,
+      "pbo": null
     },
     "platt": {
       "coef": 0.7710451958572091,

@@ -105,8 +105,8 @@ let realized_vol t =
         acc +. (d *. d))
     in
     if num_returns < 2 then
-      (* only 1 return → can't compute sample variance, use population *)
-      Float.sqrt (sum_sq *. bars_per_year)
+      (* only 1 return → use |return| as vol proxy (no variance possible) *)
+      Float.abs returns.(0) *. Float.sqrt bars_per_year
     else begin
       let var = sum_sq /. Float.of_int (num_returns - 1) in
       Float.sqrt (var *. bars_per_year)

@@ -605,3 +605,12 @@ Follow-up fix from re-audit of all 12 issues (commit 95fea0b):
 - **O3 follow-up**: `kalshi_client.ml` — `order_body` raises `Failure` on invalid sell prices but `place_order` didn't catch it. Wrapped with `try Ok (order_body ord) with Failure msg -> Error msg` at sync/async boundary.
 - 2 new tests: `sell_invalid_price` (price_cents=100 → no_price=0, raises), `sell_boundary_valid` (price_cents=99 → no_price=1, succeeds).
 - Stats: 14972 unit tests + 220 integration. 1131 OCaml tests (+2 new).
+
+### NucBox Model Sync (2026-03-21)
+Synced 4 new models trained on NucBox to registry (commits 809de28, f202516):
+- **Crypto v15**: 73 features from 198, 74.05% acc, 0.845 AUC (NucBox-trained, PBO not computed).
+- **NHL v2**: 54 features from 89, 57.05% acc, 0.616 AUC (NucBox 3-season).
+- **Equities v11**: 90 features, 51.12% acc, 0.525 AUC (NucBox Alpaca IEX).
+- **MLB v3**: 79 features from 151, 51.24% acc, 0.523 AUC (NucBox 4-season, 12 sub-extractors).
+- Also added crypto_v15a (0.924 PBO) and crypto_v15b (0.000 PBO) sub-variants.
+- All models registered as `experimental`.
