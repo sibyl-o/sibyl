@@ -1,12 +1,21 @@
-"""JSON-backed research registry for tracking ML enhancement items."""
+"""Research registry for tracking ML enhancement items — JSON or PostgreSQL.
+
+Backend selection follows the same pattern as ``sibyl.models.registry``:
+* ``SIBYL_REGISTRY_BACKEND=pg`` → PostgreSQL via ``sibyl.db``.
+* ``SIBYL_REGISTRY_BACKEND=json`` (default) → JSON file(s).
+"""
 
 from __future__ import annotations
 
 import json
+import logging
+import os
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 VALID_STATUSES = frozenset(
     {"proposed", "evaluating", "implementing", "implemented", "rejected", "deferred", "superseded"}
@@ -82,13 +91,14 @@ class ResearchEntry:
 
 
 class ResearchRegistry:
-    """JSON-backed catalog of research items with query/update operations.
+    """Research registry with JSON or PostgreSQL backend.
 
-    Supports two modes:
-    - **Multi-file**: When ``index.json`` exists in *registry_dir*, loads
-      per-category JSON files from a ``categories/`` subdirectory.
-    - **Single-file fallback**: When only ``registry.json`` exists (or when
-      the legacy ``path=`` kwarg is used), falls back to a single-file store.
+    Supports two JSON modes:
+    - **Multi-file**: ``index.json`` + ``categories/*.json``
+    - **Single-file**: ``registry.json``
+
+    When ``backend="pg"`` (or ``SIBYL_REGISTRY_BACKEND=pg``), all
+    operations go to PostgreSQL via ``sibyl.db.SibylDatabase``.
     """
 
     def __init__(
@@ -96,13 +106,26 @@ class ResearchRegistry:
         registry_dir: str | Path = "research",
         *,
         path: str | Path | None = None,
+        backend: str | None = None,
+        db: Any = None,
     ) -> None:
+        if backend is None:
+            backend = os.getenv("SIBYL_REGISTRY_BACKEND", "json")
+        self._backend = backend
+        self._db = db
+
         self._entries: dict[str, ResearchEntry] = {}
         self._category_files: dict[str, Path] = {}
         self._dirty: set[str] = set()
 
+        if self._backend == "pg":
+            # PG backend — no JSON loading needed
+            self._path = Path(path) if path else Path(registry_dir) / "index.json"
+            self._registry_dir = Path(registry_dir)
+            self._multi = True
+            return
+
         if path is not None:
-            # Legacy single-file mode (backwards compat)
             self._path = Path(path)
             self._registry_dir: Path | None = None
             self._multi = False
@@ -121,9 +144,14 @@ class ResearchRegistry:
                 self._multi = False
                 self._load()
             else:
-                # No files yet — default to multi-file mode
                 self._path = index
                 self._multi = True
+
+    def _get_db(self) -> Any:
+        if self._db is None:
+            from sibyl.db import get_db
+            self._db = get_db()
+        return self._db
 
     @property
     def path(self) -> Path:
@@ -137,6 +165,9 @@ class ResearchRegistry:
         if entry.category not in VALID_CATEGORIES:
             msg = f"Invalid category '{entry.category}'. Valid: {sorted(VALID_CATEGORIES)}"
             raise ValueError(msg)
+        if self._backend == "pg":
+            self._pg_upsert(entry)
+            return
         self._entries[entry.item_id] = entry
         if self._multi:
             self._dirty.add(entry.category)
@@ -144,6 +175,8 @@ class ResearchRegistry:
 
     def get(self, item_id: str) -> ResearchEntry | None:
         """Get a research entry by ID."""
+        if self._backend == "pg":
+            return self._pg_get(item_id)
         return self._entries.get(item_id)
 
     def list_items(
@@ -155,6 +188,9 @@ class ResearchRegistry:
         priority: int | None = None,
     ) -> list[ResearchEntry]:
         """List items with optional filters."""
+        if self._backend == "pg":
+            return self._pg_list(status=status, category=category, domain=domain, priority=priority)
+
         entries = list(self._entries.values())
         if status:
             entries = [e for e in entries if e.status == status]
@@ -174,13 +210,18 @@ class ResearchRegistry:
 
     def update_status(self, item_id: str, status: str, **kwargs: Any) -> None:
         """Update an item's status and optionally other fields."""
+        if status not in VALID_STATUSES:
+            msg = f"Invalid status '{status}'. Valid: {sorted(VALID_STATUSES)}"
+            raise ValueError(msg)
+
+        if self._backend == "pg":
+            self._pg_update_status(item_id, status, **kwargs)
+            return
+
         entry = self._entries.get(item_id)
         if entry is None:
             msg = f"Research item '{item_id}' not found"
             raise KeyError(msg)
-        if status not in VALID_STATUSES:
-            msg = f"Invalid status '{status}'. Valid: {sorted(VALID_STATUSES)}"
-            raise ValueError(msg)
 
         entry.status = status
         now = datetime.now(UTC).isoformat()
@@ -198,6 +239,9 @@ class ResearchRegistry:
 
     def add_benchmark(self, item_id: str, benchmark: dict[str, Any]) -> None:
         """Record benchmark results for an item."""
+        if self._backend == "pg":
+            self._pg_add_benchmark(item_id, benchmark)
+            return
         entry = self._entries.get(item_id)
         if entry is None:
             msg = f"Research item '{item_id}' not found"
@@ -209,10 +253,12 @@ class ResearchRegistry:
 
     def get_roadmap(self) -> dict[int, list[ResearchEntry]]:
         """Return items grouped by priority phase."""
+        if self._backend == "pg":
+            entries = self._pg_list_active()
+        else:
+            entries = [e for e in self._entries.values() if e.status not in ("rejected", "deferred")]
         roadmap: dict[int, list[ResearchEntry]] = {}
-        for entry in self._entries.values():
-            if entry.status in ("rejected", "deferred"):
-                continue
+        for entry in entries:
             roadmap.setdefault(entry.priority, []).append(entry)
         for items in roadmap.values():
             items.sort(key=lambda e: e.item_id)
@@ -220,39 +266,206 @@ class ResearchRegistry:
 
     def get_dependencies(self, item_id: str) -> list[ResearchEntry]:
         """Get all items that this item depends on."""
-        entry = self._entries.get(item_id)
+        entry = self.get(item_id)
         if entry is None:
             return []
-        return [self._entries[dep_id] for dep_id in entry.depends_on if dep_id in self._entries]
+        result = []
+        for dep_id in entry.depends_on:
+            dep = self.get(dep_id)
+            if dep is not None:
+                result.append(dep)
+        return result
 
     def get_blocked_by(self, item_id: str) -> list[ResearchEntry]:
         """Get items that are blocked by this item."""
+        if self._backend == "pg":
+            return self._pg_blocked_by(item_id)
         return [e for e in self._entries.values() if item_id in e.depends_on]
 
     def list_categories(self) -> list[str]:
         """Return sorted list of categories that have at least one entry."""
+        if self._backend == "pg":
+            db = self._get_db()
+            rows = db.fetch_all("SELECT DISTINCT category FROM research_registry ORDER BY category")
+            return [r[0] for r in rows]
         cats: set[str] = set()
         for entry in self._entries.values():
             cats.add(entry.category)
         return sorted(cats)
 
     def get_category_stats(self) -> dict[str, dict[str, int]]:
-        """Return per-category status counts.
+        """Return per-category status counts."""
+        if self._backend == "pg":
+            db = self._get_db()
+            rows = db.fetch_all(
+                "SELECT category, status, COUNT(*) FROM research_registry "
+                "GROUP BY category, status ORDER BY category, status"
+            )
+            stats: dict[str, dict[str, int]] = {}
+            for cat, status, count in rows:
+                stats.setdefault(cat, {})[status] = count
+            return stats
 
-        Returns a dict mapping category name to a dict of status→count,
-        sorted by category name.
-        """
-        stats: dict[str, dict[str, int]] = {}
+        stats_j: dict[str, dict[str, int]] = {}
         for entry in self._entries.values():
             cat = entry.category
-            if cat not in stats:
-                stats[cat] = {}
-            stats[cat][entry.status] = stats[cat].get(entry.status, 0) + 1
-        return dict(sorted(stats.items()))
+            if cat not in stats_j:
+                stats_j[cat] = {}
+            stats_j[cat][entry.status] = stats_j[cat].get(entry.status, 0) + 1
+        return dict(sorted(stats_j.items()))
 
     def save(self) -> None:
-        """Public save method."""
-        self._save()
+        """Public save method (no-op for PG backend)."""
+        if self._backend != "pg":
+            self._save()
+
+    # ── PG backend ────────────────────────────────────────────────
+
+    _UPSERT_SQL = """
+        INSERT INTO research_registry (
+            item_id, title, category, status, priority,
+            effort, ev_impact, papers, code_targets,
+            depends_on, blocks, new_deps, domains, notes_file,
+            proposed_at, evaluated_at, implemented_at,
+            implemented_in_session, benchmark
+        ) VALUES (
+            %s, %s, %s, %s, %s,
+            %s, %s, %s, %s,
+            %s, %s, %s, %s, %s,
+            %s, %s, %s,
+            %s, %s
+        )
+        ON CONFLICT (item_id) DO UPDATE SET
+            title = EXCLUDED.title,
+            category = EXCLUDED.category,
+            status = EXCLUDED.status,
+            priority = EXCLUDED.priority,
+            effort = EXCLUDED.effort,
+            ev_impact = EXCLUDED.ev_impact,
+            papers = EXCLUDED.papers,
+            code_targets = EXCLUDED.code_targets,
+            depends_on = EXCLUDED.depends_on,
+            blocks = EXCLUDED.blocks,
+            new_deps = EXCLUDED.new_deps,
+            domains = EXCLUDED.domains,
+            notes_file = EXCLUDED.notes_file,
+            proposed_at = EXCLUDED.proposed_at,
+            evaluated_at = EXCLUDED.evaluated_at,
+            implemented_at = EXCLUDED.implemented_at,
+            implemented_in_session = EXCLUDED.implemented_in_session,
+            benchmark = EXCLUDED.benchmark
+    """
+
+    def _pg_upsert(self, entry: ResearchEntry) -> None:
+        db = self._get_db()
+        db.execute(
+            self._UPSERT_SQL,
+            (
+                entry.item_id, entry.title, entry.category, entry.status, entry.priority,
+                entry.effort, entry.ev_impact,
+                json.dumps(entry.papers), json.dumps(entry.code_targets),
+                json.dumps(entry.depends_on), json.dumps(entry.blocks),
+                json.dumps(entry.new_deps), json.dumps(entry.domains),
+                entry.notes_file,
+                entry.proposed_at or None, entry.evaluated_at, entry.implemented_at,
+                entry.implemented_in_session,
+                json.dumps(entry.benchmark) if entry.benchmark else None,
+            ),
+        )
+
+    def _pg_get(self, item_id: str) -> ResearchEntry | None:
+        db = self._get_db()
+        row = db.fetch_one_dict(
+            "SELECT * FROM research_registry WHERE item_id = %s", (item_id,),
+        )
+        return _row_to_research_entry(row) if row else None
+
+    def _pg_list(
+        self,
+        status: str | None = None,
+        category: str | None = None,
+        domain: str | None = None,
+        priority: int | None = None,
+    ) -> list[ResearchEntry]:
+        db = self._get_db()
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = %s")
+            params.append(status)
+        if category:
+            clauses.append("category = %s")
+            params.append(category)
+        if domain:
+            clauses.append("domains @> %s::jsonb")
+            params.append(json.dumps([domain]))
+        if priority is not None:
+            clauses.append("priority = %s")
+            params.append(priority)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = db.fetch_all_dicts(
+            f"SELECT * FROM research_registry{where} ORDER BY priority, item_id",
+            tuple(params) or None,
+        )
+        return [_row_to_research_entry(r) for r in rows]
+
+    def _pg_list_active(self) -> list[ResearchEntry]:
+        db = self._get_db()
+        rows = db.fetch_all_dicts(
+            "SELECT * FROM research_registry WHERE status NOT IN ('rejected', 'deferred') "
+            "ORDER BY priority, item_id",
+        )
+        return [_row_to_research_entry(r) for r in rows]
+
+    def _pg_update_status(self, item_id: str, status: str, **kwargs: Any) -> None:
+        db = self._get_db()
+        row = db.fetch_one(
+            "SELECT 1 FROM research_registry WHERE item_id = %s", (item_id,),
+        )
+        if row is None:
+            msg = f"Research item '{item_id}' not found"
+            raise KeyError(msg)
+
+        now = datetime.now(UTC).isoformat()
+        sets = ["status = %s"]
+        params: list[Any] = [status]
+
+        if status == "evaluating":
+            sets.append("evaluated_at = %s")
+            params.append(now)
+        elif status == "implemented":
+            sets.append("implemented_at = %s")
+            params.append(now)
+            if "session" in kwargs:
+                sets.append("implemented_in_session = %s")
+                params.append(kwargs["session"])
+
+        params.append(item_id)
+        db.execute(
+            f"UPDATE research_registry SET {', '.join(sets)} WHERE item_id = %s",
+            tuple(params),
+        )
+
+    def _pg_add_benchmark(self, item_id: str, benchmark: dict[str, Any]) -> None:
+        db = self._get_db()
+        row = db.fetch_one(
+            "SELECT 1 FROM research_registry WHERE item_id = %s", (item_id,),
+        )
+        if row is None:
+            msg = f"Research item '{item_id}' not found"
+            raise KeyError(msg)
+        db.execute(
+            "UPDATE research_registry SET benchmark = %s WHERE item_id = %s",
+            (json.dumps(benchmark), item_id),
+        )
+
+    def _pg_blocked_by(self, item_id: str) -> list[ResearchEntry]:
+        db = self._get_db()
+        rows = db.fetch_all_dicts(
+            "SELECT * FROM research_registry WHERE depends_on @> %s::jsonb ORDER BY item_id",
+            (json.dumps([item_id]),),
+        )
+        return [_row_to_research_entry(r) for r in rows]
 
     # ------------------------------------------------------------------
     # Load helpers
@@ -389,4 +602,36 @@ def _dict_to_entry(d: dict[str, Any]) -> ResearchEntry:
         implemented_at=d.get("implemented_at"),
         implemented_in_session=d.get("implemented_in_session"),
         benchmark=d.get("benchmark"),
+    )
+
+
+def _row_to_research_entry(row: dict[str, Any]) -> ResearchEntry:
+    """Convert a PG row dict to a ResearchEntry."""
+    def _json_or(val: Any, default: Any) -> Any:
+        if val is None:
+            return default
+        if isinstance(val, str):
+            return json.loads(val)
+        return val
+
+    return ResearchEntry(
+        item_id=row["item_id"],
+        title=row.get("title", ""),
+        category=row.get("category", ""),
+        status=row.get("status", "proposed"),
+        priority=row.get("priority", 4),
+        effort=row.get("effort", "medium"),
+        ev_impact=row.get("ev_impact", "moderate"),
+        papers=_json_or(row.get("papers"), []),
+        code_targets=_json_or(row.get("code_targets"), []),
+        depends_on=_json_or(row.get("depends_on"), []),
+        blocks=_json_or(row.get("blocks"), []),
+        new_deps=_json_or(row.get("new_deps"), []),
+        domains=_json_or(row.get("domains"), []),
+        notes_file=row.get("notes_file", ""),
+        proposed_at=str(row["proposed_at"]) if row.get("proposed_at") else "",
+        evaluated_at=str(row["evaluated_at"]) if row.get("evaluated_at") else None,
+        implemented_at=str(row["implemented_at"]) if row.get("implemented_at") else None,
+        implemented_in_session=row.get("implemented_in_session"),
+        benchmark=_json_or(row.get("benchmark"), None),
     )

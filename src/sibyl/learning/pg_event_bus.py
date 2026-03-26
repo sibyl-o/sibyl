@@ -1,0 +1,400 @@
+"""PostgreSQL-backed event bus with LISTEN/NOTIFY.
+
+Wraps the existing ``SettlementBus`` (composition) to add:
+* **Persistence**: Events stored in ``sibyl_events`` table.
+* **Cross-process delivery**: PG LISTEN/NOTIFY via a background thread.
+* **Startup replay**: On start(), replays recent events from PG.
+* **Cross-domain cache**: Push-updated signal cache for
+  ``CrossDomainSignalProvider`` overlay.
+
+Graceful degradation: when PG is unavailable, behaves identically to
+the original in-memory ``SettlementBus``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import select
+import socket
+import threading
+import time
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sibyl.learning.settlement_bus import SettlementBus, SettlementEvent, SettlementSubscriber
+
+logger = logging.getLogger(__name__)
+
+
+class PgEventBus:
+    """PostgreSQL-backed event bus with in-memory fallback.
+
+    Drop-in replacement for ``SettlementBus``. Adds persistence,
+    cross-process delivery via LISTEN/NOTIFY, and a cross-domain
+    signal cache.
+    """
+
+    def __init__(
+        self,
+        dsn: str = "",
+        password: str = "",
+        *,
+        enable_pg: bool = True,
+        producer_id: str | None = None,
+        replay_hours: int = 24,
+    ) -> None:
+        self._local_bus = SettlementBus()
+        self._dsn = dsn
+        self._password = password
+        self._producer_id = producer_id or f"{socket.gethostname()}:{os.getpid()}"
+        self._replay_hours = replay_hours
+
+        self._pg_available = False
+        self._publisher_conn: Any = None
+        self._listener: _PgListener | None = None
+        self._reconnect_thread: threading.Thread | None = None
+        self._stop_requested = False
+
+        # Cross-domain signal cache: {(event_type, domain): (timestamp, payload)}
+        self._cross_domain_cache: dict[tuple[str, str | None], tuple[float, dict]] = {}
+
+        if enable_pg:
+            self._try_connect()
+
+    def _try_connect(self) -> bool:
+        try:
+            import psycopg2
+            dsn = self._dsn or self._default_dsn()
+            self._publisher_conn = psycopg2.connect(dsn, password=self._password)
+            self._publisher_conn.autocommit = True
+            self._pg_available = True
+            logger.info("PgEventBus: connected to PG")
+            return True
+        except Exception:
+            logger.warning("PgEventBus: PG unavailable, running in-memory only")
+            self._pg_available = False
+            return False
+
+    @staticmethod
+    def _default_dsn() -> str:
+        from sibyl.db import SibylDatabaseConfig
+        cfg = SibylDatabaseConfig.from_env()
+        return f"host={cfg.host} port={cfg.port} dbname={cfg.dbname} user={cfg.user} connect_timeout=10"
+
+    # ── SettlementBus-compatible API ──────────────────────────────
+
+    def subscribe(self, subscriber: SettlementSubscriber) -> None:
+        """Register a local subscriber (identical to SettlementBus)."""
+        self._local_bus.subscribe(subscriber)
+
+    def publish(self, event: SettlementEvent) -> None:
+        """Publish settlement event: local delivery + PG INSERT."""
+        self._local_bus.publish(event)
+        self._persist_event(
+            "settlement",
+            "settlement",
+            event.domain,
+            _serialize_settlement(event),
+        )
+
+    def publish_cross_domain(
+        self, event_type: str, domain: str, payload: dict,
+    ) -> None:
+        """Publish a cross-domain signal snapshot to PG."""
+        self._persist_event("cross_domain", event_type, domain, payload)
+        # Also update local cache immediately
+        self._cross_domain_cache[(event_type, domain)] = (time.monotonic(), payload)
+
+    # ── Cross-domain cache ────────────────────────────────────────
+
+    def get_cached_signal(
+        self,
+        event_type: str,
+        domain: str | None = None,
+        max_age_seconds: float = 300.0,
+    ) -> dict | None:
+        """Get the latest cross-domain signal from cache.
+
+        Returns None if not cached or stale (> max_age_seconds old).
+        """
+        key = (event_type, domain)
+        entry = self._cross_domain_cache.get(key)
+        if entry is None:
+            return None
+        ts, payload = entry
+        if (time.monotonic() - ts) > max_age_seconds:
+            return None
+        return payload
+
+    # ── Lifecycle ─────────────────────────────────────────────────
+
+    def start(self, loop: Any = None) -> None:
+        """Start the LISTEN thread and replay recent events.
+
+        Args:
+            loop: asyncio event loop for thread-safe callbacks (optional).
+        """
+        if not self._pg_available:
+            return
+
+        self._start_listener(loop)
+        self._replay_recent()
+
+    def stop(self) -> None:
+        """Stop listener thread and close connections."""
+        self._stop_requested = True
+        if self._listener is not None:
+            self._listener.stop()
+            self._listener = None
+        if self._publisher_conn is not None:
+            try:
+                self._publisher_conn.close()
+            except Exception:
+                pass
+            self._publisher_conn = None
+        self._pg_available = False
+
+    # ── Properties ────────────────────────────────────────────────
+
+    @property
+    def subscriber_count(self) -> int:
+        return self._local_bus.subscriber_count
+
+    @property
+    def total_failures(self) -> int:
+        return self._local_bus.total_failures
+
+    @property
+    def pg_available(self) -> bool:
+        return self._pg_available
+
+    # ── Replay ────────────────────────────────────────────────────
+
+    def replay_since(
+        self, since: datetime, channel: str = "settlement",
+    ) -> list[SettlementEvent]:
+        """Replay persisted events since a timestamp."""
+        if not self._pg_available:
+            return []
+        try:
+            with self._publisher_conn.cursor() as cur:
+                cur.execute(
+                    "SELECT payload, domain FROM sibyl_events "
+                    "WHERE channel = %s AND created_at >= %s "
+                    "ORDER BY id ASC",
+                    (channel, since),
+                )
+                events = []
+                for row in cur.fetchall():
+                    payload, domain = row
+                    if isinstance(payload, str):
+                        payload = json.loads(payload)
+                    if channel == "settlement":
+                        events.append(_deserialize_settlement(payload))
+                return events
+        except Exception:
+            logger.warning("PgEventBus: replay failed", exc_info=True)
+            return []
+
+    def _replay_recent(self) -> None:
+        """Replay settlement events from last N hours to local subscribers."""
+        since = datetime.now(UTC) - timedelta(hours=self._replay_hours)
+        events = self.replay_since(since, "settlement")
+        for event in events:
+            self._local_bus.publish(event)
+        if events:
+            logger.info("PgEventBus: replayed %d settlement events", len(events))
+
+    # ── Internal ──────────────────────────────────────────────────
+
+    def _persist_event(
+        self,
+        channel: str,
+        event_type: str,
+        domain: str | None,
+        payload: dict,
+    ) -> int | None:
+        """INSERT into sibyl_events. Returns event id, or None if PG unavailable."""
+        if not self._pg_available:
+            return None
+        try:
+            import psycopg2.extras
+            with self._publisher_conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO sibyl_events (channel, event_type, domain, payload, producer_id) "
+                    "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+                    (channel, event_type, domain,
+                     psycopg2.extras.Json(payload),
+                     self._producer_id),
+                )
+                row = cur.fetchone()
+                return row[0] if row else None
+        except Exception:
+            logger.warning("PgEventBus: persist failed, degrading to in-memory")
+            self._pg_available = False
+            self._schedule_reconnect()
+            return None
+
+    def _start_listener(self, loop: Any = None) -> None:
+        """Start the background LISTEN thread."""
+        try:
+            import psycopg2
+            dsn = self._dsn or self._default_dsn()
+            listener_conn = psycopg2.connect(dsn, password=self._password)
+
+            self._listener = _PgListener(
+                conn=listener_conn,
+                channels=["sibyl_settlement", "sibyl_cross_domain"],
+                on_notify=self._on_notify,
+                loop=loop,
+                producer_id=self._producer_id,
+            )
+            self._listener.start()
+        except Exception:
+            logger.warning("PgEventBus: listener start failed", exc_info=True)
+
+    def _on_notify(self, channel: str, payload_json: str) -> None:
+        """Handle a PG NOTIFY — fetch full event and deliver locally."""
+        try:
+            meta = json.loads(payload_json)
+            event_id = meta.get("id")
+            event_type = meta.get("event_type")
+            domain = meta.get("domain")
+
+            # Fetch full payload
+            with self._publisher_conn.cursor() as cur:
+                cur.execute(
+                    "SELECT payload, producer_id FROM sibyl_events WHERE id = %s",
+                    (event_id,),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return
+                full_payload, producer = row
+                if isinstance(full_payload, str):
+                    full_payload = json.loads(full_payload)
+
+            # Skip self-originated events (already delivered locally)
+            if producer == self._producer_id:
+                return
+
+            if channel == "sibyl_settlement":
+                event = _deserialize_settlement(full_payload)
+                self._local_bus.publish(event)
+            elif channel == "sibyl_cross_domain":
+                self._cross_domain_cache[(event_type, domain)] = (
+                    time.monotonic(),
+                    full_payload,
+                )
+        except Exception:
+            logger.warning("PgEventBus: notify handler error", exc_info=True)
+
+    def _schedule_reconnect(self) -> None:
+        """Background thread that attempts to reconnect every 30 seconds."""
+        if self._reconnect_thread is not None and self._reconnect_thread.is_alive():
+            return
+
+        def _attempt() -> None:
+            while not self._stop_requested:
+                time.sleep(30)
+                if self._try_connect():
+                    logger.info("PgEventBus: reconnected")
+                    return
+
+        self._reconnect_thread = threading.Thread(
+            target=_attempt, daemon=True, name="pg-event-reconnect",
+        )
+        self._reconnect_thread.start()
+
+
+class _PgListener(threading.Thread):
+    """Background thread that polls for NOTIFY and dispatches callbacks."""
+
+    def __init__(
+        self,
+        conn: Any,
+        channels: list[str],
+        on_notify: Any,
+        loop: Any = None,
+        producer_id: str = "",
+    ) -> None:
+        super().__init__(daemon=True, name="pg-event-listener")
+        self._conn = conn
+        self._channels = channels
+        self._on_notify = on_notify
+        self._loop = loop
+        self._producer_id = producer_id
+        self._stop_event = threading.Event()
+
+    def run(self) -> None:
+        import psycopg2.extensions
+
+        conn = self._conn
+        conn.set_isolation_level(psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
+        cur = conn.cursor()
+        for ch in self._channels:
+            cur.execute(f"LISTEN {ch};")
+
+        while not self._stop_event.is_set():
+            try:
+                if select.select([conn], [], [], 1.0) != ([], [], []):
+                    conn.poll()
+                    while conn.notifies:
+                        notify = conn.notifies.pop(0)
+                        if self._loop is not None:
+                            self._loop.call_soon_threadsafe(
+                                self._on_notify, notify.channel, notify.payload,
+                            )
+                        else:
+                            self._on_notify(notify.channel, notify.payload)
+            except Exception:
+                if not self._stop_event.is_set():
+                    logger.warning("PgListener: error in poll loop", exc_info=True)
+                    time.sleep(1)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+
+
+# ── Serialization helpers ─────────────────────────────────────────
+
+
+def _serialize_settlement(event: SettlementEvent) -> dict:
+    """Convert SettlementEvent to a JSON-safe dict."""
+    return {
+        "contract_id": event.contract_id,
+        "predicted_prob": event.predicted_prob,
+        "outcome": event.outcome,
+        "realized_pnl_cents": event.realized_pnl_cents,
+        "side": event.side,
+        "domain": event.domain,
+        "settled_at": event.settled_at.isoformat()
+        if isinstance(event.settled_at, datetime)
+        else str(event.settled_at),
+    }
+
+
+def _deserialize_settlement(payload: dict) -> SettlementEvent:
+    """Convert a JSON dict back to a SettlementEvent."""
+    settled_at = payload["settled_at"]
+    if isinstance(settled_at, str):
+        try:
+            settled_at = datetime.fromisoformat(settled_at)
+        except (ValueError, TypeError):
+            settled_at = datetime.now(UTC)
+    return SettlementEvent(
+        contract_id=payload["contract_id"],
+        predicted_prob=payload["predicted_prob"],
+        outcome=payload["outcome"],
+        realized_pnl_cents=payload["realized_pnl_cents"],
+        side=payload["side"],
+        domain=payload["domain"],
+        settled_at=settled_at,
+    )

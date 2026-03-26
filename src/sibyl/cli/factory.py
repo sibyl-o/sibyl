@@ -50,20 +50,32 @@ def create_settlement_subscribers(
     domain_names: list[str],
     alert_manager: AlertManager | None = None,
     registry: DomainRegistry | None = None,
+    *,
+    enable_pg_bus: bool = True,
 ) -> tuple[Any, list[Any]]:
-    """Create a SettlementBus with appropriate subscribers for the active domains.
+    """Create a SettlementBus (or PgEventBus) with subscribers.
 
     Args:
         domain_names: List of active domain names.
         alert_manager: Optional alert manager to pass to the tracker.
+        enable_pg_bus: If True, use PgEventBus for cross-process delivery.
 
     Returns:
-        Tuple of (SettlementBus, list of subscribers).
+        Tuple of (bus, list of subscribers).
     """
     from sibyl.learning.model_tracker import PerModelTracker
-    from sibyl.learning.settlement_bus import SettlementBus
 
-    bus = SettlementBus()
+    if enable_pg_bus:
+        try:
+            from sibyl.learning.pg_event_bus import PgEventBus
+            bus: Any = PgEventBus(enable_pg=True)
+        except Exception:
+            logger.warning("PgEventBus init failed, falling back to SettlementBus")
+            from sibyl.learning.settlement_bus import SettlementBus
+            bus = SettlementBus()
+    else:
+        from sibyl.learning.settlement_bus import SettlementBus
+        bus = SettlementBus()
     subscribers: list[Any] = []
 
     # Per-model tracker (always)

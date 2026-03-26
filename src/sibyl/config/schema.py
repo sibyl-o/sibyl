@@ -649,6 +649,15 @@ class AlpacaExchangeConfig:
 
 
 @dataclass
+class EventBusConfig:
+    """PostgreSQL event bus configuration (maps to [event_bus] in TOML)."""
+
+    enabled: bool = True
+    replay_hours: int = 24
+    retention_days: int = 30
+
+
+@dataclass
 class TraderConfig:
     """Live trader runtime configuration (maps to [trader] in TOML)."""
 
@@ -709,6 +718,7 @@ class SibylConfig:
     character_regime: CharacterRegimeConfig = field(default_factory=CharacterRegimeConfig)
     supervisor: dict = field(default_factory=dict)  # Loaded via configs/supervisor.toml
     architect: ArchitectConfig = field(default_factory=ArchitectConfig)
+    event_bus: EventBusConfig = field(default_factory=EventBusConfig)
     paper_mode: bool = True  # Default to paper trading (safe)
 
     # Hot-reload tracking (not part of TOML — runtime-only)

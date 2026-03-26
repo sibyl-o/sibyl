@@ -1,13 +1,23 @@
-"""Local JSON-backed model registry for Sibyl."""
+"""Model registry for Sibyl — JSON or PostgreSQL backend.
+
+The backend is selected by the ``backend`` parameter (default from
+``SIBYL_REGISTRY_BACKEND`` env var, falling back to ``"json"``).
+
+* ``"json"`` — original file-based storage (atomic ``.tmp`` → ``rename``).
+* ``"pg"``   — PostgreSQL via ``sibyl.db.SibylDatabase``.
+"""
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -60,24 +70,62 @@ VALID_STATUSES = {"production", "staging", "deprecated", "experimental"}
 
 
 class ModelRegistry:
-    """JSON-backed local model registry."""
+    """Model registry with JSON or PostgreSQL backend.
 
-    def __init__(self, path: str | Path = "models/registry.json") -> None:
+    Backend selection:
+    * ``path`` provided explicitly → JSON backend (backward compat).
+    * ``backend="pg"`` or ``SIBYL_REGISTRY_BACKEND=pg`` → PostgreSQL.
+    * ``backend="json"`` (default) → original JSON file.
+
+    The ``db`` parameter allows injecting a ``SibylDatabase`` instance
+    (useful for tests).  When omitted, ``get_db()`` is called lazily.
+    """
+
+    def __init__(
+        self,
+        path: str | Path = "models/registry.json",
+        *,
+        backend: str | None = None,
+        db: Any = None,
+    ) -> None:
+        if backend is None:
+            backend = os.getenv("SIBYL_REGISTRY_BACKEND", "json")
+        self._backend = backend
+
+        # JSON state (always initialised for scan_models_dir / dual-write)
         self._path = Path(path)
         self._entries: dict[str, ModelEntry] = {}
-        if self._path.exists():
-            self._load()
+
+        # PG state
+        self._db = db  # lazy via _get_db()
+
+        if self._backend == "json":
+            if self._path.exists():
+                self._load_json()
+
+    def _get_db(self) -> Any:
+        if self._db is None:
+            from sibyl.db import get_db
+            self._db = get_db()
+        return self._db
+
+    # ── Public API ────────────────────────────────────────────────
 
     def register(self, entry: ModelEntry) -> None:
         """Add or update a model entry."""
         if entry.status not in VALID_STATUSES:
             msg = f"Invalid status '{entry.status}'. Valid: {VALID_STATUSES}"
             raise ValueError(msg)
-        self._entries[entry.model_id] = entry
-        self._save()
+        if self._backend == "pg":
+            self._pg_upsert(entry)
+        else:
+            self._entries[entry.model_id] = entry
+            self._save_json()
 
     def get(self, model_id: str) -> ModelEntry | None:
         """Get a model entry by ID."""
+        if self._backend == "pg":
+            return self._pg_get(model_id)
         return self._entries.get(model_id)
 
     def list_all(
@@ -86,6 +134,8 @@ class ModelRegistry:
         status: str | None = None,
     ) -> list[ModelEntry]:
         """List models, optionally filtered by domain and/or status."""
+        if self._backend == "pg":
+            return self._pg_list(domain, status)
         entries = list(self._entries.values())
         if domain:
             entries = [e for e in entries if e.domain == domain]
@@ -95,34 +145,43 @@ class ModelRegistry:
 
     def promote(self, model_id: str, to_status: str = "production") -> None:
         """Promote a model. If promoting to production, demotes the current one."""
-        entry = self._entries.get(model_id)
-        if entry is None:
-            msg = f"Model '{model_id}' not found in registry"
-            raise KeyError(msg)
         if to_status not in VALID_STATUSES:
             msg = f"Invalid status '{to_status}'. Valid: {VALID_STATUSES}"
             raise ValueError(msg)
 
+        if self._backend == "pg":
+            self._pg_promote(model_id, to_status)
+            return
+
+        entry = self._entries.get(model_id)
+        if entry is None:
+            msg = f"Model '{model_id}' not found in registry"
+            raise KeyError(msg)
+
         if to_status == "production":
-            # Demote current production model for this domain
             for e in self._entries.values():
                 if e.domain == entry.domain and e.status == "production" and e.model_id != model_id:
                     e.status = "deprecated"
 
         entry.status = to_status
-        self._save()
+        self._save_json()
 
     def deprecate(self, model_id: str) -> None:
         """Mark a model as deprecated."""
+        if self._backend == "pg":
+            self._pg_set_status(model_id, "deprecated")
+            return
         entry = self._entries.get(model_id)
         if entry is None:
             msg = f"Model '{model_id}' not found in registry"
             raise KeyError(msg)
         entry.status = "deprecated"
-        self._save()
+        self._save_json()
 
     def get_production(self, domain: str) -> ModelEntry | None:
         """Get the current production model for a domain."""
+        if self._backend == "pg":
+            return self._pg_get_production(domain)
         for e in self._entries.values():
             if e.domain == domain and e.status == "production":
                 return e
@@ -132,7 +191,7 @@ class ModelRegistry:
         """Compare metrics across models. Returns {model_id: {metric: value}}."""
         result: dict[str, dict[str, Any]] = {}
         for mid in model_ids:
-            entry = self._entries.get(mid)
+            entry = self.get(mid)
             if entry is None:
                 continue
             row: dict[str, Any] = {
@@ -145,24 +204,160 @@ class ModelRegistry:
             result[mid] = row
         return result
 
-    def _load(self) -> None:
-        """Load registry from JSON file."""
+    # ── JSON backend ──────────────────────────────────────────────
+
+    def _load_json(self) -> None:
         data = json.loads(self._path.read_text())
         for model_id, entry_data in data.items():
             entry_data["model_id"] = model_id
             self._entries[model_id] = _dict_to_entry(entry_data)
 
-    def _save(self) -> None:
-        """Persist registry to JSON file."""
+    def _save_json(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         data = {}
         for model_id, entry in sorted(self._entries.items()):
             d = asdict(entry)
-            d.pop("model_id")  # Key is already the dict key
+            d.pop("model_id")
             data[model_id] = d
         tmp = self._path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2, default=str) + "\n")
         tmp.rename(self._path)
+
+    # ── PG backend ────────────────────────────────────────────────
+
+    _UPSERT_SQL = """
+        INSERT INTO model_registry (
+            model_id, domain, version, path, status, trained_at, registered_at,
+            n_features, features, n_features_original, assets, val_year,
+            n_train, n_val, metrics, platt, feature_importance,
+            hyperparams, model_size_bytes, description, parent_version
+        ) VALUES (
+            %s, %s, %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s,
+            %s, %s, %s, %s
+        )
+        ON CONFLICT (model_id) DO UPDATE SET
+            domain = EXCLUDED.domain,
+            version = EXCLUDED.version,
+            path = EXCLUDED.path,
+            status = EXCLUDED.status,
+            trained_at = EXCLUDED.trained_at,
+            n_features = EXCLUDED.n_features,
+            features = EXCLUDED.features,
+            n_features_original = EXCLUDED.n_features_original,
+            assets = EXCLUDED.assets,
+            val_year = EXCLUDED.val_year,
+            n_train = EXCLUDED.n_train,
+            n_val = EXCLUDED.n_val,
+            metrics = EXCLUDED.metrics,
+            platt = EXCLUDED.platt,
+            feature_importance = EXCLUDED.feature_importance,
+            hyperparams = EXCLUDED.hyperparams,
+            model_size_bytes = EXCLUDED.model_size_bytes,
+            description = EXCLUDED.description,
+            parent_version = EXCLUDED.parent_version
+    """
+
+    def _pg_upsert(self, entry: ModelEntry) -> None:
+        db = self._get_db()
+        db.execute(
+            self._UPSERT_SQL,
+            (
+                entry.model_id, entry.domain, entry.version, entry.path,
+                entry.status, entry.trained_at or None, entry.registered_at or None,
+                entry.n_features,
+                json.dumps(entry.features),
+                entry.n_features_original,
+                json.dumps(entry.assets),
+                entry.val_year, entry.n_train, entry.n_val,
+                json.dumps(entry.metrics),
+                json.dumps(entry.platt) if entry.platt else None,
+                json.dumps(entry.feature_importance) if entry.feature_importance else None,
+                json.dumps(entry.hyperparams) if entry.hyperparams else None,
+                entry.model_size_bytes,
+                entry.description, entry.parent_version,
+            ),
+        )
+
+    def _pg_get(self, model_id: str) -> ModelEntry | None:
+        db = self._get_db()
+        row = db.fetch_one_dict(
+            "SELECT * FROM model_registry WHERE model_id = %s",
+            (model_id,),
+        )
+        return _row_to_entry(row) if row else None
+
+    def _pg_list(
+        self, domain: str | None = None, status: str | None = None,
+    ) -> list[ModelEntry]:
+        db = self._get_db()
+        clauses: list[str] = []
+        params: list[Any] = []
+        if domain:
+            clauses.append("domain = %s")
+            params.append(domain)
+        if status:
+            clauses.append("status = %s")
+            params.append(status)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = db.fetch_all_dicts(
+            f"SELECT * FROM model_registry{where} ORDER BY domain, version",
+            tuple(params) or None,
+        )
+        return [_row_to_entry(r) for r in rows]
+
+    def _pg_promote(self, model_id: str, to_status: str) -> None:
+        db = self._get_db()
+        with db.transaction() as conn:
+            with conn.cursor() as cur:
+                # Verify model exists
+                cur.execute(
+                    "SELECT domain FROM model_registry WHERE model_id = %s",
+                    (model_id,),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    msg = f"Model '{model_id}' not found in registry"
+                    raise KeyError(msg)
+                domain = row[0]
+
+                if to_status == "production":
+                    # Demote current production model(s) for this domain
+                    cur.execute(
+                        "UPDATE model_registry SET status = 'deprecated' "
+                        "WHERE domain = %s AND status = 'production' AND model_id != %s",
+                        (domain, model_id),
+                    )
+
+                cur.execute(
+                    "UPDATE model_registry SET status = %s WHERE model_id = %s",
+                    (to_status, model_id),
+                )
+
+    def _pg_set_status(self, model_id: str, status: str) -> None:
+        db = self._get_db()
+        row = db.fetch_one(
+            "SELECT 1 FROM model_registry WHERE model_id = %s",
+            (model_id,),
+        )
+        if row is None:
+            msg = f"Model '{model_id}' not found in registry"
+            raise KeyError(msg)
+        db.execute(
+            "UPDATE model_registry SET status = %s WHERE model_id = %s",
+            (status, model_id),
+        )
+
+    def _pg_get_production(self, domain: str) -> ModelEntry | None:
+        db = self._get_db()
+        row = db.fetch_one_dict(
+            "SELECT * FROM model_registry WHERE domain = %s AND status = 'production'",
+            (domain,),
+        )
+        return _row_to_entry(row) if row else None
+
+    # ── Scan (filesystem → register) ─────────────────────────────
 
     @classmethod
     def scan_models_dir(
@@ -175,14 +370,13 @@ class ModelRegistry:
         if registry_path is None:
             registry_path = models_dir / "registry.json"
 
-        registry = cls(path=registry_path)
+        registry = cls(path=registry_path, backend="json")
 
         for subdir in sorted(models_dir.iterdir()):
             if not subdir.is_dir():
                 continue
             entry = _scan_model_dir(subdir)
             if entry is not None:
-                # Preserve status of already-registered models
                 existing = registry.get(entry.model_id)
                 if existing is not None:
                     entry.status = existing.status
@@ -190,7 +384,7 @@ class ModelRegistry:
                     entry.parent_version = existing.parent_version or entry.parent_version
                 registry._entries[entry.model_id] = entry
 
-        registry._save()
+        registry._save_json()
         return registry
 
 
@@ -427,4 +621,38 @@ def _dict_to_entry(d: dict[str, Any]) -> ModelEntry:
         model_size_bytes=d.get("model_size_bytes", 0),
         description=d.get("description", ""),
         parent_version=d.get("parent_version"),
+    )
+
+
+def _row_to_entry(row: dict[str, Any]) -> ModelEntry:
+    """Convert a PG row dict to a ModelEntry."""
+    def _json_or(val: Any, default: Any) -> Any:
+        if val is None:
+            return default
+        if isinstance(val, str):
+            return json.loads(val)
+        return val  # already parsed by psycopg2
+
+    return ModelEntry(
+        model_id=row["model_id"],
+        domain=row.get("domain", ""),
+        version=row.get("version", 0),
+        path=row.get("path", ""),
+        status=row.get("status", "experimental"),
+        trained_at=str(row["trained_at"]) if row.get("trained_at") else "",
+        registered_at=str(row["registered_at"]) if row.get("registered_at") else "",
+        n_features=row.get("n_features", 0),
+        features=_json_or(row.get("features"), []),
+        n_features_original=row.get("n_features_original"),
+        assets=_json_or(row.get("assets"), []),
+        val_year=row.get("val_year"),
+        n_train=row.get("n_train"),
+        n_val=row.get("n_val"),
+        metrics=_json_or(row.get("metrics"), {}),
+        platt=_json_or(row.get("platt"), None),
+        feature_importance=_json_or(row.get("feature_importance"), None),
+        hyperparams=_json_or(row.get("hyperparams"), None),
+        model_size_bytes=row.get("model_size_bytes", 0),
+        description=row.get("description", ""),
+        parent_version=row.get("parent_version"),
     )
