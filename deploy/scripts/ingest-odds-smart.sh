@@ -15,10 +15,11 @@ LOG_PREFIX="[odds-smart]"
 log() { echo "$LOG_PREFIX $(date '+%H:%M:%S') $*"; }
 
 # --- Determine current month and day-of-week ---
-MONTH=$(date '+%-m')   # 1-12, no leading zero
-DOW=$(date '+%u')      # 1=Mon ... 7=Sun
-HOUR=$(date '+%-H')    # 0-23
-MINUTE=$(date '+%-M')  # 0-59
+# Use 10# to force base-10 (strips leading zeros portably on BSD + GNU).
+MONTH=$((10#$(date '+%m')))   # 1-12, no leading zero
+DOW=$(date '+%u')             # 1=Mon ... 7=Sun
+HOUR=$((10#$(date '+%H')))    # 0-23
+MINUTE=$((10#$(date '+%M')))  # 0-59
 
 # --- Off-season check (Mar-Aug = months 3-8) ---
 if [ "$MONTH" -ge 3 ] && [ "$MONTH" -le 8 ]; then
@@ -59,11 +60,11 @@ fi
 # Week 1 starts first Thursday of September
 # This is a rough heuristic; the ingester handles edge cases
 if [ "$MONTH" -ge 9 ]; then
-    DAY_OF_SEPT=$(( ($(date '+%-m') - 9) * 30 + $(date '+%-d') ))
+    DAY_OF_SEPT=$(( (MONTH - 9) * 30 + $((10#$(date '+%d'))) ))
     WEEK=$(( (DAY_OF_SEPT / 7) + 1 ))
 else
     # Jan-Feb: weeks 18-22 (playoffs + Super Bowl)
-    DAY_OF_JAN=$(( ($(date '+%-m') - 1) * 30 + $(date '+%-d') ))
+    DAY_OF_JAN=$(( (MONTH - 1) * 30 + $((10#$(date '+%d'))) ))
     WEEK=$(( 18 + (DAY_OF_JAN / 7) ))
 fi
 

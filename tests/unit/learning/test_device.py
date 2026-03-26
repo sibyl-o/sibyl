@@ -21,9 +21,9 @@ class TestGetDevice:
     """Tests for the module-level get_device() convenience function."""
 
     def test_default_returns_device(self):
-        """get_device() returns a valid device (cpu or cuda)."""
+        """get_device() returns a valid device (cpu, cuda, or mps)."""
         device = get_device()
-        assert str(device) in ("cpu", "cuda")
+        assert str(device) in ("cpu", "cuda", "mps")
 
     def test_returns_consistent_type(self):
         """get_device() returns the same object on repeated calls (cached)."""
@@ -99,6 +99,92 @@ class TestDeviceInfo:
         assert info["backend"] == "cpu"
         assert info["name"] == "cpu"
         assert info["vram_mb"] == 0
+
+
+class TestMPSDevice:
+    """Tests for Apple Silicon MPS backend selection."""
+
+    @patch("sibyl.learning.device.torch")
+    def test_mps_selected_when_cuda_unavailable(self, mock_torch):
+        """MPS is selected when CUDA is absent but MPS is available."""
+        mock_torch.cuda.is_available.return_value = False
+        mock_torch.backends.mps.is_available.return_value = True
+        mps_device = MagicMock()
+        mps_device.__str__ = lambda s: "mps"
+        mock_torch.device.return_value = mps_device
+        mock_torch.randn.return_value = MagicMock(__matmul__=lambda s, o: MagicMock())
+
+        config = DeviceConfig(prefer_gpu=True, probe_matmul=True)
+        mgr = DeviceManager.get(config)
+        device = mgr.select_device()
+
+        mock_torch.device.assert_called_with("mps")
+        assert str(device) == "mps"
+
+    @patch("sibyl.learning.device.torch")
+    def test_mps_probe_failure_falls_back_to_cpu(self, mock_torch):
+        """If MPS probe matmul fails, falls back to CPU."""
+        mock_torch.cuda.is_available.return_value = False
+        mock_torch.backends.mps.is_available.return_value = True
+        mock_torch.randn.side_effect = RuntimeError("MPS not working")
+        cpu_device = MagicMock()
+        cpu_device.__str__ = lambda s: "cpu"
+        mock_torch.device.return_value = cpu_device
+
+        config = DeviceConfig(prefer_gpu=True, probe_matmul=True)
+        mgr = DeviceManager.get(config)
+        device = mgr.select_device()
+
+        mock_torch.device.assert_called_with("cpu")
+
+    @patch("sibyl.learning.device.torch")
+    def test_mps_no_probe_skips_matmul(self, mock_torch):
+        """MPS selected without matmul probe when probe_matmul=False."""
+        mock_torch.cuda.is_available.return_value = False
+        mock_torch.backends.mps.is_available.return_value = True
+        mps_device = MagicMock()
+        mps_device.__str__ = lambda s: "mps"
+        mock_torch.device.return_value = mps_device
+
+        config = DeviceConfig(prefer_gpu=True, probe_matmul=False)
+        mgr = DeviceManager.get(config)
+        device = mgr.select_device()
+
+        mock_torch.randn.assert_not_called()
+        assert str(device) == "mps"
+
+    @patch("sibyl.learning.device.torch")
+    def test_mps_device_info(self, mock_torch):
+        """device_info() returns mps backend for MPS device."""
+        mock_torch.cuda.is_available.return_value = False
+        mock_torch.backends.mps.is_available.return_value = True
+        mps_device = MagicMock()
+        mps_device.__str__ = lambda s: "mps"
+        mock_torch.device.return_value = mps_device
+        mock_torch.randn.return_value = MagicMock(__matmul__=lambda s, o: MagicMock())
+
+        config = DeviceConfig(prefer_gpu=True)
+        mgr = DeviceManager.get(config)
+        mgr.select_device()
+        info = mgr.device_info()
+
+        assert info["backend"] == "mps"
+        assert info["name"] == "apple_silicon"
+
+    @patch("sibyl.learning.device.torch")
+    def test_mps_not_available_falls_to_cpu(self, mock_torch):
+        """When neither CUDA nor MPS is available, CPU is returned."""
+        mock_torch.cuda.is_available.return_value = False
+        mock_torch.backends.mps.is_available.return_value = False
+        cpu_device = MagicMock()
+        cpu_device.__str__ = lambda s: "cpu"
+        mock_torch.device.return_value = cpu_device
+
+        config = DeviceConfig(prefer_gpu=True)
+        mgr = DeviceManager.get(config)
+        device = mgr.select_device()
+
+        mock_torch.device.assert_called_with("cpu")
 
 
 class TestNoTorch:

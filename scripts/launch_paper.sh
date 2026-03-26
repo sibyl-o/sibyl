@@ -13,6 +13,9 @@
 
 set -euo pipefail
 
+# shellcheck source=lib/platform.sh
+source "$(dirname "$0")/lib/platform.sh"
+
 SESSION="sibyl"
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DATA_DIR="$PROJECT_DIR/data"
@@ -105,7 +108,7 @@ show_status() {
     for f in "$DATA_DIR"/paper_*_state.json "$DATA_DIR"/paper_state_v*.json; do
         [ -f "$f" ] || continue
         local age_s
-        age_s=$(( $(date +%s) - $(stat -c %Y "$f") ))
+        age_s=$(( $(date +%s) - $(file_mtime "$f") ))
         local name
         name=$(basename "$f" .json)
         if [ "$age_s" -lt 120 ]; then

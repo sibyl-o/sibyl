@@ -41,7 +41,11 @@ prefect = ["prefect>=3.0"]
 duckdb = ["duckdb>=1.2"]
 mlb = ["pybaseball>=2.2"]
 crypto-ml = ["hmmlearn>=0.3", "lightgbm>=4.0", "catboost>=1.2", "shap>=0.43"]
-deep = ["torch>=2.5", "pytorch-triton-rocm>=3.5; sys_platform == 'linux'"]
+deep = [
+    "torch>=2.5; sys_platform == 'linux'",
+    "pytorch-triton-rocm>=3.5; sys_platform == 'linux'",
+    "torch>=2.5; sys_platform == 'darwin'",
+]
 fomc-nlp = ["transformers>=4.35"]
 rl = [
     "stable-baselines3>=2.0",
@@ -106,8 +110,11 @@ dev = [
 ]
 
 [tool.uv]
-# Restrict resolution to Linux + Python 3.13 (ROCm 6.4 wheels only exist for cp312/cp313 + Linux)
-environments = ["sys_platform == 'linux' and python_version >= '3.13'"]
+# Linux (ROCm 6.4 production) + macOS (dev)
+environments = [
+    "sys_platform == 'linux' and python_version >= '3.13'",
+    "sys_platform == 'darwin' and python_version >= '3.13'",
+]
 
 [[tool.uv.index]]
 name = "pytorch-rocm"
@@ -115,5 +122,7 @@ url = "https://download.pytorch.org/whl/rocm6.4"
 explicit = true
 
 [tool.uv.sources]
-torch = { index = "pytorch-rocm" }
+torch = [
+    { index = "pytorch-rocm", marker = "sys_platform == 'linux'" },
+]
 pytorch-triton-rocm = { index = "pytorch-rocm" }

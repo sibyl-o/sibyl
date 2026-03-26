@@ -1,11 +1,12 @@
 """Centralized GPU device selection for all DL modules.
 
 Replaces the _get_device() copy-paste across 10+ files with a single
-source of truth. Handles CUDA, ROCm (via HIP), and CPU fallback.
+source of truth. Handles CUDA, ROCm (via HIP), MPS (Apple Silicon),
+and CPU fallback.
 
 Usage:
     from sibyl.learning.device import get_device
-    device = get_device()  # torch.device("cuda") or torch.device("cpu")
+    device = get_device()  # torch.device("cuda") / "mps" / "cpu"
 """
 
 from __future__ import annotations
@@ -108,7 +109,7 @@ class DeviceManager:
             return torch.device("cpu")
 
         if not torch.cuda.is_available():
-            return torch.device("cpu")
+            return self._try_mps()
 
         # Memory check
         if memory_required_mb > 0 or self._config.memory_budget_mb > 0:
@@ -137,10 +138,29 @@ class DeviceManager:
 
         return torch.device("cuda")
 
+    def _try_mps(self) -> Any:
+        """Try Apple Metal Performance Shaders backend, fall back to CPU."""
+        if not hasattr(torch.backends, "mps") or not torch.backends.mps.is_available():
+            return torch.device("cpu")
+
+        if self._config.probe_matmul:
+            try:
+                t = torch.randn(2, 2, device="mps")
+                _ = (t @ t).cpu()  # .cpu() forces sync — catches lazy MPS errors
+            except Exception:
+                logger.warning("MPS probe matmul failed, falling back to CPU")
+                return torch.device("cpu")
+
+        return torch.device("mps")
+
     def _populate_info(self, device: Any) -> None:
         """Populate device info dict."""
         if torch is None or str(device) == "cpu":
             self._device_info = {"backend": "cpu", "name": "cpu", "vram_mb": 0}
+            return
+
+        if str(device) == "mps":
+            self._device_info = {"backend": "mps", "name": "apple_silicon", "vram_mb": 0}
             return
 
         backend = "rocm" if getattr(torch.version, "hip", None) is not None else "cuda"
