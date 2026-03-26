@@ -45,3 +45,6 @@ ocaml/models/
 # Large binary files
 *.pdf
 .hypothesis/
+
+# macOS
+.DS_Store
