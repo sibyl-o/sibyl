@@ -59,9 +59,10 @@ class BayesianRefitTrigger:
         domain: str,
         model_name: str,
         accuracy_threshold: float = 0.52,
-        min_observations: int = 30,
+        min_observations: int = 15,
         prior_strength: float = 5.0,
         drift_detector: object | None = None,
+        max_age_hours: int = 168,
     ) -> None:
         self.domain = domain
         self.model_name = model_name
@@ -69,9 +70,11 @@ class BayesianRefitTrigger:
         self._min_observations = min_observations
         self._prior_strength = prior_strength
         self._drift_detector = drift_detector
+        self._max_age_hours = max_age_hours
         self._alpha = prior_strength  # wins + prior
         self._beta = prior_strength  # losses + prior
         self._n_observations = 0
+        self._created_at = datetime.now(UTC)
 
     # -- SettlementSubscriber protocol ------------------------------------
 
@@ -92,6 +95,10 @@ class BayesianRefitTrigger:
         return self._alpha / (self._alpha + self._beta)
 
     def should_refit(self) -> bool:
+        # Force refit if model exceeds max age (default 7 days)
+        age_hours = (datetime.now(UTC) - self._created_at).total_seconds() / 3600
+        if self._max_age_hours > 0 and age_hours >= self._max_age_hours:
+            return True
         if self._n_observations < self._min_observations:
             return False
         if self.posterior_mean < self._accuracy_threshold:

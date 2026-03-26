@@ -30,6 +30,7 @@ from __future__ import annotations
 import copy
 import logging
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -198,6 +199,7 @@ class RiskManager:
         self._total_blocked = 0
         self._total_reduced = 0
         self._blocks_by_layer: dict[str, int] = {}
+        self._recent_checks: deque[bool] = deque(maxlen=100)  # True=approved
 
     # ------------------------------------------------------------------
     # Properties
@@ -221,6 +223,32 @@ class RiskManager:
     @property
     def last_health_result(self) -> HealthCheckResult | None:
         return self._last_health_result
+
+    @property
+    def rejection_rate(self) -> float:
+        """Cumulative rejection rate (blocked / total checks)."""
+        if self._total_checks == 0:
+            return 0.0
+        return self._total_blocked / self._total_checks
+
+    @property
+    def recent_rejection_rate(self) -> float:
+        """Rolling rejection rate over last 100 checks."""
+        if not self._recent_checks:
+            return 0.0
+        return 1.0 - (sum(self._recent_checks) / len(self._recent_checks))
+
+    def stats(self) -> dict[str, object]:
+        """Return risk gate statistics for monitoring/dashboard."""
+        return {
+            "total_checks": self._total_checks,
+            "total_approved": self._total_approved,
+            "total_blocked": self._total_blocked,
+            "total_reduced": self._total_reduced,
+            "rejection_rate": round(self.rejection_rate, 4),
+            "recent_rejection_rate": round(self.recent_rejection_rate, 4),
+            "blocks_by_layer": dict(self._blocks_by_layer),
+        }
 
     # ------------------------------------------------------------------
     # Core API
@@ -535,6 +563,7 @@ class RiskManager:
 
         # All layers passed
         self._total_approved += 1
+        self._recent_checks.append(True)
         logger.debug(
             "risk_approved: %s %s %dx @%d¢",
             working.side,
@@ -710,6 +739,7 @@ class RiskManager:
         """Record a blocked signal for stats."""
         self._total_blocked += 1
         self._blocks_by_layer[layer] = self._blocks_by_layer.get(layer, 0) + 1
+        self._recent_checks.append(False)
 
     def _fail_closed_result(
         self,

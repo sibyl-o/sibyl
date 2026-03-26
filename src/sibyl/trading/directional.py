@@ -103,9 +103,10 @@ class DirectionalConfig(StrategyConfig):
 
     # Baker-McHale shrinkage: effective sample size default when model
     # doesn't provide calibration_n or Venn-ABERS intervals.
-    # 2000 avoids zeroing out typical 5-10¢ prediction market edges
-    # (250 was too aggressive — any edge < 6.3¢ got shrunk to zero).
-    default_n_effective: float = 2000.0
+    # 500 balances edge preservation vs. overconfidence: 5¢ edges keep
+    # ~80% of Kelly (vs. only 20% at the old 2000 default).
+    # Edges < 3¢ are still zeroed out (appropriate for thin edges).
+    default_n_effective: float = 500.0
 
     # Cross-asset correlation scaling: when correlation exceeds threshold,
     # scale Kelly down linearly to min_scale at correlation=1.0.
@@ -167,10 +168,11 @@ class DirectionalConfig(StrategyConfig):
     wasserstein_min_radius: float = 0.01
 
     # HMM regime-dependent Kelly caps: maps regime index (0=bull, 1=neutral,
-    # 2=bear) to max Kelly fraction.  None = disabled (uses static
-    # kelly_fraction_cap).  Enables sizing smaller in bear regimes and
-    # larger in bull regimes for ~5-10% Sharpe improvement.
-    regime_kelly_caps: dict[int, float] | None = None
+    # 2=bear) to max Kelly fraction.  Enables sizing smaller in bear
+    # regimes and larger in bull regimes for ~5-10% Sharpe improvement.
+    regime_kelly_caps: dict[int, float] | None = field(
+        default_factory=lambda: {0: 0.33, 1: 0.25, 2: 0.15}
+    )
 
     # Wasserstein-Kelly radius scaling per regime: maps regime index to
     # multiplier applied to the DRO radius.  Bear = larger radius (more
@@ -228,10 +230,15 @@ class DirectionalConfig(StrategyConfig):
     use_sentiment_filter: bool = False
     sentiment_contra_scale: float = 0.5  # Scale Kelly by this when sentiment contradicts
 
+    # Diagnostic mode: log every signal evaluation with full context
+    # (model_prob, market_price, edge, side, cost deduction, gating reasons).
+    # Enable for specific domains to diagnose prediction/execution issues.
+    diagnostic_mode: bool = False
+
     # Regime execution tactics (N2): multiplicative scaling of min_edge + kelly_cap
     # based on HMM regime state.  Complementary to regime_kelly_caps (absolute
     # caps): tactics adjusts first (multiplicative), then caps constrain (absolute min).
-    use_regime_tactics: bool = False
+    use_regime_tactics: bool = True
     bull_min_edge_mult: float = 1.25
     neutral_min_edge_mult: float = 1.0
     bear_min_edge_mult: float = 0.75
@@ -574,6 +581,23 @@ class DirectionalStrategy(TradingStrategy):
             prediction.full_output.get("model_type", "?"),
             prediction.confidence,
         )
+
+        if self._config.diagnostic_mode:
+            logger.info(
+                "DIAGNOSTIC %s: model_prob=%.4f model_cents=%d market=%d "
+                "gross_edge=%+d net_edge=%+d rt_cost=%d side=%s conf=%.3f "
+                "regime=%s",
+                contract_id,
+                model_prob,
+                model_prob_cents,
+                market_price_cents,
+                gross_edge_cents,
+                edge_cents,
+                rt_cost,
+                "YES" if edge_cents > 0 else "NO" if edge_cents < 0 else "SKIP",
+                prediction.confidence,
+                prediction.full_output.get("hmm_regime", "?"),
+            )
 
         # Check for exit signals BEFORE cooldown (exits should be immediate)
         exit_signal = self._check_exit(

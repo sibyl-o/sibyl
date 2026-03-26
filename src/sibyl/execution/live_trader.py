@@ -533,7 +533,18 @@ class LiveTrader:
 
         if positions is None:
             positions = await self._client.get_positions()
-        signals = await self._strategy.on_market_data(
+
+        # Use strategy selector (bandit) if available, else primary strategy
+        active_strategy = self._strategy
+        if self._strategy_selector is not None:
+            try:
+                selected = self._strategy_selector.select()
+                if selected is not None:
+                    active_strategy = selected
+            except Exception:
+                logger.debug("Strategy selector failed, using primary", exc_info=True)
+
+        signals = await active_strategy.on_market_data(
             contract_id,
             md,
             ob,

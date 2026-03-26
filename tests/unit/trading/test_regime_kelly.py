@@ -30,6 +30,7 @@ class TestRegimeKellyDirectional:
             bankroll_cents=100_000,
             kelly_fraction_cap=0.25,
             use_meta_labeling=False,
+            use_regime_tactics=False,  # Isolate regime caps from tactics scaling
             regime_kelly_caps=caps,
         )
         defaults.update(kwargs)

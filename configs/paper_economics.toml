@@ -30,6 +30,8 @@ cooldown_seconds = 300          # 5 min cooldown — no need to re-evaluate fast
 group_kelly_cap = 0.10
 portfolio_kelly_cap = 0.15
 cross_group_correlation = 0.50  # Moderate correlation between macro indicators
+use_regime_tactics = true       # Regime-aware edge/Kelly scaling
+diagnostic_mode = true          # Log every signal evaluation for debugging 0-win issue
 
 [monitoring]
 log_trades = true

@@ -182,6 +182,13 @@ class CopyTradeExecutor:
         self._smart_router = smart_router
         self._leader_bandit = leader_bandit
 
+        logger.info(
+            "CopyTradeExecutor: dry_run=%s, bankroll=%d¢, max_pos=%d",
+            self.config.dry_run,
+            self.config.bankroll_cents,
+            self.config.max_simultaneous_positions,
+        )
+
         # token_id -> quantity held
         self._positions: dict[str, int] = {}
         # token_id -> leader wallet for active positions (Imp 3)
