@@ -141,7 +141,7 @@ class ModelRegistry:
             entries = [e for e in entries if e.domain == domain]
         if status:
             entries = [e for e in entries if e.status == status]
-        return sorted(entries, key=lambda e: (e.domain, e.version))
+        return sorted(entries, key=lambda e: (e.domain, int(e.version) if str(e.version).isdigit() else 0))
 
     def promote(self, model_id: str, to_status: str = "production") -> None:
         """Promote a model. If promoting to production, demotes the current one."""

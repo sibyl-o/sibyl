@@ -7309,7 +7309,7 @@
     "domain": "weather",
     "version": 2,
     "path": "models/weather_v2",
-    "status": "experimental",
+    "status": "production",
     "trained_at": "2026-02-28T23:57:13.404281+00:00",
     "registered_at": "2026-03-02T03:15:22.234892+00:00",
     "n_features": 34,
