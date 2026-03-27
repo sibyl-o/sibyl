@@ -123,9 +123,14 @@ class HRPAllocator:
             cov = pd.DataFrame(cov_arr, index=available, columns=available)
 
         corr = ret.corr()
+        # Fill NaN correlations (constant-return assets) with 0
+        corr = corr.fillna(0.0)
 
         # Step 1: correlation distance
         dist = self._correlation_distance(corr.values)
+        # Force symmetry (floating-point precision) and zero diagonal
+        dist = (dist + dist.T) / 2
+        np.fill_diagonal(dist, 0.0)
 
         # Step 2: hierarchical clustering
         condensed = squareform(dist)

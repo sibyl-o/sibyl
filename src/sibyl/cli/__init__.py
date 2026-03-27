@@ -5000,11 +5000,32 @@ def allocate(
     )
 
     domain_list = [d.strip() for d in domains.split(",")]
+    # Load allocation.toml overrides if present
+    _alloc_toml: dict = {}
+    import pathlib as _pathlib
+    _alloc_path = _pathlib.Path("configs/allocation.toml")
+    if _alloc_path.exists():
+        try:
+            import tomllib
+            with open(_alloc_path, "rb") as _f:
+                _alloc_toml = tomllib.load(_f).get("allocation", {})
+        except Exception:
+            pass
+
     config = OrchestratorConfig(
         domains=domain_list,
         total_bankroll_cents=total_bankroll,
         output_path=output,
         use_entropy_pooling=entropy_views,
+        min_history_days=_alloc_toml.get("min_history_days", 30),
+        use_portfolio_kelly=_alloc_toml.get("use_portfolio_kelly", False),
+        portfolio_kelly_cap=_alloc_toml.get("portfolio_kelly_cap", 0.25),
+        vol_targeting_enabled=_alloc_toml.get("vol_targeting_enabled", False),
+        vol_target_annual=_alloc_toml.get("vol_target_annual", 0.10),
+        correlation_regime_scaling=_alloc_toml.get("correlation_regime_scaling", True),
+        high_corr_exposure_factor=_alloc_toml.get("high_corr_exposure_factor", 0.7),
+        min_weight=_alloc_toml.get("min_weight", 0.05),
+        max_weight=_alloc_toml.get("max_weight", 0.60),
     )
     orch = PortfolioOrchestrator(config)
 

@@ -22,7 +22,7 @@ output_path = "data/allocation.json"
 # Allocation constraints
 min_weight = 0.05    # No domain below 5%
 max_weight = 0.60    # No domain above 60%
-min_history_days = 30  # Days of history needed for HRP
+min_history_days = 5   # Lowered from 30 to bootstrap HRP with limited history
 
 # Features
 use_entropy_pooling = false  # Enable when > 30 days history

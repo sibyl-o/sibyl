@@ -1,24 +1,29 @@
 {
-  "updated_at": "2026-03-07T17:59:42.007242+00:00",
-  "total_bankroll_cents": 2000000,
-  "correlation_regime": -1,
+  "updated_at": "2026-03-27T12:22:05.502580+00:00",
+  "total_bankroll_cents": 3200000,
+  "correlation_regime": 0,
   "exposure_factor": 1.0,
+  "vol_target_leverage": 1.0,
   "domains": {
     "crypto": {
-      "weight": 0.25,
-      "bankroll_cents": 500000
+      "weight": 0.043478,
+      "bankroll_cents": 139130
     },
     "economics": {
-      "weight": 0.25,
-      "bankroll_cents": 500000
+      "weight": 0.06689,
+      "bankroll_cents": 214046
+    },
+    "equities": {
+      "weight": 0.043478,
+      "bankroll_cents": 139130
     },
     "nhl": {
-      "weight": 0.25,
-      "bankroll_cents": 500000
+      "weight": 0.802676,
+      "bankroll_cents": 2568564
     },
     "weather": {
-      "weight": 0.25,
-      "bankroll_cents": 500000
+      "weight": 0.043478,
+      "bankroll_cents": 139130
     }
   }
 }

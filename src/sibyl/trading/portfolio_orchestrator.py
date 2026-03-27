@@ -281,6 +281,15 @@ class PortfolioOrchestrator:
             portfolio_kelly_lev = self._compute_portfolio_kelly_leverage(returns)
             logger.info("Portfolio Kelly leverage: %.3f", portfolio_kelly_lev)
 
+        # 4b. Include configured domains missing from returns at min_weight
+        for domain in self._config.domains:
+            if domain not in weights:
+                weights[domain] = self._config.min_weight
+        # Re-normalize so weights sum to 1.0
+        total_w = sum(weights.values())
+        if total_w > 0:
+            weights = {d: w / total_w for d, w in weights.items()}
+
         # 5. Compute per-domain bankroll
         effective_bankroll = int(
             self._config.total_bankroll_cents * exposure_factor * vol_leverage * portfolio_kelly_lev
