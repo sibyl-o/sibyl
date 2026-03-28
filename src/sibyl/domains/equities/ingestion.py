@@ -39,15 +39,9 @@ _FRED_DELAY = 0.5  # 120 req/min
 # FMP endpoints that return HTTP errors on the current tier (Starter/Premium).
 # These are gated to avoid ~2200 wasted HTTP calls per ingestion cycle.
 # Remove entries here once a higher-tier FMP plan is purchased.
-_FMP_GATED_ENDPOINTS: frozenset[str] = frozenset(
-    {
-        "estimates",  # /analyst-estimates → 400
-        "financial_growth",  # /financial-growth → 402
-        "financial_scores",  # /score → 404
-        "institutional",  # /institutional-holder → 402
-        "short_interest",  # /shares-float → 402
-    }
-)
+# FMP gated endpoints — cleared for FMP Premium tier.
+# Re-add entries here if downgrading to free tier.
+_FMP_GATED_ENDPOINTS: frozenset[str] = frozenset()
 
 # Maximum age (in seconds) for cached data before re-fetching.
 _CACHE_MAX_AGE = 24 * 3600  # 24 hours
