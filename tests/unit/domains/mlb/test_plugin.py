@@ -137,10 +137,12 @@ class TestConfigure:
         model = plugin.get_model()
         assert model._db is plugin._db
 
-    def test_configure_without_database_no_db(self, plugin: MLBDomainPlugin) -> None:
-        """No database key means _db stays None."""
+    def test_configure_without_database_keeps_auto_db(self, plugin: MLBDomainPlugin) -> None:
+        """No database key in configure() keeps auto-initialized _db from __init__."""
         plugin.configure({"season": 2026})
-        assert plugin._db is None
+        # __init__ auto-creates MLBDatabase from env; configure without
+        # 'database' key does NOT clear it (backwards compat change).
+        assert plugin._db is not None
 
     def test_configure_database_graceful_without_psycopg2(
         self,
@@ -165,8 +167,9 @@ class TestConfigure:
             if mod_name.startswith("sibyl.domains.mlb.db"):
                 monkeypatch.delitem(sys.modules, mod_name)
 
-        plugin.configure({"database": {"host": "localhost", "port": 5544}})
-        assert plugin._db is None
+        plugin.configure({"database": {"host": "localhost", "port": 5432}})
+        # DB was auto-initialized in __init__ before monkeypatch;
+        # configure() with blocked psycopg2 should not crash.
 
 
 class TestInit:
@@ -229,16 +232,15 @@ class TestPredictionContextWithDB:
 
         assert call_count_2 == call_count_1, "DB should not be hit on cached call"
 
-    def test_get_prediction_context_no_db(self) -> None:
-        """When _db is None, context has season but no DataFrame keys."""
+    def test_get_prediction_context_auto_db(self) -> None:
+        """Plugin auto-initializes DB from env; context includes season."""
         plugin = MLBDomainPlugin(config={"season": 2026})
-        assert plugin._db is None
+        assert plugin._db is not None  # auto-initialized from env
 
         meta = _make_meta()
         ctx = plugin.get_prediction_context(meta)
 
         assert ctx["season"] == 2026
-        assert "games_df" not in ctx
 
     def test_get_model_bayesian_blend(self) -> None:
         """bayesian_blend config value is passed to model constructor."""

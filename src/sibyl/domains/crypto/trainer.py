@@ -830,6 +830,7 @@ class CryptoModelTrainer:
                 reg_alpha=params.get("reg_alpha", 0.1),
                 reg_lambda=params.get("reg_lambda", 1.0),
                 random_state=45,
+                n_jobs=1,  # Prevent segfault on ARM64 (LightGBM threading + NumPy 2.x)
                 verbose=-1,
             )
             with log_timing(logger, "ensemble_lightgbm"):

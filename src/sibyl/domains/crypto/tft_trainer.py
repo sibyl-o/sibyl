@@ -184,14 +184,14 @@ class TFTTrainer:
             use_quantiles=use_quantiles,
         )
 
-        # Verify GPU works with this model (LSTM+MIOpen can fail on ROCm)
-        if device.type == "cuda":
+        # Verify accelerator works with this model (LSTM+MIOpen can fail on ROCm)
+        if device.type in ("cuda", "mps"):
             try:
                 model._net.to(device)
                 with torch.no_grad():
                     model._net(X_train[:1].to(device))
             except RuntimeError:
-                logger.warning("GPU forward pass failed, falling back to CPU")
+                logger.warning("Accelerator forward pass failed, falling back to CPU")
                 device = torch.device("cpu")
                 model._net.to(device)
         logger.info("TFT training on %s", device)

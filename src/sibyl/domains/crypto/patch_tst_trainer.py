@@ -143,7 +143,7 @@ class PatchTSTTrainer:
             dropout=dropout,
         )
 
-        if device.type == "cuda":
+        if device.type in ("cuda", "mps"):
             try:
                 model._net.to(device)
                 with torch.no_grad():

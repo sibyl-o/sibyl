@@ -490,7 +490,7 @@ class GNNCryptoModel:
 
         # Device placement
         device = self._device
-        if hasattr(device, "type") and device.type == "cuda":
+        if hasattr(device, "type") and device.type in ("cuda", "mps"):
             try:
                 self._net.to(device)
                 with torch.no_grad():

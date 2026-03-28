@@ -20,8 +20,8 @@ class TestConstruction:
     def test_default_config(self) -> None:
         db = MLBDatabase()
         assert db._host == "localhost"
-        assert db._port == 5544
-        assert db._dbname == "devdb01"
+        assert db._port == 5432
+        assert db._dbname == "sibyl"
         assert db._pool is None
 
     def test_custom_config(self) -> None:

@@ -579,7 +579,7 @@ class GNNMatchupModel:
 
         # Device
         device = self._device
-        if hasattr(device, "type") and device.type == "cuda":
+        if hasattr(device, "type") and device.type in ("cuda", "mps"):
             try:
                 self._encoder.to(device)  # type: ignore[union-attr]
                 self._classifier.to(device)  # type: ignore[union-attr]

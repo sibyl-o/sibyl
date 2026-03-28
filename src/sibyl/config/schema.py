@@ -264,6 +264,9 @@ class DirectionalStrategyConfig:
     # Propagator impact model (H8)
     use_propagator_model: bool = False
 
+    # Diagnostic mode: log every signal evaluation with full context
+    diagnostic_mode: bool = False
+
     # Regime execution tactics (N2): multiplicative scaling of min_edge + kelly_cap
     use_regime_tactics: bool = False
     bull_min_edge_mult: float = 1.25

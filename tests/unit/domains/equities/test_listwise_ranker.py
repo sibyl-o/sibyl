@@ -7,10 +7,6 @@ prevents XGBoost from spawning internal threads that collide across workers.
 
 from __future__ import annotations
 
-import os
-
-os.environ.setdefault("OMP_NUM_THREADS", "1")
-
 import numpy as np
 import pytest
 

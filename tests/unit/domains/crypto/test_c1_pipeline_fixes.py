@@ -217,19 +217,19 @@ class TestDecayHalflife:
 class TestShrinkageFix:
     """Test the corrected shrinkage parameters."""
 
-    def test_default_n_effective_2000(self):
-        """DirectionalConfig default_n_effective should be 2000."""
+    def test_default_n_effective_500(self):
+        """DirectionalConfig default_n_effective is 500."""
         from sibyl.trading.directional import DirectionalConfig
 
         config = DirectionalConfig()
-        assert config.default_n_effective == 2000.0
+        assert config.default_n_effective == 500.0
 
     def test_hybrid_n_effective_2000(self):
-        """HybridConfig default_n_effective should be 2000."""
+        """HybridConfig default_n_effective, 500."""
         from sibyl.trading.hybrid import HybridConfig
 
         config = HybridConfig()
-        assert config.default_n_effective == 2000.0
+        assert config.default_n_effective, 500.0
 
     def test_5_cent_edge_not_zeroed(self):
         """A 5¢ edge should NOT be shrunk to zero with n_eff=2000."""

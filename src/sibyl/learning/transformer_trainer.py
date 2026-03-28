@@ -144,7 +144,7 @@ class TransformerXLTrainer:
         )
         expert = TransformerXLExpert(input_dim=input_dim, config=config)
 
-        if device.type == "cuda":
+        if device.type in ("cuda", "mps"):
             try:
                 expert._net.to(device)
                 with torch.no_grad():
