@@ -48,7 +48,8 @@ poll_interval_seconds = 60.0    # 1 min poll — macro contracts don't need sub-
 checkpoint_path = "data/paper_economics_state.json"
 allocation_path = "data/allocation.json"
 empty_cycle_warn_threshold = 20
-auto_discover_contracts = true   # Auto-discover active Kalshi economics contracts
+auto_discover_contracts = false   # DISABLED: was pulling extreme-threshold contracts (T40000, T80000)
+                                  # that the model can't evaluate meaningfully. Use curated list below.
 contract_refresh_interval_seconds = 3600.0  # Re-scan every hour
 
 # Economics contract IDs — typical Kalshi macro contracts

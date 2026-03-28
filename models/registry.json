@@ -2654,7 +2654,7 @@
     },
     "hyperparams": null,
     "model_size_bytes": 0,
-    "description": "",
+    "description": "Baseline price-only model. 24 technical features from 3yr daily OHLCV. Needs fundamentals + news for improvement.",
     "parent_version": null
   },
   "equities_v10a_binary": {
