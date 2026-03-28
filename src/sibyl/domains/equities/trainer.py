@@ -496,7 +496,7 @@ class EquitiesModelTrainer:
             ticker_rets_3m[t] = c.pct_change(63)
 
             f = store.load_fundamentals(t)
-            if not f.empty:
+            if f is not None and not f.empty and "pe" in f.columns:
                 ticker_pe[t] = f.sort_values("date").set_index("date")["pe"]
 
             peers_df = store.load_peers(t)
