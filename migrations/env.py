@@ -28,7 +28,7 @@ def _get_url() -> str:
     """Return the database URL, preferring the DATABASE_URL env var."""
     return os.environ.get(
         "DATABASE_URL",
-        config.get_main_option("sqlalchemy.url", "postgresql://sibyl:sibyl@localhost:5544/devdb01"),
+        config.get_main_option("sqlalchemy.url", "postgresql://sibyl:sibyl@localhost:5432/sibyl"),
     )
 
 

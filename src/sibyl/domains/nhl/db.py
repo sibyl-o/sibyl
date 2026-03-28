@@ -40,9 +40,9 @@ _SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 # Default connection parameters (read from environment with fallbacks).
 _DEFAULTS: dict[str, Any] = {
     "host": os.environ.get("DB_HOST", "localhost"),
-    "port": int(os.environ.get("DB_PORT", "5544")),
-    "dbname": os.environ.get("DB_NAME", "devdb01"),
-    "user": os.environ.get("DB_USER", "dro"),
+    "port": int(os.environ.get("DB_PORT", "5432")),
+    "dbname": os.environ.get("DB_NAME", "sibyl"),
+    "user": os.environ.get("DB_USER", "sibyl"),
     "password": os.environ.get("DB_PASSWORD", ""),
 }
 

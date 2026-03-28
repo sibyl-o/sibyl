@@ -1,3 +1,15 @@
+# Sibyl — Unified Docker data layer
+#
+# Usage:
+#   docker compose up -d db              # Start PostgreSQL only
+#   docker compose up -d                 # Start PG + Sibyl app
+#   docker compose run --rm backup       # Backup PG to backups/
+#   docker compose run --rm restore      # Restore PG from backups/latest.dump
+#
+# Environment:
+#   Copy docker/.env.example to .env and edit.
+#   DB_PORT_EXTERNAL controls the host port (default: 5432).
+
 services:
   db:
     image: timescale/timescaledb:latest-pg16
@@ -7,9 +19,13 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
     volumes:
       - sibyl-pgdata:/var/lib/postgresql/data
-      - ./src/sibyl/domains/nfl/ingestion/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      # Schema init (runs once on first start, in filename order)
+      - ./src/sibyl/domains/nfl/ingestion/schema.sql:/docker-entrypoint-initdb.d/01-nfl.sql:ro
+      - ./src/sibyl/domains/mlb/schema.sql:/docker-entrypoint-initdb.d/02-mlb.sql:ro
+      - ./src/sibyl/domains/nhl/schema.sql:/docker-entrypoint-initdb.d/03-nhl.sql:ro
+      - ./docker/04-system.sql:/docker-entrypoint-initdb.d/04-system.sql:ro
     ports:
-      - "127.0.0.1:5432:5432"
+      - "${DB_PORT_EXTERNAL:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U sibyl -d sibyl"]
       interval: 5s
@@ -30,16 +46,60 @@ services:
       DB_USER: sibyl
       DB_PASSWORD: ${DB_PASSWORD:-changeme}
     volumes:
-      - ./data/crypto:/app/data/crypto
+      - ./data:/app/data
+      - ./models:/app/models
       - ./logs:/app/logs
-      - ./state:/app/state
-      - ./config:/app/config:ro
+      - ./configs:/app/configs:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import sibyl; print('ok')"]
       interval: 30s
       timeout: 10s
       retries: 3
     restart: unless-stopped
+
+  # --- Tool services (run on demand via `docker compose run --rm`) ---
+
+  backup:
+    image: postgres:16-alpine
+    profiles: [tools]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${DB_PASSWORD:-changeme}
+    volumes:
+      - ./backups:/backups
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        STAMP=$$(date +%Y%m%d_%H%M%S)
+        echo "Backing up sibyl → /backups/sibyl_$${STAMP}.dump"
+        pg_dump -h db -U sibyl -d sibyl -Fc -f /backups/sibyl_$${STAMP}.dump
+        cp /backups/sibyl_$${STAMP}.dump /backups/latest.dump
+        echo "Done. Size: $$(du -h /backups/sibyl_$${STAMP}.dump | cut -f1)"
+
+  restore:
+    image: postgres:16-alpine
+    profiles: [tools]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${DB_PASSWORD:-changeme}
+    volumes:
+      - ./backups:/backups
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        if [ ! -f /backups/latest.dump ]; then
+          echo "ERROR: /backups/latest.dump not found"
+          exit 1
+        fi
+        echo "Restoring sibyl from /backups/latest.dump"
+        pg_restore -h db -U sibyl -d sibyl --clean --if-exists /backups/latest.dump || true
+        echo "Done."
 
 volumes:
   sibyl-pgdata:

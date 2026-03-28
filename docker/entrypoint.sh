@@ -15,6 +15,12 @@ if [ -n "$DB_HOST" ]; then
         sleep 1
     done
     echo "PostgreSQL is ready."
+
+    # Apply any pending Alembic migrations
+    if [ -f migrations/alembic.ini ]; then
+        echo "Running Alembic migrations..."
+        alembic -c migrations/alembic.ini upgrade head 2>&1 || echo "WARN: Alembic migration skipped (tables may already exist from init scripts)"
+    fi
 fi
 
 exec sibyl "$@"

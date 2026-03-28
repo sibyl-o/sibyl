@@ -24,9 +24,9 @@ class TestSibylDatabaseConfig:
     def test_defaults(self):
         cfg = SibylDatabaseConfig()
         assert cfg.host == "localhost"
-        assert cfg.port == 5544
-        assert cfg.dbname == "devdb01"
-        assert cfg.user == "dro"
+        assert cfg.port == 5432
+        assert cfg.dbname == "sibyl"
+        assert cfg.user == "sibyl"
         assert cfg.password == ""
         assert cfg.min_connections == 1
         assert cfg.max_connections == 5
@@ -37,7 +37,7 @@ class TestSibylDatabaseConfig:
         )
         assert cfg.host == "db.prod"
         assert cfg.port == 5432
-        assert cfg.dbname == "devdb01"  # default
+        assert cfg.dbname == "sibyl"  # default
 
     def test_from_env(self):
         env = {

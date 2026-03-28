@@ -89,13 +89,12 @@ COPY --from=r-builder /usr/local/lib/R/site-library /usr/local/lib/R/site-librar
 # Application source
 COPY src/ src/
 
-# Baked-in models
-COPY models/nfl_v4/ models/nfl_v4/
-COPY models/crypto_v5/ models/crypto_v5/
-COPY models/registry.json models/registry.json
+# Models are bind-mounted at runtime (not baked in) — keeps image small
+# and allows model updates without rebuilding.
+# Mount: -v ./models:/app/models
 
-# R ingestion scripts (for `sibyl ingest` commands)
-# Already included via src/ copy above
+# Migrations (for entrypoint auto-upgrade)
+COPY migrations/ migrations/
 
 # Entrypoint
 COPY docker/entrypoint.sh /entrypoint.sh

@@ -60,9 +60,9 @@ def _load_dotenv() -> dict[str, str]:
 @dataclass
 class NFLDatabaseConfig:
     host: str = "localhost"
-    port: int = 5544
-    dbname: str = "devdb01"
-    user: str = "dro"
+    port: int = 5432
+    dbname: str = "sibyl"
+    user: str = "sibyl"
     password: str = ""
     min_connections: int = 1
     max_connections: int = 10
@@ -80,9 +80,9 @@ class NFLDatabaseConfig:
 
         return cls(
             host=_get("DB_HOST", "localhost"),
-            port=int(_get("DB_PORT", "5544")),
-            dbname=_get("DB_NAME", "devdb01"),
-            user=_get("DB_USER", "dro"),
+            port=int(_get("DB_PORT", "5432")),
+            dbname=_get("DB_NAME", "sibyl"),
+            user=_get("DB_USER", "sibyl"),
             password=_get("DB_PASSWORD", ""),
         )
 

@@ -1,0 +1,178 @@
+-- Sibyl system tables: model registry, research registry, paper trading state,
+-- allocation state, and event bus.
+-- Extracted from migrations/versions/003_registries_and_state.py for Docker init.
+
+-- Model Registry
+CREATE TABLE IF NOT EXISTS model_registry (
+    model_id            TEXT PRIMARY KEY,
+    domain              TEXT NOT NULL,
+    version             INTEGER NOT NULL,
+    path                TEXT NOT NULL,
+    status              TEXT NOT NULL CHECK (status IN (
+                            'production', 'staging', 'deprecated', 'experimental')),
+    trained_at          TIMESTAMPTZ,
+    registered_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    n_features          INTEGER NOT NULL DEFAULT 0,
+    features            JSONB NOT NULL DEFAULT '[]'::jsonb,
+    n_features_original INTEGER,
+    assets              JSONB NOT NULL DEFAULT '[]'::jsonb,
+    val_year            INTEGER,
+    n_train             INTEGER,
+    n_val               INTEGER,
+    metrics             JSONB NOT NULL DEFAULT '{}'::jsonb,
+    platt               JSONB,
+    feature_importance  JSONB,
+    hyperparams         JSONB,
+    model_size_bytes    BIGINT NOT NULL DEFAULT 0,
+    description         TEXT NOT NULL DEFAULT '',
+    parent_version      TEXT,
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_model_registry_domain_status ON model_registry (domain, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_model_registry_domain_production ON model_registry (domain) WHERE status = 'production';
+
+CREATE OR REPLACE FUNCTION update_model_registry_timestamp() RETURNS TRIGGER AS $$
+BEGIN NEW.updated_at = now(); RETURN NEW; END; $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_model_registry_updated_at ON model_registry;
+CREATE TRIGGER trg_model_registry_updated_at BEFORE UPDATE ON model_registry FOR EACH ROW EXECUTE FUNCTION update_model_registry_timestamp();
+
+-- Research Registry
+CREATE TABLE IF NOT EXISTS research_registry (
+    item_id             TEXT PRIMARY KEY,
+    title               TEXT NOT NULL,
+    category            TEXT NOT NULL,
+    status              TEXT NOT NULL CHECK (status IN (
+                            'proposed', 'evaluating', 'implementing',
+                            'implemented', 'rejected', 'deferred', 'superseded')),
+    priority            SMALLINT NOT NULL CHECK (priority BETWEEN 1 AND 4),
+    effort              TEXT NOT NULL DEFAULT 'medium',
+    ev_impact           TEXT NOT NULL DEFAULT 'moderate',
+    papers              JSONB NOT NULL DEFAULT '[]'::jsonb,
+    code_targets        JSONB NOT NULL DEFAULT '[]'::jsonb,
+    depends_on          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    blocks              JSONB NOT NULL DEFAULT '[]'::jsonb,
+    new_deps            JSONB NOT NULL DEFAULT '[]'::jsonb,
+    domains             JSONB NOT NULL DEFAULT '[]'::jsonb,
+    notes_file          TEXT NOT NULL DEFAULT '',
+    proposed_at         TIMESTAMPTZ,
+    evaluated_at        TIMESTAMPTZ,
+    implemented_at      TIMESTAMPTZ,
+    implemented_in_session INTEGER,
+    benchmark           JSONB,
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_research_registry_status ON research_registry (status);
+CREATE INDEX IF NOT EXISTS idx_research_registry_category ON research_registry (category);
+CREATE INDEX IF NOT EXISTS idx_research_registry_priority ON research_registry (priority);
+CREATE INDEX IF NOT EXISTS idx_research_registry_domains ON research_registry USING gin (domains);
+
+CREATE OR REPLACE FUNCTION update_research_registry_timestamp() RETURNS TRIGGER AS $$
+BEGIN NEW.updated_at = now(); RETURN NEW; END; $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_research_registry_updated_at ON research_registry;
+CREATE TRIGGER trg_research_registry_updated_at BEFORE UPDATE ON research_registry FOR EACH ROW EXECUTE FUNCTION update_research_registry_timestamp();
+
+-- Paper Trading State
+CREATE TABLE IF NOT EXISTS paper_trading_state (
+    state_id                TEXT PRIMARY KEY,
+    domain                  TEXT NOT NULL,
+    initial_equity_cents    BIGINT NOT NULL DEFAULT 0,
+    cash_cents              BIGINT,
+    realized_pnl_cents      BIGINT NOT NULL DEFAULT 0,
+    unrealized_pnl_cents    BIGINT NOT NULL DEFAULT 0,
+    day_start_equity_cents  BIGINT,
+    trade_count             INTEGER NOT NULL DEFAULT 0,
+    winning_trades          INTEGER NOT NULL DEFAULT 0,
+    start_time              TIMESTAMPTZ,
+    kill_switch             JSONB NOT NULL DEFAULT '{}'::jsonb,
+    drawdown                JSONB NOT NULL DEFAULT '{}'::jsonb,
+    extras                  JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_paper_trading_state_domain ON paper_trading_state (domain);
+
+CREATE TABLE IF NOT EXISTS paper_trading_positions (
+    id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    state_id    TEXT NOT NULL REFERENCES paper_trading_state(state_id) ON DELETE CASCADE,
+    contract_id TEXT NOT NULL,
+    side        TEXT NOT NULL,
+    quantity    INTEGER NOT NULL,
+    avg_price   INTEGER,
+    entry_time  TIMESTAMPTZ,
+    fills_fifo  JSONB NOT NULL DEFAULT '[]'::jsonb,
+    extras      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    UNIQUE (state_id, contract_id)
+);
+CREATE INDEX IF NOT EXISTS idx_paper_positions_state_id ON paper_trading_positions (state_id);
+
+CREATE TABLE IF NOT EXISTS paper_pnl_history (
+    id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    state_id     TEXT NOT NULL REFERENCES paper_trading_state(state_id) ON DELETE CASCADE,
+    ts           TIMESTAMPTZ NOT NULL,
+    equity_cents BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_paper_pnl_history_state_ts ON paper_pnl_history (state_id, ts);
+
+CREATE TABLE IF NOT EXISTS paper_tracked_orders (
+    id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    state_id     TEXT NOT NULL REFERENCES paper_trading_state(state_id) ON DELETE CASCADE,
+    order_id     TEXT NOT NULL,
+    contract_id  TEXT NOT NULL,
+    side         TEXT NOT NULL,
+    price_cents  INTEGER NOT NULL,
+    quantity     INTEGER NOT NULL,
+    edge_cents   INTEGER,
+    model_prob   REAL,
+    strategy     TEXT,
+    status       TEXT NOT NULL DEFAULT 'open',
+    submitted_at TIMESTAMPTZ,
+    attempts     INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (state_id, order_id)
+);
+CREATE INDEX IF NOT EXISTS idx_paper_tracked_orders_state ON paper_tracked_orders (state_id);
+
+CREATE OR REPLACE FUNCTION update_paper_trading_state_timestamp() RETURNS TRIGGER AS $$
+BEGIN NEW.updated_at = now(); RETURN NEW; END; $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_paper_trading_state_updated_at ON paper_trading_state;
+CREATE TRIGGER trg_paper_trading_state_updated_at BEFORE UPDATE ON paper_trading_state FOR EACH ROW EXECUTE FUNCTION update_paper_trading_state_timestamp();
+
+-- Allocation State (singleton)
+CREATE TABLE IF NOT EXISTS allocation_state (
+    id                   SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    total_bankroll_cents BIGINT NOT NULL DEFAULT 0,
+    correlation_regime   SMALLINT NOT NULL DEFAULT -1,
+    exposure_factor      REAL NOT NULL DEFAULT 1.0,
+    vol_target_leverage  REAL NOT NULL DEFAULT 1.0,
+    domain_allocations   JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+
+-- Event Bus
+CREATE TABLE IF NOT EXISTS sibyl_events (
+    id          BIGSERIAL PRIMARY KEY,
+    channel     VARCHAR(40) NOT NULL,
+    event_type  VARCHAR(60) NOT NULL,
+    domain      VARCHAR(30),
+    payload     JSONB NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    producer_id VARCHAR(80)
+);
+CREATE INDEX IF NOT EXISTS idx_sibyl_events_channel ON sibyl_events (channel);
+CREATE INDEX IF NOT EXISTS idx_sibyl_events_created ON sibyl_events (created_at);
+CREATE INDEX IF NOT EXISTS idx_sibyl_events_domain ON sibyl_events (domain);
+
+CREATE OR REPLACE FUNCTION sibyl_event_notify() RETURNS trigger AS $$
+BEGIN
+    PERFORM pg_notify(
+        'sibyl_' || NEW.channel,
+        json_build_object('id', NEW.id, 'event_type', NEW.event_type, 'domain', NEW.domain)::text
+    );
+    RETURN NEW;
+END; $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_sibyl_event_notify ON sibyl_events;
+CREATE TRIGGER trg_sibyl_event_notify AFTER INSERT ON sibyl_events FOR EACH ROW EXECUTE FUNCTION sibyl_event_notify();
+
+-- Alembic version tracking (mark migration 003 as applied)
+CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(32) NOT NULL);
+INSERT INTO alembic_version (version_num) VALUES ('003') ON CONFLICT DO NOTHING;

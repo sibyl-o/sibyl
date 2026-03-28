@@ -18,9 +18,9 @@ class TestNFLDatabaseConfig:
         """Test default configuration values."""
         config = NFLDatabaseConfig()
         assert config.host == "localhost"
-        assert config.port == 5544
-        assert config.dbname == "devdb01"
-        assert config.user == "dro"
+        assert config.port == 5432
+        assert config.dbname == "sibyl"
+        assert config.user == "sibyl"
         assert config.password == ""
         assert config.min_connections == 1
         assert config.max_connections == 10
@@ -53,7 +53,7 @@ class TestNFLDatabaseConfig:
         }
         config = NFLDatabaseConfig.from_dict(config_dict)
         assert config.host == "db.example.com"
-        assert config.port == 5544  # default
+        assert config.port == 5432  # default
 
     def test_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test creating config from environment variables."""
@@ -79,9 +79,9 @@ class TestNFLDatabaseConfig:
 
         config = NFLDatabaseConfig.from_env()
         assert config.host == "localhost"
-        assert config.port == 5544
-        assert config.dbname == "devdb01"
-        assert config.user == "dro"
+        assert config.port == 5432
+        assert config.dbname == "sibyl"
+        assert config.user == "sibyl"
         assert config.password == ""
 
 
@@ -106,7 +106,7 @@ class TestNFLDatabase:
         """Test that NFLDatabase uses default config when none provided."""
         db = NFLDatabase()
         assert db.config.host == "localhost"
-        assert db.config.port == 5544
+        assert db.config.port == 5432
 
     @patch("sibyl.domains.nfl.db.psycopg2.pool.ThreadedConnectionPool")
     def test_get_connection(self, mock_pool_class: MagicMock) -> None:
