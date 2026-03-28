@@ -5,11 +5,11 @@
     2025
   ],
   "val_season": 2025,
-  "n_train": 4862,
-  "n_val": 2432,
-  "n_features": 44,
-  "n_features_original": 80,
-  "n_pruned": 36,
+  "n_train": 4852,
+  "n_val": 2425,
+  "n_features": 53,
+  "n_features_original": 151,
+  "n_pruned": 98,
   "hyperparams": {
     "max_depth": 6,
     "learning_rate": 0.1,
@@ -20,20 +20,20 @@
     "reg_lambda": 1.0
   },
   "metrics": {
-    "spread_mae": 3.61,
-    "spread_rmse": 4.58,
+    "spread_mae": 3.58,
+    "spread_rmse": 4.54,
     "total_mae": 3.57,
-    "total_rmse": 4.53,
-    "win_accuracy": 0.5293,
-    "win_auc": 0.5343,
-    "win_brier": 0.251,
-    "n_features": 44,
-    "n_features_original": 80,
-    "n_pruned": 36,
-    "n_val_es": 1459,
-    "n_val_cal": 973
+    "total_rmse": 4.56,
+    "win_accuracy": 0.5309,
+    "win_auc": 0.5322,
+    "win_brier": 0.2486,
+    "n_features": 53,
+    "n_features_original": 151,
+    "n_pruned": 98,
+    "n_val_es": 1455,
+    "n_val_cal": 970
   },
-  "spread_uncertainty": 4.58,
-  "total_uncertainty": 4.53,
-  "training_time_seconds": 164.5
+  "spread_uncertainty": 4.54,
+  "total_uncertainty": 4.56,
+  "training_time_seconds": 437.2
 }

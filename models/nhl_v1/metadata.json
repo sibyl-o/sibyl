@@ -1,15 +1,15 @@
 {
   "train_seasons": [
+    2023,
     2024,
-    2025,
-    2026
+    2025
   ],
-  "val_season": 2026,
-  "n_train": 2631,
-  "n_val": 933,
+  "val_season": 2025,
+  "n_train": 2624,
+  "n_val": 1319,
   "n_features": 54,
-  "n_features_original": 75,
-  "n_pruned": 21,
+  "n_features_original": 89,
+  "n_pruned": 35,
   "hyperparams": {
     "max_depth": 5,
     "learning_rate": 0.05,
@@ -20,20 +20,20 @@
     "reg_lambda": 1.5
   },
   "metrics": {
-    "spread_mae": 2.1,
-    "spread_rmse": 2.5,
-    "total_mae": 1.78,
-    "total_rmse": 2.24,
-    "win_accuracy": 0.5882,
-    "win_auc": 0.6462,
-    "win_brier": 0.2367,
+    "spread_mae": 2.14,
+    "spread_rmse": 2.57,
+    "total_mae": 1.91,
+    "total_rmse": 2.34,
+    "win_accuracy": 0.5985,
+    "win_auc": 0.6295,
+    "win_brier": 0.2332,
     "n_features": 54,
-    "n_features_original": 75,
-    "n_pruned": 21,
-    "n_val_es": 559,
-    "n_val_cal": 374
+    "n_features_original": 89,
+    "n_pruned": 35,
+    "n_val_es": 791,
+    "n_val_cal": 528
   },
-  "puck_uncertainty": 2.5,
-  "total_uncertainty": 2.24,
-  "training_time_seconds": 83.7
+  "puck_uncertainty": 2.57,
+  "total_uncertainty": 2.34,
+  "training_time_seconds": 73.5
 }
