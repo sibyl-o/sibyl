@@ -382,57 +382,161 @@ class EquityIngestion:
         self,
         tickers: list[str],
     ) -> dict[str, int]:
-        """Fetch ratios + key metrics + profile from FMP, merge into fundamentals.
+        """Fetch fundamentals via Finnhub (primary) with FMP profile fallback.
 
-        Skips tickers whose parquet cache is fresh (< cache_max_age).
-        Skips ``/financial-growth`` if gated (returns 402 on current FMP tier).
+        Finnhub ``get_basic_financials`` with ``include_series=true`` provides
+        quarterly PE, PB, PS, ROE, ROA, margins, debt ratios, ROIC, EV/EBITDA —
+        everything FMP gates behind Premium (ratios, key-metrics endpoints).
+
+        FMP Starter is still used for income/balance/cashflow statements.
         """
-        fetcher = self._get_fundamental_fetcher()
+        import httpx
+
+        finnhub_key = os.environ.get("FINNHUB_API_KEY", "")
+        if not finnhub_key:
+            logger.warning("FINNHUB_API_KEY not set, falling back to FMP for fundamentals")
+            return await self._ingest_fundamentals_fmp(tickers)
+
         total = 0
         skipped = 0
+        # Finnhub free tier: 60 calls/min → 1s delay is safe
+        finnhub_delay = 1.1
 
-        for i, ticker in enumerate(tickers):
-            if self._is_fresh(ticker, "fundamentals"):
-                skipped += 1
-                continue
-            try:
-                ratios = await fetcher.fetch_ratios(ticker, period="quarter", limit=20)
-                await asyncio.sleep(self._fmp_delay)
-
-                key_metrics = await fetcher.fetch_key_metrics(ticker, period="quarter", limit=20)
-                await asyncio.sleep(self._fmp_delay)
-
-                profile = await fetcher.fetch_profile(ticker)
-                await asyncio.sleep(self._fmp_delay)
-
-                # /financial-growth returns 402 on Starter/Premium tier.
-                growth = None
-                if "financial_growth" not in _FMP_GATED_ENDPOINTS:
-                    growth = await fetcher.fetch_financial_growth(
-                        ticker,
-                        period="quarter",
-                        limit=20,
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            for i, ticker in enumerate(tickers):
+                if self._is_fresh(ticker, "fundamentals"):
+                    skipped += 1
+                    continue
+                try:
+                    resp = await client.get(
+                        "https://finnhub.io/api/v1/stock/metric",
+                        params={
+                            "symbol": ticker,
+                            "metric": "all",
+                            "token": finnhub_key,
+                        },
                     )
-                    await asyncio.sleep(self._fmp_delay)
+                    resp.raise_for_status()
+                    data = resp.json()
 
-                rows = self._merge_fundamentals(ratios, key_metrics, profile, growth)
-                if rows:
-                    df = pd.DataFrame(rows)
-                    total += self._store.save_fundamentals(ticker, df)
+                    rows = self._finnhub_to_fundamentals(data)
+                    if rows:
+                        df = pd.DataFrame(rows)
+                        total += self._store.save_fundamentals(ticker, df)
 
-                logger.info(
-                    "fundamentals [%d/%d] %s: %d rows",
-                    i + 1,
-                    len(tickers),
-                    ticker,
-                    len(rows),
-                )
-            except Exception:
-                logger.warning("fundamentals failed for %s", ticker, exc_info=True)
+                    logger.info(
+                        "fundamentals [%d/%d] %s: %d rows (finnhub)",
+                        i + 1,
+                        len(tickers),
+                        ticker,
+                        len(rows),
+                    )
+                except Exception:
+                    logger.warning("fundamentals failed for %s", ticker, exc_info=True)
+
+                await asyncio.sleep(finnhub_delay)
 
         if skipped:
             logger.info("fundamentals: skipped %d/%d tickers (cache fresh)", skipped, len(tickers))
         return {"fundamentals": total}
+
+    async def _ingest_fundamentals_fmp(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Legacy FMP-based fundamentals (fallback when Finnhub unavailable)."""
+        fetcher = self._get_fundamental_fetcher()
+        total = 0
+
+        for i, ticker in enumerate(tickers):
+            if self._is_fresh(ticker, "fundamentals"):
+                continue
+            try:
+                ratios = await fetcher.fetch_ratios(ticker, period="quarter", limit=20)
+                await asyncio.sleep(self._fmp_delay)
+                key_metrics = await fetcher.fetch_key_metrics(ticker, period="quarter", limit=20)
+                await asyncio.sleep(self._fmp_delay)
+                profile = await fetcher.fetch_profile(ticker)
+                await asyncio.sleep(self._fmp_delay)
+                growth = None
+                if "financial_growth" not in _FMP_GATED_ENDPOINTS:
+                    growth = await fetcher.fetch_financial_growth(
+                        ticker, period="quarter", limit=20,
+                    )
+                    await asyncio.sleep(self._fmp_delay)
+                rows = self._merge_fundamentals(ratios, key_metrics, profile, growth)
+                if rows:
+                    df = pd.DataFrame(rows)
+                    total += self._store.save_fundamentals(ticker, df)
+                logger.info("fundamentals [%d/%d] %s: %d rows (fmp)", i + 1, len(tickers), ticker, len(rows))
+            except Exception:
+                logger.warning("fundamentals failed for %s", ticker, exc_info=True)
+        return {"fundamentals": total}
+
+    @staticmethod
+    def _finnhub_to_fundamentals(data: dict) -> list[dict]:
+        """Convert Finnhub basic_financials response to _FUNDAMENTAL_COLS rows.
+
+        Finnhub quarterly series provides time-indexed ratios that map
+        directly to Sibyl's fundamentals schema.  The ``metric`` snapshot
+        fills the most-recent period for any missing series.
+        """
+        series = data.get("series", {})
+        quarterly = series.get("quarterly", {})
+        metric = data.get("metric", {})
+
+        # Mapping: Sibyl column → Finnhub quarterly series key
+        COL_MAP = {
+            "pe": "peTTM",
+            "pb": "pb",
+            "ps": "psTTM",
+            "ev_ebitda": "evEbitdaTTM",
+            "roe": "roeTTM",
+            "roa": "roaTTM",
+            "current_ratio": "currentRatio",
+            "gross_margin": "grossMargin",
+            "operating_margin": "operatingMargin",
+            "net_margin": "netMargin",
+            "payout_ratio": "payoutRatioTTM",
+            "roic": "roicTTM",
+            "ev_to_revenue": "evRevenueTTM",
+            "debt_to_equity": "totalDebtToEquity",
+            "revenue_per_share": "salesPerShare",
+            "fcf_yield": "fcfMargin",  # Closest proxy
+        }
+
+        # Collect all dates from quarterly series
+        by_date: dict[str, dict] = {}
+        for sibyl_col, fh_key in COL_MAP.items():
+            entries = quarterly.get(fh_key, [])
+            for entry in entries:
+                period = entry.get("period", "")
+                if not period:
+                    continue
+                row = by_date.setdefault(period, {"date": period})
+                row[sibyl_col] = entry.get("v")
+
+        # Fill dividend_yield from metric snapshot (not in quarterly series)
+        if metric.get("dividendYieldIndicatedAnnual") is not None and by_date:
+            most_recent = max(by_date.keys())
+            by_date[most_recent].setdefault(
+                "dividend_yield", metric["dividendYieldIndicatedAnnual"] / 100.0
+            )
+
+        # Compute margin_expansion (operating margin QoQ change)
+        sorted_dates = sorted(by_date.keys())
+        for i, d in enumerate(sorted_dates):
+            if i > 0:
+                prev = by_date[sorted_dates[i - 1]]
+                curr_margin = by_date[d].get("operating_margin")
+                prev_margin = prev.get("operating_margin")
+                if curr_margin is not None and prev_margin is not None:
+                    try:
+                        by_date[d]["margin_expansion"] = float(curr_margin) - float(prev_margin)
+                    except (ValueError, TypeError):
+                        pass
+
+        return list(by_date.values())
 
     async def _ingest_filings(
         self,
