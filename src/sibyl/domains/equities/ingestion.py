@@ -265,7 +265,7 @@ class EquityIngestion:
         source: str = "all",
         *,
         tickers: list[str] | None = None,
-        lookback_days: int = 730,
+        lookback_days: int = 1100,
     ) -> dict[str, int]:
         """Run ingestion for the specified source(s).
 
