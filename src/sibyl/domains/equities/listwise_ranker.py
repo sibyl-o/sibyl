@@ -99,6 +99,7 @@ class ListwiseRanker:
             "max_depth": self._config.max_depth,
             "learning_rate": self._config.learning_rate,
             "eval_metric": self._config.eval_metric,
+            "nthread": 1,  # Prevent segfaults under parallel test runners (xdist)
             "verbosity": 0,
         }
 

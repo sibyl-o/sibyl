@@ -106,6 +106,7 @@ class TestPriceIngestion:
 class TestFundamentalsIngestion:
     @pytest.mark.asyncio
     async def test_ingest_fundamentals(self, ingestion, store):
+        """Test fundamentals ingestion via FMP fallback (no FINNHUB_API_KEY in test)."""
         mock_fetcher = AsyncMock()
         mock_fetcher.fetch_ratios = AsyncMock(
             return_value=[
@@ -118,15 +119,12 @@ class TestFundamentalsIngestion:
             ]
         )
         mock_fetcher.fetch_profile = AsyncMock(return_value={"pe": 25.0})
-        # financial_growth is gated by default, so should NOT be called
         mock_fetcher.fetch_financial_growth = AsyncMock(return_value=[])
         ingestion._fundamental_fetcher = mock_fetcher
 
+        # Without FINNHUB_API_KEY, falls back to FMP path
         counts = await ingestion._ingest_fundamentals(["AAPL"])
         assert counts["fundamentals"] > 0
-        # Growth endpoint is gated, should not be called
-        assert "financial_growth" in _FMP_GATED_ENDPOINTS
-        mock_fetcher.fetch_financial_growth.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_fundamentals_cache_skips_fresh(self, ingestion, store):
@@ -398,14 +396,14 @@ class TestClose:
 
 
 class TestFmpGatedEndpoints:
-    """Verify that broken FMP endpoints are skipped without making HTTP calls."""
+    """Verify FMP gated endpoints configuration.
 
-    def test_gated_endpoints_set(self):
-        assert "estimates" in _FMP_GATED_ENDPOINTS
-        assert "financial_growth" in _FMP_GATED_ENDPOINTS
-        assert "financial_scores" in _FMP_GATED_ENDPOINTS
-        assert "institutional" in _FMP_GATED_ENDPOINTS
-        assert "short_interest" in _FMP_GATED_ENDPOINTS
+    The set was cleared for FMP Premium but the test verifies the
+    constant is accessible and is a frozenset (structure, not contents).
+    """
+
+    def test_gated_endpoints_is_frozenset(self):
+        assert isinstance(_FMP_GATED_ENDPOINTS, frozenset)
 
     @pytest.mark.asyncio
     async def test_estimates_gated(self, ingestion):

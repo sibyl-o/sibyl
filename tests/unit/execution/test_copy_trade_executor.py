@@ -1143,9 +1143,15 @@ class TestVolScalingIndependent:
 class TestKillSwitch:
     """Tests for daily PnL kill switch (Issues #1 and #2)."""
 
-    def _make_executor(self, max_daily_loss: int = 500) -> CopyTradeExecutor:
+    def _make_executor(self, max_daily_loss: int = 500, tmp_path: str = "") -> CopyTradeExecutor:
+        import tempfile
+
+        ipc_dir = tmp_path or tempfile.mkdtemp(prefix="sibyl-test-ks-")
         return CopyTradeExecutor(
-            config=CopyExecutorConfig(max_daily_loss_cents=max_daily_loss),
+            config=CopyExecutorConfig(
+                max_daily_loss_cents=max_daily_loss,
+                ipc_dir=ipc_dir,
+            ),
         )
 
     def test_settlement_accumulates_pnl(self) -> None:
@@ -1162,15 +1168,21 @@ class TestKillSwitch:
         assert executor._daily_pnl_cents == -40  # lost: -40
 
     def test_kill_switch_triggers_on_loss(self) -> None:
+        from datetime import UTC, datetime
+
         executor = self._make_executor(max_daily_loss=100)
         executor._daily_pnl_cents = -100
+        executor._daily_pnl_reset_day = datetime.now(UTC).strftime("%Y-%m-%d")
         assert executor._check_kill_switch() is True
         assert executor._kill_switch_active is True
 
     def test_kill_switch_does_not_trigger_on_profit(self) -> None:
         """Large profits must NOT trigger the kill switch."""
+        from datetime import UTC, datetime
+
         executor = self._make_executor(max_daily_loss=100)
         executor._daily_pnl_cents = 500  # large profit
+        executor._daily_pnl_reset_day = datetime.now(UTC).strftime("%Y-%m-%d")
         assert executor._check_kill_switch() is False
         assert executor._kill_switch_active is False
 

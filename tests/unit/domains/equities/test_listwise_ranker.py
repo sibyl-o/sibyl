@@ -1,6 +1,15 @@
-"""Tests for the LambdaMART listwise ranker."""
+"""Tests for the LambdaMART listwise ranker.
+
+XGBoost's ranking objectives can segfault when multiple pytest-xdist workers
+train concurrently (OpenMP threading conflict).  Setting OMP_NUM_THREADS=1
+prevents XGBoost from spawning internal threads that collide across workers.
+"""
 
 from __future__ import annotations
+
+import os
+
+os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import numpy as np
 import pytest
