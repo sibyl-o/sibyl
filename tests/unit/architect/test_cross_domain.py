@@ -144,7 +144,7 @@ class TestCrossDomainCorrelator:
             kg._conn.execute(
                 "INSERT INTO domain_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
-                    f"2026-03-{12 - i}T10:00:00",
+                    f"2026-03-{27 - i:02d}T10:00:00",
                     "crypto",
                     100_000 + i * 1000,
                     0.0,
@@ -159,7 +159,7 @@ class TestCrossDomainCorrelator:
             kg._conn.execute(
                 "INSERT INTO domain_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
-                    f"2026-03-{12 - i}T10:00:00",
+                    f"2026-03-{27 - i:02d}T10:00:00",
                     "economics",
                     100_000 + i * 800,  # Similar trend
                     0.0,

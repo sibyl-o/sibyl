@@ -549,27 +549,34 @@ class TestSocketIPC:
         assert sent == 0
 
     @pytest.mark.asyncio
-    async def test_start_stop_socket_server(self, tmp_path: Path) -> None:
+    async def test_start_stop_socket_server(self) -> None:
         """Socket server starts and stops cleanly."""
-        config = WalletMonitorConfig(ipc_dir=str(tmp_path))
+        import tempfile
+
+        # Use short path — AF_UNIX has 104-byte limit on macOS
+        short_dir = tempfile.mkdtemp(prefix="/tmp/sib-")
+        config = WalletMonitorConfig(ipc_dir=short_dir)
         monitor = PolymarketWalletMonitor(config=config)
 
         await monitor.start_socket_server()
-        sock_path = tmp_path / "copy_signals.sock"
+        sock_path = Path(short_dir) / "copy_signals.sock"
         assert sock_path.exists()
 
         await monitor.stop_socket_server()
         assert not sock_path.exists()
 
     @pytest.mark.asyncio
-    async def test_close_stops_socket(self, tmp_path: Path) -> None:
+    async def test_close_stops_socket(self) -> None:
         """close() also stops the socket server."""
-        config = WalletMonitorConfig(ipc_dir=str(tmp_path))
+        import tempfile
+
+        short_dir = tempfile.mkdtemp(prefix="/tmp/sib-")
+        config = WalletMonitorConfig(ipc_dir=short_dir)
         monitor = PolymarketWalletMonitor(config=config)
 
         await monitor.start_socket_server()
         await monitor.close()
-        assert not (tmp_path / "copy_signals.sock").exists()
+        assert not (Path(short_dir) / "copy_signals.sock").exists()
 
 
 # ── IPC write with orjson ──────────────────────────────────────────

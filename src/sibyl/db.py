@@ -34,7 +34,8 @@ def _load_dotenv() -> dict[str, str]:
     """Read key=value pairs from .env in project root.
 
     Populates ``os.environ`` for keys not already set.  In test mode
-    (``SIBYL_TEST_MODE=1``), only ``DB_*`` keys are injected.
+    (``SIBYL_TEST_MODE=1``), no keys are injected to prevent
+    contamination of default-config tests.
     """
     env_file = Path(__file__).resolve().parents[2] / ".env"
     vals: dict[str, str] = {}
@@ -46,9 +47,7 @@ def _load_dotenv() -> dict[str, str]:
                 k, _, v = line.partition("=")
                 k, v = k.strip(), v.strip()
                 vals[k] = v
-                if k not in os.environ:
-                    if test_mode and not k.startswith("DB_"):
-                        continue
+                if k not in os.environ and not test_mode:
                     os.environ[k] = v
     return vals
 

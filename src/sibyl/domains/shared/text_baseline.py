@@ -123,4 +123,4 @@ class TextBaselineExpert:
         if total_weight <= 0:
             return 0.5
 
-        return float(np.dot(weights, outcomes) / total_weight)
+        return float(np.clip(np.dot(weights, outcomes) / total_weight, 0.0, 1.0))

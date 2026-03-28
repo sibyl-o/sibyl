@@ -5,6 +5,7 @@ All tests mock out the connection pool — no real DB connection is made.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -19,9 +20,9 @@ from sibyl.domains.mlb.db import MLBDatabase
 class TestConstruction:
     def test_default_config(self) -> None:
         db = MLBDatabase()
-        assert db._host == "localhost"
-        assert db._port == 5432
-        assert db._dbname == "sibyl"
+        assert db._host == os.environ.get("DB_HOST", "localhost")
+        assert db._port == int(os.environ.get("DB_PORT", "5432"))
+        assert db._dbname == os.environ.get("DB_NAME", "sibyl")
         assert db._pool is None
 
     def test_custom_config(self) -> None:
