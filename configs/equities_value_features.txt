@@ -1,0 +1,68 @@
+# Equities Value Investing Feature Allowlist
+# ~45 features focused on fundamental quality, valuation, and slow momentum.
+# Excludes: short-term technicals (RSI, MACD, Bollinger), news sentiment,
+# options flow, congressional signals, KOL signals.
+
+# --- Valuation (10) ---
+pe_ratio
+pe_forward
+pb_ratio
+ps_ratio
+ev_ebitda
+ev_to_revenue
+fcf_yield
+ebit_to_tev
+ebitda_to_ev
+dividend_yield
+
+# --- Quality (12) ---
+roic
+roe
+roa
+gross_margin
+operating_margin
+net_margin
+accruals_ratio
+gross_profitability
+cash_flow_quality
+piotroski_f_score
+altman_z_score
+interest_coverage
+
+# --- Leverage (3) ---
+debt_to_equity
+current_ratio
+net_debt_to_ebitda
+
+# --- Growth (6) ---
+revenue_growth_3y
+eps_growth_3y
+fcf_growth_3y
+growth_stability
+margin_expansion_rate
+earnings_growth_yoy
+
+# --- Earnings Event (4) ---
+earnings_surprise_avg
+days_since_earnings
+earnings_drift_20d
+surprise_vs_history
+
+# --- Analyst / Estimates (4) ---
+consensus_rating
+rating_change_30d
+eps_revision_trend
+estimate_dispersion
+
+# --- Sector-Relative (5) ---
+sr_pe_ratio
+sr_pb_ratio
+sr_ev_ebitda
+sr_roic
+sr_roe
+
+# --- Slow Momentum (4) ---
+ret_3m
+ret_6m
+ret_12m
+momentum_blend_3m_12m

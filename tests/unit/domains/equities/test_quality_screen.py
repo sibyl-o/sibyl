@@ -272,3 +272,191 @@ class TestScreenUniverse:
         }
         results = screen.screen_universe(ticker_fundamentals)
         assert len(results) == 3
+
+
+# ============================================================
+# Piotroski F-score with prev_fundamentals
+# ============================================================
+
+
+class TestPiotroskiWithPrevFundamentals:
+    """Tests for compute_piotroski_f and screen() when prev_fundamentals is provided."""
+
+    def test_f5_declining_debt_to_equity_awards_point(self) -> None:
+        """F5: debt_to_equity declining from prev period awards +1."""
+        cur = {"debt_to_equity": 0.5}
+        prev = {"debt_to_equity": 0.8}
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        # Only F5 should fire (no roa/fcf_yield/rev_growth)
+        assert score == 1
+
+    def test_f5_rising_debt_to_equity_no_point(self) -> None:
+        """F5: debt_to_equity rising from prev period awards nothing."""
+        cur = {"debt_to_equity": 1.0}
+        prev = {"debt_to_equity": 0.5}
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        assert score == 0
+
+    def test_f6_rising_current_ratio_awards_point(self) -> None:
+        """F6: current_ratio rising from prev period awards +1."""
+        cur = {"current_ratio": 2.0}
+        prev = {"current_ratio": 1.5}
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        assert score == 1
+
+    def test_f6_declining_current_ratio_no_point(self) -> None:
+        """F6: current_ratio declining from prev period awards nothing."""
+        cur = {"current_ratio": 1.0}
+        prev = {"current_ratio": 1.5}
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        assert score == 0
+
+    def test_f7_non_declining_revenue_per_share_awards_point(self) -> None:
+        """F7: revenue_per_share not declining awards +1."""
+        cur = {"revenue_per_share": 10.0}
+        prev = {"revenue_per_share": 9.5}
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        assert score == 1
+
+    def test_f7_equal_revenue_per_share_awards_point(self) -> None:
+        """F7: revenue_per_share equal to prev also awards +1 (>=)."""
+        cur = {"revenue_per_share": 10.0}
+        prev = {"revenue_per_share": 10.0}
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        assert score == 1
+
+    def test_f7_declining_revenue_per_share_no_point(self) -> None:
+        """F7: revenue_per_share declining awards nothing."""
+        cur = {"revenue_per_share": 8.0}
+        prev = {"revenue_per_share": 10.0}
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        assert score == 0
+
+    def test_f8_rising_gross_margin_awards_point(self) -> None:
+        """F8: gross_margin rising from prev period awards +1."""
+        cur = {"gross_margin": 0.45}
+        prev = {"gross_margin": 0.40}
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        assert score == 1
+
+    def test_f8_flat_gross_margin_no_point(self) -> None:
+        """F8: gross_margin equal to prev awards nothing (must be strictly greater)."""
+        cur = {"gross_margin": 0.40}
+        prev = {"gross_margin": 0.40}
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        assert score == 0
+
+    def test_f3_uses_direct_roa_comparison_with_prev(self) -> None:
+        """F3 with prev_fundamentals uses ROA comparison, not revenue_growth proxy."""
+        # ROA improved → F3 fires even though revenue_growth_yoy is negative
+        cur = {"roa": 0.08, "revenue_growth_yoy": -0.10}
+        prev = {"roa": 0.05}
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        # F1 (roa>0) + F3 (roa improved) = 2
+        assert score == 2
+
+    def test_f3_prev_roa_worse_no_point(self) -> None:
+        """F3 with prev_fundamentals: ROA declined awards nothing."""
+        cur = {"roa": 0.03}
+        prev = {"roa": 0.08}
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        # Only F1 (roa>0) = 1
+        assert score == 1
+
+    def test_f9_uses_asset_turnover_with_prev(self) -> None:
+        """F9 with prev_fundamentals uses asset_turnover comparison, not revenue_growth proxy."""
+        # asset_turnover improved → F9 fires even with no revenue_growth_yoy
+        cur = {"asset_turnover": 1.2}
+        prev = {"asset_turnover": 1.0}
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        # Only F9 = 1
+        assert score == 1
+
+    def test_f9_asset_turnover_declined_no_point(self) -> None:
+        """F9 with prev_fundamentals: asset_turnover declining awards nothing."""
+        cur = {"asset_turnover": 0.8}
+        prev = {"asset_turnover": 1.0}
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        assert score == 0
+
+    def test_full_9_of_9_with_prev_fundamentals(self) -> None:
+        """All 9 Piotroski criteria achievable with current + prev fundamentals."""
+        cur = {
+            "roa": 0.10,                # F1: > 0
+            "fcf_yield": 0.15,          # F2: > 0; F4: > roa
+            "debt_to_equity": 0.3,      # F5: declining
+            "current_ratio": 2.0,       # F6: rising
+            "revenue_per_share": 12.0,  # F7: not declining
+            "gross_margin": 0.50,       # F8: rising
+            "asset_turnover": 1.5,      # F9: rising
+        }
+        prev = {
+            "roa": 0.07,                # F3: cur roa > prev roa
+            "debt_to_equity": 0.5,
+            "current_ratio": 1.5,
+            "revenue_per_share": 11.0,
+            "gross_margin": 0.45,
+            "asset_turnover": 1.3,
+        }
+        score = QualityScreen.compute_piotroski_f(cur, prev_fundamentals=prev)
+        assert score == 9
+
+    def test_without_prev_fundamentals_max_is_5(self) -> None:
+        """Without prev_fundamentals, max achievable is 5 (F1-F4 + F9 proxy)."""
+        cur = {
+            "roa": 0.10,
+            "fcf_yield": 0.20,
+            "revenue_growth_yoy": 0.10,
+            # Even with debt_to_equity/current_ratio/gross_margin present,
+            # F5-F8 require prev_fundamentals to score
+            "debt_to_equity": 0.3,
+            "current_ratio": 2.0,
+            "gross_margin": 0.50,
+            "revenue_per_share": 12.0,
+            "asset_turnover": 1.5,
+        }
+        score = QualityScreen.compute_piotroski_f(cur)
+        assert score == 5
+
+    def test_screen_accepts_prev_fundamentals(self) -> None:
+        """screen() should accept and use prev_fundamentals parameter."""
+        screen = QualityScreen()
+        cur = {
+            **_passing_fundamentals(),
+            "roa": 0.10,
+            "fcf_yield": 0.15,
+            "current_ratio": 2.0,
+            "debt_to_equity": 0.3,
+            "revenue_per_share": 12.0,
+            "gross_margin": 0.50,
+            "asset_turnover": 1.5,
+        }
+        # Remove pre-computed piotroski_f so screen() computes it
+        cur.pop("piotroski_f", None)
+        prev = {
+            "roa": 0.07,
+            "debt_to_equity": 0.5,
+            "current_ratio": 1.5,
+            "revenue_per_share": 11.0,
+            "gross_margin": 0.45,
+            "asset_turnover": 1.3,
+        }
+        result = screen.screen(cur, prev_fundamentals=prev)
+        # Computed Piotroski = 9 (all criteria) → passes min_piotroski=6
+        assert result.criteria["piotroski_f"] is True
+        assert result.details["piotroski_f"] == 9.0
+
+    def test_screen_without_prev_fundamentals_computes_lower_score(self) -> None:
+        """screen() without prev_fundamentals yields lower Piotroski (max 5)."""
+        screen = QualityScreen()
+        cur = {
+            **_passing_fundamentals(),
+            "roa": 0.10,
+            "fcf_yield": 0.15,
+            "revenue_growth_yoy": 0.05,
+        }
+        cur.pop("piotroski_f", None)
+        result = screen.screen(cur)
+        # Max 5 without prev → still below default min_piotroski=6
+        assert result.details["piotroski_f"] == 5.0
+        assert result.criteria["piotroski_f"] is False

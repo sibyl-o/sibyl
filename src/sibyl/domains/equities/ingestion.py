@@ -63,6 +63,8 @@ VALID_SOURCES = frozenset(
         "events",
         "price_targets",
         "peers",
+        "grades",
+        "growth",
         # Tier 3
         "options",
         "transcripts",
@@ -295,6 +297,8 @@ class EquityIngestion:
             counts.update(await self._ingest_news(ticker_list))
             counts.update(await self._ingest_price_targets(ticker_list))
             counts.update(await self._ingest_peers(ticker_list))
+            counts.update(await self._ingest_grades(ticker_list))
+            counts.update(await self._ingest_growth(ticker_list))
             counts.update(await self._ingest_financial_scores(ticker_list))
             counts.update(await self._ingest_macro())
         else:
@@ -314,6 +318,8 @@ class EquityIngestion:
                 "congressional": lambda: self._ingest_congressional(ticker_list),
                 "price_targets": lambda: self._ingest_price_targets(ticker_list),
                 "peers": lambda: self._ingest_peers(ticker_list),
+                "grades": lambda: self._ingest_grades(ticker_list),
+                "growth": lambda: self._ingest_growth(ticker_list),
                 "financial_scores": lambda: self._ingest_financial_scores(ticker_list),
                 "macro": lambda: self._ingest_macro(),
             }
@@ -502,7 +508,7 @@ class EquityIngestion:
             "ev_to_revenue": "evRevenueTTM",
             "debt_to_equity": "totalDebtToEquity",
             "revenue_per_share": "salesPerShare",
-            "fcf_yield": "fcfMargin",  # Closest proxy
+            "fcf_yield": "fcfPerShareTTM",  # FCF/share; divide by price for yield
         }
 
         # Collect all dates from quarterly series
@@ -648,7 +654,52 @@ class EquityIngestion:
         self,
         tickers: list[str],
     ) -> dict[str, int]:
-        """Fetch news headlines + sentiment from Polygon."""
+        """Fetch news headlines + sentiment (Finnhub preferred, Polygon fallback)."""
+        finnhub_key = os.environ.get("FINNHUB_API_KEY", "")
+        if finnhub_key:
+            return await self._ingest_news_finnhub(tickers)
+        return await self._ingest_news_polygon(tickers)
+
+    async def _ingest_news_finnhub(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch news from Finnhub (60 calls/min free tier)."""
+        from sibyl.domains.equities.data.finnhub_news_fetcher import (
+            EquityFinnhubNewsFetcher,
+        )
+
+        fetcher = EquityFinnhubNewsFetcher()
+        total = 0
+        finnhub_delay = 1.1  # stay under 60/min
+
+        try:
+            for i, ticker in enumerate(tickers):
+                try:
+                    articles = await fetcher.fetch_news(ticker, limit=50, days_back=90)
+                    if articles:
+                        df = pd.DataFrame(articles)
+                        total += self._store.save_news(ticker, df)
+                    logger.info(
+                        "news [%d/%d] %s: %d articles (finnhub)",
+                        i + 1,
+                        len(tickers),
+                        ticker,
+                        len(articles),
+                    )
+                except Exception:
+                    logger.warning("news failed for %s", ticker, exc_info=True)
+                await asyncio.sleep(finnhub_delay)
+        finally:
+            await fetcher.close()
+
+        return {"news": total}
+
+    async def _ingest_news_polygon(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch news from Polygon (legacy fallback)."""
         fetcher = self._get_news_fetcher()
         total = 0
 
@@ -659,7 +710,7 @@ class EquityIngestion:
                     df = pd.DataFrame(articles)
                     total += self._store.save_news(ticker, df)
                 logger.info(
-                    "news [%d/%d] %s: %d articles",
+                    "news [%d/%d] %s: %d articles (polygon)",
                     i + 1,
                     len(tickers),
                     ticker,
@@ -938,6 +989,72 @@ class EquityIngestion:
             await asyncio.sleep(self._fmp_delay)
 
         return {"price_targets": total}
+
+    async def _ingest_grades(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch analyst upgrade/downgrade history from FMP."""
+        from sibyl.domains.equities.data.grades_fetcher import GradesFetcher
+
+        fetcher = GradesFetcher()
+        total = 0
+
+        try:
+            for i, ticker in enumerate(tickers):
+                try:
+                    grades = await fetcher.fetch_grades(ticker, limit=50)
+                    if grades:
+                        df = pd.DataFrame(grades)
+                        total += self._store.save_grades(ticker, df)
+                    logger.info(
+                        "grades [%d/%d] %s: %d records",
+                        i + 1,
+                        len(tickers),
+                        ticker,
+                        len(grades),
+                    )
+                except Exception:
+                    logger.warning("grades failed for %s", ticker, exc_info=True)
+                await asyncio.sleep(self._fmp_delay)
+        finally:
+            await fetcher.close()
+
+        return {"grades": total}
+
+    async def _ingest_growth(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch quarterly financial growth metrics from FMP."""
+        from sibyl.domains.equities.data.growth_fetcher import GrowthFetcher
+
+        fetcher = GrowthFetcher()
+        total = 0
+
+        try:
+            for i, ticker in enumerate(tickers):
+                try:
+                    growth = await fetcher.fetch_financial_growth(
+                        ticker, period="quarter", limit=20,
+                    )
+                    if growth:
+                        df = pd.DataFrame(growth)
+                        total += self._store.save_growth(ticker, df)
+                    logger.info(
+                        "growth [%d/%d] %s: %d records",
+                        i + 1,
+                        len(tickers),
+                        ticker,
+                        len(growth),
+                    )
+                except Exception:
+                    logger.warning("growth failed for %s", ticker, exc_info=True)
+                await asyncio.sleep(self._fmp_delay)
+        finally:
+            await fetcher.close()
+
+        return {"growth": total}
 
     async def _ingest_financial_scores(
         self,

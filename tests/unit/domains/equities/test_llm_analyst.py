@@ -170,7 +170,8 @@ class TestAnalystInit:
 
 class TestHeuristicAnalysis:
     @pytest.fixture
-    def analyst(self, tmp_path) -> ClaudeEquityAnalyst:
+    def analyst(self, tmp_path, monkeypatch) -> ClaudeEquityAnalyst:
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         config = ClaudeEquityAnalystConfig(
             api_key="",
             cache_config=EquityAnalysisCacheConfig(

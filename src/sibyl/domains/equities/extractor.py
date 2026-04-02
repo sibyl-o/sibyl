@@ -36,7 +36,7 @@ Feature groups:
     - Financial Scores (4): Altman Z, Piotroski F, interest coverage
     - FMP Technical (3): ADX, CCI, sector perf relative
 
-Total: ~177 features
+Total: 265 features
 """
 
 from __future__ import annotations
@@ -87,6 +87,7 @@ class EquitiesFeatureExtractor:
         options_iv_features: dict | None = None,
         filings_data: pd.DataFrame | None = None,
         kol_signals: dict[str, float] | None = None,
+        fundamentals_history: list[dict] | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -158,6 +159,7 @@ class EquitiesFeatureExtractor:
         features.update(self._growth_features(growth_signals))
         features.update(self._peer_features(peer_signals))
         features.update(self._filing_features(filings_data, as_of))
+        features.update(self._valuation_history_features(fundamentals_history))
 
         # Final pass: Interactions (v6)
         features.update(self._interaction_features(features))
@@ -447,6 +449,18 @@ class EquitiesFeatureExtractor:
             "revision_breadth",
             "revision_magnitude",
             "eps_revision_trend",
+            # --- Earnings Event (4) ---
+            "days_since_earnings",
+            "earnings_drift_5d",
+            "earnings_drift_20d",
+            "surprise_vs_history",
+            # --- Valuation vs History (6) ---
+            "pe_vs_5y_avg",
+            "pb_vs_5y_avg",
+            "fcf_yield_vs_5y_avg",
+            "ev_ebitda_vs_5y_avg",
+            "margin_mean_reversion",
+            "roic_stability",
             # --- Grades (3) ---
             "consensus_rating",
             "rating_change_30d",
@@ -473,13 +487,14 @@ class EquitiesFeatureExtractor:
             "sr_debt_to_equity",
             "sr_revenue_growth_yoy",
             "sr_ret_3m",
-            # --- Interaction Signals (6) ---
+            # --- Interaction Signals (7) ---
             "quality_momentum_interaction",
             "growth_momentum_interaction",
             "momentum_vix_interaction",
             "value_yield_interaction",
             "quality_spread_interaction",
             "leverage_rate_interaction",
+            "news_sentiment_earnings_proximity",
             # --- Regime (5) ---
             "regime_state",
             "regime_prob_bull",
@@ -1028,6 +1043,22 @@ class EquitiesFeatureExtractor:
 
                     if recent:
                         out["revenue_beat_rate"] = beat_count / len(recent)
+
+            # --- Earnings event features ---
+            # These come from EarningsFetcher.compute_earnings_event_signals(),
+            # merged into the fundamentals dict by the trainer.
+            for event_key in (
+                "days_since_earnings",
+                "earnings_drift_5d",
+                "earnings_drift_20d",
+                "surprise_vs_history",
+            ):
+                val = fundamentals.get(event_key)
+                if val is not None:
+                    try:
+                        out[event_key] = float(val)
+                    except (ValueError, TypeError):
+                        pass
 
             # Margin expansion: operating margin change QoQ
             margin_change = fundamentals.get("margin_expansion")
@@ -2315,7 +2346,87 @@ class EquitiesFeatureExtractor:
             }
 
     # ================================================================== #
-    #  Category 19: Interaction Features (6)                             #
+    #  Category 19a: Valuation vs History Features (6)                   #
+    # ================================================================== #
+
+    @staticmethod
+    def _valuation_history_features(
+        fundamentals_history: list[dict] | None,
+    ) -> dict[str, float]:
+        """Compare current valuation/quality vs own multi-year history.
+
+        Features like pe_vs_5y_avg < 1.0 indicate cheapness relative to
+        the stock's own history — a core value investing signal.
+        """
+        nan = float("nan")
+        out = {
+            "pe_vs_5y_avg": nan,
+            "pb_vs_5y_avg": nan,
+            "fcf_yield_vs_5y_avg": nan,
+            "ev_ebitda_vs_5y_avg": nan,
+            "margin_mean_reversion": nan,
+            "roic_stability": nan,
+        }
+
+        if not fundamentals_history or len(fundamentals_history) < 2:
+            return out
+
+        # Keys where zero is meaningless (ratios with price in denominator)
+        _EXCLUDE_ZERO = {"pe", "pb", "ev_ebitda", "ev_to_revenue", "ps"}
+
+        def _series(key: str) -> list[float]:
+            vals = []
+            exclude_zero = key in _EXCLUDE_ZERO
+            for row in fundamentals_history:
+                v = row.get(key)
+                if v is not None:
+                    try:
+                        f = float(v)
+                        if np.isnan(f):
+                            continue
+                        if exclude_zero and f == 0:
+                            continue
+                        vals.append(f)
+                    except (ValueError, TypeError):
+                        pass
+            return vals
+
+        def _ratio_vs_avg(key: str, feat_name: str) -> None:
+            vals = _series(key)
+            if len(vals) >= 4:  # need at least 4 quarters
+                current = vals[-1]
+                avg = float(np.mean(vals))
+                if avg != 0:
+                    out[feat_name] = current / avg
+
+        _ratio_vs_avg("pe", "pe_vs_5y_avg")
+        _ratio_vs_avg("pb", "pb_vs_5y_avg")
+        _ratio_vs_avg("ev_ebitda", "ev_ebitda_vs_5y_avg")
+
+        # FCF yield: higher is better, so ratio > 1.0 = cheap
+        _ratio_vs_avg("fcf_yield", "fcf_yield_vs_5y_avg")
+
+        # Margin mean reversion: z-score of current vs history
+        margins = _series("operating_margin")
+        if len(margins) >= 4:
+            current = margins[-1]
+            trail = margins[:-1]
+            trail_mean = float(np.mean(trail))
+            trail_std = float(np.std(trail, ddof=1)) if len(trail) > 1 else 1.0
+            if trail_std > 0:
+                out["margin_mean_reversion"] = (current - trail_mean) / trail_std
+
+        # ROIC stability: CV = std/mean (lower = stronger moat)
+        roic_vals = _series("roic")
+        if len(roic_vals) >= 4:
+            mean_roic = float(np.mean(roic_vals))
+            if mean_roic > 0:
+                out["roic_stability"] = float(np.std(roic_vals, ddof=1)) / mean_roic
+
+        return out
+
+    # ================================================================== #
+    #  Category 20: Interaction Features (7)                             #
     # ================================================================== #
 
     def _interaction_features(self, features: dict[str, float]) -> dict[str, float]:
@@ -2370,6 +2481,16 @@ class EquitiesFeatureExtractor:
         if not np.isnan(dte) and not np.isnan(rate_mom):
             lev_rate = dte * rate_mom
 
+        # 7. News sentiment × earnings proximity
+        # Pre-earnings sentiment predicts post-earnings drift direction
+        news_sent = features.get("news_sentiment_avg_30d", NAN)
+        days_earn = features.get("days_since_earnings", NAN)
+        news_pre_earn = NAN
+        if not np.isnan(news_sent) and not np.isnan(days_earn):
+            # Decays with distance from earnings: strong when < 5 days
+            proximity = max(0.0, 1.0 - days_earn / 30.0)
+            news_pre_earn = news_sent * proximity
+
         return {
             "quality_momentum_interaction": qual_mom,
             "growth_momentum_interaction": growth_mom,
@@ -2377,6 +2498,7 @@ class EquitiesFeatureExtractor:
             "value_yield_interaction": val_yc,
             "quality_spread_interaction": qual_spread,
             "leverage_rate_interaction": lev_rate,
+            "news_sentiment_earnings_proximity": news_pre_earn,
         }
 
     # ================================================================== #

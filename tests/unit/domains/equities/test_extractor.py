@@ -53,7 +53,7 @@ class TestFeatureNames:
 
     def test_feature_names_count(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
-        assert len(names) == 254
+        assert len(names) == 265
 
     def test_feature_names_are_strings(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
@@ -71,7 +71,7 @@ class TestEmptyFeatures:
 
     def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor._empty_features()
-        assert len(features) == 254
+        assert len(features) == 265
 
 
 # ------------------------------------------------------------------ #
@@ -82,7 +82,7 @@ class TestEmptyFeatures:
 class TestExtractNoData:
     def test_no_args_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor.extract()
-        assert len(features) == 254
+        assert len(features) == 265
         assert all(np.isnan(v) for v in features.values())
 
     def test_none_prices_all_nan_technical(self, extractor: EquitiesFeatureExtractor) -> None:
@@ -966,7 +966,7 @@ class TestPriceTargetFeatures:
 class TestInteractionFeatures:
     def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor._interaction_features({})
-        assert len(features) == 6
+        assert len(features) == 7
 
     def test_all_nan_when_missing(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor._interaction_features({})
@@ -1076,3 +1076,114 @@ class TestFundamentalSnakeCaseKeys:
         assert features["earnings_surprise_avg"] == 0.05
         assert features["earnings_surprise_streak"] == 3.0
         assert features["revenue_beat_rate"] == 0.75
+
+
+# ------------------------------------------------------------------ #
+#  Valuation history features                                         #
+# ------------------------------------------------------------------ #
+
+
+class TestValuationHistoryFeatures:
+    def test_none_input_all_nan(self) -> None:
+        result = EquitiesFeatureExtractor._valuation_history_features(None)
+        for key, val in result.items():
+            assert np.isnan(val), f"{key} should be NaN for None input"
+
+    def test_less_than_2_records_all_nan(self) -> None:
+        result = EquitiesFeatureExtractor._valuation_history_features(
+            [{"pe": 20.0, "pb": 3.0}]
+        )
+        for key, val in result.items():
+            assert np.isnan(val), f"{key} should be NaN with only 1 record"
+
+    def test_pe_vs_5y_avg_computed(self) -> None:
+        """4+ records with valid PE computes pe_vs_5y_avg = current / mean."""
+        history = [
+            {"pe": 10.0},
+            {"pe": 20.0},
+            {"pe": 30.0},
+            {"pe": 40.0},
+        ]
+        result = EquitiesFeatureExtractor._valuation_history_features(history)
+        # mean = (10 + 20 + 30 + 40) / 4 = 25.0, current = 40.0
+        expected = 40.0 / 25.0
+        assert abs(result["pe_vs_5y_avg"] - expected) < 1e-10
+
+    def test_fcf_yield_zero_preserved(self) -> None:
+        """FCF yield is NOT in _EXCLUDE_ZERO, so zero values are preserved."""
+        history = [
+            {"fcf_yield": 0.0},
+            {"fcf_yield": 0.0},
+            {"fcf_yield": 0.04},
+            {"fcf_yield": 0.06},
+        ]
+        result = EquitiesFeatureExtractor._valuation_history_features(history)
+        # mean = (0.0 + 0.0 + 0.04 + 0.06) / 4 = 0.025, current = 0.06
+        expected = 0.06 / 0.025
+        assert abs(result["fcf_yield_vs_5y_avg"] - expected) < 1e-10
+
+    def test_margin_mean_reversion_is_zscore(self) -> None:
+        """margin_mean_reversion = (current - trail_mean) / trail_std."""
+        history = [
+            {"operating_margin": 0.10},
+            {"operating_margin": 0.20},
+            {"operating_margin": 0.30},
+            {"operating_margin": 0.40},
+            {"operating_margin": 0.50},
+        ]
+        result = EquitiesFeatureExtractor._valuation_history_features(history)
+        # trail = [0.10, 0.20, 0.30, 0.40], current = 0.50
+        trail = [0.10, 0.20, 0.30, 0.40]
+        trail_mean = float(np.mean(trail))
+        trail_std = float(np.std(trail, ddof=1))
+        expected = (0.50 - trail_mean) / trail_std
+        assert abs(result["margin_mean_reversion"] - expected) < 1e-10
+
+    def test_roic_stability_is_cv(self) -> None:
+        """roic_stability = std(roic, ddof=1) / mean(roic) (coefficient of variation)."""
+        history = [
+            {"roic": 0.10},
+            {"roic": 0.12},
+            {"roic": 0.14},
+            {"roic": 0.16},
+        ]
+        result = EquitiesFeatureExtractor._valuation_history_features(history)
+        vals = [0.10, 0.12, 0.14, 0.16]
+        expected = float(np.std(vals, ddof=1)) / float(np.mean(vals))
+        assert abs(result["roic_stability"] - expected) < 1e-10
+
+    def test_less_than_4_valid_for_metric_returns_nan(self) -> None:
+        """If a specific metric has < 4 valid values, that feature is NaN."""
+        # PE has zeros excluded, so only 2 valid values here (zero excluded for pe)
+        history = [
+            {"pe": 0.0, "operating_margin": 0.30},
+            {"pe": 0.0, "operating_margin": 0.35},
+            {"pe": 15.0, "operating_margin": 0.32},
+            {"pe": 20.0, "operating_margin": 0.28},
+        ]
+        result = EquitiesFeatureExtractor._valuation_history_features(history)
+        # PE: only 2 non-zero values -> NaN
+        assert np.isnan(result["pe_vs_5y_avg"])
+        # operating_margin: 4 valid values -> should be computed
+        assert not np.isnan(result["margin_mean_reversion"])
+
+    def test_empty_list_all_nan(self) -> None:
+        result = EquitiesFeatureExtractor._valuation_history_features([])
+        for key, val in result.items():
+            assert np.isnan(val), f"{key} should be NaN for empty list"
+
+    def test_pe_zero_excluded(self) -> None:
+        """PE is in _EXCLUDE_ZERO, so zero PE values are dropped."""
+        history = [
+            {"pe": 0.0},
+            {"pe": 0.0},
+            {"pe": 0.0},
+            {"pe": 10.0},
+            {"pe": 20.0},
+            {"pe": 30.0},
+            {"pe": 40.0},
+        ]
+        result = EquitiesFeatureExtractor._valuation_history_features(history)
+        # Only 4 non-zero: [10, 20, 30, 40], mean=25, current=40
+        expected = 40.0 / 25.0
+        assert abs(result["pe_vs_5y_avg"] - expected) < 1e-10

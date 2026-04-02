@@ -6,6 +6,7 @@ Usage:
     fetcher = EarningsFetcher()
     history = await fetcher.fetch_earnings_history("AAPL")
     signals = EarningsFetcher.compute_earnings_signals(history)
+    event_signals = EarningsFetcher.compute_earnings_event_signals(history, prices_df, as_of)
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ import os
 from datetime import date, timedelta
 
 import httpx
+import numpy as np
+import pandas as pd
 
 logger = logging.getLogger(__name__)
 
@@ -222,3 +225,84 @@ class EarningsFetcher:
             "revenue_beat_rate": revenue_beat_rate,
             "last_surprise_magnitude": last_magnitude,
         }
+
+    @staticmethod
+    def compute_earnings_event_signals(
+        history: list[dict],
+        prices: pd.DataFrame,
+        as_of: date | pd.Timestamp | None = None,
+    ) -> dict[str, float]:
+        """Compute event-driven earnings features using prices around earnings dates.
+
+        Args:
+            history: Earnings records (most-recent first) with 'date' and 'surprise_pct'.
+            prices: OHLCV DataFrame with 'date' and 'close' columns.
+            as_of: Point-in-time date for computing days_since_earnings.
+
+        Returns:
+            Dict with keys: days_since_earnings, earnings_drift_5d,
+            earnings_drift_20d, surprise_vs_history.
+        """
+        nan = float("nan")
+        defaults = {
+            "days_since_earnings": nan,
+            "earnings_drift_5d": nan,
+            "earnings_drift_20d": nan,
+            "surprise_vs_history": nan,
+        }
+
+        if not history or prices.empty:
+            return defaults
+
+        # Build date-indexed close series
+        p = prices.copy()
+        p["date"] = pd.to_datetime(p["date"])
+        p = p.sort_values("date").set_index("date")["close"]
+
+        # Parse earnings dates
+        earn_dates = []
+        for e in history:
+            d = e.get("date")
+            if d:
+                try:
+                    earn_dates.append(pd.Timestamp(d))
+                except (ValueError, TypeError):
+                    continue
+        if not earn_dates:
+            return defaults
+
+        earn_dates.sort(reverse=True)  # most recent first
+        last_earn = earn_dates[0]
+
+        out = dict(defaults)
+
+        # days_since_earnings: count trading days between last earnings and as_of
+        if as_of is not None:
+            as_of_ts = pd.Timestamp(as_of)
+            trading_days = p.index[(p.index > last_earn) & (p.index <= as_of_ts)]
+            out["days_since_earnings"] = float(len(trading_days))
+
+        # earnings_drift_Nd: N-day return after the most recent earnings date
+        post_prices = p[p.index >= last_earn]
+        if len(post_prices) >= 2:
+            base_price = post_prices.iloc[0]
+            if len(post_prices) > 5:
+                out["earnings_drift_5d"] = float(post_prices.iloc[5] / base_price - 1.0)
+            if len(post_prices) > 20:
+                out["earnings_drift_20d"] = float(post_prices.iloc[20] / base_price - 1.0)
+
+        # surprise_vs_history: z-score of latest surprise vs trailing quarters
+        surprises = [
+            e.get("surprise_pct", 0.0)
+            for e in history
+            if e.get("surprise_pct") is not None
+        ]
+        if len(surprises) >= 2:
+            latest = surprises[0]
+            trailing = surprises[1:]
+            trail_mean = float(np.mean(trailing))
+            trail_std = float(np.std(trailing, ddof=1)) if len(trailing) > 1 else 1.0
+            if trail_std > 0:
+                out["surprise_vs_history"] = (latest - trail_mean) / trail_std
+
+        return out

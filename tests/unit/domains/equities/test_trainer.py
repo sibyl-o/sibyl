@@ -736,3 +736,56 @@ class TestRegimeWeights:
         """Default regime_weight_alpha is 0.0 (disabled)."""
         cfg = EquitiesTrainerConfig()
         assert cfg.regime_weight_alpha == 0.0
+
+
+# ------------------------------------------------------------------ #
+#  value_preset classmethod                                           #
+# ------------------------------------------------------------------ #
+
+
+class TestValuePreset:
+    """Tests for EquitiesTrainerConfig.value_preset()."""
+
+    def test_returns_correct_defaults(self) -> None:
+        """value_preset() returns 126-day horizon, cross_sectional mode, max_depth=4."""
+        cfg = EquitiesTrainerConfig.value_preset()
+        assert cfg.target_horizon_days == 126
+        assert cfg.mode == "cross_sectional"
+        assert cfg.xgb_params["max_depth"] == 4
+
+    def test_other_preset_defaults(self) -> None:
+        """Verify additional preset defaults beyond the core three."""
+        cfg = EquitiesTrainerConfig.value_preset()
+        assert cfg.sample_frequency_days == 21
+        assert cfg.sector_neutral is True
+        assert cfg.vol_adjust is True
+        assert cfg.train_years == 2
+        assert cfg.val_years == 1
+        assert cfg.test_months == 6
+        assert cfg.n_estimators == 500
+        assert cfg.early_stopping_rounds == 50
+        assert cfg.xgb_params["learning_rate"] == pytest.approx(0.03)
+        assert cfg.xgb_params["subsample"] == pytest.approx(0.7)
+        assert cfg.xgb_params["reg_lambda"] == pytest.approx(2.0)
+        assert cfg.xgb_params["min_child_weight"] == 20
+
+    def test_overrides_are_respected(self) -> None:
+        """Passing overrides should replace preset defaults."""
+        cfg = EquitiesTrainerConfig.value_preset(output_dir="custom")
+        assert cfg.output_dir == "custom"
+
+    def test_override_does_not_affect_other_defaults(self) -> None:
+        """An override for one field should not change other preset values."""
+        cfg = EquitiesTrainerConfig.value_preset(output_dir="custom")
+        assert cfg.target_horizon_days == 126
+        assert cfg.mode == "cross_sectional"
+
+    def test_default_sample_weight_halflife_days(self) -> None:
+        """value_preset uses 365-day halflife (long-term value orientation)."""
+        cfg = EquitiesTrainerConfig.value_preset()
+        assert cfg.sample_weight_halflife_days == 365
+
+    def test_returns_equities_trainer_config_instance(self) -> None:
+        """value_preset() returns an EquitiesTrainerConfig, not a plain dict."""
+        cfg = EquitiesTrainerConfig.value_preset()
+        assert isinstance(cfg, EquitiesTrainerConfig)

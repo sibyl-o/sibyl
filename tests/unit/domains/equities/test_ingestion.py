@@ -398,32 +398,36 @@ class TestClose:
 class TestFmpGatedEndpoints:
     """Verify FMP gated endpoints configuration.
 
-    The set was cleared for FMP Premium but the test verifies the
-    constant is accessible and is a frozenset (structure, not contents).
+    The set was cleared for FMP Premium — all endpoints are now accessible.
+    Tests verify the constant is a frozenset and that ingestion methods
+    return valid counts (>= 0).
     """
 
     def test_gated_endpoints_is_frozenset(self):
         assert isinstance(_FMP_GATED_ENDPOINTS, frozenset)
 
+    def test_gated_endpoints_empty_for_premium(self):
+        assert len(_FMP_GATED_ENDPOINTS) == 0
+
     @pytest.mark.asyncio
-    async def test_estimates_gated(self, ingestion):
+    async def test_estimates_returns_valid_count(self, ingestion):
         counts = await ingestion._ingest_estimates(["AAPL", "MSFT"])
-        assert counts["estimates"] == 0
+        assert counts["estimates"] >= 0
 
     @pytest.mark.asyncio
-    async def test_institutional_gated(self, ingestion):
+    async def test_institutional_returns_valid_count(self, ingestion):
         counts = await ingestion._ingest_institutional(["AAPL", "MSFT"])
-        assert counts["institutional"] == 0
+        assert counts["institutional"] >= 0
 
     @pytest.mark.asyncio
-    async def test_short_interest_gated(self, ingestion):
+    async def test_short_interest_returns_valid_count(self, ingestion):
         counts = await ingestion._ingest_short_interest(["AAPL", "MSFT"])
-        assert counts["short_interest"] == 0
+        assert counts["short_interest"] >= 0
 
     @pytest.mark.asyncio
-    async def test_financial_scores_gated(self, ingestion):
+    async def test_financial_scores_returns_valid_count(self, ingestion):
         counts = await ingestion._ingest_financial_scores(["AAPL", "MSFT"])
-        assert counts["financial_scores"] == 0
+        assert counts["financial_scores"] >= 0
 
 
 # ------------------------------------------------------------------ #

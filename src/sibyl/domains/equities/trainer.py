@@ -75,6 +75,38 @@ class EquitiesTrainerConfig:
         }
     )
 
+    @classmethod
+    def value_preset(cls, **overrides: Any) -> "EquitiesTrainerConfig":
+        """Config preset for buy-and-hold value investing.
+
+        126-day horizon (6 months), shallower trees, slower learning,
+        and heavier regularization suited to fundamental value signals.
+        """
+        defaults = {
+            "mode": "cross_sectional",
+            "target_horizon_days": 126,
+            "sample_frequency_days": 21,
+            "sample_weight_halflife_days": 365,
+            "sector_neutral": True,
+            "vol_adjust": True,
+            "train_years": 2,
+            "val_years": 1,
+            "test_months": 6,
+            "n_estimators": 500,
+            "early_stopping_rounds": 50,
+            "xgb_params": {
+                "max_depth": 4,
+                "learning_rate": 0.03,
+                "subsample": 0.7,
+                "colsample_bytree": 0.7,
+                "reg_alpha": 0.3,
+                "reg_lambda": 2.0,
+                "min_child_weight": 20,
+            },
+        }
+        defaults.update(overrides)
+        return cls(**defaults)
+
 
 class EquitiesModelTrainer:
     """Train XGBoost model for stock outperformance prediction.
@@ -298,13 +330,13 @@ class EquitiesModelTrainer:
 
         if is_lambdarank and is_cross_sectional:
             logger.info("Step 6/8: Training LightGBM LambdaRank (NDCG)...")
-            model = self._train_lambdarank(  # type: ignore[call-arg]
+            model = self._train_lambdarank(
                 X_train,
                 y_train,
                 X_val_es,
                 y_val_es,
                 sample_weights,
-                list(feature_names),  # type: ignore[arg-type]
+                list(feature_names),
             )
         else:
             params = {
@@ -380,9 +412,10 @@ class EquitiesModelTrainer:
         if is_cross_sectional:
             logger.info(
                 "Training complete (cross-sectional): Rank IC=%.4f, "
-                "IC IR=%.2f, L/S=%.4f, %d features, saved to %s",
+                "IC IR=%.2f, NDCG=%.4f, L/S=%.4f, %d features, saved to %s",
                 metrics.get("rank_ic", 0.0),
                 metrics.get("rank_ic_ir", 0.0),
+                metrics.get("ndcg", 0.0),
                 metrics.get("long_short_return", 0.0),
                 len(feature_names),
                 self.output_dir,
@@ -705,6 +738,13 @@ class EquitiesModelTrainer:
                     fund_pit.sort_values("date").iloc[-1].to_dict() if not fund_pit.empty else None
                 )
 
+                # Fundamentals history for valuation-vs-history features
+                fund_history = (
+                    fund_pit.sort_values("date").to_dict("records")
+                    if not fund_pit.empty and len(fund_pit) >= 2
+                    else None
+                )
+
                 # Merge earnings signals into the fundamentals dict
                 if fund_dict is not None and not _earn_pit.empty:
                     from sibyl.domains.equities.data.earnings_fetcher import (
@@ -717,6 +757,14 @@ class EquitiesModelTrainer:
                     fund_dict["earnings_surprise_avg"] = earn_signals["avg_surprise_pct"]
                     fund_dict["earnings_surprise_streak"] = earn_signals["surprise_streak"]
                     fund_dict["revenue_beat_rate"] = earn_signals["revenue_beat_rate"]
+
+                    # Event-driven earnings features (drift, recency, z-score)
+                    event_signals = EarningsFetcher.compute_earnings_event_signals(
+                        _earn_pit.to_dict("records"),
+                        prices_pit,
+                        as_of=dt,
+                    )
+                    fund_dict.update(event_signals)
 
                 # Peer signals (v6)
                 peer_signals = None
@@ -785,6 +833,7 @@ class EquitiesModelTrainer:
                         growth_signals=growth_signals,
                         peer_signals=peer_signals,
                         regime_features=regime_feats,
+                        fundamentals_history=fund_history,
                     )
                 except Exception:
                     logger.debug(
@@ -1119,7 +1168,6 @@ class EquitiesModelTrainer:
         )
         return multipliers
 
-    @staticmethod
     def _train_lambdarank(
         self,
         X_train: pd.DataFrame,
@@ -1139,6 +1187,18 @@ class EquitiesModelTrainer:
         import lightgbm as lgb
 
         cfg = self.config
+
+        # Sort by date so query groups are contiguous (LightGBM requirement).
+        # Capture sort permutation for sample_weights (numpy array, not indexed).
+        sort_order = X_train.index.sortlevel("date")[1]
+        X_train = X_train.iloc[sort_order]
+        y_train = y_train.iloc[sort_order]
+        if sample_weights is not None:
+            sample_weights = sample_weights[sort_order]
+
+        val_sort = X_val_es.index.sortlevel("date")[1]
+        X_val_es = X_val_es.iloc[val_sort]
+        y_val_es = y_val_es.iloc[val_sort]
 
         # Build query groups: count of samples per date
         train_dates = X_train.index.get_level_values("date")
@@ -1300,10 +1360,25 @@ class EquitiesModelTrainer:
 
         ic_result = compute_rank_ic(predicted, actual, dates)
 
+        # NDCG: convert actual percentile ranks to relevance labels (0-4)
+        # and compute NDCG per date, then average
+        from sklearn.metrics import ndcg_score as _ndcg_score
+
+        unique_dates = np.unique(dates)
+        ndcg_scores = []
+        for d in unique_dates:
+            mask = dates == d
+            if mask.sum() < 2:
+                continue
+            p, a = predicted[mask], actual[mask]
+            ndcg_scores.append(float(_ndcg_score([a], [p])))
+        avg_ndcg = float(np.mean(ndcg_scores)) if ndcg_scores else 0.0
+
         metrics: dict[str, Any] = {
             "rank_ic": ic_result.rank_ic,
             "rank_ic_std": ic_result.rank_ic_std,
             "rank_ic_ir": ic_result.rank_ic_ir,
+            "ndcg": avg_ndcg,
             "n_periods": ic_result.n_periods,
             "hit_rate": ic_result.hit_rate,
             "long_short_return": ic_result.long_short_return,
@@ -1317,10 +1392,11 @@ class EquitiesModelTrainer:
 
         logger.info(
             "Cross-sectional eval: Rank IC=%.4f (std=%.4f), IR=%.2f, "
-            "hit=%.1f%%, L/S=%.4f, mono=%.2f, %d periods",
+            "NDCG=%.4f, hit=%.1f%%, L/S=%.4f, mono=%.2f, %d periods",
             ic_result.rank_ic,
             ic_result.rank_ic_std,
             ic_result.rank_ic_ir,
+            avg_ndcg,
             ic_result.hit_rate * 100,
             ic_result.long_short_return,
             ic_result.monotonicity,
@@ -1379,8 +1455,13 @@ class EquitiesModelTrainer:
         """Save all model artifacts to output directory."""
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
-        # Model
-        classifier.save_model(str(self.output_dir / "model.json"))
+        # Model — LightGBM and XGBoost have different save APIs
+        if hasattr(classifier, "booster_"):
+            # LightGBM LGBMRanker
+            classifier.booster_.save_model(str(self.output_dir / "model.json"))
+        else:
+            # XGBoost
+            classifier.save_model(str(self.output_dir / "model.json"))
 
         # Feature names
         with open(self.output_dir / "feature_names.json", "w") as f:

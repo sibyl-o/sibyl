@@ -45,7 +45,7 @@ class TestFetchFinancialGrowth:
 
     @pytest.mark.asyncio
     async def test_fetch_empty_response(self, fetcher):
-        mock_resp = AsyncMock()
+        mock_resp = MagicMock()
         mock_resp.json.return_value = []
         mock_resp.raise_for_status = lambda: None
         fetcher._client = AsyncMock()

@@ -160,6 +160,7 @@ class QualityScreen:
         self,
         fundamentals: dict,
         sector_median_pe: float | None = None,
+        prev_fundamentals: dict | None = None,
     ) -> QualityResult:
         """Screen a single ticker against all quality criteria.
 
@@ -195,7 +196,9 @@ class QualityScreen:
         # --- 2. Piotroski F-score ---
         pf_raw = _get(fundamentals, "piotroski_f")
         if math.isnan(pf_raw):
-            pf_raw = float(self.compute_piotroski_f(fundamentals))
+            pf_raw = float(
+                self.compute_piotroski_f(fundamentals, prev_fundamentals)
+            )
         details["piotroski_f"] = pf_raw
         criteria["piotroski_f"] = not math.isnan(pf_raw) and int(pf_raw) >= cfg.min_piotroski
 
@@ -292,36 +295,35 @@ class QualityScreen:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def compute_piotroski_f(fundamentals: dict) -> int:
+    def compute_piotroski_f(
+        fundamentals: dict,
+        prev_fundamentals: dict | None = None,
+    ) -> int:
         """Compute a Piotroski F-score from available fundamental data.
 
-        Implements all nine Piotroski (2000) criteria using available proxies.
-        Criteria that cannot be computed due to missing data default to 0
-        (conservative).
+        Implements all nine Piotroski (2000) criteria.  When ``prev_fundamentals``
+        is provided (prior quarter), criteria F5-F8 can be evaluated directly
+        instead of defaulting to 0.
 
-        Criteria and proxies used:
+        Criteria:
+            Profitability (F1-F4):
+                F1. ROA > 0
+                F2. Operating cash flow > 0 (proxy: fcf_yield > 0)
+                F3. Delta ROA > 0 (proxy: revenue_growth_yoy > 0)
+                F4. Cash flow > ROA (proxy: fcf_yield > roa)
 
-            Profitability signals (F1-F4):
-                F1. ROA > 0               → ``roa`` > 0
-                F2. Operating cash flow > 0 → ``fcf_yield`` > 0 (proxy)
-                F3. Delta ROA > 0         → ``revenue_growth_yoy`` > 0 (proxy)
-                F4. Cash flow > ROA       → ``fcf_yield`` > ``roa`` (proxy)
+            Leverage / liquidity (F5-F6):
+                F5. Delta leverage < 0 (debt_to_equity declining)
+                F6. Delta current ratio > 0
 
-            Leverage / liquidity signals (F5-F6):
-                F5. Delta leverage < 0    → unavailable; default 0
-                F6. Delta current ratio > 0 → unavailable; default 0
-
-            Efficiency signals (F7-F9):
-                F7. No new shares         → unavailable; default 0 (conservative)
-                F8. Delta gross margin > 0 → unavailable (point-in-time only)
-                F9. Delta asset turnover > 0 → ``revenue_growth_yoy`` > 0
-                    (proxy; same as F3)
-
-        The score ranges from 0 (weakest) to 9 (strongest).
+            Efficiency (F7-F9):
+                F7. No new shares (revenue_per_share not declining while revenue grows)
+                F8. Delta gross margin > 0
+                F9. Delta asset turnover > 0 (proxy: revenue_growth_yoy > 0)
 
         Args:
-            fundamentals: Dict of fundamental metrics (same key conventions
-                as ``screen()``).
+            fundamentals: Dict of current-period metrics.
+            prev_fundamentals: Dict of prior-period metrics (optional).
 
         Returns:
             Integer Piotroski F-score in [0, 9].
@@ -340,28 +342,52 @@ class QualityScreen:
         if not math.isnan(fcf_yield) and fcf_yield > 0:
             score += 1
 
-        # F3: Delta ROA > 0 (proxy: positive revenue growth)
-        if not math.isnan(rev_growth) and rev_growth > 0:
+        # F3: Delta ROA > 0 (use prior-period if available, else proxy)
+        if prev_fundamentals is not None:
+            roa_prev = _get(prev_fundamentals, "roa")
+            if not math.isnan(roa) and not math.isnan(roa_prev) and roa > roa_prev:
+                score += 1
+        elif not math.isnan(rev_growth) and rev_growth > 0:
             score += 1
 
         # F4: Cash flow > ROA (proxy: fcf_yield > roa)
         if not math.isnan(fcf_yield) and not math.isnan(roa) and fcf_yield > roa:
             score += 1
 
-        # F5: Delta leverage < 0 — unavailable without prior-period data
-        # score += 0
+        # F5-F8: require prior-period comparison
+        if prev_fundamentals is not None:
+            # F5: Delta leverage < 0 (debt_to_equity declining)
+            dte_cur = _get(fundamentals, "debt_to_equity")
+            dte_prev = _get(prev_fundamentals, "debt_to_equity")
+            if not math.isnan(dte_cur) and not math.isnan(dte_prev) and dte_cur < dte_prev:
+                score += 1
 
-        # F6: Delta current ratio > 0 — unavailable without prior-period data
-        # score += 0
+            # F6: Delta current ratio > 0
+            cr_cur = _get(fundamentals, "current_ratio")
+            cr_prev = _get(prev_fundamentals, "current_ratio")
+            if not math.isnan(cr_cur) and not math.isnan(cr_prev) and cr_cur > cr_prev:
+                score += 1
 
-        # F7: No new shares issued — unavailable; default 0 (conservative)
-        # score += 0
+            # F7: No new shares issued (revenue_per_share not declining
+            # while revenue grows — dilution indicator)
+            rps_cur = _get(fundamentals, "revenue_per_share")
+            rps_prev = _get(prev_fundamentals, "revenue_per_share")
+            if not math.isnan(rps_cur) and not math.isnan(rps_prev) and rps_cur >= rps_prev:
+                score += 1
 
-        # F8: Delta gross margin > 0 — unavailable (single point-in-time)
-        # score += 0
+            # F8: Delta gross margin > 0
+            gm_cur = _get(fundamentals, "gross_margin")
+            gm_prev = _get(prev_fundamentals, "gross_margin")
+            if not math.isnan(gm_cur) and not math.isnan(gm_prev) and gm_cur > gm_prev:
+                score += 1
 
-        # F9: Delta asset turnover > 0 (proxy: positive revenue growth)
-        if not math.isnan(rev_growth) and rev_growth > 0:
+        # F9: Delta asset turnover > 0 (prior-period if available, else proxy)
+        if prev_fundamentals is not None:
+            at_cur = _get(fundamentals, "asset_turnover")
+            at_prev = _get(prev_fundamentals, "asset_turnover")
+            if not math.isnan(at_cur) and not math.isnan(at_prev) and at_cur > at_prev:
+                score += 1
+        elif not math.isnan(rev_growth) and rev_growth > 0:
             score += 1
 
         return score
