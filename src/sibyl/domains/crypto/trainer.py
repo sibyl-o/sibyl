@@ -341,6 +341,32 @@ class CryptoModelTrainer:
                 float(y_train.mean()),
                 float(y_val_es.mean()),
             )
+        elif target_mode == "directional":
+            # Predict direction: did price go up over N days?
+            # Label is already binary (1 = above strike), but for directional
+            # we collapse to ATM only: strike ≈ spot, so label = (return > 0).
+            # Drop contract-specific features that encode strike/expiry info
+            # (moneyness, norm_distance, tte_days, iv_rv_gap) — the model
+            # should predict direction from market state only, not option params.
+            _contract_features = {"moneyness", "norm_distance", "tte_days", "iv_rv_gap"}
+            _drop = [f for f in feature_cols if f in _contract_features]
+            if _drop:
+                feature_cols = [f for f in feature_cols if f not in _contract_features]
+                train_df = train_df.drop(columns=_drop, errors="ignore")
+                val_es_df = val_es_df.drop(columns=_drop, errors="ignore")
+                val_cal_prune_df = val_cal_prune_df.drop(columns=_drop, errors="ignore")
+                val_cal_calibrate_df = val_cal_calibrate_df.drop(columns=_drop, errors="ignore")
+                X_train = train_df[feature_cols].values
+                X_val_es = val_es_df[feature_cols].values
+                X_val_cal_prune = val_cal_prune_df[feature_cols].values
+                X_val_cal = val_cal_calibrate_df[feature_cols].values
+                logger.info(
+                    "Target mode: directional — dropped %d contract features: %s, "
+                    "%d features remaining",
+                    len(_drop),
+                    _drop,
+                    len(feature_cols),
+                )
         elif target_mode != "outcome":
             logger.warning("Unknown target_mode=%r, using 'outcome'", target_mode)
 
@@ -498,17 +524,21 @@ class CryptoModelTrainer:
             len(feature_cols),
             use_regressor,
         )
+        # edge_residual targets have smaller effect sizes than binary labels,
+        # so loss improvements per tree are tiny — increase patience to avoid
+        # stopping at 4 trees (which produces a near-linear model).
+        es_rounds = 30 if use_regressor else 15
         if use_regressor:
             model = xgb.XGBRegressor(
                 **params,
-                early_stopping_rounds=15,
+                early_stopping_rounds=es_rounds,
                 eval_metric="rmse",
                 random_state=42,
             )
         else:
             model = xgb.XGBClassifier(
                 **params,
-                early_stopping_rounds=15,
+                early_stopping_rounds=es_rounds,
                 eval_metric="logloss",
                 random_state=42,
             )
@@ -727,14 +757,14 @@ class CryptoModelTrainer:
             if use_regressor:
                 model = xgb.XGBRegressor(
                     **params,
-                    early_stopping_rounds=15,
+                    early_stopping_rounds=es_rounds,
                     eval_metric="rmse",
                     random_state=42,
                 )
             else:
                 model = xgb.XGBClassifier(
                     **params,
-                    early_stopping_rounds=15,
+                    early_stopping_rounds=es_rounds,
                     eval_metric="logloss",
                     random_state=42,
                 )
@@ -779,7 +809,7 @@ class CryptoModelTrainer:
         _ens_metric = "rmse" if use_regressor else "logloss"
         ens_43 = _ens_cls(
             **params,
-            early_stopping_rounds=15,
+            early_stopping_rounds=es_rounds,
             eval_metric=_ens_metric,
             random_state=43,
         )
@@ -800,7 +830,7 @@ class CryptoModelTrainer:
         shallow_params["n_estimators"] = 500
         ens_44 = _ens_cls(
             **shallow_params,
-            early_stopping_rounds=20,
+            early_stopping_rounds=max(20, es_rounds),
             eval_metric=_ens_metric,
             random_state=44,
         )
@@ -839,7 +869,7 @@ class CryptoModelTrainer:
                     y_train,
                     sample_weight=weights,
                     eval_set=[(_X_val_es_ens, y_val_es)],
-                    callbacks=[lgb.early_stopping(15, verbose=False), lgb.log_evaluation(-1)],
+                    callbacks=[lgb.early_stopping(es_rounds, verbose=False), lgb.log_evaluation(-1)],
                 )
             ensemble_learners.append(BaseLearner(lgb_model, "lightgbm", 45))
             logger.info("LightGBM ensemble member trained (seed 45)")
@@ -1075,11 +1105,21 @@ class CryptoModelTrainer:
 
                     from sibyl.domains.shared.cpcv import CPCVSplitter
 
-                    # Use pruned features on full dataset for PBO estimation
+                    # Use pruned features on full dataset for PBO estimation.
+                    # For edge_residual mode, PBO must use residual labels
+                    # (label - bs_prob), not raw binary labels — otherwise
+                    # the regressor trains on 0/1 targets, making PBO meaningless.
                     _pbo_feature_cols = pruned_features
                     _pbo_X = samples[_pbo_feature_cols].values
-                    _pbo_y = samples["label"].values
                     _pbo_ts = samples["as_of"].values
+
+                    if use_regressor and "bs_prob" in samples.columns:
+                        _pbo_y = (
+                            samples["label"].values.astype(np.float64)
+                            - samples["bs_prob"].values
+                        )
+                    else:
+                        _pbo_y = samples["label"].values
 
                     _pbo_cls = _xgb.XGBRegressor if use_regressor else _xgb.XGBClassifier
                     _pbo_metric = "rmse" if use_regressor else "logloss"

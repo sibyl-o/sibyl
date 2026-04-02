@@ -1415,7 +1415,7 @@ def train(
     target_mode: str = typer.Option(
         "outcome",
         "--target-mode",
-        help="Target: outcome (P>K), edge_residual (label-bs), edge_class (|residual|>15¢)",
+        help="Target: outcome (P>K), edge_residual (label-bs), edge_class (|residual|>15¢), directional (return>0, no strike features)",
     ),
     nan_filter: bool = typer.Option(
         False,
@@ -1451,6 +1451,21 @@ def train(
         False,
         "--bayesian-test",
         help="Run Bayesian training in test mode (synthetic data, fast)",
+    ),
+    horizon: int = typer.Option(
+        21,
+        "--horizon",
+        help="Target horizon in trading days (equities, default 21 ≈ 1 month)",
+    ),
+    ranker: str = typer.Option(
+        "xgboost",
+        "--ranker",
+        help="Model type: xgboost (default) or lambdarank (equities)",
+    ),
+    preset: str = typer.Option(
+        "",
+        "--preset",
+        help="Config preset: 'value' for buy-and-hold value investing (equities)",
     ),
 ) -> None:
     """Train prediction models for a domain."""
@@ -1548,6 +1563,9 @@ def train(
             v6=v6,
             universe_file=universe_file,
             feature_allowlist_file=feature_allowlist_file,
+            horizon_days=horizon,
+            model_type=ranker,
+            preset=preset,
         )
         if bayesian:
             _train_bayesian("equities", output_dir=output, test_mode=bayesian_test)
@@ -2355,27 +2373,51 @@ def _train_equities(
     v6: bool = False,
     universe_file: str | None = None,
     feature_allowlist_file: str | None = None,
+    horizon_days: int = 21,
+    model_type: str = "xgboost",
+    preset: str = "",
 ) -> None:
     """Train equities XGBoost model for stock outperformance prediction."""
     from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
 
     output_dir = output or "models/equities_v1"
 
-    console.print("[bold green]Sibyl Train[/] -- Equities domain")
-    console.print(f"  Output:     [cyan]{output_dir}[/]")
-    console.print(f"  Boruta:     [cyan]{use_boruta}[/]")
-    console.print(f"  v6 Alpha:   [cyan]{v6}[/]")
-    console.print(f"  Universe:   [cyan]{universe_file or 'default'}[/]")
-    console.print(f"  Features:   [cyan]{feature_allowlist_file or 'default'}[/]")
-    console.print()
+    if preset == "value":
+        # Start from value preset, then overlay explicit CLI flags
+        overrides: dict = {"output_dir": output_dir, "use_boruta": use_boruta}
+        if universe_file:
+            overrides["universe_file"] = universe_file
+        if feature_allowlist_file:
+            overrides["feature_allowlist_file"] = feature_allowlist_file
+        if horizon_days != 21:
+            overrides["target_horizon_days"] = horizon_days
+        if model_type != "xgboost":
+            overrides["model_type"] = model_type
+        config = EquitiesTrainerConfig.value_preset(**overrides)
+    else:
+        # lambdarank requires cross-sectional mode
+        mode = "cross_sectional" if (v6 or model_type == "lambdarank") else "binary"
+        config = EquitiesTrainerConfig(
+            output_dir=output_dir,
+            use_boruta=use_boruta,
+            mode=mode,
+            universe_file=universe_file,
+            feature_allowlist_file=feature_allowlist_file,
+            target_horizon_days=horizon_days,
+            model_type=model_type,
+        )
 
-    config = EquitiesTrainerConfig(
-        output_dir=output_dir,
-        use_boruta=use_boruta,
-        mode="cross_sectional" if v6 else "binary",
-        universe_file=universe_file,
-        feature_allowlist_file=feature_allowlist_file,
-    )
+    console.print("[bold green]Sibyl Train[/] -- Equities domain")
+    if preset:
+        console.print(f"  Preset:     [cyan]{preset}[/]")
+    console.print(f"  Output:     [cyan]{output_dir}[/]")
+    console.print(f"  Mode:       [cyan]{config.mode}[/]")
+    console.print(f"  Horizon:    [cyan]{config.target_horizon_days}d[/]")
+    console.print(f"  Ranker:     [cyan]{config.model_type}[/]")
+    console.print(f"  Boruta:     [cyan]{config.use_boruta}[/]")
+    console.print(f"  Universe:   [cyan]{config.universe_file or 'default'}[/]")
+    console.print(f"  Features:   [cyan]{config.feature_allowlist_file or 'default'}[/]")
+    console.print()
     trainer = EquitiesModelTrainer(config=config)
 
     from rich.progress import Progress
@@ -2649,6 +2691,207 @@ def _backtest_economics() -> None:
                 f"{abs(mp - mo):.3f}",
             )
         console.print(cal_table)
+
+
+@app.command()
+def rank(
+    model_dir: str = typer.Option(
+        "models/equities_v1", "--model", help="Path to trained equities model"
+    ),
+    top: int = typer.Option(20, "--top", help="Number of top stocks to show"),
+    min_piotroski: int = typer.Option(5, "--min-piotroski", help="Minimum Piotroski F-score"),
+    min_altman_z: float = typer.Option(2.0, "--min-altman-z", help="Minimum Altman Z-score"),
+    max_sector_pct: float = typer.Option(0.25, "--max-sector-pct", help="Max sector weight"),
+) -> None:
+    """Rank equities by model score for value investing buy list."""
+    import json
+
+    import pandas as pd
+
+    from sibyl.domains.equities.data.store import EquityDataStore
+    from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+    from sibyl.domains.equities.data.universe import EquityUniverse
+    from sibyl.domains.equities.value_portfolio import (
+        ValuePortfolioBuilder,
+        ValuePortfolioConfig,
+    )
+
+    model_path = Path(model_dir)
+    if not model_path.exists():
+        console.print(f"[red]Model not found: {model_dir}[/]")
+        console.print("Train first: sibyl train equities --preset value")
+        raise typer.Exit(1)
+
+    # Determine model type from metadata
+    metadata_path = model_path / "metadata.json"
+    model_type = "xgboost"
+    if metadata_path.exists():
+        with open(metadata_path) as f:
+            meta = json.load(f)
+        model_type = meta.get("model_type", "xgboost")
+
+    # Load model based on type
+    try:
+        if model_type == "lambdarank":
+            import lightgbm as lgb
+
+            model = lgb.Booster(model_file=str(model_path / "model.json"))
+        else:
+            import xgboost as xgb
+
+            model = xgb.XGBRegressor()
+            model.load_model(str(model_path / "model.json"))
+    except Exception as e:
+        console.print(f"[red]Failed to load {model_type} model: {e}[/]")
+        raise typer.Exit(1) from e
+
+    # Load feature names
+    feature_names_path = model_path / "feature_names.json"
+    if feature_names_path.exists():
+        with open(feature_names_path) as f:
+            feature_names = json.load(f)
+    else:
+        console.print("[red]feature_names.json not found in model directory[/]")
+        raise typer.Exit(1)
+
+    store = EquityDataStore()
+    universe = EquityUniverse()
+    extractor = EquitiesFeatureExtractor()
+    tickers = universe.get_tickers()
+
+    console.print(f"[bold green]Sibyl Rank[/] -- Scoring {len(tickers)} tickers")
+
+    from rich.progress import Progress
+
+    scores: dict[str, float] = {}
+    quality_data: dict[str, dict] = {}
+    ticker_info: dict[str, dict] = {}
+
+    with Progress(console=console) as progress:
+        task = progress.add_task("Extracting features...", total=len(tickers))
+
+        for ticker in tickers:
+            progress.advance(task)
+
+            prices = store.load_prices(ticker)
+            if prices.empty or len(prices) < 30:
+                continue
+
+            fundamentals = store.load_fundamentals(ticker)
+            fund_dict = None
+            fund_history = None
+            if not fundamentals.empty:
+                fund_sorted = fundamentals.sort_values("date")
+                fund_dict = fund_sorted.iloc[-1].to_dict()
+                if len(fund_sorted) >= 2:
+                    fund_history = fund_sorted.to_dict("records")
+
+            try:
+                features = extractor.extract(
+                    prices=prices,
+                    fundamentals=fund_dict,
+                    fundamentals_history=fund_history,
+                )
+            except Exception:
+                continue
+
+            # Build feature vector in model order
+            try:
+                feature_vec = pd.DataFrame(
+                    [{fn: features.get(fn, float("nan")) for fn in feature_names}]
+                )
+                score = float(model.predict(feature_vec)[0])
+                scores[ticker] = score
+            except Exception:
+                continue
+
+            # Collect quality data for filtering
+            qd = {}
+            if fund_dict:
+                pe = fund_dict.get("pe")
+                roic = fund_dict.get("roic")
+                fcf = fund_dict.get("fcf_yield")
+                if pe is not None:
+                    qd["pe"] = pe
+                if roic is not None:
+                    qd["roic"] = roic
+                if fcf is not None:
+                    qd["fcf_yield"] = fcf
+
+            # Financial scores
+            fs_df = store.load_financial_scores(ticker)
+            if not fs_df.empty:
+                latest = fs_df.sort_values("date").iloc[-1]
+                pf = latest.get("piotroski_f")
+                az = latest.get("altman_z")
+                if pf is not None:
+                    qd["piotroski_f"] = pf
+                if az is not None:
+                    qd["altman_z"] = az
+
+            quality_data[ticker] = qd
+            ticker_info[ticker] = {
+                "sector": universe.sector_map.get(ticker, "Unknown"),
+                **qd,
+            }
+
+    if not scores:
+        console.print("[red]No tickers scored. Check data ingestion.[/]")
+        raise typer.Exit(1)
+
+    # Build portfolio
+    builder = ValuePortfolioBuilder(
+        ValuePortfolioConfig(
+            n_positions=top,
+            min_piotroski_f=min_piotroski,
+            min_altman_z=min_altman_z,
+            max_sector_pct=max_sector_pct,
+        )
+    )
+    portfolio = builder.build(
+        scores=scores,
+        quality_data=quality_data,
+        sector_map=universe.sector_map,
+    )
+
+    # Display results
+    table = Table(title=f"Top {len(portfolio.holdings)} Value Stocks")
+    table.add_column("#", style="dim", width=3)
+    table.add_column("Ticker", style="cyan bold")
+    table.add_column("Sector", style="dim")
+    table.add_column("Score", justify="right")
+    table.add_column("PE", justify="right")
+    table.add_column("ROIC", justify="right")
+    table.add_column("FCF Yield", justify="right")
+    table.add_column("Piotroski", justify="right")
+    table.add_column("Altman Z", justify="right")
+    table.add_column("Weight", justify="right")
+
+    for i, (ticker, weight) in enumerate(
+        sorted(portfolio.holdings.items(), key=lambda x: portfolio.scores.get(x[0], 0), reverse=True),
+        1,
+    ):
+        info = ticker_info.get(ticker, {})
+        table.add_row(
+            str(i),
+            ticker,
+            info.get("sector", "?"),
+            f"{portfolio.scores.get(ticker, 0):.3f}",
+            f"{info.get('pe', float('nan')):.1f}" if info.get("pe") else "-",
+            f"{info.get('roic', float('nan')):.1%}" if info.get("roic") else "-",
+            f"{info.get('fcf_yield', float('nan')):.1%}" if info.get("fcf_yield") else "-",
+            str(int(info.get("piotroski_f", 0))) if info.get("piotroski_f") else "-",
+            f"{info.get('altman_z', float('nan')):.1f}" if info.get("altman_z") else "-",
+            f"{weight:.1%}",
+        )
+
+    console.print()
+    console.print(table)
+    console.print(
+        f"\n[dim]{portfolio.n_candidates} scored, "
+        f"{len(portfolio.excluded_quality)} excluded (quality), "
+        f"{len(portfolio.excluded_sector)} excluded (sector cap)[/]"
+    )
 
 
 @app.command()

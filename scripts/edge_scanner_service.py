@@ -394,7 +394,99 @@ class EdgeScannerService:
             )
         return len(arb_opps)
 
-    async def _run_async(self, *, once: bool = False) -> None:
+    async def _scan_deribit_cycle(self) -> int:
+        """Scan Deribit options chain for vol arb edges. Returns count written."""
+        import json
+        from pathlib import Path
+
+        from sibyl.domains.crypto.data.options_fetcher import OptionsFetcher
+        from sibyl.domains.crypto.options_implied import OptionsImpliedCalculator
+
+        fetcher = OptionsFetcher()
+        calc = OptionsImpliedCalculator()
+        deribit_edges: list[dict] = []
+
+        try:
+            for asset in ["BTC", "ETH"]:
+                summaries = await fetcher.fetch_options_summary(asset)
+                if not summaries:
+                    continue
+
+                # Get spot price from the first summary
+                spots = [s.underlying_price for s in summaries if s.underlying_price > 0]
+                if not spots:
+                    continue
+                spot = spots[0]
+
+                # Get model directional forecast (use crypto domain if available)
+                model_prob = 0.5  # Neutral default
+                for domain in self._domains:
+                    if domain.name == "crypto":
+                        try:
+                            # Use directional forecast from the model
+                            from sibyl.domains.base import ContractMetadata
+
+                            meta = ContractMetadata(
+                                contract_id=f"{asset}-SPOT-UP",
+                                contract_type="price_above",
+                                extra={"asset": asset, "strike": spot},
+                            )
+                            ctx = domain.plugin.get_prediction_context(meta)
+                            pred = domain.model.predict_full(f"{asset}-SPOT-UP", meta, **ctx)
+                            model_prob = pred.get("probability", 0.5)
+                        except Exception:
+                            logger.debug("Model prediction failed for %s", asset, exc_info=True)
+                        break
+
+                # Scan strikes for divergences: model prob vs options-implied
+                strikes = sorted({s.strike for s in summaries})
+                for strike in strikes:
+                    if strike <= 0:
+                        continue
+
+                    # Get options-implied probability for this strike
+                    strike_summaries = [s for s in summaries if abs(s.strike - strike) < 1]
+                    try:
+                        result = calc.implied_prob(
+                            spot=spot,
+                            target=strike,
+                            chain_summaries=strike_summaries,
+                            days_to_expiry=7,  # Default horizon
+                        )
+                        if result.n_methods == 0:
+                            continue
+
+                        options_prob = result.consensus
+                        divergence = abs(model_prob - options_prob)
+
+                        if divergence > 0.05:  # 5% minimum divergence
+                            direction = "long" if model_prob > options_prob else "short"
+                            deribit_edges.append({
+                                "asset": asset,
+                                "strike": strike,
+                                "spot": spot,
+                                "model_prob": round(model_prob, 4),
+                                "options_prob": round(options_prob, 4),
+                                "divergence_pct": round(divergence * 100, 2),
+                                "direction": direction,
+                                "n_methods": result.n_methods,
+                                "scan_cycle": self._cycle_count,
+                            })
+                    except Exception:
+                        continue
+
+            # Write to IPC
+            ipc_path = Path(self._bridge.base_dir) / "deribit_edges.json"
+            ipc_path.write_text(json.dumps(deribit_edges, indent=2))
+            logger.info("Deribit scan: %d vol arb edges written", len(deribit_edges))
+        except Exception:
+            logger.exception("Deribit scan failed")
+        finally:
+            await fetcher.close()
+
+        return len(deribit_edges)
+
+    async def _run_async(self, *, once: bool = False, deribit: bool = False) -> None:
         await self._init_components()
 
         if self._arb_enabled:
@@ -405,10 +497,11 @@ class EdgeScannerService:
             return
 
         logger.info(
-            "Edge Scanner Service started (poll=%ds, domains=%s, arb=%s, ipc=%s)",
+            "Edge Scanner Service started (poll=%ds, domains=%s, arb=%s, deribit=%s, ipc=%s)",
             self._poll_interval,
             [d.name for d in self._domains],
             self._arb_enabled,
+            deribit,
             self._bridge.base_dir,
         )
 
@@ -420,9 +513,13 @@ class EdgeScannerService:
                     if self._arb_enabled:
                         n_arbs = await self._scan_arb_cycle()
                         arb_msg = f", {n_arbs} arb opps"
+                    deribit_msg = ""
+                    if deribit:
+                        n_deribit = await self._scan_deribit_cycle()
+                        deribit_msg = f", {n_deribit} deribit edges"
                     logger.info(
-                        "Cycle %d: %d edges%s written to IPC",
-                        self._cycle_count, n_edges, arb_msg,
+                        "Cycle %d: %d edges%s%s written to IPC",
+                        self._cycle_count, n_edges, arb_msg, deribit_msg,
                     )
                 except Exception:
                     logger.exception("Scan cycle failed")
@@ -435,8 +532,8 @@ class EdgeScannerService:
             logger.info("Shutting down")
             await self._close_components()
 
-    def run(self, *, once: bool = False) -> None:
-        asyncio.run(self._run_async(once=once))
+    def run(self, *, once: bool = False, deribit: bool = False) -> None:
+        asyncio.run(self._run_async(once=once, deribit=deribit))
 
 
 def main() -> None:
@@ -451,11 +548,15 @@ def main() -> None:
         "--arb", action="store_true",
         help="Enable cross-exchange arb scanning (Phase 3)",
     )
+    parser.add_argument(
+        "--deribit", action="store_true",
+        help="Enable Deribit vol arb scanning (writes deribit_edges.json to IPC)",
+    )
     args = parser.parse_args()
 
     config = _load_config(args.config)
     service = EdgeScannerService(config, arb_enabled=args.arb)
-    service.run(once=args.once)
+    service.run(once=args.once, deribit=args.deribit)
 
 
 if __name__ == "__main__":

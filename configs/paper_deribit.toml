@@ -1,0 +1,70 @@
+# Sibyl -- Deribit Paper Trading via OCaml DX Bridge
+# Usage:
+#   1. Start edge scanner with Deribit mode:
+#      uv run python scripts/edge_scanner_service.py --config configs/paper_deribit.toml --deribit
+#   2. Start OCaml vol arb strategy (reads IPC):
+#      cd ocaml && dune exec bin/main.exe -- paper -config configs/paper_vol_arb.toml
+#
+# Python scans Deribit options chain → computes model vs options-implied divergences
+# → writes deribit_edges.json → OCaml reads and executes vol arb on Deribit testnet.
+#
+# Deribit testnet creds (optional): DERIBIT_CLIENT_ID, DERIBIT_CLIENT_SECRET
+# Without creds, OCaml falls back to paper-only mode (no exchange connection).
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 1_000_000      # $10,000 paper bankroll
+max_daily_loss_pct = 0.10
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.50
+max_position_pct = 0.10
+enforce_feature_health = true
+enforce_kill_switch = true
+enforce_position_limits = true
+enforce_vpin_gate = false
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 5              # Lower threshold: Deribit has tighter costs
+max_contracts_per_signal = 100
+kelly_fraction_cap = 0.15
+use_meta_labeling = true
+min_meta_prob = 0.30
+use_dynamic_cost_model = false  # Deribit cost model is different from Kalshi
+prediction_cache_seconds = 60
+cooldown_seconds = 30
+group_kelly_cap = 0.20
+portfolio_kelly_cap = 0.30
+cross_group_correlation = 0.70
+
+[monitoring]
+log_trades = true
+log_dir = "logs/trading_deribit"
+
+[domains.crypto]
+enabled = true
+model_dir = "models/crypto_v11"
+price_interval = "1h"
+
+[trader]
+mode = "paper"
+poll_interval_seconds = 30.0
+auto_generate_contracts = true
+contract_refresh_interval_seconds = 1800.0
+checkpoint_path = "data/paper_state_deribit.json"
+empty_cycle_warn_threshold = 10
+
+[dx_bridge]
+enabled = true
+base_dir = "/tmp/sibyl-dx"
+heartbeat_interval_s = 5.0
+position_stale_s = 30.0
+signal_instruments = ["BTC-PERPETUAL", "ETH-PERPETUAL"]
+
+[dx_bridge.deribit]
+enabled = true
+mode = "vol_arb"
+min_divergence_pct = 5.0        # Minimum model-vs-options divergence to signal
+assets = ["BTC", "ETH"]
