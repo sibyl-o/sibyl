@@ -343,30 +343,67 @@ class CryptoModelTrainer:
             )
         elif target_mode == "directional":
             # Predict direction: did price go up over N days?
-            # Label is already binary (1 = above strike), but for directional
-            # we collapse to ATM only: strike ≈ spot, so label = (return > 0).
-            # Drop contract-specific features that encode strike/expiry info
-            # (moneyness, norm_distance, tte_days, iv_rv_gap) — the model
-            # should predict direction from market state only, not option params.
+            # 1) Keep only near-ATM samples (strike_pct closest to 1.0)
+            #    to collapse per-strike duplicates into one sample per timestamp.
+            #    At ATM, label ≈ sign(return_Nd), which is the directional target.
+            # 2) Drop contract-specific features that encode strike/expiry info.
             _contract_features = {"moneyness", "norm_distance", "tte_days", "iv_rv_gap"}
+
+            # Collapse to ATM: keep only the nearest-to-ATM strike per (as_of, expiry_days)
+            if "strike" in samples.columns and "spot" in samples.columns:
+                samples["_atm_dist"] = (samples["strike"] / samples["spot"] - 1.0).abs()
+                _pre_collapse = len(samples)
+                # Keep the row with smallest ATM distance per (as_of, expiry_days, asset)
+                _group_cols = ["as_of", "expiry_days"]
+                if "asset" in samples.columns:
+                    _group_cols.append("asset")
+                samples = samples.loc[
+                    samples.groupby(_group_cols)["_atm_dist"].idxmin()
+                ].drop(columns=["_atm_dist"])
+                samples = samples.reset_index(drop=True)
+                logger.info(
+                    "Directional: collapsed %d samples to %d ATM samples",
+                    _pre_collapse,
+                    len(samples),
+                )
+
+                # Re-split after collapsing (temporal split on as_of)
+                val_start = pd.Timestamp(datetime(val_year, 1, 1, tzinfo=UTC))
+                train_df = samples[samples["as_of"] < val_start].copy()
+                val_df = samples[samples["as_of"] >= val_start].copy()
+                n_val = len(val_df)
+                n_val_es = int(n_val * 0.60)
+                n_val_cal = n_val - n_val_es
+                n_val_cal_prune = int(n_val_cal * 0.70)
+                val_es_df = val_df.iloc[:n_val_es]
+                val_cal_prune_df = val_df.iloc[n_val_es : n_val_es + n_val_cal_prune]
+                val_cal_calibrate_df = val_df.iloc[n_val_es + n_val_cal_prune :]
+
+            # Drop contract-specific features
             _drop = [f for f in feature_cols if f in _contract_features]
             if _drop:
                 feature_cols = [f for f in feature_cols if f not in _contract_features]
-                train_df = train_df.drop(columns=_drop, errors="ignore")
-                val_es_df = val_es_df.drop(columns=_drop, errors="ignore")
-                val_cal_prune_df = val_cal_prune_df.drop(columns=_drop, errors="ignore")
-                val_cal_calibrate_df = val_cal_calibrate_df.drop(columns=_drop, errors="ignore")
-                X_train = train_df[feature_cols].values
-                X_val_es = val_es_df[feature_cols].values
-                X_val_cal_prune = val_cal_prune_df[feature_cols].values
-                X_val_cal = val_cal_calibrate_df[feature_cols].values
-                logger.info(
-                    "Target mode: directional — dropped %d contract features: %s, "
-                    "%d features remaining",
-                    len(_drop),
-                    _drop,
-                    len(feature_cols),
-                )
+
+            # Rebuild arrays from collapsed/filtered DataFrames
+            X_train = train_df[feature_cols].values
+            y_train = train_df["label"].values
+            X_val_es = val_es_df[feature_cols].values
+            y_val_es = val_es_df["label"].values
+            X_val_cal_prune = val_cal_prune_df[feature_cols].values
+            X_val_cal = val_cal_calibrate_df[feature_cols].values
+            y_val_cal = val_cal_calibrate_df["label"].values
+            _hl = decay_halflife_days or _DECAY_HALFLIFE_DAYS
+            weights = self._compute_weights(train_df["as_of"], halflife=_hl)
+
+            logger.info(
+                "Target mode: directional — dropped %d contract features: %s, "
+                "%d features remaining, %d train / %d val samples",
+                len(_drop),
+                _drop,
+                len(feature_cols),
+                len(train_df),
+                len(val_es_df),
+            )
         elif target_mode != "outcome":
             logger.warning("Unknown target_mode=%r, using 'outcome'", target_mode)
 
