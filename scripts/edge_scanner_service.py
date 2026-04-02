@@ -71,17 +71,25 @@ class EdgeScannerService:
         self._running = False
 
     async def _init_components(self) -> None:
-        from sibyl.exchanges.kalshi.auth import KalshiAuth
-        from sibyl.exchanges.kalshi.client import KalshiClient, KalshiClientConfig
         from sibyl.ipc.bridge import DXBridge
 
-        auth = KalshiAuth.from_env()
-        self._client = KalshiClient(
-            auth=auth,
-            config=KalshiClientConfig(timeout_seconds=10.0),
-        )
+        # Kalshi client is optional — Deribit-only mode doesn't need it
+        try:
+            from sibyl.exchanges.kalshi.auth import KalshiAuth
+            from sibyl.exchanges.kalshi.client import KalshiClient, KalshiClientConfig
+
+            auth = KalshiAuth.from_env()
+            self._client = KalshiClient(
+                auth=auth,
+                config=KalshiClientConfig(timeout_seconds=10.0),
+            )
+            logger.info("Kalshi client initialized")
+        except (ValueError, Exception) as exc:
+            logger.warning("Kalshi client unavailable: %s", exc)
+            self._client = None
+
         self._bridge = DXBridge()
-        logger.info("Kalshi client + IPC bridge initialized")
+        logger.info("IPC bridge initialized")
 
         domains_cfg = self._raw.get("domains", {})
 
@@ -492,8 +500,8 @@ class EdgeScannerService:
         if self._arb_enabled:
             await self._init_polymarket()
 
-        if not self._domains:
-            logger.error("No domains initialized")
+        if not self._domains and not deribit:
+            logger.error("No domains initialized and Deribit mode not enabled")
             return
 
         logger.info(
