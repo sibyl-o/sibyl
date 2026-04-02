@@ -49,11 +49,13 @@ class EstimatesFetcher:
         ticker: str,
         limit: int = 8,
     ) -> list[dict]:
-        """Fetch quarterly analyst estimates from /analyst-estimates.
+        """Fetch analyst estimates from /analyst-estimates.
+
+        Uses annual period (quarterly requires higher FMP tier).
 
         Args:
             ticker: Stock ticker symbol.
-            limit: Number of quarters to fetch.
+            limit: Number of periods to fetch.
 
         Returns:
             List of dicts with keys: date, estimated_eps_avg,
@@ -70,7 +72,7 @@ class EstimatesFetcher:
                 "/analyst-estimates",
                 params={
                     "symbol": ticker,
-                    "period": "quarter",
+                    "period": "annual",
                     "limit": str(limit),
                     "apikey": key,
                 },
