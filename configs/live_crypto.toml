@@ -12,7 +12,7 @@ max_drawdown_pct = 0.15          # $15 max drawdown
 max_consecutive_errors = 5
 max_total_exposure_pct = 0.30    # $30 max exposed
 max_position_pct = 0.05          # $5 max per contract
-enforce_feature_health = false
+enforce_feature_health = true
 enforce_kill_switch = true
 enforce_position_limits = true
 enforce_vpin_gate = true
@@ -25,6 +25,7 @@ vpin_min_scale = 0.3
 [strategy.directional]
 enabled = true
 min_edge_cents = 10              # Higher than paper (8)
+use_dynamic_cost_model = true    # Order-book-aware slippage estimation
 max_contracts_per_signal = 5     # $5 max per trade
 kelly_fraction_cap = 0.10        # Lower than paper (0.15)
 use_meta_labeling = true

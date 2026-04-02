@@ -460,7 +460,11 @@ def create_strategy(
         ValueError: Unknown strategy name.
     """
     if name == "directional":
-        from sibyl.execution.trade_executor import KALSHI_COSTS, CostModel
+        from sibyl.execution.trade_executor import (
+            KALSHI_COSTS,
+            KALSHI_DYNAMIC_COSTS,
+            CostModel,
+        )
         from sibyl.trading.directional import DirectionalConfig, DirectionalStrategy
 
         strat_cfg = config.strategies.directional
@@ -482,8 +486,10 @@ def create_strategy(
         domain_cfg = config.domains.get("nfl")
         model_dir = domain_cfg.model_dir if domain_cfg else ""
 
-        # Default to Kalshi cost model (paper or live)
-        cost_model: CostModel | None = KALSHI_COSTS
+        # Cost model: dynamic (order-book-aware) or static Kalshi fees
+        cost_model: CostModel | None = (
+            KALSHI_DYNAMIC_COSTS if strat_cfg.use_dynamic_cost_model else KALSHI_COSTS
+        )
 
         # Regime Kelly caps: convert TOML string keys to int keys
         regime_kelly_caps = _int_key_dict(strat_cfg.regime_kelly_caps)

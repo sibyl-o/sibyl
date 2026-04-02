@@ -24,6 +24,8 @@ if TYPE_CHECKING:
     from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
     from sibyl.domains.crypto.data.iv_fetcher import IVFetcher
     from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
+    from sibyl.domains.crypto.data.options_fetcher import OptionsFetcher
+    from sibyl.domains.crypto.data.schema import OptionSummary
     from sibyl.domains.crypto.data.store import CryptoDataStore
 
 logger = logging.getLogger(__name__)
@@ -56,6 +58,7 @@ class CryptoPriceService:
         iv_fetcher: IVFetcher | None = None,
         macro_fetcher: MacroFetcher | None = None,
         fear_greed_fetcher: FearGreedFetcher | None = None,
+        options_fetcher: OptionsFetcher | None = None,
     ) -> None:
         self._store = store
         self._fetcher = fetcher
@@ -68,6 +71,7 @@ class CryptoPriceService:
         self._iv_fetcher = iv_fetcher
         self._macro_fetcher = macro_fetcher
         self._fear_greed_fetcher = fear_greed_fetcher
+        self._options_fetcher = options_fetcher
 
         # Separate caches and cooldowns for supplementary data
         self._funding_cache: dict[str, pd.DataFrame] = {}
@@ -75,9 +79,11 @@ class CryptoPriceService:
         self._iv_cache: dict[str, float | None] = {}
         self._macro_cache: dict[str, pd.DataFrame] = {}
         self._fear_greed_cache: pd.DataFrame | None = None
+        self._options_summaries_cache: dict[str, list[OptionSummary]] = {}
 
         self._last_refresh_derivatives: dict[str, datetime] = {}
         self._last_refresh_iv: dict[str, datetime] = {}
+        self._last_refresh_options: dict[str, datetime] = {}
         self._last_refresh_macro: datetime | None = None
         self._last_refresh_fear_greed: datetime | None = None
 
@@ -302,6 +308,93 @@ class CryptoPriceService:
 
         self._last_refresh_fear_greed = now
 
+    def get_options_summaries(self, asset: str) -> list[OptionSummary]:
+        """Get cached per-strike option summaries from Deribit."""
+        return self._options_summaries_cache.get(asset.upper(), [])
+
+    def get_per_strike_chain(self, asset: str) -> pd.DataFrame:
+        """Get per-strike options chain DataFrame for vol surface fitting.
+
+        Converts cached OptionSummary objects into a DataFrame with columns:
+        strike, iv, timestamp, option_type, delta, gamma, nearest_expiry.
+        This format is required by CryptoFeatureExtractor._extract_vol_surface_features().
+        """
+        summaries = self.get_options_summaries(asset)
+        if not summaries:
+            return pd.DataFrame()
+
+        rows = []
+        for s in summaries:
+            # Skip summaries without IV (mark_price can proxy but IV is needed for SVI)
+            iv = None
+            if s.underlying_price and s.underlying_price > 0 and s.mark_price > 0:
+                # mark_price is in BTC for Deribit — convert to IV if not directly available
+                # For now, use delta-based IV approximation or skip if no greeks
+                pass
+
+            # Deribit provides mark_iv via the greeks endpoint — we stored it
+            # in the mark_price field (which is already in BTC terms).
+            # The actual IV comes from implied vol calculation; skip if no delta.
+            if s.delta is None:
+                continue
+
+            # Approximate IV from delta using inverse-N(d1) relationship
+            # For a more accurate approach, we'd need the actual implied_vol field
+            # from Deribit's ticker endpoint. For now, construct from available data.
+            import math
+
+            if s.underlying_price > 0 and s.strike > 0:
+                tte_years = max((s.expiry - pd.Timestamp.now(tz="UTC")).total_seconds() / 31536000, 1e-6)
+                moneyness = math.log(s.strike / s.underlying_price)
+                # Use Brenner-Subrahmanyam approximation: IV ≈ sqrt(2π/T) * |C/S|
+                # But mark_price is in BTC, not USD — convert
+                mark_usd = s.mark_price * s.underlying_price
+                approx_iv = math.sqrt(2 * math.pi / tte_years) * (mark_usd / s.underlying_price)
+                if 0.01 < approx_iv < 5.0:  # Sanity check
+                    iv = approx_iv
+
+            if iv is None:
+                continue
+
+            rows.append({
+                "strike": s.strike,
+                "iv": iv,
+                "timestamp": s.expiry,  # Use expiry as grouping key
+                "option_type": s.option_type,
+                "delta": s.delta,
+                "gamma": s.gamma,
+                "nearest_expiry": s.expiry,
+            })
+
+        if not rows:
+            return pd.DataFrame()
+        return pd.DataFrame(rows)
+
+    async def refresh_options_summaries(self, asset: str) -> None:
+        """Refresh per-strike option summaries from Deribit.
+
+        Fetches OptionSummary objects (per-strike IV, delta, gamma, theta)
+        used by the OptionsImpliedCalculator for probability estimation.
+        Cooldown: 5 minutes per asset.
+        """
+        if self._options_fetcher is None:
+            return
+
+        asset = asset.upper()
+        now = datetime.now(UTC)
+        last = self._last_refresh_options.get(asset)
+        if last is not None and (now - last).total_seconds() < 300:
+            return
+
+        try:
+            summaries = await self._options_fetcher.fetch_options_summary(asset)
+            if summaries:
+                self._options_summaries_cache[asset] = summaries
+        except Exception:
+            logger.exception("Failed to refresh options summaries for %s", asset)
+
+        self._last_refresh_options[asset] = now
+
     def preload_supplementary(self, assets: list[str]) -> None:
         """Load supplementary data from parquet into memory caches."""
         for asset in assets:
@@ -351,6 +444,10 @@ class CryptoPriceService:
             result["fear_greed"] = (now - self._last_refresh_fear_greed).total_seconds()
         else:
             result["fear_greed"] = None
+
+        # Options summaries
+        opt_ages = [(now - ts).total_seconds() for ts in self._last_refresh_options.values()]
+        result["options"] = min(opt_ages) if opt_ages else None
 
         return result
 

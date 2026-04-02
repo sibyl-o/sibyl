@@ -262,6 +262,12 @@ class DirectionalConfig(StrategyConfig):
     use_logit_diffusion: bool = False
     logit_jump_scale: float = 0.5
 
+    # PIN-based entry filtering: pause directional entries when the
+    # probability of informed trading exceeds a threshold. Prevents
+    # adverse selection by detecting toxic order flow.
+    use_pin_filter: bool = False
+    pin_pause_threshold: float = 0.40  # Pause when PIN > this
+
     # Weather NWP consensus Kelly scaling (Phase 2B): boost/reduce position
     # size based on GFS-ECMWF forecast agreement.  When NWP models agree
     # (disagreement < consensus_threshold), boost Kelly by consensus_scale.
@@ -317,6 +323,7 @@ class DirectionalStrategy(TradingStrategy):
         contract_registry: Any | None = None,
         allocator: Any | None = None,
         event_calendar: Any | None = None,
+        pin_model: Any | None = None,
         # Allow dependency injection for testing (legacy interface)
         model: Any | None = None,
         meta_classifier: Any | None = None,
@@ -408,6 +415,14 @@ class DirectionalStrategy(TradingStrategy):
                 )
             )
             logger.info("Regime execution tactics enabled")
+
+        # PIN model: probability of informed trading (adverse selection filter)
+        self._pin_model = pin_model
+        if cfg.use_pin_filter and pin_model is not None:
+            logger.info(
+                "PIN entry filter enabled (threshold=%.2f)",
+                cfg.pin_pause_threshold,
+            )
 
         # VolatilityTracker: EWMA settlement vol → Kelly scaling
         self._vol_tracker: Any | None = None
@@ -528,6 +543,21 @@ class DirectionalStrategy(TradingStrategy):
         if prediction.confidence is None or prediction.confidence <= 0.0:
             logger.debug("%s: skipped (confidence=%s)", contract_id, prediction.confidence)
             return []
+
+        # PIN filter: block entries when informed trading probability is high
+        if self._config.use_pin_filter and self._pin_model is not None:
+            try:
+                pin_result = self._pin_model.estimate()
+                if pin_result is not None and pin_result.pin > self._config.pin_pause_threshold:
+                    logger.debug(
+                        "%s: PIN filter blocked (pin=%.3f > threshold=%.3f)",
+                        contract_id,
+                        pin_result.pin,
+                        self._config.pin_pause_threshold,
+                    )
+                    return []
+            except Exception:
+                pass  # PIN model failure is non-fatal
 
         # Get market price (mid-point or last trade)
         market_price_cents = self._get_market_price(market_data, orderbook)

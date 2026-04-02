@@ -538,7 +538,8 @@ class LiveTrader:
         active_strategy = self._strategy
         if self._strategy_selector is not None:
             try:
-                selected = self._strategy_selector.select()
+                selector_ctx = self._build_selector_context(md, ob)
+                selected = self._strategy_selector.select(context=selector_ctx)
                 if selected is not None:
                     active_strategy = selected
             except Exception:
@@ -1174,6 +1175,44 @@ class LiveTrader:
             if regime is not None:
                 return int(regime)
         return 1  # default: neutral
+
+    def _build_selector_context(
+        self,
+        market_data: Any,
+        orderbook: Any | None,
+    ) -> dict[str, float]:
+        """Build LinUCB context dict for the contextual strategy selector.
+
+        Features: spread_pct, vol, depth_ratio, regime_state, recent_win_rate.
+        Missing values use selector defaults (spread=0, vol=0, regime=neutral).
+        """
+        ctx: dict[str, float] = {}
+
+        # Spread as fraction of mid price
+        if orderbook is not None:
+            bid = getattr(orderbook, "best_bid_cents", 0) or 0
+            ask = getattr(orderbook, "best_ask_cents", 0) or 0
+            if bid > 0 and ask > 0:
+                mid = (bid + ask) / 2.0
+                ctx["spread_pct"] = (ask - bid) / mid
+
+            # Depth ratio: ask depth / bid depth
+            ask_side = getattr(orderbook, "ask_side", []) or []
+            bid_side = getattr(orderbook, "bid_side", []) or []
+            ask_depth = sum(sz for _, sz in ask_side) if ask_side else 0
+            bid_depth = sum(sz for _, sz in bid_side) if bid_side else 0
+            if bid_depth > 0:
+                ctx["depth_ratio"] = ask_depth / bid_depth
+
+        # Volatility from market data (implied or realized)
+        iv = getattr(market_data, "implied_vol", None)
+        if iv is not None:
+            ctx["vol"] = float(iv)
+
+        # HMM regime state (0=bull, 1=neutral, 2=bear)
+        ctx["regime_state"] = float(self._get_regime_state())
+
+        return ctx
 
     def _get_avg_edge_cents(self) -> float:
         """Compute average edge (cents) from approved signals this cycle."""

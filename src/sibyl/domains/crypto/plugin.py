@@ -146,13 +146,27 @@ class CryptoDomainPlugin(DomainPlugin):
             except Exception:
                 pass  # Graceful: ChronosLite will just be skipped
 
-        # Pass options chain if available from price service
+        # Pass options chain if available from price service.
+        # First try per-strike chain (needed for SVI vol surface fitting),
+        # then fall back to aggregate chain (OI, max pain, net gamma).
         try:
-            options_chain = self._price_service.get_options_chain(asset)  # type: ignore[attr-defined]
-            if options_chain is not None and not options_chain.empty:
-                ctx["options_chain"] = options_chain
+            per_strike = self._price_service.get_per_strike_chain(asset)
+            if per_strike is not None and not per_strike.empty:
+                ctx["options_chain"] = per_strike
+            else:
+                options_chain = self._price_service.get_options_chain(asset)  # type: ignore[attr-defined]
+                if options_chain is not None and not options_chain.empty:
+                    ctx["options_chain"] = options_chain
         except (AttributeError, Exception):
-            pass  # price service may not have options_chain method
+            pass  # options fetcher may not be configured
+
+        # Pass per-strike option summaries for OptionsImpliedCalculator
+        try:
+            summaries = self._price_service.get_options_summaries(asset)
+            if summaries:
+                ctx["options_summaries"] = summaries
+        except (AttributeError, Exception):
+            pass  # options fetcher may not be configured
 
         return ctx
 

@@ -264,6 +264,13 @@ class DirectionalStrategyConfig:
     # Propagator impact model (H8)
     use_propagator_model: bool = False
 
+    # Cost model: use order-book-aware dynamic slippage estimation
+    use_dynamic_cost_model: bool = False
+
+    # PIN-based entry filtering: pause when informed trading probability is high
+    use_pin_filter: bool = False
+    pin_pause_threshold: float = 0.40
+
     # Diagnostic mode: log every signal evaluation with full context
     diagnostic_mode: bool = False
 

@@ -103,6 +103,7 @@ class CryptoPredictionModel(PredictionModel):
         self._dx_bridge: Any = None  # Optional DXBridge for regime export to OCaml
         self._target_mode: str = "outcome"  # "outcome", "edge_residual", "edge_class"
         self._feature_history: deque[dict[str, float]] = deque(maxlen=30)
+        self._last_features: dict[str, float] = {}  # Cached for feature health checks
         self.calibration_tracker: BayesianCalibrationTracker | None = None
 
     def load(self) -> None:
@@ -1362,7 +1363,7 @@ class CryptoPredictionModel(PredictionModel):
             "vol": self._vols.get(asset, DEFAULT_BTC_VOL),
             "top_features": top_features,
             "n_features": len(self._feature_names),
-            "_features": features,  # private: used by TabPFN in predict_full
+            "_features": features,  # private: used by TabPFN in predict_full + health checks
         }
         if ensemble_std is not None:
             result["ensemble_std"] = round(ensemble_std, 6)
@@ -1382,6 +1383,9 @@ class CryptoPredictionModel(PredictionModel):
             result["neural_bull_prob"] = features.get("neural_bull_prob", float("nan"))
             result["neural_neutral_prob"] = features.get("neural_neutral_prob", float("nan"))
             result["neural_bear_prob"] = features.get("neural_bear_prob", float("nan"))
+
+        # Cache features for feature health checks (risk gate)
+        self._last_features = dict(features)
 
         return result
 

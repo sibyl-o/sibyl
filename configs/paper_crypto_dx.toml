@@ -19,7 +19,7 @@ max_drawdown_pct = 0.10
 max_consecutive_errors = 10
 max_total_exposure_pct = 0.50
 max_position_pct = 0.10
-enforce_feature_health = false
+enforce_feature_health = true
 enforce_kill_switch = true
 enforce_position_limits = true
 enforce_vpin_gate = false
@@ -32,6 +32,7 @@ vpin_min_scale = 0.3
 [strategy.directional]
 enabled = true
 min_edge_cents = 8
+use_dynamic_cost_model = true
 max_contracts_per_signal = 100
 kelly_fraction_cap = 0.15
 use_meta_labeling = true

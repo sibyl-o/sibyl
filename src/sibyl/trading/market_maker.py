@@ -457,20 +457,28 @@ class MarketMaker(TradingStrategy):
             return 0.0
 
     def _get_adverse_selection_component(self) -> float:
-        """Get adverse selection component from injected SpreadDecomposition.
+        """Estimate adverse selection component.
 
-        Returns 0.0 if no model available or decomposition fails.
+        Uses SpreadDecomposition (Huang-Stoll) as the primary source,
+        with PIN as a fallback when no decomposition is available.
+        Returns 0.0 if neither model is configured.
         """
-        if self._spread_decomp is None:
-            return 0.0
-        try:
-            result = self._spread_decomp.decompose()  # type: ignore[attr-defined]
-            if result is None:
-                return 0.0
-            return float(result.adverse_selection)
-        except Exception:
-            logger.debug("Spread decomposition failed", exc_info=True)
-            return 0.0
+        # Primary: Huang-Stoll spread decomposition
+        if self._spread_decomp is not None:
+            try:
+                result = self._spread_decomp.decompose()  # type: ignore[attr-defined]
+                if result is not None:
+                    return float(result.adverse_selection)
+            except Exception:
+                logger.debug("Spread decomposition failed", exc_info=True)
+
+        # Fallback: use PIN as proxy for adverse selection
+        if self._pin_model is not None:
+            pin = self._get_pin_estimate()
+            if pin > 0:
+                return pin
+
+        return 0.0
 
     def _quote_size_for_side(self, inventory: int, adding_yes: bool) -> int:
         """Compute quote size, capping at inventory headroom.

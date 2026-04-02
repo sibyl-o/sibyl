@@ -13,13 +13,16 @@ max_drawdown_pct = 0.10
 max_consecutive_errors = 10
 max_total_exposure_pct = 0.50
 max_position_pct = 0.10            # 10% per contract ($1,000 max per position)
-enforce_feature_health = false     # Disabled: features don't reach risk manager in paper mode
+enforce_feature_health = true      # Block signals when feature pipeline is degraded
 enforce_kill_switch = true
 enforce_position_limits = true
 
 [strategy.directional]
 enabled = true
 min_edge_cents = 8                 # NET edge after Kalshi variable fees + slippage
+use_dynamic_cost_model = true      # Order-book-aware slippage estimation
+use_pin_filter = true              # Block entries during high informed trading
+pin_pause_threshold = 0.40         # PIN threshold for entry blocking
 max_contracts_per_signal = 100
 kelly_fraction_cap = 0.15
 use_meta_labeling = true
