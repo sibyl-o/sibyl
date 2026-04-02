@@ -27,7 +27,11 @@ project_name: "sibyl"
 # Note that when using the JetBrains backend, language servers are not used and this list is correspondingly ignored.
 languages:
 - python
+- ocaml
 - r
+- bash
+- toml
+- yaml
 
 # the encoding used by text files in the project
 # For a list of possible encodings, see https://docs.python.org/3.11/library/codecs.html#standard-encodings
@@ -36,8 +40,9 @@ encoding: "utf-8"
 # whether to use project's .gitignore files to ignore files
 ignore_all_files_in_gitignore: true
 
-# list of additional paths to ignore in all projects
-# same syntax as gitignore, so you can use * and **
+# list of additional paths to ignore in this project.
+# Same syntax as gitignore, so you can use * and **.
+# Note: global ignored_paths from serena_config.yml are also applied additively.
 ignored_paths:
 - "models/**/*.bin"
 - "models/**/*.ubj"
@@ -52,7 +57,9 @@ ignored_paths:
 # Added on 2025-04-18
 read_only: false
 
-# list of tool names to exclude. We recommend not excluding any tools, see the readme for more details.
+# list of tool names to exclude.
+# This extends the existing exclusions (e.g. from the global configuration)
+#
 # Below is the complete list of tools for convenience.
 # To make sure you have the latest list of tools, and to view their descriptions, 
 # execute `uv run scripts/print_tool_overview.py`.
@@ -93,7 +100,8 @@ read_only: false
 #  * `write_memory`: Writes a named memory (for future reference) to Serena's project-specific memory store.
 excluded_tools: []
 
-# list of tools to include that would otherwise be disabled (particularly optional tools that are disabled by default)
+# list of tools to include that would otherwise be disabled (particularly optional tools that are disabled by default).
+# This extends the existing inclusions (e.g. from the global configuration).
 included_optional_tools: []
 
 # fixed set of tools to use as the base tool set (if non-empty), replacing Serena's default set of tools.
@@ -122,14 +130,17 @@ initial_prompt: "Sibyl: prediction market trading system (Kalshi/Polymarket/Alpa
   cross-exchange matching), Economics (rule-based + Bayesian, FRED), MLB (XGBoost,
   12 sub-extractors, 151 features, PostgreSQL), NHL (XGBoost, PostgreSQL), Weather
   (bias-corrected GFS+XGBoost, 42 features, 4-season bias, ensemble uncertainty, Open-Meteo
-  + NWS + GFS Ensemble), Equities (XGBoost+Claude LLM, Polygon/FMP/SEC EDGAR). Production
-  models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from
-  129, 87.45% acc, 0.963 AUC). Python 3.13, src layout, 512 source files, 10201 unit
-  tests + 113 integration. Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py."
+  + NWS + GFS Ensemble), Equities (XGBoost+Claude LLM, Polygon/FMP/SEC EDGAR). OCaml
+  sibyl-dx derivatives engine (87 lib + 82 test files, pricing/Greeks/vol arb/market
+  making). Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto
+  v11 (31 features from 129, 87.45% acc, 0.963 AUC). Python 3.13 + OCaml, src layout,
+  636 source files, 14972 unit tests + 220 integration. Entry: src/sibyl/cli/, Factory:
+  src/sibyl/cli/factory.py."
 
-# override of the corresponding setting in serena_config.yml, see the documentation there.
-# Time budget (seconds) for symbol info requests. Global default is 10s.
-# Increased for Sibyl's 500-file, 7-domain codebase to avoid truncated results.
+# time budget (seconds) per tool call for the retrieval of additional symbol information
+# such as docstrings or parameter information.
+# This overrides the corresponding setting in the global configuration; see the documentation there.
+# If null or missing, use the setting from the global configuration.
 symbol_info_budget: 30.0
 
 # The language backend to use for this project.
@@ -147,3 +158,17 @@ read_only_memory_patterns: []
 # Possible values: unset (use global setting), "lf", "crlf", or "native" (platform default)
 # This does not affect Serena's own files (e.g. memories and configuration files), which always use native line endings.
 line_ending:
+
+# list of regex patterns for memories to completely ignore.
+# Matching memories will not appear in list_memories or activate_project output
+# and cannot be accessed via read_memory or write_memory.
+# To access ignored memory files, use the read_file tool on the raw file path.
+# Extends the list from the global configuration, merging the two lists.
+# Example: ["_archive/.*", "_episodes/.*"]
+ignored_memory_patterns: []
+
+# advanced configuration option allowing to configure language server-specific options.
+# Maps the language key to the options.
+# Have a look at the docstring of the constructors of the LS implementations within solidlsp (e.g., for C# or PHP) to see which options are available.
+# No documentation on options means no options are available.
+ls_specific_settings: {}

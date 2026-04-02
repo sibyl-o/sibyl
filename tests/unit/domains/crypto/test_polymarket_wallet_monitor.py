@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 from sibyl.domains.crypto.polymarket_wallet_monitor import (
@@ -503,8 +504,12 @@ class TestTradeDetection:
 
     @pytest.mark.asyncio
     async def test_poll_wallet_trades_graceful_failure(self) -> None:
-        """Trades endpoint fails gracefully with no server."""
-        signals, events = await self.monitor._poll_wallet_trades("0xabc", self.profile)
+        """Trades endpoint fails gracefully when HTTP raises."""
+        from unittest.mock import AsyncMock, patch
+
+        with patch.object(self.monitor, "_get", new_callable=AsyncMock) as mock_get:
+            mock_get.side_effect = httpx.ConnectError("Connection refused")
+            signals, events = await self.monitor._poll_wallet_trades("0xabc", self.profile)
         assert signals == []
         assert events == []
 
