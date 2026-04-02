@@ -99,6 +99,9 @@ class CopyExecutorConfig:
     edge_capture_threshold: float = 0.7
     # Phase 3: Vol scaling (independent of regime sizing)
     enable_vol_scaling: bool = False
+    # Behavioral cluster concentration discount
+    enable_cluster_discount: bool = False
+    cluster_data_path: str = "data/wallet_clusters.parquet"
 
 
 def kelly_fraction(
@@ -202,6 +205,11 @@ class CopyTradeExecutor:
         self._load_pnl_state()
         self._orders_placed: int = 0
         self._orders_filled: int = 0
+
+        # Behavioral cluster assignments (loaded from parquet)
+        self._cluster_assignments: dict[str, int] = {}
+        if self.config.enable_cluster_discount:
+            self._load_cluster_assignments()
         # Imp 6: herding penalties from batch (token_id -> penalty)
         self._herding_penalties: dict[str, float] = {}
         # IPC position sync cooldown
@@ -226,6 +234,25 @@ class CopyTradeExecutor:
                 )
         except Exception:
             logger.debug("Failed to load PnL state", exc_info=True)
+
+    def _load_cluster_assignments(self) -> None:
+        """Load wallet cluster assignments from parquet."""
+        try:
+            cluster_path = Path(self.config.cluster_data_path)
+            if cluster_path.exists():
+                import pandas as pd
+
+                df = pd.read_parquet(cluster_path)
+                self._cluster_assignments = {
+                    row["wallet"]: int(row["cluster_id"]) for _, row in df.iterrows()
+                }
+                logger.info(
+                    "Loaded %d cluster assignments from %s",
+                    len(self._cluster_assignments),
+                    cluster_path,
+                )
+        except Exception:
+            logger.debug("Failed to load cluster assignments", exc_info=True)
 
     def _persist_pnl_state(self) -> None:
         """Persist daily PnL state to disk so kill switch survives restarts."""
@@ -509,6 +536,15 @@ class CopyTradeExecutor:
             active_tokens = [t for t, q in self._positions.items() if q > 0]
             f *= self._correlation_tracker.portfolio_correlation_discount(
                 signal.token_id, active_tokens
+            )
+
+        # [Cluster] Behavioral cluster concentration discount
+        if self.config.enable_cluster_discount and self._cluster_assignments:
+            active_wallets_for_cluster = list(set(self._active_leaders.values()))
+            from sibyl.execution.wallet_cluster import WalletClusterer
+
+            f *= WalletClusterer.cluster_concentration_discount(
+                signal.leader_wallet, active_wallets_for_cluster, self._cluster_assignments
             )
 
         # Quality scaling (Phase 2C)

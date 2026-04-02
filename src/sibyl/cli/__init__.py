@@ -5876,6 +5876,142 @@ copy_app = typer.Typer(help="Copy trader: monitor top Polymarket wallets and mir
 app.add_typer(copy_app, name="copy")
 
 
+@copy_app.command("profile")
+def copy_profile(
+    top_n: int = typer.Option(200, "--top-n", help="Profile top N wallets from leaderboard"),
+    max_trades: int = typer.Option(5000, "--max-trades", help="Max trades to fetch per wallet"),
+    output: str = typer.Option(
+        "data/wallet_profiles.parquet", "--output", help="Output parquet path"
+    ),
+) -> None:
+    """Batch-profile wallets from Polymarket leaderboard."""
+    import asyncio as _asyncio
+
+    from sibyl.domains.crypto.polymarket_wallet_monitor import (
+        PolymarketWalletMonitor,
+        WalletMonitorConfig,
+    )
+    from sibyl.execution.wallet_profiler import WalletProfileConfig, WalletProfiler
+
+    async def _run() -> None:
+        console.print(f"[bold green]Sibyl Copy Profile[/] -- Profiling top {top_n} wallets")
+
+        # Fetch wallet list from leaderboard
+        monitor = PolymarketWalletMonitor(
+            config=WalletMonitorConfig(track_top_n=top_n),
+        )
+        n = await monitor.refresh_leaderboard()
+        wallets = list(monitor._leaders.keys())
+        console.print(f"  Leaderboard: {n} leaders loaded, profiling {len(wallets)}")
+
+        # Profile
+        profiler = WalletProfiler(
+            config=WalletProfileConfig(
+                max_trades_per_wallet=max_trades,
+                data_path=Path(output),
+            ),
+        )
+        try:
+            from rich.progress import Progress
+
+            with Progress(console=console) as progress:
+                task = progress.add_task("Profiling wallets...", total=len(wallets))
+                profiles = {}
+                for w in wallets:
+                    p = await profiler.profile_wallet(w)
+                    if p is not None:
+                        profiles[w] = p
+                    progress.advance(task)
+
+            profiler.save(profiles)
+            console.print(f"\n[green]Profiled {len(profiles)} wallets → {output}[/]")
+
+            # Summary table
+            table = Table(title=f"Top 10 Profiled Wallets (by win rate)")
+            table.add_column("Wallet", style="dim", width=12)
+            table.add_column("Trades", justify="right")
+            table.add_column("Win Rate", justify="right")
+            table.add_column("Freq/day", justify="right")
+            table.add_column("Avg Size", justify="right")
+            table.add_column("HHI", justify="right")
+            table.add_column("Hold (hrs)", justify="right")
+
+            sorted_p = sorted(profiles.values(), key=lambda p: p.win_rate, reverse=True)
+            for p in sorted_p[:10]:
+                table.add_row(
+                    p.wallet[:12],
+                    str(p.total_trades),
+                    f"{p.win_rate:.1%}",
+                    f"{p.trade_frequency_per_day:.1f}",
+                    f"${p.avg_trade_size_usd:,.0f}",
+                    f"{p.domain_concentration:.2f}",
+                    f"{p.avg_holding_period_hours:.0f}",
+                )
+            console.print(table)
+        finally:
+            await profiler.close()
+
+    _asyncio.run(_run())
+
+
+@copy_app.command("clusters")
+def copy_clusters(
+    profiles_path: str = typer.Option(
+        "data/wallet_profiles.parquet", "--profiles", help="Profiles parquet path"
+    ),
+    n_clusters: int = typer.Option(8, "--n-clusters", help="Number of clusters"),
+    output: str = typer.Option(
+        "data/wallet_clusters.parquet", "--output", help="Output parquet path"
+    ),
+) -> None:
+    """Cluster profiled wallets by behavioral similarity."""
+    from sibyl.execution.wallet_cluster import WalletClusterConfig, WalletClusterer
+    from sibyl.execution.wallet_profiler import WalletProfileConfig, WalletProfiler
+
+    console.print(f"[bold green]Sibyl Copy Clusters[/] -- Clustering wallets")
+
+    profiler = WalletProfiler(
+        config=WalletProfileConfig(data_path=Path(profiles_path))
+    )
+    profiles = profiler.load()
+    if not profiles:
+        console.print(f"[red]No profiles found at {profiles_path}[/]")
+        console.print("Run first: sibyl copy profile")
+        raise typer.Exit(1)
+
+    console.print(f"  Loaded {len(profiles)} profiles")
+
+    clusterer = WalletClusterer(
+        config=WalletClusterConfig(n_clusters=n_clusters, data_path=Path(output)),
+    )
+    results, centroids = clusterer.fit(profiles)
+    clusterer.save(results, centroids)
+
+    console.print(f"\n[green]{len(results)} wallets → {len(centroids)} clusters → {output}[/]")
+
+    # Cluster summary table
+    table = Table(title="Cluster Summary")
+    table.add_column("Cluster", justify="right")
+    table.add_column("Members", justify="right")
+    table.add_column("Win Rate", justify="right")
+    table.add_column("Trade Size", justify="right")
+    table.add_column("Freq/day", justify="right")
+    table.add_column("HHI", justify="right")
+    table.add_column("Hold (hrs)", justify="right")
+
+    for c in sorted(centroids, key=lambda x: x.n_members, reverse=True):
+        table.add_row(
+            str(c.cluster_id),
+            str(c.n_members),
+            f"{c.centroid.get('win_rate', 0):.1%}",
+            f"${c.centroid.get('avg_trade_size_usd', 0):,.0f}",
+            f"{c.centroid.get('trade_frequency_per_day', 0):.1f}",
+            f"{c.centroid.get('domain_concentration', 0):.2f}",
+            f"{c.centroid.get('avg_holding_period_hours', 0):.0f}",
+        )
+    console.print(table)
+
+
 @copy_app.command()
 def monitor(
     top_n: int = typer.Option(200, help="Track top N wallets"),
