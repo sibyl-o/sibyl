@@ -5904,7 +5904,7 @@ def copy_profile(
             config=WalletMonitorConfig(track_top_n=top_n),
         )
         n = await monitor.refresh_leaderboard()
-        wallets = list(monitor._leaders.keys())
+        wallets = list(monitor.leaders.keys())
         console.print(f"  Leaderboard: {n} leaders loaded, profiling {len(wallets)}")
 
         # Profile
