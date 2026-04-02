@@ -166,14 +166,16 @@ class FundamentalFetcher:
         return []
 
     async def fetch_earnings_estimates(self, ticker: str) -> list[dict]:
-        """Fetch analyst earnings estimates.
+        """Fetch analyst earnings estimates (annual — quarterly is premium-gated).
 
         Returns:
             List of estimate dicts with keys: date, estimatedRevenueLow,
             estimatedRevenueHigh, estimatedRevenueAvg, estimatedEpsAvg, etc.
         """
         ticker = ticker.upper()
-        result = await self._get("/analyst-estimates", {"symbol": ticker})
+        result = await self._get(
+            "/analyst-estimates", {"symbol": ticker, "period": "annual"},
+        )
         if isinstance(result, list):
             logger.info("Fetched %d earnings estimates for %s", len(result), ticker)
             return result
