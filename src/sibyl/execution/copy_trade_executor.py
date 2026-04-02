@@ -442,7 +442,7 @@ class CopyTradeExecutor:
         else:
             current_price = signal.current_yes_bid
         slippage = abs(current_price - signal.leader_price_cents)
-        effective_slippage = self.config.max_slippage_cents
+        effective_slippage: float = float(self.config.max_slippage_cents)
         if self.config.enable_dynamic_slippage:
             spread = signal.current_yes_ask - signal.current_yes_bid
             effective_slippage *= max(1.0, spread / 2.0)

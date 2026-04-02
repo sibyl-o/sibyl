@@ -16,7 +16,7 @@ Usage:
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +92,8 @@ class ValuePortfolioBuilder:
         ranked = sorted(candidates.items(), key=lambda x: x[1], reverse=True)
 
         # Step 3: Select top-N with sector diversification
-        selected = []
-        excluded_sector = []
+        selected: list[tuple[str, float]] = []
+        excluded_sector: list[str] = []
         sector_counts: dict[str, int] = {}
         max_per_sector = max(1, int(cfg.n_positions * cfg.max_sector_pct))
 

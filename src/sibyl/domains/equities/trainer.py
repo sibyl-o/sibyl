@@ -76,7 +76,7 @@ class EquitiesTrainerConfig:
     )
 
     @classmethod
-    def value_preset(cls, **overrides: Any) -> "EquitiesTrainerConfig":
+    def value_preset(cls, **overrides: Any) -> EquitiesTrainerConfig:
         """Config preset for buy-and-hold value investing.
 
         126-day horizon (6 months), shallower trees, slower learning,
@@ -105,7 +105,7 @@ class EquitiesTrainerConfig:
             },
         }
         defaults.update(overrides)
-        return cls(**defaults)
+        return cls(**defaults)  # type: ignore[arg-type]
 
 
 class EquitiesModelTrainer:

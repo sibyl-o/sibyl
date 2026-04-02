@@ -1415,7 +1415,8 @@ def train(
     target_mode: str = typer.Option(
         "outcome",
         "--target-mode",
-        help="Target: outcome (P>K), edge_residual (label-bs), edge_class (|residual|>15¢), directional (return>0, no strike features)",
+        help="Target: outcome (P>K), edge_residual (label-bs), "
+        "edge_class (|residual|>15¢), directional (return>0)",
     ),
     nan_filter: bool = typer.Option(
         False,
@@ -2709,8 +2710,8 @@ def rank(
     import pandas as pd
 
     from sibyl.domains.equities.data.store import EquityDataStore
-    from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
     from sibyl.domains.equities.data.universe import EquityUniverse
+    from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
     from sibyl.domains.equities.value_portfolio import (
         ValuePortfolioBuilder,
         ValuePortfolioConfig,
@@ -2867,10 +2868,12 @@ def rank(
     table.add_column("Altman Z", justify="right")
     table.add_column("Weight", justify="right")
 
-    for i, (ticker, weight) in enumerate(
-        sorted(portfolio.holdings.items(), key=lambda x: portfolio.scores.get(x[0], 0), reverse=True),
-        1,
-    ):
+    ranked_holdings = sorted(
+        portfolio.holdings.items(),
+        key=lambda x: portfolio.scores.get(x[0], 0),
+        reverse=True,
+    )
+    for i, (ticker, weight) in enumerate(ranked_holdings, 1):
         info = ticker_info.get(ticker, {})
         table.add_row(
             str(i),
@@ -5927,7 +5930,7 @@ def copy_profile(
             console.print(f"\n[green]Profiled {len(profiles)} wallets → {output}[/]")
 
             # Summary table
-            table = Table(title=f"Top 10 Profiled Wallets (by win rate)")
+            table = Table(title="Top 10 Profiled Wallets (by win rate)")
             table.add_column("Wallet", style="dim", width=12)
             table.add_column("Trades", justify="right")
             table.add_column("Win Rate", justify="right")
@@ -5968,7 +5971,7 @@ def copy_clusters(
     from sibyl.execution.wallet_cluster import WalletClusterConfig, WalletClusterer
     from sibyl.execution.wallet_profiler import WalletProfileConfig, WalletProfiler
 
-    console.print(f"[bold green]Sibyl Copy Clusters[/] -- Clustering wallets")
+    console.print("[bold green]Sibyl Copy Clusters[/] -- Clustering wallets")
 
     profiler = WalletProfiler(
         config=WalletProfileConfig(data_path=Path(profiles_path))

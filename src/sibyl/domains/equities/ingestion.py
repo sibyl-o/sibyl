@@ -474,7 +474,10 @@ class EquityIngestion:
                 if rows:
                     df = pd.DataFrame(rows)
                     total += self._store.save_fundamentals(ticker, df)
-                logger.info("fundamentals [%d/%d] %s: %d rows (fmp)", i + 1, len(tickers), ticker, len(rows))
+                logger.info(
+                    "fundamentals [%d/%d] %s: %d rows (fmp)",
+                    i + 1, len(tickers), ticker, len(rows),
+                )
             except Exception:
                 logger.warning("fundamentals failed for %s", ticker, exc_info=True)
         return {"fundamentals": total}
