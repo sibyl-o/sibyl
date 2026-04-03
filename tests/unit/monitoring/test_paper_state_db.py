@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from sibyl.monitoring.paper_state_db import PaperTradingStateDB
-
 
 # ============================================================
 # Helpers
@@ -186,7 +183,7 @@ class TestSave:
         """New pnl_history entries after max existing ts are inserted."""
         db = _make_db()
         cur = db._mock_cur
-        existing_max = datetime(2026, 3, 26, 9, 0, 0, tzinfo=timezone.utc)
+        existing_max = datetime(2026, 3, 26, 9, 0, 0, tzinfo=UTC)
         cur.fetchone.return_value = (existing_max,)
 
         sdb = PaperTradingStateDB("crypto", "crypto", db=db)
@@ -316,7 +313,7 @@ class TestLoad:
             # pnl_history query
             [
                 {
-                    "ts": datetime(2026, 3, 26, 9, 0, 0, tzinfo=timezone.utc),
+                    "ts": datetime(2026, 3, 26, 9, 0, 0, tzinfo=UTC),
                     "equity_cents": 100_000,
                 },
             ],
@@ -332,7 +329,7 @@ class TestLoad:
                     "model_prob": 0.67,
                     "strategy": "directional",
                     "status": "open",
-                    "submitted_at": datetime(2026, 3, 26, 9, 30, 0, tzinfo=timezone.utc),
+                    "submitted_at": datetime(2026, 3, 26, 9, 30, 0, tzinfo=UTC),
                     "attempts": 1,
                 },
             ],
@@ -413,7 +410,7 @@ class TestLoad:
             "day_start_equity_cents": 100_000,
             "trade_count": 0,
             "winning_trades": 0,
-            "start_time": datetime(2026, 3, 26, 8, 0, 0, tzinfo=timezone.utc),
+            "start_time": datetime(2026, 3, 26, 8, 0, 0, tzinfo=UTC),
             "kill_switch": {},
             "drawdown": {},
             "extras": {},

@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
-from unittest.mock import MagicMock, patch
-
-import pytest
+from unittest.mock import MagicMock
 
 from sibyl.learning.pg_event_bus import (
     PgEventBus,
@@ -14,7 +12,6 @@ from sibyl.learning.pg_event_bus import (
     _serialize_settlement,
 )
 from sibyl.learning.settlement_bus import SettlementEvent
-
 
 # ── Serialization ───────────────────────────────────────────────────
 

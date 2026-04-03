@@ -9,7 +9,6 @@ from sibyl.domains.equities.data.finnhub_news_fetcher import (
     _headline_sentiment,
 )
 
-
 # ------------------------------------------------------------------ #
 #  _headline_sentiment                                                #
 # ------------------------------------------------------------------ #

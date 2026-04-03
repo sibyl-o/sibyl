@@ -14,7 +14,6 @@ from sibyl.execution.wallet_profiler import (
     _max_consecutive,
 )
 
-
 # ── _max_consecutive helper ──────────────────────────────────────────
 
 
