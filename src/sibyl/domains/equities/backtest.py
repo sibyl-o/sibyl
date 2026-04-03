@@ -38,6 +38,7 @@ class BacktestConfig:
     benchmark_ticker: str = "SPY"
     transaction_cost_bps: int = 5
     use_regime: bool = False
+    use_factor_timing: bool = False
 
     @classmethod
     def value_preset(cls, **overrides: Any) -> BacktestConfig:

@@ -62,6 +62,9 @@ class EquitiesTrainerConfig:
     regime_weight_alpha: float = 0.0  # 0.0=disabled, 0.3-0.5=moderate regime upweight
     min_samples: int = 1000
     use_boruta: bool = True
+    use_causal: bool = False  # PC algorithm post-Boruta pruning
+    expanding_window: bool = False  # expanding vs fixed training window
+    multi_horizon: bool = False  # train 63d+126d+252d ensemble
     n_estimators: int = 500
     early_stopping_rounds: int = 50
     xgb_params: dict[str, Any] = field(
@@ -324,6 +327,37 @@ class EquitiesModelTrainer:
                 )
         else:
             logger.info("Step 5/8: Skipping Boruta (disabled)...")
+
+        # Step 5b: Causal feature selection (optional post-Boruta pruning)
+        if cfg.use_causal and len(feature_names) > 5:
+            try:
+                from sibyl.learning.causal_selector import CausalFeatureSelector
+
+                logger.info(
+                    "Step 5b: Causal feature selection (PC algorithm, %d features)...",
+                    len(feature_names),
+                )
+                causal_selector = CausalFeatureSelector()
+                causal_result = causal_selector.select(
+                    X_train[list(feature_names)], y_train,
+                )
+                causal_features = causal_result.causal_features
+                if causal_features and len(causal_features) >= 5:
+                    feature_names = np.array(causal_features)
+                    X_train = X_train[list(feature_names)]
+                    X_val_es = X_val_es[list(feature_names)]
+                    X_test = X_test[list(feature_names)]
+                    if X_val_cal is not None:
+                        X_val_cal = X_val_cal[list(feature_names)]
+                    logger.info(
+                        "Causal selection: %d → %d features",
+                        len(feature_names),
+                        len(causal_features),
+                    )
+                else:
+                    logger.info("Causal selection returned < 5 features, keeping Boruta set")
+            except Exception:
+                logger.warning("Causal feature selection failed, keeping current set", exc_info=True)
 
         # Step 6: Train model
         is_lambdarank = cfg.model_type == "lambdarank"
@@ -1106,7 +1140,11 @@ class EquitiesModelTrainer:
 
         test_start = max_date - pd.Timedelta(days=cfg.test_months * 30)
         val_start = test_start - pd.Timedelta(days=cfg.val_years * 365)
-        train_start = val_start - pd.Timedelta(days=cfg.train_years * 365)
+
+        if cfg.expanding_window:
+            train_start = dates.min()  # expanding: use all available history
+        else:
+            train_start = val_start - pd.Timedelta(days=cfg.train_years * 365)
 
         # Masks
         train_mask = (dates >= train_start) & (dates < val_start)

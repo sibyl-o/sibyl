@@ -1468,6 +1468,21 @@ def train(
         "--preset",
         help="Config preset: 'value' for buy-and-hold value investing (equities)",
     ),
+    expanding: bool = typer.Option(
+        False,
+        "--expanding",
+        help="Expanding window training (use all history, equities)",
+    ),
+    causal: bool = typer.Option(
+        False,
+        "--causal",
+        help="Post-Boruta causal feature selection via PC algorithm (equities)",
+    ),
+    multi_horizon: bool = typer.Option(
+        False,
+        "--multi-horizon",
+        help="Train 63d+126d+252d ensemble (equities)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     # --bayesian-test implies --bayesian
@@ -1567,6 +1582,9 @@ def train(
             horizon_days=horizon,
             model_type=ranker,
             preset=preset,
+            expanding_window=expanding,
+            use_causal=causal,
+            multi_horizon=multi_horizon,
         )
         if bayesian:
             _train_bayesian("equities", output_dir=output, test_mode=bayesian_test)
@@ -2377,6 +2395,9 @@ def _train_equities(
     horizon_days: int = 21,
     model_type: str = "xgboost",
     preset: str = "",
+    expanding_window: bool = False,
+    use_causal: bool = False,
+    multi_horizon: bool = False,
 ) -> None:
     """Train equities XGBoost model for stock outperformance prediction."""
     from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
@@ -2394,6 +2415,10 @@ def _train_equities(
             overrides["target_horizon_days"] = horizon_days
         if model_type != "xgboost":
             overrides["model_type"] = model_type
+        if expanding_window:
+            overrides["expanding_window"] = True
+        if use_causal:
+            overrides["use_causal"] = True
         config = EquitiesTrainerConfig.value_preset(**overrides)
     else:
         # lambdarank requires cross-sectional mode
@@ -2406,6 +2431,8 @@ def _train_equities(
             feature_allowlist_file=feature_allowlist_file,
             target_horizon_days=horizon_days,
             model_type=model_type,
+            expanding_window=expanding_window,
+            use_causal=use_causal,
         )
 
     console.print("[bold green]Sibyl Train[/] -- Equities domain")
