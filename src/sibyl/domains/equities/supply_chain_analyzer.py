@@ -58,9 +58,7 @@ class SupplyChainAnalyzer:
                     mc = float(market_cap)
                     # Log scale: $1B=0.3, $10B=0.5, $100B=0.7, $1T=0.9
                     if mc > 0:
-                        out["geographic_diversity"] = min(
-                            1.0, np.log10(mc / 1e9) / 3.0 + 0.3
-                        )
+                        out["geographic_diversity"] = min(1.0, np.log10(mc / 1e9) / 3.0 + 0.3)
                 except (ValueError, TypeError):
                     pass
 

@@ -162,11 +162,14 @@ class EquitiesFeatureExtractor:
         features.update(self._filing_features(filings_data, as_of))
         features.update(self._valuation_history_features(fundamentals_history))
         features.update(self._earnings_quality_features(fundamentals, fundamentals_history))
-        features.update(self._capital_allocation_features(fundamentals, fundamentals_history, macro))
+        features.update(
+            self._capital_allocation_features(fundamentals, fundamentals_history, macro)
+        )
 
         # Moat scoring (Item 12)
         try:
             from sibyl.domains.equities.moat_scorer import MoatScorer
+
             features.update(MoatScorer.score(fundamentals_history))
         except Exception:
             pass
@@ -174,6 +177,7 @@ class EquitiesFeatureExtractor:
         # Supply chain (Item 13) — mostly NaN until segment data available
         try:
             from sibyl.domains.equities.supply_chain_analyzer import SupplyChainAnalyzer
+
             features.update(SupplyChainAnalyzer.analyze("", None, fundamentals))
         except Exception:
             pass
@@ -2584,7 +2588,7 @@ class EquitiesFeatureExtractor:
     def _capital_allocation_features(
         fundamentals: dict | None,
         fundamentals_history: list[dict] | None,
-        macro: dict[str, "pd.DataFrame"] | None = None,
+        macro: dict[str, pd.DataFrame] | None = None,
     ) -> dict[str, float]:
         """Capital allocation efficiency (Greenwald framework)."""
         nan = float("nan")
@@ -2638,9 +2642,8 @@ class EquitiesFeatureExtractor:
                     slope = float(np.polyfit(x, y, 1)[0])
                     out["capital_turnover_trend"] = slope / mean_y
 
-            # Organic growth: revenue growth vs asset growth
+            # Organic growth: revenue growth rate
             rev_g = fundamentals.get("revenue_growth_yoy")
-            asset_g = fundamentals.get("revenue_growth_yoy")  # proxy
             if rev_g is not None:
                 try:
                     out["organic_growth_ratio"] = float(rev_g)

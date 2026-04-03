@@ -78,12 +78,17 @@ VALID_SOURCES = frozenset(
 
 # FRED series used by equities extractor macro features.
 _FRED_SERIES = [
-    "VIXCLS", "DGS10", "DGS2", "DTWEXBGS", "DBAA", "DAAA",
-    "T10Y2Y",        # 10Y-2Y yield curve spread
+    "VIXCLS",
+    "DGS10",
+    "DGS2",
+    "DTWEXBGS",
+    "DBAA",
+    "DAAA",
+    "T10Y2Y",  # 10Y-2Y yield curve spread
     "BAMLH0A0HYM2",  # ICE BofA High Yield spread
-    "ICSA",          # Initial jobless claims (weekly)
-    "UNRATE",        # Unemployment rate (monthly)
-    "CPIAUCSL",      # CPI index (monthly)
+    "ICSA",  # Initial jobless claims (weekly)
+    "UNRATE",  # Unemployment rate (monthly)
+    "CPIAUCSL",  # CPI index (monthly)
 ]
 
 

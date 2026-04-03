@@ -339,11 +339,12 @@ class EquitiesModelTrainer:
                 )
                 causal_selector = CausalFeatureSelector()
                 causal_result = causal_selector.select(
-                    X_train[list(feature_names)], y_train,
+                    X_train[list(feature_names)],
+                    y_train,
                 )
                 causal_features = causal_result.causal_features
                 if causal_features and len(causal_features) >= 5:
-                    feature_names = np.array(causal_features)
+                    feature_names = list(causal_features)
                     X_train = X_train[list(feature_names)]
                     X_val_es = X_val_es[list(feature_names)]
                     X_test = X_test[list(feature_names)]
@@ -357,7 +358,10 @@ class EquitiesModelTrainer:
                 else:
                     logger.info("Causal selection returned < 5 features, keeping Boruta set")
             except Exception:
-                logger.warning("Causal feature selection failed, keeping current set", exc_info=True)
+                logger.warning(
+                    "Causal feature selection failed, keeping current set",
+                    exc_info=True,
+                )
 
         # Step 6: Train model
         is_lambdarank = cfg.model_type == "lambdarank"

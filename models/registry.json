@@ -2893,7 +2893,7 @@
     "path": "models/equities_v1",
     "status": "production",
     "trained_at": "2026-03-22T10:20:12.124855+00:00",
-    "registered_at": "2026-04-03T09:56:07.276847+00:00",
+    "registered_at": "2026-04-03T11:18:57.860194+00:00",
     "n_features": 24,
     "features": [
       "ret_3m",
@@ -2939,7 +2939,7 @@
       "monotonicity": 0.8,
       "n_test": 2589,
       "rmse": 0.300266,
-      "training_time_seconds": 88.2
+      "training_time_seconds": 95.7
     },
     "platt": null,
     "feature_importance": {

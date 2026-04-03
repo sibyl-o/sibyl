@@ -40,8 +40,8 @@
     "rmse": 0.300266
   },
   "regime_weight_alpha": 0.0,
-  "training_time_seconds": 88.2,
-  "trained_at": "2026-04-03T09:56:07.204511+00:00",
+  "training_time_seconds": 95.7,
+  "trained_at": "2026-04-03T11:18:57.794164+00:00",
   "boruta": {
     "n_confirmed": 24,
     "n_rejected": 3,

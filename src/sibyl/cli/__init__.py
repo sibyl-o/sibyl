@@ -3191,7 +3191,7 @@ def report_equities(
         except Exception:
             continue
 
-        info = {"sector": universe.sector_map.get(ticker, "?")}
+        info: dict[str, Any] = {"sector": universe.sector_map.get(ticker, "?")}
         if fund_dict:
             for k in ("pe", "roic", "fcf_yield", "gross_margin", "debt_to_equity"):
                 info[k] = fund_dict.get(k)
@@ -3200,7 +3200,11 @@ def report_equities(
         insider = store.load_insider_txns(ticker)
         if not insider.empty:
             recent = insider[insider["date"] >= (datetime.now(UTC) - pd.Timedelta(days=90))]
-            info["insider_buys_90d"] = len(recent[recent.get("transaction_type", pd.Series()) == "buy"]) if "transaction_type" in recent.columns else 0
+            if "transaction_type" in recent.columns:
+                buys = recent[recent["transaction_type"] == "buy"]
+                info["insider_buys_90d"] = len(buys)
+            else:
+                info["insider_buys_90d"] = 0
 
         ticker_info[ticker] = info
 
@@ -3225,7 +3229,9 @@ def report_equities(
     for i, (ticker, score) in enumerate(ranked, 1):
         info = ticker_info.get(ticker, {})
         table.add_row(
-            str(i), ticker, info.get("sector", "?"),
+            str(i),
+            ticker,
+            info.get("sector", "?"),
             f"{score:.3f}",
             f"{info['pe']:.1f}" if info.get("pe") else "-",
             f"{info['roic']:.1%}" if info.get("roic") else "-",
@@ -3246,7 +3252,7 @@ def report_equities(
     sec_table.add_column("Count", justify="right")
     sec_table.add_column("Weight", justify="right")
     for s, cnt in sorted(sector_weight.items(), key=lambda x: x[1], reverse=True):
-        sec_table.add_row(s, str(cnt), f"{cnt/top:.0%}")
+        sec_table.add_row(s, str(cnt), f"{cnt / top:.0%}")
     console.print(sec_table)
 
     # Benchmark comparison
@@ -3279,10 +3285,24 @@ def freshness() -> None:
     table.add_column("Status")
 
     sources = [
-        "prices", "fundamentals", "earnings", "estimates", "growth",
-        "news", "insider", "short_interest", "peers", "price_targets",
-        "filings", "grades", "financial_scores", "institutional",
-        "congressional", "options_flow", "transcripts", "analyses",
+        "prices",
+        "fundamentals",
+        "earnings",
+        "estimates",
+        "growth",
+        "news",
+        "insider",
+        "short_interest",
+        "peers",
+        "price_targets",
+        "filings",
+        "grades",
+        "financial_scores",
+        "institutional",
+        "congressional",
+        "options_flow",
+        "transcripts",
+        "analyses",
     ]
 
     now = datetime.now(UTC)

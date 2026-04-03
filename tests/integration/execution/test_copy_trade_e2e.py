@@ -473,6 +473,7 @@ class TestCopyTradeE2E:
         config = CopyExecutorConfig(
             dry_run=True,
             enable_bayesian_scaling=True,
+            ipc_dir=str(tmp_path),
         )
         executor = CopyTradeExecutor(
             config=config,
@@ -509,6 +510,7 @@ class TestCopyTradeE2E:
             bankroll_cents=10_000,
             enable_bayesian_scaling=False,
             enable_thompson_sizing=True,
+            ipc_dir=str(tmp_path),
         )
         executor = CopyTradeExecutor(
             config=config,
@@ -621,6 +623,7 @@ class TestCopyTradeE2E:
         config = CopyExecutorConfig(
             dry_run=True,
             enable_smart_routing=True,
+            ipc_dir=str(tmp_path),
         )
         executor = CopyTradeExecutor(
             config=config,
