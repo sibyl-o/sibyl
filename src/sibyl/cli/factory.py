@@ -489,10 +489,13 @@ def create_strategy(
         domain_cfg = config.domains.get("nfl")
         model_dir = domain_cfg.model_dir if domain_cfg else ""
 
-        # Cost model: dynamic (order-book-aware) or static Kalshi fees
-        cost_model: CostModel | None = (
-            KALSHI_DYNAMIC_COSTS if strat_cfg.use_dynamic_cost_model else KALSHI_COSTS
-        )
+        # Cost model: dynamic (order-book-aware) or static Kalshi fees.
+        # Equities via Alpaca have $0 commissions — no cost model.
+        trader_domain = config.trader.domain or ""
+        if "equities" in trader_domain:
+            cost_model: CostModel | None = None
+        else:
+            cost_model = KALSHI_DYNAMIC_COSTS if strat_cfg.use_dynamic_cost_model else KALSHI_COSTS
 
         # Regime Kelly caps: convert TOML string keys to int keys
         regime_kelly_caps = _int_key_dict(strat_cfg.regime_kelly_caps)
@@ -1606,11 +1609,17 @@ def create_live_trader(
             )
 
             for cid in trader_config.contract_ids:
-                # Layer 1: economics base rates (returns 50 for non-econ)
-                init_price = get_economics_init_price(cid)
-                # Layer 2: model prediction (overrides flat 50 for non-econ)
-                if init_price == 50:
-                    init_price = model_init_price(registry, cid)
+                # Equities: fixed 50¢ mid (not prediction markets).
+                # Model edge comes from prob > 50¢, not from market mispricing.
+                _trader_domain = getattr(trader_config, "domain", "") or config.trader.domain or ""
+                if "equities" in _trader_domain:
+                    init_price = 50
+                else:
+                    # Layer 1: economics base rates (returns 50 for non-econ)
+                    init_price = get_economics_init_price(cid)
+                    # Layer 2: model prediction (overrides flat 50 for non-econ)
+                    if init_price == 50:
+                        init_price = model_init_price(registry, cid)
                 client.register_contract(cid, mid_price_cents=init_price)
             # Let price feed set real prices immediately
             if price_feed is not None:

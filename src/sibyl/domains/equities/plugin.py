@@ -49,6 +49,7 @@ class EquitiesDomainPlugin(DomainPlugin):
             from sibyl.domains.equities.model import EquitiesPredictionModel
 
             self._model = EquitiesPredictionModel(model_dir=self._model_dir)
+            self._model.load()
         return self._model
 
     def get_parser(self) -> EquitiesContractParser:

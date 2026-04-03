@@ -22,6 +22,7 @@ min_edge_cents = 0             # Cross-sectional ranking, not edge-based
 max_contracts_per_signal = 1
 kelly_fraction_cap = 0.10      # Max 10% per position
 use_meta_labeling = false
+round_trip_cost_cents = 0      # Equities: no per-contract cost (commissions handled separately)
 
 [monitoring]
 log_trades = true
@@ -37,6 +38,8 @@ mode = "paper"
 domain = "equities"
 exchange = "alpaca"
 poll_interval_seconds = 86400.0  # Daily check (value = slow rebalance)
+paper_spread_cents = 2  # Tight spread for equities
+paper_slippage_cents = 0
 
 # Top 20 value picks — populated by sibyl rank
 # Run: sibyl rank --top 20 to regenerate

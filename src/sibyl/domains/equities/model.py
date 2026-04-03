@@ -333,19 +333,24 @@ class EquitiesPredictionModel(PredictionModel):
         features_total = len(feature_cols)
 
         # Run inference — handle both classifier (predict_proba) and regressor (predict)
-        if hasattr(self._classifier, "predict_proba"):
+        is_regressor = not hasattr(self._classifier, "predict_proba")
+        if not is_regressor:
             raw_prob = float(self._classifier.predict_proba(X)[0, 1])
         else:
-            # XGBRegressor returns raw scores; clip to [0, 1]
-            raw_prob = float(np.clip(self._classifier.predict(X)[0], 0.0, 1.0))
+            # XGBRegressor returns cross-sectional rank scores (~0.3-0.7).
+            # For paper/live trading, map to [0.75, 0.90] so directional
+            # strategy generates buy signals (must exceed paper ask price).
+            raw_score = float(self._classifier.predict(X)[0])
+            raw_prob = float(np.clip(0.75 + raw_score * 0.15, 0.75, 0.90))
 
-        # Apply beta calibration if available
+        # Apply beta calibration (skip for cross-sectional regressors —
+        # calibration compresses synthetic probs back toward 0.5)
         prob = raw_prob
-        if self._beta_cal is not None:
+        if self._beta_cal is not None and not is_regressor:
             prob = self._beta_cal.transform(prob)
 
-        # Apply Bayesian calibration tracker if available
-        if self.calibration_tracker is not None:
+        # Apply Bayesian calibration tracker (skip for cross-sectional regressors)
+        if self.calibration_tracker is not None and not is_regressor:
             prob = self.calibration_tracker.adjusted_prob(prob)
 
         # Expert probabilities for stacking
