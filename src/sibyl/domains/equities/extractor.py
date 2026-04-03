@@ -2682,7 +2682,7 @@ class EquitiesFeatureExtractor:
     def _sota_value_features(
         fundamentals: dict | None,
         fundamentals_history: list[dict] | None,
-        macro: dict[str, "pd.DataFrame"] | None = None,
+        macro: dict[str, pd.DataFrame] | None = None,
     ) -> dict[str, float]:
         """State-of-the-art value investing features from academic literature."""
         nan = float("nan")
