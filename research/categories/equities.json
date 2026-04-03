@@ -965,5 +965,108 @@
     "implemented_at": "2026-03-14T22:20:50.188119+00:00",
     "implemented_in_session": "Wave9",
     "benchmark": null
+  },
+  "intangible-adjusted-book-value": {
+    "title": "Intangible-Adjusted Book-to-Market Ratio",
+    "category": "equities",
+    "status": "implemented",
+    "priority": "P2",
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      "Eisfeldt+2022 NBER WP28056",
+      "Peters+Taylor 2017 JFE"
+    ],
+    "code_targets": [
+      "src/sibyl/domains/equities/extractor.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "domains": [
+      "equities"
+    ],
+    "phase": "implemented"
+  },
+  "quality-minus-junk-composite": {
+    "title": "Quality-Minus-Junk Composite Signal",
+    "category": "equities",
+    "status": "implemented",
+    "priority": "P2",
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      "Asness+Frazzini+Pedersen 2019 RAS",
+      "Novy-Marx 2013 JFE"
+    ],
+    "code_targets": [
+      "src/sibyl/domains/equities/extractor.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "domains": [
+      "equities"
+    ],
+    "phase": "implemented"
+  },
+  "fundamental-momentum-sue": {
+    "title": "Fundamental Momentum via SUE Score",
+    "category": "equities",
+    "status": "implemented",
+    "priority": "P2",
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      "Novy-Marx 2015 NBER WP20984"
+    ],
+    "code_targets": [
+      "src/sibyl/domains/equities/extractor.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "domains": [
+      "equities"
+    ],
+    "phase": "implemented"
+  },
+  "roic-wacc-spread-persistence": {
+    "title": "ROIC-WACC Spread and Persistence Signal",
+    "category": "equities",
+    "status": "implemented",
+    "priority": "P2",
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      "Mauboussin+Callahan 2014 Morgan Stanley",
+      "Greenwald+2020"
+    ],
+    "code_targets": [
+      "src/sibyl/domains/equities/extractor.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "domains": [
+      "equities"
+    ],
+    "phase": "implemented"
+  },
+  "competitive-advantage-period-fade-rate": {
+    "title": "Competitive Advantage Period Fade Rate",
+    "category": "equities",
+    "status": "implemented",
+    "priority": "P3",
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      "Mauboussin 2002 Credit Suisse"
+    ],
+    "code_targets": [
+      "src/sibyl/domains/equities/extractor.py"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "domains": [
+      "equities"
+    ],
+    "phase": "implemented"
   }
 }

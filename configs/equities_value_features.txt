@@ -66,3 +66,14 @@ ret_3m
 ret_6m
 ret_12m
 momentum_blend_3m_12m
+
+# --- SOTA Value Features (from research) ---
+intangible_adjusted_bm
+qmj_composite
+sue_score_latest
+fundamental_momentum_3m
+roic_wacc_spread
+roic_wacc_persistence
+cap_fade_rate
+accrual_quality_enhanced
+kelly_position_size

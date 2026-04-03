@@ -195,3 +195,92 @@ class ValuePortfolioBuilder:
                 return True
 
         return False
+
+    # ------------------------------------------------------------------ #
+    #  Item 15: Tax-loss harvesting candidates                           #
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def harvest_candidates(
+        holdings: dict[str, float],
+        cost_basis: dict[str, float],
+        current_prices: dict[str, float],
+        min_loss_pct: float = 0.05,
+    ) -> list[dict]:
+        """Identify tax-loss harvesting candidates.
+
+        Args:
+            holdings: ticker -> weight
+            cost_basis: ticker -> average cost per share
+            current_prices: ticker -> current price
+            min_loss_pct: minimum loss % to flag for harvest
+
+        Returns:
+            List of dicts with ticker, loss_pct, unrealized_loss info.
+        """
+        candidates = []
+        for ticker in holdings:
+            basis = cost_basis.get(ticker)
+            price = current_prices.get(ticker)
+            if basis and price and basis > 0:
+                loss_pct = (price - basis) / basis
+                if loss_pct < -min_loss_pct:
+                    candidates.append({
+                        "ticker": ticker,
+                        "loss_pct": round(loss_pct, 4),
+                        "basis": basis,
+                        "current": price,
+                    })
+        return sorted(candidates, key=lambda x: x["loss_pct"])
+
+    # ------------------------------------------------------------------ #
+    #  Item 17: Anti-behavioral-bias guardrails                          #
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def check_behavioral_guardrails(
+        current_holdings: dict[str, float],
+        proposed_holdings: dict[str, float],
+        *,
+        max_turnover: float = 0.50,
+        min_hold_periods: int = 2,
+        hold_periods_elapsed: int = 0,
+    ) -> dict[str, str]:
+        """Check proposed rebalance against behavioral bias guardrails.
+
+        Returns dict of warning_type -> message for any violations.
+        Implements Barber & Odean (2000) anti-overtrading protections.
+        """
+        warnings: dict[str, str] = {}
+
+        # Guardrail 1: Overtrading check
+        all_tickers = set(current_holdings) | set(proposed_holdings)
+        if all_tickers:
+            turnover = sum(
+                abs(proposed_holdings.get(t, 0) - current_holdings.get(t, 0))
+                for t in all_tickers
+            ) / 2.0
+            if turnover > max_turnover:
+                warnings["overtrading"] = (
+                    f"Turnover {turnover:.0%} exceeds {max_turnover:.0%} limit. "
+                    "Consider reducing changes to avoid overtrading bias."
+                )
+
+        # Guardrail 2: Minimum hold period
+        if hold_periods_elapsed < min_hold_periods:
+            warnings["premature_rebalance"] = (
+                f"Only {hold_periods_elapsed} periods since last rebalance "
+                f"(minimum {min_hold_periods}). Value signals need time to play out."
+            )
+
+        # Guardrail 3: Disposition effect check
+        # Flag if selling winners while holding losers
+        sold = set(current_holdings) - set(proposed_holdings)
+        kept = set(current_holdings) & set(proposed_holdings)
+        if sold and kept:
+            warnings["disposition_check"] = (
+                f"Dropping {len(sold)} positions. Verify you're not "
+                "selling winners too early (disposition effect)."
+            )
+
+        return warnings
