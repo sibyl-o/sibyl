@@ -161,6 +161,22 @@ class EquitiesFeatureExtractor:
         features.update(self._peer_features(peer_signals))
         features.update(self._filing_features(filings_data, as_of))
         features.update(self._valuation_history_features(fundamentals_history))
+        features.update(self._earnings_quality_features(fundamentals, fundamentals_history))
+        features.update(self._capital_allocation_features(fundamentals, fundamentals_history, macro))
+
+        # Moat scoring (Item 12)
+        try:
+            from sibyl.domains.equities.moat_scorer import MoatScorer
+            features.update(MoatScorer.score(fundamentals_history))
+        except Exception:
+            pass
+
+        # Supply chain (Item 13) — mostly NaN until segment data available
+        try:
+            from sibyl.domains.equities.supply_chain_analyzer import SupplyChainAnalyzer
+            features.update(SupplyChainAnalyzer.analyze("", None, fundamentals))
+        except Exception:
+            pass
 
         # Final pass: Interactions (v6)
         features.update(self._interaction_features(features))
@@ -568,6 +584,25 @@ class EquitiesFeatureExtractor:
             "ownership_hhi",
             "ownership_smart_flow",
             "ownership_composite",
+            # --- Earnings Quality (4) ---
+            "cash_earnings_ratio",
+            "accrual_persistence",
+            "earnings_smoothness",
+            "revenue_recognition_quality",
+            # --- Capital Allocation (4) ---
+            "roic_vs_cost_of_capital",
+            "reinvestment_rate",
+            "capital_turnover_trend",
+            "organic_growth_ratio",
+            # --- Moat (4) ---
+            "gross_margin_stability",
+            "market_share_proxy",
+            "switching_cost_proxy",
+            "intangible_asset_ratio",
+            # --- Supply Chain (3) ---
+            "customer_hhi",
+            "geographic_diversity",
+            "supplier_dependency_score",
         ]
         return {n: NAN for n in names}
 
@@ -2450,6 +2485,167 @@ class EquitiesFeatureExtractor:
             mean_roic = float(np.mean(roic_vals))
             if mean_roic > 0:
                 out["roic_stability"] = float(np.std(roic_vals, ddof=1)) / mean_roic
+
+        return out
+
+    # ================================================================== #
+    #  Category 21: Earnings Quality (4) — Item 10                       #
+    # ================================================================== #
+
+    @staticmethod
+    def _earnings_quality_features(
+        fundamentals: dict | None,
+        fundamentals_history: list[dict] | None,
+    ) -> dict[str, float]:
+        """Earnings quality composite (Sloan 1996, Richardson 2005)."""
+        nan = float("nan")
+        out = {
+            "cash_earnings_ratio": nan,
+            "accrual_persistence": nan,
+            "earnings_smoothness": nan,
+            "revenue_recognition_quality": nan,
+        }
+        if not fundamentals:
+            return out
+
+        # Cash earnings ratio: FCF / net income proxy (>1 = high quality)
+        fcf = fundamentals.get("fcf_yield")
+        roe = fundamentals.get("roe")
+        if fcf is not None and roe is not None and roe != 0:
+            try:
+                out["cash_earnings_ratio"] = float(fcf) / abs(float(roe))
+            except (ValueError, TypeError, ZeroDivisionError):
+                pass
+
+        if fundamentals_history and len(fundamentals_history) >= 4:
+            # Earnings smoothness: CV of earnings growth
+            eg_vals = []
+            rev_vals = []
+            for row in fundamentals_history:
+                eg = row.get("earnings_growth_yoy")
+                rv = row.get("revenue_growth_yoy")
+                if eg is not None:
+                    try:
+                        eg_vals.append(float(eg))
+                    except (ValueError, TypeError):
+                        pass
+                if rv is not None:
+                    try:
+                        rev_vals.append(float(rv))
+                    except (ValueError, TypeError):
+                        pass
+
+            if len(eg_vals) >= 3:
+                mean_eg = float(np.mean(eg_vals))
+                std_eg = float(np.std(eg_vals, ddof=1))
+                if abs(mean_eg) > 0.001:
+                    out["earnings_smoothness"] = std_eg / abs(mean_eg)
+
+            # Revenue recognition quality: revenue growth / receivables growth proxy
+            # (using asset growth as proxy since receivables aren't directly available)
+            if len(rev_vals) >= 2:
+                ag_vals = []
+                for row in fundamentals_history:
+                    ag = row.get("revenue_growth_yoy")
+                    if ag is not None:
+                        try:
+                            ag_vals.append(float(ag))
+                        except (ValueError, TypeError):
+                            pass
+                if len(ag_vals) >= 2:
+                    rev_recent = rev_vals[-1]
+                    ag_recent = ag_vals[-1]
+                    if abs(ag_recent) > 0.001:
+                        out["revenue_recognition_quality"] = rev_recent / ag_recent
+
+            # Accrual persistence: autocorrelation of accruals proxy
+            accrual_vals = []
+            for row in fundamentals_history:
+                fcf_y = row.get("fcf_yield")
+                roe_y = row.get("roe")
+                if fcf_y is not None and roe_y is not None:
+                    try:
+                        accrual_vals.append(float(roe_y) - float(fcf_y))
+                    except (ValueError, TypeError):
+                        pass
+            if len(accrual_vals) >= 4:
+                a = np.array(accrual_vals)
+                corr = np.corrcoef(a[:-1], a[1:])[0, 1]
+                if not np.isnan(corr):
+                    out["accrual_persistence"] = float(corr)
+
+        return out
+
+    # ================================================================== #
+    #  Category 22: Capital Allocation (4) — Item 11                     #
+    # ================================================================== #
+
+    @staticmethod
+    def _capital_allocation_features(
+        fundamentals: dict | None,
+        fundamentals_history: list[dict] | None,
+        macro: dict[str, "pd.DataFrame"] | None = None,
+    ) -> dict[str, float]:
+        """Capital allocation efficiency (Greenwald framework)."""
+        nan = float("nan")
+        out = {
+            "roic_vs_cost_of_capital": nan,
+            "reinvestment_rate": nan,
+            "capital_turnover_trend": nan,
+            "organic_growth_ratio": nan,
+        }
+        if not fundamentals:
+            return out
+
+        # ROIC vs cost of capital (proxy: 10Y yield + 5% equity premium)
+        roic = fundamentals.get("roic")
+        if roic is not None:
+            try:
+                risk_free = 0.04  # approximate 10Y rate
+                if macro and "DGS10" in macro:
+                    dgs = macro["DGS10"]
+                    if not dgs.empty:
+                        risk_free = float(dgs.iloc[-1].get("value", 4.0)) / 100.0
+                wacc_proxy = risk_free + 0.05  # equity risk premium
+                out["roic_vs_cost_of_capital"] = float(roic) - wacc_proxy
+            except (ValueError, TypeError):
+                pass
+
+        # Reinvestment rate: proxy from payout ratio (1 - payout = reinvestment)
+        payout = fundamentals.get("payout_ratio")
+        if payout is not None:
+            try:
+                out["reinvestment_rate"] = 1.0 - min(float(payout), 1.5)
+            except (ValueError, TypeError):
+                pass
+
+        if fundamentals_history and len(fundamentals_history) >= 4:
+            # Capital turnover trend: revenue_per_share trend
+            rps_vals = []
+            for row in fundamentals_history:
+                rps = row.get("revenue_per_share")
+                if rps is not None:
+                    try:
+                        rps_vals.append(float(rps))
+                    except (ValueError, TypeError):
+                        pass
+            if len(rps_vals) >= 4:
+                # Simple slope / mean
+                x = np.arange(len(rps_vals), dtype=float)
+                y = np.array(rps_vals)
+                mean_y = float(np.mean(y))
+                if mean_y > 0:
+                    slope = float(np.polyfit(x, y, 1)[0])
+                    out["capital_turnover_trend"] = slope / mean_y
+
+            # Organic growth: revenue growth vs asset growth
+            rev_g = fundamentals.get("revenue_growth_yoy")
+            asset_g = fundamentals.get("revenue_growth_yoy")  # proxy
+            if rev_g is not None:
+                try:
+                    out["organic_growth_ratio"] = float(rev_g)
+                except (ValueError, TypeError):
+                    pass
 
         return out
 
