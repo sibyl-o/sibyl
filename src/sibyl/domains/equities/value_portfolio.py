@@ -225,12 +225,14 @@ class ValuePortfolioBuilder:
             if basis and price and basis > 0:
                 loss_pct = (price - basis) / basis
                 if loss_pct < -min_loss_pct:
-                    candidates.append({
-                        "ticker": ticker,
-                        "loss_pct": round(loss_pct, 4),
-                        "basis": basis,
-                        "current": price,
-                    })
+                    candidates.append(
+                        {
+                            "ticker": ticker,
+                            "loss_pct": round(loss_pct, 4),
+                            "basis": basis,
+                            "current": price,
+                        }
+                    )
         return sorted(candidates, key=lambda x: x["loss_pct"])
 
     # ------------------------------------------------------------------ #
@@ -256,10 +258,13 @@ class ValuePortfolioBuilder:
         # Guardrail 1: Overtrading check
         all_tickers = set(current_holdings) | set(proposed_holdings)
         if all_tickers:
-            turnover = sum(
-                abs(proposed_holdings.get(t, 0) - current_holdings.get(t, 0))
-                for t in all_tickers
-            ) / 2.0
+            turnover = (
+                sum(
+                    abs(proposed_holdings.get(t, 0) - current_holdings.get(t, 0))
+                    for t in all_tickers
+                )
+                / 2.0
+            )
             if turnover > max_turnover:
                 warnings["overtrading"] = (
                     f"Turnover {turnover:.0%} exceeds {max_turnover:.0%} limit. "

@@ -611,24 +611,24 @@ class EquitiesFeatureExtractor:
             "geographic_diversity",
             "supplier_dependency_score",
             # --- SOTA Value (Items 1-7) ---
-            "intangible_adjusted_bm",       # Item 1: Eisfeldt+2022
-            "qmj_composite",                # Item 2: Asness QMJ
-            "sue_score_latest",             # Item 3: Novy-Marx 2015 SUE
-            "fundamental_momentum_3m",      # Item 3: earnings momentum
-            "insider_cluster_signal",       # Item 4: Lakonishok+Lee
-            "short_interest_pct",           # Item 5: Boehmer+2008
-            "days_to_cover",                # Item 5: short squeeze risk
-            "revision_breadth",             # Item 6: analyst revision breadth
-            "revision_magnitude",           # Item 6: analyst revision size
-            "roic_wacc_spread",             # Item 7: Greenwald ROIC-WACC
-            "roic_wacc_persistence",        # Item 7: consecutive yrs ROIC>WACC
+            "intangible_adjusted_bm",  # Item 1: Eisfeldt+2022
+            "qmj_composite",  # Item 2: Asness QMJ
+            "sue_score_latest",  # Item 3: Novy-Marx 2015 SUE
+            "fundamental_momentum_3m",  # Item 3: earnings momentum
+            "insider_cluster_signal",  # Item 4: Lakonishok+Lee
+            "short_interest_pct",  # Item 5: Boehmer+2008
+            "days_to_cover",  # Item 5: short squeeze risk
+            "revision_breadth",  # Item 6: analyst revision breadth
+            "revision_magnitude",  # Item 6: analyst revision size
+            "roic_wacc_spread",  # Item 7: Greenwald ROIC-WACC
+            "roic_wacc_persistence",  # Item 7: consecutive yrs ROIC>WACC
             # --- SOTA Model (Items 8-13) ---
-            "cap_fade_rate",                # Item 10: competitive advantage period
-            "factor_crowding_score",        # Item 11: valuation spread monitor
-            "accrual_quality_enhanced",     # Item 13: Richardson decomposition
+            "cap_fade_rate",  # Item 10: competitive advantage period
+            "factor_crowding_score",  # Item 11: valuation spread monitor
+            "accrual_quality_enhanced",  # Item 13: Richardson decomposition
             # --- SOTA Portfolio (Items 14-17) ---
-            "kelly_position_size",          # Item 14: fractional Kelly
-            "value_spread_percentile",      # Item 18: value factor crowding
+            "kelly_position_size",  # Item 14: fractional Kelly
+            "value_spread_percentile",  # Item 18: value factor crowding
         ]
         return {n: NAN for n in names}
 
@@ -2735,8 +2735,11 @@ class EquitiesFeatureExtractor:
         # Item 2: Quality-Minus-Junk composite (Asness+2019)
         qmj_components = []
         for key, weight in [
-            ("gross_margin", 1.0), ("roic", 1.0), ("roe", 0.5),
-            ("fcf_yield", 0.5), ("current_ratio", 0.3),
+            ("gross_margin", 1.0),
+            ("roic", 1.0),
+            ("roe", 0.5),
+            ("fcf_yield", 0.5),
+            ("current_ratio", 0.3),
         ]:
             v = fundamentals.get(key)
             if v is not None:
