@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -38,7 +39,7 @@ class BacktestConfig:
     transaction_cost_bps: int = 5
 
     @classmethod
-    def value_preset(cls, **overrides) -> "BacktestConfig":
+    def value_preset(cls, **overrides: Any) -> BacktestConfig:
         """Value investing backtest: quarterly rebalance, VTI benchmark."""
         defaults = {
             "top_n_stocks": 20,
@@ -48,7 +49,7 @@ class BacktestConfig:
             "transaction_cost_bps": 5,
         }
         defaults.update(overrides)
-        return cls(**defaults)
+        return cls(**defaults)  # type: ignore[arg-type]
 
 
 @dataclass
@@ -130,9 +131,7 @@ class ValueScorer:
 
             earn_pit = earnings[earnings["date"] <= as_of]
             if not earn_pit.empty:
-                earn_signals = EarningsFetcher.compute_earnings_signals(
-                    earn_pit.to_dict("records")
-                )
+                earn_signals = EarningsFetcher.compute_earnings_signals(earn_pit.to_dict("records"))
                 fund_dict["earnings_surprise_avg"] = earn_signals["avg_surprise_pct"]
                 fund_dict["earnings_surprise_streak"] = earn_signals["surprise_streak"]
                 fund_dict["revenue_beat_rate"] = earn_signals["revenue_beat_rate"]
@@ -562,9 +561,7 @@ class EquityBacktester:
 
         # Excess return and tracking error vs benchmark
         excess_total = total_return - benchmark_return
-        annualized_excess = annualized_return - (
-            (1.0 + benchmark_return) ** (1.0 / years) - 1.0
-        )
+        annualized_excess = annualized_return - ((1.0 + benchmark_return) ** (1.0 / years) - 1.0)
 
         # Tracking error from period excess returns (if benchmark period returns available)
         tracking_error = 0.0
@@ -575,9 +572,7 @@ class EquityBacktester:
             # Approximate benchmark period return as total / n_periods
             bench_period_return = benchmark_return / max(len(daily_returns), 1)
             excess_returns = returns_arr - bench_period_return
-            tracking_error = float(np.std(excess_returns, ddof=1)) * np.sqrt(
-                365.25 / 30.0
-            )
+            tracking_error = float(np.std(excess_returns, ddof=1)) * np.sqrt(365.25 / 30.0)
             hit_rate = float(np.mean(excess_returns > 0))
             if tracking_error > 0:
                 information_ratio = annualized_excess / tracking_error

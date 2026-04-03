@@ -2821,7 +2821,9 @@ def _backtest_equities(
         hold_table.add_column("Top Holdings")
         for period in result.holdings_history:
             top_3 = sorted(
-                period["holdings"].items(), key=lambda x: x[1], reverse=True,
+                period["holdings"].items(),
+                key=lambda x: x[1],
+                reverse=True,
             )[:3]
             top_str = ", ".join(f"{t} ({w:.0%})" for t, w in top_3)
             hold_table.add_row(
