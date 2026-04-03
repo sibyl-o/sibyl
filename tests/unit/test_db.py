@@ -8,14 +8,13 @@ import psycopg2
 import pytest
 
 from sibyl.db import (
-    SibylDatabase,
-    SibylDatabaseConfig,
     _BACKOFF_DELAYS,
     _MAX_RETRIES,
+    SibylDatabase,
+    SibylDatabaseConfig,
     get_db,
     reset_db,
 )
-
 
 # ── Config ──────────────────────────────────────────────────────────
 
@@ -109,7 +108,7 @@ class TestSibylDatabase:
 
         db = self._make_db()
         with pytest.raises(ValueError):
-            with db.transaction() as conn:
+            with db.transaction():
                 raise ValueError("boom")
         mock_conn.rollback.assert_called_once()
         mock_conn.commit.assert_not_called()

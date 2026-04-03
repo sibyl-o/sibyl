@@ -133,7 +133,7 @@ class TestMPSDevice:
 
         config = DeviceConfig(prefer_gpu=True, probe_matmul=True)
         mgr = DeviceManager.get(config)
-        device = mgr.select_device()
+        mgr.select_device()  # side-effect: calls mock_torch.device
 
         mock_torch.device.assert_called_with("cpu")
 
@@ -182,7 +182,7 @@ class TestMPSDevice:
 
         config = DeviceConfig(prefer_gpu=True)
         mgr = DeviceManager.get(config)
-        device = mgr.select_device()
+        mgr.select_device()  # side-effect: calls mock_torch.device
 
         mock_torch.device.assert_called_with("cpu")
 
