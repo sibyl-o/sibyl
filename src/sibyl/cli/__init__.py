@@ -783,6 +783,11 @@ def ingest(
     end_season: int | None = typer.Option(None, help="End season (for backfill/coaching-staff)"),
     backfill: bool = typer.Option(False, help="Backfill mode for QBR/news (all weeks in range)"),
     tickers: str | None = typer.Option(None, help="Comma-separated stock tickers (equities only)"),
+    lookback_days: int = typer.Option(
+        1100,
+        "--lookback-days",
+        help="Price lookback in days (equities, 2500=~10yr)",
+    ),
     include_boxscores: bool = typer.Option(False, help="Include per-game boxscores (MLB only)"),
     include_statcast: bool = typer.Option(
         False,
@@ -811,7 +816,7 @@ def ingest(
         return
 
     if domain == "equities":
-        _ingest_equities(source, tickers, console)
+        _ingest_equities(source, tickers, console, lookback_days=lookback_days)
         return
 
     if domain != "nfl":
@@ -1158,7 +1163,13 @@ def _ingest_nhl(seasons_str: str | None, console: Console) -> None:
     db.close()
 
 
-def _ingest_equities(source: str, tickers: str | None, console: Console) -> None:
+def _ingest_equities(
+    source: str,
+    tickers: str | None,
+    console: Console,
+    *,
+    lookback_days: int = 1100,
+) -> None:
     """Handle equities data ingestion commands."""
     import asyncio
 
@@ -1177,7 +1188,9 @@ def _ingest_equities(source: str, tickers: str | None, console: Console) -> None
     console.print(f"[bold green]Ingesting[/] equities source: [cyan]{source}[/]")
     ingestion = EquityIngestion()
     try:
-        counts = asyncio.run(ingestion.ingest(source, tickers=ticker_list))
+        counts = asyncio.run(
+            ingestion.ingest(source, tickers=ticker_list, lookback_days=lookback_days)
+        )
     finally:
         asyncio.run(ingestion.close())
 
@@ -3340,6 +3353,59 @@ def freshness() -> None:
     if macro_dir.exists():
         macro_files = list(macro_dir.glob("*.parquet"))
         console.print(f"\n[dim]Macro series: {len(macro_files)} FRED series ingested[/]")
+
+
+@app.command()
+def paper(
+    domain: str = typer.Argument("equities", help="Domain to paper trade"),
+) -> None:
+    """Start paper trading for a domain with pre-flight checks."""
+    import os
+    import subprocess
+
+    if domain != "equities":
+        console.print(f"[yellow]Paper shortcut only supports equities (got: {domain})[/]")
+        console.print("Use: sibyl run --paper --config configs/paper_<domain>.toml")
+        raise typer.Exit(1)
+
+    # Pre-flight checks
+    model_path = Path("models/equities_v1")
+    if not (model_path / "model.json").exists():
+        console.print("[red]Model not found at models/equities_v1/[/]")
+        console.print("Train first: sibyl train equities --preset value --boruta")
+        raise typer.Exit(1)
+
+    if not os.environ.get("ALPACA_API_KEY"):
+        console.print("[red]ALPACA_API_KEY not set[/]")
+        raise typer.Exit(1)
+
+    config_path = Path("configs/paper_equities.toml")
+    if not config_path.exists():
+        console.print(f"[red]Config not found: {config_path}[/]")
+        raise typer.Exit(1)
+
+    # Show current top picks before starting
+    console.print("[bold green]Sibyl Paper Trading — Equities Value[/]")
+    console.print(f"  Config: [cyan]{config_path}[/]")
+    console.print(f"  Model:  [cyan]{model_path}[/]")
+    console.print("  Mode:   [cyan]paper (Alpaca)[/]")
+    console.print()
+
+    # Launch paper trader
+    cmd = [
+        "uv",
+        "run",
+        "sibyl",
+        "run",
+        "--paper",
+        "--config",
+        str(config_path),
+        "--domain",
+        "equities",
+        "--yes",
+    ]
+    console.print(f"[dim]Running: {' '.join(cmd)}[/]")
+    subprocess.run(cmd)
 
 
 @app.command()
