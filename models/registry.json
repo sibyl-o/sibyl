@@ -2531,7 +2531,7 @@
     "domain": "equities",
     "version": 0,
     "path": "models/equities_baseline_21d",
-    "status": "experimental",
+    "status": "deprecated",
     "trained_at": "2026-04-02T22:14:08.666019+00:00",
     "registered_at": "2026-04-02T22:14:08.713614+00:00",
     "n_features": 128,
@@ -2819,7 +2819,7 @@
     },
     "hyperparams": null,
     "model_size_bytes": 0,
-    "description": "",
+    "description": "21-day binary baseline (50.2% acc, 0.505 AUC \u2014 random)",
     "parent_version": null
   },
   "equities_bayesian_v1": {
@@ -2972,8 +2972,9 @@
     },
     "hyperparams": null,
     "model_size_bytes": 0,
-    "description": "Baseline price-only model. 24 technical features from 3yr daily OHLCV. Needs fundamentals + news for improvement.",
-    "parent_version": null
+    "description": "Value investing cross-sectional ranker (126d horizon, 25 features, SOTA value signals)",
+    "parent_version": null,
+    "notes": "Intangible-adjusted BM, QMJ composite, ROIC-WACC persistence, accrual quality. Backtest: +41.7% vs VTI +33.7% (+8.1% excess), Sharpe 0.94, max DD 6.7%"
   },
   "equities_v10a_binary": {
     "domain": "equities",
