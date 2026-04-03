@@ -35,7 +35,16 @@ data_dir = "data/equities"
 [trader]
 mode = "paper"
 domain = "equities"
+exchange = "alpaca"
 poll_interval_seconds = 86400.0  # Daily check (value = slow rebalance)
+
+# Top 20 value picks — populated by sibyl rank
+# Run: sibyl rank --top 20 to regenerate
+contract_ids = [
+    "MCK", "GM", "SBUX", "ABBV", "PWR", "MOH", "GE", "BRK.B",
+    "CBRE", "AZO", "TSN", "MCHP", "CNC", "F", "AAL", "WBA",
+    "FMC", "IP", "VTR", "VTRS",
+]
 
 [allocation]
 enabled = false

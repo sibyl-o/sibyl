@@ -3398,6 +3398,8 @@ def paper(
         "sibyl",
         "run",
         "--paper",
+        "--exchange",
+        "alpaca",
         "--config",
         str(config_path),
         "--domain",
