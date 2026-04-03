@@ -493,6 +493,11 @@ _MATERIALS = [
     "AMCR",
 ]
 
+_ADR_LARGE_CAP = [
+    "ASML", "TSM", "SAP", "NVO", "SHOP", "MELI", "TM", "UL",
+    "SNY", "DEO", "AZN", "INFY", "WIT", "BIDU", "SE",
+]
+
 # Flat list of all tickers
 _DEFAULT_TICKERS: list[str] = sorted(
     set(
@@ -523,6 +528,22 @@ _SECTOR_MAP: dict[str, str] = {
     **{t: "Utilities" for t in _UTILITIES},
     **{t: "Real Estate" for t in _REAL_ESTATE},
     **{t: "Materials" for t in _MATERIALS},
+    # ADR sector mappings (not in _DEFAULT_TICKERS — opt-in via include_adrs)
+    "ASML": "Information Technology",
+    "TSM": "Information Technology",
+    "SAP": "Information Technology",
+    "NVO": "Health Care",
+    "SHOP": "Information Technology",
+    "MELI": "Consumer Discretionary",
+    "TM": "Consumer Discretionary",
+    "UL": "Consumer Staples",
+    "SNY": "Health Care",
+    "DEO": "Consumer Staples",
+    "AZN": "Health Care",
+    "INFY": "Information Technology",
+    "WIT": "Information Technology",
+    "BIDU": "Communication Services",
+    "SE": "Communication Services",
 }
 
 # Backward-compatible aliases for old sector names used in tests/configs.
@@ -538,10 +559,21 @@ class EquityUniverse:
     """Stock universe with filtering.
 
     Default universe is the full S&P 500 (~503 tickers) as of early 2026.
+    Optionally includes ADR large-cap tickers via ``include_adrs``.
     """
 
     tickers: list[str] = field(default_factory=lambda: list(_DEFAULT_TICKERS))
     sector_map: dict[str, str] = field(default_factory=lambda: dict(_SECTOR_MAP))
+    include_adrs: bool = False
+
+    def __post_init__(self) -> None:
+        if self.include_adrs:
+            adr_set = set(self.tickers)
+            for t in _ADR_LARGE_CAP:
+                if t not in adr_set:
+                    self.tickers.append(t)
+                    adr_set.add(t)
+            self.tickers.sort()
 
     def get_tickers(self) -> list[str]:
         """Return full universe ticker list."""

@@ -2857,6 +2857,8 @@ def rank(
     min_piotroski: int = typer.Option(5, "--min-piotroski", help="Minimum Piotroski F-score"),
     min_altman_z: float = typer.Option(2.0, "--min-altman-z", help="Minimum Altman Z-score"),
     max_sector_pct: float = typer.Option(0.25, "--max-sector-pct", help="Max sector weight"),
+    theme: str = typer.Option("", "--theme", help="Theme boost: semis, defense, energy, pharma"),
+    include_adrs: bool = typer.Option(False, "--include-adrs", help="Include ADR large-cap tickers"),
 ) -> None:
     """Rank equities by model score for value investing buy list."""
     import json
@@ -2910,7 +2912,7 @@ def rank(
         raise typer.Exit(1)
 
     store = EquityDataStore()
-    universe = EquityUniverse()
+    universe = EquityUniverse(include_adrs=include_adrs)
     extractor = EquitiesFeatureExtractor()
     tickers = universe.get_tickers()
 
@@ -2993,6 +2995,18 @@ def rank(
     if not scores:
         console.print("[red]No tickers scored. Check data ingestion.[/]")
         raise typer.Exit(1)
+
+    # Theme boost: multiply theme tickers' scores by 1.25
+    _THEMES = {
+        "semis": ["NVDA", "AMD", "INTC", "MU", "ASML", "TSM", "LRCX", "KLAC", "AMAT", "QCOM", "AVGO", "TXN", "MRVL", "ON"],
+        "defense": ["LMT", "RTX", "NOC", "GD", "BA", "HII", "LHX"],
+        "energy": ["XOM", "CVX", "VLO", "MPC", "PSX", "SLB", "EOG"],
+        "pharma": ["LLY", "UNH", "JNJ", "MRK", "ABBV", "PFE", "BMY", "AMGN"],
+    }
+    if theme and theme in _THEMES:
+        for t in _THEMES[theme]:
+            if t in scores:
+                scores[t] *= 1.25
 
     # Build portfolio
     builder = ValuePortfolioBuilder(
