@@ -656,6 +656,40 @@ class EquitiesModelTrainer:
                             inst_pit.to_dict("records")
                         )
 
+                # Ownership composite (insider + institutional)
+                ownership_composite = None
+                if not insider.empty:
+                    from sibyl.domains.equities.ownership_signals import (
+                        OwnershipSignalGenerator,
+                    )
+
+                    _own_gen = OwnershipSignalGenerator()
+                    _insider_full = insider[insider["date"] <= dt]
+                    _inst_full = (
+                        institutional_df[institutional_df["date"] <= dt]
+                        if not institutional_df.empty
+                        else None
+                    )
+                    if not _insider_full.empty:
+                        try:
+                            own_sig = _own_gen.compute(
+                                _insider_full,
+                                _inst_full,
+                                as_of_date=str(dt.date()) if hasattr(dt, "date") else str(dt),
+                            )
+                            ownership_composite = {
+                                "ownership_buy_ratio": own_sig.insider_buy_ratio,
+                                "ownership_net_shares": own_sig.insider_net_shares,
+                                "ownership_institutional_change": own_sig.institutional_change,
+                                "ownership_n_buyers": own_sig.n_institutional_buyers,
+                                "ownership_n_sellers": own_sig.n_institutional_sellers,
+                                "ownership_hhi": own_sig.concentration_hhi,
+                                "ownership_smart_flow": own_sig.smart_money_flow,
+                                "ownership_composite": own_sig.composite_signal,
+                            }
+                        except Exception:
+                            logger.debug("Ownership signal failed for %s", ticker, exc_info=True)
+
                 # Short interest signals (point-in-time)
                 short_signals = None
                 if not short_df.empty:
@@ -834,6 +868,7 @@ class EquitiesModelTrainer:
                         peer_signals=peer_signals,
                         regime_features=regime_feats,
                         fundamentals_history=fund_history,
+                        ownership_composite=ownership_composite,
                     )
                 except Exception:
                     logger.debug(
@@ -843,6 +878,36 @@ class EquitiesModelTrainer:
                         exc_info=True,
                     )
                     continue
+
+                # GKX firm characteristics (Gu-Kelly-Xiu 2020)
+                try:
+                    from sibyl.domains.equities.firm_characteristics import (
+                        FirmCharacteristicsCalculator,
+                    )
+
+                    _gkx = FirmCharacteristicsCalculator()
+                    # GKX needs DatetimeIndex on price_df
+                    _gkx_prices = prices_pit.copy()
+                    _gkx_prices = _gkx_prices.set_index(
+                        pd.DatetimeIndex(_gkx_prices["date"])
+                    )
+                    _spy_rets = None
+                    if not spy_prices.empty:
+                        _spy = spy_prices[spy_prices["date"] <= dt].sort_values("date")
+                        if len(_spy) > 20:
+                            _spy_rets = _spy.set_index("date")["close"].pct_change().dropna()
+
+                    _gkx_result = _gkx.compute_all(
+                        _gkx_prices,
+                        fund_dict or {},
+                        ticker,
+                        str(dt.date()) if hasattr(dt, "date") else str(dt),
+                        market_returns=_spy_rets,
+                    )
+                    for k, v in _gkx_result.characteristics.items():
+                        features[f"gkx_{k}"] = v
+                except Exception:
+                    pass  # GKX features are optional; extractor features suffice
 
                 features["_ticker"] = ticker
                 features["_date"] = dt

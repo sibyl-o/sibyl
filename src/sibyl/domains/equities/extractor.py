@@ -88,6 +88,7 @@ class EquitiesFeatureExtractor:
         filings_data: pd.DataFrame | None = None,
         kol_signals: dict[str, float] | None = None,
         fundamentals_history: list[dict] | None = None,
+        ownership_composite: dict[str, float] | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -216,6 +217,24 @@ class EquitiesFeatureExtractor:
                 features[key] = kol_signals.get(key, float("nan"))
         else:
             for key in _KOL_KEYS:
+                features[key] = float("nan")
+
+        # Ownership composite signals (8)
+        _OWNERSHIP_KEYS = (
+            "ownership_buy_ratio",
+            "ownership_net_shares",
+            "ownership_institutional_change",
+            "ownership_n_buyers",
+            "ownership_n_sellers",
+            "ownership_hhi",
+            "ownership_smart_flow",
+            "ownership_composite",
+        )
+        if ownership_composite is not None:
+            for key in _OWNERSHIP_KEYS:
+                features[key] = ownership_composite.get(key, float("nan"))
+        else:
+            for key in _OWNERSHIP_KEYS:
                 features[key] = float("nan")
 
         return features
@@ -540,6 +559,15 @@ class EquitiesFeatureExtractor:
             "kol_regime_shift",
             "kol_shift_direction_enc",
             "kol_n_kols",
+            # --- Ownership Composite (8) ---
+            "ownership_buy_ratio",
+            "ownership_net_shares",
+            "ownership_institutional_change",
+            "ownership_n_buyers",
+            "ownership_n_sellers",
+            "ownership_hhi",
+            "ownership_smart_flow",
+            "ownership_composite",
         ]
         return {n: NAN for n in names}
 
