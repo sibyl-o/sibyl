@@ -37,6 +37,19 @@ class BacktestConfig:
     benchmark_ticker: str = "SPY"
     transaction_cost_bps: int = 5
 
+    @classmethod
+    def value_preset(cls, **overrides) -> "BacktestConfig":
+        """Value investing backtest: quarterly rebalance, VTI benchmark."""
+        defaults = {
+            "top_n_stocks": 20,
+            "rebalance_frequency_days": 63,
+            "benchmark_ticker": "VTI",
+            "equal_weight": True,
+            "transaction_cost_bps": 5,
+        }
+        defaults.update(overrides)
+        return cls(**defaults)
+
 
 @dataclass
 class BacktestResult:
@@ -48,11 +61,99 @@ class BacktestResult:
     sharpe_ratio: float = 0.0
     max_drawdown: float = 0.0
     benchmark_return: float = 0.0
+    excess_return: float = 0.0
+    tracking_error: float = 0.0
     information_ratio: float = 0.0
+    hit_rate: float = 0.0
     turnover: float = 0.0
     n_periods: int = 0
     equity_curve: list[tuple[str, float]] = field(default_factory=list)
     holdings_history: list[dict] = field(default_factory=list)
+
+
+class ValueScorer:
+    """Score tickers using a trained cross-sectional rank model.
+
+    Loads an XGBRegressor (or similar) from a model directory and
+    extracts features per ticker at a point in time, returning raw
+    scores suitable for ranking.
+    """
+
+    def __init__(self, model_dir: str, data_dir: str = "data/equities") -> None:
+        import json
+        from pathlib import Path
+
+        self._store = EquityDataStore(data_dir)
+        self._model_dir = Path(model_dir)
+
+        # Load model
+        try:
+            import joblib
+
+            self._model = joblib.load(self._model_dir / "model.joblib")
+        except Exception:
+            import xgboost as xgb
+
+            self._model = xgb.XGBRegressor()
+            self._model.load_model(str(self._model_dir / "model.json"))
+
+        # Load feature names
+        with open(self._model_dir / "feature_names.json") as f:
+            self._feature_names: list[str] = json.load(f)
+
+        from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+
+        self._extractor = EquitiesFeatureExtractor()
+
+    def score(
+        self,
+        ticker: str,
+        as_of: pd.Timestamp,
+        prices_pit: pd.DataFrame,
+    ) -> float | None:
+        """Score a single ticker at a point in time."""
+        fundamentals = self._store.load_fundamentals(ticker, end=as_of)
+        fund_dict = None
+        fund_history = None
+        if not fundamentals.empty:
+            fund_sorted = fundamentals.sort_values("date")
+            fund_pit = fund_sorted[fund_sorted["date"] <= as_of]
+            if not fund_pit.empty:
+                fund_dict = fund_pit.iloc[-1].to_dict()
+                if len(fund_pit) >= 2:
+                    fund_history = fund_pit.to_dict("records")
+
+        # Merge earnings signals
+        earnings = self._store.load_earnings(ticker)
+        if fund_dict is not None and not earnings.empty:
+            from sibyl.domains.equities.data.earnings_fetcher import EarningsFetcher
+
+            earn_pit = earnings[earnings["date"] <= as_of]
+            if not earn_pit.empty:
+                earn_signals = EarningsFetcher.compute_earnings_signals(
+                    earn_pit.to_dict("records")
+                )
+                fund_dict["earnings_surprise_avg"] = earn_signals["avg_surprise_pct"]
+                fund_dict["earnings_surprise_streak"] = earn_signals["surprise_streak"]
+                fund_dict["revenue_beat_rate"] = earn_signals["revenue_beat_rate"]
+
+                event_signals = EarningsFetcher.compute_earnings_event_signals(
+                    earn_pit.to_dict("records"), prices_pit, as_of=as_of
+                )
+                fund_dict.update(event_signals)
+
+        try:
+            features = self._extractor.extract(
+                prices=prices_pit,
+                fundamentals=fund_dict,
+                fundamentals_history=fund_history,
+            )
+            feature_vec = pd.DataFrame(
+                [{fn: features.get(fn, float("nan")) for fn in self._feature_names}]
+            )
+            return float(self._model.predict(feature_vec)[0])
+        except Exception:
+            return None
 
 
 class EquityBacktester:
@@ -63,7 +164,7 @@ class EquityBacktester:
     2. Select top_n by predicted outperformance probability
     3. Rebalance to equal (or Kelly-based) weights
     4. Track daily equity curve between rebalances
-    5. Compare against SPY benchmark
+    5. Compare against benchmark (VTI or SPY)
     """
 
     def __init__(
@@ -71,12 +172,19 @@ class EquityBacktester:
         config: BacktestConfig | None = None,
         model_dir: str = "",
         data_dir: str = "data/equities",
+        *,
+        use_value_scorer: bool = False,
     ) -> None:
         self.config = config or BacktestConfig()
         self._store = EquityDataStore(data_dir)
         self._universe = EquityUniverse()
-        self._model = EquitiesPredictionModel(model_dir=model_dir)
-        self._model.load()
+        self._value_scorer: ValueScorer | None = None
+
+        if use_value_scorer and model_dir:
+            self._value_scorer = ValueScorer(model_dir, data_dir)
+        else:
+            self._model = EquitiesPredictionModel(model_dir=model_dir)
+            self._model.load()
 
     def run(self, start: str, end: str) -> BacktestResult:
         """Run walk-forward backtest over the specified date range.
@@ -271,47 +379,42 @@ class EquityBacktester:
     ) -> dict[str, float]:
         """Score all tickers with the model at a given date.
 
-        Returns dict of ticker -> predicted outperformance probability.
+        Returns dict of ticker -> predicted score (higher = better).
         """
         scores: dict[str, float] = {}
-        _meta = ContractMetadata(
-            domain="equities",
-            contract_type="outperformance",
-            raw_id="",
-            extra={},
-        )
 
         for ticker, prices in price_data.items():
-            # Filter prices to point-in-time
             prices_pit = prices[prices["date"] <= as_of]
             if prices_pit.empty or len(prices_pit) < 20:
                 continue
 
-            # Load fundamentals point-in-time
-            fundamentals = self._store.load_fundamentals(ticker, end=as_of)
-
-            meta_copy = ContractMetadata(
-                domain="equities",
-                contract_type="outperformance",
-                raw_id=ticker,
-                extra={"ticker": ticker},
-            )
-
-            try:
-                prob = self._model.predict(
-                    ticker,
-                    meta_copy,
-                    prices=prices_pit,
-                    fundamentals=fundamentals,
+            if self._value_scorer is not None:
+                score = self._value_scorer.score(ticker, as_of, prices_pit)
+                if score is not None:
+                    scores[ticker] = score
+            else:
+                fundamentals = self._store.load_fundamentals(ticker, end=as_of)
+                meta_copy = ContractMetadata(
+                    domain="equities",
+                    contract_type="outperformance",
+                    raw_id=ticker,
+                    extra={"ticker": ticker},
                 )
-                scores[ticker] = prob
-            except Exception:
-                logger.debug(
-                    "Scoring failed for %s at %s",
-                    ticker,
-                    as_of.date(),
-                    exc_info=True,
-                )
+                try:
+                    prob = self._model.predict(
+                        ticker,
+                        meta_copy,
+                        prices=prices_pit,
+                        fundamentals=fundamentals,
+                    )
+                    scores[ticker] = prob
+                except Exception:
+                    logger.debug(
+                        "Scoring failed for %s at %s",
+                        ticker,
+                        as_of.date(),
+                        exc_info=True,
+                    )
 
         return scores
 
@@ -457,11 +560,27 @@ class EquityBacktester:
                     dd = (peak - value) / peak
                     max_drawdown = max(max_drawdown, dd)
 
-        # Information ratio (excess return over benchmark / tracking error)
+        # Excess return and tracking error vs benchmark
         excess_total = total_return - benchmark_return
+        annualized_excess = annualized_return - (
+            (1.0 + benchmark_return) ** (1.0 / years) - 1.0
+        )
+
+        # Tracking error from period excess returns (if benchmark period returns available)
+        tracking_error = 0.0
+        hit_rate = 0.0
         information_ratio = 0.0
-        if annualized_vol > 0:
-            information_ratio = (excess_total / years) / annualized_vol
+        if len(daily_returns) > 1:
+            returns_arr = np.array(daily_returns)
+            # Approximate benchmark period return as total / n_periods
+            bench_period_return = benchmark_return / max(len(daily_returns), 1)
+            excess_returns = returns_arr - bench_period_return
+            tracking_error = float(np.std(excess_returns, ddof=1)) * np.sqrt(
+                365.25 / 30.0
+            )
+            hit_rate = float(np.mean(excess_returns > 0))
+            if tracking_error > 0:
+                information_ratio = annualized_excess / tracking_error
 
         avg_turnover = total_turnover / n_periods if n_periods > 0 else 0.0
 
@@ -472,7 +591,10 @@ class EquityBacktester:
             sharpe_ratio=round(sharpe, 4),
             max_drawdown=round(max_drawdown, 6),
             benchmark_return=round(benchmark_return, 6),
+            excess_return=round(excess_total, 6),
+            tracking_error=round(tracking_error, 6),
             information_ratio=round(information_ratio, 4),
+            hit_rate=round(hit_rate, 4),
             turnover=round(avg_turnover, 4),
             n_periods=n_periods,
             equity_curve=equity_curve,

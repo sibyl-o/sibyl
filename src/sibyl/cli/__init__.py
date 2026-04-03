@@ -2472,6 +2472,32 @@ def backtest(
         "--cost",
         help="Round-trip cost in cents (Kalshi=4, Polymarket=2)",
     ),
+    model: str = typer.Option(
+        "models/equities_v1",
+        "--model",
+        help="Model directory (equities)",
+    ),
+    benchmark: str = typer.Option(
+        "VTI",
+        "--benchmark",
+        help="Benchmark ticker (equities, default VTI)",
+    ),
+    top: int = typer.Option(20, "--top", help="Top N stocks (equities)"),
+    rebalance_days: int = typer.Option(
+        63,
+        "--rebalance-days",
+        help="Rebalance frequency in trading days (equities, 63=quarterly)",
+    ),
+    start_date: str | None = typer.Option(
+        None,
+        "--start",
+        help="Start date YYYY-MM-DD (equities)",
+    ),
+    end_date: str | None = typer.Option(
+        None,
+        "--end",
+        help="End date YYYY-MM-DD (equities)",
+    ),
 ) -> None:
     """Run walk-forward backtests for a domain."""
     if domain == "crypto":
@@ -2486,6 +2512,16 @@ def backtest(
         raise typer.Exit(1)
     elif domain == "economics":
         _backtest_economics()
+    elif domain == "equities":
+        _backtest_equities(
+            model_dir=model,
+            benchmark_ticker=benchmark,
+            top_n=top,
+            rebalance_days=rebalance_days,
+            start=start_date or "2024-01-01",
+            end=end_date or "2026-03-01",
+            cost_bps=cost,
+        )
     else:
         console.print(f"[red]Unknown domain: {domain}[/]")
         raise typer.Exit(1)
@@ -2692,6 +2728,122 @@ def _backtest_economics() -> None:
                 f"{abs(mp - mo):.3f}",
             )
         console.print(cal_table)
+
+
+def _backtest_equities(
+    model_dir: str = "models/equities_v1",
+    benchmark_ticker: str = "VTI",
+    top_n: int = 20,
+    rebalance_days: int = 63,
+    start: str = "2024-01-01",
+    end: str = "2026-03-01",
+    cost_bps: int = 5,
+) -> None:
+    """Run walk-forward equity backtest vs VTI benchmark."""
+    from sibyl.domains.equities.backtest import BacktestConfig, EquityBacktester
+
+    config = BacktestConfig(
+        top_n_stocks=top_n,
+        rebalance_frequency_days=rebalance_days,
+        benchmark_ticker=benchmark_ticker,
+        transaction_cost_bps=cost_bps,
+    )
+
+    console.print("[bold green]Sibyl Backtest[/] — EQUITIES domain")
+    console.print(f"  Model:      [cyan]{model_dir}[/]")
+    console.print(f"  Benchmark:  [cyan]{benchmark_ticker}[/]")
+    console.print(f"  Period:     [cyan]{start} to {end}[/]")
+    console.print(f"  Rebalance:  [cyan]every {rebalance_days} trading days[/]")
+    console.print(f"  Top N:      [cyan]{top_n}[/]")
+    console.print(f"  Cost:       [cyan]{cost_bps} bps[/]")
+    console.print()
+
+    try:
+        bt = EquityBacktester(
+            config=config,
+            model_dir=model_dir,
+            use_value_scorer=True,
+        )
+    except Exception as e:
+        console.print(f"[red]Failed to load model: {e}[/]")
+        raise typer.Exit(1) from e
+
+    from rich.progress import Progress
+
+    with Progress(console=console) as progress:
+        task = progress.add_task("Running backtest...", total=None)
+        try:
+            result = bt.run(start=start, end=end)
+        except Exception as e:
+            console.print(f"[red]Backtest failed: {e}[/]")
+            raise typer.Exit(1) from e
+        progress.update(task, completed=1, total=1)
+
+    # Results table
+    table = Table(title="Equities Backtest Results")
+    table.add_column("Metric", style="bold")
+    table.add_column("Value", justify="right")
+
+    table.add_row("Portfolio Return", f"{result.total_return:+.1%}")
+    table.add_row(f"{benchmark_ticker} Return", f"{result.benchmark_return:+.1%}")
+    table.add_row("Excess Return", f"{result.excess_return:+.1%}")
+    table.add_row("", "")
+    table.add_row("Annualized Return", f"{result.annualized_return:+.1%}")
+    table.add_row("Annualized Vol", f"{result.annualized_vol:.1%}")
+    table.add_row("Sharpe Ratio", f"{result.sharpe_ratio:.2f}")
+    table.add_row("Max Drawdown", f"{result.max_drawdown:.1%}")
+    table.add_row("", "")
+    table.add_row("Information Ratio", f"{result.information_ratio:.2f}")
+    table.add_row("Tracking Error", f"{result.tracking_error:.1%}")
+    table.add_row(f"Hit Rate (vs {benchmark_ticker})", f"{result.hit_rate:.0%}")
+    table.add_row("Avg Turnover/Period", f"{result.turnover:.0%}")
+    table.add_row("Rebalance Periods", str(result.n_periods))
+
+    console.print(table)
+
+    # Equity curve
+    if result.equity_curve:
+        console.print()
+        curve_table = Table(title="Equity Curve")
+        curve_table.add_column("Date", style="dim")
+        curve_table.add_column("Capital ($)", justify="right")
+        for date_str, capital in result.equity_curve:
+            curve_table.add_row(date_str, f"${capital / 100:,.2f}")
+        console.print(curve_table)
+
+    # Holdings at each rebalance
+    if result.holdings_history:
+        console.print()
+        hold_table = Table(title="Holdings per Period")
+        hold_table.add_column("Date", style="dim")
+        hold_table.add_column("Positions", justify="right")
+        hold_table.add_column("Turnover", justify="right")
+        hold_table.add_column("Top Holdings")
+        for period in result.holdings_history:
+            top_3 = sorted(
+                period["holdings"].items(), key=lambda x: x[1], reverse=True,
+            )[:3]
+            top_str = ", ".join(f"{t} ({w:.0%})" for t, w in top_3)
+            hold_table.add_row(
+                period["date"],
+                str(period["n_positions"]),
+                f"{period['turnover']:.0%}",
+                top_str,
+            )
+        console.print(hold_table)
+
+    # Verdict
+    console.print()
+    if result.excess_return > 0:
+        console.print(
+            f"[bold green]Portfolio beat {benchmark_ticker} by "
+            f"{result.excess_return:+.1%} over the period[/]"
+        )
+    else:
+        console.print(
+            f"[bold red]Portfolio underperformed {benchmark_ticker} by "
+            f"{result.excess_return:+.1%} over the period[/]"
+        )
 
 
 @app.command()
