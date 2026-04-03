@@ -888,9 +888,7 @@ class EquitiesModelTrainer:
                     _gkx = FirmCharacteristicsCalculator()
                     # GKX needs DatetimeIndex on price_df
                     _gkx_prices = prices_pit.copy()
-                    _gkx_prices = _gkx_prices.set_index(
-                        pd.DatetimeIndex(_gkx_prices["date"])
-                    )
+                    _gkx_prices = _gkx_prices.set_index(pd.DatetimeIndex(_gkx_prices["date"]))
                     _spy_rets = None
                     if not spy_prices.empty:
                         _spy = spy_prices[spy_prices["date"] <= dt].sort_values("date")

@@ -494,8 +494,21 @@ _MATERIALS = [
 ]
 
 _ADR_LARGE_CAP = [
-    "ASML", "TSM", "SAP", "NVO", "SHOP", "MELI", "TM", "UL",
-    "SNY", "DEO", "AZN", "INFY", "WIT", "BIDU", "SE",
+    "ASML",
+    "TSM",
+    "SAP",
+    "NVO",
+    "SHOP",
+    "MELI",
+    "TM",
+    "UL",
+    "SNY",
+    "DEO",
+    "AZN",
+    "INFY",
+    "WIT",
+    "BIDU",
+    "SE",
 ]
 
 # Flat list of all tickers

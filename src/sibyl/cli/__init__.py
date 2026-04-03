@@ -2884,7 +2884,9 @@ def rank(
     min_altman_z: float = typer.Option(2.0, "--min-altman-z", help="Minimum Altman Z-score"),
     max_sector_pct: float = typer.Option(0.25, "--max-sector-pct", help="Max sector weight"),
     theme: str = typer.Option("", "--theme", help="Theme boost: semis, defense, energy, pharma"),
-    include_adrs: bool = typer.Option(False, "--include-adrs", help="Include ADR large-cap tickers"),
+    include_adrs: bool = typer.Option(
+        False, "--include-adrs", help="Include ADR large-cap tickers"
+    ),
 ) -> None:
     """Rank equities by model score for value investing buy list."""
     import json
@@ -3024,7 +3026,22 @@ def rank(
 
     # Theme boost: multiply theme tickers' scores by 1.25
     _THEMES = {
-        "semis": ["NVDA", "AMD", "INTC", "MU", "ASML", "TSM", "LRCX", "KLAC", "AMAT", "QCOM", "AVGO", "TXN", "MRVL", "ON"],
+        "semis": [
+            "NVDA",
+            "AMD",
+            "INTC",
+            "MU",
+            "ASML",
+            "TSM",
+            "LRCX",
+            "KLAC",
+            "AMAT",
+            "QCOM",
+            "AVGO",
+            "TXN",
+            "MRVL",
+            "ON",
+        ],
         "defense": ["LMT", "RTX", "NOC", "GD", "BA", "HII", "LHX"],
         "energy": ["XOM", "CVX", "VLO", "MPC", "PSX", "SLB", "EOG"],
         "pharma": ["LLY", "UNH", "JNJ", "MRK", "ABBV", "PFE", "BMY", "AMGN"],

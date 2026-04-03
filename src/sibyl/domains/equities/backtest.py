@@ -293,7 +293,9 @@ class EquityBacktester:
             if regime_provider is not None:
                 try:
                     regime_feats = regime_provider.compute_at_date(
-                        spy_for_regime, sector_etf_for_regime, rebal_date,
+                        spy_for_regime,
+                        sector_etf_for_regime,
+                        rebal_date,
                     )
                     regime_state = int(regime_feats.get("regime_state", 0))
                 except Exception:

@@ -1,14 +1,25 @@
 {
-  "accuracy": 0.7842884130982368,
-  "auc": 0.8721797573991473,
-  "brier": 0.15152375400066376,
-  "log_loss": 0.47322892055875804,
-  "n_train": 138960,
-  "n_val": 31760,
-  "n_features": 28,
+  "accuracy": 0.6919315403422983,
+  "auc": 0.5287702265372168,
+  "brier": 0.23083022236824036,
+  "log_loss": 0.6545374518727132,
+  "n_train": 12600,
+  "n_val": 3398,
+  "n_val_es": 2038,
+  "n_val_cal_prune": 951,
+  "n_val_cal_calibrate": 409,
+  "n_features": 73,
+  "n_features_original": 194,
+  "n_pruned": 121,
+  "best_iteration": 5,
   "val_year": 2025,
   "assets": [
     "BTC",
     "ETH"
-  ]
+  ],
+  "decay_halflife_days": 60,
+  "va_width_median": 0.010526315789473661,
+  "va_width_q25": 0.005208333333333315,
+  "va_width_q75": 0.014184397163120532,
+  "va_width_pct_over_030": 0.0
 }

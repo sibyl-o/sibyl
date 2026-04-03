@@ -39,9 +39,7 @@ class ValuePortfolioConfig:
     equal_weight: bool = True
     max_position_weight: float = 0.10
     min_position_weight: float = 0.02
-    regime_exposure: dict[int, float] = field(
-        default_factory=lambda: {0: 1.0, 1: 0.8, 2: 0.5}
-    )
+    regime_exposure: dict[int, float] = field(default_factory=lambda: {0: 1.0, 1: 0.8, 2: 0.5})
 
 
 @dataclass
