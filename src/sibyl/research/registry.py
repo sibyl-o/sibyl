@@ -150,6 +150,7 @@ class ResearchRegistry:
     def _get_db(self) -> Any:
         if self._db is None:
             from sibyl.db import get_db
+
             self._db = get_db()
         return self._db
 
@@ -362,13 +363,23 @@ class ResearchRegistry:
         db.execute(
             self._UPSERT_SQL,
             (
-                entry.item_id, entry.title, entry.category, entry.status, entry.priority,
-                entry.effort, entry.ev_impact,
-                json.dumps(entry.papers), json.dumps(entry.code_targets),
-                json.dumps(entry.depends_on), json.dumps(entry.blocks),
-                json.dumps(entry.new_deps), json.dumps(entry.domains),
+                entry.item_id,
+                entry.title,
+                entry.category,
+                entry.status,
+                entry.priority,
+                entry.effort,
+                entry.ev_impact,
+                json.dumps(entry.papers),
+                json.dumps(entry.code_targets),
+                json.dumps(entry.depends_on),
+                json.dumps(entry.blocks),
+                json.dumps(entry.new_deps),
+                json.dumps(entry.domains),
                 entry.notes_file,
-                entry.proposed_at or None, entry.evaluated_at, entry.implemented_at,
+                entry.proposed_at or None,
+                entry.evaluated_at,
+                entry.implemented_at,
                 entry.implemented_in_session,
                 json.dumps(entry.benchmark) if entry.benchmark else None,
             ),
@@ -377,7 +388,8 @@ class ResearchRegistry:
     def _pg_get(self, item_id: str) -> ResearchEntry | None:
         db = self._get_db()
         row = db.fetch_one_dict(
-            "SELECT * FROM research_registry WHERE item_id = %s", (item_id,),
+            "SELECT * FROM research_registry WHERE item_id = %s",
+            (item_id,),
         )
         return _row_to_research_entry(row) if row else None
 
@@ -421,7 +433,8 @@ class ResearchRegistry:
     def _pg_update_status(self, item_id: str, status: str, **kwargs: Any) -> None:
         db = self._get_db()
         row = db.fetch_one(
-            "SELECT 1 FROM research_registry WHERE item_id = %s", (item_id,),
+            "SELECT 1 FROM research_registry WHERE item_id = %s",
+            (item_id,),
         )
         if row is None:
             msg = f"Research item '{item_id}' not found"
@@ -450,7 +463,8 @@ class ResearchRegistry:
     def _pg_add_benchmark(self, item_id: str, benchmark: dict[str, Any]) -> None:
         db = self._get_db()
         row = db.fetch_one(
-            "SELECT 1 FROM research_registry WHERE item_id = %s", (item_id,),
+            "SELECT 1 FROM research_registry WHERE item_id = %s",
+            (item_id,),
         )
         if row is None:
             msg = f"Research item '{item_id}' not found"
@@ -608,6 +622,7 @@ def _dict_to_entry(d: dict[str, Any]) -> ResearchEntry:
 
 def _row_to_research_entry(row: dict[str, Any]) -> ResearchEntry:
     """Convert a PG row dict to a ResearchEntry."""
+
     def _json_or(val: Any, default: Any) -> Any:
         if val is None:
             return default

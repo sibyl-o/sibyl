@@ -71,9 +71,7 @@ class EquityFinnhubNewsFetcher:
 
     def _require_key(self) -> str:
         if not self._api_key:
-            raise ValueError(
-                "FINNHUB_API_KEY is required. Get a free key at https://finnhub.io"
-            )
+            raise ValueError("FINNHUB_API_KEY is required. Get a free key at https://finnhub.io")
         return self._api_key
 
     async def fetch_news(

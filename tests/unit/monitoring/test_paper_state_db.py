@@ -155,7 +155,7 @@ class TestSave:
         assert params[0] == "economics"
         assert params[1] == "economics"
         assert params[2] == 100_000  # initial_equity_cents
-        assert params[3] == 99_000   # cash_cents
+        assert params[3] == 99_000  # cash_cents
 
     def test_save_with_positions(self):
         db = _make_db()
@@ -208,8 +208,9 @@ class TestSave:
         calls_sql = [c[0][0] for c in cur.execute.call_args_list]
         assert any("max(ts)" in c for c in calls_sql)
         # Only the 10:00 entry (after max 09:00) should be inserted
-        pnl_inserts = [c for c in cur.execute.call_args_list
-                       if "INSERT INTO paper_pnl_history" in c[0][0]]
+        pnl_inserts = [
+            c for c in cur.execute.call_args_list if "INSERT INTO paper_pnl_history" in c[0][0]
+        ]
         assert len(pnl_inserts) == 1
         assert pnl_inserts[0][0][1][1] == "2026-03-26T10:00:00+00:00"
 

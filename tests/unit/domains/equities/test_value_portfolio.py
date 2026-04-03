@@ -127,9 +127,7 @@ class TestQualityFilter:
     def test_none_quality_data_passes_all(self) -> None:
         """When quality_data is None, no tickers are quality-filtered."""
         builder = ValuePortfolioBuilder()
-        portfolio = builder.build(
-            scores=_scores(), quality_data=None, sector_map=SECTOR_MAP
-        )
+        portfolio = builder.build(scores=_scores(), quality_data=None, sector_map=SECTOR_MAP)
         assert len(portfolio.excluded_quality) == 0
         assert len(portfolio.holdings) == 6
 
@@ -161,9 +159,7 @@ class TestSectorCap:
             "JNJ": "Health Care",
             "UNH": "Health Care",
         }
-        portfolio = builder.build(
-            scores=scores, sector_map=sector_map, quality_data=None
-        )
+        portfolio = builder.build(scores=scores, sector_map=sector_map, quality_data=None)
         # Only 1 tech ticker allowed (AAPL, the highest-scored)
         tech_holdings = [t for t in portfolio.holdings if sector_map.get(t) == "Technology"]
         assert len(tech_holdings) == 1
@@ -185,9 +181,7 @@ class TestSectorCap:
             "JNJ": 0.75,
             "UNH": 0.70,
         }
-        portfolio = builder.build(
-            scores=scores, sector_map=SECTOR_MAP, quality_data=None
-        )
+        portfolio = builder.build(scores=scores, sector_map=SECTOR_MAP, quality_data=None)
         assert len(portfolio.holdings) == 4
         total = sum(portfolio.holdings.values())
         assert total == pytest.approx(1.0)

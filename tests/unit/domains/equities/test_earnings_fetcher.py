@@ -25,10 +25,7 @@ def _make_history(
     """Create earnings history records (most-recent first)."""
     if surprises is None:
         surprises = [5.0] * len(dates)
-    return [
-        {"date": d, "surprise_pct": s}
-        for d, s in zip(dates, surprises)
-    ]
+    return [{"date": d, "surprise_pct": s} for d, s in zip(dates, surprises)]
 
 
 # ------------------------------------------------------------------ #
@@ -111,7 +108,9 @@ class TestEarningsDrift:
         prices = _make_prices("2024-01-02", 40, base=100.0, step=1.0)
         history = _make_history(["2024-01-15"])
 
-        result = EarningsFetcher.compute_earnings_event_signals(history, prices, as_of=date(2024, 2, 1))
+        result = EarningsFetcher.compute_earnings_event_signals(
+            history, prices, as_of=date(2024, 2, 1)
+        )
 
         # post_prices starts at 2024-01-15 (index 0 in post series).
         # base_price = close on 2024-01-15.
@@ -126,7 +125,9 @@ class TestEarningsDrift:
         prices = _make_prices("2024-01-02", 40, base=100.0, step=1.0)
         history = _make_history(["2024-01-15"])
 
-        result = EarningsFetcher.compute_earnings_event_signals(history, prices, as_of=date(2024, 2, 28))
+        result = EarningsFetcher.compute_earnings_event_signals(
+            history, prices, as_of=date(2024, 2, 28)
+        )
 
         # base at 2024-01-15 is index 9 -> 109.  iloc[20] is index 29 -> 129.
         expected = 129.0 / 109.0 - 1.0
@@ -139,7 +140,9 @@ class TestEarningsDrift:
         prices = _make_prices("2024-01-15", 6, base=100.0, step=2.0)
         history = _make_history(["2024-01-15"])
 
-        result = EarningsFetcher.compute_earnings_event_signals(history, prices, as_of=date(2024, 1, 25))
+        result = EarningsFetcher.compute_earnings_event_signals(
+            history, prices, as_of=date(2024, 1, 25)
+        )
 
         # base = 100, iloc[5] = 100 + 5*2 = 110 => drift = 0.10
         assert result["earnings_drift_5d"] == pytest.approx(0.10, rel=1e-6)
@@ -150,7 +153,9 @@ class TestEarningsDrift:
         prices = _make_prices("2024-01-15", 5, base=100.0, step=2.0)
         history = _make_history(["2024-01-15"])
 
-        result = EarningsFetcher.compute_earnings_event_signals(history, prices, as_of=date(2024, 1, 25))
+        result = EarningsFetcher.compute_earnings_event_signals(
+            history, prices, as_of=date(2024, 1, 25)
+        )
 
         assert np.isnan(result["earnings_drift_5d"])
         assert np.isnan(result["earnings_drift_20d"])
@@ -171,7 +176,9 @@ class TestSurpriseVsHistory:
         )
         prices = _make_prices("2024-01-02", 40)
 
-        result = EarningsFetcher.compute_earnings_event_signals(history, prices, as_of=date(2024, 2, 1))
+        result = EarningsFetcher.compute_earnings_event_signals(
+            history, prices, as_of=date(2024, 2, 1)
+        )
         assert result["surprise_vs_history"] == pytest.approx(3.0, rel=1e-6)
 
     def test_single_trailing_surprise_uses_std_of_one(self) -> None:
@@ -183,7 +190,9 @@ class TestSurpriseVsHistory:
         )
         prices = _make_prices("2024-01-02", 40)
 
-        result = EarningsFetcher.compute_earnings_event_signals(history, prices, as_of=date(2024, 2, 1))
+        result = EarningsFetcher.compute_earnings_event_signals(
+            history, prices, as_of=date(2024, 2, 1)
+        )
         assert result["surprise_vs_history"] == pytest.approx(6.0, rel=1e-6)
 
     def test_only_one_entry_returns_nan(self) -> None:
@@ -191,7 +200,9 @@ class TestSurpriseVsHistory:
         history = _make_history(["2024-01-15"], surprises=[5.0])
         prices = _make_prices("2024-01-02", 40)
 
-        result = EarningsFetcher.compute_earnings_event_signals(history, prices, as_of=date(2024, 2, 1))
+        result = EarningsFetcher.compute_earnings_event_signals(
+            history, prices, as_of=date(2024, 2, 1)
+        )
         assert np.isnan(result["surprise_vs_history"])
 
 

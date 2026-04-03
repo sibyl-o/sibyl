@@ -5249,10 +5249,12 @@ def allocate(
     # Load allocation.toml overrides if present
     _alloc_toml: dict = {}
     import pathlib as _pathlib
+
     _alloc_path = _pathlib.Path("configs/allocation.toml")
     if _alloc_path.exists():
         try:
             import tomllib
+
             with open(_alloc_path, "rb") as _f:
                 _alloc_toml = tomllib.load(_f).get("allocation", {})
         except Exception:
@@ -5973,9 +5975,7 @@ def copy_clusters(
 
     console.print("[bold green]Sibyl Copy Clusters[/] -- Clustering wallets")
 
-    profiler = WalletProfiler(
-        config=WalletProfileConfig(data_path=Path(profiles_path))
-    )
+    profiler = WalletProfiler(config=WalletProfileConfig(data_path=Path(profiles_path)))
     profiles = profiler.load()
     if not profiles:
         console.print(f"[red]No profiles found at {profiles_path}[/]")

@@ -196,9 +196,7 @@ class QualityScreen:
         # --- 2. Piotroski F-score ---
         pf_raw = _get(fundamentals, "piotroski_f")
         if math.isnan(pf_raw):
-            pf_raw = float(
-                self.compute_piotroski_f(fundamentals, prev_fundamentals)
-            )
+            pf_raw = float(self.compute_piotroski_f(fundamentals, prev_fundamentals))
         details["piotroski_f"] = pf_raw
         criteria["piotroski_f"] = not math.isnan(pf_raw) and int(pf_raw) >= cfg.min_piotroski
 

@@ -68,13 +68,16 @@ def create_settlement_subscribers(
     if enable_pg_bus:
         try:
             from sibyl.learning.pg_event_bus import PgEventBus
+
             bus: Any = PgEventBus(enable_pg=True)
         except Exception:
             logger.warning("PgEventBus init failed, falling back to SettlementBus")
             from sibyl.learning.settlement_bus import SettlementBus
+
             bus = SettlementBus()
     else:
         from sibyl.learning.settlement_bus import SettlementBus
+
         bus = SettlementBus()
     subscribers: list[Any] = []
 

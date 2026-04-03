@@ -98,10 +98,7 @@ class WalletClusterer:
                     ClusterCentroid(
                         cluster_id=0,
                         n_members=1,
-                        centroid={
-                            col: getattr(p, col, 0.0)
-                            for col in self.config.feature_columns
-                        },
+                        centroid={col: getattr(p, col, 0.0) for col in self.config.feature_columns},
                     )
                 ]
             return results, centroids
@@ -129,8 +126,7 @@ class WalletClusterer:
 
         # Build results
         results = [
-            WalletClusterResult(wallet=w, cluster_id=int(lbl))
-            for w, lbl in zip(wallets, labels)
+            WalletClusterResult(wallet=w, cluster_id=int(lbl)) for w, lbl in zip(wallets, labels)
         ]
 
         # Compute centroids in original feature space (not scaled)

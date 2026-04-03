@@ -174,7 +174,8 @@ class FundamentalFetcher:
         """
         ticker = ticker.upper()
         result = await self._get(
-            "/analyst-estimates", {"symbol": ticker, "period": "annual"},
+            "/analyst-estimates",
+            {"symbol": ticker, "period": "annual"},
         )
         if isinstance(result, list):
             logger.info("Fetched %d earnings estimates for %s", len(result), ticker)

@@ -106,6 +106,7 @@ class ModelRegistry:
     def _get_db(self) -> Any:
         if self._db is None:
             from sibyl.db import get_db
+
             self._db = get_db()
         return self._db
 
@@ -141,6 +142,7 @@ class ModelRegistry:
             entries = [e for e in entries if e.domain == domain]
         if status:
             entries = [e for e in entries if e.status == status]
+
         def _sort_key(e: ModelEntry) -> tuple[str, int]:
             return (e.domain, int(e.version) if str(e.version).isdigit() else 0)
 
@@ -267,19 +269,27 @@ class ModelRegistry:
         db.execute(
             self._UPSERT_SQL,
             (
-                entry.model_id, entry.domain, entry.version, entry.path,
-                entry.status, entry.trained_at or None, entry.registered_at or None,
+                entry.model_id,
+                entry.domain,
+                entry.version,
+                entry.path,
+                entry.status,
+                entry.trained_at or None,
+                entry.registered_at or None,
                 entry.n_features,
                 json.dumps(entry.features),
                 entry.n_features_original,
                 json.dumps(entry.assets),
-                entry.val_year, entry.n_train, entry.n_val,
+                entry.val_year,
+                entry.n_train,
+                entry.n_val,
                 json.dumps(entry.metrics),
                 json.dumps(entry.platt) if entry.platt else None,
                 json.dumps(entry.feature_importance) if entry.feature_importance else None,
                 json.dumps(entry.hyperparams) if entry.hyperparams else None,
                 entry.model_size_bytes,
-                entry.description, entry.parent_version,
+                entry.description,
+                entry.parent_version,
             ),
         )
 
@@ -292,7 +302,9 @@ class ModelRegistry:
         return _row_to_entry(row) if row else None
 
     def _pg_list(
-        self, domain: str | None = None, status: str | None = None,
+        self,
+        domain: str | None = None,
+        status: str | None = None,
     ) -> list[ModelEntry]:
         db = self._get_db()
         clauses: list[str] = []
@@ -629,6 +641,7 @@ def _dict_to_entry(d: dict[str, Any]) -> ModelEntry:
 
 def _row_to_entry(row: dict[str, Any]) -> ModelEntry:
     """Convert a PG row dict to a ModelEntry."""
+
     def _json_or(val: Any, default: Any) -> Any:
         if val is None:
             return default

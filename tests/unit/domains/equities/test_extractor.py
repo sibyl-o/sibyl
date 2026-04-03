@@ -1090,9 +1090,7 @@ class TestValuationHistoryFeatures:
             assert np.isnan(val), f"{key} should be NaN for None input"
 
     def test_less_than_2_records_all_nan(self) -> None:
-        result = EquitiesFeatureExtractor._valuation_history_features(
-            [{"pe": 20.0, "pb": 3.0}]
-        )
+        result = EquitiesFeatureExtractor._valuation_history_features([{"pe": 20.0, "pb": 3.0}])
         for key, val in result.items():
             assert np.isnan(val), f"{key} should be NaN with only 1 record"
 

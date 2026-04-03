@@ -39,10 +39,7 @@ class TestHeadlineSentiment:
 
     def test_mixed_sentiment_pos_wins(self) -> None:
         # "surges" + "strong" = 2 positive, "recession" = 1 negative -> pos wins
-        assert (
-            _headline_sentiment("Stock surges on strong growth despite recession fears")
-            == 1.0
-        )
+        assert _headline_sentiment("Stock surges on strong growth despite recession fears") == 1.0
 
     def test_empty_string_neutral(self) -> None:
         assert _headline_sentiment("") == 0.0

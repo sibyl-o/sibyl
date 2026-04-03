@@ -293,9 +293,7 @@ class EarningsFetcher:
 
         # surprise_vs_history: z-score of latest surprise vs trailing quarters
         surprises = [
-            e.get("surprise_pct", 0.0)
-            for e in history
-            if e.get("surprise_pct") is not None
+            e.get("surprise_pct", 0.0) for e in history if e.get("surprise_pct") is not None
         ]
         if len(surprises) >= 2:
             latest = surprises[0]

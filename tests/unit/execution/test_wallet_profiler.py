@@ -129,8 +129,7 @@ class TestComputeProfile:
 
         base = datetime(2024, 1, 1, tzinfo=UTC)
         trades = [
-            _make_trade(market_slug="single-market", ts=base + timedelta(hours=i))
-            for i in range(4)
+            _make_trade(market_slug="single-market", ts=base + timedelta(hours=i)) for i in range(4)
         ]
 
         profile = profiler._compute_profile("0xabc", trades)
@@ -146,8 +145,7 @@ class TestComputeProfile:
         base = datetime(2024, 1, 1, tzinfo=UTC)
         markets = ["market-a", "market-b", "market-c", "market-d"]
         trades = [
-            _make_trade(market_slug=markets[i % 4], ts=base + timedelta(hours=i))
-            for i in range(8)
+            _make_trade(market_slug=markets[i % 4], ts=base + timedelta(hours=i)) for i in range(8)
         ]
 
         profile = profiler._compute_profile("0xabc", trades)

@@ -382,16 +382,16 @@ class TestPiotroskiWithPrevFundamentals:
     def test_full_9_of_9_with_prev_fundamentals(self) -> None:
         """All 9 Piotroski criteria achievable with current + prev fundamentals."""
         cur = {
-            "roa": 0.10,                # F1: > 0
-            "fcf_yield": 0.15,          # F2: > 0; F4: > roa
-            "debt_to_equity": 0.3,      # F5: declining
-            "current_ratio": 2.0,       # F6: rising
+            "roa": 0.10,  # F1: > 0
+            "fcf_yield": 0.15,  # F2: > 0; F4: > roa
+            "debt_to_equity": 0.3,  # F5: declining
+            "current_ratio": 2.0,  # F6: rising
             "revenue_per_share": 12.0,  # F7: not declining
-            "gross_margin": 0.50,       # F8: rising
-            "asset_turnover": 1.5,      # F9: rising
+            "gross_margin": 0.50,  # F8: rising
+            "asset_turnover": 1.5,  # F9: rising
         }
         prev = {
-            "roa": 0.07,                # F3: cur roa > prev roa
+            "roa": 0.07,  # F3: cur roa > prev roa
             "debt_to_equity": 0.5,
             "current_ratio": 1.5,
             "revenue_per_share": 11.0,

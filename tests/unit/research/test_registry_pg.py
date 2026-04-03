@@ -83,7 +83,9 @@ class TestPgRegister:
     def test_register(self, tmp_path):
         mock_db = MagicMock()
         reg = ResearchRegistry(
-            registry_dir=str(tmp_path), backend="pg", db=mock_db,
+            registry_dir=str(tmp_path),
+            backend="pg",
+            db=mock_db,
         )
         entry = _make_entry()
         reg.register(entry)

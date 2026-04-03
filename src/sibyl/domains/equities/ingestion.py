@@ -467,7 +467,9 @@ class EquityIngestion:
                 growth = None
                 if "financial_growth" not in _FMP_GATED_ENDPOINTS:
                     growth = await fetcher.fetch_financial_growth(
-                        ticker, period="quarter", limit=20,
+                        ticker,
+                        period="quarter",
+                        limit=20,
                     )
                     await asyncio.sleep(self._fmp_delay)
                 rows = self._merge_fundamentals(ratios, key_metrics, profile, growth)
@@ -476,7 +478,10 @@ class EquityIngestion:
                     total += self._store.save_fundamentals(ticker, df)
                 logger.info(
                     "fundamentals [%d/%d] %s: %d rows (fmp)",
-                    i + 1, len(tickers), ticker, len(rows),
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(rows),
                 )
             except Exception:
                 logger.warning("fundamentals failed for %s", ticker, exc_info=True)
@@ -1039,7 +1044,9 @@ class EquityIngestion:
             for i, ticker in enumerate(tickers):
                 try:
                     growth = await fetcher.fetch_financial_growth(
-                        ticker, period="quarter", limit=20,
+                        ticker,
+                        period="quarter",
+                        limit=20,
                     )
                     if growth:
                         df = pd.DataFrame(growth)

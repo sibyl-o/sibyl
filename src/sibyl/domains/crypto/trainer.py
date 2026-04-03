@@ -357,9 +357,9 @@ class CryptoModelTrainer:
                 _group_cols = ["as_of", "expiry_days"]
                 if "asset" in samples.columns:
                     _group_cols.append("asset")
-                samples = samples.loc[
-                    samples.groupby(_group_cols)["_atm_dist"].idxmin()
-                ].drop(columns=["_atm_dist"])
+                samples = samples.loc[samples.groupby(_group_cols)["_atm_dist"].idxmin()].drop(
+                    columns=["_atm_dist"]
+                )
                 samples = samples.reset_index(drop=True)
                 logger.info(
                     "Directional: collapsed %d samples to %d ATM samples",
@@ -1155,8 +1155,7 @@ class CryptoModelTrainer:
 
                     if use_regressor and "bs_prob" in samples.columns:
                         _pbo_y = (
-                            samples["label"].values.astype(np.float64)
-                            - samples["bs_prob"].values
+                            samples["label"].values.astype(np.float64) - samples["bs_prob"].values
                         )
                     else:
                         _pbo_y = samples["label"].values

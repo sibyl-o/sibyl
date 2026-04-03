@@ -344,7 +344,7 @@ class CryptoPriceService:
             import math
 
             if s.underlying_price > 0 and s.strike > 0:
-                expiry_delta = (s.expiry - pd.Timestamp.now(tz="UTC"))
+                expiry_delta = s.expiry - pd.Timestamp.now(tz="UTC")
                 tte_years = max(expiry_delta.total_seconds() / 31536000, 1e-6)
                 # Use Brenner-Subrahmanyam approximation: IV ≈ sqrt(2π/T) * |C/S|
                 # But mark_price is in BTC, not USD — convert
@@ -356,15 +356,17 @@ class CryptoPriceService:
             if iv is None:
                 continue
 
-            rows.append({
-                "strike": s.strike,
-                "iv": iv,
-                "timestamp": s.expiry,  # Use expiry as grouping key
-                "option_type": s.option_type,
-                "delta": s.delta,
-                "gamma": s.gamma,
-                "nearest_expiry": s.expiry,
-            })
+            rows.append(
+                {
+                    "strike": s.strike,
+                    "iv": iv,
+                    "timestamp": s.expiry,  # Use expiry as grouping key
+                    "option_type": s.option_type,
+                    "delta": s.delta,
+                    "gamma": s.gamma,
+                    "nearest_expiry": s.expiry,
+                }
+            )
 
         if not rows:
             return pd.DataFrame()

@@ -66,6 +66,7 @@ class PgEventBus:
     def _try_connect(self) -> bool:
         try:
             import psycopg2
+
             dsn = self._dsn or self._default_dsn()
             self._publisher_conn = psycopg2.connect(dsn, password=self._password)
             self._publisher_conn.autocommit = True
@@ -80,6 +81,7 @@ class PgEventBus:
     @staticmethod
     def _default_dsn() -> str:
         from sibyl.db import SibylDatabaseConfig
+
         cfg = SibylDatabaseConfig.from_env()
         return (
             f"host={cfg.host} port={cfg.port} dbname={cfg.dbname}"
@@ -103,7 +105,10 @@ class PgEventBus:
         )
 
     def publish_cross_domain(
-        self, event_type: str, domain: str, payload: dict,
+        self,
+        event_type: str,
+        domain: str,
+        payload: dict,
     ) -> None:
         """Publish a cross-domain signal snapshot to PG."""
         self._persist_event("cross_domain", event_type, domain, payload)
@@ -176,7 +181,9 @@ class PgEventBus:
     # ── Replay ────────────────────────────────────────────────────
 
     def replay_since(
-        self, since: datetime, channel: str = "settlement",
+        self,
+        since: datetime,
+        channel: str = "settlement",
     ) -> list[SettlementEvent]:
         """Replay persisted events since a timestamp."""
         if not self._pg_available:
@@ -224,13 +231,12 @@ class PgEventBus:
             return None
         try:
             import psycopg2.extras
+
             with self._publisher_conn.cursor() as cur:
                 cur.execute(
                     "INSERT INTO sibyl_events (channel, event_type, domain, payload, producer_id) "
                     "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-                    (channel, event_type, domain,
-                     psycopg2.extras.Json(payload),
-                     self._producer_id),
+                    (channel, event_type, domain, psycopg2.extras.Json(payload), self._producer_id),
                 )
                 row = cur.fetchone()
                 return row[0] if row else None
@@ -244,6 +250,7 @@ class PgEventBus:
         """Start the background LISTEN thread."""
         try:
             import psycopg2
+
             dsn = self._dsn or self._default_dsn()
             listener_conn = psycopg2.connect(dsn, password=self._password)
 
@@ -307,7 +314,9 @@ class PgEventBus:
                     return
 
         self._reconnect_thread = threading.Thread(
-            target=_attempt, daemon=True, name="pg-event-reconnect",
+            target=_attempt,
+            daemon=True,
+            name="pg-event-reconnect",
         )
         self._reconnect_thread.start()
 
@@ -348,7 +357,9 @@ class _PgListener(threading.Thread):
                         notify = conn.notifies.pop(0)
                         if self._loop is not None:
                             self._loop.call_soon_threadsafe(
-                                self._on_notify, notify.channel, notify.payload,
+                                self._on_notify,
+                                notify.channel,
+                                notify.payload,
                             )
                         else:
                             self._on_notify(notify.channel, notify.payload)

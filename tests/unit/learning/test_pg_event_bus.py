@@ -111,7 +111,7 @@ class TestInMemoryFallback:
     def test_start_stop_noop(self):
         bus = PgEventBus(enable_pg=False)
         bus.start()  # should not raise
-        bus.stop()   # should not raise
+        bus.stop()  # should not raise
 
     def test_replay_returns_empty(self):
         bus = PgEventBus(enable_pg=False)
@@ -196,6 +196,7 @@ class TestPgPersistence:
     def test_persist_degrades_on_error(self):
         bus, conn, cursor = self._make_bus_with_mock_conn()
         import psycopg2
+
         cursor.execute.side_effect = psycopg2.OperationalError("down")
         result = bus._persist_event("settlement", "settlement", "crypto", {})
         assert result is None
@@ -214,15 +215,17 @@ class TestNotifyHandler:
         bus.subscribe(sub)
 
         # Simulate a notification from another producer
-        payload = _serialize_settlement(SettlementEvent(
-            contract_id="C001",
-            predicted_prob=0.6,
-            outcome=True,
-            realized_pnl_cents=200,
-            side="yes",
-            domain="crypto",
-            settled_at=datetime.now(UTC),
-        ))
+        payload = _serialize_settlement(
+            SettlementEvent(
+                contract_id="C001",
+                predicted_prob=0.6,
+                outcome=True,
+                realized_pnl_cents=200,
+                side="yes",
+                domain="crypto",
+                settled_at=datetime.now(UTC),
+            )
+        )
         cursor.fetchone.return_value = (payload, "other-producer:999")
 
         meta_json = '{"id": 1, "event_type": "settlement", "domain": "crypto"}'
@@ -265,6 +268,7 @@ class TestNotifyHandler:
 class TestPgListener:
     def test_stop_sets_event(self):
         from sibyl.learning.pg_event_bus import _PgListener
+
         mock_conn = MagicMock()
         listener = _PgListener(
             conn=mock_conn,
