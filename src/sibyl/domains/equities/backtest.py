@@ -37,6 +37,7 @@ class BacktestConfig:
     equal_weight: bool = True
     benchmark_ticker: str = "SPY"
     transaction_cost_bps: int = 5
+    use_regime: bool = False
 
     @classmethod
     def value_preset(cls, **overrides: Any) -> BacktestConfig:
@@ -232,6 +233,45 @@ class EquityBacktester:
             cfg.top_n_stocks,
         )
 
+        # Regime provider (optional)
+        regime_provider = None
+        spy_for_regime = pd.DataFrame()
+        sector_etf_for_regime: dict[str, pd.DataFrame] = {}
+        if cfg.use_regime:
+            try:
+                from sibyl.domains.equities.regime_features import (
+                    SECTOR_ETFS,
+                    EquitiesRegimeFeatureProvider,
+                )
+
+                spy_for_regime = self._store.load_prices("SPY")
+                for etf in SECTOR_ETFS:
+                    try:
+                        etf_p = self._store.load_prices(etf)
+                        if not etf_p.empty and len(etf_p) >= 60:
+                            sector_etf_for_regime[etf] = etf_p
+                    except Exception:
+                        pass
+                if not spy_for_regime.empty and len(sector_etf_for_regime) >= 4:
+                    regime_provider = EquitiesRegimeFeatureProvider()
+                    regime_provider.fit(spy_for_regime, sector_etf_for_regime)
+                    logger.info("Regime provider fitted for backtest")
+            except Exception:
+                logger.debug("Regime features unavailable for backtest", exc_info=True)
+
+        # Portfolio builder for conviction + regime weighting
+        from sibyl.domains.equities.value_portfolio import (
+            ValuePortfolioBuilder,
+            ValuePortfolioConfig,
+        )
+
+        portfolio_builder = ValuePortfolioBuilder(
+            ValuePortfolioConfig(
+                n_positions=cfg.top_n_stocks,
+                equal_weight=cfg.equal_weight,
+            )
+        )
+
         # Run walk-forward simulation
         capital = float(cfg.initial_capital_cents)
         holdings: dict[str, float] = {}  # ticker -> weight
@@ -248,22 +288,24 @@ class EquityBacktester:
                 logger.debug("No scores at %s, skipping rebalance", rebal_date.date())
                 continue
 
-            # Select top N stocks
-            sorted_scores = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-            selected = sorted_scores[: cfg.top_n_stocks]
+            # Detect regime at this date
+            regime_state = None
+            if regime_provider is not None:
+                try:
+                    regime_feats = regime_provider.compute_at_date(
+                        spy_for_regime, sector_etf_for_regime, rebal_date,
+                    )
+                    regime_state = int(regime_feats.get("regime_state", 0))
+                except Exception:
+                    pass
 
-            # Compute target weights
-            if cfg.equal_weight:
-                weight = 1.0 / len(selected) if selected else 0.0
-                target_weights = {ticker: weight for ticker, _ in selected}
-            else:
-                # Probability-weighted (simple softmax-like)
-                total_prob = sum(p for _, p in selected)
-                target_weights = (
-                    {ticker: prob / total_prob for ticker, prob in selected}
-                    if total_prob > 0
-                    else {}
-                )
+            # Build portfolio with quality filter, sector cap, conviction, regime
+            portfolio = portfolio_builder.build(
+                scores=scores,
+                sector_map=self._universe.sector_map,
+                regime_state=regime_state,
+            )
+            target_weights = portfolio.holdings
 
             # Rebalance and compute turnover
             turnover = self._compute_turnover(holdings, target_weights)
@@ -274,6 +316,7 @@ class EquityBacktester:
             capital *= 1.0 - cost_fraction
 
             holdings = dict(target_weights)
+            top_score = max(portfolio.scores.values()) if portfolio.scores else 0.0
             holdings_history.append(
                 {
                     "date": str(rebal_date.date()),
@@ -281,7 +324,9 @@ class EquityBacktester:
                     "capital_cents": round(capital),
                     "turnover": round(turnover, 4),
                     "n_positions": len(holdings),
-                    "top_score": round(selected[0][1], 4) if selected else 0.0,
+                    "top_score": round(top_score, 4),
+                    "regime": regime_state,
+                    "cash_pct": round(portfolio.cash_weight * 100, 1),
                 }
             )
 

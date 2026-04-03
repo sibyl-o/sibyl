@@ -3,20 +3,26 @@
 Takes model cross-sectional rankings and produces a concentrated, quality-filtered,
 sector-diversified portfolio suitable for quarterly rebalancing.
 
+Supports:
+- Equal-weight or conviction-weighted (score-proportional with caps)
+- Regime-conditional exposure (scale down in bear markets, hold cash/VTI)
+
 Usage:
     builder = ValuePortfolioBuilder()
     portfolio = builder.build(
         scores={"AAPL": 0.85, "MSFT": 0.78, ...},
         quality_data={"AAPL": {"piotroski_f": 7, "altman_z": 4.2}, ...},
         sector_map={"AAPL": "Technology", "MSFT": "Technology", ...},
+        regime_state=0,  # 0=bull, 1=neutral, 2=bear
     )
-    # portfolio.holdings = {"AAPL": 0.05, "JNJ": 0.05, ...}  (20 × 5% = 100%)
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -31,17 +37,24 @@ class ValuePortfolioConfig:
     min_altman_z: float = 2.0
     rebalance_threshold: float = 0.15
     equal_weight: bool = True
+    max_position_weight: float = 0.10
+    min_position_weight: float = 0.02
+    regime_exposure: dict[int, float] = field(
+        default_factory=lambda: {0: 1.0, 1: 0.8, 2: 0.5}
+    )
 
 
 @dataclass
 class ValuePortfolio:
     """Output of portfolio construction."""
 
-    holdings: dict[str, float]  # ticker -> weight (sums to 1.0)
+    holdings: dict[str, float]  # ticker -> weight (sums to ≤ 1.0)
     scores: dict[str, float]  # ticker -> model score (for selected tickers)
     excluded_quality: list[str]  # tickers excluded by quality filter
     excluded_sector: list[str]  # tickers excluded by sector cap
     n_candidates: int  # total tickers scored
+    cash_weight: float = 0.0  # fraction held as cash/benchmark
+    regime_state: int | None = None  # 0=bull, 1=neutral, 2=bear
 
 
 class ValuePortfolioBuilder:
@@ -55,6 +68,7 @@ class ValuePortfolioBuilder:
         scores: dict[str, float],
         quality_data: dict[str, dict] | None = None,
         sector_map: dict[str, str] | None = None,
+        regime_state: int | None = None,
     ) -> ValuePortfolio:
         """Build portfolio from model scores.
 
@@ -62,6 +76,8 @@ class ValuePortfolioBuilder:
             scores: ticker -> model score (higher = better expected return).
             quality_data: ticker -> dict with 'piotroski_f' and 'altman_z' keys.
             sector_map: ticker -> GICS sector name.
+            regime_state: 0=bull, 1=neutral, 2=bear. When provided,
+                scales portfolio exposure down in adverse regimes.
 
         Returns:
             ValuePortfolio with holdings, excluded tickers, and metadata.
@@ -78,7 +94,6 @@ class ValuePortfolioBuilder:
             pf = qd.get("piotroski_f")
             az = qd.get("altman_z")
 
-            # Only filter if quality data is available
             if pf is not None and pf < cfg.min_piotroski_f:
                 excluded_quality.append(ticker)
                 continue
@@ -110,28 +125,43 @@ class ValuePortfolioBuilder:
 
         # Step 4: Assign weights
         if not selected:
-            holdings = {}
+            holdings: dict[str, float] = {}
         elif cfg.equal_weight:
             weight = 1.0 / len(selected)
             holdings = {t: weight for t, _ in selected}
         else:
-            # Score-weighted: normalize scores to sum to 1.0
-            total_score = sum(s for _, s in selected)
-            if total_score > 0:
-                holdings = {t: s / total_score for t, s in selected}
-            else:
-                weight = 1.0 / len(selected)
-                holdings = {t: weight for t, _ in selected}
+            # Conviction-weighted with caps
+            raw_scores = np.array([s for _, s in selected])
+            # Softmax for smoother differentiation
+            exp_scores = np.exp(raw_scores - np.max(raw_scores))
+            weights = exp_scores / exp_scores.sum()
+
+            # Clip to [min, max] and renormalize
+            weights = np.clip(weights, cfg.min_position_weight, cfg.max_position_weight)
+            weights = weights / weights.sum()
+
+            holdings = {t: float(w) for (t, _), w in zip(selected, weights)}
+
+        # Step 5: Regime-conditional exposure
+        cash_weight = 0.0
+        if regime_state is not None and regime_state in cfg.regime_exposure:
+            multiplier = cfg.regime_exposure[regime_state]
+            if multiplier < 1.0:
+                cash_weight = 1.0 - multiplier
+                holdings = {t: w * multiplier for t, w in holdings.items()}
 
         selected_scores = {t: s for t, s in selected}
 
         logger.info(
             "Value portfolio: %d holdings from %d candidates "
-            "(%d excluded quality, %d excluded sector cap)",
+            "(%d excluded quality, %d excluded sector cap, "
+            "regime=%s, cash=%.0f%%)",
             len(holdings),
             len(scores),
             len(excluded_quality),
             len(excluded_sector),
+            regime_state,
+            cash_weight * 100,
         )
 
         return ValuePortfolio(
@@ -140,6 +170,8 @@ class ValuePortfolioBuilder:
             excluded_quality=excluded_quality,
             excluded_sector=excluded_sector,
             n_candidates=len(scores),
+            cash_weight=cash_weight,
+            regime_state=regime_state,
         )
 
     def should_rebalance(
@@ -155,12 +187,10 @@ class ValuePortfolioBuilder:
         if not current_holdings or not new_scores:
             return True
 
-        # Rank new scores
         ranked = sorted(new_scores.items(), key=lambda x: x[1], reverse=True)
         n = len(ranked)
         rank_pct = {t: i / n for i, (t, _) in enumerate(ranked)}
 
-        # Check if any current holding has fallen far in rank
         for ticker in current_holdings:
             pct = rank_pct.get(ticker, 1.0)
             if pct > self.config.rebalance_threshold + (self.config.n_positions / n):

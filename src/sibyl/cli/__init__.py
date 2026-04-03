@@ -2498,6 +2498,16 @@ def backtest(
         "--end",
         help="End date YYYY-MM-DD (equities)",
     ),
+    conviction: bool = typer.Option(
+        False,
+        "--conviction",
+        help="Score-weighted sizing instead of equal-weight (equities)",
+    ),
+    use_regime: bool = typer.Option(
+        False,
+        "--regime",
+        help="Regime-conditional exposure: reduce in bear markets (equities)",
+    ),
 ) -> None:
     """Run walk-forward backtests for a domain."""
     if domain == "crypto":
@@ -2521,6 +2531,8 @@ def backtest(
             start=start_date or "2024-01-01",
             end=end_date or "2026-03-01",
             cost_bps=cost,
+            conviction=conviction,
+            use_regime=use_regime,
         )
     else:
         console.print(f"[red]Unknown domain: {domain}[/]")
@@ -2738,6 +2750,8 @@ def _backtest_equities(
     start: str = "2024-01-01",
     end: str = "2026-03-01",
     cost_bps: int = 5,
+    conviction: bool = False,
+    use_regime: bool = False,
 ) -> None:
     """Run walk-forward equity backtest vs VTI benchmark."""
     from sibyl.domains.equities.backtest import BacktestConfig, EquityBacktester
@@ -2747,6 +2761,8 @@ def _backtest_equities(
         rebalance_frequency_days=rebalance_days,
         benchmark_ticker=benchmark_ticker,
         transaction_cost_bps=cost_bps,
+        equal_weight=not conviction,
+        use_regime=use_regime,
     )
 
     console.print("[bold green]Sibyl Backtest[/] — EQUITIES domain")
@@ -2755,6 +2771,8 @@ def _backtest_equities(
     console.print(f"  Period:     [cyan]{start} to {end}[/]")
     console.print(f"  Rebalance:  [cyan]every {rebalance_days} trading days[/]")
     console.print(f"  Top N:      [cyan]{top_n}[/]")
+    console.print(f"  Conviction: [cyan]{conviction}[/]")
+    console.print(f"  Regime:     [cyan]{use_regime}[/]")
     console.print(f"  Cost:       [cyan]{cost_bps} bps[/]")
     console.print()
 
@@ -2818,6 +2836,9 @@ def _backtest_equities(
         hold_table.add_column("Date", style="dim")
         hold_table.add_column("Positions", justify="right")
         hold_table.add_column("Turnover", justify="right")
+        if use_regime:
+            hold_table.add_column("Regime", justify="center")
+            hold_table.add_column("Cash", justify="right")
         hold_table.add_column("Top Holdings")
         for period in result.holdings_history:
             top_3 = sorted(
@@ -2826,12 +2847,17 @@ def _backtest_equities(
                 reverse=True,
             )[:3]
             top_str = ", ".join(f"{t} ({w:.0%})" for t, w in top_3)
-            hold_table.add_row(
+            row = [
                 period["date"],
                 str(period["n_positions"]),
                 f"{period['turnover']:.0%}",
-                top_str,
-            )
+            ]
+            if use_regime:
+                regime_labels = {0: "Bull", 1: "Neutral", 2: "Bear", None: "?"}
+                row.append(regime_labels.get(period.get("regime"), "?"))
+                row.append(f"{period.get('cash_pct', 0):.0f}%")
+            row.append(top_str)
+            hold_table.add_row(*row)
         console.print(hold_table)
 
     # Verdict
