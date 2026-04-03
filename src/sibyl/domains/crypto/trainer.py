@@ -906,7 +906,10 @@ class CryptoModelTrainer:
                     y_train,
                     sample_weight=weights,
                     eval_set=[(_X_val_es_ens, y_val_es)],
-                    callbacks=[lgb.early_stopping(es_rounds, verbose=False), lgb.log_evaluation(-1)],
+                    callbacks=[
+                        lgb.early_stopping(es_rounds, verbose=False),
+                        lgb.log_evaluation(-1),
+                    ],
                 )
             ensemble_learners.append(BaseLearner(lgb_model, "lightgbm", 45))
             logger.info("LightGBM ensemble member trained (seed 45)")

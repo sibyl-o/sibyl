@@ -1551,12 +1551,12 @@ def create_live_trader(
                     _ob = await _sc.get_orderbook(cid)
                     if _ob.best_bid_cents and _ob.best_ask_cents:
                         _mid = (_ob.best_bid_cents + _ob.best_ask_cents) // 2
-                        client.register_contract(cid, mid_price_cents=_mid)
+                        client.register_contract(cid, mid_price_cents=_mid)  # type: ignore[attr-defined]
                         synced += 1
                     else:
                         _md = await _sc.get_market_data(cid)
                         if _md.last_price_cents > 0:
-                            client.register_contract(cid, mid_price_cents=_md.last_price_cents)
+                            client.register_contract(cid, mid_price_cents=_md.last_price_cents)  # type: ignore[attr-defined]
                             synced += 1
                 except Exception:
                     pass

@@ -344,8 +344,8 @@ class CryptoPriceService:
             import math
 
             if s.underlying_price > 0 and s.strike > 0:
-                tte_years = max((s.expiry - pd.Timestamp.now(tz="UTC")).total_seconds() / 31536000, 1e-6)
-                moneyness = math.log(s.strike / s.underlying_price)
+                expiry_delta = (s.expiry - pd.Timestamp.now(tz="UTC"))
+                tte_years = max(expiry_delta.total_seconds() / 31536000, 1e-6)
                 # Use Brenner-Subrahmanyam approximation: IV ≈ sqrt(2π/T) * |C/S|
                 # But mark_price is in BTC, not USD — convert
                 mark_usd = s.mark_price * s.underlying_price

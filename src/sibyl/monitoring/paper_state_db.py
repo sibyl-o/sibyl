@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from sibyl.db import SibylDatabase, get_db
@@ -175,7 +175,7 @@ class PaperTradingStateDB:
                             # Parse the entry ts to compare with the DB max
                             entry_dt = datetime.fromisoformat(ts_str)
                             if entry_dt.tzinfo is None:
-                                entry_dt = entry_dt.replace(tzinfo=timezone.utc)
+                                entry_dt = entry_dt.replace(tzinfo=UTC)
                             if entry_dt <= max_ts:
                                 continue
                         new_entries.append((self.state_id, ts_str, entry["equity_cents"]))

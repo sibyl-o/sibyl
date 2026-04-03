@@ -20,7 +20,6 @@ import select
 import socket
 import threading
 import time
-from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -82,7 +81,10 @@ class PgEventBus:
     def _default_dsn() -> str:
         from sibyl.db import SibylDatabaseConfig
         cfg = SibylDatabaseConfig.from_env()
-        return f"host={cfg.host} port={cfg.port} dbname={cfg.dbname} user={cfg.user} connect_timeout=10"
+        return (
+            f"host={cfg.host} port={cfg.port} dbname={cfg.dbname}"
+            f" user={cfg.user} connect_timeout=10"
+        )
 
     # ── SettlementBus-compatible API ──────────────────────────────
 

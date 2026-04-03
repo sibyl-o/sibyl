@@ -127,7 +127,7 @@ class ResearchRegistry:
 
         if path is not None:
             self._path = Path(path)
-            self._registry_dir: Path | None = None
+            self._registry_dir = None  # type: ignore[assignment]
             self._multi = False
             if self._path.exists():
                 self._load()
@@ -256,7 +256,8 @@ class ResearchRegistry:
         if self._backend == "pg":
             entries = self._pg_list_active()
         else:
-            entries = [e for e in self._entries.values() if e.status not in ("rejected", "deferred")]
+            exclude = ("rejected", "deferred")
+            entries = [e for e in self._entries.values() if e.status not in exclude]
         roadmap: dict[int, list[ResearchEntry]] = {}
         for entry in entries:
             roadmap.setdefault(entry.priority, []).append(entry)

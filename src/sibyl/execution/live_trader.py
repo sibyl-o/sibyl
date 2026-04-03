@@ -387,7 +387,9 @@ class LiveTrader:
                 # Sync paper client with real orderbook prices so fills
                 # happen at realistic market levels, not BS-implied
                 if ob is not None and hasattr(self._client, "set_price"):
-                    real_mid = (ob.best_bid_cents + ob.best_ask_cents) // 2
+                    bid = ob.best_bid_cents
+                    ask = ob.best_ask_cents
+                    real_mid = (bid + ask) // 2 if bid is not None and ask is not None else 0
                     if real_mid > 0:
                         try:
                             self._client.set_price(contract_id, real_mid)

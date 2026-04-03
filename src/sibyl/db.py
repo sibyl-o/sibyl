@@ -322,7 +322,8 @@ class SibylDatabase:
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(
-                        "db execute_returning transient error (attempt %d/%d), retrying in %.1fs: %s",
+                        "db execute_returning transient error "
+                        "(attempt %d/%d), retrying in %.1fs: %s",
                         attempt + 1,
                         _MAX_RETRIES,
                         delay,
