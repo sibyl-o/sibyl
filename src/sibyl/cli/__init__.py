@@ -3135,6 +3135,193 @@ def rank(
     )
 
 
+@app.command(name="report-equities")
+def report_equities(
+    model_dir: str = typer.Option("models/equities_v1", "--model", help="Model directory"),
+    top: int = typer.Option(20, "--top", help="Number of positions"),
+) -> None:
+    """Human-readable equities portfolio report for weekly review."""
+    from datetime import UTC, datetime
+
+    import pandas as pd
+
+    from sibyl.domains.equities.data.store import EquityDataStore
+    from sibyl.domains.equities.data.universe import EquityUniverse
+    from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+
+    store = EquityDataStore()
+    universe = EquityUniverse()
+    extractor = EquitiesFeatureExtractor()
+
+    # Load model
+    import json
+
+    try:
+        import xgboost as xgb
+
+        mdl = xgb.XGBRegressor()
+        mdl.load_model(str(Path(model_dir) / "model.json"))
+        with open(Path(model_dir) / "feature_names.json") as f:
+            feat_names = json.load(f)
+    except Exception as e:
+        console.print(f"[red]Cannot load model: {e}[/]")
+        raise typer.Exit(1) from e
+
+    console.print("[bold green]Equities Portfolio Report[/]")
+    console.print(f"  Date: [cyan]{datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}[/]")
+    console.print()
+
+    # Score universe
+    scores: dict[str, float] = {}
+    ticker_info: dict[str, dict] = {}
+    tickers = universe.get_tickers()
+
+    for ticker in tickers:
+        prices = store.load_prices(ticker)
+        if prices.empty or len(prices) < 30:
+            continue
+        fundamentals = store.load_fundamentals(ticker)
+        fund_dict = None
+        if not fundamentals.empty:
+            fund_dict = fundamentals.sort_values("date").iloc[-1].to_dict()
+        try:
+            features = extractor.extract(prices=prices, fundamentals=fund_dict)
+            fv = pd.DataFrame([{fn: features.get(fn, float("nan")) for fn in feat_names}])
+            scores[ticker] = float(mdl.predict(fv)[0])
+        except Exception:
+            continue
+
+        info = {"sector": universe.sector_map.get(ticker, "?")}
+        if fund_dict:
+            for k in ("pe", "roic", "fcf_yield", "gross_margin", "debt_to_equity"):
+                info[k] = fund_dict.get(k)
+
+        # Insider activity
+        insider = store.load_insider_txns(ticker)
+        if not insider.empty:
+            recent = insider[insider["date"] >= (datetime.now(UTC) - pd.Timedelta(days=90))]
+            info["insider_buys_90d"] = len(recent[recent.get("transaction_type", pd.Series()) == "buy"]) if "transaction_type" in recent.columns else 0
+
+        ticker_info[ticker] = info
+
+    if not scores:
+        console.print("[red]No tickers scored[/]")
+        raise typer.Exit(1)
+
+    # Top holdings
+    ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:top]
+
+    # Holdings table
+    table = Table(title=f"Top {top} Value Holdings")
+    table.add_column("#", style="dim", width=3)
+    table.add_column("Ticker", style="cyan bold")
+    table.add_column("Sector")
+    table.add_column("Score", justify="right")
+    table.add_column("PE", justify="right")
+    table.add_column("ROIC", justify="right")
+    table.add_column("FCF Yield", justify="right")
+    table.add_column("D/E", justify="right")
+
+    for i, (ticker, score) in enumerate(ranked, 1):
+        info = ticker_info.get(ticker, {})
+        table.add_row(
+            str(i), ticker, info.get("sector", "?"),
+            f"{score:.3f}",
+            f"{info['pe']:.1f}" if info.get("pe") else "-",
+            f"{info['roic']:.1%}" if info.get("roic") else "-",
+            f"{info['fcf_yield']:.1%}" if info.get("fcf_yield") else "-",
+            f"{info['debt_to_equity']:.2f}" if info.get("debt_to_equity") else "-",
+        )
+    console.print(table)
+
+    # Sector allocation
+    sector_weight: dict[str, int] = {}
+    for ticker, _ in ranked:
+        s = ticker_info.get(ticker, {}).get("sector", "?")
+        sector_weight[s] = sector_weight.get(s, 0) + 1
+
+    console.print()
+    sec_table = Table(title="Sector Allocation")
+    sec_table.add_column("Sector", style="bold")
+    sec_table.add_column("Count", justify="right")
+    sec_table.add_column("Weight", justify="right")
+    for s, cnt in sorted(sector_weight.items(), key=lambda x: x[1], reverse=True):
+        sec_table.add_row(s, str(cnt), f"{cnt/top:.0%}")
+    console.print(sec_table)
+
+    # Benchmark comparison
+    console.print()
+    vti = store.load_prices("VTI")
+    if not vti.empty:
+        vti_sorted = vti.sort_values("date")
+        ytd_start = vti_sorted[vti_sorted["date"] >= f"{datetime.now(UTC).year}-01-01"]
+        if not ytd_start.empty:
+            vti_ytd = float(ytd_start.iloc[-1]["close"] / ytd_start.iloc[0]["close"] - 1)
+            console.print(f"  VTI YTD: [cyan]{vti_ytd:+.1%}[/]")
+
+    console.print(f"\n[dim]{len(scores)} tickers scored from {len(tickers)} universe[/]")
+
+
+@app.command(name="freshness")
+def freshness() -> None:
+    """Check data freshness across all equities data sources."""
+    from datetime import UTC, datetime
+
+    data_dir = Path("data/equities")
+    universe_size = 445
+
+    table = Table(title="Equities Data Freshness")
+    table.add_column("Source", style="bold")
+    table.add_column("Files", justify="right")
+    table.add_column("Coverage", justify="right")
+    table.add_column("Newest", justify="right")
+    table.add_column("Age (days)", justify="right")
+    table.add_column("Status")
+
+    sources = [
+        "prices", "fundamentals", "earnings", "estimates", "growth",
+        "news", "insider", "short_interest", "peers", "price_targets",
+        "filings", "grades", "financial_scores", "institutional",
+        "congressional", "options_flow", "transcripts", "analyses",
+    ]
+
+    now = datetime.now(UTC)
+    for source in sources:
+        src_dir = data_dir / source
+        if not src_dir.exists():
+            table.add_row(source, "0", "0%", "-", "-", "[red]MISSING[/]")
+            continue
+
+        files = list(src_dir.glob("*.parquet"))
+        n_files = len(files)
+        coverage = f"{n_files / universe_size:.0%}" if n_files > 0 else "0%"
+
+        if files:
+            newest = max(f.stat().st_mtime for f in files)
+            newest_dt = datetime.fromtimestamp(newest, tz=UTC)
+            age_days = (now - newest_dt).days
+            date_str = newest_dt.strftime("%Y-%m-%d")
+
+            if age_days <= 7:
+                status = "[green]FRESH[/]"
+            elif age_days <= 30:
+                status = "[yellow]AGING[/]"
+            else:
+                status = "[red]STALE[/]"
+
+            table.add_row(source, str(n_files), coverage, date_str, str(age_days), status)
+        else:
+            table.add_row(source, "0", "0%", "-", "-", "[red]EMPTY[/]")
+
+    console.print(table)
+
+    # Macro data
+    macro_dir = data_dir / "macro"
+    if macro_dir.exists():
+        macro_files = list(macro_dir.glob("*.parquet"))
+        console.print(f"\n[dim]Macro series: {len(macro_files)} FRED series ingested[/]")
+
+
 @app.command()
 def compare(
     asset: str | None = typer.Option(None, help="Filter by asset (BTC, ETH)"),
