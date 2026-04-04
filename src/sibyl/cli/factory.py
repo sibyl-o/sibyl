@@ -175,6 +175,15 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
     Raises:
         ValueError: Unknown exchange name.
     """
+    if paper and exchange == "alpaca":
+        # Alpaca has its own paper trading API — use the real client
+        # (AlpacaAuth.from_env() reads ALPACA_PAPER=true → paper endpoint)
+        from sibyl.exchanges.alpaca.auth import AlpacaAuth
+        from sibyl.exchanges.alpaca.client import AlpacaClient
+
+        alpaca_auth = AlpacaAuth.from_env()
+        return AlpacaClient(auth=alpaca_auth)
+
     if paper:
         from sibyl.markets.paper_client import PaperMarketClient
 
@@ -1609,15 +1618,15 @@ def create_live_trader(
             )
 
             for cid in trader_config.contract_ids:
+                # register_contract is PaperMarketClient-only; skip for real exchanges
+                if not hasattr(client, "register_contract"):
+                    continue
                 # Equities: fixed 50¢ mid (not prediction markets).
-                # Model edge comes from prob > 50¢, not from market mispricing.
                 _trader_domain = getattr(trader_config, "domain", "") or config.trader.domain or ""
                 if "equities" in _trader_domain:
                     init_price = 50
                 else:
-                    # Layer 1: economics base rates (returns 50 for non-econ)
                     init_price = get_economics_init_price(cid)
-                    # Layer 2: model prediction (overrides flat 50 for non-econ)
                     if init_price == 50:
                         init_price = model_init_price(registry, cid)
                 client.register_contract(cid, mid_price_cents=init_price)
