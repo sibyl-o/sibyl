@@ -139,6 +139,7 @@ class EdgeQueue:
     edges: list[ContractEdge]
     updated_at: str
     scan_cycle: int
+    generated_at_epoch: float = 0.0  # Unix epoch seconds for staleness checks
 
 
 # ── Arb opportunities (Python writes, OCaml reads) ──────────

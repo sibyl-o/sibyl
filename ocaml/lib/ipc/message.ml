@@ -112,6 +112,7 @@ type edge_queue =
   { edges : contract_edge list
   ; updated_at : string
   ; scan_cycle : int
+  ; generated_at_epoch : float [@default 0.0]
   }
 [@@deriving yojson]
 

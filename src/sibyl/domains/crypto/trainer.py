@@ -37,18 +37,24 @@ _STRIKE_PCTS = [0.85, 0.90, 0.95, 0.97, 0.99, 1.01, 1.03, 1.05, 1.10, 1.15]
 # Expiry horizons in days
 _EXPIRY_DAYS = [1, 3, 7, 14]
 
-# Decay halflife in days — 60d aligns with crypto regime cycles (2-4 weeks).
-# 180d (old value) weighted stale regime data too heavily.
-_DECAY_HALFLIFE_DAYS = 60
+# Decay halflife in days — 180d forces model to learn from diverse regimes
+# (bull, bear, sideways) rather than overfitting to recent conditions.
+# Previous: 60d was too aggressive, overweighted recent regime.
+# Per Claude + Gemini panel consensus (2026-04-05).
+_DECAY_HALFLIFE_DAYS = 180
 
-# Default XGBoost hyperparameters
+# Default XGBoost hyperparameters — regularized per expert panel consensus.
+# Key changes: shallower trees (max_depth 4), slower learning (LR 0.01),
+# L1/L2 regularization, broader min_child_weight. Target: PBO < 0.50.
 _DEFAULT_PARAMS = {
-    "n_estimators": 300,
-    "max_depth": 6,
-    "learning_rate": 0.05,
-    "subsample": 0.8,
-    "colsample_bytree": 0.8,
-    "min_child_weight": 5,
+    "n_estimators": 1000,
+    "max_depth": 4,
+    "learning_rate": 0.01,
+    "subsample": 0.7,
+    "colsample_bytree": 0.7,
+    "min_child_weight": 20,
+    "reg_alpha": 0.5,
+    "reg_lambda": 5.0,
 }
 
 # Test-mode: lightweight params for fast CI (SIBYL_TEST_MODE=1)
@@ -62,11 +68,16 @@ _TEST_PARAMS = {
     "min_child_weight": 5,
 }
 
-# Hyperparameter grid for tuning
+# Hyperparameter grid for tuning — expanded per expert panel consensus.
+# Focuses on robust, generalizable models (lower depth, higher regularization).
 _PARAM_GRID: dict[str, list[int | float]] = {
-    "max_depth": [5, 6, 7],
-    "gamma": [0, 0.1, 0.5],
-    "min_child_weight": [3, 5, 10],
+    "max_depth": [3, 4, 5],
+    "learning_rate": [0.01, 0.03],
+    "min_child_weight": [15, 25, 40],
+    "reg_lambda": [3, 5, 10],
+    "reg_alpha": [0.1, 0.5, 1.0],
+    "subsample": [0.7, 0.8],
+    "colsample_bytree": [0.7, 0.8],
 }
 
 
@@ -1170,7 +1181,7 @@ class CryptoModelTrainer:
                             random_state=42,
                         )
 
-                    splitter = CPCVSplitter(n_groups=6, n_test_groups=2)
+                    splitter = CPCVSplitter(n_groups=10, n_test_groups=2, embargo_pct=0.02)
                     cpcv_result = splitter.evaluate(
                         _pbo_ts,
                         _pbo_X,

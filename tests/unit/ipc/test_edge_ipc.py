@@ -303,7 +303,7 @@ class TestOCamlCompat:
     def test_edge_queue_field_names(self):
         queue = EdgeQueue(edges=[], updated_at=_now_iso(), scan_cycle=0)
         parsed = json.loads(to_json(queue))
-        assert set(parsed.keys()) == {"edges", "updated_at", "scan_cycle"}
+        assert set(parsed.keys()) == {"edges", "updated_at", "scan_cycle", "generated_at_epoch"}
 
     def test_arb_field_names(self):
         arb = _make_arb()

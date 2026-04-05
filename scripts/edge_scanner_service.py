@@ -46,7 +46,9 @@ from paper_edge_harvester import (  # noqa: E402
 class EdgeScannerService:
     """Scans contracts and writes edges to IPC for OCaml consumption."""
 
-    def __init__(self, config: dict, *, arb_enabled: bool = False) -> None:
+    def __init__(
+        self, config: dict, *, arb_enabled: bool = False, shadow: bool = False,
+    ) -> None:
         self._raw = config
         trader = config.get("trader", {})
         self._poll_interval = trader.get("poll_interval_seconds", 30)
@@ -58,6 +60,8 @@ class EdgeScannerService:
         self._running = True
         self._cycle_count = 0
         self._arb_enabled = arb_enabled
+        self._shadow = shadow
+        self._shadow_log: Any = None
         self._domains: list[DomainAdapter] = []
         self._client: Any = None
         self._bridge: Any = None
@@ -287,7 +291,13 @@ class EdgeScannerService:
                 edges.append(edge)
 
         self._cycle_count += 1
-        self._bridge.write_edges(edges, scan_cycle=self._cycle_count)
+
+        if self._shadow:
+            # Shadow mode: log predictions to JSONL, don't write to IPC
+            self._log_shadow_predictions(edges)
+            logger.info("shadow: %d edges logged (not written to IPC)", len(edges))
+        else:
+            self._bridge.write_edges(edges, scan_cycle=self._cycle_count)
         self._bridge.write_heartbeat()
 
         return len(edges)
@@ -552,6 +562,36 @@ class EdgeScannerService:
             logger.info("Shutting down")
             await self._close_components()
 
+    def _log_shadow_predictions(self, edges: list) -> None:
+        """Append edge predictions to JSONL file for walk-forward validation."""
+        import json as _json
+        from pathlib import Path
+
+        shadow_path = Path("data/shadow_predictions.jsonl")
+        shadow_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if self._shadow_log is None:
+            self._shadow_log = open(shadow_path, "a")  # noqa: SIM115
+            logger.info("Shadow predictions logging to %s", shadow_path)
+
+        for edge in edges:
+            record = {
+                "timestamp": time.time(),
+                "scan_cycle": self._cycle_count,
+                "contract_id": edge.contract_id,
+                "domain": edge.domain,
+                "exchange": edge.exchange,
+                "model_prob_cents": edge.model_prob_cents,
+                "market_mid_cents": edge.market_mid_cents,
+                "gross_edge_cents": edge.gross_edge_cents,
+                "net_edge_cents": edge.net_edge_cents,
+                "kelly_fraction": edge.kelly_fraction,
+                "model_source": edge.model_source,
+                "confidence": edge.confidence,
+            }
+            self._shadow_log.write(_json.dumps(record) + "\n")
+        self._shadow_log.flush()
+
     def run(self, *, once: bool = False, deribit: bool = False) -> None:
         asyncio.run(self._run_async(once=once, deribit=deribit))
 
@@ -572,10 +612,14 @@ def main() -> None:
         "--deribit", action="store_true",
         help="Enable Deribit vol arb scanning (writes deribit_edges.json to IPC)",
     )
+    parser.add_argument(
+        "--shadow", action="store_true",
+        help="Shadow mode: log predictions to data/shadow_predictions.jsonl, don't write to IPC",
+    )
     args = parser.parse_args()
 
     config = _load_config(args.config)
-    service = EdgeScannerService(config, arb_enabled=args.arb)
+    service = EdgeScannerService(config, arb_enabled=args.arb, shadow=args.shadow)
     service.run(once=args.once, deribit=args.deribit)
 
 

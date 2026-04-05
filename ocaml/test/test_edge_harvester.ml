@@ -40,7 +40,7 @@ let make_edge
 
 let write_edges bridge edges =
   let queue : Sibyl_ipc.Message.edge_queue =
-    { edges; updated_at = now_iso (); scan_cycle = 1 }
+    { edges; updated_at = now_iso (); scan_cycle = 1; generated_at_epoch = Core_unix.gettimeofday () }
   in
   let json = Sibyl_ipc.Message.yojson_of_edge_queue queue in
   let content = Yojson.Safe.pretty_to_string json ^ "\n" in
@@ -239,7 +239,7 @@ let test_edge_ipc_roundtrip () =
   let bridge = make_bridge () in
   let edge = make_edge () in
   let queue : Sibyl_ipc.Message.edge_queue =
-    { edges = [edge]; updated_at = now_iso (); scan_cycle = 42 }
+    { edges = [edge]; updated_at = now_iso (); scan_cycle = 42; generated_at_epoch = Core_unix.gettimeofday () }
   in
   let json = Sibyl_ipc.Message.yojson_of_edge_queue queue in
   let content = Yojson.Safe.pretty_to_string json ^ "\n" in

@@ -32,7 +32,7 @@ let default_config =
   ; kelly_fraction_cap = 0.10
   ; bankroll_cents = 10_000
   ; exit_edge_cents = 0
-  ; scan_stale_seconds = 120.0
+  ; scan_stale_seconds = 300.0
   }
 
 (** Exchange type from IPC string. *)
@@ -96,15 +96,19 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () =
       []
     | Ok None -> []  (* no edges file yet *)
     | Ok (Some queue) ->
-      (* Check staleness *)
+      (* Check staleness — prefer epoch timestamp (machine-readable),
+         fall back to ISO string parsing for backward compat *)
       let age =
-        try
-          let seen = Time_float.of_string_with_utc_offset queue.updated_at in
-          Time_float.Span.to_sec (Time_float.diff (Time_float.now ()) seen)
-        with _ -> Float.infinity
+        if Float.(queue.generated_at_epoch > 0.0) then
+          Core_unix.gettimeofday () -. queue.generated_at_epoch
+        else
+          try
+            let seen = Time_float.of_string_with_utc_offset queue.updated_at in
+            Time_float.Span.to_sec (Time_float.diff (Time_float.now ()) seen)
+          with _ -> Float.infinity
       in
       if Float.(age > config.scan_stale_seconds) then (
-        eprintf "edge_harvester: stale edges (%.0fs old)\n" age;
+        eprintf "edge_harvester: stale edges (%.0fs old, max=%.0fs)\n" age config.scan_stale_seconds;
         [])
       else
         (* Filter edges *)

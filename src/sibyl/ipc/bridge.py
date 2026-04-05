@@ -320,10 +320,13 @@ class DXBridge:
 
     def write_edges(self, edges: list[ContractEdge], scan_cycle: int) -> None:
         """Write contract edges for OCaml EdgeHarvester to consume."""
+        import time as _time
+
         queue = EdgeQueue(
             edges=edges,
             updated_at=_now_iso(),
             scan_cycle=scan_cycle,
+            generated_at_epoch=_time.time(),
         )
         self._atomic_write("contract_edges.json", to_json(queue) + "\n")
         logger.debug("wrote %d edges to IPC (cycle %d)", len(edges), scan_cycle)

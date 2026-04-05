@@ -43,6 +43,11 @@ class LimitConfig:
     max_sector_pct: float = 0.30  # Max 30% in one sector (equities)
     min_bankroll_reserve_pct: float = 0.50  # Keep 50% cash
 
+    # Concentration limits (expert panel consensus 2026-04-05):
+    # Prevent correlated exposure across same-expiry contracts
+    max_per_contract_pct: float = 0.20  # Max 20% per individual contract
+    max_same_expiry_contracts: int = 3  # Max 3 contracts with same expiry date
+
     def __post_init__(self) -> None:
         for name in (
             "max_position_pct",
@@ -174,6 +179,11 @@ class PositionLimitChecker:
 
         # Layer 4: Sector concentration
         result = self._check_sector_concentration(signal, positions)
+        if not result.approved:
+            return result
+
+        # Layer 4b: Expiry concentration (expert panel 2026-04-05)
+        result = self._check_expiry_concentration(signal, positions)
         if not result.approved:
             return result
 
@@ -412,6 +422,71 @@ class PositionLimitChecker:
             original_quantity=original,
             reduced=True,
             layer="correlation",
+        )
+
+    def _check_expiry_concentration(
+        self, signal: Signal, positions: list[Position]
+    ) -> LimitCheckResult:
+        """Layer 4b: Limit same-expiry contract concentration.
+
+        Prevents building correlated exposure across many contracts
+        with the same settlement date (e.g., 10 "BTC above $X" for same day).
+        """
+        max_same = self.config.max_same_expiry_contracts
+        if max_same <= 0:
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
+
+        # Extract expiry from signal metadata (crypto/economics contracts)
+        signal_meta = signal.metadata or {}
+        signal_expiry = signal_meta.get("expiry_date") or signal_meta.get("expiry")
+        if not signal_expiry:
+            # No expiry info — can't check concentration, pass through
+            return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
+
+        # Count positions with same expiry
+        same_expiry_count = 0
+        for pos in positions:
+            pos_meta = getattr(pos, "metadata", {}) or {}
+            pos_expiry = pos_meta.get("expiry_date") or pos_meta.get("expiry")
+            if pos_expiry == signal_expiry:
+                same_expiry_count += 1
+
+        if same_expiry_count >= max_same:
+            return LimitCheckResult(
+                approved=False,
+                signal=signal,
+                original_quantity=signal.quantity,
+                reason=(
+                    f"Expiry concentration: {same_expiry_count} positions with "
+                    f"expiry {signal_expiry}, max {max_same}"
+                ),
+                layer="expiry_concentration",
+            )
+
+        # Also check per-contract max (20% of bankroll)
+        max_per_contract = int(self.bankroll_cents * self.config.max_per_contract_pct)
+        signal_cost = signal.price_cents * signal.quantity
+        if signal_cost > max_per_contract:
+            max_qty = max_per_contract // signal.price_cents if signal.price_cents > 0 else 0
+            if max_qty <= 0:
+                return LimitCheckResult(
+                    approved=False,
+                    signal=signal,
+                    original_quantity=signal.quantity,
+                    reason=(
+                        f"Per-contract limit: {signal_cost}¢ > max {max_per_contract}¢ "
+                        f"({self.config.max_per_contract_pct:.0%} of bankroll)"
+                    ),
+                    layer="per_contract_limit",
+                )
+            signal.quantity = max_qty
+
+        return LimitCheckResult(
+            approved=True,
+            signal=signal,
+            original_quantity=signal.quantity,
+            reduced=signal.quantity != signal.quantity,
+            layer="expiry_concentration",
         )
 
     def _check_cash_reserve(self, signal: Signal, positions: list[Position]) -> LimitCheckResult:
