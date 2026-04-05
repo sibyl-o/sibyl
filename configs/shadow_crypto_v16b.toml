@@ -1,0 +1,48 @@
+# Sibyl — Shadow Mode (v16b validation)
+# Generates predictions on live Kalshi data, logs to JSONL, does NOT trade.
+#
+# Usage:
+#   uv run python scripts/edge_scanner_service.py --shadow --config configs/shadow_crypto_v16b.toml
+#
+# Analyze results:
+#   uv run python scripts/analyze_shadow.py --days 3
+#
+# Created 2026-04-05 per expert panel consensus (8/10 production readiness).
+
+paper_mode = true
+
+[trader]
+mode = "paper"
+poll_interval_seconds = 30
+checkpoint_path = "data/shadow_v16b_state.json"
+auto_discover_contracts = true
+contract_refresh_interval_seconds = 1800
+
+[risk]
+bankroll_cents = 10000
+max_drawdown_pct = 0.15
+max_position_pct = 0.10
+max_total_exposure_pct = 0.60
+
+[strategy.directional]
+enabled = true
+min_edge_mode = "cost_based"
+cost_buffer_cents = 1
+cooldown_seconds = 60
+prediction_cache_seconds = 300
+
+[domains.crypto]
+enabled = true
+model_dir = "models/crypto_v16b"
+data_dir = "data/crypto"
+price_interval = "1h"
+allocation_pct = 0.70
+
+[domains.economics]
+enabled = true
+model_dir = "models/economics_bayesian_v3"
+data_dir = "data/crypto"
+allocation_pct = 0.30
+
+[monitoring]
+log_trades = true
