@@ -226,6 +226,14 @@ class EdgeScannerService:
                 if pred is None:
                     continue
 
+                # Respect hard stop from model (e.g., crypto ML unavailable)
+                if not pred.get("should_trade", True):
+                    logger.debug(
+                        "Skipping %s: model returned should_trade=False",
+                        ticker,
+                    )
+                    continue
+
                 model_prob = pred["probability"]
                 model_cents = model_prob * 100.0
                 mid_cents = mkt["mid"] if mkt["mid"] > 0 else float(mkt["last_price"])
@@ -246,7 +254,7 @@ class EdgeScannerService:
 
                 if 0 < entry_price < 100:
                     price_frac = entry_price / 100.0
-                    b = (1.0 - price_frac) / price_frac
+                    b = min((1.0 - price_frac) / price_frac, 100.0)  # cap for stability at extreme prices
                     if b > 0:
                         kelly = max(0, (p * b - (1 - p)) / b)
                         kelly = min(kelly, 0.10)  # cap
@@ -254,6 +262,10 @@ class EdgeScannerService:
                         kelly = 0.0
                 else:
                     kelly = 0.0
+
+                # Don't write edges with no exploitable edge or zero sizing
+                if net_edge <= 0 or kelly <= 0:
+                    continue
 
                 edge = ContractEdge(
                     contract_id=ticker,

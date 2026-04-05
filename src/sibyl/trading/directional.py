@@ -1366,6 +1366,16 @@ class DirectionalStrategy(TradingStrategy):
                 domain_ctx = plugin.get_prediction_context(metadata) if plugin else {}
                 context = {**self._context, **domain_ctx}
                 result = model.predict_full(contract_id, metadata, **context)
+
+                # Respect hard stop from model (e.g., crypto ML unavailable)
+                if not result.get("should_trade", True):
+                    logger.warning(
+                        "Model returned should_trade=False for %s (model_type=%s)",
+                        contract_id,
+                        result.get("model_type", "unknown"),
+                    )
+                    return None
+
                 prob = float(result.get("probability", 0.5))
                 conf = float(result.get("confidence", 0.0))
 

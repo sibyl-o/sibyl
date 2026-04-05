@@ -825,6 +825,10 @@ class EdgeHarvester:
                 if pred is None:
                     continue
 
+                # Respect hard stop from model (e.g., crypto ML unavailable)
+                if not pred.get("should_trade", True):
+                    continue
+
                 # Compute edge
                 edge = self._compute_edge(ticker, domain.name, mkt, pred)
                 all_edges.append(edge)

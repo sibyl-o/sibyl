@@ -842,18 +842,12 @@ class TestDLInferenceWiring:
         assert call_arg.shape == (3, 3)
 
     def test_patchtst_added_to_expert_probs(self, tmp_path):
-        """PatchTST prob appears in DirichletStacker input."""
+        """PatchTST prob appears in result dict (stacker disabled)."""
         model_dir = _make_model_with_features(tmp_path)
         model = CryptoPredictionModel(model_dir=str(model_dir))
         model.load()
 
         model._patchtst_expert = _mock_dl_expert(lookback=2, prob=0.71)
-
-        # Set up a mock Dirichlet stacker to capture expert_probs
-        mock_stacker = MagicMock()
-        mock_stacker.combine.return_value = 0.65
-        mock_stacker.weights.return_value = {}
-        model._stacker = mock_stacker
 
         model._extractor = MagicMock()
         model._extractor.extract.return_value = {
@@ -866,27 +860,23 @@ class TestDLInferenceWiring:
         meta = _btc_metadata()
 
         # Call enough times to fill history
+        result = None
         for _ in range(3):
-            model.predict_full("KXBTC-test-T100000", meta, prices=prices)
+            result = model.predict_full("KXBTC-test-T100000", meta, prices=prices)
 
-        # Check that stacker.combine was called with patch_tst key
-        combine_call = mock_stacker.combine.call_args
-        expert_probs = combine_call[0][0]
-        assert "patch_tst" in expert_probs
-        assert expert_probs["patch_tst"] == pytest.approx(0.71)
+        # PatchTST prob should appear directly in result dict
+        assert result is not None
+        assert result.get("patchtst_prob") == pytest.approx(0.71)
+        # Stacker should be disabled
+        assert result.get("stacker_disabled") is True
 
     def test_mamba_added_to_expert_probs(self, tmp_path):
-        """Mamba prob appears in DirichletStacker input."""
+        """Mamba prob appears in result dict (stacker disabled)."""
         model_dir = _make_model_with_features(tmp_path)
         model = CryptoPredictionModel(model_dir=str(model_dir))
         model.load()
 
         model._mamba_expert = _mock_dl_expert(lookback=2, prob=0.63)
-
-        mock_stacker = MagicMock()
-        mock_stacker.combine.return_value = 0.60
-        mock_stacker.weights.return_value = {}
-        model._stacker = mock_stacker
 
         model._extractor = MagicMock()
         model._extractor.extract.return_value = {
@@ -898,13 +888,14 @@ class TestDLInferenceWiring:
         prices = _make_prices(50)
         meta = _btc_metadata()
 
+        result = None
         for _ in range(3):
-            model.predict_full("KXBTC-test-T100000", meta, prices=prices)
+            result = model.predict_full("KXBTC-test-T100000", meta, prices=prices)
 
-        combine_call = mock_stacker.combine.call_args
-        expert_probs = combine_call[0][0]
-        assert "mamba" in expert_probs
-        assert expert_probs["mamba"] == pytest.approx(0.63)
+        # Mamba prob should appear directly in result dict
+        assert result is not None
+        assert result.get("mamba_prob") == pytest.approx(0.63)
+        assert result.get("stacker_disabled") is True
 
     # --- _build_feature_sequence helper ---
 

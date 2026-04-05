@@ -1,0 +1,188 @@
+"""Prediction Quality Gateway — validates prediction quality before execution.
+
+Sits between the model and signal generation. If prediction quality is
+low (stale data, too many NaN features, dead-zone probability, excessive
+expert failures), no signal is created. This prevents degraded predictions
+from propagating through the 6-layer risk hierarchy.
+
+This is a *pre-signal* check. The risk hierarchy is *post-signal*.
+
+Usage:
+    gate = PredictionQualityGate(PredictionQualityConfig())
+    result = gate.check(prediction_result, context)
+    if not result.passed:
+        logger.warning("Quality gate blocked: %s", result.reason)
+        # Don't generate signal
+
+Created per expert panel consensus (Claude + Gemini, 2026-04-05).
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class PredictionQualityConfig:
+    """Configuration for prediction quality checks."""
+
+    # Maximum age (seconds) for critical data sources (prices, IV)
+    max_stale_critical_s: float = 3600.0
+    # Maximum age (seconds) for supplementary data (macro, sentiment)
+    max_stale_supplementary_s: float = 7200.0
+    # Critical source names — prediction blocked if any are stale
+    critical_sources: tuple[str, ...] = ("ohlcv", "implied_vol")
+    # Maximum NaN ratio for features (panel recommendation: 25%, down from 75%)
+    max_nan_ratio: float = 0.25
+    # Probability dead zone — predictions too close to 0.5 have no edge
+    dead_zone_lower: float = 0.45
+    dead_zone_upper: float = 0.55
+    # Enable dead zone filtering
+    enforce_dead_zone: bool = False
+    # Maximum acceptable expert failure ratio before reducing confidence
+    max_expert_failure_ratio: float = 1.0  # disabled by default (all can fail)
+    # Block if model returned should_trade=False
+    enforce_should_trade: bool = True
+
+
+@dataclass
+class QualityCheckResult:
+    """Result of prediction quality check."""
+
+    passed: bool
+    reason: str = ""
+    quality_score: float = 1.0
+    checks_run: int = 0
+    checks_failed: int = 0
+    details: dict[str, str] = field(default_factory=dict)
+
+
+class PredictionQualityGate:
+    """Validates prediction quality before allowing signal generation.
+
+    Designed as a single chokepoint replacing scattered defensive checks.
+    Each check is independently configurable and can be disabled.
+    """
+
+    def __init__(self, config: PredictionQualityConfig | None = None) -> None:
+        self.config = config or PredictionQualityConfig()
+        self._total_checks = 0
+        self._total_blocks = 0
+        self._blocks_by_reason: dict[str, int] = {}
+
+    def check(
+        self,
+        prediction: dict,
+        context: dict | None = None,
+    ) -> QualityCheckResult:
+        """Run all quality checks on a prediction result.
+
+        Args:
+            prediction: Result dict from model.predict_full()
+            context: Prediction context (data_freshness, stale_sources, etc.)
+
+        Returns:
+            QualityCheckResult with pass/fail and diagnostics.
+        """
+        context = context or {}
+        self._total_checks += 1
+        checks_run = 0
+        checks_failed = 0
+        details: dict[str, str] = {}
+        reasons: list[str] = []
+
+        # Check 1: should_trade flag from model
+        if self.config.enforce_should_trade:
+            checks_run += 1
+            if not prediction.get("should_trade", True):
+                checks_failed += 1
+                reason = prediction.get("model_type", "ml_unavailable")
+                reasons.append(f"model_should_trade=False ({reason})")
+                details["should_trade"] = "BLOCKED"
+
+        # Check 2: Data freshness
+        freshness = context.get("data_freshness", {})
+        if freshness:
+            checks_run += 1
+            stale_critical = []
+            for src in self.config.critical_sources:
+                age = freshness.get(src)
+                if age is not None and age > self.config.max_stale_critical_s:
+                    stale_critical.append(f"{src}={age:.0f}s")
+            if stale_critical:
+                checks_failed += 1
+                reasons.append(f"stale_critical_data: {', '.join(stale_critical)}")
+                details["data_freshness"] = "BLOCKED"
+            else:
+                details["data_freshness"] = "OK"
+
+        # Check 3: Probability dead zone
+        if self.config.enforce_dead_zone:
+            checks_run += 1
+            prob = prediction.get("probability")
+            if prob is not None:
+                if self.config.dead_zone_lower < prob < self.config.dead_zone_upper:
+                    checks_failed += 1
+                    reasons.append(f"probability_dead_zone: {prob:.4f}")
+                    details["dead_zone"] = "BLOCKED"
+                else:
+                    details["dead_zone"] = "OK"
+
+        # Check 4: Expert failure ratio
+        expert_failures = prediction.get("expert_failures", 0)
+        active_experts = prediction.get("active_experts", [])
+        total_experts = expert_failures + len(active_experts)
+        if total_experts > 0:
+            checks_run += 1
+            failure_ratio = expert_failures / total_experts
+            if failure_ratio > self.config.max_expert_failure_ratio:
+                checks_failed += 1
+                reasons.append(
+                    f"expert_failures: {expert_failures}/{total_experts} "
+                    f"({failure_ratio:.0%})"
+                )
+                details["expert_health"] = "BLOCKED"
+            else:
+                details["expert_health"] = "OK"
+
+        # Compute quality score (0.0 = terrible, 1.0 = perfect)
+        quality_score = 1.0 - (checks_failed / max(checks_run, 1))
+
+        passed = checks_failed == 0
+        reason = "; ".join(reasons) if reasons else ""
+
+        if not passed:
+            self._total_blocks += 1
+            for r in reasons:
+                key = r.split(":")[0].strip()
+                self._blocks_by_reason[key] = self._blocks_by_reason.get(key, 0) + 1
+            logger.warning(
+                "Quality gate BLOCKED: %s (score=%.2f)",
+                reason,
+                quality_score,
+            )
+
+        return QualityCheckResult(
+            passed=passed,
+            reason=reason,
+            quality_score=quality_score,
+            checks_run=checks_run,
+            checks_failed=checks_failed,
+            details=details,
+        )
+
+    def stats(self) -> dict:
+        """Return gate statistics for monitoring."""
+        return {
+            "total_checks": self._total_checks,
+            "total_blocks": self._total_blocks,
+            "block_rate": (
+                self._total_blocks / self._total_checks
+                if self._total_checks > 0
+                else 0.0
+            ),
+            "blocks_by_reason": dict(self._blocks_by_reason),
+        }

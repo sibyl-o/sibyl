@@ -8,6 +8,7 @@ crashing does not block others.
 from __future__ import annotations
 
 import logging
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol, runtime_checkable
@@ -38,9 +39,15 @@ class SettlementSubscriber(Protocol):
 class SettlementBus:
     """Publish settlement events to registered subscribers."""
 
+    _MAX_RETRIES = 3
+    _MAX_RETRY_QUEUE = 1000
+
     def __init__(self) -> None:
         self._subscribers: list[SettlementSubscriber] = []
         self._total_failures: int = 0
+        self._retry_queue: deque[tuple[SettlementEvent, SettlementSubscriber, int]] = deque(
+            maxlen=self._MAX_RETRY_QUEUE,
+        )
 
     def subscribe(self, subscriber: SettlementSubscriber) -> None:
         self._subscribers.append(subscriber)
@@ -52,6 +59,9 @@ class SettlementBus:
             event.contract_id,
             len(self._subscribers),
         )
+        # Retry previously failed deliveries first
+        self._drain_retry_queue()
+
         failed: list[str] = []
         for sub in self._subscribers:
             try:
@@ -63,6 +73,7 @@ class SettlementBus:
                     type(sub).__name__,
                     event.contract_id,
                 )
+                self._retry_queue.append((event, sub, 1))
         if failed:
             self._total_failures += len(failed)
             logger.warning(
@@ -72,6 +83,32 @@ class SettlementBus:
                 event.contract_id,
                 ", ".join(failed),
             )
+
+    def _drain_retry_queue(self) -> None:
+        """Attempt to redeliver previously failed events."""
+        if not self._retry_queue:
+            return
+        pending = list(self._retry_queue)
+        self._retry_queue.clear()
+        for event, sub, attempt in pending:
+            try:
+                sub.on_settlement(event)
+                logger.info(
+                    "Retry succeeded: %s → %s (attempt %d)",
+                    event.contract_id,
+                    type(sub).__name__,
+                    attempt,
+                )
+            except Exception:
+                if attempt < self._MAX_RETRIES:
+                    self._retry_queue.append((event, sub, attempt + 1))
+                else:
+                    logger.error(
+                        "Retry exhausted (%d attempts): %s → %s, discarding",
+                        self._MAX_RETRIES,
+                        event.contract_id,
+                        type(sub).__name__,
+                    )
 
     @property
     def subscriber_count(self) -> int:

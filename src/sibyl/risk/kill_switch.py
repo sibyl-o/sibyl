@@ -30,6 +30,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -44,6 +45,17 @@ class KillSwitchConfig:
     max_drawdown_pct: float = 0.20  # 20% peak-to-trough → kill
     max_consecutive_errors: int = 10  # 10 API errors in a row → kill
     auto_resume_after_hours: float | None = None  # None = manual resume only
+
+    # Volatility scaling (expert panel recommendation 2026-04-05):
+    # Crypto daily vol is 2-4%, so static 10% kill trips on normal moves.
+    # Scale thresholds by sqrt(realized_vol / vol_reference), capped at 2x.
+    vol_scaling_enabled: bool = False
+    vol_reference: float = 0.01  # 1% daily vol baseline
+
+    # Velocity-based kill switch: detect slow bleed that evades daily check
+    velocity_enabled: bool = False
+    max_consecutive_losing_days: int = 5
+    min_rolling_7d_sharpe: float = -1.0
 
 
 @dataclass
@@ -94,10 +106,48 @@ class KillSwitch:
         # Error tracking
         self._consecutive_errors = 0
 
+        # Volatility scaling state
+        self._realized_vol: float | None = None
+
+        # Velocity tracking (slow bleed detection)
+        self._daily_pnl_history: list[float] = []  # last 7 days of daily PnL %
+
         # Kill switch state
         self._triggered = False
         self._trigger_event: KillSwitchEvent | None = None
         self._events: list[KillSwitchEvent] = []
+
+    def set_realized_vol(self, daily_vol: float) -> None:
+        """Update realized volatility for threshold scaling.
+
+        Call this periodically (e.g., once per scan cycle) with the
+        current asset's realized daily vol (e.g., 0.02 for 2%).
+        """
+        self._realized_vol = daily_vol
+
+    @property
+    def _vol_scale_factor(self) -> float:
+        """Compute vol-based threshold multiplier.
+
+        Uses sqrt scaling (risk ~ sqrt(variance)), capped at 2x.
+        Returns 1.0 when vol scaling is disabled or no vol data.
+        """
+        if not self.config.vol_scaling_enabled or self._realized_vol is None:
+            return 1.0
+        if self.config.vol_reference <= 0 or self._realized_vol <= 0:
+            return 1.0
+        raw = math.sqrt(self._realized_vol / self.config.vol_reference)
+        return min(raw, 2.0)
+
+    @property
+    def effective_daily_loss_limit(self) -> float:
+        """Daily loss limit after vol scaling."""
+        return self.config.max_daily_loss_pct * self._vol_scale_factor
+
+    @property
+    def effective_drawdown_limit(self) -> float:
+        """Drawdown limit after vol scaling."""
+        return self.config.max_drawdown_pct * self._vol_scale_factor
 
     @property
     def is_triggered(self) -> bool:
@@ -150,6 +200,11 @@ class KillSwitch:
         # Check for new trading day
         today = datetime.now(UTC).strftime("%Y-%m-%d")
         if today != self._current_day:
+            # Record previous day's PnL for velocity tracking
+            if self.config.velocity_enabled:
+                self._daily_pnl_history.append(self.daily_pnl_pct)
+                if len(self._daily_pnl_history) > 7:
+                    self._daily_pnl_history = self._daily_pnl_history[-7:]
             if current_equity_cents > 0:
                 self._day_start_equity_cents = current_equity_cents
                 self._current_day = today
@@ -160,25 +215,62 @@ class KillSwitch:
         if current_equity_cents > self._peak_equity_cents:
             self._peak_equity_cents = current_equity_cents
 
-        # Check daily loss
-        if self.daily_pnl_pct <= -self.config.max_daily_loss_pct:
+        # Check daily loss (vol-scaled threshold)
+        daily_limit = self.effective_daily_loss_limit
+        if self.daily_pnl_pct <= -daily_limit:
             return self._trigger(
                 reason="daily_loss",
                 value=abs(self.daily_pnl_pct),
-                threshold=self.config.max_daily_loss_pct,
+                threshold=daily_limit,
                 positions_open=positions_open,
                 orders_open=orders_open,
             )
 
-        # Check drawdown
-        if self.drawdown_pct >= self.config.max_drawdown_pct:
+        # Check drawdown (vol-scaled threshold)
+        dd_limit = self.effective_drawdown_limit
+        if self.drawdown_pct >= dd_limit:
             return self._trigger(
                 reason="drawdown",
                 value=self.drawdown_pct,
-                threshold=self.config.max_drawdown_pct,
+                threshold=dd_limit,
                 positions_open=positions_open,
                 orders_open=orders_open,
             )
+
+        # Velocity check: slow bleed over multiple days
+        if self.config.velocity_enabled and len(self._daily_pnl_history) >= 3:
+            # Consecutive losing days
+            losing_streak = 0
+            for pnl in reversed(self._daily_pnl_history):
+                if pnl < 0:
+                    losing_streak += 1
+                else:
+                    break
+            if losing_streak >= self.config.max_consecutive_losing_days:
+                return self._trigger(
+                    reason="velocity_losing_streak",
+                    value=float(losing_streak),
+                    threshold=float(self.config.max_consecutive_losing_days),
+                    positions_open=positions_open,
+                    orders_open=orders_open,
+                )
+
+            # Rolling 7d Sharpe
+            if len(self._daily_pnl_history) >= 5:
+                import statistics
+
+                mean_pnl = statistics.mean(self._daily_pnl_history)
+                std_pnl = statistics.stdev(self._daily_pnl_history)
+                if std_pnl > 0:
+                    rolling_sharpe = mean_pnl / std_pnl
+                    if rolling_sharpe < self.config.min_rolling_7d_sharpe:
+                        return self._trigger(
+                            reason="velocity_low_sharpe",
+                            value=rolling_sharpe,
+                            threshold=self.config.min_rolling_7d_sharpe,
+                            positions_open=positions_open,
+                            orders_open=orders_open,
+                        )
 
         return None
 

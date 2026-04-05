@@ -1071,85 +1071,49 @@ class CryptoPredictionModel(PredictionModel):
                             exc_info=True,
                         )
 
-                # Prefer Regime-MOE > global CatBoost > DirichletStacker
-                if (self._catboost_stacker is not None and self._catboost_stacker.fitted) or (
-                    self._regime_moe_stacker is not None and self._regime_moe_stacker.fitted
-                ):
-                    from sibyl.learning.catboost_stacker import (
-                        CatBoostMetaStacker,
-                    )
-
-                    meta_feats = CatBoostMetaStacker.extract_meta_features(
-                        ml_prob,
-                        bs_prob,
-                        options_prob,
-                        result,
-                    )
-                    try:
-                        # Regime-MOE routes to per-regime specialist
-                        if self._regime_moe_stacker is not None and self._regime_moe_stacker.fitted:
-                            combined = self._regime_moe_stacker.predict(meta_feats)
-                            result["probability"] = combined
-                            result["model_type"] = "crypto_ml_regime_moe_stacked"
-                        else:
-                            combined = self._catboost_stacker.predict(meta_feats)
-                            result["probability"] = combined
-                            result["model_type"] = "crypto_ml_catboost_stacked"
-                        result["ml_prob"] = ml_prob
-                        result["bs_prob"] = bs_prob
-                    except Exception:
-                        logger.debug(
-                            "CatBoost/MOE stacker failed, falling back",
-                            exc_info=True,
-                        )
-                        # Fall through to Dirichlet stacker below
-
-                # Fallback: Dirichlet stacker
-                if (
-                    result.get("model_type") != "crypto_ml_catboost_stacked"
-                    and result.get("model_type") != "crypto_ml_regime_moe_stacked"
-                    and self._stacker is not None
-                ):
-                    expert_probs: dict[str, float] = {
-                        "ml": ml_prob,
-                        "bs": bs_prob,
-                    }
-                    if options_prob is not None:
-                        expert_probs["options"] = options_prob
-                    if tabpfn_prob is not None:
-                        expert_probs["tabpfn"] = tabpfn_prob
-                    if tft_prob is not None:
-                        expert_probs["tft"] = tft_prob
-                    if chronos_prob is not None:
-                        expert_probs["chronos_lite"] = chronos_prob
-                    if patchtst_prob is not None:
-                        expert_probs["patch_tst"] = patchtst_prob
-                    if mamba_prob is not None:
-                        expert_probs["mamba"] = mamba_prob
-                    if itransformer_prob is not None:
-                        expert_probs["itransformer"] = itransformer_prob
-                    if wavenet_prob is not None:
-                        expert_probs["wavenet"] = wavenet_prob
-                    if diffusion_prob is not None:
-                        expert_probs["diffusion"] = diffusion_prob
-                    if transformer_xl_prob is not None:
-                        expert_probs["transformer_xl"] = transformer_xl_prob
-                    if fincast_prob is not None:
-                        expert_probs["fincast"] = fincast_prob
-                    if gnn_prob is not None:
-                        expert_probs["gnn"] = gnn_prob
-                    if bayesian_prob is not None:
-                        expert_probs["bayesian"] = bayesian_prob
-
-                    combined = self._stacker.combine(
-                        expert_probs,
+                # ── Expert failure summary ──
+                _expert_results = {
+                    "options": options_prob,
+                    "tabpfn": tabpfn_prob,
+                    "tft": tft_prob,
+                    "chronos_lite": chronos_prob,
+                    "patch_tst": patchtst_prob,
+                    "mamba": mamba_prob,
+                    "itransformer": itransformer_prob,
+                    "kan": kan_prob,
+                    "wavenet": wavenet_prob,
+                    "diffusion": diffusion_prob,
+                    "transformer_xl": transformer_xl_prob,
+                    "fincast": fincast_prob,
+                    "gnn": gnn_prob,
+                    "bayesian": bayesian_prob,
+                }
+                _active = [k for k, v in _expert_results.items() if v is not None]
+                _failed = [k for k, v in _expert_results.items() if v is None]
+                if _failed:
+                    logger.warning(
+                        "%d/%d DL experts failed for %s: %s",
+                        len(_failed),
+                        len(_expert_results),
                         contract_id,
+                        ", ".join(_failed),
                     )
-                    result["probability"] = combined
-                    result["model_type"] = "crypto_ml_stacked"
-                    result["stacker_weights"] = self._stacker.weights()
-                    result["ml_prob"] = ml_prob
-                    result["bs_prob"] = bs_prob
+                result["expert_failures"] = len(_failed)
+                result["active_experts"] = _active
+
+                # ── Stacker disabled (expert panel consensus 2026-04-05) ──
+                # The RegimeMOE/CatBoost/Dirichlet stackers were trained on
+                # 16 expert inputs but in production only receive {ml, bs}
+                # because 0/15 DL experts are trained.  With 2 inputs a
+                # stacker produces miscalibrated probabilities and false
+                # confidence.  Use raw XGBoost + BetaCalibrator until ≥5
+                # diverse experts are trained and validated.
+                #
+                # The raw calibrated XGBoost probability in result["probability"]
+                # (set by _predict_ml) is used directly.
+                result["ml_prob"] = ml_prob
+                result["bs_prob"] = bs_prob
+                result["stacker_disabled"] = True
                 # Propagate cross-asset correlation from live context
                 # (computed by EWMACorrelationTracker in plugin)
                 if "cross_asset_correlation" in context:
@@ -1161,9 +1125,23 @@ class CryptoPredictionModel(PredictionModel):
                             self._correlation_regime.update(corr_val)
                             result["correlation_regime"] = self._correlation_regime.predict()
                 return result
-            # Fall through to baseline if ML fails (e.g., no price data)
+            # Fall through — ML pipeline failed (no price data, too many NaN, etc.)
 
-        return self._predict_baseline(metadata, **context)
+        # Hard stop: do NOT trade on Black-Scholes alone.  BS is a naive
+        # pricing model that systematically misprices crypto binary options.
+        # Return a diagnostic-only baseline (should_trade=False) so callers
+        # can log the BS estimate without acting on it.
+        logger.warning(
+            "ML prediction unavailable for %s — returning should_trade=False "
+            "(BS baseline for diagnostics only)",
+            contract_id,
+        )
+        self._ml_fallback_count = getattr(self, "_ml_fallback_count", 0) + 1
+        baseline = self._predict_baseline(metadata, **context)
+        baseline["should_trade"] = False
+        baseline["ml_unavailable"] = True
+        baseline["ml_fallback_count"] = self._ml_fallback_count
+        return baseline
 
     def _predict_ml(self, metadata: ContractMetadata, **context: Any) -> dict[str, Any] | None:
         """ML prediction using XGBoost and engineered features.
@@ -1175,6 +1153,7 @@ class CryptoPredictionModel(PredictionModel):
 
         prices = context.get("prices")
         if prices is None or not isinstance(prices, pd.DataFrame) or prices.empty:
+            logger.warning("_predict_ml: no price data available (prices=%s)", type(prices).__name__)
             return None
 
         as_of = context.get("as_of", datetime.now(UTC))
@@ -1257,7 +1236,13 @@ class CryptoPredictionModel(PredictionModel):
         # Threshold is 75% — supplementary features (macro, options, DeFi,
         # on-chain, social) are NaN when data sources are absent, which is
         # expected. XGBoost handles NaN natively via learned split directions.
-        if np.isnan(X).sum() > len(xgb_cols) * 3 // 4:
+        nan_count = int(np.isnan(X).sum())
+        if nan_count > len(xgb_cols) * 3 // 4:
+            logger.warning(
+                "_predict_ml: too many NaN features (%d/%d), skipping ML",
+                nan_count,
+                len(xgb_cols),
+            )
             return None
 
         # Replace inf with NaN — XGBoost handles NaN natively via
