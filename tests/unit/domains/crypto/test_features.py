@@ -68,7 +68,7 @@ class TestExtract:
         assert set(features.keys()) == set(expected_names)
 
     def test_feature_count(self, extractor):
-        assert len(extractor.feature_names()) == 203
+        assert len(extractor.feature_names()) == 209
 
     def test_insufficient_data_returns_nan(self, extractor):
         prices = _make_prices(1)
@@ -1026,6 +1026,13 @@ class TestBackwardCompat:
             "kol_regime_shift",
             "kol_shift_direction_enc",
             "kol_n_kols",
+            # Kalshi prediction market microstructure
+            "kalshi_spread_cents",
+            "kalshi_book_imbalance",
+            "kalshi_mid_distance",
+            "kalshi_volume_rank",
+            "kalshi_oi_ratio",
+            "kalshi_spread_tightness",
         }
         assert supplementary == expected_supplementary
 

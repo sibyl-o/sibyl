@@ -134,6 +134,7 @@ class CryptoFeatureExtractor:
         ipc_vol_arb: dict | None = None,
         cross_domain_econ: dict[str, float] | None = None,
         kol_signals: dict[str, float] | None = None,
+        kalshi_market: dict[str, int | float] | None = None,
     ) -> dict[str, float]:
         """Extract features at a point in time.
 
@@ -423,6 +424,31 @@ class CryptoFeatureExtractor:
             for key in _KOL_KEYS:
                 features[key] = float("nan")
 
+        # --- Kalshi prediction market microstructure features (6) ---
+        if kalshi_market is not None:
+            from sibyl.domains.crypto.features.kalshi_microstructure import (
+                extract_kalshi_features,
+            )
+
+            features.update(
+                extract_kalshi_features(
+                    yes_bid=int(kalshi_market.get("yes_bid", 0)),
+                    yes_ask=int(kalshi_market.get("yes_ask", 0)),
+                    mid=int(kalshi_market.get("mid", 0)),
+                    spread=int(kalshi_market.get("spread", 0)),
+                    volume_24h=int(kalshi_market.get("volume", 0)),
+                    open_interest=int(kalshi_market.get("open_interest", 0)),
+                    model_prob_cents=features.get("moneyness"),
+                )
+            )
+        else:
+            from sibyl.domains.crypto.features.kalshi_microstructure import (
+                FEATURE_NAMES as _KALSHI_NAMES,
+            )
+
+            for key in _KALSHI_NAMES:
+                features[key] = float("nan")
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -596,6 +622,13 @@ class CryptoFeatureExtractor:
             "kol_regime_shift",
             "kol_shift_direction_enc",
             "kol_n_kols",
+            # Kalshi prediction market features require live Kalshi API data
+            "kalshi_spread_cents",
+            "kalshi_book_imbalance",
+            "kalshi_mid_distance",
+            "kalshi_volume_rank",
+            "kalshi_oi_ratio",
+            "kalshi_spread_tightness",
         }
         return [n for n in self.feature_names() if n not in supplementary]
 
@@ -856,6 +889,13 @@ class CryptoFeatureExtractor:
             "kol_regime_shift",
             "kol_shift_direction_enc",
             "kol_n_kols",
+            # Kalshi prediction market microstructure (6)
+            "kalshi_spread_cents",
+            "kalshi_book_imbalance",
+            "kalshi_mid_distance",
+            "kalshi_volume_rank",
+            "kalshi_oi_ratio",
+            "kalshi_spread_tightness",
         ]
         return {n: float("nan") for n in names}
 

@@ -79,7 +79,7 @@ class TestCat6FeatureNames:
 
     def test_feature_count_192(self, extractor):
         """Crypto extractor should now have 192 features."""
-        assert len(extractor.feature_names()) == 203
+        assert len(extractor.feature_names()) == 209
 
     def test_core_excludes_external_cat6(self, extractor):
         """External Cat 6 features should be in supplementary set."""
