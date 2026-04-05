@@ -230,8 +230,9 @@ class EdgeScannerService:
                 if pred is None:
                     continue
 
-                # Respect hard stop from model (e.g., crypto ML unavailable)
-                if not pred.get("should_trade", True):
+                # Respect hard stop from model (e.g., crypto ML unavailable).
+                # Fail-closed: if should_trade is explicitly False, block.
+                if pred.get("should_trade") is False:
                     logger.debug(
                         "Skipping %s: model returned should_trade=False",
                         ticker,

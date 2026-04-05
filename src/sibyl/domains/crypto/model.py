@@ -1114,6 +1114,7 @@ class CryptoPredictionModel(PredictionModel):
                 result["ml_prob"] = ml_prob
                 result["bs_prob"] = bs_prob
                 result["stacker_disabled"] = True
+                result["should_trade"] = True
                 # Propagate cross-asset correlation from live context
                 # (computed by EWMACorrelationTracker in plugin)
                 if "cross_asset_correlation" in context:

@@ -1367,8 +1367,10 @@ class DirectionalStrategy(TradingStrategy):
                 context = {**self._context, **domain_ctx}
                 result = model.predict_full(contract_id, metadata, **context)
 
-                # Respect hard stop from model (e.g., crypto ML unavailable)
-                if not result.get("should_trade", True):
+                # Respect hard stop from model (e.g., crypto ML unavailable).
+                # Fail-closed: if should_trade is explicitly False, block.
+                # If the key is missing (non-crypto domains), allow trade.
+                if result.get("should_trade") is False:
                     logger.warning(
                         "Model returned should_trade=False for %s (model_type=%s)",
                         contract_id,

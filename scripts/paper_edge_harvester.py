@@ -826,7 +826,7 @@ class EdgeHarvester:
                     continue
 
                 # Respect hard stop from model (e.g., crypto ML unavailable)
-                if not pred.get("should_trade", True):
+                if pred.get("should_trade") is False:
                     continue
 
                 # Compute edge

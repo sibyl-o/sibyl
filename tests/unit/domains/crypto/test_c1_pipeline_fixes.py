@@ -99,8 +99,8 @@ class TestValCalSplit:
     """Test the 4-way validation split (ES / prune / calibrate)."""
 
     def test_decay_halflife_default(self):
-        """Default halflife should be 60 days (not 180)."""
-        assert _DECAY_HALFLIFE_DAYS == 60
+        """Default halflife should be 180 days (panel consensus 2026-04-05)."""
+        assert _DECAY_HALFLIFE_DAYS == 180
 
     def test_four_way_split_keys_in_metrics(self, tmp_path):
         """Metrics should contain both prune and calibrate counts."""
@@ -159,8 +159,8 @@ class TestValCalSplit:
 class TestDecayHalflife:
     """Test configurable decay halflife."""
 
-    def test_default_60_days(self):
-        assert _DECAY_HALFLIFE_DAYS == 60
+    def test_default_180_days(self):
+        assert _DECAY_HALFLIFE_DAYS == 180
 
     def test_custom_halflife_accepted(self, tmp_path):
         """Custom halflife parameter is accepted and recorded in metrics."""
@@ -195,7 +195,7 @@ class TestDecayHalflife:
             expiry_days=[3, 7],
         )
 
-        assert metrics["decay_halflife_days"] == 60
+        assert metrics["decay_halflife_days"] == 180
 
     def test_weight_decay_boundary(self):
         """Verify exponential decay math: weight at halflife = 0.5."""
