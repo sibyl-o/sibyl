@@ -571,8 +571,8 @@ class DirectionalStrategy(TradingStrategy):
             )
             return []
 
-        # Calculate edge
-        model_prob = prediction.probability
+        # Calculate edge (clamp to valid probability range — audit C6)
+        model_prob = max(0.01, min(0.99, prediction.probability))
 
         # LaSCal label-shift recalibration: update target prior from
         # market price and adjust model probability for distribution shift
@@ -1478,7 +1478,10 @@ class DirectionalStrategy(TradingStrategy):
 
                     return round(compute_microprice(bid, ask, bid_size, ask_size))
                 mid = orderbook.mid_price_cents
-                return round(mid) if mid is not None else 50
+                if mid is not None:
+                    return round(mid)
+                # No fallback to 50 — unknown price must not create phantom edge (audit C5)
+                return None
         if market_data.last_price_cents and 1 <= market_data.last_price_cents <= 99:
             return market_data.last_price_cents
         if market_data.yes_ask_cents and 1 <= market_data.yes_ask_cents <= 99:
@@ -1960,6 +1963,8 @@ class DirectionalStrategy(TradingStrategy):
                     kelly_capped *= self._config.weather_consensus_scale
                 elif nwp_disagree >= self._config.weather_disagreement_threshold_f:
                     kelly_capped *= self._config.weather_disagreement_scale
+                # Re-enforce Kelly cap — weather scaling must not exceed the cap (audit C1)
+                kelly_capped = min(kelly_capped, kelly_cap)
 
         # Scale bankroll by domain weight from BL allocator
         effective_bankroll_cents = self._live_bankroll_cents

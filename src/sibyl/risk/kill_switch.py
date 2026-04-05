@@ -123,16 +123,25 @@ class KillSwitch:
         Call this periodically (e.g., once per scan cycle) with the
         current asset's realized daily vol (e.g., 0.02 for 2%).
         """
+        import time as _time
+
         self._realized_vol = daily_vol
+        self._realized_vol_updated_at = _time.monotonic()
 
     @property
     def _vol_scale_factor(self) -> float:
         """Compute vol-based threshold multiplier.
 
         Uses sqrt scaling (risk ~ sqrt(variance)), capped at 2x.
-        Returns 1.0 when vol scaling is disabled or no vol data.
+        Returns 1.0 when vol scaling is disabled, no vol data, or vol is stale (>1hr).
         """
+        import time as _time
+
         if not self.config.vol_scaling_enabled or self._realized_vol is None:
+            return 1.0
+        # Stale vol → use base thresholds (audit C9: don't loosen limits on old data)
+        vol_age = _time.monotonic() - getattr(self, "_realized_vol_updated_at", 0)
+        if vol_age > 3600:  # 1 hour staleness threshold
             return 1.0
         if self.config.vol_reference <= 0 or self._realized_vol <= 0:
             return 1.0

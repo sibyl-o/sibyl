@@ -649,6 +649,11 @@ class LiveTrader:
                     "domain": getattr(signal, "domain", ""),
                     "metadata": getattr(signal, "metadata", {}),
                 }
+                # NOTE: Signal metadata is modified below AFTER risk check approval.
+                # This is a known issue (audit C18): the risk-checked parameters
+                # may not match execution. Only metadata (execution_style) is
+                # changed — core fields (price, quantity, side) are NOT mutated.
+
                 # Maker/taker optimizer: recommend limit vs market
                 if self._maker_taker_optimizer is not None:
                     try:
