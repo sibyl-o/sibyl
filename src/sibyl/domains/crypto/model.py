@@ -806,7 +806,11 @@ class CryptoPredictionModel(PredictionModel):
 
     def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
         result = self.predict_full(contract_id, metadata, **context)
-        return float(result.get("probability", 0.5))
+        prob = result.get("probability")
+        if prob is None:
+            logger.warning("predict(): probability missing from result for %s", contract_id)
+            return 0.5
+        return float(prob)
 
     def predict_full(
         self, contract_id: str, metadata: ContractMetadata, **context: Any

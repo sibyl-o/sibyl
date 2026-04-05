@@ -551,7 +551,7 @@ class CryptoBacktester:
                 continue  # Skip low-edge bets
 
             # Bet size as fraction of bankroll, scaled by edge magnitude
-            bet = bankroll * fraction * abs(edge) * 2
+            bet = bankroll * fraction * abs(edge)
             bet = min(bet, bankroll * 0.10)  # Cap at 10% per bet
 
             # P&L calculation with costs

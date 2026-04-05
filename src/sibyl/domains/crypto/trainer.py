@@ -1261,7 +1261,7 @@ class CryptoModelTrainer:
                     pretrainer = MaskedAutoencoderPretrainer(lookback=30)
                     # Use full samples DataFrame (train + val) for pretraining
                     pretrainer.pretrain(
-                        df=samples,
+                        df=train_df,  # NOT samples — prevent temporal leakage (audit C-9)
                         feature_cols=pruned_features,
                         output_dir=self._output_dir,
                     )
@@ -1278,7 +1278,7 @@ class CryptoModelTrainer:
 
                     tft_trainer = TFTTrainer()
                     tft_model = tft_trainer.train(
-                        df=samples,
+                        df=train_df,  # NOT samples — prevent temporal leakage (audit C-9)
                         feature_cols=pruned_features,
                         label_col="label",
                         lookback=30,
@@ -1321,14 +1321,15 @@ class CryptoModelTrainer:
                             _ohlcv_frames.append(_px[_ohlcv_cols])
                     if not _ohlcv_frames:
                         raise ValueError("No OHLCV data available for ChronosLite")
-                    ohlcv_df = pd.concat(_ohlcv_frames, ignore_index=True)
-                    # Labels: use the full samples label column (same length as
-                    # samples, not OHLCV). ChronosLiteTrainer builds its own
-                    # sliding windows, so pass the longer OHLCV + truncated labels.
-                    # For simplicity, generate synthetic labels from close returns.
+                    # Use only BTC for ChronosLite to avoid cross-asset
+                    # boundary contamination (audit C-11).
+                    ohlcv_df = _ohlcv_frames[0]  # BTC only
+                    # Forward return labels: shift instead of roll to avoid
+                    # wrapping last→first lookahead leak (audit C-10).
                     _close = ohlcv_df["close"].values
-                    _fwd_ret = np.roll(_close, -1) / np.clip(_close, 1e-10, None) - 1
-                    _fwd_ret[-1] = 0.0
+                    _fwd_ret = np.empty_like(_close)
+                    _fwd_ret[:-1] = _close[1:] / np.clip(_close[:-1], 1e-10, None) - 1
+                    _fwd_ret[-1] = 0.0  # no label for last bar
                     labels_df = pd.DataFrame({"label": (_fwd_ret > 0).astype(int)})
 
                     chronos_model = chronos_trainer.train(
@@ -1411,7 +1412,7 @@ class CryptoModelTrainer:
 
                     itransformer_trainer = ITransformerTrainer()
                     itransformer_model = itransformer_trainer.train(
-                        df=samples,
+                        df=train_df,  # NOT samples — prevent temporal leakage (audit C-9)
                         feature_cols=pruned_features,
                         label_col="label",
                         lookback=24,
@@ -1441,7 +1442,7 @@ class CryptoModelTrainer:
 
                     patchtst_trainer = PatchTSTTrainer()
                     patchtst_model = patchtst_trainer.train(
-                        df=samples,
+                        df=train_df,  # NOT samples — prevent temporal leakage (audit C-9)
                         feature_cols=pruned_features,
                         label_col="label",
                         lookback=30,
@@ -1467,7 +1468,7 @@ class CryptoModelTrainer:
 
                     mamba_trainer = MambaTrainer()
                     mamba_model = mamba_trainer.train(
-                        df=samples,
+                        df=train_df,  # NOT samples — prevent temporal leakage (audit C-9)
                         feature_cols=pruned_features,
                         label_col="label",
                         lookback=30,
@@ -1493,7 +1494,7 @@ class CryptoModelTrainer:
 
                     kan_trainer = KANTrainer()
                     kan_model = kan_trainer.train(
-                        df=samples,
+                        df=train_df,  # NOT samples — prevent temporal leakage (audit C-9)
                         feature_cols=pruned_features,
                         label_col="label",
                         lookback=30,
@@ -1519,7 +1520,7 @@ class CryptoModelTrainer:
 
                     wavenet_trainer = WaveNetTrainer()
                     wavenet_model = wavenet_trainer.train(
-                        df=samples,
+                        df=train_df,  # NOT samples — prevent temporal leakage (audit C-9)
                         feature_cols=pruned_features,
                         label_col="label",
                         lookback=30,
@@ -1545,7 +1546,7 @@ class CryptoModelTrainer:
 
                     diffusion_trainer = DiffusionTrainer()
                     diffusion_model = diffusion_trainer.train(
-                        df=samples,
+                        df=train_df,  # NOT samples — prevent temporal leakage (audit C-9)
                         feature_cols=pruned_features,
                         label_col="label",
                         lookback=30,
@@ -1571,7 +1572,7 @@ class CryptoModelTrainer:
 
                     txl_trainer = TransformerXLTrainer()
                     txl_model = txl_trainer.train(
-                        df=samples,
+                        df=train_df,  # NOT samples — prevent temporal leakage (audit C-9)
                         feature_cols=pruned_features,
                         label_col="label",
                         lookback=30,
@@ -1628,7 +1629,7 @@ class CryptoModelTrainer:
 
                     gnn_trainer = GNNTrainer()
                     gnn_model = gnn_trainer.train(
-                        dfs={"BTC": samples},
+                        dfs={"BTC": train_df},  # NOT samples (audit C-9/C-17)
                         feature_cols=pruned_features,
                         label_col="label",
                         lookback=30,
