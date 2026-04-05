@@ -149,11 +149,12 @@ class CryptoPredictionModel(PredictionModel):
                                 xgb_n,
                             )
                         else:
-                            # Importance file also doesn't match — use features.json
+                            # Importance file also doesn't match — block predictions (audit C-2)
                             self._xgb_feature_names = None
+                            self._feature_mismatch_fatal = True
                             logger.error(
                                 "Feature count mismatch unresolvable: features.json=%d, "
-                                "XGBoost=%d, importance=%d",
+                                "XGBoost=%d, importance=%d — predictions BLOCKED",
                                 len(self._feature_names),
                                 xgb_n,
                                 len(self._xgb_feature_names) if self._xgb_feature_names else 0,
@@ -1156,6 +1157,11 @@ class CryptoPredictionModel(PredictionModel):
         """
         import pandas as pd
 
+        # Block predictions if feature mismatch is unresolvable (audit C-2)
+        if getattr(self, "_feature_mismatch_fatal", False):
+            logger.warning("_predict_ml: BLOCKED — unresolvable feature count mismatch")
+            return None
+
         prices = context.get("prices")
         if prices is None or not isinstance(prices, pd.DataFrame) or prices.empty:
             logger.warning("_predict_ml: no price data available (prices=%s)", type(prices).__name__)
@@ -1388,7 +1394,7 @@ class CryptoPredictionModel(PredictionModel):
         strike = metadata.extra.get("strike", 0)
         contract_type = metadata.contract_type
 
-        spot = self._spot_prices.get(asset, DEFAULT_BTC_PRICE)
+        spot = self._spot_prices.get(asset, 0.0)  # No BTC fallback for other assets (audit C-7)
 
         # Vol priority: live IV > 30d realized vol from prices > hardcoded default
         implied_vol = context.get("implied_vol")
@@ -1479,9 +1485,13 @@ class CryptoPredictionModel(PredictionModel):
 
     def _time_to_expiry(self, metadata: ContractMetadata) -> float:
         """Compute time to expiry in years from metadata."""
-        year = metadata.extra.get("expiry_year", 2026)
-        month = metadata.extra.get("expiry_month", 6)
-        day = metadata.extra.get("expiry_day", 15)
+        year = metadata.extra.get("expiry_year")
+        month = metadata.extra.get("expiry_month")
+        day = metadata.extra.get("expiry_day")
+        # No hardcoded defaults — missing expiry metadata → treat as expired (audit C-8)
+        if year is None or month is None or day is None:
+            logger.warning("Missing expiry metadata, treating as expired (tte=0)")
+            return 0.0
 
         try:
             expiry = datetime(year, month, day, 23, 59, 59, tzinfo=UTC)
@@ -1555,7 +1565,7 @@ class CryptoPredictionModel(PredictionModel):
 
             calc = OptionsImpliedCalculator()
             asset = metadata.extra.get("asset", "BTC")
-            spot = self._spot_prices.get(asset, DEFAULT_BTC_PRICE)
+            spot = self._spot_prices.get(asset, 0.0)  # No BTC fallback for other assets (audit C-7)
             strike = float(metadata.extra.get("strike", 0))
             contract_type = metadata.contract_type
 

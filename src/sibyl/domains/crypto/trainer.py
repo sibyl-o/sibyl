@@ -499,12 +499,9 @@ class CryptoModelTrainer:
                             n_dropped,
                         )
 
-                    # Replace remaining NaN with 0.0 (XGBoost handles NaN natively,
-                    # but frac-diff NaN indicates window edge — fill with neutral)
-                    X_train = np.nan_to_num(X_train, nan=0.0)
-                    X_val_es = np.nan_to_num(X_val_es, nan=0.0)
-                    X_val_cal_prune = np.nan_to_num(X_val_cal_prune, nan=0.0)
-                    X_val_cal = np.nan_to_num(X_val_cal, nan=0.0)
+                    # DO NOT replace NaN with 0.0 — XGBoost handles NaN natively
+                    # via learned split directions. Converting to 0 corrupts the
+                    # model's ability to distinguish "missing" from "zero" (audit C-13).
 
                     frac_diff_model = fd
                     logger.info(
@@ -1000,7 +997,9 @@ class CryptoModelTrainer:
         # Evaluate on val_cal_calibrate (held out from both ES and pruning)
         if use_regressor:
             y_pred_proba_cal = model.predict(X_val_cal)
-            y_pred_cal = (y_pred_proba_cal >= 0.0).astype(int)
+            # Use median residual as threshold, not 0.0 — prevents noise trades (audit C-16)
+            _residual_threshold = float(np.median(y_pred_proba_cal))
+            y_pred_cal = (y_pred_proba_cal >= _residual_threshold).astype(int)
         else:
             y_pred_proba_cal = model.predict_proba(X_val_cal)[:, 1]
             y_pred_cal = (y_pred_proba_cal >= 0.5).astype(int)
@@ -1064,7 +1063,9 @@ class CryptoModelTrainer:
 
         # TabPFN expert (optional — auto-detected from installation)
         with log_timing(logger, "tabpfn_fit"):
-            tabpfn_expert = self._fit_tabpfn_expert(X_val_cal, y_val_cal)
+            # Use prune split, NOT calibrate split — prevent double-dipping (audit C-14)
+            _y_prune = val_cal_prune_df["label"].values
+            tabpfn_expert = self._fit_tabpfn_expert(X_val_cal_prune, _y_prune)
 
         # Fit and save HMMRegimeDetector for inference-time regime features.
         # This runs unconditionally — the 3 HMM features (hmm_regime,
@@ -1735,7 +1736,9 @@ class CryptoModelTrainer:
         import xgboost as xgb
         from sklearn.metrics import brier_score_loss
 
-        fold_years = [val_year - 1, val_year]
+        # Use years BEFORE val_year to avoid test-set contamination (audit C-12).
+        # Old: [val_year-1, val_year] — fold 2 validated on final test year.
+        fold_years = [val_year - 2, val_year - 1]
         keys = list(_PARAM_GRID.keys())
         grid_values: list[list[int | float]] = [_PARAM_GRID[k] for k in keys]
         combos = list(itertools.product(*grid_values))
