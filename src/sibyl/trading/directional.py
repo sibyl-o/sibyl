@@ -557,7 +557,7 @@ class DirectionalStrategy(TradingStrategy):
                     )
                     return []
             except Exception:
-                pass  # PIN model failure is non-fatal
+                logger.warning("PIN model failed — skipping PIN filter (non-fatal)")
 
         # Get market price (mid-point or last trade)
         market_price_cents = self._get_market_price(market_data, orderbook)
@@ -1665,8 +1665,8 @@ class DirectionalStrategy(TradingStrategy):
             )
             return float(self._meta_classifier.predict_probability(meta_features))
         except Exception:
-            logger.debug("Meta-labeling failed, using default 1.0")
-            return 1.0
+            logger.warning("Meta-labeling failed, using conservative default 0.0")
+            return 0.0
 
     def _get_correlation_group(self, contract_id: str) -> str | None:
         """Derive the correlation group from a contract ID.

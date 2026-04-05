@@ -361,8 +361,13 @@ class LiveTrader:
         try:
             positions = await self._client.get_positions()
         except Exception:
-            positions = []
-            logger.debug("Failed to fetch positions for cycle start", exc_info=True)
+            logger.warning(
+                "Failed to fetch positions — using last known positions (NOT empty)",
+                exc_info=True,
+            )
+            positions = getattr(self, "_last_known_positions", [])
+        else:
+            self._last_known_positions = positions
 
         # Let strategy reset per-cycle state (e.g., correlation allocations)
         await self._strategy.on_cycle_start(positions=positions)

@@ -197,6 +197,18 @@ class KillSwitch:
 
         self._current_equity_cents = current_equity_cents
 
+        # Check daily loss BEFORE day reset (prevents overnight loss absorption).
+        # Must happen before day-boundary equity reset to catch end-of-day losses.
+        daily_limit = self.effective_daily_loss_limit
+        if self.daily_pnl_pct <= -daily_limit:
+            return self._trigger(
+                reason="daily_loss",
+                value=abs(self.daily_pnl_pct),
+                threshold=daily_limit,
+                positions_open=positions_open,
+                orders_open=orders_open,
+            )
+
         # Check for new trading day
         today = datetime.now(UTC).strftime("%Y-%m-%d")
         if today != self._current_day:
@@ -214,17 +226,6 @@ class KillSwitch:
         # Update peak
         if current_equity_cents > self._peak_equity_cents:
             self._peak_equity_cents = current_equity_cents
-
-        # Check daily loss (vol-scaled threshold)
-        daily_limit = self.effective_daily_loss_limit
-        if self.daily_pnl_pct <= -daily_limit:
-            return self._trigger(
-                reason="daily_loss",
-                value=abs(self.daily_pnl_pct),
-                threshold=daily_limit,
-                positions_open=positions_open,
-                orders_open=orders_open,
-            )
 
         # Check drawdown (vol-scaled threshold)
         dd_limit = self.effective_drawdown_limit

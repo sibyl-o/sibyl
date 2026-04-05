@@ -119,7 +119,30 @@ class PredictionQualityGate:
             else:
                 details["data_freshness"] = "OK"
 
-        # Check 3: Probability dead zone
+        # Check 3: Feature NaN ratio (audit finding C13: was configured but never checked)
+        features = prediction.get("_features", {})
+        if features and self.config.max_nan_ratio < 1.0:
+            checks_run += 1
+            import math
+
+            nan_count = sum(
+                1 for v in features.values()
+                if isinstance(v, float) and math.isnan(v)
+            )
+            total = len(features)
+            if total > 0:
+                nan_ratio = nan_count / total
+                if nan_ratio > self.config.max_nan_ratio:
+                    checks_failed += 1
+                    reasons.append(
+                        f"feature_nan_ratio: {nan_count}/{total} "
+                        f"({nan_ratio:.0%} > {self.config.max_nan_ratio:.0%})"
+                    )
+                    details["nan_ratio"] = "BLOCKED"
+                else:
+                    details["nan_ratio"] = "OK"
+
+        # Check 4: Probability dead zone
         if self.config.enforce_dead_zone:
             checks_run += 1
             prob = prediction.get("probability")
