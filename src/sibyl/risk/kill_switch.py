@@ -385,21 +385,44 @@ class KillSwitch:
         This is the counterpart to :meth:`snapshot_state`. Silently
         ignores missing keys for forward compatibility (old checkpoints
         won't have kill_switch state).
+
+        Validates restored values to prevent corrupted checkpoints from
+        disabling drawdown protection (audit C8).
         """
         if not state:
             return
         if "triggered" in state:
-            self._triggered = state["triggered"]
+            self._triggered = bool(state["triggered"])
         if "peak_equity_cents" in state:
-            self._peak_equity_cents = state["peak_equity_cents"]
+            val = int(state["peak_equity_cents"])
+            if val > 0:
+                self._peak_equity_cents = val
+            else:
+                logger.warning("Ignoring invalid peak_equity_cents=%d from checkpoint", val)
         if "current_equity_cents" in state:
-            self._current_equity_cents = state["current_equity_cents"]
+            val = int(state["current_equity_cents"])
+            if val > 0:
+                self._current_equity_cents = val
+            else:
+                logger.warning("Ignoring invalid current_equity_cents=%d from checkpoint", val)
         if "day_start_equity_cents" in state:
-            self._day_start_equity_cents = state["day_start_equity_cents"]
+            val = int(state["day_start_equity_cents"])
+            if val > 0:
+                self._day_start_equity_cents = val
+            else:
+                logger.warning("Ignoring invalid day_start_equity_cents=%d from checkpoint", val)
         if "current_day" in state:
-            self._current_day = state["current_day"]
+            self._current_day = str(state["current_day"])
         if "consecutive_errors" in state:
-            self._consecutive_errors = state["consecutive_errors"]
+            self._consecutive_errors = max(0, int(state["consecutive_errors"]))
+        # Ensure peak >= current (prevents drawdown bypass)
+        if self._peak_equity_cents < self._current_equity_cents:
+            logger.warning(
+                "Correcting peak < current (%d < %d) from checkpoint",
+                self._peak_equity_cents,
+                self._current_equity_cents,
+            )
+            self._peak_equity_cents = self._current_equity_cents
 
         if self._triggered:
             logger.warning(

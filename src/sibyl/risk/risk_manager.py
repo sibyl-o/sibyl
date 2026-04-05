@@ -359,6 +359,10 @@ class RiskManager:
                     if first_block is None:
                         first_block = block_result
                     audit_blocks.append("position_limits")
+                else:
+                    logger.warning(
+                        "Layer 2 (position_limits) BYPASSED due to fail_closed=False"
+                    )
                 limit_sub = None
             else:
                 if not limit_sub.approved:
@@ -413,7 +417,9 @@ class RiskManager:
                         first_block = block_result
                     audit_blocks.append("vpin")
                 elif vpin_result is not None and vpin_result.scaled:
-                    new_qty = max(1, int(working.quantity * vpin_result.scale))
+                    # Cap scale at 1.0 — risk layers can only REDUCE, never increase (audit C10)
+                    _vpin_scale = min(vpin_result.scale, 1.0)
+                    new_qty = max(1, int(working.quantity * _vpin_scale))
                     logger.info(
                         "VPIN scale: %s qty %d→%d (%.0f%%, vpin=%.3f)",
                         working.contract_id,
@@ -455,7 +461,8 @@ class RiskManager:
                         first_block = block_result
                     audit_blocks.append("liquidity")
                 elif liq_sub.scaled:
-                    new_qty = max(1, int(working.quantity * liq_sub.scale))
+                    _liq_scale = min(liq_sub.scale, 1.0)
+                    new_qty = max(1, int(working.quantity * _liq_scale))
                     logger.info(
                         "Liquidity scale: %s qty %d→%d (%.0f%%, %s)",
                         working.contract_id,
@@ -516,7 +523,8 @@ class RiskManager:
                         first_block = block_result
                     audit_blocks.append("cvar_gate")
                 elif cvar_sub.is_elevated:
-                    new_qty = max(1, int(working.quantity * cvar_sub.scale))
+                    _cvar_scale = min(cvar_sub.scale, 1.0)
+                    new_qty = max(1, int(working.quantity * _cvar_scale))
                     logger.info(
                         "CVaR scale: %s qty %d→%d (%.0f%%, CVaR=%d¢)",
                         working.contract_id,
@@ -541,7 +549,8 @@ class RiskManager:
                     reason="drift_check_error",
                 )
             if drift_sub.is_drifting:
-                new_qty = max(1, int(working.quantity * drift_sub.scale))
+                _drift_scale = min(drift_sub.scale, 1.0)
+                new_qty = max(1, int(working.quantity * _drift_scale))
                 logger.info(
                     "Drift scale: %s qty %d→%d (%.0f%%)",
                     working.contract_id,
