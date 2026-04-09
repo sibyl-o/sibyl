@@ -247,9 +247,9 @@ class BlackLittermanAllocator:
     def get_domain_weight(self, domain: str) -> float:
         """Get the current weight for a domain.
 
-        Returns 1.0 for unknown domains (no scaling).
+        Trading C4: Returns 0.0 for unknown domains (was 1.0 = full allocation).
         """
-        return self._weights.get(domain, 1.0)
+        return self._weights.get(domain, 0.0)
 
     # -- Persistence ------------------------------------------------------
 

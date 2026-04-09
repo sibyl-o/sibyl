@@ -291,8 +291,10 @@ class PortfolioOrchestrator:
             weights = {d: w / total_w for d, w in weights.items()}
 
         # 5. Compute per-domain bankroll
-        effective_bankroll = int(
-            self._config.total_bankroll_cents * exposure_factor * vol_leverage * portfolio_kelly_lev
+        # Trading C2: Cap effective bankroll at total — prevent leverage compounding
+        effective_bankroll = min(
+            self._config.total_bankroll_cents,
+            int(self._config.total_bankroll_cents * exposure_factor * vol_leverage * portfolio_kelly_lev),
         )
         bankroll_cents = {}
         for domain, w in weights.items():
@@ -407,8 +409,8 @@ class PortfolioOrchestrator:
             else:
                 return 0  # Low
         except Exception:
-            logger.warning("Correlation regime detection failed", exc_info=True)
-            return 1  # Default to normal
+            logger.warning("Correlation regime detection failed — using CRISIS mode", exc_info=True)
+            return 2  # Trading C3: Fail to crisis (conservative), not normal
 
     def _apply_entropy_views(
         self,

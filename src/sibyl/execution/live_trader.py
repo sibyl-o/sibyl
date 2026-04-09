@@ -143,6 +143,7 @@ class LiveTrader:
 
         # Signal registry: maps contract_id → prediction data for settlement pairing
         self._signal_registry: dict[str, dict] = signal_registry or {}
+        self._cycle_signal_contracts: set[str] = set()  # Audit C14: track signals per cycle
 
         # State
         self._running = False
@@ -381,7 +382,7 @@ class LiveTrader:
 
         # Track contracts with signals generated this cycle to avoid stale
         # positions for subsequent contracts in the same group (audit C14).
-        _cycle_signal_contracts: set[str] = set()
+        self._cycle_signal_contracts: set[str] = set()
 
         for contract_id in contracts:
             if not self._running:
@@ -392,7 +393,7 @@ class LiveTrader:
 
             # Re-fetch positions mid-cycle if we generated signals earlier
             # in this cycle, to avoid stale position data (audit C14).
-            if _cycle_signal_contracts:
+            if self._cycle_signal_contracts:
                 try:
                     positions = await self._client.get_positions()
                     self._last_known_positions = positions
@@ -646,7 +647,7 @@ class LiveTrader:
 
             if result.approved:
                 self._signals_approved += 1
-                _cycle_signal_contracts.add(contract_id)  # Mark for position refresh (audit C14)
+                self._cycle_signal_contracts.add(contract_id)  # Mark for position refresh (audit C14)
                 # Persist trace_id in signal metadata for async fill callback
                 if not signal.metadata:
                     signal.metadata = {}

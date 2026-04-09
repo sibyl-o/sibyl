@@ -194,6 +194,7 @@ class CopyTradeExecutor:
 
         # token_id -> quantity held
         self._positions: dict[str, int] = {}
+        self._position_sides: dict[str, str] = {}  # Exec C4: track BUY/SELL per position
         # token_id -> leader wallet for active positions (Imp 3)
         self._active_leaders: dict[str, str] = {}
         # token_id -> (entry_price_cents, entry_time, side) for exit management
@@ -627,8 +628,14 @@ class CopyTradeExecutor:
 
     def on_copy_settlement(self, token_id: str, entry_price: int, outcome: bool) -> None:
         """Track edge capture and accumulate daily PnL after settlement."""
-        # Accumulate daily PnL: won → gain (100 - entry), lost → loss (-entry)
-        pnl_cents = (100 - entry_price) if outcome else (-entry_price)
+        # Exec C4: Check position side — BUY(YES) and SELL(NO) have different PnL
+        # For YES position: win = 100 - entry, lose = -entry
+        # For NO/SELL position (short): win = entry, lose = -(100 - entry)
+        _side = self._position_sides.get(token_id, "BUY")
+        if _side == "SELL":
+            pnl_cents = entry_price if not outcome else -(100 - entry_price)
+        else:
+            pnl_cents = (100 - entry_price) if outcome else (-entry_price)
         qty = self._positions.get(token_id, 1)
         self._daily_pnl_cents += pnl_cents * qty
         self._persist_pnl_state()
@@ -835,15 +842,21 @@ class CopyTradeExecutor:
             order = Order(
                 order_id=f"copy_{int(time.time() * 1000)}",
                 contract_id=signal.token_id,
-                side=Side.YES if signal.side == "BUY" else Side.NO,
+                # Exec C2: Map correctly — BUY→YES (enter), SELL→SELL (exit position)
+                side=Side.YES if signal.side == "BUY" else Side.SELL,
                 price_cents=entry_price,
                 quantity=quantity,
                 strategy="copy_trader",
             )
             result = await client.place_order(order)
             self._orders_placed += 1
-            self._orders_filled += 1
-            self._positions[signal.token_id] = self._positions.get(signal.token_id, 0) + quantity
+            # Exec C1: Only count as filled if order actually filled (not resting)
+            if getattr(result, "status", "filled") == "filled":
+                self._orders_filled += 1
+                self._positions[signal.token_id] = self._positions.get(signal.token_id, 0) + quantity
+            else:
+                logger.info("Order %s placed but not immediately filled (status=%s)",
+                           order.order_id[:8], getattr(result, "status", "unknown"))
             self._active_leaders[signal.token_id] = signal.leader_wallet
             self._position_entries[signal.token_id] = (
                 entry_price,

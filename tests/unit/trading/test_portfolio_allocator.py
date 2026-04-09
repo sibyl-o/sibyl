@@ -51,8 +51,8 @@ class TestInit:
             assert w == pytest.approx(1 / 3, abs=0.01)
 
     def test_unknown_domain_weight(self, allocator):
-        """Unknown domain should return 1.0 (no scaling)."""
-        assert allocator.get_domain_weight("politics") == 1.0
+        """Unknown domain returns 0.0 (no allocation) — Trading C4 fix."""
+        assert allocator.get_domain_weight("politics") == 0.0
 
 
 # ── Update Views ──────────────────────────────────────────────────────
@@ -143,8 +143,9 @@ class TestGetDomainWeight:
         w = allocator.get_domain_weight("crypto")
         assert 0.05 <= w <= 0.60
 
-    def test_unknown_domain_returns_one(self, allocator):
-        assert allocator.get_domain_weight("unknown") == 1.0
+    def test_unknown_domain_returns_zero(self, allocator):
+        """Trading C4: unknown domains get 0.0 weight (was 1.0)."""
+        assert allocator.get_domain_weight("unknown") == 0.0
 
 
 # ── Update From Tracker ──────────────────────────────────────────────

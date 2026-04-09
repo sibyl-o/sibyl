@@ -96,8 +96,11 @@ class CostModel:
         if side == Side.SELL:
             return max(1, price_cents - self.slippage_cents)
         else:
-            # YES, NO, and BUY are all buy-intent: add slippage
-            return min(99, price_cents + self.slippage_cents)
+            # YES, NO, and BUY are all buy-intent: add slippage.
+            # Exec C4: Use max_price (default 99 for prediction markets,
+            # higher for equities/crypto) instead of hardcoded 99.
+            max_price = getattr(self, "max_price_cents", 99)
+            return min(max_price, price_cents + self.slippage_cents)
 
     def fee_cents(self, fill_price_cents: int, quantity: int) -> int:
         """Total fee for a fill (fixed + percentage, per contract)."""

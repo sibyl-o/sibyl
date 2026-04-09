@@ -357,8 +357,11 @@ class PPOStrategyTuner:
         if cfg is None:
             return {"action": action, "skipped": True}
 
+        # Trading C5: Log all mutations for audit trail (config is still mutated
+        # in-place — bounded by floor/ceiling rails, but logged for rollback)
         old_edge = cfg.min_edge_cents
         old_kelly = cfg.kelly_fraction_cap
+        logger.info("PPO tuner action=%d: edge=%d→?, kelly=%.3f→?", action, old_edge, old_kelly)
 
         if action == 1:
             cfg.min_edge_cents = min(

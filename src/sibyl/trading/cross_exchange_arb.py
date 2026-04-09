@@ -439,7 +439,12 @@ class CrossExchangeArbStrategy(TradingStrategy):
                 and pair.kalshi_leg.side.value == side
                 and pair.kalshi_leg.status != "filled"
             ):
-                pair.kalshi_leg.status = "filled"
+                # Trading C1: Track actual fill qty, not just status
+                pair.kalshi_leg.filled_quantity = getattr(pair.kalshi_leg, "filled_quantity", 0) + quantity
+                if pair.kalshi_leg.filled_quantity >= pair.kalshi_leg.quantity:
+                    pair.kalshi_leg.status = "filled"
+                else:
+                    pair.kalshi_leg.status = "partial"
                 pair.kalshi_leg.fill_price_cents = price_cents
                 if pair.status == "pending":
                     pair.status = "partial"
