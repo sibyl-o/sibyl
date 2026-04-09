@@ -379,12 +379,25 @@ class LiveTrader:
             except Exception:
                 logger.warning("Price feed update error", exc_info=True)
 
+        # Track contracts with signals generated this cycle to avoid stale
+        # positions for subsequent contracts in the same group (audit C14).
+        _cycle_signal_contracts: set[str] = set()
+
         for contract_id in contracts:
             if not self._running:
                 break
 
             if self._risk_manager.kill_switch.is_triggered:
                 break
+
+            # Re-fetch positions mid-cycle if we generated signals earlier
+            # in this cycle, to avoid stale position data (audit C14).
+            if _cycle_signal_contracts:
+                try:
+                    positions = await self._client.get_positions()
+                    self._last_known_positions = positions
+                except Exception:
+                    pass  # Keep using existing positions
 
             try:
                 md = await self._client.get_market_data(contract_id)
@@ -633,6 +646,7 @@ class LiveTrader:
 
             if result.approved:
                 self._signals_approved += 1
+                _cycle_signal_contracts.add(contract_id)  # Mark for position refresh (audit C14)
                 # Persist trace_id in signal metadata for async fill callback
                 if not signal.metadata:
                     signal.metadata = {}
@@ -769,12 +783,14 @@ class LiveTrader:
             logger.debug("Skipping duplicate fill callback for %s", order.order_id[:8])
             return
         processed.add(fill_key)
-        # Prevent unbounded growth of dedup cache
+        # Prevent unbounded growth of dedup cache.
+        # Use insertion order (Python 3.7+ dicts/sets preserve it) but convert
+        # to list for safe slicing — keep the NEWEST half (audit C17: was random).
         max_cache = getattr(self, "_max_fill_id_cache", 10_000)
         if len(processed) > max_cache:
-            # Discard oldest half (set is unordered but this prevents unbounded growth)
-            to_keep = list(processed)[-max_cache // 2 :]
-            self._processed_fill_ids = set(to_keep)
+            ordered = list(processed)  # insertion order preserved in Python 3.7+
+            keep_newest = ordered[max_cache // 2 :]  # drop oldest half
+            self._processed_fill_ids = set(keep_newest)
 
         # Re-bind trace context from signal metadata (async boundary)
         fill_trace_id = (signal.metadata or {}).get("trace_id", "")

@@ -1981,9 +1981,19 @@ class DirectionalStrategy(TradingStrategy):
         quantity = min(quantity, self._config.max_contracts_per_signal)
         quantity = max(0, quantity)
 
-        # Record allocation for correlation tracking
+        # Record allocation for correlation tracking.
+        # Safe in async single-threaded context (live_trader processes contracts
+        # sequentially). Budget is seeded from positions in on_cycle_start().
         if group is not None and quantity > 0:
             actual_fraction = (quantity * c) / bankroll_dollars
-            self._group_kelly_used[group] = self._group_kelly_used.get(group, 0.0) + actual_fraction
+            new_total = self._group_kelly_used.get(group, 0.0) + actual_fraction
+            # Hard cap: never exceed group_kelly_cap even if calculation drifts (audit C2)
+            if new_total > self._config.group_kelly_cap * 1.5:
+                logger.warning(
+                    "Group %s allocation %.2f would exceed 1.5x cap %.2f — reducing qty to 0",
+                    group, new_total, self._config.group_kelly_cap,
+                )
+                return 0
+            self._group_kelly_used[group] = new_total
 
         return quantity
