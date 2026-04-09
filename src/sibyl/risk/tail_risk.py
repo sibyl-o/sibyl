@@ -324,7 +324,8 @@ class TailRiskEstimator:
         if not self._fitted:
             raise RuntimeError("TailRiskEstimator not fitted")
 
-        tail_prob = self._n_total / self._n_exceed * (1.0 - confidence)
+        # POT exceedance rate × tail probability (audit: was inverted N_total/N_exceed)
+        tail_prob = self._n_exceed / self._n_total * (1.0 - confidence)
 
         if abs(self._c) < 1e-10:
             # Exponential tail (shape ~ 0)
