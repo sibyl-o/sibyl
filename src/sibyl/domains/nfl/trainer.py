@@ -763,7 +763,8 @@ class NFLModelTrainer:
         from sklearn.metrics import brier_score_loss
 
         game_seasons = games_df.set_index("game_id")["season"]
-        fold_val_seasons = [val_season - 1, val_season]
+        # NFL C1: Was [val_season-1, val_season] — fold 2 used test year data.
+        fold_val_seasons = [val_season - 2, val_season - 1]
         keys = list(self._PARAM_GRID.keys())
         grid_values: list[list[int | float]] = [self._PARAM_GRID[k] for k in keys]
         combos = list(itertools.product(*grid_values))
@@ -860,7 +861,8 @@ class NFLModelTrainer:
         import xgboost as xgb
 
         game_seasons = games_df.set_index("game_id")["season"]
-        fold_val_seasons = [val_season - 1, val_season]
+        # NFL C1: Was [val_season-1, val_season] — fold 2 used test year data.
+        fold_val_seasons = [val_season - 2, val_season - 1]
         feature_names = list(X_train.columns)
         fold_survivors: list[set[str]] = []
 

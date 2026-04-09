@@ -85,9 +85,8 @@ class OpponentFeatureExtractor:
         home_dvoa = self._compute_dvoa_adjustments(home_team, away_team, season, week, league_stats)
         home_sov = self._compute_strength_of_victory(home_team, season, week)
 
-        # Away team features
-        # away_dvoa computed but only home_dvoa used (home team as primary)
-        self._compute_dvoa_adjustments(away_team, home_team, season, week, league_stats)
+        # NFL C3: Away DVOA was computed but discarded. Now captured for feature use.
+        away_dvoa = self._compute_dvoa_adjustments(away_team, home_team, season, week, league_stats)
         away_sov = self._compute_strength_of_victory(away_team, season, week)
 
         # DVOA features (7) - using home team as primary
@@ -1171,7 +1170,8 @@ class OpponentFeatureExtractor:
         percentage above/below league average.
 
         Formula:
-            dvoa_approx = (team_epa_adj - league_avg_epa) / league_std_epa * 100
+            # NFL C2: team_epa_adj already has league_avg subtracted upstream.
+        dvoa_approx = team_epa_adj / league_std_epa * 100
 
         Args:
             team_epa_adj: Team's opponent-adjusted EPA
@@ -1185,5 +1185,6 @@ class OpponentFeatureExtractor:
             logger.warning("League std EPA is 0.0, cannot compute DVOA. Returning 0.0.")
             return 0.0
 
-        dvoa_approx = (team_epa_adj - league_avg_epa) / league_std_epa * 100
+        # NFL C2: team_epa_adj already has league_avg subtracted upstream.
+        dvoa_approx = team_epa_adj / league_std_epa * 100
         return round(dvoa_approx, 1)

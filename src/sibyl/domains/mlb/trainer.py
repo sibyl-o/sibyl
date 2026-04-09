@@ -202,9 +202,15 @@ class MLBModelTrainer:
                 thread_local.extractor = MLBFeatureExtractor(self.db)
             try:
                 game = row.to_dict()
+                # MLB C1: Filter games_df to only games BEFORE this game's date
+                game_date = game.get("game_date")
+                if game_date is not None:
+                    _filtered = games_df[games_df["game_date"] < game_date]
+                else:
+                    _filtered = games_df
                 features = thread_local.extractor.extract(
                     game,
-                    games_df=games_df,
+                    games_df=_filtered,
                     pitching_df=supporting.get("pitching_df"),
                     batting_df=supporting.get("batting_df"),
                     statcast_df=supporting.get("statcast_df"),

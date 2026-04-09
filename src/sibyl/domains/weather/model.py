@@ -822,9 +822,10 @@ class WeatherPredictionModel(PredictionModel):
         # Weibull parameters from GFS forecast
         # k=2 (Rayleigh) is standard for surface wind
         k = 2.0
-        # Scale: mode of Weibull = λ × ((k-1)/k)^(1/k); for k=2, mode = λ/√2
-        # So λ = mode × √2. Using forecast max as ~mode approximation.
-        lam = max(float(wind_max), 1.0) * math.sqrt(2)
+        # Weather C1: wind_max is ~90th percentile, NOT the mode.
+        # For Weibull k=2: P(X > x) = exp(-(x/λ)^2), so 90th pctile = λ*sqrt(-ln(0.1))
+        # λ = wind_max / sqrt(ln(10)) ≈ wind_max / 1.517
+        lam = max(float(wind_max), 1.0) / math.sqrt(math.log(10))
 
         if threshold <= 0:
             probability = 0.99

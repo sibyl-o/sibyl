@@ -149,9 +149,12 @@ class DefenseFeatureExtractor:
                 if h_ga_val is None or pd.isna(h_ga_val):
                     return nan
 
-                # Estimate: ~20% of GA come on PP (league average)
+                # NHL C2: Estimate PP goals against per game (~20% of all GA)
+                # then compute PK% as 1 - (pp_ga / pp_opportunities)
+                # League avg: ~3.0 PP opp/game, ~22% PP success = ~0.66 PP GA/game
                 opp_pp_gpg = h_ga_val * 0.20
-                pk = 1.0 - (opp_pp_gpg / _OPP_PP_BASELINE) if _OPP_PP_BASELINE > 0 else nan
+                _pp_opp_per_game = 3.0  # league average PP opportunities per game
+                pk = 1.0 - (opp_pp_gpg / _pp_opp_per_game) if _pp_opp_per_game > 0 else nan
                 return max(0.0, min(1.0, pk))
 
             def _team_plus_minus(team: str) -> float | None:

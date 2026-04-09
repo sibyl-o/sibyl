@@ -144,9 +144,16 @@ class NHLModelTrainer:
                 thread_local.extractor = NHLFeatureExtractor(self.db)
             try:
                 game = row.to_dict()
+                # NHL C3: Filter games_df to only games BEFORE this game's date
+                # to prevent data leakage from future games
+                game_date = game.get("game_date")
+                if game_date is not None:
+                    _filtered = games_df[games_df["game_date"] < game_date]
+                else:
+                    _filtered = games_df
                 features = thread_local.extractor.extract(
                     game,
-                    games_df=games_df,
+                    games_df=_filtered,
                     goalie_df=supporting.get("goalie_df"),
                     skater_df=supporting.get("skater_df"),
                     rosters_df=supporting.get("rosters_df"),

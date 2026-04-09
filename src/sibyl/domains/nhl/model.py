@@ -350,6 +350,8 @@ class NHLPredictionModel(PredictionModel):
         elif contract_type == "puck_line":
             line = float(extra.get("line", 1.5))
             is_home = bool(extra.get("is_home", True))
+            # P(cover) = P(actual_spread > line) = Φ((expected_spread - line)/σ)
+            # _normal_cdf(expected, loc=line, scale=σ) = Φ((expected-line)/σ) ✓
             if is_home:
                 raw = _normal_cdf(home_spread, loc=line, scale=self._puck_std)
             else:
@@ -358,6 +360,7 @@ class NHLPredictionModel(PredictionModel):
         elif contract_type == "total":
             line = float(extra.get("line", 6.0))
             direction = str(extra.get("direction", "over"))
+            # P(over) = P(actual_total > line) = Φ((expected_total - line)/σ)
             p_over = _normal_cdf(total_goals, loc=line, scale=self._total_std)
             raw = p_over if direction == "over" else 1.0 - p_over
 
