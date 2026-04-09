@@ -125,10 +125,7 @@ class PredictionQualityGate:
             checks_run += 1
             import math
 
-            nan_count = sum(
-                1 for v in features.values()
-                if isinstance(v, float) and math.isnan(v)
-            )
+            nan_count = sum(1 for v in features.values() if isinstance(v, float) and math.isnan(v))
             total = len(features)
             if total > 0:
                 nan_ratio = nan_count / total
@@ -164,8 +161,7 @@ class PredictionQualityGate:
             if failure_ratio > self.config.max_expert_failure_ratio:
                 checks_failed += 1
                 reasons.append(
-                    f"expert_failures: {expert_failures}/{total_experts} "
-                    f"({failure_ratio:.0%})"
+                    f"expert_failures: {expert_failures}/{total_experts} ({failure_ratio:.0%})"
                 )
                 details["expert_health"] = "BLOCKED"
             else:
@@ -203,9 +199,7 @@ class PredictionQualityGate:
             "total_checks": self._total_checks,
             "total_blocks": self._total_blocks,
             "block_rate": (
-                self._total_blocks / self._total_checks
-                if self._total_checks > 0
-                else 0.0
+                self._total_blocks / self._total_checks if self._total_checks > 0 else 0.0
             ),
             "blocks_by_reason": dict(self._blocks_by_reason),
         }

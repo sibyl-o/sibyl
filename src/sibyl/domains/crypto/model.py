@@ -1165,7 +1165,8 @@ class CryptoPredictionModel(PredictionModel):
         prices = context.get("prices")
         if prices is None or not isinstance(prices, pd.DataFrame) or prices.empty:
             logger.warning(
-                "_predict_ml: no price data (prices=%s)", type(prices).__name__,
+                "_predict_ml: no price data (prices=%s)",
+                type(prices).__name__,
             )
             return None
 

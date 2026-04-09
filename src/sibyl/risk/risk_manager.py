@@ -360,9 +360,7 @@ class RiskManager:
                         first_block = block_result
                     audit_blocks.append("position_limits")
                 else:
-                    logger.warning(
-                        "Layer 2 (position_limits) BYPASSED due to fail_closed=False"
-                    )
+                    logger.warning("Layer 2 (position_limits) BYPASSED due to fail_closed=False")
                 limit_sub = None
             else:
                 if not limit_sub.approved:

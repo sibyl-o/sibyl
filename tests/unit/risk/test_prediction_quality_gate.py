@@ -21,11 +21,13 @@ class TestPredictionQualityGate:
 
     def test_blocks_should_trade_false(self):
         gate = self._gate()
-        result = gate.check({
-            "probability": 0.50,
-            "model_type": "crypto_baseline",
-            "should_trade": False,
-        })
+        result = gate.check(
+            {
+                "probability": 0.50,
+                "model_type": "crypto_baseline",
+                "should_trade": False,
+            }
+        )
         assert not result.passed
         assert "model_should_trade=False" in result.reason
 
@@ -82,21 +84,25 @@ class TestPredictionQualityGate:
 
     def test_expert_failures_blocked(self):
         gate = self._gate(max_expert_failure_ratio=0.5)
-        result = gate.check({
-            "probability": 0.70,
-            "expert_failures": 10,
-            "active_experts": ["ml"],
-        })
+        result = gate.check(
+            {
+                "probability": 0.70,
+                "expert_failures": 10,
+                "active_experts": ["ml"],
+            }
+        )
         assert not result.passed
         assert "expert_failures" in result.reason
 
     def test_expert_failures_within_threshold(self):
         gate = self._gate(max_expert_failure_ratio=0.8)
-        result = gate.check({
-            "probability": 0.70,
-            "expert_failures": 3,
-            "active_experts": ["ml", "bs", "options", "tft"],
-        })
+        result = gate.check(
+            {
+                "probability": 0.70,
+                "expert_failures": 3,
+                "active_experts": ["ml", "bs", "options", "tft"],
+            }
+        )
         assert result.passed
 
     # -- Quality score --
@@ -111,11 +117,13 @@ class TestPredictionQualityGate:
             enforce_dead_zone=True,
             max_expert_failure_ratio=0.5,
         )
-        result = gate.check({
-            "probability": 0.50,
-            "expert_failures": 10,
-            "active_experts": ["ml"],
-        })
+        result = gate.check(
+            {
+                "probability": 0.50,
+                "expert_failures": 10,
+                "active_experts": ["ml"],
+            }
+        )
         assert result.quality_score < 1.0
         assert result.checks_failed >= 2
 
