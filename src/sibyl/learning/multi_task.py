@@ -203,7 +203,9 @@ class _MultiTaskNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         # Project to shared dim: (B, F) -> (B, D)
         h = self.projections[domain](x)
 
-        # Backbone expects (B, L, D); use L=1 for flat feature vectors
+        # Learning C3: Backbone is TransformerEncoder but input is seq_len=1.
+        # Self-attention on a single token is identity — effectively an expensive MLP.
+        # TODO: Replace backbone with MLP stack, or restructure input as genuine sequence.
         h = h.unsqueeze(1)  # (B, 1, D)
         h = self.backbone(h)  # (B, 1, D)
         h = h.squeeze(1)  # (B, D)

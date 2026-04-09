@@ -187,17 +187,19 @@ class TokenizedTransformerPipeline:
         if X.ndim == 1:
             X = X.reshape(-1, 1)
 
-        # 1) Fit tokenizer
-        self._fit_tokenizer(X)
-
-        # 2) Tokenize
-        tokens = self._tokenize(X)  # (n_samples, n_features)
-
-        # 3) Train/val split (80/20) for calibration
+        # Learning C2: Split BEFORE fitting tokenizer to prevent data leakage.
+        # Tokenizer boundaries must be learned from training data only.
         n = len(X)
         split = max(1, int(n * 0.8))
-        train_tokens, val_tokens = tokens[:split], tokens[split:]
+        X_train, X_val = X[:split], X[split:]
         train_y, val_y = y[:split], y[split:]
+
+        # 1) Fit tokenizer on TRAINING data only
+        self._fit_tokenizer(X_train)
+
+        # 2) Tokenize both sets using train-fitted boundaries
+        train_tokens = self._tokenize(X_train)
+        val_tokens = self._tokenize(X_val)
 
         # 4) Build and train transformer — use max of actual feature count
         #    and config.sequence_length so pos_embedding is always large enough.

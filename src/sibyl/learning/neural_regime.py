@@ -196,11 +196,16 @@ class NeuralRegimeDetector:
                 p = probs[-1].numpy()
 
             regime = int(np.argmax(p))
+            # Learning C1+C6: Explicit label convention matching HMM:
+            # Index 0 = bear (lowest mean return), last = bull (highest).
+            # HMM sorts states ascending by mean, neural regime distills
+            # from HMM labels, so convention must match.
             return {
                 "regime": float(regime),
-                "bull_prob": float(p[-1]),
+                "bull_prob": float(p[-1]),   # highest index = bull
                 "neutral_prob": float(p[1]) if len(p) > 2 else 0.0,
-                "bear_prob": float(p[0]),
+                "bear_prob": float(p[0]),    # lowest index = bear
+                "_label_convention": "ascending_by_mean_return",
             }
         except Exception:
             logger.debug("NeuralRegimeDetector.predict() failed", exc_info=True)
@@ -411,9 +416,12 @@ class NeuralRegimeTrainer:
 
         torch.manual_seed(random_state)
 
-        # Temporal split: last val_frac for validation
+        # Temporal split with gap to prevent overlapping sequences (Learning C5)
         n_val = max(1, int(len(X) * val_frac))
-        n_train = len(X) - n_val
+        gap = seq_len  # embargo gap = sequence length
+        n_train = len(X) - n_val - gap
+        if n_train < seq_len:
+            n_train = len(X) - n_val  # fall back to no gap if too small
 
         X_train = torch.from_numpy(X[:n_train])
         y_train = torch.from_numpy(y[:n_train])

@@ -469,6 +469,11 @@ class RegimeConformalPredictor:
         scores_arr = np.array(scores)
         labels_arr = np.array(labels)
         regime_arr = np.array(regime_labels, dtype=float)
+        # Learning C4: Validate alignment
+        if len(scores_arr) != len(regime_arr):
+            raise ValueError(
+                f"regime_labels length ({len(regime_arr)}) != scores length ({len(scores_arr)})"
+            )
         cfg = self._config
 
         # Global fallback (all samples)
