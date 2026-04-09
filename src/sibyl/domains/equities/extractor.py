@@ -617,9 +617,9 @@ class EquitiesFeatureExtractor:
             "fundamental_momentum_3m",  # Item 3: earnings momentum
             "insider_cluster_signal",  # Item 4: Lakonishok+Lee
             "short_interest_pct",  # Item 5: Boehmer+2008
-            "days_to_cover",  # Item 5: short squeeze risk
-            "revision_breadth",  # Item 6: analyst revision breadth
-            "revision_magnitude",  # Item 6: analyst revision size
+            # C9: days_to_cover, revision_breadth, revision_magnitude also declared
+            # in short_interest/estimates feature lists — kept here for SOTA grouping,
+            # dict dedup means last write wins (same value, no data loss)
             "roic_wacc_spread",  # Item 7: Greenwald ROIC-WACC
             "roic_wacc_persistence",  # Item 7: consecutive yrs ROIC>WACC
             # --- SOTA Model (Items 8-13) ---
@@ -740,7 +740,7 @@ class EquitiesFeatureExtractor:
             # --- MACD ---
             macd_line, signal_line = self._macd(close)
             if macd_line is not None and signal_line is not None:
-                out["macd_signal"] = macd_line - signal_line
+                out["macd_signal"] = signal_line  # C16: was macd_line - signal_line (same as histogram)
                 out["macd_histogram"] = macd_line - signal_line
 
             # --- Bollinger Bands ---
@@ -1223,13 +1223,19 @@ class EquitiesFeatureExtractor:
                 "llm_valuation_attractiveness": "valuation_attractiveness",
                 "llm_overall_conviction": "overall_conviction",
             }
+            # C4: llm_analysis may be dict (from plugin) or object. Handle both.
+            def _llm_get(key: str, default=None):
+                if isinstance(llm_analysis, dict):
+                    return llm_analysis.get(key, default)
+                return getattr(llm_analysis, key, default)
+
             for feat, attr in _float_fields.items():
-                val = getattr(llm_analysis, attr, None)
+                val = _llm_get(attr)
                 if val is not None:
                     out[feat] = float(val)
 
             # Catalyst present (bool -> 0/1)
-            cp = getattr(llm_analysis, "catalyst_present", None)
+            cp = _llm_get("catalyst_present")
             if cp is not None:
                 out["llm_catalyst_present"] = 1.0 if cp else 0.0
 
@@ -1242,17 +1248,17 @@ class EquitiesFeatureExtractor:
                 "earnings": 4.0,
                 "other": 5.0,
             }
-            ct = getattr(llm_analysis, "catalyst_type", None)
+            ct = _llm_get("catalyst_type")
             if ct is not None:
                 out["llm_catalyst_type_encoded"] = _catalyst_encoding.get(ct, 5.0)
 
             # LLM usage flag
-            used = getattr(llm_analysis, "used_llm", None)
+            used = _llm_get("used_llm")
             if used is not None:
                 out["llm_used_llm"] = 1.0 if used else 0.0
 
             # Analysis age in days
-            analyzed_at = getattr(llm_analysis, "analyzed_at", None)
+            analyzed_at = _llm_get("analyzed_at")
             if analyzed_at and as_of is not None:
                 try:
                     at_dt = datetime.fromisoformat(str(analyzed_at))
@@ -1947,12 +1953,17 @@ class EquitiesFeatureExtractor:
             return out
 
         try:
-            # Accruals ratio: (Net Income - CFO) / Total Assets
-            # Proxy from available data: earnings_growth - fcf_yield
-            ni_growth = fundamentals.get("earnings_growth_yoy")
-            fcf_yield = fundamentals.get("fcf_yield")
-            if ni_growth is not None and fcf_yield is not None:
-                out["accruals_ratio"] = float(ni_growth) - float(fcf_yield)
+            # Accruals ratio (Sloan 1996): (Net Income - Operating CF) / Avg Total Assets
+            # C11: was earnings_growth - fcf_yield (wrong proxy)
+            net_income = fundamentals.get("net_income") or fundamentals.get("eps")
+            op_cf = fundamentals.get("operating_cash_flow") or fundamentals.get("fcf_per_share")
+            total_assets = fundamentals.get("total_assets")
+            if net_income is not None and op_cf is not None:
+                if total_assets is not None and float(total_assets) > 0:
+                    out["accruals_ratio"] = (float(net_income) - float(op_cf)) / float(total_assets)
+                else:
+                    # Fallback: ratio without total assets normalization
+                    out["accruals_ratio"] = float(net_income) - float(op_cf)
 
             # Asset growth: revenue_growth_yoy as proxy for total asset growth
             rev_growth = fundamentals.get("revenue_growth_yoy")
@@ -1969,11 +1980,14 @@ class EquitiesFeatureExtractor:
             if payout is not None:
                 out["investment_rate"] = 1.0 - min(float(payout), 1.0)
 
-            # Net debt to EBITDA: debt_to_equity / ev_ebitda proxy
-            dte = fundamentals.get("debt_to_equity")
-            ev_ebitda = fundamentals.get("ev_ebitda")
-            if dte is not None and ev_ebitda is not None and float(ev_ebitda) > 0:
-                out["net_debt_to_ebitda"] = float(dte) / float(ev_ebitda)
+            # Net debt to EBITDA: (Total Debt - Cash) / EBITDA
+            # C11: was debt_to_equity / ev_ebitda (dimensionally wrong)
+            total_debt = fundamentals.get("total_debt")
+            cash = fundamentals.get("cash") or fundamentals.get("cash_and_equivalents")
+            ebitda = fundamentals.get("ebitda")
+            if total_debt is not None and ebitda is not None and float(ebitda) > 0:
+                net_debt = float(total_debt) - float(cash or 0)
+                out["net_debt_to_ebitda"] = net_debt / float(ebitda)
 
             # Operating leverage: operating_margin change sensitivity
             op_margin = fundamentals.get("operating_margin")
@@ -1988,10 +2002,12 @@ class EquitiesFeatureExtractor:
                 if abs(ni) > 0.001:
                     out["cash_flow_quality"] = float(fcf_yield) / ni
 
-            # CapEx to depreciation proxy: margin_expansion
-            me = fundamentals.get("margin_expansion")
-            if me is not None:
-                out["capex_to_depreciation"] = float(me)
+            # CapEx to Depreciation: abs(CapEx) / D&A
+            # C11: was margin_expansion (completely unrelated metric)
+            capex = fundamentals.get("capital_expenditures") or fundamentals.get("capex")
+            depreciation = fundamentals.get("depreciation_amortization") or fundamentals.get("depreciation")
+            if capex is not None and depreciation is not None and float(depreciation) > 0:
+                out["capex_to_depreciation"] = abs(float(capex)) / float(depreciation)
 
         except Exception:
             logger.warning("Quality feature extraction failed", exc_info=True)
@@ -2561,11 +2577,12 @@ class EquitiesFeatureExtractor:
             return out
 
         # Cash earnings ratio: FCF / net income proxy (>1 = high quality)
-        fcf = fundamentals.get("fcf_yield")
-        roe = fundamentals.get("roe")
-        if fcf is not None and roe is not None and roe != 0:
+        # Cash earnings ratio: Operating CF / Net Income (C17: was fcf_yield/roe, wrong)
+        op_cf = fundamentals.get("operating_cash_flow") or fundamentals.get("fcf_per_share")
+        net_inc = fundamentals.get("net_income") or fundamentals.get("eps")
+        if op_cf is not None and net_inc is not None and float(net_inc) != 0:
             try:
-                out["cash_earnings_ratio"] = float(fcf) / abs(float(roe))
+                out["cash_earnings_ratio"] = float(op_cf) / abs(float(net_inc))
             except (ValueError, TypeError, ZeroDivisionError):
                 pass
 
@@ -2593,22 +2610,23 @@ class EquitiesFeatureExtractor:
                 if abs(mean_eg) > 0.001:
                     out["earnings_smoothness"] = std_eg / abs(mean_eg)
 
-            # Revenue recognition quality: revenue growth / receivables growth proxy
-            # (using asset growth as proxy since receivables aren't directly available)
+            # Revenue recognition quality: revenue growth / asset growth
+            # C10: was reading both from revenue_growth_yoy (always ~1.0).
+            # Now uses earnings_growth_yoy as denominator (different metric).
             if len(rev_vals) >= 2:
-                ag_vals = []
+                eg_vals = []
                 for row in fundamentals_history:
-                    ag = row.get("revenue_growth_yoy")
-                    if ag is not None:
+                    eg = row.get("earnings_growth_yoy")
+                    if eg is not None:
                         try:
-                            ag_vals.append(float(ag))
+                            eg_vals.append(float(eg))
                         except (ValueError, TypeError):
                             pass
-                if len(ag_vals) >= 2:
+                if len(eg_vals) >= 2:
                     rev_recent = rev_vals[-1]
-                    ag_recent = ag_vals[-1]
-                    if abs(ag_recent) > 0.001:
-                        out["revenue_recognition_quality"] = rev_recent / ag_recent
+                    eg_recent = eg_vals[-1]
+                    if abs(eg_recent) > 0.001:
+                        out["revenue_recognition_quality"] = rev_recent / eg_recent
 
             # Accrual persistence: autocorrelation of accruals proxy
             accrual_vals = []
@@ -2867,12 +2885,10 @@ class EquitiesFeatureExtractor:
                 pass
 
         # Item 14: Kelly position size proxy
-        # Based on edge estimate (ROIC-WACC spread) and uncertainty (vol)
-        if not np.isnan(out["roic_wacc_spread"]):
-            edge = out["roic_wacc_spread"]
-            # Fractional Kelly: f = edge / variance, capped at 10%
-            kelly = min(0.10, max(0.02, abs(edge) / 0.20))
-            out["kelly_position_size"] = kelly if edge > 0 else 0.02
+        # C13: kelly_position_size REMOVED — circular logic. Kelly sizing must be
+        # computed AFTER prediction, not used as model input. The feature was
+        # derived from roic_wacc_spread which is already a feature, making this
+        # a redundant transformation that leaked sizing intent into the model.
 
         return out
 
