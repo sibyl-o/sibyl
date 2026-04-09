@@ -279,12 +279,14 @@ class TestMergeFundamentals:
             {
                 "date": "2025-12-31",
                 "forwardPriceToEarningsGrowthRatio": 22.0,
+                "forwardPE": 18.5,
                 "revenuePerShare": 24.5,
                 "bookValuePerShare": 4.0,
             },
         ]
         rows = EquityIngestion._merge_fundamentals(ratios, [], {})
-        assert rows[0]["forward_pe"] == 22.0
+        assert rows[0]["peg_ratio"] == 22.0  # C14: was forward_pe (PEG)
+        assert rows[0]["forward_pe"] == 18.5  # C14: now from correct forwardPE field
         assert rows[0]["revenue_per_share"] == 24.5
         assert rows[0]["book_value_per_share"] == 4.0
 

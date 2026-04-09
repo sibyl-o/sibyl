@@ -528,7 +528,7 @@ class EquityIngestion:
             "ev_to_revenue": "evRevenueTTM",
             "debt_to_equity": "totalDebtToEquity",
             "revenue_per_share": "salesPerShare",
-            "fcf_yield": "fcfPerShareTTM",  # FCF/share; divide by price for yield
+            "fcf_per_share": "fcfPerShareTTM",  # C2: was fcf_yield (100x error). Actual yield computed in extractor.
         }
 
         # Collect all dates from quarterly series
@@ -908,6 +908,8 @@ class EquityIngestion:
             try:
                 flow = await fetcher.fetch_options_flow(ticker)
                 if flow:
+                    # C18: Uses ingestion date, not observation date. Acceptable for
+                    # real-time ingestion; backfill should override with actual date.
                     row = {"date": datetime.now(UTC).strftime("%Y-%m-%d"), **flow}
                     df = pd.DataFrame([row])
                     total += self._store.save_options_flow(ticker, df)
@@ -1204,7 +1206,9 @@ class EquityIngestion:
             row["dividend_yield"] = r.get("dividendYield")
             row["payout_ratio"] = r.get("dividendPayoutRatio")
             # Phase 2 additions from ratios:
-            row["forward_pe"] = r.get("forwardPriceToEarningsGrowthRatio")
+            # C14: forwardPriceToEarningsGrowthRatio is PEG, not forward PE
+            row["peg_ratio"] = r.get("forwardPriceToEarningsGrowthRatio")
+            row["forward_pe"] = r.get("forwardPE")  # correct field for forward PE
             row["revenue_per_share"] = r.get("revenuePerShare")
             row["book_value_per_share"] = r.get("bookValuePerShare")
 

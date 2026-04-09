@@ -175,7 +175,7 @@ class EquitiesFeatureExtractor:
 
             features.update(MoatScorer.score(fundamentals_history))
         except Exception:
-            pass
+            logger.warning("MoatScorer failed", exc_info=True)  # C19: was silent pass
 
         # Supply chain (Item 13) — mostly NaN until segment data available
         try:
@@ -183,7 +183,7 @@ class EquitiesFeatureExtractor:
 
             features.update(SupplyChainAnalyzer.analyze("", None, fundamentals))
         except Exception:
-            pass
+            logger.warning("SupplyChainAnalyzer failed", exc_info=True)  # C19: was silent pass
 
         # Final pass: Interactions (v6)
         features.update(self._interaction_features(features))

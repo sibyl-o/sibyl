@@ -207,14 +207,17 @@ class EquitiesDomainPlugin(DomainPlugin):
             try:
                 from sibyl.domains.shared.macro_provider import MacroDataProvider
 
-                provider = MacroDataProvider(data_dir="data/crypto")
+                provider = MacroDataProvider(data_dir="data/equities")  # Fix C3: was data/crypto
                 fred = provider.load()
                 if fred:
                     ctx["macro"] = fred
                     from datetime import UTC
                     from datetime import datetime as _dt
 
-                    ctx["as_of"] = _dt.now(UTC)
+                    # C15: as_of should come from caller, not hardcoded to now().
+                    # For live trading now() is correct; for backtesting the
+                    # caller must override via metadata.extra["as_of"].
+                    ctx.setdefault("as_of", _dt.now(UTC))
             except Exception:
                 logger.debug("Failed to load FRED DataFrames", exc_info=True)
 
@@ -255,7 +258,8 @@ class EquitiesDomainPlugin(DomainPlugin):
                 logger.debug("Cross-domain signals unavailable", exc_info=True)
 
         except Exception:
-            logger.warning("Failed to load context for %s", ticker, exc_info=True)
+            # C20: Log but don't kill ALL context — earlier tiers may have loaded
+            logger.warning("Failed to load some context for %s", ticker, exc_info=True)
 
         return ctx
 
