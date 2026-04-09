@@ -128,7 +128,7 @@ class EquitiesFeatureExtractor:
                 spy_prices,
             )
         )
-        features.update(self._fundamental_features(fundamentals))
+        features.update(self._fundamental_features(fundamentals, as_of=as_of))
         features.update(self._llm_features(llm_analysis, as_of))
         features.update(self._insider_features(insider_signals))
         features.update(
@@ -150,7 +150,7 @@ class EquitiesFeatureExtractor:
             )
         )
         features.update(self._options_features(options_flow))
-        features.update(self._price_target_features(price_target_data, prices))
+        features.update(self._price_target_features(price_target_data, prices, as_of=as_of))
         features.update(self._financial_score_features(financial_scores))
         features.update(self._fmp_technical_features(fmp_technical))
         features.update(self._qlib_features(prices))
@@ -163,7 +163,7 @@ class EquitiesFeatureExtractor:
         features.update(self._valuation_history_features(fundamentals_history))
         features.update(self._earnings_quality_features(fundamentals, fundamentals_history))
         features.update(
-            self._capital_allocation_features(fundamentals, fundamentals_history, macro)
+            self._capital_allocation_features(fundamentals, fundamentals_history, macro, as_of=as_of)
         )
 
         # SOTA value features (Items 1-7, 10-14, 18)
@@ -685,7 +685,16 @@ class EquitiesFeatureExtractor:
             return out
 
         try:
-            df = prices.copy()
+            # C5: Filter prices to <= as_of to prevent look-ahead bias
+            if as_of is not None and "date" in prices.columns:
+                from sibyl.domains.equities.data.accessor import DataAccessor
+
+                df = DataAccessor.filter_before(prices, as_of, "date")
+            else:
+                df = prices.copy()
+
+            if df.empty:
+                return out
 
             # Ensure we have required columns
             for col in ("close", "high", "low", "volume"):
@@ -991,7 +1000,7 @@ class EquitiesFeatureExtractor:
     #  Category 2: Fundamental Features (25)                              #
     # ================================================================== #
 
-    def _fundamental_features(self, fundamentals: dict | None) -> dict[str, float]:
+    def _fundamental_features(self, fundamentals: dict | None, as_of: datetime | None = None) -> dict[str, float]:
         """Extract fundamental ratios from FMP data."""
         keys = [
             "pe_ratio",
@@ -1030,7 +1039,14 @@ class EquitiesFeatureExtractor:
         if isinstance(fundamentals, pd.DataFrame):
             if fundamentals.empty:
                 return out
-            fundamentals = fundamentals.sort_values("date").iloc[-1].to_dict()
+            # C6: Filter by as_of to prevent look-ahead bias
+            if as_of is not None and "date" in fundamentals.columns:
+                from sibyl.domains.equities.data.accessor import DataAccessor
+
+                row = DataAccessor.get_latest_before(fundamentals, as_of, "date")
+                fundamentals = row.to_dict() if row is not None else {}
+            else:
+                fundamentals = fundamentals.sort_values("date").iloc[-1].to_dict()
 
         try:
             # Simple 1:1 mappings using ingestion store snake_case keys.
@@ -1669,6 +1685,7 @@ class EquitiesFeatureExtractor:
         self,
         price_target_data: dict | None,
         prices: pd.DataFrame | None = None,
+        as_of: datetime | None = None,
     ) -> dict[str, float]:
         """Extract analyst price target features."""
         keys = ["analyst_target_upside", "analyst_count"]
@@ -1684,7 +1701,16 @@ class EquitiesFeatureExtractor:
 
             avg_target = price_target_data.get("avg_target")
             if avg_target is not None and prices is not None and not prices.empty:
-                current_price = float(prices.sort_values("date")["close"].iloc[-1])
+                # C7: Filter by as_of to prevent look-ahead bias
+                if as_of is not None and "date" in prices.columns:
+                    from sibyl.domains.equities.data.accessor import DataAccessor
+
+                    _pit = DataAccessor.filter_before(prices, as_of, "date")
+                    if _pit.empty:
+                        return out
+                    current_price = float(_pit["close"].iloc[-1])
+                else:
+                    current_price = float(prices.sort_values("date")["close"].iloc[-1])
                 if current_price > 0:
                     out["analyst_target_upside"] = (
                         float(avg_target) - current_price
@@ -2611,6 +2637,7 @@ class EquitiesFeatureExtractor:
         fundamentals: dict | None,
         fundamentals_history: list[dict] | None,
         macro: dict[str, pd.DataFrame] | None = None,
+        as_of: datetime | None = None,
     ) -> dict[str, float]:
         """Capital allocation efficiency (Greenwald framework)."""
         nan = float("nan")
@@ -2631,7 +2658,15 @@ class EquitiesFeatureExtractor:
                 if macro and "DGS10" in macro:
                     dgs = macro["DGS10"]
                     if not dgs.empty:
-                        risk_free = float(dgs.iloc[-1].get("value", 4.0)) / 100.0
+                        # C8: Use point-in-time treasury yield
+                        if as_of is not None and "timestamp" in dgs.columns:
+                            from sibyl.domains.equities.data.accessor import DataAccessor
+
+                            _pit = DataAccessor.get_latest_before(dgs, as_of, "timestamp")
+                            if _pit is not None:
+                                risk_free = float(_pit.get("value", 4.0)) / 100.0
+                        else:
+                            risk_free = float(dgs.iloc[-1].get("value", 4.0)) / 100.0
                 wacc_proxy = risk_free + 0.05  # equity risk premium
                 out["roic_vs_cost_of_capital"] = float(roic) - wacc_proxy
             except (ValueError, TypeError):
