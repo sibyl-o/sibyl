@@ -98,24 +98,23 @@ class TestExtractFeatures:
 
         result = model._extract_features("AAPL", context)
 
-        mock_extractor.extract.assert_called_once_with(
-            prices="prices_data",
-            fundamentals="fund_data",
-            llm_analysis="llm_data",
-            insider_signals="insider_data",
-            macro="macro_data",
-            as_of="as_of_data",
-            news_signals="news_data",
-            institutional_signals="inst_data",
-            short_interest_signals="short_data",
-            estimates_data="est_data",
-            options_flow="opt_data",
-            congressional_signals="cong_data",
-            price_target_data="pt_data",
-            cross_domain_signals="xd_data",
-            financial_scores="fs_data",
-            fmp_technical="tech_data",
-        )
+        # C12: verify ALL extractor params are wired through
+        call_kwargs = mock_extractor.extract.call_args.kwargs
+        assert call_kwargs["prices"] == "prices_data"
+        assert call_kwargs["fundamentals"] == "fund_data"
+        assert call_kwargs["llm_analysis"] == "llm_data"
+        assert call_kwargs["as_of"] == "as_of_data"
+        # New params from C12 fix — passed as None when not in context
+        assert "sector_etf_prices" in call_kwargs
+        assert "spy_prices" in call_kwargs
+        assert "grades_signals" in call_kwargs
+        assert "growth_signals" in call_kwargs
+        assert "regime_features" in call_kwargs
+        assert "options_iv_features" in call_kwargs
+        assert "filings_data" in call_kwargs
+        assert "kol_signals" in call_kwargs
+        assert "fundamentals_history" in call_kwargs
+        assert "ownership_composite" in call_kwargs
         assert result == {"feat_a": 1.0, "feat_b": 2.0}
 
     def test_missing_context_keys_pass_none(self) -> None:

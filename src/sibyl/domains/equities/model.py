@@ -337,11 +337,11 @@ class EquitiesPredictionModel(PredictionModel):
         if not is_regressor:
             raw_prob = float(self._classifier.predict_proba(X)[0, 1])
         else:
-            # XGBRegressor returns cross-sectional rank scores (~0.3-0.7).
-            # For paper/live trading, map to [0.75, 0.90] so directional
-            # strategy generates buy signals (must exceed paper ask price).
+            # XGBRegressor returns cross-sectional rank scores.
+            # C1: Was mapping to [0.75, 0.90] ("buy everything" system).
+            # Now returns raw score — portfolio constructor handles ranking.
             raw_score = float(self._classifier.predict(X)[0])
-            raw_prob = float(np.clip(0.75 + raw_score * 0.15, 0.75, 0.90))
+            raw_prob = float(np.clip(raw_score, 0.01, 0.99))
 
         # Apply beta calibration (skip for cross-sectional regressors —
         # calibration compresses synthetic probs back toward 0.5)
@@ -442,6 +442,8 @@ class EquitiesPredictionModel(PredictionModel):
 
             self._feature_extractor = EquitiesFeatureExtractor()
 
+        # C12: Pass ALL context parameters that the extractor accepts.
+        # Previously ~60% of extractor params were not wired through.
         raw = self._feature_extractor.extract(
             prices=context.get("prices"),
             fundamentals=context.get("fundamentals"),
@@ -449,6 +451,8 @@ class EquitiesPredictionModel(PredictionModel):
             insider_signals=context.get("insider_signals"),
             macro=context.get("macro"),
             as_of=context.get("as_of"),
+            sector_etf_prices=context.get("sector_etf_prices"),
+            spy_prices=context.get("spy_prices"),
             news_signals=context.get("news_signals"),
             institutional_signals=context.get("institutional_signals"),
             short_interest_signals=context.get("short_interest_signals"),
@@ -459,6 +463,15 @@ class EquitiesPredictionModel(PredictionModel):
             cross_domain_signals=context.get("cross_domain_signals"),
             financial_scores=context.get("financial_scores"),
             fmp_technical=context.get("fmp_technical"),
+            grades_signals=context.get("grades_signals"),
+            growth_signals=context.get("growth_signals"),
+            peer_signals=context.get("peer_signals"),
+            regime_features=context.get("regime_features"),
+            options_iv_features=context.get("options_iv_features"),
+            filings_data=context.get("filings_data"),
+            kol_signals=context.get("kol_signals"),
+            fundamentals_history=context.get("fundamentals_history"),
+            ownership_composite=context.get("ownership_composite"),
         )
         result: dict[str, float | None] = {k: v for k, v in raw.items()}
 
