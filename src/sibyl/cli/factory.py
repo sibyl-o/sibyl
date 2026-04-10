@@ -228,8 +228,15 @@ def create_market_client(config: SibylConfig, exchange: str, paper: bool) -> Mar
         ibkr_auth = IBKRAuth.from_env()
         return IBKRClient(auth=ibkr_auth)
 
+    if exchange == "public":
+        from sibyl.exchanges.public.auth import PublicAuth
+        from sibyl.exchanges.public.client import PublicClient
+
+        public_auth = PublicAuth.from_env()
+        return PublicClient(auth=public_auth)
+
     raise ValueError(
-        f"Unknown exchange: {exchange!r}. Valid: kalshi, polymarket, alpaca, kraken, ibkr"
+        f"Unknown exchange: {exchange!r}. Valid: kalshi, polymarket, alpaca, kraken, ibkr, public"
     )
 
 

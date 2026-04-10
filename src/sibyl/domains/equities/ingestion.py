@@ -71,6 +71,11 @@ VALID_SOURCES = frozenset(
         "congressional",
         "financial_scores",
         "macro",
+        # Tier 4 (Unusual Whales)
+        "dark_pool",
+        "uw_flow",
+        "uw_congressional",
+        "uw_market_tide",
         # Orchestrator
         "all",
     }
@@ -115,6 +120,7 @@ class EquityIngestion:
         fmp_rate_delay: float = _FMP_DELAY,
         alpaca_rate_delay: float = _ALPACA_DELAY,
         cache_max_age: int = _CACHE_MAX_AGE,
+        alert_manager=None,
     ) -> None:
         self._store = store or EquityDataStore(data_dir=data_dir)
         self._universe = universe or EquityUniverse()
@@ -124,6 +130,7 @@ class EquityIngestion:
         self._fmp_delay = fmp_rate_delay
         self._alpaca_delay = alpaca_rate_delay
         self._cache_max_age = cache_max_age
+        self._alert_manager = alert_manager
 
         # Lazy-initialised fetchers (created on first use).
         self._price_fetcher = None
@@ -268,6 +275,9 @@ class EquityIngestion:
             "grades": "_grades_path",
             "growth": "_growth_path",
             "financial_scores": "_financial_score_path",
+            "dark_pool": "_dark_pool_path",
+            "uw_flow": "_uw_flow_path",
+            "uw_congressional": "_uw_congressional_path",
         }
         helper_name = path_map.get(data_type)
         if helper_name is None:
@@ -316,7 +326,7 @@ class EquityIngestion:
 
             _t0 = _time.monotonic()
             _step = 0
-            _total_steps = 19
+            _total_steps = 23
 
             def _log_progress(name: str) -> None:
                 nonlocal _step
@@ -365,6 +375,15 @@ class EquityIngestion:
             _log_progress("financial_scores")
             counts.update(await self._ingest_macro())
             _log_progress("macro")
+            # Tier 4: Unusual Whales (optional — skipped if no API key)
+            counts.update(await self._ingest_dark_pool(ticker_list))
+            _log_progress("dark_pool")
+            counts.update(await self._ingest_uw_flow(ticker_list))
+            _log_progress("uw_flow")
+            counts.update(await self._ingest_uw_congressional(ticker_list))
+            _log_progress("uw_congressional")
+            counts.update(await self._ingest_uw_market_tide())
+            _log_progress("uw_market_tide")
         else:
             dispatch = {
                 "prices": lambda: self._ingest_prices(ticker_list, lookback_days),
@@ -386,6 +405,10 @@ class EquityIngestion:
                 "growth": lambda: self._ingest_growth(ticker_list),
                 "financial_scores": lambda: self._ingest_financial_scores(ticker_list),
                 "macro": lambda: self._ingest_macro(),
+                "dark_pool": lambda: self._ingest_dark_pool(ticker_list),
+                "uw_flow": lambda: self._ingest_uw_flow(ticker_list),
+                "uw_congressional": lambda: self._ingest_uw_congressional(ticker_list),
+                "uw_market_tide": lambda: self._ingest_uw_market_tide(),
             }
             counts.update(await dispatch[source]())
 
@@ -407,6 +430,7 @@ class EquityIngestion:
             self._congressional_fetcher,
             self._price_target_fetcher,
             self._peer_fetcher,
+            getattr(self, "_uw_client", None),
         ]
         for fetcher in closeable:
             if fetcher is not None and hasattr(fetcher, "close"):
@@ -1273,6 +1297,238 @@ class EquityIngestion:
                 await asyncio.sleep(_FRED_DELAY)
 
         return {"macro": total}
+
+    # ── Tier 4: Unusual Whales ───────────────────────────────
+
+    def _get_uw_client(self):
+        """Lazy-initialize the shared Unusual Whales client."""
+        if not hasattr(self, "_uw_client") or self._uw_client is None:
+            from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+
+            self._uw_client = UnusualWhalesClient()
+        return self._uw_client
+
+    async def _ingest_dark_pool(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch dark pool prints from Unusual Whales."""
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                logger.info("UNUSUAL_WHALES_API_KEY not set, skipping dark_pool")
+                return {"dark_pool": 0}
+        except Exception:
+            logger.info("UW client init failed, skipping dark_pool")
+            return {"dark_pool": 0}
+
+        from sibyl.domains.equities.data.dark_pool_fetcher import DarkPoolFetcher
+
+        fetcher = DarkPoolFetcher(client=client)
+        total = 0
+        for i, ticker in enumerate(tickers):
+            if self._is_fresh(ticker, "dark_pool"):
+                continue
+            try:
+                prints = await fetcher.fetch(ticker)
+                if prints:
+                    df = pd.DataFrame(prints)
+                    total += self._store.save_dark_pool(ticker, df)
+
+                    # Alert check: compute signals and fire if significant
+                    if self._alert_manager is not None:
+                        signals = DarkPoolFetcher.compute_dark_pool_signals(prints)
+                        self._check_dp_alerts(ticker, signals)
+
+                logger.info(
+                    "dark_pool [%d/%d] %s: %d prints",
+                    i + 1, len(tickers), ticker, len(prints),
+                )
+            except Exception:
+                logger.warning("dark_pool %s failed", ticker, exc_info=True)
+            await asyncio.sleep(0.6)
+        return {"dark_pool": total}
+
+    async def _ingest_uw_flow(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch options flow from Unusual Whales."""
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                logger.info("UNUSUAL_WHALES_API_KEY not set, skipping uw_flow")
+                return {"uw_flow": 0}
+        except Exception:
+            logger.info("UW client init failed, skipping uw_flow")
+            return {"uw_flow": 0}
+
+        from sibyl.domains.equities.data.uw_flow_fetcher import UWFlowFetcher
+
+        fetcher = UWFlowFetcher(client=client)
+        total = 0
+        for i, ticker in enumerate(tickers):
+            if self._is_fresh(ticker, "uw_flow"):
+                continue
+            try:
+                flow = await fetcher.fetch_ticker_flow(ticker)
+                if flow:
+                    df = pd.DataFrame(flow)
+                    total += self._store.save_uw_flow(ticker, df)
+
+                    # Alert check
+                    if self._alert_manager is not None:
+                        flow_signals = UWFlowFetcher.compute_flow_signals(flow)
+                        self._check_flow_alerts(ticker, flow_signals)
+
+                logger.info(
+                    "uw_flow [%d/%d] %s: %d records",
+                    i + 1, len(tickers), ticker, len(flow),
+                )
+            except Exception:
+                logger.warning("uw_flow %s failed", ticker, exc_info=True)
+            await asyncio.sleep(0.6)
+        return {"uw_flow": total}
+
+    async def _ingest_uw_congressional(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch congressional trades from Unusual Whales (House + Senate)."""
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                logger.info("UNUSUAL_WHALES_API_KEY not set, skipping uw_congressional")
+                return {"uw_congressional": 0}
+        except Exception:
+            logger.info("UW client init failed, skipping uw_congressional")
+            return {"uw_congressional": 0}
+
+        from sibyl.domains.equities.data.uw_congressional_fetcher import (
+            UWCongressionalFetcher,
+        )
+
+        fetcher = UWCongressionalFetcher(client=client)
+        total = 0
+
+        # Fetch all recent trades once, then distribute to per-ticker files.
+        try:
+            all_trades = await fetcher.fetch_trades()
+        except Exception:
+            logger.warning("uw_congressional fetch failed", exc_info=True)
+            return {"uw_congressional": 0}
+
+        # Group by ticker
+        by_ticker: dict[str, list[dict]] = {}
+        for t in all_trades:
+            tk = t.get("ticker", "")
+            if tk:
+                by_ticker.setdefault(tk, []).append(t)
+
+        # Save only tickers in our universe
+        ticker_set = set(tickers)
+        for ticker, trades in by_ticker.items():
+            if ticker not in ticker_set:
+                continue
+            try:
+                df = pd.DataFrame(trades)
+                total += self._store.save_uw_congressional(ticker, df)
+            except Exception:
+                logger.warning("uw_congressional %s save failed", ticker, exc_info=True)
+
+        logger.info(
+            "uw_congressional: %d trades across %d tickers",
+            len(all_trades), len(by_ticker),
+        )
+        return {"uw_congressional": total}
+
+    async def _ingest_uw_market_tide(self) -> dict[str, int]:
+        """Fetch market-wide flow gauge from Unusual Whales."""
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                logger.info("UNUSUAL_WHALES_API_KEY not set, skipping uw_market_tide")
+                return {"uw_market_tide": 0}
+        except Exception:
+            logger.info("UW client init failed, skipping uw_market_tide")
+            return {"uw_market_tide": 0}
+
+        from sibyl.domains.equities.data.uw_flow_fetcher import UWFlowFetcher
+
+        fetcher = UWFlowFetcher(client=client)
+        try:
+            tide = await fetcher.fetch_market_tide()
+            if tide:
+                df = pd.DataFrame([tide])
+                total = self._store.save_uw_market_tide(df)
+                logger.info("uw_market_tide: saved %d rows", total)
+                return {"uw_market_tide": total}
+        except Exception:
+            logger.warning("uw_market_tide fetch failed", exc_info=True)
+        return {"uw_market_tide": 0}
+
+    # ── UW Alert Checks ────────────────────────────────────
+
+    def _check_dp_alerts(self, ticker: str, signals: dict[str, float]) -> None:
+        """Fire alerts for significant dark pool activity."""
+        import math
+
+        if self._alert_manager is None:
+            return
+
+        from sibyl.monitoring.alert_manager import AlertLevel
+
+        dp_vol_z = signals.get("dp_volume_zscore", float("nan"))
+        dp_buy_ratio = signals.get("dp_buy_volume_ratio", float("nan"))
+        dp_block = signals.get("dp_block_ratio", float("nan"))
+
+        # Dark pool surge: extreme volume + directional buying
+        if (
+            not math.isnan(dp_vol_z)
+            and not math.isnan(dp_buy_ratio)
+            and dp_vol_z > 3.0
+            and dp_buy_ratio > 0.65
+        ):
+            self._alert_manager.alert(
+                AlertLevel.WARNING,
+                f"Dark Pool Surge: {ticker}",
+                f"DP volume z={dp_vol_z:.1f}, buy ratio={dp_buy_ratio:.2f}",
+                metadata={"ticker": ticker, **{k: v for k, v in signals.items() if not math.isnan(v)}},
+            )
+
+        # Block trade concentration
+        if not math.isnan(dp_block) and dp_block > 0.3:
+            self._alert_manager.alert(
+                AlertLevel.INFO,
+                f"Dark Pool Block Activity: {ticker}",
+                f"Block ratio={dp_block:.2f} (30%+ of DP prints are blocks)",
+                metadata={"ticker": ticker, "dp_block_ratio": dp_block},
+            )
+
+    def _check_flow_alerts(self, ticker: str, signals: dict[str, float]) -> None:
+        """Fire alerts for unusual options flow."""
+        import math
+
+        if self._alert_manager is None:
+            return
+
+        from sibyl.monitoring.alert_manager import AlertLevel
+
+        prem_z = signals.get("uw_flow_premium_zscore", float("nan"))
+        sweep_pct = signals.get("uw_flow_sweep_pct", float("nan"))
+
+        if (
+            not math.isnan(prem_z)
+            and not math.isnan(sweep_pct)
+            and prem_z > 2.5
+            and sweep_pct > 0.4
+        ):
+            self._alert_manager.alert(
+                AlertLevel.WARNING,
+                f"Unusual Options Sweep: {ticker}",
+                f"Premium z={prem_z:.1f}, sweep%={sweep_pct:.1%}",
+                metadata={"ticker": ticker, **{k: v for k, v in signals.items() if not math.isnan(v)}},
+            )
 
     # ── Helpers ───────────────────────────────────────────────
 

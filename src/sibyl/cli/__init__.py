@@ -712,6 +712,15 @@ def config_validate(
     if not alpaca_ok:
         warnings.append("Alpaca API key is empty")
 
+    # Public.com
+    public_ok = bool(cfg.exchange_public.api_secret)
+    exchange_table.add_row(
+        "Public.com",
+        "[green]configured[/]" if public_ok else "[yellow]not configured[/]",
+    )
+    if not public_ok:
+        warnings.append("Public.com API secret is empty")
+
     console.print(exchange_table)
     console.print()
 

@@ -58,6 +58,7 @@ from sibyl.config.schema import (
     MonitoringConfig,
     PolymarketExchangeConfig,
     PortfolioAllocatorConfig,
+    PublicExchangeConfig,
     PPOTunerConfig,
     RiskConfig,
     ServingConfig,
@@ -212,6 +213,8 @@ def _apply_env_overrides(raw: dict[str, Any]) -> None:
         "IBKR_PAPER": ("exchange", "ibkr", "paper"),
         "ALPACA_API_KEY": ("exchange", "alpaca", "api_key"),
         "ALPACA_API_SECRET": ("exchange", "alpaca", "api_secret"),
+        "PUBLIC_API_SECRET": ("exchange", "public", "api_secret"),
+        "PUBLIC_ACCOUNT_ID": ("exchange", "public", "account_id"),
         "SIBYL_BANKROLL_CENTS": ("risk", "bankroll_cents"),
         "SIBYL_PAPER_MODE": ("paper_mode",),
         "SIBYL_LOG_LEVEL": ("logging", "level"),
@@ -272,6 +275,9 @@ def _build_config(raw: dict[str, Any], *, strict: bool = False) -> SibylConfig:
     )
     exchange_alpaca = _build_dataclass(
         AlpacaExchangeConfig, exchange_raw.get("alpaca", {}), strict=strict
+    )
+    exchange_public = _build_dataclass(
+        PublicExchangeConfig, exchange_raw.get("public", {}), strict=strict
     )
     risk = _build_dataclass(RiskConfig, raw.get("risk", {}), strict=strict)
     monitoring = _build_dataclass(MonitoringConfig, raw.get("monitoring", {}), strict=strict)
@@ -353,6 +359,7 @@ def _build_config(raw: dict[str, Any], *, strict: bool = False) -> SibylConfig:
         exchange_kraken=exchange_kraken,
         exchange_ibkr=exchange_ibkr,
         exchange_alpaca=exchange_alpaca,
+        exchange_public=exchange_public,
         risk=risk,
         strategies=strategies,
         monitoring=monitoring,

@@ -16,6 +16,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import pandas as pd
+
 from sibyl.domains.base import ContractMetadata, DomainPlugin, PredictionModel
 from sibyl.domains.equities.parser import EquitiesContractParser
 
@@ -188,6 +190,53 @@ class EquitiesDomainPlugin(DomainPlugin):
 
                 ctx["congressional_signals"] = CongressionalFetcher.compute_congressional_signals(
                     congressional_df.to_dict("records")
+                )
+
+            # Tier 4: Unusual Whales enhanced data
+            # Avg daily volume for dark pool normalization
+            avg_vol = 0.0
+            if not prices.empty and "volume" in prices.columns:
+                vol_tail = prices["volume"].tail(20)
+                if len(vol_tail) > 0:
+                    mean_val = vol_tail.mean()
+                    avg_vol = float(mean_val) if not pd.isna(mean_val) else 0.0
+
+            dp_df = store.load_dark_pool(ticker)
+            if not dp_df.empty:
+                from sibyl.domains.equities.data.dark_pool_fetcher import DarkPoolFetcher
+
+                ctx["dark_pool_signals"] = DarkPoolFetcher.compute_dark_pool_signals(
+                    dp_df.to_dict("records"), avg_daily_volume=avg_vol
+                )
+
+            uw_flow_df = store.load_uw_flow(ticker)
+            if not uw_flow_df.empty:
+                from sibyl.domains.equities.data.uw_flow_fetcher import UWFlowFetcher
+
+                ctx["uw_flow_signals"] = UWFlowFetcher.compute_flow_signals(
+                    uw_flow_df.to_dict("records")
+                )
+
+            uw_cong_df = store.load_uw_congressional(ticker)
+            if not uw_cong_df.empty:
+                from sibyl.domains.equities.data.uw_congressional_fetcher import (
+                    UWCongressionalFetcher,
+                )
+
+                ctx["uw_congressional_signals"] = (
+                    UWCongressionalFetcher.compute_congressional_signals(
+                        uw_cong_df.to_dict("records")
+                    )
+                )
+
+            # Market-wide tide (same for all tickers on a given date)
+            tide_df = store.load_uw_market_tide()
+            if not tide_df.empty:
+                from sibyl.domains.equities.data.uw_flow_fetcher import UWFlowFetcher
+
+                latest_tide = tide_df.sort_values("date").iloc[-1].to_dict()
+                ctx["uw_market_tide_signals"] = UWFlowFetcher.compute_market_tide_signals(
+                    latest_tide
                 )
 
             price_targets_df = store.load_price_targets(ticker)

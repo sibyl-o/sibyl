@@ -16,9 +16,14 @@ from sibyl.domains.equities.data.short_interest_fetcher import ShortInterestFetc
 from sibyl.domains.equities.data.store import EquityDataStore
 from sibyl.domains.equities.data.transcript_fetcher import TranscriptFetcher
 from sibyl.domains.equities.data.universe import EquityUniverse
+from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+from sibyl.domains.equities.data.dark_pool_fetcher import DarkPoolFetcher
+from sibyl.domains.equities.data.uw_flow_fetcher import UWFlowFetcher
+from sibyl.domains.equities.data.uw_congressional_fetcher import UWCongressionalFetcher
 
 __all__ = [
     "CongressionalFetcher",
+    "DarkPoolFetcher",
     "EarningsFetcher",
     "EstimatesFetcher",
     "EquityDataStore",
@@ -34,4 +39,7 @@ __all__ = [
     "OptionsFlowFetcher",
     "ShortInterestFetcher",
     "TranscriptFetcher",
+    "UnusualWhalesClient",
+    "UWCongressionalFetcher",
+    "UWFlowFetcher",
 ]

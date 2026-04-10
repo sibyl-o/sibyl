@@ -164,21 +164,35 @@ class EquityDataStore:
         self,
         path: Path,
         new_df: pd.DataFrame,
-        dedup_col: str = "date",
+        dedup_col: str | list[str] = "date",
     ) -> int:
-        """Merge-save a DataFrame to parquet, deduplicating by dedup_col."""
+        """Merge-save a DataFrame to parquet, deduplicating by dedup_col.
+
+        Args:
+            dedup_col: Column name or list of column names for dedup.
+                Use a list for event-level data with multiple records
+                per date (e.g. dark pool prints, options flow).
+        """
         if new_df.empty:
             return 0
 
-        new_df[dedup_col] = pd.to_datetime(new_df[dedup_col], utc=True)
+        sort_col = dedup_col if isinstance(dedup_col, str) else dedup_col[0]
+        dedup_subset = [dedup_col] if isinstance(dedup_col, str) else dedup_col
+
+        if sort_col in new_df.columns:
+            new_df[sort_col] = pd.to_datetime(new_df[sort_col], utc=True)
 
         if path.exists():
             existing = pd.read_parquet(path)
+            # Ensure existing sort column matches new_df's UTC-aware dtype
+            # to avoid TypeError on concat (naive vs aware).
+            if sort_col in existing.columns:
+                existing[sort_col] = pd.to_datetime(existing[sort_col], utc=True)
             combined = pd.concat([existing, new_df], ignore_index=True)
-            combined = combined.drop_duplicates(subset=[dedup_col], keep="last")
-            combined = combined.sort_values(dedup_col).reset_index(drop=True)
+            combined = combined.drop_duplicates(subset=dedup_subset, keep="last")
+            combined = combined.sort_values(sort_col).reset_index(drop=True)
         else:
-            combined = new_df.sort_values(dedup_col).reset_index(drop=True)
+            combined = new_df.sort_values(sort_col).reset_index(drop=True)
 
         path.parent.mkdir(parents=True, exist_ok=True)
         combined.to_parquet(path, index=False)
@@ -615,6 +629,134 @@ class EquityDataStore:
             convert_date=False,
         )
 
+    # ── Dark Pool (Unusual Whales) ────────────────────────
+
+    def _dark_pool_path(self, ticker: str) -> Path:
+        return self._dir / "dark_pool" / f"{ticker.upper()}.parquet"
+
+    def save_dark_pool(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save dark pool print data, returns total rows."""
+        return self._save_df(
+            self._dark_pool_path(ticker), df,
+            dedup_col=["date", "price", "size"],
+        )
+
+    def load_dark_pool(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load dark pool prints.
+
+        Columns: date, price, size, nbbo_bid, nbbo_ask, side.
+        """
+        return self._load_df(
+            self._dark_pool_path(ticker),
+            ["date", "price", "size", "nbbo_bid", "nbbo_ask", "side"],
+            start,
+            end,
+        )
+
+    # ── UW Options Flow ─────────────────────────────────────
+
+    def _uw_flow_path(self, ticker: str) -> Path:
+        return self._dir / "uw_flow" / f"{ticker.upper()}.parquet"
+
+    def save_uw_flow(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save Unusual Whales options flow data, returns total rows."""
+        return self._save_df(
+            self._uw_flow_path(ticker), df,
+            dedup_col=["date", "premium", "option_type", "strike"],
+        )
+
+    def load_uw_flow(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load UW options flow.
+
+        Columns: date, premium, option_type, strike, expiry, sentiment,
+        is_sweep, is_block, ask_side_premium, bid_side_premium,
+        is_bullish, is_institutional.
+        """
+        return self._load_df(
+            self._uw_flow_path(ticker),
+            [
+                "date", "premium", "option_type", "strike", "expiry",
+                "sentiment", "is_sweep", "is_block", "ask_side_premium",
+                "bid_side_premium", "is_bullish", "is_institutional",
+            ],
+            start,
+            end,
+        )
+
+    # ── UW Congressional ─────────────────────────────────────
+
+    def _uw_congressional_path(self, ticker: str) -> Path:
+        return self._dir / "uw_congressional" / f"{ticker.upper()}.parquet"
+
+    def save_uw_congressional(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save UW congressional trade data, returns total rows."""
+        return self._save_df(
+            self._uw_congressional_path(ticker), df,
+            dedup_col=["date", "representative", "transaction_type"],
+        )
+
+    def load_uw_congressional(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load UW congressional trades.
+
+        Columns: date, ticker, representative, chamber, transaction_type,
+        amount_range, party, transaction_date, disclosure_date,
+        filing_delay_days.
+        """
+        return self._load_df(
+            self._uw_congressional_path(ticker),
+            [
+                "date", "ticker", "representative", "chamber",
+                "transaction_type", "amount_range", "party",
+                "transaction_date", "disclosure_date", "filing_delay_days",
+            ],
+            start,
+            end,
+        )
+
+    # ── UW Market Tide (market-wide, not per-ticker) ──────────
+
+    def _uw_market_tide_path(self) -> Path:
+        return self._dir / "uw_market_tide" / "market_tide.parquet"
+
+    def save_uw_market_tide(self, df: pd.DataFrame) -> int:
+        """Save market-wide tide snapshot, returns total rows."""
+        return self._save_df(self._uw_market_tide_path(), df)
+
+    def load_uw_market_tide(
+        self,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load market-wide tide data.
+
+        Columns: date, market_tide, call_premium, put_premium,
+        institutional_flow, retail_flow.
+        """
+        return self._load_df(
+            self._uw_market_tide_path(),
+            [
+                "date", "market_tide", "call_premium", "put_premium",
+                "institutional_flow", "retail_flow",
+            ],
+            start,
+            end,
+        )
+
     # ── Utility ────────────────────────────────────────────
 
     def has_data(self, ticker: str, data_type: str) -> bool:
@@ -627,7 +769,9 @@ class EquityDataStore:
                        "short_interest", "estimates", "filings",
                        "transcripts", "options_flow", "congressional",
                        "price_targets", "financial_scores", "grades",
-                       "growth", "peers".
+                       "growth", "peers", "dark_pool",
+                       "uw_flow", "uw_congressional",
+                       "uw_market_tide" (ignores ticker — market-wide).
         """
         path_map = {
             "prices": self._price_path,
@@ -648,6 +792,10 @@ class EquityDataStore:
             "grades": self._grades_path,
             "growth": self._growth_path,
             "peers": self._peers_path,
+            "dark_pool": self._dark_pool_path,
+            "uw_flow": self._uw_flow_path,
+            "uw_congressional": self._uw_congressional_path,
+            "uw_market_tide": lambda _t: self._uw_market_tide_path(),
         }
         path_fn = path_map.get(data_type)
         if path_fn is None:
