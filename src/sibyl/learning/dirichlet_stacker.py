@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections import OrderedDict
 from pathlib import Path
 
@@ -45,6 +46,8 @@ class DirichletStacker:
         eta: float = 1.0,
         cache_size: int = 10_000,
         min_responsibility: float = 0.01,
+        alpha_decay: float = 1.0,
+        max_alpha: float = 100.0,
     ) -> None:
         self._expert_names = list(expert_names or _DEFAULT_EXPERTS)
         self._alphas: dict[str, float] = {name: prior_alpha for name in self._expert_names}
@@ -56,9 +59,16 @@ class DirichletStacker:
         # degenerate to a single-expert predictor.  A small floor (e.g. 0.01)
         # ensures every expert retains a minimum mixing weight.
         self._min_responsibility = min_responsibility
+        # Alpha decay: multiplicative factor applied to alphas before each
+        # update to prevent unbounded growth.  1.0 = no decay (legacy).
+        # Values like 0.995 give a half-life of ~139 updates.
+        self._alpha_decay = alpha_decay
+        self._max_alpha = max_alpha
         self._cache: OrderedDict[str, dict[str, float]] = OrderedDict()
         self._n_updates: int = 0
         self._fitted = False
+        # Thread safety: lock for on_settlement (called from SettlementBus)
+        self._lock = threading.Lock()
 
     # -- Weights --------------------------------------------------------------
 
@@ -136,29 +146,30 @@ class DirichletStacker:
         Caches per-expert predictions keyed by *contract_id* so that
         ``on_settlement`` can look them up later for responsibility updates.
         """
-        w = self.weights()
-        total_weight = 0.0
-        combined = 0.0
+        with self._lock:
+            w = self.weights()
+            total_weight = 0.0
+            combined = 0.0
 
-        cached_entry: dict[str, float] = {}
-        for name in self._expert_names:
-            if name not in expert_probs:
-                continue
-            p = expert_probs[name]
-            cached_entry[name] = p
-            combined += w[name] * p
-            total_weight += w[name]
+            cached_entry: dict[str, float] = {}
+            for name in self._expert_names:
+                if name not in expert_probs:
+                    continue
+                p = expert_probs[name]
+                cached_entry[name] = p
+                combined += w[name] * p
+                total_weight += w[name]
 
-        if total_weight <= 0:
-            return 0.5
+            if total_weight <= 0:
+                return 0.5
 
-        combined /= total_weight
+            combined /= total_weight
 
-        # Cache for settlement lookup (LRU eviction)
-        self._cache[contract_id] = cached_entry
-        self._cache.move_to_end(contract_id)
-        while len(self._cache) > self._cache_size:
-            self._cache.popitem(last=False)
+            # Cache for settlement lookup (LRU eviction)
+            self._cache[contract_id] = cached_entry
+            self._cache.move_to_end(contract_id)
+            while len(self._cache) > self._cache_size:
+                self._cache.popitem(last=False)
 
         return max(0.01, min(0.99, combined))
 
@@ -170,39 +181,50 @@ class DirichletStacker:
         Computes each expert's likelihood of the observed outcome (its
         *responsibility*), then adds ``eta * r_k`` to the corresponding
         alpha.
+
+        Thread-safe: guarded by lock (called from SettlementBus which may
+        deliver from multiple threads).
         """
-        cached = self._cache.pop(event.contract_id, None)
-        if cached is None:
-            return  # No cached predictions for this contract
+        with self._lock:
+            cached = self._cache.pop(event.contract_id, None)
+            if cached is None:
+                return  # No cached predictions for this contract
 
-        outcome = 1 if event.outcome else 0
+            outcome = 1 if event.outcome else 0
 
-        # Expert likelihoods: f_k = p_k^y * (1-p_k)^(1-y)
-        likelihoods: dict[str, float] = {}
-        for name, p in cached.items():
-            p_clamped = max(1e-10, min(1.0 - 1e-10, p))
-            if outcome == 1:
-                likelihoods[name] = p_clamped
-            else:
-                likelihoods[name] = 1.0 - p_clamped
+            # Expert likelihoods: f_k = p_k^y * (1-p_k)^(1-y)
+            likelihoods: dict[str, float] = {}
+            for name, p in cached.items():
+                p_clamped = max(1e-10, min(1.0 - 1e-10, p))
+                if outcome == 1:
+                    likelihoods[name] = p_clamped
+                else:
+                    likelihoods[name] = 1.0 - p_clamped
 
-        total_ll = sum(likelihoods.values())
-        if total_ll <= 0:
-            return
+            total_ll = sum(likelihoods.values())
+            if total_ll <= 0:
+                return
 
-        # Normalize to responsibilities and update alphas.
-        # Apply min_responsibility floor to prevent alpha collapse to a single expert.
-        responsibilities = [
-            max(self._min_responsibility, ll / total_ll) for ll in likelihoods.values()
-        ]
-        # Renormalize after flooring so responsibilities still sum to 1.0
-        total = sum(responsibilities)
-        if total > 0:
-            responsibilities = [r / total for r in responsibilities]
-        for (name, _ll), responsibility in zip(likelihoods.items(), responsibilities):
-            self._alphas[name] = self._alphas.get(name, 0.0) + self._eta * responsibility
+            # Apply alpha decay before update to prevent unbounded growth
+            if self._alpha_decay < 1.0:
+                for name in self._alphas:
+                    self._alphas[name] *= self._alpha_decay
 
-        self._n_updates += 1
+            # Normalize to responsibilities and update alphas.
+            # Apply min_responsibility floor to prevent alpha collapse to a single expert.
+            responsibilities = [
+                max(self._min_responsibility, ll / total_ll) for ll in likelihoods.values()
+            ]
+            # Renormalize after flooring so responsibilities still sum to 1.0
+            total = sum(responsibilities)
+            if total > 0:
+                responsibilities = [r / total for r in responsibilities]
+            for (name, _ll), responsibility in zip(likelihoods.items(), responsibilities):
+                new_alpha = self._alphas.get(name, 0.0) + self._eta * responsibility
+                # Cap alpha to prevent unbounded growth
+                self._alphas[name] = min(new_alpha, self._max_alpha)
+
+            self._n_updates += 1
 
     # -- Batch fit ------------------------------------------------------------
 

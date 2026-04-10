@@ -701,8 +701,17 @@ class RiskManager:
         # Check cache freshness (monotonic clock — immune to NTP jumps)
         if self._last_health_check_time is not None:
             age = time.monotonic() - self._last_health_check_time
-            if age > self.config.health_check_cache_seconds and features is not None:
-                self._run_health_check(features)
+            if age > self.config.health_check_cache_seconds:
+                if features is not None:
+                    self._run_health_check(features)
+                else:
+                    # H7: Warn when health check cache is stale but no features to refresh
+                    logger.warning(
+                        "Feature health cache stale (%.0fs > %ds) but no features "
+                        "available for refresh",
+                        age,
+                        self.config.health_check_cache_seconds,
+                    )
 
         # Evaluate result
         if self._last_health_result is not None and not self._last_health_result.healthy:

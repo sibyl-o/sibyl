@@ -71,6 +71,10 @@ class LiveTraderConfig:
     checkpoint_path: str = ""  # Path for PnL state checkpoints
     empty_cycle_warn_threshold: int = 10  # Warn after N empty cycles
     allocation_path: str = ""  # Path to allocation.json for per-domain caps
+    # H11: Max transient errors before escalating to kill switch
+    max_transient_errors: int = 50
+    # H12: Max consecutive price feed failures before warning
+    max_price_feed_failures: int = 5
 
 
 class LiveTrader:
@@ -149,6 +153,8 @@ class LiveTrader:
         self._running = False
         self._tasks: list[asyncio.Task] = []
         self._consecutive_empty_cycles = 0
+        self._transient_errors = 0  # H11: track transient error count
+        self._price_feed_failures = 0  # H12: track consecutive price feed failures
 
         # systemd notify support (optional — graceful degradation)
         self._sd_notify: Any = None
@@ -334,8 +340,22 @@ class LiveTrader:
                 self._api_errors += 1
                 logger.exception("Error in poll cycle")
                 if getattr(exc, "transient", False):
-                    self._risk_manager.record_api_success()
+                    # H11: Track transient errors; escalate when threshold exceeded
+                    self._transient_errors += 1
+                    if self._transient_errors >= self._config.max_transient_errors:
+                        logger.error(
+                            "Transient error threshold exceeded (%d >= %d), "
+                            "escalating to kill switch",
+                            self._transient_errors,
+                            self._config.max_transient_errors,
+                        )
+                        ks_event = self._risk_manager.record_api_error()
+                        if ks_event:
+                            await self._handle_kill_switch(ks_event)
+                    else:
+                        self._risk_manager.record_api_success()
                 else:
+                    self._transient_errors = 0  # Reset on non-transient error
                     ks_event = self._risk_manager.record_api_error()
                     if ks_event:
                         await self._handle_kill_switch(ks_event)
@@ -377,8 +397,22 @@ class LiveTrader:
         if self._price_feed is not None:
             try:
                 await self._price_feed.update(contracts)
+                self._price_feed_failures = 0  # Reset on success
             except Exception:
-                logger.warning("Price feed update error", exc_info=True)
+                # H12: Track consecutive price feed failures with staleness warning
+                self._price_feed_failures += 1
+                logger.warning(
+                    "Price feed update error (consecutive failures: %d/%d)",
+                    self._price_feed_failures,
+                    self._config.max_price_feed_failures,
+                    exc_info=True,
+                )
+                if self._price_feed_failures >= self._config.max_price_feed_failures:
+                    logger.error(
+                        "Price feed stale: %d consecutive failures — "
+                        "market data may be outdated",
+                        self._price_feed_failures,
+                    )
 
         # Track contracts with signals generated this cycle to avoid stale
         # positions for subsequent contracts in the same group (audit C14).
@@ -403,6 +437,14 @@ class LiveTrader:
             try:
                 md = await self._client.get_market_data(contract_id)
                 ob = await self._client.get_orderbook(contract_id)
+                # H13: Validate market data — skip if price is invalid
+                if md.last_price_cents is not None and md.last_price_cents <= 0:
+                    logger.warning(
+                        "Invalid market data for %s: last_price_cents=%s, skipping",
+                        contract_id,
+                        md.last_price_cents,
+                    )
+                    continue
                 # Sync paper client with real orderbook prices so fills
                 # happen at realistic market levels, not BS-implied
                 if ob is not None and hasattr(self._client, "set_price"):
@@ -773,6 +815,19 @@ class LiveTrader:
 
         Updates PnL, drawdown monitor, kill switch, and notifies strategy.
         Deduplicates by order_id to prevent double-counted P&L.
+
+        H10 limitation: If the kill switch triggers in this callback (via
+        update_equity), orders already in-flight (submitted but not yet
+        filled) will NOT be cancelled here. Cancellation happens at the
+        start of the next poll cycle when ``_handle_kill_switch()`` runs.
+        In fast markets, this may result in additional fills after the kill
+        switch triggers.
+
+        H14 limitation: This callback runs synchronously within the executor's
+        fill notification path. If multiple fills arrive concurrently (e.g.,
+        from websocket), they are processed sequentially due to the GIL and
+        the dedup guard, but ordering of PnL updates is not guaranteed to
+        match exchange fill ordering.
         """
         # Dedup: skip if we already processed this fill
         fill_key = f"{getattr(order, 'order_id', '')}:{getattr(order, 'filled_quantity', 0)}"

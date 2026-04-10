@@ -278,6 +278,40 @@ class DirectionalConfig(StrategyConfig):
     weather_consensus_threshold_f: float = 2.0  # Max disagreement for consensus boost
     weather_disagreement_threshold_f: float = 5.0  # Min disagreement for reduction
 
+    # Maximum prediction cache entries (H2: prevent unbounded growth)
+    prediction_cache_max_entries: int = 500
+
+    def __post_init__(self) -> None:
+        """Validate configuration parameters (H1: config validation)."""
+        if self.min_edge_cents < 0:
+            raise ValueError(f"min_edge_cents must be >= 0, got {self.min_edge_cents}")
+        if self.max_contracts_per_signal < 1:
+            raise ValueError(
+                f"max_contracts_per_signal must be >= 1, got {self.max_contracts_per_signal}"
+            )
+        if not (0.0 < self.kelly_fraction_cap <= 1.0):
+            raise ValueError(
+                f"kelly_fraction_cap must be in (0, 1], got {self.kelly_fraction_cap}"
+            )
+        if self.bankroll_cents <= 0:
+            raise ValueError(f"bankroll_cents must be > 0, got {self.bankroll_cents}")
+        if self.prediction_cache_seconds < 0:
+            raise ValueError(
+                f"prediction_cache_seconds must be >= 0, got {self.prediction_cache_seconds}"
+            )
+        if not (0.0 < self.group_kelly_cap <= 1.0):
+            raise ValueError(
+                f"group_kelly_cap must be in (0, 1], got {self.group_kelly_cap}"
+            )
+        if not (0.0 < self.portfolio_kelly_cap <= 1.0):
+            raise ValueError(
+                f"portfolio_kelly_cap must be in (0, 1], got {self.portfolio_kelly_cap}"
+            )
+        if not (0.0 <= self.cross_group_correlation <= 1.0):
+            raise ValueError(
+                f"cross_group_correlation must be in [0, 1], got {self.cross_group_correlation}"
+            )
+
 
 @dataclass
 class CachedPrediction:
@@ -348,7 +382,7 @@ class DirectionalStrategy(TradingStrategy):
         self._model = model
         self._meta_classifier = meta_classifier
 
-        # Prediction cache: cache_key → CachedPrediction
+        # Prediction cache: cache_key → CachedPrediction (bounded by prediction_cache_max_entries)
         self._prediction_cache: dict[str, CachedPrediction] = {}
 
         # Context for models that need it (e.g. NFL week)
@@ -366,14 +400,20 @@ class DirectionalStrategy(TradingStrategy):
         # LaSCal label-shift recalibrator
         self._lascal: Any | None = None
         if cfg.use_lascal:
-            from sibyl.learning.lascal import LaSCalConfig, LaSCalRecalibrator
+            try:
+                from sibyl.learning.lascal import LaSCalConfig, LaSCalRecalibrator
 
-            self._lascal = LaSCalRecalibrator(
-                LaSCalConfig(
-                    source_prior=cfg.lascal_source_prior,
-                    ema_alpha=cfg.lascal_ema_alpha,
+                self._lascal = LaSCalRecalibrator(
+                    LaSCalConfig(
+                        source_prior=cfg.lascal_source_prior,
+                        ema_alpha=cfg.lascal_ema_alpha,
+                    )
                 )
-            )
+            except Exception:
+                logger.warning(
+                    "Failed to create LaSCalRecalibrator, LaSCal filter disabled",
+                    exc_info=True,
+                )
 
         # Live bankroll: updated by LiveTrader after each equity snapshot.
         # Defaults to config value; overwritten by update_bankroll().
@@ -427,24 +467,30 @@ class DirectionalStrategy(TradingStrategy):
         # VolatilityTracker: EWMA settlement vol → Kelly scaling
         self._vol_tracker: Any | None = None
         if cfg.use_vol_tracker:
-            from sibyl.trading.volatility_tracker import (
-                VolatilityTracker,
-                VolatilityTrackerConfig,
-            )
-
-            self._vol_tracker = VolatilityTracker(
-                VolatilityTrackerConfig(
-                    window=cfg.vol_tracker_window,
-                    halflife=cfg.vol_tracker_halflife,
-                    target_vol=cfg.vol_tracker_target_vol,
-                    min_kelly_scale=cfg.vol_tracker_min_kelly_scale,
+            try:
+                from sibyl.trading.volatility_tracker import (
+                    VolatilityTracker,
+                    VolatilityTrackerConfig,
                 )
-            )
-            logger.info(
-                "VolatilityTracker kelly scaling enabled (target_vol=%.3f, min_scale=%.2f)",
-                cfg.vol_tracker_target_vol,
-                cfg.vol_tracker_min_kelly_scale,
-            )
+
+                self._vol_tracker = VolatilityTracker(
+                    VolatilityTrackerConfig(
+                        window=cfg.vol_tracker_window,
+                        halflife=cfg.vol_tracker_halflife,
+                        target_vol=cfg.vol_tracker_target_vol,
+                        min_kelly_scale=cfg.vol_tracker_min_kelly_scale,
+                    )
+                )
+                logger.info(
+                    "VolatilityTracker kelly scaling enabled (target_vol=%.3f, min_scale=%.2f)",
+                    cfg.vol_tracker_target_vol,
+                    cfg.vol_tracker_min_kelly_scale,
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to create VolatilityTracker, vol tracker disabled",
+                    exc_info=True,
+                )
 
         # Calibration regime gate
         self._regime_map: dict[str, str] = {}
@@ -464,6 +510,17 @@ class DirectionalStrategy(TradingStrategy):
                     cfg.calibration_audit_path,
                     exc_info=True,
                 )
+
+    def _evict_prediction_cache(self) -> None:
+        """Evict oldest entries when prediction cache exceeds max size (H2)."""
+        max_entries = getattr(self.config, "prediction_cache_max_entries", 500)
+        if len(self._prediction_cache) <= max_entries:
+            return
+        # Evict oldest entries (by insertion order in Python 3.7+ dicts)
+        excess = len(self._prediction_cache) - max_entries
+        keys_to_remove = list(self._prediction_cache.keys())[:excess]
+        for key in keys_to_remove:
+            del self._prediction_cache[key]
 
     @property
     def name(self) -> str:
@@ -1388,6 +1445,7 @@ class DirectionalStrategy(TradingStrategy):
                     full_output=result,
                 )
                 self._prediction_cache[cache_key] = pred
+                self._evict_prediction_cache()
                 logger.debug(
                     "Predicted %s: prob=%.3f conf=%.2f",
                     contract_id,
@@ -1455,6 +1513,7 @@ class DirectionalStrategy(TradingStrategy):
                 full_output=result,
             )
             self._prediction_cache[cache_key] = pred
+            self._evict_prediction_cache()
             return pred
 
         except Exception:

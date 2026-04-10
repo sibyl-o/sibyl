@@ -766,7 +766,15 @@ class CryptoPredictionModel(PredictionModel):
         return self._xgb_model is not None
 
     def set_spot_price(self, asset: str, price: float) -> None:
-        """Update the spot price for an asset (for live trading)."""
+        """Update the spot price for an asset (for live trading).
+
+        Raises:
+            ValueError: If price is NaN, negative, or zero.
+        """
+        if not isinstance(price, (int, float)) or math.isnan(price) or price <= 0:
+            raise ValueError(
+                f"set_spot_price: price must be > 0, got {price} for {asset}"
+            )
         self._spot_prices[asset.upper()] = price
 
     def set_volatility(self, asset: str, vol: float) -> None:
@@ -798,11 +806,18 @@ class CryptoPredictionModel(PredictionModel):
             return np.asarray(ctx_seq)
 
         # Priority 3: cold start — tile current features (degraded mode)
+        # H1: Log warning when tiling — DL experts should check _cold_start flag
+        logger.warning(
+            "Cold-start: tiling features for DL expert (history=%d < lookback=%d)",
+            len(self._feature_history),
+            lookback,
+        )
         feat_dict = context.get("_current_features", {})
         feat_vec = np.array(
             [feat_dict.get(f, float("nan")) for f in self._feature_names],
             dtype=np.float32,
         )
+        context["_cold_start"] = True  # Signal callers to skip DL experts
         return np.tile(feat_vec, (lookback, 1))
 
     def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
@@ -865,10 +880,15 @@ class CryptoPredictionModel(PredictionModel):
                 # Prepare context dict for _build_feature_sequence
                 _seq_ctx: dict[str, Any] = dict(context)
                 _seq_ctx["_current_features"] = result.get("_features", {})
+                # H1: Check if we have real history or will cold-start tile
+                _has_real_history = (
+                    len(self._feature_history) > 0
+                    or context.get("_feature_sequence") is not None
+                )
 
                 # TFT expert prediction (optional, needs feature sequence)
                 tft_prob: float | None = None
-                if self._tft_expert is not None and self._tft_expert.is_fitted:
+                if self._tft_expert is not None and self._tft_expert.is_fitted and _has_real_history:
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._tft_expert.lookback,
@@ -884,7 +904,7 @@ class CryptoPredictionModel(PredictionModel):
 
                 # PatchTST expert prediction (optional, needs feature sequence)
                 patchtst_prob: float | None = None
-                if self._patchtst_expert is not None and self._patchtst_expert.is_fitted:
+                if self._patchtst_expert is not None and self._patchtst_expert.is_fitted and _has_real_history:
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._patchtst_expert.lookback,
@@ -902,7 +922,7 @@ class CryptoPredictionModel(PredictionModel):
 
                 # Mamba expert prediction (optional, needs feature sequence)
                 mamba_prob: float | None = None
-                if self._mamba_expert is not None and self._mamba_expert.is_fitted:
+                if self._mamba_expert is not None and self._mamba_expert.is_fitted and _has_real_history:
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._mamba_expert.lookback,
@@ -920,7 +940,7 @@ class CryptoPredictionModel(PredictionModel):
 
                 # iTransformer expert prediction (optional, needs feature sequence)
                 itransformer_prob: float | None = None
-                if self._itransformer_expert is not None and self._itransformer_expert.is_fitted:
+                if self._itransformer_expert is not None and self._itransformer_expert.is_fitted and _has_real_history:
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._itransformer_expert.lookback,
@@ -936,7 +956,7 @@ class CryptoPredictionModel(PredictionModel):
 
                 # KAN expert prediction (optional, needs feature sequence)
                 kan_prob: float | None = None
-                if self._kan_expert is not None and self._kan_expert.is_fitted:
+                if self._kan_expert is not None and self._kan_expert.is_fitted and _has_real_history:
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._kan_expert.lookback,
@@ -952,7 +972,7 @@ class CryptoPredictionModel(PredictionModel):
 
                 # WaveNet expert prediction (optional, needs feature sequence)
                 wavenet_prob: float | None = None
-                if self._wavenet_expert is not None and self._wavenet_expert.is_fitted:
+                if self._wavenet_expert is not None and self._wavenet_expert.is_fitted and _has_real_history:
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._wavenet_expert.config.lookback,
@@ -970,7 +990,7 @@ class CryptoPredictionModel(PredictionModel):
 
                 # Diffusion expert prediction (optional, needs feature sequence)
                 diffusion_prob: float | None = None
-                if self._diffusion_expert is not None and self._diffusion_expert.is_fitted:
+                if self._diffusion_expert is not None and self._diffusion_expert.is_fitted and _has_real_history:
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._diffusion_expert.config.lookback,
@@ -991,6 +1011,7 @@ class CryptoPredictionModel(PredictionModel):
                 if (
                     self._transformer_xl_expert is not None
                     and self._transformer_xl_expert.is_fitted
+                    and _has_real_history
                 ):
                     try:
                         feature_seq = self._build_feature_sequence(
@@ -1009,7 +1030,7 @@ class CryptoPredictionModel(PredictionModel):
 
                 # FinCast expert prediction (optional, needs feature sequence)
                 fincast_prob: float | None = None
-                if self._fincast_expert is not None and self._fincast_expert.is_fitted:
+                if self._fincast_expert is not None and self._fincast_expert.is_fitted and _has_real_history:
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._fincast_expert.config.lookback,
@@ -1027,7 +1048,7 @@ class CryptoPredictionModel(PredictionModel):
 
                 # GNN expert prediction (optional, needs feature sequence)
                 gnn_prob: float | None = None
-                if self._gnn_expert is not None and self._gnn_expert.is_fitted:
+                if self._gnn_expert is not None and self._gnn_expert.is_fitted and _has_real_history:
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._gnn_expert.config.lookback,
@@ -1367,6 +1388,16 @@ class CryptoPredictionModel(PredictionModel):
         if ensemble_std is not None:
             result["ensemble_std"] = round(ensemble_std, 6)
             result["ensemble_uncertainty"] = round(ensemble_std, 6)
+            # H6: Surface ensemble disagreement as explicit metric
+            result["ensemble_disagreement"] = round(ensemble_std, 6)
+            if ensemble_std > 0.10:
+                logger.warning(
+                    "High ensemble disagreement: std=%.4f (prob=%.4f, asset=%s) — "
+                    "predictions may be unreliable",
+                    ensemble_std,
+                    prob,
+                    metadata.extra.get("asset", "unknown"),
+                )
 
         # Propagate HMM regime state for regime-dependent Kelly sizing
         hmm_regime_val = features.get("hmm_regime")
@@ -1466,6 +1497,9 @@ class CryptoPredictionModel(PredictionModel):
     def _realized_vol_from_context(context: dict[str, Any]) -> float | None:
         """Compute 30d annualized realized vol from prices in context.
 
+        H4: Detects data interval from timestamps instead of assuming daily.
+        Falls back to 365 (crypto default) if no index available.
+
         Returns None if insufficient data.
         """
         import pandas as pd
@@ -1481,8 +1515,18 @@ class CryptoPredictionModel(PredictionModel):
             daily_vol = float(np.std(log_returns))
             if daily_vol <= 0:
                 return None
-            # Annualize: sqrt(365) for crypto (trades every day)
-            return daily_vol * math.sqrt(365)
+            # H4: Detect annualization factor from data interval
+            annualization_factor = 365  # default: daily crypto
+            if isinstance(prices.index, pd.DatetimeIndex) and len(prices) >= 2:
+                median_delta = pd.Series(prices.index[-31:]).diff().dropna().median()
+                if median_delta is not None and hasattr(median_delta, "total_seconds"):
+                    interval_hours = median_delta.total_seconds() / 3600
+                    if interval_hours < 2:  # ~hourly data
+                        annualization_factor = 365 * 24
+                    elif interval_hours < 12:  # ~4h bars
+                        annualization_factor = 365 * 6
+                    # else daily (365) is correct
+            return daily_vol * math.sqrt(annualization_factor)
         except Exception:
             return None
 

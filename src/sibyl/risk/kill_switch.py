@@ -321,6 +321,8 @@ class KillSwitch:
 
         Call this to resume trading after a kill switch event.
         Resets the day-start equity but preserves peak and event history.
+        Also clears velocity history (H5) to prevent stale PnL data from
+        immediately re-triggering.
         """
         if not self._triggered:
             logger.warning("Kill switch reset called but was not triggered")
@@ -334,16 +336,24 @@ class KillSwitch:
         self._trigger_event = None
         self._consecutive_errors = 0
         self._day_start_equity_cents = self._current_equity_cents
+        self._daily_pnl_history.clear()
 
     def new_trading_day(self, equity_cents: int | None = None) -> None:
         """Reset daily tracking for a new trading day.
 
         Call at market open or at the start of each trading session.
+        No-op if the kill switch is triggered (H6) -- must reset() first.
 
         Raises:
-            ValueError: If equity is zero or negative — system should not
+            ValueError: If equity is zero or negative -- system should not
                 trade with no capital.
         """
+        if self._triggered:
+            logger.warning(
+                "new_trading_day() called while kill switch is triggered — "
+                "call reset() first to re-arm before starting a new day"
+            )
+            return
         day_equity = equity_cents if equity_cents is not None else self._current_equity_cents
         if day_equity <= 0:
             raise ValueError(

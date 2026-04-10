@@ -398,6 +398,8 @@ class TransformerXLExpert:
                 pred, _ = self._net(xb, memory=None)
                 loss = criterion(pred.squeeze(-1), yb)
                 loss.backward()
+                # Gradient clipping for training stability
+                torch.nn.utils.clip_grad_norm_(self._net.parameters(), max_norm=1.0)
                 optimizer.step()
                 epoch_loss += loss.item()
                 n_batches += 1
@@ -415,7 +417,7 @@ class TransformerXLExpert:
 
         self._fitted = True
         self._net.eval()
-        self._net.to("cpu")
+        # Keep model on training device — predict_proba will use self._device
         return losses
 
     # ---- Prediction --------------------------------------------------------
@@ -448,6 +450,8 @@ class TransformerXLExpert:
         if single:
             X_seq = X_seq[np.newaxis, ...]
 
+        device = self._device
+        self._net.to(device)
         self._net.eval()
         x_all = torch.nan_to_num(torch.from_numpy(X_seq.astype(np.float32)), nan=0.0)
 
@@ -461,6 +465,7 @@ class TransformerXLExpert:
 
         with torch.no_grad():
             for (xb,) in loader:
+                xb = xb.to(device)
                 probs, memory = self._net(xb, memory=memory)
                 all_probs.append(probs.squeeze(-1).cpu())
 

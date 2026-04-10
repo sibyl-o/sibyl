@@ -300,10 +300,11 @@ class CatBoostMetaStacker:
             labels = cache.labels
 
             self.fit(df, labels)
-            # Clear cache after successful retrain
+            # Log BEFORE clearing cache so the count is still accurate
+            n_samples = len(labels)
             cache.features.clear()
             cache.labels.clear()
-            logger.info("CatBoostMetaStacker retrained on %d settlements", len(labels))
+            logger.info("CatBoostMetaStacker retrained on %d settlements", n_samples)
             return True
         except Exception:
             logger.warning("CatBoostMetaStacker retrain failed", exc_info=True)

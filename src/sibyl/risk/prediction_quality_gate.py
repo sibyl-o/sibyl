@@ -42,8 +42,9 @@ class PredictionQualityConfig:
     dead_zone_upper: float = 0.55
     # Enable dead zone filtering
     enforce_dead_zone: bool = False
-    # Maximum acceptable expert failure ratio before reducing confidence
-    max_expert_failure_ratio: float = 1.0  # disabled by default (all can fail)
+    # Maximum acceptable expert failure ratio before reducing confidence.
+    # H8: Default 0.8 means block when >80% of experts fail (was 1.0 = disabled).
+    max_expert_failure_ratio: float = 0.8
     # Block if model returned should_trade=False
     enforce_should_trade: bool = True
 
@@ -168,7 +169,11 @@ class PredictionQualityGate:
                 details["expert_health"] = "OK"
 
         # Compute quality score (0.0 = terrible, 1.0 = perfect)
-        quality_score = 1.0 - (checks_failed / max(checks_run, 1))
+        # H9: Return 0.0 when no checks ran (unknown quality != perfect quality)
+        if checks_run == 0:
+            quality_score = 0.0
+        else:
+            quality_score = 1.0 - (checks_failed / checks_run)
 
         passed = checks_failed == 0
         reason = "; ".join(reasons) if reasons else ""

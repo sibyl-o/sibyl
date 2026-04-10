@@ -325,7 +325,14 @@ class MultiTaskModel:
         for domain, (X, y) in domain_data.items():
             X_arr = np.asarray(X, dtype=np.float32)
             y_arr = np.asarray(y, dtype=np.float32)
-            # Replace NaN with 0 for safety
+            # Replace NaN with 0 — log warning if any NaNs found
+            nan_count = int(np.isnan(X_arr).sum())
+            if nan_count > 0:
+                logger.warning(
+                    "MultiTask domain '%s': %d NaN values in features replaced with 0",
+                    domain,
+                    nan_count,
+                )
             X_arr = np.nan_to_num(X_arr, nan=0.0)
             tensors[domain] = (
                 torch.from_numpy(X_arr),
@@ -358,6 +365,10 @@ class MultiTaskModel:
 
                     optimizer.zero_grad()
                     weighted_loss.backward()
+                    # Gradient clipping to prevent exploding gradients
+                    torch.nn.utils.clip_grad_norm_(
+                        self._network.parameters(), max_norm=1.0
+                    )
                     optimizer.step()
 
                     epoch_losses[domain] += loss.item()
