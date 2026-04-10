@@ -454,8 +454,9 @@ class SituationalFeatureExtractor:
             # Add to injury severity (weighted by position and status)
             injury_severity += severity_weight * position_weight
 
-            # Check for QB injury
-            if position == "QB" and severity_weight > 0:
+            # Check for QB injury — only flag as "out" for out (1.0) or
+            # doubtful (0.7) statuses; questionable/probable QBs usually play.
+            if position == "QB" and severity_weight >= 0.7:
                 qb_out = 1.0
 
             # Count key position injuries (weighted)

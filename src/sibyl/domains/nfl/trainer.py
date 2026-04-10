@@ -356,6 +356,37 @@ class NFLModelTrainer:
         X_train = X_train.replace([np.inf, -np.inf], np.nan)
         X_val = X_val.replace([np.inf, -np.inf], np.nan)
 
+        # 3-way split: val → val_eval (60%) for metrics, val_cal (40%) for calibration
+        # Prevents calibration data leakage (calibrator must not see eval data).
+        # NFL games_df uses season+week for ordering (no game_date column).
+        games_indexed = games_df.set_index("game_id")
+        if "game_date" in games_indexed.columns:
+            val_sort_key = games_indexed["game_date"].reindex(X_val.index).sort_values()
+        else:
+            # Create a sortable key from season*100+week
+            val_sort_key = (
+                games_indexed["season"] * 100 + games_indexed["week"]
+            ).reindex(X_val.index).sort_values()
+        val_eval_cutoff = int(len(val_sort_key) * 0.6)
+
+        if val_eval_cutoff == 0 or val_eval_cutoff >= len(val_sort_key):
+            logger.warning(
+                "Insufficient val data for 3-way split (%d games), "
+                "using full val for both eval and calibration",
+                len(val_sort_key),
+            )
+            X_val_cal, y_val_cal = X_val, y_val
+        else:
+            val_cal_ids = val_sort_key.iloc[val_eval_cutoff:].index
+            X_val_cal = X_val.loc[val_cal_ids]
+            y_val_cal = y_val.loc[val_cal_ids]
+            logger.info(
+                "3-way split: %d train, %d val_eval, %d val_cal",
+                len(X_train),
+                val_eval_cutoff,
+                len(X_val_cal),
+            )
+
         feature_names = list(X_train.columns)
         sample_weights = self._compute_sample_weights(games_df, X_train, val_season)
 
@@ -494,12 +525,12 @@ class NFLModelTrainer:
             f: float(v) for f, v in zip(pruned_features, win_prob_model.feature_importances_)
         }
 
-        # Fit Venn-ABERS on val predictions (val is the only data not used in training)
-        win_probs_va = win_prob_model.predict_proba(X_val)[:, 1]
-        venn_abers = self._fit_venn_abers(win_probs_va, y_val["home_win"].values)
+        # Fit calibrators on the held-out val_cal split (not used for eval or ES)
+        win_probs_va = win_prob_model.predict_proba(X_val_cal)[:, 1]
+        venn_abers = self._fit_venn_abers(win_probs_va, y_val_cal["home_win"].values)
 
-        # Fit beta calibration (3-param) on val predictions
-        beta_cal = self._fit_beta_calibration(win_probs_va, y_val["home_win"].values)
+        # Fit beta calibration (3-param) on val_cal predictions
+        beta_cal = self._fit_beta_calibration(win_probs_va, y_val_cal["home_win"].values)
 
         if tune:
             metrics["tuned_params"] = best_params

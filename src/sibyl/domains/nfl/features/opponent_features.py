@@ -1153,8 +1153,9 @@ class OpponentFeatureExtractor:
         # Game indices: 0 (most recent) to n_games-1 (oldest)
         game_indices = np.arange(n_games)
 
-        # Exponential decay: weight = exp(-game_num / H)
-        weights = np.exp(-game_indices / self.DECAY_HALFLIFE)
+        # Half-life decay: weight = 2^(-game_num / H)
+        # At game_num == DECAY_HALFLIFE, weight is exactly 0.5.
+        weights = np.power(2.0, -game_indices / self.DECAY_HALFLIFE)
 
         # Normalize to sum to 1.0
         weights = weights / weights.sum()

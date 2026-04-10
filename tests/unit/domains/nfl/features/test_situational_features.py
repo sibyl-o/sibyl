@@ -300,15 +300,38 @@ class TestInjuryFeatures:
         assert features["qb_out"] == 0.0
         assert features["key_position_injuries"] == 0.0
 
-    def test_qb_injury(self, extractor, mock_db):
-        """QB injury: major impact."""
+    def test_qb_injury_questionable(self, extractor, mock_db):
+        """Questionable QB: not flagged as out (usually plays)."""
         mock_db.fetch_all.return_value = [
             ("Patrick Mahomes", "QB", "questionable", "ankle"),
         ]
 
         features = extractor._injury_features("KC", 2024, 6)
 
-        assert features["qb_out"] == 1.0  # QB injured
+        assert features["qb_out"] == 0.0  # Questionable QBs usually play
+        assert features["injury_severity"] > 0.0
+
+    def test_qb_injury_out(self, extractor, mock_db):
+        """QB out: major impact, flagged as out."""
+        mock_db.fetch_all.return_value = [
+            ("Patrick Mahomes", "QB", "out", "ankle"),
+        ]
+
+        features = extractor._injury_features("KC", 2024, 6)
+
+        assert features["qb_out"] == 1.0  # Out QBs are flagged
+        assert features["injury_severity"] > 0.0
+        assert features["key_position_injuries"] > 0.0
+
+    def test_qb_injury_doubtful(self, extractor, mock_db):
+        """Doubtful QB: flagged as out (rarely plays)."""
+        mock_db.fetch_all.return_value = [
+            ("Patrick Mahomes", "QB", "doubtful", "ankle"),
+        ]
+
+        features = extractor._injury_features("KC", 2024, 6)
+
+        assert features["qb_out"] == 1.0  # Doubtful QBs are flagged
         assert features["injury_severity"] > 0.0
         assert features["key_position_injuries"] > 0.0
 

@@ -670,10 +670,17 @@ class NFLBacktester:
             if won is None:
                 continue
 
-            # Kelly bet size: edge / (odds - 1) simplified for -110
-            # At -110: bet $110 to win $100, so decimal odds = 1.909
+            # Standard Kelly: f* = (p*b - q) / b where b = decimal_odds - 1
+            # At -110: bet $110 to win $100, so decimal odds = 1.909, b = 0.909
             decimal_odds = 100.0 / 110.0 + 1.0  # 1.909
-            kelly_size = edge / (decimal_odds - 1.0)
+            b = decimal_odds - 1.0
+            # edge = p - (1/decimal_odds) ≈ p - implied_prob
+            # Recover p from edge + implied_prob, then apply Kelly
+            implied_prob = 1.0 / decimal_odds
+            p = implied_prob + edge
+            q = 1.0 - p
+            kelly_size = (p * b - q) / b if b > 0 else 0.0
+            kelly_size = max(kelly_size, 0.0)
             bet_size = bankroll * kelly_size * fraction
 
             # Cap at 10% of bankroll for safety

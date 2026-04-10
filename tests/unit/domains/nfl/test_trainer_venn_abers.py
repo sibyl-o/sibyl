@@ -106,18 +106,16 @@ class TestVennAbersSavedInTrainFlow:
             # Mock XGBoost
             mock_xgb_module = MagicMock()
 
-            # Create mock models
+            # Create mock models — predict_proba/predict must match input size
+            # since the 3-way val split means calibration uses a subset of val
             mock_classifier = MagicMock()
-            mock_classifier.predict_proba.return_value = np.column_stack(
-                [
-                    np.random.rand(n_val),
-                    np.random.rand(n_val),
-                ]
+            mock_classifier.predict_proba.side_effect = lambda X: np.column_stack(
+                [np.random.rand(len(X)), np.random.rand(len(X))]
             )
             mock_classifier.feature_importances_ = np.ones(n_feat) / n_feat
 
             mock_regressor = MagicMock()
-            mock_regressor.predict.return_value = np.random.randn(n_val)
+            mock_regressor.predict.side_effect = lambda X: np.random.randn(len(X))
             mock_regressor.feature_importances_ = np.ones(n_feat) / n_feat
 
             mock_xgb_module.XGBClassifier.return_value = mock_classifier

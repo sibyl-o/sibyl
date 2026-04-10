@@ -335,17 +335,19 @@ class NFLFuturesModel(PredictionModel):
         Queries the coaching_staff table for HC changes. Returns a dict
         of team → change type for teams with new head coaches.
         """
+        # coaching_staff schema: team, season, week, head_coach, updated_at
+        # All rows are HC (ingestion only stores head coaches), no role column.
         query = """
         SELECT cs_new.team
         FROM coaching_staff cs_new
         LEFT JOIN coaching_staff cs_old
             ON cs_new.team = cs_old.team
             AND cs_old.season = %s
-            AND cs_old.role = 'HC'
+            AND cs_old.week IS NULL
         WHERE cs_new.season = %s
-          AND cs_new.role = 'HC'
-          AND (cs_old.coach_name IS NULL
-               OR cs_old.coach_name != cs_new.coach_name);
+          AND cs_new.week IS NULL
+          AND (cs_old.head_coach IS NULL
+               OR cs_old.head_coach != cs_new.head_coach);
         """
         try:
             rows = self._db.fetch_all(

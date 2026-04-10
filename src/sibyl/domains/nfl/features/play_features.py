@@ -240,11 +240,11 @@ class PlayFeatureExtractor:
                 FILTER (WHERE play_id IS NOT NULL) as turnover_rate,
             AVG(CASE WHEN penalty = true THEN 1.0 ELSE 0.0 END)
                 FILTER (WHERE play_id IS NOT NULL) as penalty_rate,
-            -- Red zone TD rate
+            -- Red zone TD rate: TDs per red zone play (not per game)
             COALESCE(
                 SUM(CASE WHEN touchdown = true THEN 1.0 ELSE 0.0 END)
                     FILTER (WHERE yardline_100 <= 20)
-                / NULLIF(COUNT(DISTINCT game_id) FILTER (WHERE yardline_100 <= 20), 0),
+                / NULLIF(COUNT(*) FILTER (WHERE yardline_100 <= 20), 0),
                 0.55
             ) as rz_tds_per_game,
             -- Game-level aggregations
@@ -418,10 +418,12 @@ class PlayFeatureExtractor:
                 FILTER (WHERE "pass" = true) as completion_pct,
             AVG(CASE WHEN success = true THEN 1.0 ELSE 0.0 END)
                 FILTER (WHERE "pass" = true) as pass_success_rate,
+            -- nflfastR codes sacks as pass=FALSE, so include sack plays
+            -- in the denominator (dropbacks = pass + sack plays)
             SUM(CASE WHEN sack = true THEN 1 ELSE 0 END)::float
-                / NULLIF(COUNT(*) FILTER (WHERE "pass" = true), 0) as sack_rate,
+                / NULLIF(COUNT(*) FILTER (WHERE "pass" = true OR sack = true), 0) as sack_rate,
             SUM(CASE WHEN sack = true OR qb_hit = true THEN 1 ELSE 0 END)::float
-                / NULLIF(COUNT(*) FILTER (WHERE "pass" = true), 0) as pressure_rate,
+                / NULLIF(COUNT(*) FILTER (WHERE "pass" = true OR sack = true), 0) as pressure_rate,
             AVG(yards_gained) FILTER (WHERE rush = true) as avg_yds_per_rush,
             AVG(CASE WHEN success = true THEN 1.0 ELSE 0.0 END)
                 FILTER (WHERE rush = true) as rush_success_rate,
@@ -816,7 +818,12 @@ class PlayFeatureExtractor:
         LIMIT 10;
         """
 
-        # Query for fumble recovery rate from play-by-play data
+        # Query for fumble recovery rate from play-by-play data.
+        # KNOWN LIMITATION: nflfastR's fumble_lost is from the perspective
+        # of posteam only. Defensive fumbles (e.g. on interception returns)
+        # are not captured here, so recovery rates may slightly overcount
+        # offensive recoveries. Expected fumble recovery baseline (~50%)
+        # is used as the prior, mitigating the bias.
         fumble_recovery_query = """
         SELECT
             COUNT(*) FILTER (
