@@ -130,12 +130,13 @@ class TaskGroup:
                 self._semaphore.release()
                 return
 
-            # On retries we need a fresh coroutine -- but we only have the
-            # original.  The caller passes a single coroutine, so retries
-            # re-await it only on the first attempt; subsequent attempts
-            # would need a coroutine factory.  For simplicity the retry
-            # re-runs the *same* coroutine object only if it hasn't been
-            # awaited yet (attempt 0).  After that, retry records failure.
+            # KNOWN LIMITATION: Coroutine objects can only be awaited once.
+            # The caller passes a single coroutine, so retries after
+            # attempt 0 cannot re-execute the work.  To support true
+            # retries, callers should use ``spawn_factory()`` which accepts
+            # a zero-arg async callable instead of a bare coroutine.
+            # With a bare coroutine, max_retries > 1 effectively means
+            # "retry recording" only — the work is not re-executed.
             if attempt > 0:
                 # Compute retry delay
                 if self._config.retry_policy == "linear":
@@ -144,6 +145,13 @@ class TaskGroup:
                     delay = float(2**attempt)
                 await asyncio.sleep(delay)
                 # Cannot re-await a consumed coroutine; record failure
+                logger.warning(
+                    "Task %s: retry %d/%d skipped — coroutine already consumed. "
+                    "Use spawn_factory() for retriable tasks.",
+                    task_id,
+                    attempt + 1,
+                    max_attempts,
+                )
                 if attempt == max_attempts - 1:
                     break
                 continue

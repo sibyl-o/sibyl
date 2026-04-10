@@ -452,13 +452,21 @@ class TradeExecutor:
         """Build an improved-price signal from a stale maker order.
 
         Moves the price toward the aggressive side by requote_aggression_cents.
-        For both YES and NO sides, a higher price_cents means more aggressive
-        (willing to pay more).
+        For BUY/YES: increment price (willing to pay more).
+        For SELL/NO: decrement price (willing to accept less).
 
         Returns None if improved price would be out of bounds [1, 99].
         """
         increment = tracked.requote_aggression_cents * (tracked.requote_count + 1)
-        new_price = tracked.signal.price_cents + increment
+        # For sells, "more aggressive" means lowering the price
+        side_val = tracked.signal.side
+        is_sell = side_val in ("no", "NO", "SELL", "sell") or (
+            hasattr(side_val, "value") and side_val.value in ("no", "NO")
+        )
+        if is_sell:
+            new_price = tracked.signal.price_cents - increment
+        else:
+            new_price = tracked.signal.price_cents + increment
 
         if new_price < 1 or new_price > 99:
             return None

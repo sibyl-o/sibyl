@@ -699,7 +699,7 @@ class CopyTradeExecutor:
         # [Imp 5] Maker/taker positioning
         if self.config.enable_maker_positioning and self._maker_taker is not None:
             spread = signal.current_yes_ask - signal.current_yes_bid
-            mid = (signal.current_yes_bid + signal.current_yes_ask) / 2.0
+            mid = (signal.current_yes_bid + signal.current_yes_ask) // 2
             # Recompute model_prob for edge calculation (same logic as _compute_size)
             m_prob = signal.leader_confidence
             if self.config.enable_model_blend and self._model_prob_fn is not None:
@@ -802,16 +802,27 @@ class CopyTradeExecutor:
                 logger.debug("Cross-exchange check failed: %s", e)
 
         if self.config.dry_run:
+            # Enforce max_position_per_market even in dry-run mode so
+            # simulated positions stay realistic and don't exceed limits.
+            current_pos = self._positions.get(signal.token_id, 0)
+            booked = min(quantity, max(0, self.config.max_position_per_market - current_pos))
+            if booked <= 0:
+                logger.debug(
+                    "DRY RUN: skip %s — already at max position %d",
+                    signal.token_id[:10],
+                    current_pos,
+                )
+                return None
             logger.info(
                 "DRY RUN: %s %d @ %dc (%s, conv=%d, domain=%s)",
                 signal.side,
-                quantity,
+                booked,
                 entry_price,
                 signal.leader_name,
                 signal.convergence_count,
                 domain,
             )
-            self._positions[signal.token_id] = self._positions.get(signal.token_id, 0) + quantity
+            self._positions[signal.token_id] = current_pos + booked
             self._active_leaders[signal.token_id] = signal.leader_wallet
             self._position_entries[signal.token_id] = (
                 entry_price,

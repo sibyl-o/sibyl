@@ -290,8 +290,13 @@ class MultiVenueRouter:
                 reason="no_orderbooks",
             )
 
-        # Sort by effective price (lower is better for buys)
-        sorted_venues = sorted(venue_prices.items(), key=lambda x: x[1])
+        # Sort by effective price: lower is better for buys, higher for sells
+        is_sell = getattr(signal, "side", None) in ("SELL", "no", "sell")
+        sorted_venues = sorted(
+            venue_prices.items(),
+            key=lambda x: x[1],
+            reverse=is_sell,
+        )
         best_name, best_price = sorted_venues[0]
         second_price = sorted_venues[1][1] if len(sorted_venues) > 1 else best_price
         advantage = abs(second_price - best_price)

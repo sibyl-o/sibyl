@@ -258,12 +258,27 @@ class ArbOrchestrator:
 
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(
+            task = loop.create_task(
                 self._strategy.on_fill(signal.contract_id, side, price, quantity),
             )
+            # Track the task and log exceptions so fill errors are not silently lost
+            task.add_done_callback(self._handle_fill_task_result)
         except RuntimeError:
             # No running loop — should not happen in production but safe
             logger.warning("No running event loop for arb fill callback")
+
+    @staticmethod
+    def _handle_fill_task_result(task: asyncio.Task) -> None:  # type: ignore[type-arg]
+        """Log exceptions from arb fill callback tasks."""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.error(
+                "Arb fill callback failed: %s",
+                exc,
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
 
     # ------------------------------------------------------------------
     # Atomic risk checking for arb pairs

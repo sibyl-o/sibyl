@@ -398,7 +398,9 @@ class RLExecutionScheduler:
         raw_qtys = raw_weights * remaining_qty
         int_qtys = np.floor(raw_qtys).astype(int)
         residual = remaining_qty - int(int_qtys.sum())
-        int_qtys[-1] += residual
+        # Clamp residual to non-negative: rounding can overshoot when
+        # remaining_qty is small relative to n_slices.
+        int_qtys[-1] += max(0, residual)
 
         slices: list[dict] = []
         for i in range(n_slices):

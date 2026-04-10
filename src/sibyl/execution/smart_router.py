@@ -262,17 +262,25 @@ class SmartOrderRouter(DualExchangeExecutor):
             poly_eff = self._adjust_for_latency(poly_eff, "polymarket", signal.side)
 
         # 3) Compare prices
-        # For YES buys: lower effective price is better (pay less)
-        # For NO buys: lower effective price is better (pay less in NO terms)
-        # In general: for buying, lower effective price is better
+        # For buys: lower effective price is better (pay less)
+        # For sells: higher effective price is better (receive more)
         advantage = abs(kalshi_eff - poly_eff)
+        is_sell = signal.side in ("SELL", "no", "sell")
 
         if advantage >= self._config.min_price_advantage_cents:
-            # Route to better price
-            if kalshi_eff <= poly_eff:
-                chosen = "kalshi"
+            # Route to better price — direction depends on side
+            if is_sell:
+                # Selling: prefer higher effective price
+                if kalshi_eff >= poly_eff:
+                    chosen = "kalshi"
+                else:
+                    chosen = "polymarket"
             else:
-                chosen = "polymarket"
+                # Buying: prefer lower effective price
+                if kalshi_eff <= poly_eff:
+                    chosen = "kalshi"
+                else:
+                    chosen = "polymarket"
 
             self._routing_stats["smart_routes"] += 1
             self._routing_stats["price_routes"] += 1
