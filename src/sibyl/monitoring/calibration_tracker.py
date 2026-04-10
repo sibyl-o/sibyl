@@ -208,12 +208,14 @@ class CalibrationTracker:
 
         df["prob_bin"] = pd.cut(df["predicted_prob"], bins=n_bins)
 
-        # Calculate observed frequency in each bin
+        # Calculate observed frequency in each bin.
+        # The correct formula is the mean of actual outcomes per bin,
+        # giving the empirical probability of the positive class.
         reliability = (
             df.groupby("prob_bin")
             .agg(
                 {
-                    "actual": lambda x: (x <= x.median()).mean(),  # Observed frequency
+                    "actual": "mean",  # Observed frequency (fraction of positive outcomes)
                     "predicted_prob": "mean",  # Mean predicted probability
                 }
             )

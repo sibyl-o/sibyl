@@ -79,13 +79,13 @@ class TestPolymarketAuth:
 
         assert headers["POLY_SIGNATURE"] == expected_sig
 
-    def test_sign_body_single_quotes_replaced(self, auth: PolymarketAuth) -> None:
-        """Body with single quotes converted to double quotes for signing."""
+    def test_sign_body_used_as_is(self, auth: PolymarketAuth) -> None:
+        """Body is included in the HMAC message as-is (no quote replacement)."""
         ts = 1700000000
-        body = "{'key': 'value'}"
+        body = '{"key": "value"}'
         headers = auth.sign("POST", "/order", body=body, timestamp=ts)
 
-        # The replacement should happen in the message
+        # Body appended directly — no quote transformation
         message = f'{ts}POST/order{{"key": "value"}}'
         expected = hmac.new(TEST_SECRET_RAW, message.encode("utf-8"), hashlib.sha256)
         expected_sig = base64.urlsafe_b64encode(expected.digest()).decode("utf-8")

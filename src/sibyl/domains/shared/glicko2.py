@@ -185,7 +185,16 @@ class Glicko2System:
         game_data = []
         for opp_name, score, home_team in opponents:
             r_opp = self.get_rating(opp_name)
-            mu_opp = r_opp.mu + (hfa if home_team == opp_name else 0.0)
+            # Apply HFA symmetrically: if opponent is home, their effective
+            # mu is boosted.  If the team being updated is home, the
+            # opponent's effective mu is reduced (equivalent to boosting
+            # the team's own mu without modifying the Glicko-2 internals).
+            if home_team == opp_name:
+                mu_opp = r_opp.mu + hfa
+            elif home_team == team:
+                mu_opp = r_opp.mu - hfa
+            else:
+                mu_opp = r_opp.mu  # Neutral venue
             game_data.append((mu_opp, r_opp.phi, score))
 
         mu_adj = r.mu

@@ -83,6 +83,8 @@ class CryptoDataFetcher:
         cursor_ms = start_ms
 
         with log_timing(logger, "binance_klines", asset=asset, interval=interval):
+            consecutive_429s = 0
+            max_429_retries = 5
             while cursor_ms < end_ms:
                 params: dict[str, Any] = {
                     "symbol": symbol,
@@ -95,7 +97,16 @@ class CryptoDataFetcher:
                 await self._limiter.acquire()
                 resp = await self._client.get(KLINES_ENDPOINT, params=params)
                 if await self._limiter.handle_response(resp):
+                    consecutive_429s += 1
+                    if consecutive_429s > max_429_retries:
+                        logger.error(
+                            "Binance klines: %d consecutive 429s for %s — aborting",
+                            consecutive_429s,
+                            asset,
+                        )
+                        break
                     continue  # retry on 429
+                consecutive_429s = 0
                 resp.raise_for_status()
                 data = resp.json()
 

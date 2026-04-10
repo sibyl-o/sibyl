@@ -132,11 +132,20 @@ class OptionsFlowFetcher:
             iv = getattr(snap, "implied_volatility", None)
 
             # Determine if call or put from symbol.
+            # OCC format: TICKER + YYMMDD + C/P + strike*1000
+            # e.g. AAPL210618P00130000 — the P/C indicator is at
+            # position len(ticker)+6 (after the 6-digit date).
             is_put = False
             if hasattr(snap, "option_type"):
                 is_put = snap.option_type == "put"
-            elif "P" in sym[len(ticker) :]:
-                is_put = True
+            else:
+                suffix = sym[len(ticker):]
+                if len(suffix) >= 7:
+                    # Position 6 in suffix is the C/P indicator
+                    is_put = suffix[6] == "P"
+                elif "P" in suffix:
+                    # Fallback for non-OCC formats
+                    is_put = True
 
             if is_put:
                 put_volume += vol

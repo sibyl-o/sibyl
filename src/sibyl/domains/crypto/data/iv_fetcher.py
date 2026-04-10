@@ -107,6 +107,11 @@ class IVFetcher:
             # Each item is [timestamp_ms, vol_as_fraction]
             ts = datetime.fromtimestamp(item[0] / 1000, tz=UTC)
             vol = float(item[1])
+            # Bounds check: IV should be non-negative and reasonable.
+            # Values > 10.0 (1000%) or < 0 indicate bad data.
+            if vol < 0.0 or vol > 10.0:
+                logger.debug("Skipping outlier IV=%.4f at %s", vol, ts)
+                continue
             points.append(VolPoint(timestamp=ts, vol=vol))
 
         points.sort(key=lambda p: p.timestamp)

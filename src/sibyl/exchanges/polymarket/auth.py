@@ -105,8 +105,11 @@ class PolymarketAuth:
         # Build HMAC message: timestamp + METHOD + path [+ body]
         message = ts_str + method.upper() + path
         if body:
-            # Polymarket convention: replace single quotes with double quotes
-            message += body.replace("'", '"')
+            # Polymarket expects the body as-is (JSON with double quotes).
+            # Do NOT replace quotes — the body should already be valid JSON.
+            # A previous implementation replaced single → double quotes,
+            # which would corrupt JSON values containing apostrophes.
+            message += body
 
         # Decode the base64url-encoded secret
         secret_bytes = base64.urlsafe_b64decode(self.api_secret)

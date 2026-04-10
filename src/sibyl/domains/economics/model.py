@@ -266,7 +266,14 @@ class EconomicsPredictionModel(PredictionModel):
             else:
                 prob = _BASE_PROB
 
-        # Use FedWatch as informed prior for rate contracts
+        # Use FedWatch as informed prior for rate contracts.
+        # NOTE: This blend overwrites the model's probability (including
+        # any CDF-derived estimate from the distribution model).  The
+        # rationale is that FedWatch pricing reflects aggregated market
+        # intelligence that is typically better calibrated than our
+        # rule-based model for short-horizon rate decisions.  The blend
+        # weights (60% / 70% FedWatch) are heuristic; if the Bayesian
+        # expert is active, it provides an additional blend layer.
         if indicator == "RATE_CUTS":
             fedwatch_cut = features.get("fedwatch_cut_prob", float("nan"))
             if not math.isnan(fedwatch_cut):

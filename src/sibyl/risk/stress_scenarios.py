@@ -76,9 +76,9 @@ class StressScenarioGenerator:
         impact = gen.portfolio_impact(scenarios, weights={"BTC": 0.6, "ETH": 0.4})
     """
 
-    def __init__(self, config: StressConfig | None = None) -> None:
+    def __init__(self, config: StressConfig | None = None, seed: int | None = None) -> None:
         self.config = config or StressConfig()
-        self._rng = np.random.default_rng(42)
+        self._rng = np.random.default_rng(seed)
 
     # ------------------------------------------------------------------
     # Public API

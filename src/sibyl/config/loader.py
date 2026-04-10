@@ -174,8 +174,14 @@ def _interpolate_env(data: Any) -> Any:
             var_name = match.group(1)
             value = os.environ.get(var_name, "")
             if not value:
+                # WARNING: Returning empty string for missing env var.
+                # This will silently produce empty credentials, which may
+                # cause auth failures at runtime.  Set the variable or
+                # remove the ${VAR} reference from the config file.
                 logger.error(
-                    "Environment variable %s not set — credentials will be empty",
+                    "Environment variable %s not set — credentials will be empty. "
+                    "Set it or remove the ${%s} reference from the config.",
+                    var_name,
                     var_name,
                 )
             return value

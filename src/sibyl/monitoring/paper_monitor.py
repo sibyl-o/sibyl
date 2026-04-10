@@ -441,7 +441,12 @@ class PaperMonitorEngine:
             pass
 
     def _collect_from_checkpoint(self, reading: MonitorReading) -> None:
-        """Read PnL checkpoint JSON."""
+        """Read PnL checkpoint JSON.
+
+        The PnLTracker checkpoint stores cash_cents, realized_pnl_cents,
+        and unrealized_pnl_cents — but NOT equity_cents or peak_equity_cents
+        as top-level keys.  We derive equity from available fields.
+        """
         if not self._checkpoint_path.exists():
             return
 
@@ -450,8 +455,13 @@ class PaperMonitorEngine:
         except (json.JSONDecodeError, OSError):
             return
 
-        reading.equity_cents = data.get("equity_cents", 0)
-        reading.peak_equity_cents = data.get("peak_equity_cents", 0)
+        # Derive equity from checkpoint fields that PnLTracker actually writes
+        initial = data.get("initial_equity_cents", 0)
+        realized = data.get("realized_pnl_cents", 0)
+        unrealized = data.get("unrealized_pnl_cents", 0)
+        reading.equity_cents = initial + realized + unrealized
+        # Peak equity is not tracked in checkpoint; use current as floor
+        reading.peak_equity_cents = max(reading.equity_cents, initial)
         reading.open_positions = len(data.get("positions", {}))
 
         # Kill switch state

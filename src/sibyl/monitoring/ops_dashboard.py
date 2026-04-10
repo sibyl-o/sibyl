@@ -1045,8 +1045,9 @@ def create_app(project_root: Path | None = None) -> Any:
                     {"detail": "Missing or malformed Authorization header"},
                     status_code=401,
                 )
+            import hmac as _hmac
             token = auth_header[7:]  # strip "Bearer "
-            if token != _dashboard_token:
+            if not _hmac.compare_digest(token, _dashboard_token):
                 return JSONResponse(
                     {"detail": "Invalid bearer token"},
                     status_code=401,

@@ -321,8 +321,9 @@ class DrawdownMonitor:
             return None
 
         returns = list(self._daily_returns)
-        mean_daily = sum(returns) / len(returns)
-        variance = sum((r - mean_daily) ** 2 for r in returns) / len(returns)
+        n = len(returns)
+        mean_daily = sum(returns) / n
+        variance = sum((r - mean_daily) ** 2 for r in returns) / (n - 1)  # Sample variance (ddof=1)
         std_daily = math.sqrt(variance) if variance > 0 else 0.0
 
         if std_daily == 0:

@@ -320,13 +320,22 @@ class SupervisorRetrainer:
         Uses ``Popen`` so the child PID can be recorded in
         ``active_retraining`` for stale-lock detection.
         """
+        # Use start_new_session instead of preexec_fn to avoid potential
+        # deadlocks from forking a multi-threaded process.  The nice value
+        # is applied after process creation via os.setpriority.
+        nice_value = self._config.retrain_nice
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            preexec_fn=lambda: os.nice(self._config.retrain_nice),
+            start_new_session=True,
         )
+        # Apply nice value to the child process
+        try:
+            os.setpriority(os.PRIO_PROCESS, proc.pid, nice_value)
+        except OSError:
+            logger.debug("Could not set nice=%d for pid %d", nice_value, proc.pid)
 
         # Store the real child PID (not the supervisor's own PID)
         # Quick lock to update pid in persisted state

@@ -356,7 +356,7 @@ class PnLTracker:
         total_qty = sum(qty for _, qty in pos.fills_fifo)
         if total_qty <= 0:
             return None
-        avg_entry = total_cost // total_qty
+        avg_entry = round(total_cost / total_qty)
 
         # Adjust for position side: YES holders win on YES outcome,
         # NO holders win on NO outcome.

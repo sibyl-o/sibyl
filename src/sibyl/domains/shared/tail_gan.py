@@ -136,7 +136,13 @@ class TailGAN:
         data = np.hstack([X_tail, y_tail.reshape(-1, 1)]).astype(np.float32)
         data_tensor = torch.from_numpy(data)
 
-        # Replace NaN with 0 for training stability
+        # Replace NaN with 0 for training stability.
+        # NOTE: This biases the GAN toward generating samples with
+        # features near 0 where the original data had missing values.
+        # For tail-focused generation (which is the use case), missing
+        # features are typically non-informative and zeroing them is
+        # a reasonable default.  If NaN patterns are correlated with
+        # tail events, consider imputing with column medians instead.
         data_tensor = torch.nan_to_num(data_tensor, nan=0.0)
 
         # Optimizers
