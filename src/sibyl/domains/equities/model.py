@@ -1,10 +1,9 @@
 """Equities prediction model -- XGBoost inference for stock outperformance.
 
-Predicts P(stock outperforms median over next 30 days) from ~90 features.
+Predicts P(stock outperforms median over next 126 days) from ~90 features.
 Binary classification using trained XGBoost model.
 
 Falls back to 0.5 / 0.0 (no-edge) when model not loaded.
-Uses math.erfc for normal CDF (no scipy dependency).
 
 Usage:
     from sibyl.domains.equities.model import EquitiesPredictionModel
@@ -19,7 +18,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -35,21 +33,16 @@ from sibyl.learning.calibration import BayesianCalibrationTracker
 
 logger = logging.getLogger(__name__)
 
-
-def _normal_cdf(x: float, loc: float = 0.0, scale: float = 1.0) -> float:
-    """Standard normal CDF without scipy.
-
-    Uses math.erfc: Phi(z) = 0.5 * erfc(-z / sqrt(2))
-    """
-    z = (x - loc) / scale
-    return 0.5 * math.erfc(-z / math.sqrt(2))
+# M3: Minimum number of non-NaN features required for inference.
+# Below this threshold the model returns the no-edge fallback (0.5).
+_MIN_FEATURES_FOR_INFERENCE = 5
 
 
 class EquitiesPredictionModel(PredictionModel):
     """XGBoost model for stock outperformance prediction.
 
     Loads a single XGBClassifier from JSON artifacts and predicts
-    P(stock outperforms median return over next 30 days).
+    P(stock outperforms median return over next 126 days).
 
     When the caller provides price, fundamental, LLM analysis, and
     insider data via the ``**context`` dict, the model extracts ~90
@@ -287,7 +280,7 @@ class EquitiesPredictionModel(PredictionModel):
 
         Returns:
             Probability (0.0-1.0) that the stock outperforms median
-            over the next 30 days. Returns 0.5 when model not loaded.
+            over the next 126 days. Returns 0.5 when model not loaded.
         """
         result = self.predict_full(contract_id, metadata, **context)
         return float(result.get("probability", 0.5))
@@ -340,6 +333,14 @@ class EquitiesPredictionModel(PredictionModel):
         # Count present (non-NaN) features
         features_present = int(np.sum(~np.isnan(X[0])))
         features_total = len(feature_cols)
+
+        # M3: Require minimum number of features for meaningful inference
+        if features_present < _MIN_FEATURES_FOR_INFERENCE:
+            logger.info(
+                "Only %d/%d features present for %s (min %d), returning no-edge",
+                features_present, features_total, ticker, _MIN_FEATURES_FOR_INFERENCE,
+            )
+            return {"probability": 0.5, "confidence": 0.0}
 
         # Run inference — handle both classifier (predict_proba) and regressor (predict)
         is_regressor = not hasattr(self._classifier, "predict_proba")
@@ -410,6 +411,8 @@ class EquitiesPredictionModel(PredictionModel):
                 ensemble_result = self._horizon_ensemble.predict_all(features)
                 ensemble_rank = ensemble_result.get("blended_rank")
                 if ensemble_rank is not None:
+                    # M19: Validate ensemble rank is in [0, 1]
+                    ensemble_rank = float(np.clip(ensemble_rank, 0.0, 1.0))
                     expert_probs["ensemble"] = ensemble_rank
                     # Blend primary model with ensemble rank
                     w = self._ensemble_weight
@@ -441,6 +444,9 @@ class EquitiesPredictionModel(PredictionModel):
             top5 = [(name, round(float(imp), 6)) for name, imp in indexed[:5]]
 
         # Confidence: based on fraction of features present
+        # M4: Floor at 0.1 (10%) ensures XGBoost NaN-handling still produces
+        # a weak signal even with sparse features. The floor prevents the
+        # portfolio builder from ignoring stocks with few features entirely.
         feature_frac = features_present / features_total if features_total > 0 else 0.0
         confidence = max(0.1, min(1.0, feature_frac))
 

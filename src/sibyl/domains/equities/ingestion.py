@@ -249,14 +249,30 @@ class EquityIngestion:
         except ValueError:
             return False
 
-        # Resolve the parquet file path via the store's path helpers.
+        # M6: Resolve the parquet file path via the store's path helpers.
+        # Extended to cover all data types with known path helpers.
         path_map = {
             "prices": "_price_path",
             "fundamentals": "_fundamental_path",
             "earnings": "_earnings_path",
+            "filings": "_filing_meta_path",
+            "insider": "_insider_path",
+            "news": "_news_path",
+            "institutional": "_institutional_path",
+            "short_interest": "_short_interest_path",
+            "estimates": "_estimates_path",
+            "options_flow": "_options_flow_path",
+            "congressional": "_congressional_path",
+            "price_targets": "_price_target_path",
+            "peers": "_peers_path",
+            "grades": "_grades_path",
+            "growth": "_growth_path",
+            "financial_scores": "_financial_score_path",
         }
         helper_name = path_map.get(data_type)
         if helper_name is None:
+            return False
+        if not hasattr(self._store, helper_name):
             return False
 
         path = getattr(self._store, helper_name)(ticker)
@@ -273,14 +289,14 @@ class EquityIngestion:
         source: str = "all",
         *,
         tickers: list[str] | None = None,
-        lookback_days: int = 1100,
+        lookback_days: int = 1300,  # M17: Increased from 1100 for 252d feature margin
     ) -> dict[str, int]:
         """Run ingestion for the specified source(s).
 
         Args:
             source: Data source name or ``"all"`` for everything.
             tickers: Override universe tickers.
-            lookback_days: How far back to fetch price data (default 2yr).
+            lookback_days: How far back to fetch price data (default ~3.5yr).
 
         Returns:
             Dict mapping source name to total rows saved.
@@ -292,27 +308,63 @@ class EquityIngestion:
         counts: dict[str, int] = {}
 
         if source == "all":
-            # Sequential by API to avoid cross-API rate conflicts.
-            # Order: Polygon → FMP → EDGAR → Alpaca → FRED
+            # M7: Sequential by API to avoid cross-API rate conflicts.
+            # Order: Alpaca/Polygon → FMP → EDGAR → FRED
+            # Full ingestion takes ~60-70 minutes for 445 tickers due to
+            # API rate limits (~12.5s/ticker for prices, ~0.08s/ticker FMP).
+            import time as _time
+
+            _t0 = _time.monotonic()
+            _step = 0
+            _total_steps = 19
+
+            def _log_progress(name: str) -> None:
+                nonlocal _step
+                _step += 1
+                elapsed = _time.monotonic() - _t0
+                logger.info(
+                    "ingestion progress [%d/%d] %s complete (%.0fs elapsed)",
+                    _step, _total_steps, name, elapsed,
+                )
+
             counts.update(await self._ingest_prices(ticker_list, lookback_days))
+            _log_progress("prices")
             counts.update(await self._ingest_fundamentals(ticker_list))
+            _log_progress("fundamentals")
             counts.update(await self._ingest_earnings(ticker_list))
+            _log_progress("earnings")
             counts.update(await self._ingest_estimates(ticker_list))
+            _log_progress("estimates")
             counts.update(await self._ingest_short_interest(ticker_list))
+            _log_progress("short_interest")
             counts.update(await self._ingest_institutional(ticker_list))
+            _log_progress("institutional")
             counts.update(await self._ingest_transcripts(ticker_list))
+            _log_progress("transcripts")
             counts.update(await self._ingest_filings(ticker_list))
+            _log_progress("filings")
             counts.update(await self._ingest_insider(ticker_list))
+            _log_progress("insider")
             counts.update(await self._ingest_events(ticker_list))
+            _log_progress("events")
             counts.update(await self._ingest_congressional(ticker_list))
+            _log_progress("congressional")
             counts.update(await self._ingest_options_flow(ticker_list))
+            _log_progress("options")
             counts.update(await self._ingest_news(ticker_list))
+            _log_progress("news")
             counts.update(await self._ingest_price_targets(ticker_list))
+            _log_progress("price_targets")
             counts.update(await self._ingest_peers(ticker_list))
+            _log_progress("peers")
             counts.update(await self._ingest_grades(ticker_list))
+            _log_progress("grades")
             counts.update(await self._ingest_growth(ticker_list))
+            _log_progress("growth")
             counts.update(await self._ingest_financial_scores(ticker_list))
+            _log_progress("financial_scores")
             counts.update(await self._ingest_macro())
+            _log_progress("macro")
         else:
             dispatch = {
                 "prices": lambda: self._ingest_prices(ticker_list, lookback_days),
@@ -620,6 +672,9 @@ class EquityIngestion:
                         for f in all_filings
                     ]
                     df = pd.DataFrame(rows)
+                    # M15: Deduplicate by accession_number to avoid duplicate filings
+                    if "accession_number" in df.columns:
+                        df = df.drop_duplicates(subset=["accession_number"], keep="first")
                     total += self._store.save_filing_meta(ticker, df)
 
                 logger.info(
@@ -694,7 +749,12 @@ class EquityIngestion:
         self,
         tickers: list[str],
     ) -> dict[str, int]:
-        """Fetch news headlines + sentiment (Finnhub preferred, Polygon fallback)."""
+        """Fetch news headlines + sentiment (Finnhub preferred, Polygon fallback).
+
+        M14 NOTE: Finnhub free tier limits news to 90 days lookback.
+        Older headlines are not available, which limits backtesting
+        the news_sentiment features beyond the most recent quarter.
+        """
         finnhub_key = os.environ.get("FINNHUB_API_KEY", "")
         if finnhub_key:
             return await self._ingest_news_finnhub(tickers)
@@ -857,6 +917,7 @@ class EquityIngestion:
                         key=lambda e: e.get("date", ""),
                         reverse=True,
                     )
+                    # L11: Slice [:8] takes the 8 most recent after sort above
                     rows = [
                         {
                             "date": e.get("date", ""),
@@ -1011,7 +1072,12 @@ class EquityIngestion:
         self,
         tickers: list[str],
     ) -> dict[str, int]:
-        """Fetch analyst price target consensus from FMP."""
+        """Fetch analyst price target consensus from FMP.
+
+        M16 NOTE: FMP mixes time periods — avg_target is last-quarter while
+        high/low estimates are last-year. This is an API design choice; the
+        extractor should treat avg_target and high/low as separate signals.
+        """
         fetcher = self._get_price_target_fetcher()
         total = 0
 
@@ -1148,7 +1214,12 @@ class EquityIngestion:
         return {"financial_scores": total}
 
     async def _ingest_macro(self) -> dict[str, int]:
-        """Fetch FRED macro series used by the equities extractor."""
+        """Fetch FRED macro series used by the equities extractor.
+
+        L9 NOTE: 730-day lookback is sufficient — the extractor only uses
+        the latest value and short rolling windows (21-day z-scores, 4-week
+        averages). Monthly series like UNRATE/CPIAUCSL need ~24 months max.
+        """
         total = 0
         fred_key = os.environ.get("FRED_API_KEY", "")
         if not fred_key:

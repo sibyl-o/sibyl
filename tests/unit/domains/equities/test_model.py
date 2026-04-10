@@ -8,27 +8,7 @@ from unittest.mock import MagicMock
 import numpy as np
 
 from sibyl.domains.base import ContractMetadata
-from sibyl.domains.equities.model import EquitiesPredictionModel, _normal_cdf
-
-# ------------------------------------------------------------------ #
-#  _normal_cdf helper                                                 #
-# ------------------------------------------------------------------ #
-
-
-class TestNormalCdf:
-    def test_standard_normal_at_zero(self) -> None:
-        assert abs(_normal_cdf(0.0) - 0.5) < 1e-10
-
-    def test_standard_normal_large_positive(self) -> None:
-        assert _normal_cdf(5.0) > 0.999
-
-    def test_standard_normal_large_negative(self) -> None:
-        assert _normal_cdf(-5.0) < 0.001
-
-    def test_with_loc_and_scale(self) -> None:
-        # Phi((10 - 10) / 2) = Phi(0) = 0.5
-        assert abs(_normal_cdf(10.0, loc=10.0, scale=2.0) - 0.5) < 1e-10
-
+from sibyl.domains.equities.model import EquitiesPredictionModel
 
 # ------------------------------------------------------------------ #
 #  Model initialization                                               #
@@ -214,15 +194,19 @@ class TestBayesianBlending:
         """Create a model with mocked XGBoost and features."""
         model = EquitiesPredictionModel()
         model._loaded = True
-        model._feature_names = ["feat_a", "feat_b"]
+        # M3: Need >= _MIN_FEATURES_FOR_INFERENCE (5) features to pass threshold
+        model._feature_names = ["feat_a", "feat_b", "feat_c", "feat_d", "feat_e"]
 
         mock_classifier = MagicMock()
         mock_classifier.predict_proba.return_value = np.array([[0.3, 0.7]])
-        mock_classifier.feature_importances_ = np.array([0.6, 0.4])
+        mock_classifier.feature_importances_ = np.array([0.3, 0.2, 0.2, 0.2, 0.1])
         model._classifier = mock_classifier
 
         mock_extractor = MagicMock()
-        mock_extractor.extract.return_value = {"feat_a": 1.0, "feat_b": 2.0}
+        mock_extractor.extract.return_value = {
+            "feat_a": 1.0, "feat_b": 2.0, "feat_c": 3.0,
+            "feat_d": 4.0, "feat_e": 5.0,
+        }
         model._feature_extractor = mock_extractor
 
         return model

@@ -286,7 +286,8 @@ class EquitiesDomainPlugin(DomainPlugin):
         }
 
         try:
-            provider = MacroDataProvider(data_dir="data/crypto")
+            # L7: Fixed — was data/crypto, should be data/equities for equities domain
+            provider = MacroDataProvider(data_dir="data/equities")
             fred = provider.load()
             as_of = datetime.now(UTC)
 

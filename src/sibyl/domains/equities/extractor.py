@@ -16,8 +16,8 @@ Feature groups:
       earnings surprise
     - Quality Factor (8): accruals, asset growth, gross profitability,
       investment rate, net debt/EBITDA (Novy-Marx/Cooper/Sloan)
-    - Earnings Momentum (6): SUE, revision ratio, dispersion,
-      acceleration, revision breadth, revision magnitude
+    - Earnings Momentum (7): SUE, revision ratio, dispersion,
+      acceleration, revision breadth, revision magnitude, EPS revision trend
     - LLM-derived (15): Claude analyst scores (management, moat, risk,
       catalysts, conviction)
     - Insider (7): net buys, cluster, officer/director, recency
@@ -36,7 +36,7 @@ Feature groups:
     - Financial Scores (4): Altman Z, Piotroski F, interest coverage
     - FMP Technical (3): ADX, CCI, sector perf relative
 
-Total: 265 features
+Total: 301 features (counted programmatically via feature_names())
 """
 
 from __future__ import annotations
@@ -50,6 +50,9 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 NAN = float("nan")
+
+# L1: Trading days per year — used for annualizing volatility and returns.
+_TRADING_DAYS_PER_YEAR = 252
 
 
 class EquitiesFeatureExtractor:
@@ -491,7 +494,7 @@ class EquitiesFeatureExtractor:
             "operating_leverage",
             "cash_flow_quality",
             "capex_to_depreciation",
-            # --- Earnings Momentum (6) ---
+            # --- Earnings Momentum (7) ---
             "sue_score",
             "earnings_revision_ratio",
             "estimate_dispersion",
@@ -709,7 +712,12 @@ class EquitiesFeatureExtractor:
                 if col not in df.columns:
                     return out
 
-            close = df["close"].values.astype(float)
+            # M8: Use adj_close for return calculations when available
+            # (accounts for splits and dividends). Fall back to close.
+            if "adj_close" in df.columns and df["adj_close"].notna().any():
+                close = df["adj_close"].values.astype(float)
+            else:
+                close = df["close"].values.astype(float)
             high = df["high"].values.astype(float)
             low = df["low"].values.astype(float)
             volume = df["volume"].values.astype(float)
@@ -788,16 +796,17 @@ class EquitiesFeatureExtractor:
                 ("ret_126d", 126),
                 ("ret_252d", 252),
             ]:
-                if n > lag and close[-1 - lag] != 0:
+                # L2: Use epsilon guard instead of != 0 for float division
+                if n > lag and abs(close[-1 - lag]) > 1e-10:
                     out[label] = (c - close[-1 - lag]) / close[-1 - lag]
 
             # --- Realised volatility ---
             if n > 21:
                 log_rets = np.diff(np.log(close[-22:]))
-                out["vol_21d"] = float(np.std(log_rets, ddof=1) * np.sqrt(252))
+                out["vol_21d"] = float(np.std(log_rets, ddof=1) * np.sqrt(_TRADING_DAYS_PER_YEAR))
             if n > 63:
                 log_rets_63 = np.diff(np.log(close[-64:]))
-                out["vol_63d"] = float(np.std(log_rets_63, ddof=1) * np.sqrt(252))
+                out["vol_63d"] = float(np.std(log_rets_63, ddof=1) * np.sqrt(_TRADING_DAYS_PER_YEAR))
             if not np.isnan(out["vol_21d"]) and not np.isnan(out["vol_63d"]):
                 if out["vol_63d"] != 0:
                     out["vol_ratio"] = out["vol_21d"] / out["vol_63d"]
@@ -910,12 +919,13 @@ class EquitiesFeatureExtractor:
                 ("ret_6m", 126),
                 ("ret_12m", 252),
             ]:
-                if n > lag and close[-1 - lag] != 0:
+                # L2: Use epsilon guard instead of != 0 for float division
+                if n > lag and abs(close[-1 - lag]) > 1e-10:
                     out[label] = (c - close[-1 - lag]) / close[-1 - lag]
 
             # --- Short-term reversal (1-week return for reversal signal) ---
             # This is the 5-day return used as a reversal (negative momentum) signal
-            if n > 5 and close[-6] != 0:
+            if n > 5 and abs(close[-6]) > 1e-10:
                 out["ret_1m_rev"] = (c - close[-6]) / close[-6]
 
             # --- Idiosyncratic volatility (1-month) ---
@@ -933,10 +943,10 @@ class EquitiesFeatureExtractor:
                             if mkt_var > 0:
                                 beta = cov[0, 1] / mkt_var
                                 residuals = stock_rets - beta * market_rets
-                                out["idio_vol_1m"] = float(np.std(residuals, ddof=1) * np.sqrt(252))
+                                out["idio_vol_1m"] = float(np.std(residuals, ddof=1) * np.sqrt(_TRADING_DAYS_PER_YEAR))
                 if np.isnan(out["idio_vol_1m"]):
                     # Fallback: total vol if no SPY data
-                    out["idio_vol_1m"] = float(np.std(stock_rets, ddof=1) * np.sqrt(252))
+                    out["idio_vol_1m"] = float(np.std(stock_rets, ddof=1) * np.sqrt(_TRADING_DAYS_PER_YEAR))
 
             # --- Amihud (2002) illiquidity ratio ---
             # Average of |daily return| / dollar volume over past 21 days
@@ -1288,7 +1298,9 @@ class EquitiesFeatureExtractor:
                     elif at_dt.tzinfo is None and ref.tzinfo is not None:
                         at_dt = at_dt.replace(tzinfo=UTC)
                     age = (ref - at_dt).total_seconds() / 86400.0
-                    out["llm_analysis_age_days"] = max(age, 0.0)
+                    # M2: Allow negative age (future-dated analysis) — clamping
+                    # to 0 hides clock skew and pre-dated LLM runs.
+                    out["llm_analysis_age_days"] = age
                 except (ValueError, TypeError):
                     pass
 
@@ -1340,9 +1352,11 @@ class EquitiesFeatureExtractor:
                 out["insider_cluster_buy"] = 1.0 if cb else 0.0
 
             # Total buy value (log-transformed for scale)
+            # M1: Cap log1p input to avoid overflow on unbounded values
             tv = insider_signals.get("total_buy_value")
             if tv is not None:
-                out["insider_total_value"] = float(np.log(float(tv) + 1.0))
+                capped = min(float(tv), 1e12)  # Cap at $1T to prevent log overflow
+                out["insider_total_value"] = float(np.log1p(max(capped, 0.0)))
 
             # Days since last insider buy
             rd = insider_signals.get("recency_days")
@@ -1660,12 +1674,15 @@ class EquitiesFeatureExtractor:
             _cong_map = {
                 "congress_net_buys_90d": "congress_net_buys_90d",
                 "congress_buyer_count": "congress_buyer_count",
-                "congress_bipartisan_flag": "congress_bipartisan_flag",
             }
             for feat, sig_key in _cong_map.items():
                 val = congressional_signals.get(sig_key)
                 if val is not None:
                     out[feat] = float(val)
+            # M12: bipartisan_flag may be bool — explicitly convert to 1.0/0.0
+            bp = congressional_signals.get("congress_bipartisan_flag")
+            if bp is not None:
+                out["congress_bipartisan_flag"] = 1.0 if bp else 0.0
 
         return out
 
@@ -1899,11 +1916,15 @@ class EquitiesFeatureExtractor:
 
             # WVMA_d: Volume-weighted moving average ratio
             # WVMA = sum(volume * |return|) / sum(volume) over d days
+            # M5: rets[i] = (close[i+1] - close[i]) / close[i], so rets[-d:]
+            # corresponds to volume[-(d):] shifted by 1 (volume at close[i+1]).
+            # Align by using volume[1:][-d:] to match rets[-d:].
             rets = np.diff(close) / close[:-1]
+            vol_aligned = volume[1:]  # volume aligned with returns
             for d, k in [(5, "wvma_5"), (10, "wvma_10"), (20, "wvma_20")]:
                 if len(rets) >= d:
                     r_slice = np.abs(rets[-d:])
-                    v_slice = volume[-d:]
+                    v_slice = vol_aligned[-d:]
                     v_sum = np.sum(v_slice)
                     if v_sum > 0:
                         out[k] = float(np.sum(v_slice * r_slice) / v_sum)
@@ -2032,7 +2053,8 @@ class EquitiesFeatureExtractor:
             if op_margin is not None and rev_growth is not None:
                 rg = float(rev_growth)
                 if abs(rg) > 0.001:
-                    out["operating_leverage"] = float(op_margin) / rg
+                    # M18: Clip to [-10, 10] — extreme values from small denominators
+                    out["operating_leverage"] = float(np.clip(float(op_margin) / rg, -10.0, 10.0))
 
             # Cash flow quality: FCF yield / earnings growth
             if fcf_yield is not None and ni_growth is not None:
@@ -2053,7 +2075,7 @@ class EquitiesFeatureExtractor:
         return out
 
     # ================================================================== #
-    #  Category 14: Earnings Momentum Features (6)                        #
+    #  Category 14: Earnings Momentum Features (7)                        #
     # ================================================================== #
 
     def _earnings_momentum_features(
@@ -2234,6 +2256,10 @@ class EquitiesFeatureExtractor:
 
         Uses the standard multiplier ``2 / (period + 1)`` and initialises
         with the SMA of the first *period* values.
+
+        L12 NOTE: Elements ``[:period-1]`` are set to NaN because fewer than
+        *period* observations are available for those positions. This is the
+        standard EMA padding convention (same as pandas/TA-Lib).
         """
         if len(arr) < period:
             return None
@@ -2247,14 +2273,19 @@ class EquitiesFeatureExtractor:
 
     @staticmethod
     def _rsi(close: np.ndarray, period: int) -> float | None:
-        """Relative Strength Index (Wilder's smoothing)."""
+        """Relative Strength Index (Wilder's smoothing).
+
+        L3 NOTE: Seeds with SMA of first *period* values, then applies
+        Wilder's smoothing for the remainder. This is the standard Wilder
+        (1978) approach — some implementations seed with EMA instead.
+        """
         if len(close) < period + 1:
             return None
         deltas = np.diff(close)
         gains = np.where(deltas > 0, deltas, 0.0)
         losses = np.where(deltas < 0, -deltas, 0.0)
 
-        # Seed with SMA
+        # Seed with SMA (Wilder 1978 standard)
         avg_gain = np.mean(gains[:period])
         avg_loss = np.mean(losses[:period])
 
@@ -2272,6 +2303,9 @@ class EquitiesFeatureExtractor:
         self, close: np.ndarray, fast: int = 12, slow: int = 26, signal: int = 9
     ) -> tuple[float | None, float | None]:
         """MACD line and signal line (latest values)."""
+        # L4: Guard against n < slow — _ema returns None but be explicit
+        if len(close) < slow:
+            return None, None
         ema_fast = self._ema(close, fast)
         ema_slow = self._ema(close, slow)
         if ema_fast is None or ema_slow is None:
@@ -2300,7 +2334,8 @@ class EquitiesFeatureExtractor:
             return None
         window = close[-period:]
         middle = float(np.nanmean(window))
-        std = float(np.nanstd(window, ddof=1))
+        # M9: Use ddof=0 (population std) — standard Bollinger Band convention
+        std = float(np.nanstd(window, ddof=0))
         return (middle + num_std * std, middle, middle - num_std * std)
 
     @staticmethod
@@ -2361,7 +2396,13 @@ class EquitiesFeatureExtractor:
 
     @staticmethod
     def _obv_slope(close: np.ndarray, volume: np.ndarray, period: int) -> float | None:
-        """On-Balance Volume slope over *period* days (normalised)."""
+        """On-Balance Volume slope over *period* days (normalised).
+
+        L5 NOTE: OBV is normalised by its global max over the window, making
+        the slope comparable across stocks but dependent on the window's
+        volume distribution. Cross-sectional comparisons are valid only
+        within the same lookback period.
+        """
         n = len(close)
         if n < period + 1:
             return None
@@ -2409,7 +2450,7 @@ class EquitiesFeatureExtractor:
         lowest = np.nanmin(low[-period:])
         rng = highest - lowest
         if rng == 0:
-            return -50.0  # Neutral when flat
+            return None  # M10: Return NaN (via None) when flat — -50 was arbitrary
         return float(-100.0 * (highest - close[-1]) / rng)
 
     @staticmethod
@@ -2422,7 +2463,8 @@ class EquitiesFeatureExtractor:
     ) -> tuple[float, float] | None:
         """Stochastic oscillator (%K, %D).  0-100."""
         n = len(close)
-        if n < k_period + d_period - 1:
+        # L6: Guard both minimum length conditions
+        if n < k_period or n < k_period + d_period - 1:
             return None
 
         # Compute raw %K for the last d_period values
@@ -2500,7 +2542,12 @@ class EquitiesFeatureExtractor:
     # ================================================================== #
 
     def _peer_features(self, signals: dict | None) -> dict[str, float]:
-        """Return aggregate signals from stock peers."""
+        """Return aggregate signals from stock peers.
+
+        L10 NOTE: Values from ``signals`` dict pass through as-is, which may
+        include NaN. This is intentional — XGBoost handles NaN natively and
+        missing peer data should not be imputed here.
+        """
         if not signals:
             return {
                 "peer_avg_momentum_1m": NAN,
