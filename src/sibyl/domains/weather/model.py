@@ -76,9 +76,15 @@ def _precip_probability(
     """
     p_zero = max(0.0, min(1.0, p_zero))
 
+    # Negative thresholds are physically meaningless for precipitation
+    threshold = max(0.0, threshold)
+
     if forecast_amount <= 0:
-        # No precipitation forecast → essentially zero
-        return max(0.01, min(0.99, 1.0 - p_zero)) if threshold <= 0 else 0.01
+        # No precipitation forecast: P(X > 0) = 1 - p_zero (small),
+        # P(X > t) for t > 0 is essentially zero.
+        if threshold <= 0:
+            return max(0.01, min(0.99, 1.0 - p_zero))
+        return 0.01
 
     # Log-normal parameters: mu chosen so median = forecast_amount
     mu_ln = math.log(max(forecast_amount, 0.001))

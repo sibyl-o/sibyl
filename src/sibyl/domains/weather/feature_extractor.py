@@ -253,6 +253,11 @@ class WeatherFeatureExtractor:
         features["apparent_temp_spread_f"] = (
             (app_max - app_min) if app_max is not None and app_min is not None else nan
         )
+        # Wind chill delta: actual_low - apparent_low.
+        # Positive = wind makes it feel colder (wind chill effect).
+        # Negative = humidity makes it feel warmer (heat index effect).
+        # Note: meteorological convention uses apparent-actual (opposite sign),
+        # but this convention is kept for backward compatibility with trained models.
         features["wind_chill_delta_f"] = (
             (low - app_min) if low is not None and app_min is not None else nan
         )

@@ -787,7 +787,9 @@ class NHLModelTrainer:
         from sklearn.metrics import brier_score_loss
 
         game_seasons = games_df.set_index("game_id")["season"]
-        fold_val_seasons = [val_season - 1, val_season]
+        # Both folds must lie within X_train (which excludes val_season).
+        # Using val_season as a fold always produces an empty validation set.
+        fold_val_seasons = [val_season - 2, val_season - 1]
         keys = list(self._PARAM_GRID.keys())
         grid_values: list[list[int | float]] = [self._PARAM_GRID[k] for k in keys]
         combos = list(itertools.product(*grid_values))
@@ -807,6 +809,10 @@ class NHLModelTrainer:
                 fold_val_ids = fold_val_ids.intersection(X_train.index)
 
                 if len(fold_train_ids) == 0 or len(fold_val_ids) == 0:
+                    logger.debug(
+                        "Tuning fold %d empty (train=%d, val=%d), skipping",
+                        fold_val, len(fold_train_ids), len(fold_val_ids),
+                    )
                     continue
 
                 X_tr = X_train.loc[fold_train_ids]
@@ -839,6 +845,10 @@ class NHLModelTrainer:
                 except ValueError:
                     pass
 
+            if not fold_briers:
+                logger.warning(
+                    "All tuning folds empty for combo %s — skipping", override,
+                )
             if fold_briers:
                 mean_brier = float(np.mean(fold_briers))
                 if mean_brier < best_brier:
