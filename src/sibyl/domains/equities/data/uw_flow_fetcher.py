@@ -273,8 +273,14 @@ class UWFlowFetcher:
                 arr = np.array(daily_pc_ratios)
                 std = np.std(arr, ddof=1)
                 if std > 0:
-                    current_ratio = put_premium / call_premium if call_premium > 0 else 10.0
-                    out["uw_flow_put_call_oi_zscore"] = (current_ratio - np.mean(arr)) / std
+                    if call_premium > 0:
+                        current_ratio = put_premium / call_premium
+                    elif put_premium > 0:
+                        current_ratio = 10.0  # all-put: cap consistent with history
+                    else:
+                        current_ratio = None  # no classified options — skip
+                    if current_ratio is not None:
+                        out["uw_flow_put_call_oi_zscore"] = (current_ratio - np.mean(arr)) / std
 
         return out
 
@@ -316,7 +322,9 @@ class UWFlowFetcher:
             # Net call premium as fraction of total
             out["uw_market_tide"] = (call_prem - put_prem) / total_prem
         elif raw_tide != 0:
-            # Normalize using clamp: assume raw tide in millions
+            # Fallback: normalize raw net_premium to [-1, 1].
+            # Divisor assumes raw value in dollars; $1B = full scale.
+            # Calibrate against actual API response once live data available.
             out["uw_market_tide"] = max(-1.0, min(1.0, raw_tide / 1e9))
 
         # Institutional / retail ratio (clamped to [-10, 10])

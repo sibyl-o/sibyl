@@ -193,7 +193,8 @@ class EquitiesDomainPlugin(DomainPlugin):
                 )
 
             # Tier 4: Unusual Whales enhanced data
-            # Avg daily volume for dark pool normalization
+            # Dark pool: use DarkPoolSignalGenerator which handles
+            # the recent/history window split for z-score computation.
             avg_vol = 0.0
             if not prices.empty and "volume" in prices.columns:
                 vol_tail = prices["volume"].tail(20)
@@ -201,22 +202,34 @@ class EquitiesDomainPlugin(DomainPlugin):
                     mean_val = vol_tail.mean()
                     avg_vol = float(mean_val) if not pd.isna(mean_val) else 0.0
 
-            dp_df = store.load_dark_pool(ticker)
-            if not dp_df.empty:
-                from sibyl.domains.equities.data.dark_pool_fetcher import DarkPoolFetcher
+            if store.has_data(ticker, "dark_pool"):
+                from sibyl.domains.equities.dark_pool_signals import DarkPoolSignalGenerator
 
-                ctx["dark_pool_signals"] = DarkPoolFetcher.compute_dark_pool_signals(
-                    dp_df.to_dict("records"), avg_daily_volume=avg_vol
+                dp_gen = DarkPoolSignalGenerator(store=store)
+                ctx["dark_pool_signals"] = dp_gen.compute(
+                    ticker, avg_daily_volume=avg_vol
                 )
 
+            # UW flow: split into recent (7d) and history for z-scores.
             uw_flow_df = store.load_uw_flow(ticker)
             if not uw_flow_df.empty:
+                from datetime import UTC, timedelta
+                from datetime import datetime as _dt
+
                 from sibyl.domains.equities.data.uw_flow_fetcher import UWFlowFetcher
 
+                _now = _dt.now(UTC)
+                _recent_cutoff = _now - timedelta(days=7)
+                _flow_sorted = uw_flow_df.sort_values("date")
+                _recent_flow = _flow_sorted[_flow_sorted["date"] >= _recent_cutoff]
+                _history_flow = _flow_sorted[_flow_sorted["date"] < _recent_cutoff]
+
                 ctx["uw_flow_signals"] = UWFlowFetcher.compute_flow_signals(
-                    uw_flow_df.to_dict("records")
+                    _recent_flow.to_dict("records"),
+                    history=_history_flow.to_dict("records") if not _history_flow.empty else None,
                 )
 
+            # UW congressional (no z-scores, lookback_days handles filtering)
             uw_cong_df = store.load_uw_congressional(ticker)
             if not uw_cong_df.empty:
                 from sibyl.domains.equities.data.uw_congressional_fetcher import (
@@ -229,14 +242,18 @@ class EquitiesDomainPlugin(DomainPlugin):
                     )
                 )
 
-            # Market-wide tide (same for all tickers on a given date)
+            # Market-wide tide: pass history for z-score computation.
             tide_df = store.load_uw_market_tide()
             if not tide_df.empty:
                 from sibyl.domains.equities.data.uw_flow_fetcher import UWFlowFetcher
 
-                latest_tide = tide_df.sort_values("date").iloc[-1].to_dict()
+                _tide_sorted = tide_df.sort_values("date")
+                latest_tide = _tide_sorted.iloc[-1].to_dict()
+                _tide_history = _tide_sorted.iloc[:-1].to_dict("records")
+
                 ctx["uw_market_tide_signals"] = UWFlowFetcher.compute_market_tide_signals(
-                    latest_tide
+                    latest_tide,
+                    history=_tide_history if len(_tide_history) >= 20 else None,
                 )
 
             price_targets_df = store.load_price_targets(ticker)

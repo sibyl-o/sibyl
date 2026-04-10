@@ -266,7 +266,7 @@ def classify_lee_ready(
     Returns:
         ``"buy"``, ``"sell"``, or ``"unknown"``.
     """
-    if nbbo_bid <= 0 or nbbo_ask <= 0 or nbbo_ask <= nbbo_bid:
+    if price <= 0 or nbbo_bid <= 0 or nbbo_ask <= 0 or nbbo_ask <= nbbo_bid:
         return "unknown"
 
     midpoint = (nbbo_bid + nbbo_ask) / 2.0

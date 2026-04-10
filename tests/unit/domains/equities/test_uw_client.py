@@ -108,9 +108,9 @@ class TestGet:
         )
 
     @pytest.mark.asyncio
-    async def test_get_requires_key(self, client_no_key):
-        with pytest.raises(ValueError, match="UNUSUAL_WHALES_API_KEY"):
-            await client_no_key.get("/darkpool/AAPL")
+    async def test_get_returns_empty_without_key(self, client_no_key):
+        result = await client_no_key.get("/darkpool/AAPL")
+        assert result == {}
 
     @pytest.mark.asyncio
     async def test_get_returns_empty_on_http_error(self, client):

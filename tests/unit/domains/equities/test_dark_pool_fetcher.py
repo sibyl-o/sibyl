@@ -188,12 +188,12 @@ class TestFetch:
         assert prints == []
 
     @pytest.mark.asyncio
-    async def test_lazy_client_init(self):
+    async def test_lazy_client_init_no_key_returns_empty(self):
         fetcher = DarkPoolFetcher(client=None)
-        # _ensure_client should create a client
-        with pytest.raises(ValueError, match="UNUSUAL_WHALES_API_KEY"):
-            # Will fail because no API key, but proves lazy init attempted
-            await fetcher.fetch("AAPL")
+        # Lazy init creates a client without a key; get() returns {}
+        # gracefully, so fetch() returns []
+        result = await fetcher.fetch("AAPL")
+        assert result == []
 
 
 # ------------------------------------------------------------------ #

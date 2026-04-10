@@ -103,7 +103,9 @@ class UnusualWhalesClient:
         Returns:
             Parsed JSON response as a dict, or empty dict on error.
         """
-        self.require_key()
+        if not self._api_key:
+            logger.warning("UW API key not configured; skipping %s", path)
+            return {}
         url = path if path.startswith("/") else f"/{path}"
 
         for attempt in range(_MAX_RETRIES + 1):
@@ -140,5 +142,6 @@ class UnusualWhalesClient:
         return {}
 
     async def close(self) -> None:
-        """Close the underlying HTTP client."""
-        await self._client.aclose()
+        """Close the underlying HTTP client. Safe to call multiple times."""
+        if not self._client.is_closed:
+            await self._client.aclose()
