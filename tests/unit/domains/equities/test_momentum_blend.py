@@ -39,7 +39,8 @@ class TestEquitiesMomentumBlend:
         n = 300
         close = np.linspace(100.0, 150.0, n)
         prices = pd.DataFrame({"close": close})
-        macro = {"vix": pd.DataFrame({"vix": [30.0]})}
+        # H9 FIX: Use "VIXCLS" key (FRED series ID), not "vix".
+        macro = {"VIXCLS": pd.DataFrame({"value": [30.0]})}
         features = extractor._momentum_blend_features(prices, macro)
         assert features["momentum_speed_regime"] == 2.0
 
@@ -48,7 +49,8 @@ class TestEquitiesMomentumBlend:
         n = 300
         close = np.linspace(100.0, 150.0, n)
         prices = pd.DataFrame({"close": close})
-        macro = {"vix": pd.DataFrame({"vix": [12.0]})}
+        # H9 FIX: Use "VIXCLS" key (FRED series ID), not "vix".
+        macro = {"VIXCLS": pd.DataFrame({"value": [12.0]})}
         features = extractor._momentum_blend_features(prices, macro)
         assert features["momentum_speed_regime"] == 0.0
 

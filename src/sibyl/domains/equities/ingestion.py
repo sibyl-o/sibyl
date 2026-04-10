@@ -543,11 +543,31 @@ class EquityIngestion:
                 row[sibyl_col] = entry.get("v")
 
         # Fill dividend_yield from metric snapshot (not in quarterly series)
+        # H19 FIX: Finnhub dividendYieldIndicatedAnnual is in percentage form
+        # (e.g., 2.5 for 2.5%). Normalize to decimal (0.025) for consistency
+        # with the rest of the fundamentals schema. Guard against already-decimal
+        # values (< 1.0) in case API format changes.
         if metric.get("dividendYieldIndicatedAnnual") is not None and by_date:
             most_recent = max(by_date.keys())
-            by_date[most_recent].setdefault(
-                "dividend_yield", metric["dividendYieldIndicatedAnnual"] / 100.0
-            )
+            raw_yield = float(metric["dividendYieldIndicatedAnnual"])
+            # If > 1.0, treat as percentage and convert to decimal
+            div_yield = raw_yield / 100.0 if raw_yield > 1.0 else raw_yield
+            by_date[most_recent].setdefault("dividend_yield", div_yield)
+
+        # H15 FIX: Add growth metrics from Finnhub metric snapshot.
+        # Finnhub provides YoY growth rates in the ``metric`` dict that the
+        # quarterly series does not include. Fill into most recent period.
+        _GROWTH_MAP = {
+            "revenue_growth_yoy": "revenueGrowthQuarterlyYoy",
+            "earnings_growth_yoy": "epsGrowthQuarterlyYoy",
+        }
+        if by_date:
+            most_recent_g = max(by_date.keys())
+            for sibyl_key, fh_key in _GROWTH_MAP.items():
+                val = metric.get(fh_key)
+                if val is not None:
+                    # Finnhub returns percentage (e.g., 15.0 for 15%) — convert to decimal
+                    by_date[most_recent_g].setdefault(sibyl_key, float(val) / 100.0)
 
         # Compute margin_expansion (operating margin QoQ change)
         sorted_dates = sorted(by_date.keys())
@@ -829,6 +849,14 @@ class EquityIngestion:
             try:
                 estimates = await fetcher.fetch_earnings_estimates(ticker)
                 if estimates:
+                    # H16 FIX: Sort estimates by date descending so that
+                    # _compute_eps_revision compares consecutive periods correctly
+                    # regardless of API response ordering.
+                    estimates = sorted(
+                        estimates,
+                        key=lambda e: e.get("date", ""),
+                        reverse=True,
+                    )
                     rows = [
                         {
                             "date": e.get("date", ""),
@@ -1298,6 +1326,9 @@ class EquityIngestion:
 
         Compares current estimate to the previous period's estimate for
         the same future quarter.
+
+        H16 FIX: Caller must sort estimates by date descending before calling.
+        This method assumes estimates[idx] is more recent than estimates[idx+1].
         """
         if idx + 1 >= len(estimates):
             return None

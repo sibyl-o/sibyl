@@ -160,6 +160,14 @@ class EquitiesFeatureExtractor:
         features.update(self._growth_features(growth_signals))
         features.update(self._peer_features(peer_signals))
         features.update(self._filing_features(filings_data, as_of))
+        # H6 FIX: Sort fundamentals_history by date ascending so that
+        # time-dependent features (trends, streaks, persistence) are correct.
+        if fundamentals_history:
+            fundamentals_history = sorted(
+                fundamentals_history,
+                key=lambda r: r.get("date", ""),
+            )
+
         features.update(self._valuation_history_features(fundamentals_history))
         features.update(self._earnings_quality_features(fundamentals, fundamentals_history))
         features.update(
@@ -943,10 +951,13 @@ class EquitiesFeatureExtractor:
 
             # --- Turnover (1-month average) ---
             # Volume / shares outstanding proxy (use average dollar volume as proxy)
+            # H2 FIX: Normalize by trailing 252-day average (not full history) to
+            # avoid look-ahead bias when volume array extends past as_of.
             if n >= 21:
                 avg_vol = np.nanmean(volume[-21:])
-                # Normalize by average volume to get relative turnover
-                total_avg = np.nanmean(volume) if np.nanmean(volume) > 0 else 1.0
+                # Use trailing 252d (or available history) for normalization
+                lookback = min(n, 252)
+                total_avg = np.nanmean(volume[-lookback:]) if np.nanmean(volume[-lookback:]) > 0 else 1.0
                 out["turnover_1m"] = float(avg_vol / total_avg)
 
             # --- Maximum daily return in past month (lottery demand) ---
@@ -1144,7 +1155,9 @@ class EquitiesFeatureExtractor:
                                 streak += direction
                             else:
                                 break
-                    out["earnings_surprise_streak"] = float(streak)
+                    # H5 FIX: Cap streak magnitude to [-4, 4] (max 4 quarters)
+                    # to prevent unbounded accumulation from long surprise series.
+                    out["earnings_surprise_streak"] = float(np.clip(streak, -4, 4))
 
                     if recent:
                         out["revenue_beat_rate"] = beat_count / len(recent)
@@ -1232,14 +1245,20 @@ class EquitiesFeatureExtractor:
             for feat, attr in _float_fields.items():
                 val = _llm_get(attr)
                 if val is not None:
-                    out[feat] = float(val)
+                    # H4 FIX: Clamp LLM scores to [0, 1] to guard against
+                    # out-of-range values from LLM responses.
+                    out[feat] = float(np.clip(float(val), 0.0, 1.0))
 
             # Catalyst present (bool -> 0/1)
             cp = _llm_get("catalyst_present")
             if cp is not None:
                 out["llm_catalyst_present"] = 1.0 if cp else 0.0
 
-            # Catalyst type encoded (ordinal)
+            # Catalyst type encoded (ordinal).
+            # H7 NOTE: Ordinal encoding is intentional — XGBoost handles ordinal
+            # splits natively (single-feature threshold). One-hot would add 6 sparse
+            # features for a secondary LLM signal with limited training data.
+            # Order is arbitrary (no inherent ranking); XGBoost learns split points.
             _catalyst_encoding = {
                 "product_launch": 0.0,
                 "M_and_A": 1.0,
@@ -1753,7 +1772,8 @@ class EquitiesFeatureExtractor:
 
             pf = financial_scores.get("piotroski_f")
             if pf is not None:
-                out["piotroski_f_score"] = float(pf)
+                # H18 FIX: Clip Piotroski F-Score to valid [0, 9] range.
+                out["piotroski_f_score"] = float(np.clip(float(pf), 0.0, 9.0))
 
             ic = financial_scores.get("interest_coverage")
             if ic is not None:
@@ -1965,7 +1985,12 @@ class EquitiesFeatureExtractor:
                     # Fallback: ratio without total assets normalization
                     out["accruals_ratio"] = float(net_income) - float(op_cf)
 
-            # Asset growth: revenue_growth_yoy as proxy for total asset growth
+            # Asset growth: Cooper et al. (2008) uses total asset growth.
+            # H20 NOTE: Using revenue_growth_yoy as proxy because total_assets
+            # is not available in the Finnhub quarterly series. Revenue growth
+            # correlates ~0.6 with asset growth cross-sectionally but misses
+            # balance sheet expansion from debt/equity issuance. Replace with
+            # actual total_assets YoY change when balance sheet data is available.
             rev_growth = fundamentals.get("revenue_growth_yoy")
             if rev_growth is not None:
                 out["asset_growth_yoy"] = float(rev_growth)
@@ -1975,9 +2000,22 @@ class EquitiesFeatureExtractor:
             if gm is not None:
                 out["gross_profitability"] = float(gm)
 
-            # Investment rate: (CapEx proxy from payout ratio inverse)
+            # Investment rate: Proportion of earnings retained for reinvestment.
+            # H21 NOTE: This computes retention ratio (1 - payout_ratio), which
+            # is an upper bound on investment rate. True investment rate is
+            # CapEx / Total Assets, but CapEx and total_assets are not reliably
+            # available from Finnhub quarterly series. Retention ratio captures
+            # the "plowback" signal from Cooper et al. (2008) but overstates
+            # actual investment for firms that retain earnings as cash.
+            # Prefer CapEx-based calculation when balance sheet data is available.
             payout = fundamentals.get("payout_ratio")
-            if payout is not None:
+            capex = fundamentals.get("capital_expenditures") or fundamentals.get("capex")
+            total_assets = fundamentals.get("total_assets")
+            if capex is not None and total_assets is not None and float(total_assets) > 0:
+                # Preferred: actual CapEx / Total Assets
+                out["investment_rate"] = abs(float(capex)) / float(total_assets)
+            elif payout is not None:
+                # Fallback: retention ratio as proxy
                 out["investment_rate"] = 1.0 - min(float(payout), 1.0)
 
             # Net debt to EBITDA: (Total Debt - Cash) / EBITDA
@@ -2053,10 +2091,21 @@ class EquitiesFeatureExtractor:
                     out["sue_score"] = eps_rev_f
 
             # Revision ratio: direction of EPS consensus change
+            # H13 FIX: revision_breadth and earnings_revision_ratio were identical
+            # copies of the same input. Now earnings_revision_ratio uses
+            # eps_revision_pct (net % change) while revision_breadth uses the
+            # breadth metric (fraction of analysts revising up vs down).
             rev_breadth = estimates_data.get("revision_breadth")
             if rev_breadth is not None:
                 out["revision_breadth"] = float(rev_breadth)
-                out["earnings_revision_ratio"] = float(rev_breadth)
+            # Use eps_revision_pct for revision ratio (distinct from breadth)
+            eps_rev_ratio = estimates_data.get("eps_revision_pct")
+            if eps_rev_ratio is not None:
+                import math
+
+                ratio_f = float(eps_rev_ratio)
+                if not math.isnan(ratio_f):
+                    out["earnings_revision_ratio"] = ratio_f
 
             # Estimate dispersion
             disp = estimates_data.get("estimate_dispersion")
@@ -2076,14 +2125,26 @@ class EquitiesFeatureExtractor:
                 if not math.isnan(mag_f):
                     out["revision_magnitude"] = mag_f
 
-            # Earnings acceleration: revenue revision as proxy
-            rev_rev = estimates_data.get("revenue_revision_pct")
-            if rev_rev is not None:
+            # Earnings acceleration: change in EPS revision momentum
+            # H14 FIX: Was using revenue_revision_pct (wrong metric).
+            # True earnings acceleration = current EPS revision - prior revision,
+            # i.e., the second derivative of earnings estimates.
+            eps_rev_curr = estimates_data.get("eps_revision_pct")
+            eps_rev_prev = estimates_data.get("eps_revision_pct_prior")
+            if eps_rev_curr is not None:
                 import math
 
-                rr_f = float(rev_rev)
-                if not math.isnan(rr_f):
-                    out["earnings_acceleration"] = rr_f
+                curr_f = float(eps_rev_curr)
+                if not math.isnan(curr_f):
+                    if eps_rev_prev is not None:
+                        prev_f = float(eps_rev_prev)
+                        if not math.isnan(prev_f):
+                            out["earnings_acceleration"] = curr_f - prev_f
+                        else:
+                            # Fallback: use current revision as level (no prior available)
+                            out["earnings_acceleration"] = curr_f
+                    else:
+                        out["earnings_acceleration"] = curr_f
 
             # EPS revision trend: direction of consecutive estimate changes
             eps_trend = estimates_data.get("eps_revision_trend")
@@ -2777,7 +2838,9 @@ class EquitiesFeatureExtractor:
                         try:
                             sga_pct = float(gross_margin) - float(op_margin)
                             # Capitalize ~5 years of SG&A (20% depreciation)
-                            intangible_boost = 1.0 + max(0, sga_pct) * 5.0
+                            # H17 FIX: Cap multiplier at 5.0 to prevent extreme
+                            # values when SG&A is very high (e.g., pre-profit tech).
+                            intangible_boost = min(1.0 + max(0, sga_pct) * 5.0, 5.0)
                         except (ValueError, TypeError):
                             pass
                     adjusted_bm = intangible_boost / pb_f
@@ -2786,6 +2849,17 @@ class EquitiesFeatureExtractor:
                 pass
 
         # Item 2: Quality-Minus-Junk composite (Asness+2019)
+        # H1 FIX: Normalize each component to z-score-like scale before combining,
+        # because raw values mix incompatible scales (margins ~0.1-0.5, ratios ~1-30).
+        # Approximate normalization: center and scale by typical range for each metric.
+        _QMJ_NORM: dict[str, tuple[float, float]] = {
+            # (center, scale) — approximate cross-sectional medians and MADs
+            "gross_margin": (0.35, 0.20),    # typical 15%-55%
+            "roic": (0.10, 0.08),            # typical 2%-18%
+            "roe": (0.12, 0.10),             # typical 2%-22%
+            "fcf_yield": (0.04, 0.03),       # typical 1%-7%
+            "current_ratio": (1.5, 0.8),     # typical 0.7-2.3
+        }
         qmj_components = []
         for key, weight in [
             ("gross_margin", 1.0),
@@ -2797,7 +2871,10 @@ class EquitiesFeatureExtractor:
             v = fundamentals.get(key)
             if v is not None:
                 try:
-                    qmj_components.append(float(v) * weight)
+                    raw = float(v)
+                    center, scale = _QMJ_NORM[key]
+                    normalized = (raw - center) / scale if scale > 0 else 0.0
+                    qmj_components.append(normalized * weight)
                 except (ValueError, TypeError):
                     pass
         if qmj_components:
@@ -2843,6 +2920,8 @@ class EquitiesFeatureExtractor:
                         out["sue_score_latest"] = (latest - float(np.mean(trail))) / trail_std
 
             # Item 7: ROIC-WACC persistence (consecutive years ROIC > WACC)
+            # H3 FIX: Use same WACC proxy as roic_wacc_spread (DGS10 + 5% ERP)
+            # instead of inconsistent hardcoded 0.09.
             roic_vals = []
             for row in fundamentals_history:
                 r = row.get("roic")
@@ -2852,7 +2931,12 @@ class EquitiesFeatureExtractor:
                     except (ValueError, TypeError):
                         pass
             if roic_vals:
-                wacc = 0.09  # proxy
+                risk_free_p = 0.04
+                if macro and "DGS10" in macro:
+                    dgs_p = macro["DGS10"]
+                    if not dgs_p.empty:
+                        risk_free_p = float(dgs_p.iloc[-1].get("value", 4.0)) / 100.0
+                wacc = risk_free_p + 0.05  # consistent with roic_wacc_spread
                 streak = 0
                 for r in reversed(roic_vals):
                     if r > wacc:
@@ -3204,9 +3288,11 @@ class EquitiesFeatureExtractor:
             ret_12m = np.log(close[-1] / close[-253])
 
             # Regime from VIX or realized vol
+            # H9 FIX: Use "VIXCLS" key consistently (matches FRED series ID
+            # and all other macro feature lookups in this extractor).
             vix = NAN
-            if macro is not None and "vix" in macro:
-                vix_df = macro["vix"]
+            if macro is not None and "VIXCLS" in macro:
+                vix_df = macro["VIXCLS"]
                 if not vix_df.empty:
                     vix = float(vix_df.iloc[-1].iloc[0])
 

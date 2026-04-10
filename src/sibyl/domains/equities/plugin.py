@@ -315,6 +315,11 @@ class EquitiesDomainPlugin(DomainPlugin):
                 macro["yield_curve_momentum"] = y10_chg - y2_chg
 
             # Sector proxies (match R fallback: train_equities_bayesian.R:254-256)
+            # H8 NOTE: These are crude VIX/credit-derived proxies, NOT actual
+            # sector breadth/momentum data. They serve as fallback features when
+            # sector ETF data is unavailable. VIX→momentum is inverse-linear,
+            # VIX→breadth is a step function. Replace with real sector data
+            # (e.g., % of S&P 500 stocks above 200-DMA) when available.
             if "vix" in macro:
                 macro.setdefault("sector_momentum", -macro["vix"] / 10.0)
                 macro.setdefault("market_breadth", 0.7 if macro["vix"] < 20 else 0.3)

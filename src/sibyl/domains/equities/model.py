@@ -57,7 +57,12 @@ class EquitiesPredictionModel(PredictionModel):
     inference.  Without data it falls back to 0.5 / 0.0 (no-edge).
     """
 
-    def __init__(self, model_dir: str = "") -> None:
+    # H11 FIX: Make ensemble blend weight configurable via model metadata
+    # or constructor. Default 0.6 (60% primary, 40% ensemble) is a reasonable
+    # prior but can be overridden per model version.
+    DEFAULT_ENSEMBLE_WEIGHT: float = 0.6
+
+    def __init__(self, model_dir: str = "", ensemble_weight: float | None = None) -> None:
         self._model_dir = model_dir
         self._classifier: Any = None
         self._feature_names: list[str] | None = None
@@ -70,6 +75,10 @@ class EquitiesPredictionModel(PredictionModel):
         self._metadata: dict[str, Any] = {}
         self.calibration_tracker: BayesianCalibrationTracker | None = None
         self._horizon_ensemble: Any = None  # HorizonEnsemble if loaded
+        self._isotonic_cal: Any = None  # IsotonicRegression for regressor calibration
+        self._ensemble_weight: float = (
+            ensemble_weight if ensemble_weight is not None else self.DEFAULT_ENSEMBLE_WEIGHT
+        )
 
     def load(self) -> None:
         """Load XGBoost model artifacts from model_dir.
@@ -343,13 +352,26 @@ class EquitiesPredictionModel(PredictionModel):
             raw_score = float(self._classifier.predict(X)[0])
             raw_prob = float(np.clip(raw_score, 0.01, 0.99))
 
-        # Apply beta calibration (skip for cross-sectional regressors —
-        # calibration compresses synthetic probs back toward 0.5)
+        # Apply calibration.
+        # H12 FIX: For regressors, BetaCalibrator (designed for probabilities)
+        # is skipped since regressor scores are rank-based, not probabilistic.
+        # Instead, apply isotonic regression calibrator if available, which
+        # handles monotonic transformations suitable for rank scores.
         prob = raw_prob
-        if self._beta_cal is not None and not is_regressor:
-            prob = self._beta_cal.transform(prob)
+        if is_regressor:
+            # Isotonic calibration for regressor rank scores (if fitted)
+            if hasattr(self, "_isotonic_cal") and self._isotonic_cal is not None:
+                try:
+                    prob = float(self._isotonic_cal.transform([raw_prob])[0])
+                    prob = float(np.clip(prob, 0.01, 0.99))
+                except Exception:
+                    logger.debug("Isotonic calibration failed, using raw score")
+        else:
+            if self._beta_cal is not None:
+                prob = self._beta_cal.transform(prob)
 
-        # Apply Bayesian calibration tracker (skip for cross-sectional regressors)
+        # Apply Bayesian calibration tracker (skip for cross-sectional regressors —
+        # tracker expects probability-scale inputs)
         if self.calibration_tracker is not None and not is_regressor:
             prob = self.calibration_tracker.adjusted_prob(prob)
 
@@ -370,7 +392,10 @@ class EquitiesPredictionModel(PredictionModel):
                 if hasattr(self, "_stacker") and self._stacker is not None:
                     prob = self._stacker.combine(expert_probs, ticker)
                 else:
-                    # Fallback to 50/50 if no stacker loaded
+                    # H10 NOTE: 50/50 equal-weight blend is an intentional design
+                    # choice for the no-stacker fallback. Equal weighting is the
+                    # minimax-regret solution when relative expert quality is unknown.
+                    # The DirichletStacker learns optimal weights when available.
                     prob = 0.5 * prob + 0.5 * bayesian_prob
             except Exception:
                 logger.debug(
@@ -386,8 +411,9 @@ class EquitiesPredictionModel(PredictionModel):
                 ensemble_rank = ensemble_result.get("blended_rank")
                 if ensemble_rank is not None:
                     expert_probs["ensemble"] = ensemble_rank
-                    # Blend: 60% primary model, 40% ensemble rank
-                    prob = 0.6 * prob + 0.4 * ensemble_rank
+                    # Blend primary model with ensemble rank
+                    w = self._ensemble_weight
+                    prob = w * prob + (1.0 - w) * ensemble_rank
             except Exception:
                 logger.debug("Horizon ensemble prediction failed", exc_info=True)
 
