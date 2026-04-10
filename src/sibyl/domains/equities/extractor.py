@@ -1182,7 +1182,9 @@ class EquitiesFeatureExtractor:
                 "earnings_growth_yoy": "earnings_growth_yoy",
                 "debt_to_equity": "debt_to_equity",
                 "current_ratio": "current_ratio",
-                "fcf_yield": "fcf_per_share",  # C2: renamed from fcf_yield; actual yield computed below
+                # C2: fcf_yield comes from key_metrics (actual yield) when available,
+                # otherwise falls back to fcf_per_share from quarterly ratios.
+                "fcf_yield": "fcf_yield",  # key_metrics freeCashFlowYield (actual yield)
                 "dividend_yield": "dividend_yield",
                 "payout_ratio": "payout_ratio",
                 "revenue_per_share": "revenue_per_share",

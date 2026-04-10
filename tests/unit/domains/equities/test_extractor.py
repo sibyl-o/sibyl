@@ -1044,7 +1044,7 @@ class TestFundamentalSnakeCaseKeys:
             "earnings_growth_yoy": 0.12,
             "debt_to_equity": 1.1,
             "current_ratio": 1.4,
-            "fcf_per_share": 0.04,  # C2: renamed from fcf_yield
+            "fcf_yield": 0.04,  # actual yield from key_metrics; fcf_per_share is raw per-share
             "dividend_yield": 0.006,
             "payout_ratio": 0.15,
             "revenue_per_share": 24.5,

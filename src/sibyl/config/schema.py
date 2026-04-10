@@ -135,6 +135,7 @@ class DirectionalStrategyConfig:
     use_meta_labeling: bool = True
     min_meta_prob: float = 0.40
     prediction_cache_seconds: int = 300
+    prediction_cache_max_entries: int = 500  # H2: LRU eviction threshold
     cooldown_seconds: int = 60
     # Exit signal parameters
     exit_edge_cents: int = 0  # Close when edge drops to this (0 = no edge left)
@@ -659,6 +660,15 @@ class AlpacaExchangeConfig:
 
 
 @dataclass
+class PublicExchangeConfig:
+    """Public.com exchange connection settings."""
+
+    api_secret: str = ""
+    account_id: str = ""
+    validity_minutes: int = 15
+
+
+@dataclass
 class EventBusConfig:
     """PostgreSQL event bus configuration (maps to [event_bus] in TOML)."""
 
@@ -702,6 +712,7 @@ class SibylConfig:
     exchange_kraken: KrakenExchangeConfig = field(default_factory=KrakenExchangeConfig)
     exchange_ibkr: IBKRExchangeConfig = field(default_factory=IBKRExchangeConfig)
     exchange_alpaca: AlpacaExchangeConfig = field(default_factory=AlpacaExchangeConfig)
+    exchange_public: PublicExchangeConfig = field(default_factory=PublicExchangeConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
     strategies: StrategyConfigs = field(default_factory=StrategyConfigs)
     monitoring: MonitoringConfig = field(default_factory=MonitoringConfig)
