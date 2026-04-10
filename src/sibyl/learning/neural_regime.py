@@ -208,7 +208,7 @@ class NeuralRegimeDetector:
                 "_label_convention": "ascending_by_mean_return",
             }
         except Exception:
-            logger.debug("NeuralRegimeDetector.predict() failed", exc_info=True)
+            logger.warning("NeuralRegimeDetector.predict() failed", exc_info=True)
             return nan_result
 
     def predict_from_prices(self, prices: np.ndarray) -> dict[str, float]:

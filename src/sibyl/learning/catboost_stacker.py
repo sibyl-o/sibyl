@@ -280,6 +280,17 @@ class CatBoostMetaStacker:
             self._settlement_cache.features.append(meta_features)
             self._settlement_cache.labels.append(int(outcome))
 
+            # Bound cache to prevent unbounded growth if retrain keeps failing.
+            # 10x retrain threshold gives plenty of data while capping memory.
+            _MAX_CACHE = self._settlement_cache.retrain_threshold * 10
+            if len(self._settlement_cache.labels) > _MAX_CACHE:
+                self._settlement_cache.features = self._settlement_cache.features[-_MAX_CACHE:]
+                self._settlement_cache.labels = self._settlement_cache.labels[-_MAX_CACHE:]
+                logger.warning(
+                    "CatBoostMetaStacker settlement cache capped at %d entries",
+                    _MAX_CACHE,
+                )
+
             if len(self._settlement_cache.labels) >= self._settlement_cache.retrain_threshold:
                 self.retrain()
 

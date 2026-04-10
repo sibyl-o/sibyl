@@ -455,7 +455,13 @@ class TransformerXLExpert:
         self._net.eval()
         x_all = torch.nan_to_num(torch.from_numpy(X_seq.astype(np.float32)), nan=0.0)
 
-        # Process in sequential batches to thread memory across segments
+        # Process in sequential batches to thread memory across segments.
+        # Memory state (hidden/cell for recurrent layers) is passed between
+        # batches to maintain temporal continuity. This is critical for
+        # TransformerXL-style models that use segment-level recurrence.
+        # Note: memory is NOT transferred across separate predict() calls —
+        # each call starts fresh. This is by design: predictions should be
+        # independent given the input sequence.
         dataset = TensorDataset(x_all)
         # shuffle=False preserves sequence order for recurrence
         loader = DataLoader(dataset, batch_size=self.config.batch_size, shuffle=False)

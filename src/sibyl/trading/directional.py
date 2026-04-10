@@ -557,6 +557,10 @@ class DirectionalStrategy(TradingStrategy):
         cycle, allowing over-allocation to a single group across cycles.
         """
         self._group_kelly_used.clear()
+        # L2: Sentiment cache is cleared per-cycle (not per-contract). Within a
+        # single cycle, contracts in the same correlation group share sentiment
+        # lookups. This is intentional: sentiment fetches are expensive (API
+        # calls) and sentiment doesn't change within a single poll cycle.
         self._sentiment_cache.clear()
         # Seed from existing positions
         if positions:
@@ -969,6 +973,8 @@ class DirectionalStrategy(TradingStrategy):
                     prediction.confidence,
                     boost_factor=self._config.settlement_edge_boost,
                 )
+                # M1: Cap boost at 2.0 to prevent unbounded edge multiplication
+                boost = min(boost, 2.0)
                 if boost > 1.0:
                     pre_boost = options_adjusted_edge
                     options_adjusted_edge = round(options_adjusted_edge * boost)
@@ -1202,7 +1208,13 @@ class DirectionalStrategy(TradingStrategy):
         else:
             threshold = self._config.exit_edge_cents
 
-        # Partial exit: when edge is eroding but not yet at full-exit level
+        # Partial exit: when edge is eroding but not yet at full-exit level.
+        # M3: Note — check-then-act on held_pos.quantity is not atomic: the
+        # position could change between the read here and the eventual order
+        # submission. This is acceptable because: (a) LiveTrader processes
+        # contracts sequentially per cycle, (b) the risk manager re-validates
+        # quantity before execution, and (c) worst case is a rejected order,
+        # not a safety violation.
         if (
             self._config.partial_exit_enabled
             and held_pos.quantity > 1
@@ -1892,8 +1904,12 @@ class DirectionalStrategy(TradingStrategy):
                     prob_lower = new_lower
                     prob_upper = new_upper
                 else:
-                    # Intervals don't overlap — use conformal (typically more
-                    # calibrated on recent data)
+                    # M2: Intervals don't overlap — use conformal (typically more
+                    # calibrated on recent data via ACI updates). The alternative
+                    # would be union, but that produces uninformatively wide
+                    # intervals. Discarding Venn-ABERS here is intentional:
+                    # conformal intervals are adaptively recalibrated on
+                    # settlements, while Venn-ABERS are static from training.
                     prob_lower = conformal_lower
                     prob_upper = conformal_upper
             else:
@@ -2032,6 +2048,11 @@ class DirectionalStrategy(TradingStrategy):
             effective_bankroll_cents = round(
                 self._live_bankroll_cents * domain_weight,
             )
+
+        # M4: Guard against zero/negative bankroll — allocation weight could
+        # theoretically reduce bankroll to 0. Minimum $1 prevents division
+        # by zero and ensures we never size trades against a zero bankroll.
+        effective_bankroll_cents = max(effective_bankroll_cents, 100)
 
         bankroll_dollars = effective_bankroll_cents / 100.0
         dollars_to_risk = kelly_capped * bankroll_dollars

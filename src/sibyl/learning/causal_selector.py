@@ -294,13 +294,27 @@ class CausalFeatureSelector:
         # Combine into a single data matrix (features + target as last col)
         data = np.column_stack([X.values.astype(float), y.values.astype(float)])
 
-        # Handle constant columns: set to small noise to avoid singular cov
+        # Handle constant columns: filter them out (constant features provide
+        # no causal information and cause singular covariance matrices).
+        constant_cols = set()
         for col in range(data.shape[1]):
             if np.std(data[:, col]) < 1e-15:
-                logger.warning(
-                    "Variable %s is constant — CI tests will be unreliable",
-                    all_names[col],
-                )
+                if col < len(feature_names):
+                    logger.warning(
+                        "Variable %s is constant — removing from causal analysis",
+                        all_names[col],
+                    )
+                    constant_cols.add(col)
+                # Don't remove the target column (last column)
+
+        constant_feature_names: list[str] = []
+        if constant_cols:
+            constant_feature_names = [all_names[c] for c in sorted(constant_cols)]
+            keep_cols = [c for c in range(data.shape[1]) if c not in constant_cols]
+            data = data[:, keep_cols]
+            all_names = [all_names[c] for c in keep_cols]
+            feature_names = [n for n in feature_names if n in all_names]
+            n_vars = len(all_names)
 
         # --- Phase 1: Skeleton discovery ---
         adj, sep_sets, p_values = self._discover_skeleton(data, n_vars, all_names)
@@ -329,6 +343,9 @@ class CausalFeatureSelector:
                 causal_features.append(name)
             else:
                 spurious_features.append(name)
+
+        # Constant features removed earlier are always spurious
+        spurious_features.extend(constant_feature_names)
 
         # Build edge list
         dag_edges: list[tuple[str, str]] = []
@@ -411,7 +428,11 @@ class CausalFeatureSelector:
                     p = fisher_z_test(rho, n_samples, len(cond_list))
 
                     key = (all_names[i], all_names[j])
-                    # Store the minimum p-value (strongest independence signal)
+                    # Store the MAXIMUM p-value (strongest independence evidence).
+                    # In the PC algorithm, we remove an edge when ANY conditioning
+                    # set yields p > alpha (CI detected). The max p-value
+                    # represents the strongest evidence for conditional independence
+                    # found across all conditioning sets tested for this edge.
                     if key not in p_values or p > p_values[key]:
                         p_values[key] = p
 
@@ -429,10 +450,7 @@ class CausalFeatureSelector:
                             [all_names[k] for k in cond_list],
                             p,
                         )
-                        break
-
-                    if found_independent:
-                        break
+                        break  # CI found — no need to test more conditioning sets
 
         return adj, sep_sets, p_values
 

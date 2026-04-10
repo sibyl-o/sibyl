@@ -144,13 +144,17 @@ class PredictionQualityGate:
         if self.config.enforce_dead_zone:
             checks_run += 1
             prob = prediction.get("probability")
-            if prob is not None:
-                if self.config.dead_zone_lower < prob < self.config.dead_zone_upper:
-                    checks_failed += 1
-                    reasons.append(f"probability_dead_zone: {prob:.4f}")
-                    details["dead_zone"] = "BLOCKED"
-                else:
-                    details["dead_zone"] = "OK"
+            # L5: Guard against None probability — treat missing prob as a block
+            if prob is None:
+                checks_failed += 1
+                reasons.append("probability_missing: None")
+                details["dead_zone"] = "BLOCKED"
+            elif self.config.dead_zone_lower < prob < self.config.dead_zone_upper:
+                checks_failed += 1
+                reasons.append(f"probability_dead_zone: {prob:.4f}")
+                details["dead_zone"] = "BLOCKED"
+            else:
+                details["dead_zone"] = "OK"
 
         # Check 4: Expert failure ratio
         expert_failures = prediction.get("expert_failures", 0)

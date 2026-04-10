@@ -179,8 +179,16 @@ class SplitConformalPredictor:
         if abs(score - 1.0) <= self._quantile:
             result.add(1)
 
-        # If empty (shouldn't happen with proper calibration), return both
+        # If empty (shouldn't happen with proper calibration), return both.
+        # This fallback fires when the score is too far from both 0 and 1,
+        # indicating severe miscalibration or an adversarial input.
         if not result:
+            logger.warning(
+                "Conformal predict_set: empty set (score=%.4f, quantile=%.4f) — "
+                "falling back to {0, 1}",
+                score,
+                self._quantile,
+            )
             result = {0, 1}
 
         return result
@@ -351,14 +359,20 @@ class AdaptiveConformalPredictor:
         self._n_updates += 1
         self._n_errors += err
 
-        # Also update residuals with new observation (sliding calibration)
+        # Also update residuals with new observation (sliding calibration).
+        # Uses deque-style append+trim to avoid np.append fragmentation.
         assert self._residuals is not None
         new_residual = abs(score - label)
-        self._residuals = np.append(self._residuals, new_residual)
-        # Bound residuals to prevent unbounded memory growth (keep last 10K)
         _MAX_RESIDUALS = 10_000
-        if len(self._residuals) > _MAX_RESIDUALS:
-            self._residuals = self._residuals[-_MAX_RESIDUALS:]
+        if len(self._residuals) >= _MAX_RESIDUALS:
+            # Drop oldest, append newest — single allocation
+            self._residuals = np.concatenate(
+                [self._residuals[1:], [new_residual]]
+            )
+        else:
+            self._residuals = np.concatenate(
+                [self._residuals, [new_residual]]
+            )
 
     def on_settlement(self, event: Any) -> None:
         """SettlementBus subscriber protocol.
@@ -372,7 +386,9 @@ class AdaptiveConformalPredictor:
         if predicted_prob is None or outcome is None:
             return
 
-        self.update(float(predicted_prob), int(outcome))
+        # Clip probability to valid [0, 1] range before passing to update
+        prob = max(0.0, min(1.0, float(predicted_prob)))
+        self.update(prob, int(outcome))
 
     # -- Persistence ------------------------------------------------------
 

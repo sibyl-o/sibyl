@@ -207,11 +207,31 @@ class BayesianExpert:
     # -- Internal helpers -------------------------------------------------------
 
     def _build_feature_vector(self, features: dict[str, float]) -> np.ndarray:
-        """Build 1-D feature vector from dict, ordered by model feature names."""
-        return np.array(
+        """Build 1-D feature vector from dict, ordered by model feature names.
+
+        Missing features default to 0.0 (neutral contribution to logit).
+        When features are standardized, 0.0 = population mean, which is the
+        most conservative assumption for missing data. A NaN default would
+        propagate through the dot product and produce NaN predictions.
+
+        Note: predict_single uses model feature names, not the feature_names
+        param (which is documented as potentially being a superset). The model
+        uses its own trained feature ordering.
+        """
+        vec = np.array(
             [features.get(f, 0.0) for f in self._feature_names],
             dtype=np.float64,
         )
+        # Warn (once per call) if features are missing — 0.0 is used but may
+        # not be the correct imputation for unstandardized features.
+        n_missing = sum(1 for f in self._feature_names if f not in features)
+        if n_missing > 0:
+            logger.debug(
+                "BayesianExpert: %d/%d features missing, using 0.0 default",
+                n_missing,
+                len(self._feature_names),
+            )
+        return vec
 
     def _compute_logits(
         self, X: np.ndarray, features: dict[str, float] | None = None

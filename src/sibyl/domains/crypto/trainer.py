@@ -239,7 +239,9 @@ class CryptoModelTrainer:
         # - val_cal_calibrate: calibrator fitting (Platt, Beta, VA, Dirichlet)
         # This prevents double-dipping: calibrators never see data the pruned
         # model was evaluated against during feature selection.
-        val_sorted = val_df.sort_values("as_of")
+        # L2: Sort by (as_of, contract_id) to make iloc splits deterministic
+        # when multiple rows share the same as_of timestamp.
+        val_sorted = val_df.sort_values(["as_of", "contract_id"] if "contract_id" in val_df.columns else ["as_of"])
         val_es_cutoff = int(len(val_sorted) * 0.6)
         val_cal_prune_cutoff = val_es_cutoff + int(len(val_sorted) * 0.28)
         val_es_df = val_sorted.iloc[:val_es_cutoff]
@@ -294,7 +296,14 @@ class CryptoModelTrainer:
                 sum(1 for v in availability.values() if v["tier"] == "rare"),
             )
 
-        # Pre-filter features with <5% availability before Boruta/selection
+        # M9: Pre-filter features with <5% availability before Boruta/selection.
+        # Trade-off: some tail-risk features (e.g., liquidation cascades, flash
+        # crash indicators) are rare by nature and may be removed. This is
+        # acceptable because: (a) <5% availability means the feature is NaN for
+        # >95% of training samples, making it unreliable for XGBoost splits,
+        # (b) tail-risk signals that fire rarely produce insufficient training
+        # data for the model to learn robust patterns, and (c) the --nan-filter
+        # flag makes this opt-in.
         if nan_filter and availability:
             pre_filter_count = len(feature_cols)
             feature_cols = [
@@ -403,8 +412,6 @@ class CryptoModelTrainer:
             X_val_cal_prune = val_cal_prune_df[feature_cols].values
             X_val_cal = val_cal_calibrate_df[feature_cols].values
             y_val_cal = val_cal_calibrate_df["label"].values
-            _hl = decay_halflife_days or _DECAY_HALFLIFE_DAYS
-            weights = self._compute_weights(train_df["as_of"], halflife=_hl)
 
             logger.info(
                 "Target mode: directional — dropped %d contract features: %s, "
@@ -418,7 +425,9 @@ class CryptoModelTrainer:
         elif target_mode != "outcome":
             logger.warning("Unknown target_mode=%r, using 'outcome'", target_mode)
 
-        # Sample weights: exponential decay
+        # L1: Sample weights: exponential decay (computed once, not duplicated
+        # inside the directional block above — the old code computed weights
+        # twice for directional mode).
         halflife = decay_halflife_days or _DECAY_HALFLIFE_DAYS
         weights = self._compute_weights(train_df["as_of"], halflife=halflife)
 
@@ -437,9 +446,13 @@ class CryptoModelTrainer:
                             label_start.astype(np.int64),
                             label_end.astype(np.int64),
                         )
+                        # M8: Clip uniqueness to [0.1, 3.0] to prevent extreme
+                        # weight disparities — near-zero weights effectively
+                        # drop samples, and very large weights cause overfitting.
+                        uniqueness = np.clip(uniqueness, 0.1, 3.0)
                         weights = weights * uniqueness
                         logger.info(
-                            "Sample uniqueness: mean=%.3f, min=%.3f, max=%.3f",
+                            "Sample uniqueness (clipped [0.1, 3.0]): mean=%.3f, min=%.3f, max=%.3f",
                             float(uniqueness.mean()),
                             float(uniqueness.min()),
                             float(uniqueness.max()),
@@ -529,7 +542,11 @@ class CryptoModelTrainer:
                     X_syn, y_syn = gan.generate(n_augment)
                     X_train = np.vstack([X_train, X_syn])
                     y_train = np.concatenate([y_train, y_syn])
-                    # Extend weights: synthetic samples get median weight
+                    # M7: Extend weights: synthetic samples get median weight.
+                    # Median (not mean) is used to avoid bias from extreme decay
+                    # weights. Synthetic tail samples are assigned typical
+                    # importance — they augment tail representation without
+                    # dominating or being suppressed by the time-decay weighting.
                     syn_weight = float(np.median(weights))
                     weights = np.concatenate([weights, np.full(n_augment, syn_weight)])
                     logger.info(

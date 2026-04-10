@@ -241,7 +241,12 @@ class CryptoBacktester:
             X_test = test_df[feature_cols].values
             y_test = test_df["label"].values
 
-            # Train model for this window
+            # M11: Train model for this window. Note: walk-forward backtest
+            # uses simplified hyperparams (fixed n_estimators=200, max_depth=5)
+            # compared to the trainer's Optuna/grid search results. This is
+            # intentional: backtests measure strategy-level performance, not
+            # model-level optimality. Using simpler params avoids overfitting
+            # the backtest to specific hyperparameter regimes.
             _testing = os.environ.get("SIBYL_TEST_MODE", "").lower() in ("1", "true")
             model = xgb.XGBClassifier(
                 n_estimators=10 if _testing else 200,
@@ -576,9 +581,16 @@ class CryptoBacktester:
 
 
 def _add_months(dt: datetime, months: int) -> datetime:
-    """Add months to a datetime, handling year rollover."""
+    """Add months to a datetime, handling year rollover.
+
+    L3: Uses min(dt.day, 28) to avoid invalid dates when adding months
+    to dates like Jan 31 (which would otherwise produce Feb 31). This
+    means all dates are clamped to the 28th, losing 1-3 days for
+    months with 29-31 days. This is acceptable for monthly walk-forward
+    windows where the exact day boundary doesn't affect results.
+    """
     month = dt.month + months
     year = dt.year + (month - 1) // 12
     month = (month - 1) % 12 + 1
-    day = min(dt.day, 28)  # Safe day
+    day = min(dt.day, 28)  # Safe day — see docstring
     return datetime(year, month, day, tzinfo=UTC)

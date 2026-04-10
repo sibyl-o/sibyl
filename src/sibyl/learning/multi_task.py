@@ -387,6 +387,20 @@ class MultiTaskModel:
                     loss_str,
                 )
 
+            # Validation: detect divergence (loss > 10x initial) and warn.
+            # Tensors are CPU → GPU per batch (documented design choice: avoids
+            # pinning large datasets to GPU memory when domains vary in size).
+            if epoch > 0:
+                for d in domain_data:
+                    if loss_histories[d][0] > 0 and loss_histories[d][-1] > 10 * loss_histories[d][0]:
+                        logger.warning(
+                            "MultiTask domain '%s' loss diverging: %.4f → %.4f (epoch %d)",
+                            d,
+                            loss_histories[d][0],
+                            loss_histories[d][-1],
+                            epoch + 1,
+                        )
+
         self._fitted = True
         return loss_histories
 
@@ -417,6 +431,14 @@ class MultiTaskModel:
         self._network.eval()
 
         X_arr = np.asarray(X, dtype=np.float32)
+        # Input dimension validation
+        expected_dim = self._domain_dims[domain]
+        if X_arr.ndim == 1:
+            X_arr = X_arr.reshape(1, -1)
+        if X_arr.shape[1] != expected_dim:
+            raise ValueError(
+                f"Domain '{domain}' expects {expected_dim} features, got {X_arr.shape[1]}"
+            )
         X_arr = np.nan_to_num(X_arr, nan=0.0)
         X_t = torch.from_numpy(X_arr).to(device)
         with torch.no_grad():

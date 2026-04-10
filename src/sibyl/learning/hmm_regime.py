@@ -71,15 +71,26 @@ class HMMRegimeDetector:
         if len(prices) < 60:
             raise ValueError(f"Need at least 60 price observations, got {len(prices)}")
 
+        # Guard against zero/negative prices which would produce NaN/inf log returns
+        prices = np.asarray(prices, dtype=np.float64)
+        if np.any(prices <= 0):
+            raise ValueError("Prices must be strictly positive for log returns")
+
         # Compute features: log returns + 7d rolling vol
         log_returns = np.diff(np.log(prices))
-        # Rolling 7d vol (annualized)
-        rolling_vol = np.array(
-            [
-                np.std(log_returns[max(0, i - 6) : i + 1]) * np.sqrt(365)
-                for i in range(len(log_returns))
-            ]
-        )
+        # Rolling 7d vol (annualized) — vectorized via stride_tricks
+        _window = 7
+        n = len(log_returns)
+        rolling_vol = np.empty(n)
+        # Warmup period: use expanding window
+        for i in range(_window - 1):
+            rolling_vol[i] = np.std(log_returns[: i + 1]) * np.sqrt(365)
+        # Steady state: fixed window via vectorized computation
+        if n >= _window:
+            from numpy.lib.stride_tricks import sliding_window_view
+
+            windows = sliding_window_view(log_returns, _window)
+            rolling_vol[_window - 1 :] = np.std(windows, axis=1) * np.sqrt(365)
 
         # Stack features (n_samples, 2)
         X = np.column_stack([log_returns, rolling_vol])

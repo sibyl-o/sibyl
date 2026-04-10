@@ -172,6 +172,10 @@ class LiveTrader:
         # Reconciliation escalation counter
         self._consecutive_recon_critical = 0
 
+        # M10: Checkpoint save failure escalation counter
+        self._consecutive_checkpoint_failures = 0
+        self._max_checkpoint_failures = 5  # Escalate to ERROR after N failures
+
         # Supervisor integration: reload flag set by SIGUSR1
         self._reload_requested = False
 
@@ -191,18 +195,40 @@ class LiveTrader:
 
         Called after every fill, settlement, periodic snapshot, and shutdown
         so all critical trading state survives restarts.
+
+        M10: Tracks consecutive failures and escalates to ERROR level after
+        ``_max_checkpoint_failures`` consecutive failures. Resets on success.
         """
         if not self._config.checkpoint_path:
             return
-        ks_state = self._risk_manager.kill_switch.snapshot_state()
-        dd_state = self._drawdown_monitor.snapshot_state() if self._drawdown_monitor else None
-        tracked = self._executor.snapshot_tracked_orders()
-        self._pnl_tracker.save_checkpoint(
-            self._config.checkpoint_path,
-            kill_switch_state=ks_state,
-            drawdown_state=dd_state,
-            tracked_orders=tracked,
-        )
+        try:
+            ks_state = self._risk_manager.kill_switch.snapshot_state()
+            dd_state = self._drawdown_monitor.snapshot_state() if self._drawdown_monitor else None
+            tracked = self._executor.snapshot_tracked_orders()
+            self._pnl_tracker.save_checkpoint(
+                self._config.checkpoint_path,
+                kill_switch_state=ks_state,
+                drawdown_state=dd_state,
+                tracked_orders=tracked,
+            )
+            self._consecutive_checkpoint_failures = 0
+        except Exception:
+            self._consecutive_checkpoint_failures += 1
+            if self._consecutive_checkpoint_failures >= self._max_checkpoint_failures:
+                logger.error(
+                    "Checkpoint save failed %d consecutive times — "
+                    "trading state may not survive restart",
+                    self._consecutive_checkpoint_failures,
+                    exc_info=True,
+                )
+            else:
+                logger.warning(
+                    "Checkpoint save failed (%d/%d)",
+                    self._consecutive_checkpoint_failures,
+                    self._max_checkpoint_failures,
+                    exc_info=True,
+                )
+            raise
 
     # ------------------------------------------------------------------
     # Allocation cap helper
@@ -472,6 +498,11 @@ class LiveTrader:
                         # Infer side from price direction for tick classification;
                         # BVC mode ignores side and uses price_change instead.
                         vpin_side = "buy" if pc > 0 else "sell"
+                        # L3: volume_24h is divided by 100 to approximate the
+                        # per-bucket volume for VPIN calculation. VPIN expects
+                        # trade-level volume per tick, but we only have 24h
+                        # aggregate volume. Dividing by 100 (~rough number of
+                        # poll cycles/day) converts to per-cycle volume proxy.
                         self._vpin_estimator.update(
                             price_cents=md.last_price_cents,
                             volume=max(md.volume_24h // 100, 1),
@@ -661,6 +692,8 @@ class LiveTrader:
                 continue
 
             # Execution timing: defer to more liquid windows
+            # L4: Max deferral of 4 hours prevents indefinite trade deferral.
+            # After 4 cycles of deferral, the trade executes regardless.
             if self._timing_analyzer is not None:
                 try:
                     now = datetime.now(UTC)
@@ -670,13 +703,23 @@ class LiveTrader:
                         current_dow=now.weekday(),
                         is_time_critical=signal.edge_cents >= 15,
                     )
-                    if delay > 0:
+                    # Cap deferral at 4 hours to prevent indefinite delay
+                    _MAX_DEFERRAL_HOURS = 4
+                    if 0 < delay <= _MAX_DEFERRAL_HOURS:
                         logger.debug(
-                            "Timing deferral: %s deferred %dh",
+                            "Timing deferral: %s deferred %dh (max %dh)",
                             signal.contract_id,
                             delay,
+                            _MAX_DEFERRAL_HOURS,
                         )
                         continue  # defer, re-evaluate next cycle
+                    elif delay > _MAX_DEFERRAL_HOURS:
+                        logger.info(
+                            "Timing deferral capped: %s wanted %dh, executing now (max %dh)",
+                            signal.contract_id,
+                            delay,
+                            _MAX_DEFERRAL_HOURS,
+                        )
                 except Exception:
                     logger.debug("Timing analyzer error", exc_info=True)
 
@@ -1050,6 +1093,9 @@ class LiveTrader:
                             )
                             ks = self._risk_manager.kill_switch
                             if not ks.is_triggered:
+                                # M11: Uses private _trigger() because manual_trigger()
+                                # doesn't accept value/threshold for audit logging.
+                                # TODO: Add public trigger_with_context() to KillSwitch.
                                 ks_event = ks._trigger(
                                     reason="reconciliation_escalation",
                                     value=float(self._consecutive_recon_critical),

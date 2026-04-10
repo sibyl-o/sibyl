@@ -281,6 +281,10 @@ class RiskManager:
         Returns:
             RiskCheckResult with approval status and any modifications.
         """
+        # L1: Each risk layer uses `except Exception` to fail-closed on errors.
+        # In Python 3, Exception does NOT catch KeyboardInterrupt or SystemExit
+        # (which derive from BaseException), so Ctrl-C propagates normally.
+        # Fail-closed is intentional: a broken risk layer must block, not pass.
         self._total_checks += 1
         original_qty = signal.quantity
         positions = positions or []
@@ -427,6 +431,9 @@ class RiskManager:
                         vpin_result.vpin,
                     )
                     working.quantity = new_qty
+                    # M7: Track VPIN scaling in total_reduced counter so it
+                    # is reflected in stats and the reduced flag on the result.
+                    self._total_reduced += 1
 
         # Layer 3: Liquidity gate — market data check, block or scale
         if self.config.enforce_liquidity:
@@ -616,7 +623,17 @@ class RiskManager:
         )
 
     def update_bankroll(self, bankroll_cents: int) -> None:
-        """Update bankroll for position limit calculations."""
+        """Update bankroll for position limit calculations.
+
+        M9: Rejects negative/zero values — a zero bankroll would disable
+        all percentage-based position limits, and negative is never valid.
+        """
+        if bankroll_cents <= 0:
+            logger.warning(
+                "update_bankroll called with invalid value %d — ignoring",
+                bankroll_cents,
+            )
+            return
         self._position_checker.update_bankroll(bankroll_cents)
 
     def record_api_error(
@@ -629,8 +646,29 @@ class RiskManager:
         )
 
     def update_external_positions(self, positions: list[Position]) -> None:
-        """Update external positions (e.g., from OCaml DX) for consolidated exposure."""
-        self._external_positions = positions
+        """Update external positions (e.g., from OCaml DX) for consolidated exposure.
+
+        M8: Validates that each position has required fields before accepting.
+        Invalid positions are logged and excluded to prevent downstream errors
+        in exposure calculations.
+        """
+        validated: list[Position] = []
+        for pos in positions:
+            if (
+                hasattr(pos, "contract_id")
+                and hasattr(pos, "quantity")
+                and hasattr(pos, "avg_entry_cents")
+                and pos.contract_id
+                and isinstance(pos.quantity, int)
+                and pos.quantity > 0
+            ):
+                validated.append(pos)
+            else:
+                logger.warning(
+                    "Ignoring invalid external position: %r",
+                    pos,
+                )
+        self._external_positions = validated
 
     def record_api_success(self) -> None:
         """Record a successful API call (resets error counter)."""

@@ -281,7 +281,12 @@ class DirichletStacker:
     # -- Persistence ----------------------------------------------------------
 
     def save(self, path: Path) -> None:
-        """Save stacker state to JSON (cache is NOT persisted)."""
+        """Save stacker state to JSON (cache is NOT persisted).
+
+        Cache eviction is not atomic (concurrent predict + on_settlement
+        could race on the OrderedDict), but this is acceptable: the cache
+        is a performance optimization, and worst case is a redundant eviction.
+        """
         data = {
             "expert_names": self._expert_names,
             "alphas": self._alphas,
@@ -289,6 +294,7 @@ class DirichletStacker:
             "cache_size": self._cache_size,
             "n_updates": self._n_updates,
             "fitted": self._fitted,
+            "min_responsibility": self._min_responsibility,
         }
         path.write_text(json.dumps(data, indent=2))
 
@@ -304,6 +310,7 @@ class DirichletStacker:
         stacker._alphas = data["alphas"]
         stacker._n_updates = data.get("n_updates", 0)
         stacker._fitted = data.get("fitted", False)
+        stacker._min_responsibility = data.get("min_responsibility", stacker._min_responsibility)
         return stacker
 
     # -- Properties -----------------------------------------------------------

@@ -232,7 +232,10 @@ class KillSwitch:
             # If equity <= 0 on new day, don't reset baseline —
             # let drawdown/daily-loss checks below handle the halt cleanly.
 
-        # Update peak
+        # Update peak — M5: Peak equity intentionally never decays. This is a
+        # design choice: drawdown is measured from the all-time high water mark,
+        # matching the standard hedge fund drawdown convention. A decaying peak
+        # would hide slow bleed losses; the velocity check above handles that.
         if current_equity_cents > self._peak_equity_cents:
             self._peak_equity_cents = current_equity_cents
 
@@ -301,7 +304,14 @@ class KillSwitch:
         return None
 
     def record_success(self) -> None:
-        """Record a successful API call (resets error counter)."""
+        """Record a successful API call (resets error counter).
+
+        M6: Resets to 0 on any single success. This is intentional — we track
+        *consecutive* errors to detect sustained outages, not intermittent
+        flakiness. A single success proves connectivity is restored. Transient
+        error bursts are expected in production (e.g., rate limits, timeouts)
+        and should not accumulate toward the kill switch threshold.
+        """
         self._consecutive_errors = 0
 
     def manual_trigger(

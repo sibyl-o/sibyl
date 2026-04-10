@@ -30,15 +30,24 @@ from sibyl.log_config import log_timing
 logger = logging.getLogger(__name__)
 
 # Default parameters
+# M3: These defaults are used ONLY as Black-Scholes fallback when no live
+# price data is available. They were set in Feb 2026 and will become stale.
+# The model logs a staleness warning below if they are actually used.
 DEFAULT_BTC_PRICE = 97_000.0  # Reasonable BTC price as of Feb 2026
 DEFAULT_ETH_PRICE = 2_700.0
 DEFAULT_BTC_VOL = 0.65  # Annualized realized vol (~65% for BTC)
 DEFAULT_ETH_VOL = 0.75  # ETH slightly more volatile
 DEFAULT_RISK_FREE = 0.045  # ~4.5% risk-free rate
+_DEFAULT_PRICES_DATE = "2026-02"  # When these defaults were last calibrated
 
 
 def _normal_cdf(x: float) -> float:
-    """Standard normal CDF using math.erfc."""
+    """Standard normal CDF using math.erfc.
+
+    M4: Returns 0.5 for NaN/inf inputs to prevent propagation.
+    """
+    if math.isnan(x) or math.isinf(x):
+        return 0.5
     return 0.5 * math.erfc(-x / math.sqrt(2.0))
 
 
@@ -340,7 +349,7 @@ class CryptoPredictionModel(PredictionModel):
                             len(self._regime_conformal.regime_predictors),
                         )
                     except Exception:
-                        logger.debug("Regime conformal load failed", exc_info=True)
+                        logger.warning("Regime conformal load failed", exc_info=True)
                         self._regime_conformal = None
                 else:
                     self._regime_conformal = None
@@ -363,7 +372,7 @@ class CryptoPredictionModel(PredictionModel):
                         )
                         self._tabpfn_expert = None
                     except Exception:
-                        logger.debug(
+                        logger.warning(
                             "TabPFN expert load failed",
                             exc_info=True,
                         )
@@ -384,7 +393,7 @@ class CryptoPredictionModel(PredictionModel):
                         logger.debug("torch not installed, skipping TFT expert")
                         self._tft_expert = None
                     except Exception:
-                        logger.debug("TFT expert load failed", exc_info=True)
+                        logger.warning("TFT expert load failed", exc_info=True)
                         self._tft_expert = None
                 else:
                     self._tft_expert = None
@@ -402,7 +411,7 @@ class CryptoPredictionModel(PredictionModel):
                         logger.debug("torch not installed, skipping ChronosLite expert")
                         self._chronos_expert = None
                     except Exception:
-                        logger.debug("ChronosLite expert load failed", exc_info=True)
+                        logger.warning("ChronosLite expert load failed", exc_info=True)
                         self._chronos_expert = None
                 else:
                     self._chronos_expert = None
@@ -420,7 +429,7 @@ class CryptoPredictionModel(PredictionModel):
                         logger.debug("torch not installed, skipping PatchTST expert")
                         self._patchtst_expert = None
                     except Exception:
-                        logger.debug("PatchTST expert load failed", exc_info=True)
+                        logger.warning("PatchTST expert load failed", exc_info=True)
                         self._patchtst_expert = None
                 else:
                     self._patchtst_expert = None
@@ -438,7 +447,7 @@ class CryptoPredictionModel(PredictionModel):
                         logger.debug("torch not installed, skipping Mamba expert")
                         self._mamba_expert = None
                     except Exception:
-                        logger.debug("Mamba expert load failed", exc_info=True)
+                        logger.warning("Mamba expert load failed", exc_info=True)
                         self._mamba_expert = None
                 else:
                     self._mamba_expert = None
@@ -465,7 +474,7 @@ class CryptoPredictionModel(PredictionModel):
                         )
                         self._itransformer_expert = None
                     except Exception:
-                        logger.debug(
+                        logger.warning(
                             "iTransformer expert load failed",
                             exc_info=True,
                         )
@@ -488,7 +497,7 @@ class CryptoPredictionModel(PredictionModel):
                         )
                         self._kan_expert = None
                     except Exception:
-                        logger.debug(
+                        logger.warning(
                             "KAN expert load failed",
                             exc_info=True,
                         )
@@ -515,7 +524,7 @@ class CryptoPredictionModel(PredictionModel):
                         )
                         self._wavenet_expert = None
                     except Exception:
-                        logger.debug(
+                        logger.warning(
                             "WaveNet expert load failed",
                             exc_info=True,
                         )
@@ -542,7 +551,7 @@ class CryptoPredictionModel(PredictionModel):
                         )
                         self._diffusion_expert = None
                     except Exception:
-                        logger.debug(
+                        logger.warning(
                             "Diffusion expert load failed",
                             exc_info=True,
                         )
@@ -572,7 +581,7 @@ class CryptoPredictionModel(PredictionModel):
                         )
                         self._transformer_xl_expert = None
                     except Exception:
-                        logger.debug(
+                        logger.warning(
                             "Transformer-XL expert load failed",
                             exc_info=True,
                         )
@@ -599,7 +608,7 @@ class CryptoPredictionModel(PredictionModel):
                         )
                         self._fincast_expert = None
                     except Exception:
-                        logger.debug(
+                        logger.warning(
                             "FinCast expert load failed",
                             exc_info=True,
                         )
@@ -626,7 +635,7 @@ class CryptoPredictionModel(PredictionModel):
                         )
                         self._gnn_expert = None
                     except Exception:
-                        logger.debug(
+                        logger.warning(
                             "GNN expert load failed",
                             exc_info=True,
                         )
@@ -650,7 +659,7 @@ class CryptoPredictionModel(PredictionModel):
                         logger.debug("hmmlearn not installed, skipping correlation regime")
                         self._correlation_regime = None
                     except Exception:
-                        logger.debug("CorrelationRegimeDetector load failed", exc_info=True)
+                        logger.warning("CorrelationRegimeDetector load failed", exc_info=True)
                         self._correlation_regime = None
 
                 # Load HMMRegimeDetector if saved (for hmm_regime features)
@@ -665,7 +674,7 @@ class CryptoPredictionModel(PredictionModel):
                         logger.debug("hmmlearn not installed, skipping HMM regime")
                         self._hmm_detector = None
                     except Exception:
-                        logger.debug("HMMRegimeDetector load failed", exc_info=True)
+                        logger.warning("HMMRegimeDetector load failed", exc_info=True)
                         self._hmm_detector = None
 
                 # Load NeuralRegimeDetector if saved (optional torch dep)
@@ -683,7 +692,7 @@ class CryptoPredictionModel(PredictionModel):
                         logger.debug("torch not installed, skipping neural regime")
                         self._neural_regime = None
                     except Exception:
-                        logger.debug("NeuralRegimeDetector load failed", exc_info=True)
+                        logger.warning("NeuralRegimeDetector load failed", exc_info=True)
                         self._neural_regime = None
 
                 # Load Bayesian expert if available
@@ -697,7 +706,7 @@ class CryptoPredictionModel(PredictionModel):
                         self._bayesian_expert = CryptoBayesianExpert.load(bayesian_dir)
                         logger.info("Crypto Bayesian expert loaded from %s", bayesian_dir)
                     except Exception:
-                        logger.debug("Crypto Bayesian expert load failed", exc_info=True)
+                        logger.warning("Crypto Bayesian expert load failed", exc_info=True)
                         self._bayesian_expert = None
 
                 logger.info(
@@ -722,6 +731,7 @@ class CryptoPredictionModel(PredictionModel):
         self._loaded = False
         self._xgb_model = None
         self._feature_names = []
+        self._feature_history.clear()  # M5: Clear deque to free memory on unload
         self._xgb_feature_names = None
         self._extractor = None
         self._platt = None
@@ -839,6 +849,17 @@ class CryptoPredictionModel(PredictionModel):
         if spot_price is not None and spot_price > 0:
             asset = metadata.extra.get("asset", "BTC")
             self._spot_prices[asset] = spot_price
+        else:
+            # M3: Warn if using hardcoded default prices (stale since _DEFAULT_PRICES_DATE)
+            asset = metadata.extra.get("asset", "BTC")
+            if self._spot_prices.get(asset) in (DEFAULT_BTC_PRICE, DEFAULT_ETH_PRICE):
+                logger.warning(
+                    "Using hardcoded default price for %s ($%.0f from %s) — "
+                    "live price data unavailable, BS baseline may be stale",
+                    asset,
+                    self._spot_prices[asset],
+                    _DEFAULT_PRICES_DATE,
+                )
 
         # ML path: use XGBoost if model loaded and price data available
         if self._xgb_model is not None:
@@ -1313,6 +1334,9 @@ class CryptoPredictionModel(PredictionModel):
 
         if self.calibration_tracker is not None:
             prob = self.calibration_tracker.adjusted_prob(prob)
+            # M6: Clip calibration tracker output to valid probability range.
+            # The tracker's adjustment is additive and could push outside [0, 1].
+            prob = max(0.01, min(0.99, prob))
 
         contract_type = metadata.contract_type
         if contract_type == "price_below":
@@ -1350,7 +1374,12 @@ class CryptoPredictionModel(PredictionModel):
             except Exception:
                 logger.debug("Conformal interval failed", exc_info=True)
 
-        # ML confidence based on distance from 0.5 (more decisive = more confident)
+        # L4: ML confidence is simply abs(prob - 0.5) * 2, mapping [0.5, 1.0]
+        # to [0.0, 1.0]. This is a deliberate simplification: in binary
+        # prediction markets, model decisiveness (distance from 50/50) is a
+        # reasonable proxy for confidence. More sophisticated measures
+        # (ensemble disagreement, posterior width) are captured in separate
+        # fields (ensemble_std, prob_lower/prob_upper).
         raw_confidence = abs(prob - 0.5) * 2.0  # 0.0-1.0 scale
         confidence = max(0.2, min(0.9, 0.3 + raw_confidence))
 

@@ -362,7 +362,7 @@ class TestComputeMetaProb:
         mock_classifier.compute_meta_features_from_prediction.assert_called_once()
 
     def test_exception_returns_1(self):
-        """Any exception should return 1.0 (pass-through)."""
+        """Any exception should return 0.0 (conservative — blocks signal)."""
         from sibyl.trading.directional import DirectionalStrategy
 
         mock_classifier = MagicMock()
@@ -370,7 +370,7 @@ class TestComputeMetaProb:
 
         strategy = DirectionalStrategy(meta_classifier=mock_classifier)
         result = strategy._compute_meta_prob({"probability": 0.7}, 60)
-        assert result == 1.0
+        assert result == 0.0
 
 
 # ---------------------------------------------------------------------------

@@ -143,6 +143,22 @@ class TokenizedTransformerPipeline:
     def __init__(self, config: TokenizedTransformerConfig | None = None) -> None:
         self.config = config or TokenizedTransformerConfig()
 
+        # Basic config validation
+        if self.config.vocab_size < 2:
+            raise ValueError(f"vocab_size must be >= 2, got {self.config.vocab_size}")
+        if self.config.d_model < 1:
+            raise ValueError(f"d_model must be >= 1, got {self.config.d_model}")
+        if self.config.n_heads < 1:
+            raise ValueError(f"n_heads must be >= 1, got {self.config.n_heads}")
+        if self.config.d_model % self.config.n_heads != 0:
+            raise ValueError(
+                f"d_model ({self.config.d_model}) must be divisible by n_heads ({self.config.n_heads})"
+            )
+        if self.config.n_layers < 1:
+            raise ValueError(f"n_layers must be >= 1, got {self.config.n_layers}")
+        if self.config.temperature <= 0:
+            raise ValueError(f"temperature must be > 0, got {self.config.temperature}")
+
         # Lazy torch availability
         self._torch_available = torch is not None
 
@@ -184,8 +200,18 @@ class TokenizedTransformerPipeline:
         X = np.asarray(X, dtype=np.float64)
         y = np.asarray(y, dtype=np.float64).ravel()
 
+        # Shape validation: 1D input is ambiguous (single sample with N features
+        # or N samples with 1 feature). We treat it as N samples x 1 feature
+        # which is the standard convention for single-feature datasets.
         if X.ndim == 1:
+            logger.info(
+                "1D input (len=%d) reshaped to (%d, 1) — treating as single feature",
+                len(X),
+                len(X),
+            )
             X = X.reshape(-1, 1)
+        elif X.ndim != 2:
+            raise ValueError(f"Expected 2D input, got {X.ndim}D (shape={X.shape})")
 
         # Learning C2: Split BEFORE fitting tokenizer to prevent data leakage.
         # Tokenizer boundaries must be learned from training data only.
@@ -203,8 +229,8 @@ class TokenizedTransformerPipeline:
 
         # 4) Build and train transformer — use max of actual feature count
         #    and config.sequence_length so pos_embedding is always large enough.
-        self._n_features = tokens.shape[1]
-        self._build_model(max(tokens.shape[1], self.config.sequence_length))
+        self._n_features = train_tokens.shape[1]
+        self._build_model(max(train_tokens.shape[1], self.config.sequence_length))
         self._train_model(train_tokens, train_y)
 
         # 5) Calibrate temperature on validation set
