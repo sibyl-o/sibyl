@@ -186,11 +186,13 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 636 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 40 deploy files, ~203K LOC src, ~213K LOC tests
-- 15247 unit tests + 220 integration tests (all passing)
+- 649 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 40 deploy files, ~209K LOC src, ~213K LOC tests
+- 15287 unit tests + 220 integration tests (all passing)
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838, +ChronosLite +NeuralRegime +HMM passthrough +liquidity features), Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757, 0 divergences, CPI per-indicator model), **Equities v1 value (25 features from 301, Rank IC 0.061, IC IR 0.96, monotonicity 1.0, backtest +41.7% vs VTI +33.7%, Sharpe 0.94, max DD 6.7%)** — production; Crypto v6-v10 experimental/deprecated, Crypto v12-v15 experimental, MLB v3 experimental, NHL v2 experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1/v2 — deprecated
+- **Full codebase audit completed (2026-04-05 to 2026-04-10):** Claude+Gemini dual-model review of 152K LOC found 410 bugs (87 CRITICAL, 97 HIGH, 118 MEDIUM, 82 LOW). All 410 fixed across 42 commits. Audit findings in `data/audit_findings_*.md` (8 files).
+- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v16b (53 features, 84.49% acc, 0.934 AUC, PBO 0.863, regularized per panel consensus), Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757), **Equities v1 DEPRECATED (trained on corrupt data, needs v2 retrain)** — all crypto v1-v15 deprecated, MLB v3 experimental, NHL v2 experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1/v2 deprecated
+- Production hardening: PredictionQualityGate, should_trade flag (fail-closed), DirichletStacker disabled, kill switch vol scaling + velocity trigger, settlement bus retry, IPC staleness hardening, shadow mode, concentration limits, DataAccessor (equities point-in-time enforcement)
 - Production infra: 28 systemd units (21 services + 7 timers), deploy hook, 3 bootstraps
 - Research registry: 301 items across 20 categories (300 implemented, 0 proposed, 1 superseded)
 - Research scout: 35 configured sources in `configs/research_sources.toml`, 6 types (arxiv, reddit, web, github, hackernews, twitter), IDF-weighted dedup
