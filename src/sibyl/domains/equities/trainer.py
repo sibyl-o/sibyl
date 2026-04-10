@@ -515,7 +515,7 @@ class EquitiesModelTrainer:
         try:
             from sibyl.domains.shared.macro_provider import MacroDataProvider
 
-            macro_provider = MacroDataProvider(data_dir="data/crypto")
+            macro_provider = MacroDataProvider(data_dir="data/equities")  # was data/crypto (C3 missed in trainer)
             fred_macro = macro_provider.load() or None
         except Exception:
             logger.debug("FRED macro data unavailable for training", exc_info=True)

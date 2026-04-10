@@ -2150,12 +2150,13 @@ class EquitiesFeatureExtractor:
                     # M18: Clip to [-10, 10] — extreme values from small denominators
                     out["operating_leverage"] = float(np.clip(float(op_margin) / rg, -10.0, 10.0))
 
-            # Cash flow quality: FCF per share / earnings growth
-            _fcf_ps = fundamentals.get("fcf_per_share") or fundamentals.get("operating_cash_flow")
-            if _fcf_ps is not None and ni_growth is not None:
-                ni = float(ni_growth)
-                if abs(ni) > 0.001:
-                    out["cash_flow_quality"] = float(_fcf_ps) / ni
+            # Cash flow quality: FCF / earnings growth
+            _fcf_ps = fundamentals.get("fcf_yield") or fundamentals.get("fcf_per_share")
+            _eg = fundamentals.get("earnings_growth_yoy")
+            if _fcf_ps is not None and _eg is not None:
+                eg_f = float(_eg)
+                if abs(eg_f) > 0.001:
+                    out["cash_flow_quality"] = float(_fcf_ps) / eg_f
 
             # CapEx to Depreciation: abs(CapEx) / D&A
             # C11: was margin_expansion (completely unrelated metric)
@@ -2949,9 +2950,9 @@ class EquitiesFeatureExtractor:
             "fundamental_momentum_3m": nan,
             "insider_cluster_signal": nan,
             "short_interest_pct": nan,
-            "days_to_cover": nan,
-            "revision_breadth": nan,
-            "revision_magnitude": nan,
+            # days_to_cover, revision_breadth, revision_magnitude REMOVED from SOTA dict —
+            # they are sourced from _alternative_features/_earnings_momentum_features.
+            # Including them here as NaN overwrites the valid upstream values.
             "roic_wacc_spread": nan,
             "roic_wacc_persistence": nan,
             "cap_fade_rate": nan,
@@ -3100,7 +3101,9 @@ class EquitiesFeatureExtractor:
                     pass
 
         # Item 13: Enhanced accrual quality (Richardson decomposition)
-        fcf_yield = fundamentals.get("fcf_per_share") or fundamentals.get("fcf_yield")  # C2 compat
+        # Prefer dimensionless fcf_yield (ratio) over fcf_per_share (dollar amount)
+        # for subtraction with ROE (also dimensionless). Mixing units is nonsensical.
+        fcf_yield = fundamentals.get("fcf_yield") or fundamentals.get("fcf_per_share")
         roe = fundamentals.get("roe")
         if fcf_yield is not None and roe is not None:
             try:
