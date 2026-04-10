@@ -53,7 +53,7 @@ class TestFeatureNames:
 
     def test_feature_names_count(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
-        assert len(names) == 301
+        assert len(names) == 323
 
     def test_feature_names_are_strings(self, extractor: EquitiesFeatureExtractor) -> None:
         names = extractor.feature_names()
@@ -71,7 +71,7 @@ class TestEmptyFeatures:
 
     def test_correct_count(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor._empty_features()
-        assert len(features) == 301
+        assert len(features) == 323
 
 
 # ------------------------------------------------------------------ #
@@ -82,7 +82,7 @@ class TestEmptyFeatures:
 class TestExtractNoData:
     def test_no_args_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor.extract()
-        assert len(features) == 301
+        assert len(features) == 323
         assert all(np.isnan(v) for v in features.values())
 
     def test_none_prices_all_nan_technical(self, extractor: EquitiesFeatureExtractor) -> None:
@@ -1044,7 +1044,7 @@ class TestFundamentalSnakeCaseKeys:
             "earnings_growth_yoy": 0.12,
             "debt_to_equity": 1.1,
             "current_ratio": 1.4,
-            "fcf_yield": 0.04,
+            "fcf_per_share": 0.04,  # C2: renamed from fcf_yield
             "dividend_yield": 0.006,
             "payout_ratio": 0.15,
             "revenue_per_share": 24.5,

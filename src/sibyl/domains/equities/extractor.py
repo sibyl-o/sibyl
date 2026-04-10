@@ -36,7 +36,7 @@ Feature groups:
     - Financial Scores (4): Altman Z, Piotroski F, interest coverage
     - FMP Technical (3): ADX, CCI, sector perf relative
 
-Total: 301 features (counted programmatically via feature_names())
+Total: 323 features (counted programmatically via feature_names())
 """
 
 from __future__ import annotations
@@ -92,6 +92,10 @@ class EquitiesFeatureExtractor:
         kol_signals: dict[str, float] | None = None,
         fundamentals_history: list[dict] | None = None,
         ownership_composite: dict[str, float] | None = None,
+        dark_pool_signals: dict[str, float] | None = None,
+        uw_flow_signals: dict[str, float] | None = None,
+        uw_congressional_signals: dict[str, float] | None = None,
+        uw_market_tide_signals: dict[str, float] | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -269,6 +273,68 @@ class EquitiesFeatureExtractor:
                 features[key] = ownership_composite.get(key, float("nan"))
         else:
             for key in _OWNERSHIP_KEYS:
+                features[key] = float("nan")
+
+        # Dark pool signals (Unusual Whales) (7)
+        _DP_KEYS = (
+            "dp_volume_pct",
+            "dp_buy_volume_ratio",
+            "dp_buy_volume_zscore",
+            "dp_avg_trade_size_pctile",
+            "dp_premium_discount",
+            "dp_volume_zscore",
+            "dp_block_ratio",
+        )
+        if dark_pool_signals is not None:
+            for key in _DP_KEYS:
+                features[key] = dark_pool_signals.get(key, float("nan"))
+        else:
+            for key in _DP_KEYS:
+                features[key] = float("nan")
+
+        # UW options flow signals (7)
+        _UW_FLOW_KEYS = (
+            "uw_flow_premium_zscore",
+            "uw_flow_call_put_premium_ratio",
+            "uw_flow_sweep_pct",
+            "uw_flow_bullish_pct",
+            "uw_flow_large_trade_pctile",
+            "uw_flow_put_call_oi_zscore",
+            "uw_flow_institutional_ratio",
+        )
+        if uw_flow_signals is not None:
+            for key in _UW_FLOW_KEYS:
+                features[key] = uw_flow_signals.get(key, float("nan"))
+        else:
+            for key in _UW_FLOW_KEYS:
+                features[key] = float("nan")
+
+        # UW congressional signals (4)
+        _UW_CONGRESS_KEYS = (
+            "uw_congress_net_buys_90d",
+            "uw_congress_buyer_count",
+            "uw_congress_senate_buyer_count",
+            "uw_congress_filing_delay_avg",
+        )
+        if uw_congressional_signals is not None:
+            for key in _UW_CONGRESS_KEYS:
+                features[key] = uw_congressional_signals.get(key, float("nan"))
+        else:
+            for key in _UW_CONGRESS_KEYS:
+                features[key] = float("nan")
+
+        # UW market tide signals (4)
+        _UW_TIDE_KEYS = (
+            "uw_market_tide",
+            "uw_market_tide_zscore",
+            "uw_sector_flow_rank",
+            "uw_institutional_retail_ratio",
+        )
+        if uw_market_tide_signals is not None:
+            for key in _UW_TIDE_KEYS:
+                features[key] = uw_market_tide_signals.get(key, float("nan"))
+        else:
+            for key in _UW_TIDE_KEYS:
                 features[key] = float("nan")
 
         return features
@@ -640,6 +706,32 @@ class EquitiesFeatureExtractor:
             # --- SOTA Portfolio (Items 14-17) ---
             "kelly_position_size",  # Item 14: fractional Kelly
             "value_spread_percentile",  # Item 18: value factor crowding
+            # --- Dark Pool (Unusual Whales) (7) ---
+            "dp_volume_pct",
+            "dp_buy_volume_ratio",
+            "dp_buy_volume_zscore",
+            "dp_avg_trade_size_pctile",
+            "dp_premium_discount",
+            "dp_volume_zscore",
+            "dp_block_ratio",
+            # --- UW Options Flow (7) ---
+            "uw_flow_premium_zscore",
+            "uw_flow_call_put_premium_ratio",
+            "uw_flow_sweep_pct",
+            "uw_flow_bullish_pct",
+            "uw_flow_large_trade_pctile",
+            "uw_flow_put_call_oi_zscore",
+            "uw_flow_institutional_ratio",
+            # --- UW Congressional (4) ---
+            "uw_congress_net_buys_90d",
+            "uw_congress_buyer_count",
+            "uw_congress_senate_buyer_count",
+            "uw_congress_filing_delay_avg",
+            # --- UW Market Tide (4) ---
+            "uw_market_tide",
+            "uw_market_tide_zscore",
+            "uw_sector_flow_rank",
+            "uw_institutional_retail_ratio",
         ]
         return {n: NAN for n in names}
 
@@ -1090,7 +1182,7 @@ class EquitiesFeatureExtractor:
                 "earnings_growth_yoy": "earnings_growth_yoy",
                 "debt_to_equity": "debt_to_equity",
                 "current_ratio": "current_ratio",
-                "fcf_yield": "fcf_yield",
+                "fcf_yield": "fcf_per_share",  # C2: renamed from fcf_yield; actual yield computed below
                 "dividend_yield": "dividend_yield",
                 "payout_ratio": "payout_ratio",
                 "revenue_per_share": "revenue_per_share",
@@ -2056,11 +2148,12 @@ class EquitiesFeatureExtractor:
                     # M18: Clip to [-10, 10] — extreme values from small denominators
                     out["operating_leverage"] = float(np.clip(float(op_margin) / rg, -10.0, 10.0))
 
-            # Cash flow quality: FCF yield / earnings growth
-            if fcf_yield is not None and ni_growth is not None:
+            # Cash flow quality: FCF per share / earnings growth
+            _fcf_ps = fundamentals.get("fcf_per_share") or fundamentals.get("operating_cash_flow")
+            if _fcf_ps is not None and ni_growth is not None:
                 ni = float(ni_growth)
                 if abs(ni) > 0.001:
-                    out["cash_flow_quality"] = float(fcf_yield) / ni
+                    out["cash_flow_quality"] = float(_fcf_ps) / ni
 
             # CapEx to Depreciation: abs(CapEx) / D&A
             # C11: was margin_expansion (completely unrelated metric)
@@ -2739,7 +2832,7 @@ class EquitiesFeatureExtractor:
             # Accrual persistence: autocorrelation of accruals proxy
             accrual_vals = []
             for row in fundamentals_history:
-                fcf_y = row.get("fcf_yield")
+                fcf_y = row.get("fcf_per_share") or row.get("fcf_yield")  # C2 compat
                 roe_y = row.get("roe")
                 if fcf_y is not None and roe_y is not None:
                     try:
@@ -3005,7 +3098,7 @@ class EquitiesFeatureExtractor:
                     pass
 
         # Item 13: Enhanced accrual quality (Richardson decomposition)
-        fcf_yield = fundamentals.get("fcf_yield")
+        fcf_yield = fundamentals.get("fcf_per_share") or fundamentals.get("fcf_yield")  # C2 compat
         roe = fundamentals.get("roe")
         if fcf_yield is not None and roe is not None:
             try:
