@@ -1,13 +1,19 @@
 {
   "domain": "equities",
-  "target": "outperformance_30d",
-  "n_features": 131,
-  "n_features_original": 131,
-  "n_features_pruned": 0,
-  "target_horizon_days": 30,
-  "train_years": 3,
+  "mode": "binary",
+  "target": "outperformance_21d",
+  "n_features": 175,
+  "n_features_original": 386,
+  "n_features_pruned": 211,
+  "target_horizon_days": 21,
+  "sample_frequency_days": 5,
+  "sector_neutral": true,
+  "vol_adjust": true,
+  "nan_threshold": 0.5,
+  "model_type": "xgboost",
+  "train_years": 2,
   "val_years": 1,
-  "test_months": 6,
+  "test_months": 12,
   "xgb_params": {
     "max_depth": 6,
     "learning_rate": 0.05,
@@ -19,20 +25,21 @@
   "n_estimators": 500,
   "use_boruta": false,
   "metrics": {
-    "accuracy": 0.4843,
-    "auc": 0.4769,
-    "brier": 0.252,
-    "n_test": 38647,
-    "test_positive_rate": 0.4987,
+    "accuracy": 0.508,
+    "auc": 0.5162,
+    "brier": 0.2498,
+    "n_test": 21396,
+    "test_positive_rate": 0.4962,
     "calibration_curve": {
       "fraction_positive": [
-        0.4987
+        0.4962
       ],
       "mean_predicted": [
-        0.5003
+        0.4964
       ]
     }
   },
-  "training_time_seconds": 704.9,
-  "trained_at": "2026-03-02T02:09:11.439419+00:00"
+  "regime_weight_alpha": 0.0,
+  "training_time_seconds": 990.8,
+  "trained_at": "2026-04-10T23:39:03.944487+00:00"
 }
