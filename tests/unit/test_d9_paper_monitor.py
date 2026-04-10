@@ -340,20 +340,27 @@ class TestPaperMonitorEngine:
         assert reading.kill_switch_active is False
 
     def test_collect_from_checkpoint(self, tmp_path):
-        """Reads equity and kill switch from checkpoint JSON."""
+        """Reads equity and kill switch from checkpoint JSON.
+
+        Uses the real PnLTracker checkpoint format: initial_equity_cents,
+        realized_pnl_cents, unrealized_pnl_cents (not equity_cents).
+        """
         engine = self._make_engine(tmp_path)
 
-        # Write a checkpoint file
+        # Write a checkpoint file matching PnLTracker.save_checkpoint() format
         checkpoint = {
-            "equity_cents": 95000,
-            "peak_equity_cents": 100000,
+            "initial_equity_cents": 100000,
+            "realized_pnl_cents": -3000,
+            "unrealized_pnl_cents": -2000,
             "positions": {"BTC-001": {"qty": 5}},
             "kill_switch": {"active": True},
         }
         (tmp_path / "checkpoint.json").write_text(json.dumps(checkpoint))
 
         reading = engine.collect_readings()
+        # equity = initial + realized + unrealized = 100000 - 3000 - 2000 = 95000
         assert reading.equity_cents == 95000
+        # peak = max(equity, initial) = max(95000, 100000) = 100000
         assert reading.peak_equity_cents == 100000
         assert reading.open_positions == 1
         assert reading.kill_switch_active is True
