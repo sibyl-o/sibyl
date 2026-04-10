@@ -1286,6 +1286,10 @@ class EquityIngestion:
                         macro_dir.mkdir(parents=True, exist_ok=True)
                         path = macro_dir / f"{series_id}.parquet"
                         df["date"] = pd.to_datetime(df["date"], utc=True)
+                        # Merge with existing data to preserve history beyond lookback
+                        if path.exists():
+                            existing = pd.read_parquet(path)
+                            df = pd.concat([existing, df], ignore_index=True)
                         df = df.drop_duplicates(subset=["date"], keep="last")
                         df = df.sort_values("date").reset_index(drop=True)
                         df.to_parquet(path, index=False)

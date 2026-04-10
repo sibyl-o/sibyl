@@ -314,7 +314,7 @@ class FirmCharacteristicsCalculator:
             p_6m = prices.iloc[-6 * _TRADING_DAYS_PER_MONTH]
             ret_recent = p_now / p_3m - 1.0 if p_3m != 0 else np.nan
             ret_prior = p_3m / p_6m - 1.0 if p_6m != 0 else np.nan
-            if ret_recent is not np.nan and ret_prior is not np.nan:
+            if not _is_nan(ret_recent) and not _is_nan(ret_prior):
                 feats["acceleration"] = float(ret_recent - ret_prior)
             else:
                 feats["acceleration"] = np.nan

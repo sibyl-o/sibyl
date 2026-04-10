@@ -40,21 +40,18 @@ class DataAccessor:
             logger.warning("DataAccessor: date_col '%s' not in DataFrame", date_col)
             return df  # pass through if no date column
 
-        # Normalize as_of for comparison
-        if hasattr(as_of, "date"):
-            as_of_date = as_of.date() if hasattr(as_of, "date") else as_of
-        else:
-            as_of_date = as_of
+        # Normalize as_of for string comparison (date columns)
+        as_of_date = as_of.date() if isinstance(as_of, datetime) else as_of
 
         # Handle both datetime and date columns with timezone awareness
         col = df[date_col]
         if pd.api.types.is_datetime64_any_dtype(col):
             ts = pd.Timestamp(as_of)
-            # Strip timezone if column is naive (avoid comparison errors)
+            # Normalize timezone: strip both to naive or localize to UTC
             if col.dt.tz is None and ts.tz is not None:
                 ts = ts.tz_localize(None)
             elif col.dt.tz is not None and ts.tz is None:
-                ts = ts.tz_localize(col.dt.tz)
+                ts = ts.tz_localize("UTC")  # all stored columns are UTC
             mask = col <= ts
         else:
             # String dates or date objects
