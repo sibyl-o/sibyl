@@ -186,13 +186,13 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 649 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 40 deploy files, ~209K LOC src, ~213K LOC tests
-- 15287 unit tests + 220 integration tests (all passing)
-- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
+- 655 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 40 deploy files, ~214K LOC src, ~213K LOC tests
+- 15440 unit tests + 220 integration tests (all passing)
+- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (new)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- **Full codebase audit completed (2026-04-05 to 2026-04-10):** Claude+Gemini dual-model review of 152K LOC found 410 bugs (87 CRITICAL, 97 HIGH, 118 MEDIUM, 82 LOW). All 410 fixed across 42 commits. Audit findings in `data/audit_findings_*.md` (8 files).
-- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v16b (53 features, 84.49% acc, 0.934 AUC, PBO 0.863, regularized per panel consensus), Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757), **Equities v1 DEPRECATED (trained on corrupt data, needs v2 retrain)** — all crypto v1-v15 deprecated, MLB v3 experimental, NHL v2 experimental, Weather v1 (bias-corrected GFS), Economics Bayesian v1/v2 deprecated
-- Production hardening: PredictionQualityGate, should_trade flag (fail-closed), DirichletStacker disabled, kill switch vol scaling + velocity trigger, settlement bus retry, IPC staleness hardening, shadow mode, concentration limits, DataAccessor (equities point-in-time enforcement)
+- **Full codebase audit (2026-04-05 to 2026-04-10):** Claude+Gemini dual-model review of 152K LOC found 410 bugs (87 CRITICAL, 97 HIGH, 118 MEDIUM, 82 LOW). All 410 fixed across 46 commits. Audit findings in `data/audit_findings_*.md` (8 files).
+- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), **Crypto v16b PRODUCTION (53 features, 84.49% acc, 0.934 AUC, PBO 0.863, regularized)**, Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757), Equities v2 EXPERIMENTAL (175 features, 50.8% acc, 0.516 AUC — first honest model, v1 had look-ahead bias), MLB v3 experimental, NHL v2 experimental, Weather v2 (bias-corrected GFS). All crypto v1-v15 deprecated, equities v1 deprecated, Economics Bayesian v1/v2 deprecated.
+- Production hardening: PredictionQualityGate, should_trade flag (fail-closed), DirichletStacker disabled, kill switch vol scaling + velocity trigger, settlement bus retry, IPC staleness hardening, shadow mode, concentration limits, DataAccessor (equities point-in-time enforcement), scale factor caps in risk manager, group Kelly hard cap
 - Production infra: 28 systemd units (21 services + 7 timers), deploy hook, 3 bootstraps
 - Research registry: 301 items across 20 categories (300 implemented, 0 proposed, 1 superseded)
 - Research scout: 35 configured sources in `configs/research_sources.toml`, 6 types (arxiv, reddit, web, github, hackernews, twitter), IDF-weighted dedup
