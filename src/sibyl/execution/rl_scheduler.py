@@ -474,9 +474,12 @@ class RLExecutionScheduler:
                 action = int(self._rng.choice(self._config.n_actions, p=probs))
                 log_prob = float(np.log(probs[action] + 1e-10))
 
-                # Compute execution cost from intensity
+                # Compute execution cost from intensity.
+                # Ensure qty_executed is always >= 1 to guarantee progress
+                # toward completing the parent order.
                 intensity = (action + 1) / self._config.n_actions
-                qty_executed = max(1, int(remaining * intensity / self._config.n_actions))
+                raw_qty = remaining * intensity / self._config.n_actions
+                qty_executed = max(1, int(round(raw_qty)))
                 qty_executed = min(qty_executed, remaining)
 
                 # Simulated cost: higher intensity = higher impact

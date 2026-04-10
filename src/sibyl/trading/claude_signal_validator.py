@@ -238,6 +238,12 @@ class ClaudeSignalValidator:
             return result
 
         except Exception as e:
+            # DESIGN: On API failure we APPROVE rather than REJECT to avoid
+            # blocking all trading when the Claude API is down.  The
+            # confidence=0.0 flag lets downstream consumers (e.g. position
+            # sizing) treat these as unvalidated pass-throughs.  Monitor
+            # self.stats["api_error_rate"] and alert if it exceeds a
+            # threshold — sustained API errors mean signals are unvalidated.
             self._api_errors += 1
             self._approved += 1
             logger.warning("Claude API error, passing signal through: %s", e)

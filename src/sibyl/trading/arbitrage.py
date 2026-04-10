@@ -144,7 +144,11 @@ class ArbitrageStrategy(TradingStrategy):
         edge = pair.edge_cents
         self._stats["total_edge_cents"] += edge * quantity
 
-        # Prices guaranteed non-None since edge_cents is not None
+        # Prices guaranteed non-None since edge_cents is not None.
+        # The `or 0` fallback is a defensive guard — if edge_cents
+        # was computed, both prices must have been valid integers.
+        # A zero price would produce a degenerate Signal but the
+        # executor would reject it on price validation.
         yes_price = pair.yes_price_cents or 0
         no_price = pair.no_price_cents or 0
 

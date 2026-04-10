@@ -280,16 +280,24 @@ class StatArbStrategy(TradingStrategy):
             # Spread is abnormally negative (A is cheap relative to B)
             # Buy A (expect it to rise relative to B)
             # Sell B (expect it to fall relative to A)
+            # Stat arb sizing: use Kelly fraction based on z-score confidence.
+            # Kelly f* = edge / odds.  Here edge ≈ spread divergence and
+            # odds ≈ 1 (even-money), so f* ≈ confidence.  We scale
+            # max_contracts by this fraction to avoid always betting max.
+            confidence = min(1.0, abs(z) / 4.0)
+            kelly_frac = max(0.1, confidence)  # Floor at 10% to avoid tiny orders
+            kelly_qty = max(1, int(round(self._config.max_contracts_per_signal * kelly_frac)))
+
             if pair.price_a is not None and 1 <= pair.price_a <= 99:
                 signals.append(
                     Signal(
                         contract_id=pair.definition.contract_a,
                         side=Side.YES,
-                        quantity=self._config.max_contracts_per_signal,
+                        quantity=kelly_qty,
                         price_cents=pair.price_a,
                         edge_cents=int(round(abs(spread))),
                         model_prob=0.5,  # No directional view, just spread
-                        confidence=min(1.0, abs(z) / 4.0),
+                        confidence=confidence,
                         strategy=self.name,
                     )
                 )
@@ -298,11 +306,11 @@ class StatArbStrategy(TradingStrategy):
                     Signal(
                         contract_id=pair.definition.contract_b,
                         side=Side.NO,
-                        quantity=self._config.max_contracts_per_signal,
+                        quantity=kelly_qty,
                         price_cents=100 - pair.price_b,
                         edge_cents=int(round(abs(spread))),
                         model_prob=0.5,
-                        confidence=min(1.0, abs(z) / 4.0),
+                        confidence=confidence,
                         strategy=self.name,
                     )
                 )
@@ -310,16 +318,20 @@ class StatArbStrategy(TradingStrategy):
         elif z > self._config.z_score_threshold:
             # Spread is abnormally positive (A is expensive relative to B)
             # Sell A, Buy B
+            confidence = min(1.0, abs(z) / 4.0)
+            kelly_frac = max(0.1, confidence)
+            kelly_qty = max(1, int(round(self._config.max_contracts_per_signal * kelly_frac)))
+
             if pair.price_a is not None and 1 <= pair.price_a <= 99:
                 signals.append(
                     Signal(
                         contract_id=pair.definition.contract_a,
                         side=Side.NO,
-                        quantity=self._config.max_contracts_per_signal,
+                        quantity=kelly_qty,
                         price_cents=100 - pair.price_a,
                         edge_cents=int(round(abs(spread))),
                         model_prob=0.5,
-                        confidence=min(1.0, abs(z) / 4.0),
+                        confidence=confidence,
                         strategy=self.name,
                     )
                 )
@@ -328,11 +340,11 @@ class StatArbStrategy(TradingStrategy):
                     Signal(
                         contract_id=pair.definition.contract_b,
                         side=Side.YES,
-                        quantity=self._config.max_contracts_per_signal,
+                        quantity=kelly_qty,
                         price_cents=pair.price_b,
                         edge_cents=int(round(abs(spread))),
                         model_prob=0.5,
-                        confidence=min(1.0, abs(z) / 4.0),
+                        confidence=confidence,
                         strategy=self.name,
                     )
                 )

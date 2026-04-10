@@ -242,8 +242,12 @@ class PortfolioOrchestrator:
         )
         hrp = HRPAllocator(hrp_config)
 
+        # Build regime state once and reuse across covariance shrinkage,
+        # exposure scaling, and regime reporting (avoids triple computation).
+        regime_state = self._build_regime_state(returns)
+
         # Regime-adaptive covariance shrinkage
-        regime_cov = self._compute_regime_covariance(returns)
+        regime_cov = self._compute_regime_covariance_from_state(returns, regime_state)
         hrp_result = hrp.allocate(returns, cov_override=regime_cov)
         weights = dict(hrp_result.weights)
 
@@ -254,7 +258,6 @@ class PortfolioOrchestrator:
         # 3. Correlation regime detection + RegimeState
         regime = -1
         exposure_factor = 1.0
-        regime_state = self._build_regime_state(returns)
         if self._config.correlation_regime_scaling:
             regime = self._detect_regime(returns)
             if regime == 2:  # High correlation
@@ -318,13 +321,16 @@ class PortfolioOrchestrator:
             updated_at=now,
         )
 
-    def _compute_regime_covariance(self, returns: pd.DataFrame) -> np.ndarray | None:
-        """Compute regime-adjusted covariance if character info is available.
+    def _compute_regime_covariance_from_state(
+        self,
+        returns: pd.DataFrame,
+        regime_state: RegimeState | None,
+    ) -> np.ndarray | None:
+        """Compute regime-adjusted covariance from a pre-built RegimeState.
 
         Returns None (no override) when RegimeState or character is not
         available, making the integration fully backward-compatible.
         """
-        regime_state = self._build_regime_state(returns)
         character = regime_state.character if regime_state else None
         if character is None or character == "calm":
             return None
@@ -337,6 +343,15 @@ class PortfolioOrchestrator:
             RegimeAdaptiveCovariance.SHRINKAGE.get(character, 0.0) * 100,
         )
         return adjusted
+
+    def _compute_regime_covariance(self, returns: pd.DataFrame) -> np.ndarray | None:
+        """Compute regime-adjusted covariance if character info is available.
+
+        Returns None (no override) when RegimeState or character is not
+        available, making the integration fully backward-compatible.
+        """
+        regime_state = self._build_regime_state(returns)
+        return self._compute_regime_covariance_from_state(returns, regime_state)
 
     def _compute_vol_leverage(self, returns: pd.DataFrame) -> float:
         """Compute volatility-targeting leverage from portfolio returns (Item 1.7).

@@ -331,17 +331,43 @@ class _PolicyValueNet:
         }
 
     def set_weights(self, data: dict[str, list]) -> None:
-        """Load weights from a JSON-deserialized dict."""
-        self.W1 = np.array(data["W1"], dtype=np.float32)
-        self.b1 = np.array(data["b1"], dtype=np.float32)
-        self.W2_p = np.array(data["W2_p"], dtype=np.float32)
-        self.b2_p = np.array(data["b2_p"], dtype=np.float32)
-        self.W3_p = np.array(data["W3_p"], dtype=np.float32)
-        self.b3_p = np.array(data["b3_p"], dtype=np.float32)
-        self.W2_v = np.array(data["W2_v"], dtype=np.float32)
-        self.b2_v = np.array(data["b2_v"], dtype=np.float32)
-        self.W3_v = np.array(data["W3_v"], dtype=np.float32)
-        self.b3_v = np.array(data["b3_v"], dtype=np.float32)
+        """Load weights from a JSON-deserialized dict.
+
+        Validates that loaded weight shapes match the network architecture.
+        Raises ValueError on shape mismatch.
+        """
+        loaded = {k: np.array(v, dtype=np.float32) for k, v in data.items()}
+
+        expected = {
+            "W1": (self.state_dim, self.hidden_dim),
+            "b1": (self.hidden_dim,),
+            "W2_p": (self.hidden_dim, self.hidden_dim),
+            "b2_p": (self.hidden_dim,),
+            "W3_p": (self.hidden_dim, self.n_actions),
+            "b3_p": (self.n_actions,),
+            "W2_v": (self.hidden_dim, self.hidden_dim),
+            "b2_v": (self.hidden_dim,),
+            "W3_v": (self.hidden_dim, 1),
+            "b3_v": (1,),
+        }
+        for name, shape in expected.items():
+            if name not in loaded:
+                raise ValueError(f"Missing weight key: {name}")
+            if loaded[name].shape != shape:
+                raise ValueError(
+                    f"Shape mismatch for {name}: expected {shape}, got {loaded[name].shape}"
+                )
+
+        self.W1 = loaded["W1"]
+        self.b1 = loaded["b1"]
+        self.W2_p = loaded["W2_p"]
+        self.b2_p = loaded["b2_p"]
+        self.W3_p = loaded["W3_p"]
+        self.b3_p = loaded["b3_p"]
+        self.W2_v = loaded["W2_v"]
+        self.b2_v = loaded["b2_v"]
+        self.W3_v = loaded["W3_v"]
+        self.b3_v = loaded["b3_v"]
 
 
 # ---------------------------------------------------------------------------
@@ -604,7 +630,15 @@ class RLExecutionAgent:
     # ------------------------------------------------------------------
 
     def _compute_returns(self, rewards: np.ndarray) -> np.ndarray:
-        """Compute discounted cumulative returns (backwards)."""
+        """Compute discounted cumulative returns (backwards).
+
+        NOTE: Each execution decision is conceptually an independent
+        single-step episode, so cross-transition discounting is
+        approximate.  However, the gamma-discounted accumulation
+        provides return variance that stabilizes PPO training.  A
+        strictly correct implementation would track episode boundaries
+        and reset the running return at each new fill event.
+        """
         returns = np.zeros_like(rewards)
         running = 0.0
         for t in reversed(range(len(rewards))):

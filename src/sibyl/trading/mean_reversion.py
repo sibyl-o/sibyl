@@ -331,12 +331,12 @@ class MeanReversionStrategy(TradingStrategy):
 
     @staticmethod
     def _std(history: deque[int]) -> float:
-        """Compute population standard deviation of the price history."""
+        """Compute sample standard deviation of the price history (ddof=1)."""
         n = len(history)
         if n < 2:
             return 0.0
         mean = sum(history) / n
-        variance = sum((x - mean) ** 2 for x in history) / n
+        variance = sum((x - mean) ** 2 for x in history) / (n - 1)
         return math.sqrt(variance)
 
     def _compute_z_score(

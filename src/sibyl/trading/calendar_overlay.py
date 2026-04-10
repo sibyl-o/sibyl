@@ -109,6 +109,13 @@ class CalendarOverlay:
 
     # Major US market holidays as (month, day).  Markets close; the
     # pre-holiday drift effect is measured on the preceding trading day.
+    # NOTE: Several holidays are fixed-date approximations of movable
+    # holidays (MLK, Presidents' Day, Memorial Day, Labor Day,
+    # Thanksgiving).  Actual dates vary by year.  For precise detection,
+    # use a holiday calendar library (e.g. pandas.tseries.holiday or
+    # exchange_calendars).  The fixed approximation is sufficient for
+    # the calendar tilt signal, which captures the general pre-holiday
+    # drift effect rather than exact-day timing.
     US_HOLIDAYS: list[tuple[int, int]] = [
         (1, 1),  # New Year's Day
         (1, 15),  # MLK Day (approx — 3rd Monday)

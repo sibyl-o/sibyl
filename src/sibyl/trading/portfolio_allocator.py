@@ -226,6 +226,13 @@ class BlackLittermanAllocator:
         raw_weights = sigma_inv @ posterior_returns / delta
 
         # Step 4: Constrain and normalize
+        # NOTE: Negative raw weights (short signals from posterior_returns)
+        # are clipped to min_weight.  This is intentional — Sibyl trades
+        # long-only prediction-market contracts, so negative allocations
+        # are not actionable.  The clipping converts "avoid" signals into
+        # minimum-weight positions rather than zero, preserving
+        # diversification.  If short selling becomes available, replace
+        # np.clip with a long/short-aware constraint.
         constrained = np.clip(
             raw_weights,
             self._config.min_weight,
@@ -580,11 +587,16 @@ class HRPAllocator:
             if all(min_w - 1e-12 <= v <= max_w + 1e-12 for v in result.values()):
                 break
 
-        # Final hard clip to guarantee bounds (float precision)
+        # Final hard clip to guarantee bounds (float precision).
+        # After renormalization, weights may slightly exceed max_weight,
+        # so we clip once more.  The resulting sum may deviate from 1.0
+        # by at most N * float_eps, which is acceptable for allocation.
         result = {d: float(max(min_w, min(max_w, v))) for d, v in result.items()}
         total = sum(result.values())
         if total > 0 and abs(total - 1.0) > 1e-12:
             result = {d: v / total for d, v in result.items()}
+            # Re-clip after renormalization to strictly honour max_weight
+            result = {d: float(max(min_w, min(max_w, v))) for d, v in result.items()}
 
         return result
 
@@ -808,6 +820,10 @@ class EntropyPoolingAllocator:
             diag_var = np.maximum(diag_var, 1e-10)
             inv_var = 1.0 / diag_var
             raw_weights = post_returns * inv_var
+            # Clip negative weights to zero — long-only constraint.
+            # Negative posterior returns indicate domains to avoid;
+            # zeroing them out and renormalizing concentrates capital
+            # on positive-expected-return domains.
             raw_weights = np.maximum(raw_weights, 0)
             total = raw_weights.sum()
             if total > 0:

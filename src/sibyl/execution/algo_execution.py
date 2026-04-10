@@ -207,7 +207,11 @@ class VWAPExecutor:
         # Enforce min_slice_quantity: redistribute sub-minimum allocations
         min_qty = self._config.min_slice_quantity
         if min_qty > 1:
-            # Zero out sub-minimum slices and redistribute their contracts
+            # Zero out sub-minimum slices and redistribute their contracts.
+            # Each unit from zeroed slices is added to the largest remaining
+            # slice, one at a time (round-robin over qualifying slices).
+            # This preserves the VWAP profile shape while ensuring every
+            # executed slice meets the minimum quantity threshold.
             deficit = 0
             for k in range(len(int_alloc)):
                 if 0 < int_alloc[k] < min_qty:

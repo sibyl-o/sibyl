@@ -125,6 +125,8 @@ class SignalEnsembleStrategy(TradingStrategy):
 
         for (cid, side), sigs in groups.items():
             agreement = len(sigs) / n_denominator
+            # Uses <= (not <) so that exactly min_agreement is excluded.
+            # E.g. min_agreement=0.5 requires >50% agreement (strict majority).
             if agreement <= self._config.min_agreement:
                 continue
 

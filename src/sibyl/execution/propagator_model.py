@@ -165,7 +165,10 @@ class PropagatorModel:
 
             # Use quantity as a proxy for order size fraction.
             # In prediction markets the ADV isn't always known, so we use
-            # raw quantity and let eta absorb the scale.
+            # raw quantity and let eta absorb the scale.  For equities,
+            # ADV-normalized size (fill.quantity / ADV) would give better
+            # cross-asset comparability, but requires ADV data that is
+            # not available in the fill record.
             v = float(fill.quantity)
 
             log_impacts.append(math.log(sr.impact_bps))

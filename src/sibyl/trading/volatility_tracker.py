@@ -37,6 +37,7 @@ class VolatilityTrackerConfig:
     target_vol: float = 0.10
     min_kelly_scale: float = 0.3
     enabled: bool = True
+    bankroll_cents: int = 10_000  # Bankroll in cents for PnL normalization (default $100)
     garch_refit_interval: int = 20  # Refit GARCH every N return updates
     # 12.1: EGARCH asymmetric volatility
     use_egarch: bool = False
@@ -85,8 +86,8 @@ class VolatilityTracker:
         if not self._config.enabled:
             return
 
-        # Normalize PnL: cents → fraction of a $100 bankroll
-        pnl_frac = event.realized_pnl_cents / 10000.0
+        # Normalize PnL: cents → fraction of bankroll
+        pnl_frac = event.realized_pnl_cents / max(1, self._config.bankroll_cents)
         self._pnl_history.append(pnl_frac)
         self._n_updates += 1
 

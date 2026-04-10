@@ -18,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -186,9 +187,7 @@ class WeatherStraddleStrategy(TradingStrategy):
         side = Side.YES if model_prob_cents > market_price_cents else Side.NO
 
         self._open_straddles.add(straddle_key)
-        self._last_signal_time[contract_id] = __import__("datetime").datetime.now(
-            __import__("datetime").UTC,
-        )
+        self._last_signal_time[contract_id] = datetime.now(UTC)
 
         signal = Signal(
             contract_id=contract_id,

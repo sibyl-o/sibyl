@@ -592,7 +592,13 @@ class CopyTradeExecutor:
 
         # Market impact cap (Phase 5B)
         if self._adversarial is not None:
-            # Use ask side quantity as proxy for visible liquidity
+            # Use ask side quantity as proxy for visible liquidity.
+            # The 5x multiplier is a heuristic: leader_size represents
+            # observed fill size, and total visible liquidity on the ask
+            # side is typically 3-10x a single trade.  The floor of 100
+            # prevents division-by-zero in thin markets.  Both are
+            # conservative estimates — real impact depends on full book
+            # depth which is not available from IPC signals.
             visible_liquidity = max(signal.leader_size * 5, 100)
             quantity = self._adversarial.cap_for_impact(quantity, visible_liquidity)
 

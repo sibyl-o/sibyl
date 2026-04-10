@@ -245,7 +245,7 @@ class ThompsonStrategySelector:
             reward = event.realized_pnl_cents > 0
             self.update(strategy_name, reward)
         except Exception:
-            logger.debug("Thompson selector settlement update failed", exc_info=True)
+            logger.warning("Thompson selector settlement update failed", exc_info=True)
 
     # -- Persistence ------------------------------------------------------
 

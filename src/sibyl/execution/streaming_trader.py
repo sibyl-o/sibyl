@@ -283,9 +283,15 @@ class StreamingTrader:
         """Handle WebSocket fill notification.
 
         Fill events are also handled by the normal order polling.
-        This is supplementary for faster PnL updates.
+        This callback is supplementary for faster PnL updates.
+
+        Currently logs only — real-time PnL update and position
+        adjustment would require parsing the exchange-specific fill
+        format and updating the PnL tracker, which risks double-
+        counting with the REST poll path.  Left as a log hook for
+        observability.
         """
-        logger.debug("WS fill: %s", data)
+        logger.info("WS fill received: %s", data)
 
     def _on_ws_disconnect(self) -> None:
         """Handle WebSocket disconnect."""

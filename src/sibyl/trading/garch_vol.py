@@ -213,7 +213,6 @@ class GARCHVolPredictor:
         if omega <= 0 or alpha < 0 or beta < 0 or alpha + beta >= 1.0:
             return 1e10
 
-        len(returns)
         sigma2 = GARCHVolPredictor._compute_cond_var(
             returns,
             omega,

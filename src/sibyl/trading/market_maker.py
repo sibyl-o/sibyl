@@ -506,7 +506,10 @@ class MarketMaker(TradingStrategy):
                 return 0  # Would increase long NO
             return base  # Reducing side gets full size
 
-        # Check if this side increases inventory
+        # Check if this side increases inventory.
+        # When inventory == 0, both sides are "increasing" (from zero
+        # to +1 or -1).  This is correct — both sides should be capped
+        # to headroom so we don't exceed max_inventory on either side.
         would_increase = (adding_yes and inventory >= 0) or (not adding_yes and inventory <= 0)
         if would_increase:
             return min(base, headroom)

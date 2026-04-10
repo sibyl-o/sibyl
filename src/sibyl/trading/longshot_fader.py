@@ -212,7 +212,7 @@ class LongshotFaderStrategy(TradingStrategy):
             quantity=quantity,
             price_cents=price_cents,
             edge_cents=structural_edge,
-            model_prob=0.0,  # No model — purely structural
+            model_prob=0.0,  # No model — purely structural (sentinel value, not a probability)
             confidence=min(1.0, cat_mult),
             strategy=self.name,
             metadata={

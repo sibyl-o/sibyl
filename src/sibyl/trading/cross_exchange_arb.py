@@ -226,7 +226,9 @@ class CrossExchangeArbStrategy(TradingStrategy):
                 active_count,
                 self._config.max_open_pairs,
             )
-            self._last_scan_at = now
+            # Don't update _last_scan_at — capacity block is not a real
+            # scan, so the cooldown timer should not reset.  This allows
+            # an immediate re-scan once capacity frees up.
             return []
 
         signals: list[Signal] = []

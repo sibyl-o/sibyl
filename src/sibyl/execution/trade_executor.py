@@ -141,7 +141,10 @@ class DynamicCostModel(CostModel):
 
         half_spread = max(1, spread // 2)
 
-        # Compute near-side depth (sum of quantities at top N levels)
+        # Compute near-side depth (sum of quantities at top N levels).
+        # For prediction markets: YES buys hit asks, NO buys hit bids.
+        # For equities: BUY (mapped to YES) hits asks, SELL (mapped to
+        # NO) hits bids — same mapping, so this is correct for both.
         if side == Side.YES:
             levels = orderbook.yes_asks[:5]  # Top 5 ask levels
         else:
@@ -211,9 +214,12 @@ class KalshiCostModel(CostModel):
         return round(self.slippage_cents + self._variable_fee_cents(price_cents))
 
     def round_trip_cost_cents(self, price_cents: int) -> int:
-        """Round-trip cost: entry fee at entry price + exit fee at entry price."""
-        per_side = self.slippage_cents + self._variable_fee_cents(price_cents)
-        return round(2.0 * per_side)
+        """Round-trip cost: sum of per-side costs (entry + exit).
+
+        Uses per_side_cost_cents to avoid double-rounding inconsistency
+        where round(2 * raw) != 2 * round(raw).
+        """
+        return 2 * self.per_side_cost_cents(price_cents)
 
     def fee_cents(self, fill_price_cents: int, quantity: int) -> int:
         """Total fee for a fill (variable fee × quantity)."""

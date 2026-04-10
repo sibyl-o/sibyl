@@ -152,6 +152,11 @@ class PaperPriceFeed:
         vol = _DEFAULT_VOL.get(asset, 0.65)
         prob = _bs_prob(spot, strike, tte, vol)
 
+        # Adjust probability based on contract direction.
+        # "price_above" (default): prob = P(S > K) — already computed by _bs_prob.
+        # "price_below": prob = P(S < K) = 1 - P(S > K).
+        # Other types (e.g. "price_between") are not handled — they would
+        # require two-boundary CDF computation.
         contract_type = metadata.contract_type
         if contract_type == "price_below":
             prob = 1.0 - prob

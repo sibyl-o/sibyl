@@ -202,10 +202,16 @@ class LeaderScorer:
         ]
 
     def _compute_win_rate(self, records: list[LeaderTradeRecord]) -> float:
-        """Win rate among settled trades."""
+        """Win rate among settled trades.
+
+        Returns 0.5 (uninformative prior) when no trades have settled.
+        This avoids penalizing new leaders with zero history while also
+        not inflating their score.  The prior is quickly dominated once
+        even a few settlements arrive.
+        """
         settled = [r for r in records if r.outcome is not None]
         if not settled:
-            return 0.5  # prior: assume 50% for unsettled
+            return 0.5  # Uninformative prior for unsettled leaders
         wins = sum(1 for r in settled if (r.pnl_cents or 0) > 0)
         return wins / len(settled)
 

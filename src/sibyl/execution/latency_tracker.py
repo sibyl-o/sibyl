@@ -172,13 +172,20 @@ class LatencyTracker:
     # ---- internals ---------------------------------------------------------
 
     def _compute_stats(self, exchange: str, buf: deque[float]) -> LatencyStats:
-        """Compute percentile statistics from a buffer."""
+        """Compute percentile statistics from a buffer.
+
+        Percentile indices use floor(n * p), which is approximate for
+        small windows (n < 20).  For n=10, p95 uses index 9 (max),
+        and p99 also uses index 9 — so p95 == p99 for small buffers.
+        This is acceptable for latency monitoring where we care about
+        order-of-magnitude trends, not exact tail quantiles.
+        """
         sorted_vals = sorted(buf)
         n = len(sorted_vals)
         mean = sum(buf) / n
         median = sorted_vals[n // 2]
-        p95 = sorted_vals[int(n * 0.95)]
-        p99 = sorted_vals[int(n * 0.99)]
+        p95 = sorted_vals[min(int(n * 0.95), n - 1)]
+        p99 = sorted_vals[min(int(n * 0.99), n - 1)]
         cost = self._config.cost_multiplier_bps * p95 / 100.0
 
         return LatencyStats(

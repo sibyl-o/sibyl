@@ -292,7 +292,6 @@ class RebalancingEngine:
         # Snapshot current metrics as baseline for future shift detection
         self._last_sharpe = self._metrics.sharpe_dict()
         self._last_corr = self._metrics.mean_abs_correlation()
-        self._trades_since_rebalance = 0
 
         # Delegate to allocator if available
         if self._allocator is not None and hasattr(self._allocator, "allocate"):
@@ -301,11 +300,13 @@ class RebalancingEngine:
                 if hasattr(result, "weights") and result.weights:
                     raw = result.weights
                     constrained = self._constrain_weights(raw)
+                    self._trades_since_rebalance = 0
                     return constrained
             except Exception:
                 logger.debug("Allocator failed, using equal weights", exc_info=True)
 
         # Fallback: equal weight
+        self._trades_since_rebalance = 0
         n = len(self._domains)
         return {d: 1.0 / n for d in self._domains}
 

@@ -146,11 +146,21 @@ class Reconciler:
         Args:
             auto_fix: If True, attempt to auto-correct minor discrepancies
                 by overwriting local state with exchange truth.
+                NOTE: auto_fix is accepted but not yet implemented.
+                Discrepancies are reported but must be corrected manually.
+                When implemented, auto_fix will overwrite local position
+                counts and balance with exchange truth for auto_fixable
+                discrepancies.
             timeout_seconds: Max time for all exchange API calls.
 
         Returns:
             ReconciliationReport with all findings.
         """
+        if auto_fix:
+            logger.warning(
+                "auto_fix=True requested but not yet implemented — "
+                "discrepancies will be reported but not corrected"
+            )
         report = ReconciliationReport()
 
         try:

@@ -72,7 +72,7 @@ class HybridConfig(StrategyConfig):
 
     # Model
     model_dir: str = "models/production/game_outcome_v2"
-    prediction_cache_seconds: int = 300
+    prediction_cache_seconds: int = 300  # May be stale in fast markets; tune down for crypto/intraday
     bankroll_cents: int = 100_000
 
     # Baker-McHale shrinkage: effective sample size default when model
@@ -495,6 +495,10 @@ class HybridStrategy(TradingStrategy):
             return int(orderbook.mid_price_cents)
         if market_data.last_price_cents and 1 <= market_data.last_price_cents <= 99:
             return market_data.last_price_cents
+        # Fallback: yes_ask is the cheapest available YES contract.
+        # This biases the market price upward vs. true mid, inflating
+        # apparent NO-side edge and deflating YES-side edge.  Acceptable
+        # as a last resort when no book or last trade is available.
         if market_data.yes_ask_cents and 1 <= market_data.yes_ask_cents <= 99:
             return market_data.yes_ask_cents
         return None

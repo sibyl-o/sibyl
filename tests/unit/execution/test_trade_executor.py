@@ -525,8 +525,9 @@ class TestCostModel:
         """Net edge uses variable round-trip cost."""
         # At 50¢: RT = 6¢, so 10¢ gross → 4¢ net
         assert KALSHI_COSTS.net_edge_cents(10, 50) == 4
-        # At 95¢: RT = 3¢, so 10¢ gross → 7¢ net
-        assert KALSHI_COSTS.net_edge_cents(10, 95) == 7
+        # At 95¢: per_side = round(1 + 0.3325) = 1¢, RT = 2*1 = 2¢
+        # 10¢ gross → 8¢ net
+        assert KALSHI_COSTS.net_edge_cents(10, 95) == 8
 
     def test_polymarket_preset(self):
         """POLYMARKET_COSTS preset: 1¢ slippage, 0¢ fixed, 0.1% pct."""

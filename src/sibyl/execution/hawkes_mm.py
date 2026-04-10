@@ -149,6 +149,10 @@ class HawkesMarketMaker:
         vol = self._realised_vol()
 
         # 5. Reservation price adjustment: gamma * inventory * vol^2
+        # Avellaneda-Stoikov (2008): reservation price = S - gamma*q*sigma^2
+        # Both bid and ask shift by the same reservation_adj, creating
+        # inventory skew — positive inventory lowers both quotes to
+        # encourage selling, negative raises both to encourage buying.
         reservation_adj = cfg.gamma * inventory * (vol**2)
 
         # 6. Bid / ask

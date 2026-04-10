@@ -54,6 +54,12 @@ class LOBReplayConfig:
             *t + latency_ms / 1000*.
         fill_model: Fill allocation model — ``"pro_rata"``, ``"fifo"``,
             or ``"time_priority"`` (alias for fifo).
+            NOTE: Currently all modes use the same book-walking fill
+            logic (equivalent to pro_rata for a single incoming order).
+            True FIFO/time_priority would require tracking per-order
+            queue position across snapshots, which is not yet
+            implemented.  The parameter is accepted for forward
+            compatibility.
     """
 
     tick_size: float = 0.01
