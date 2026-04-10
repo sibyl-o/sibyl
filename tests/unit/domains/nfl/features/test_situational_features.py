@@ -263,12 +263,13 @@ class TestRestFeatures:
         assert features["is_post_bye"] == 1.0
 
     def test_season_opener(self, extractor, mock_db):
-        """Season opener: no previous game."""
+        """Season opener: no previous game — treated as long rest."""
         mock_db.fetch_one.return_value = None
 
         features = extractor._rest_features("KC", 2024, 1)
 
-        assert features["days_since_last_game"] == 0.0
+        # Week 1 gets 10.0 days (long rest proxy) and is_long_week=1.0
+        assert features["days_since_last_game"] == 10.0
         assert features["is_short_week"] == 0.0
         assert features["is_post_bye"] == 0.0
 

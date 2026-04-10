@@ -281,6 +281,9 @@ async def fetch_snapshot(
     client: httpx.AsyncClient,
     api_key: str,
     snapshot_date: str,
+    *,
+    _retry_count: int = 0,
+    _max_retries: int = 3,
 ) -> list[dict]:
     """Fetch historical odds for a single date. Returns list of events."""
     url = f"{ODDS_API_BASE}/historical/sports/{SPORT}/odds"
@@ -316,9 +319,25 @@ async def fetch_snapshot(
             return []
 
         if response.status_code == 429:
-            logger.warning("  Rate limited (429). Waiting 60s...")
-            await asyncio.sleep(60)
-            return await fetch_snapshot(client, api_key, snapshot_date)
+            if _retry_count >= _max_retries:
+                logger.error(
+                    "  Rate limited (429) after %d retries for %s — giving up",
+                    _max_retries,
+                    snapshot_date,
+                )
+                return []
+            wait_secs = 60 * (2**_retry_count)  # Exponential backoff: 60, 120, 240s
+            logger.warning(
+                "  Rate limited (429). Waiting %ds (retry %d/%d)...",
+                wait_secs,
+                _retry_count + 1,
+                _max_retries,
+            )
+            await asyncio.sleep(wait_secs)
+            return await fetch_snapshot(
+                client, api_key, snapshot_date,
+                _retry_count=_retry_count + 1, _max_retries=_max_retries,
+            )
 
         response.raise_for_status()
         payload = response.json()

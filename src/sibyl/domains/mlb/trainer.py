@@ -351,6 +351,10 @@ class MLBModelTrainer:
     ) -> np.ndarray:
         """Compute exponential-decay sample weights so recent seasons matter more.
 
+        NOTE: Weights are at season granularity — all games within a season
+        get the same weight.  For finer granularity, use game dates instead
+        of seasons (requires date column in games_df).
+
         Args:
             games_df: Games metadata (for season lookup)
             X_train: Training feature matrix (game_id index)

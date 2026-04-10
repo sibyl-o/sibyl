@@ -367,7 +367,10 @@ class PlayFeatureExtractor:
             "off_pass_yds_per_game": self._val(result[20], "off_pass_yds_per_game"),
             "off_rush_yds_per_game": self._val(result[21], "off_rush_yds_per_game"),
             "off_scoring_drives_pct": self._val(result[22], "off_scoring_drives_pct"),
-            # Variance metrics (simplified - full version needs per-game iteration)
+            # Variance metrics: hardcoded defaults (per-game iteration not
+            # implemented).  These 4 features provide no discriminative
+            # signal — they are kept for schema compatibility with trained
+            # models.  Future work: compute from per-game EPA series.
             "off_time_of_possession": self.DEFAULTS["off_time_of_possession"],
             "off_epa_std_4wk": self.DEFAULTS["off_epa_std_4wk"],
             "off_scoring_std_4wk": self.DEFAULTS["off_scoring_std_4wk"],
@@ -524,7 +527,9 @@ class PlayFeatureExtractor:
                 }
             )
 
-        # Add variance features (simplified)
+        # Defensive variance features: hardcoded defaults (same limitation
+        # as offensive variance above — 4 constant features for schema
+        # compatibility, no discriminative signal).
         features.update(
             {
                 "def_scoring_drives_pct_allowed": self.DEFAULTS["def_scoring_drives_pct_allowed"],
@@ -773,7 +778,8 @@ class PlayFeatureExtractor:
             "trailing_wpa": float(result[11]),
             "leading_wpa": float(result[12]),
             "wpa_per_play": float(result[13]),
-            # Motion placeholders (not available in schema)
+            # Motion placeholders: constant defaults (motion data not
+            # available in schema).  No signal — schema compatibility only.
             "motion_rate": self.DEFAULTS["motion_rate"],
             "motion_pass_epa": self.DEFAULTS["motion_pass_epa"],
         }

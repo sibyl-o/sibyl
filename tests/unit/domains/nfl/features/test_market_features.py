@@ -76,25 +76,23 @@ class TestMarketFeatureExtractor:
         extractor: MarketFeatureExtractor,
         mock_db: MagicMock,
     ) -> None:
-        """Test that missing odds data returns default values."""
+        """Test that missing odds data returns NaN (not 0.0)."""
+        import math
+
         # Mock no game found
         mock_db.fetch_one.return_value = None
 
         features = extractor.extract(home_team="KC", away_team="BUF", season=2024, week=10)
 
-        # Defaults from reference file
-        assert features["spread_movement"] == 0.0
-        assert features["total_movement"] == 0.0
-        assert features["spread_movement_pct"] == 0.0
-        assert features["movement_direction"] == 0.0
-        assert features["sharp_indicator"] == 0.0
-        assert features["reverse_line_move"] == 0.0
-        assert features["consensus_spread"] == 0.0
-        assert features["spread_dispersion"] == 0.5
-        assert features["total_dispersion"] == 0.5
-        assert features["books_count"] == 0.0
-        assert features["opening_consensus"] == 0.0
-        assert features["closing_vs_opening_consensus"] == 0.0
+        # Missing data returns NaN so the model can distinguish
+        # "no movement" from "no data available"
+        for key in [
+            "spread_movement", "total_movement", "spread_movement_pct",
+            "movement_direction", "sharp_indicator", "reverse_line_move",
+            "consensus_spread", "spread_dispersion", "total_dispersion",
+            "books_count", "opening_consensus", "closing_vs_opening_consensus",
+        ]:
+            assert math.isnan(features[key]), f"Expected NaN for {key}, got {features[key]}"
 
     def test_normal_spread_movement_calculation(
         self,

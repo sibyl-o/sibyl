@@ -486,12 +486,18 @@ def _or_nan(val: float | None) -> float:
 
 
 def _parse_date_parts(date_str: str) -> tuple[int, int]:
-    """Extract (month, day_of_year) from ISO date string."""
+    """Extract (month, day_of_year) from ISO date string.
+
+    Uses a fixed non-leap-year lookup for day_of_year.  In leap years,
+    dates after Feb 28 are off by 1 day (e.g., Mar 1 = 60 vs 61).
+    This is acceptable for cyclical encoding (sin/cos), where a 1-day
+    offset shifts the angle by ~1° out of 360°.
+    """
     try:
         parts = date_str.split("-")
         month = int(parts[1])
         day = int(parts[2])
-        # Approximate day of year
+        # Approximate day of year (non-leap)
         _MONTH_DAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
         day_of_year = _MONTH_DAYS[month - 1] + day
         return month, day_of_year

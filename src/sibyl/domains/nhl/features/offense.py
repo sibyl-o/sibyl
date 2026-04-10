@@ -13,7 +13,7 @@ import pandas as pd
 logger = logging.getLogger(__name__)
 
 # Approximate power-play opportunities per game (league average).
-_PP_OPPS_PER_GAME = 5.0
+_PP_OPPS_PER_GAME = 3.5  # NHL average ~3.0-3.5 PP opportunities per game
 
 
 class OffenseFeatureExtractor:
@@ -124,7 +124,13 @@ class OffenseFeatureExtractor:
                 sk = sk[sk["season"] == season]
 
             def _pp_stats(team: str) -> tuple[float, float]:
-                """Return (pp_pct, pp_goals_per_game) for a team."""
+                """Return (pp_pct, pp_goals_per_game) for a team.
+
+                Uses season-cumulative skater stats, not per-game data.
+                This means PP% reflects full-season performance up to the
+                current date, not recent form.  For recency weighting,
+                a rolling window over game-level PP data would be needed.
+                """
                 team_sk = sk[sk["team"] == team]
                 if team_sk.empty:
                     return nan, nan

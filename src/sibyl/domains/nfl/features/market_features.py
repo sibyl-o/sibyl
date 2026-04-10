@@ -252,17 +252,21 @@ class MarketFeatureExtractor:
 
         Assumes neutral/zero line movement (no sharp action detected).
         """
+        # Return NaN for missing market data so the model can distinguish
+        # "no line movement" (0.0) from "no data available" (NaN).
+        # XGBoost handles NaN natively via its sparsity-aware split algo.
+        nan = float("nan")
         return {
-            "spread_movement": 0.0,
-            "total_movement": 0.0,
-            "spread_movement_pct": 0.0,
-            "movement_direction": 0.0,
-            "sharp_indicator": 0.0,
-            "reverse_line_move": 0.0,
-            "consensus_spread": 0.0,
-            "spread_dispersion": 0.5,  # Moderate uncertainty default
-            "total_dispersion": 0.5,
-            "books_count": 0.0,
-            "opening_consensus": 0.0,
-            "closing_vs_opening_consensus": 0.0,
+            "spread_movement": nan,
+            "total_movement": nan,
+            "spread_movement_pct": nan,
+            "movement_direction": nan,
+            "sharp_indicator": nan,
+            "reverse_line_move": nan,
+            "consensus_spread": nan,
+            "spread_dispersion": nan,
+            "total_dispersion": nan,
+            "books_count": nan,
+            "opening_consensus": nan,
+            "closing_vs_opening_consensus": nan,
         }

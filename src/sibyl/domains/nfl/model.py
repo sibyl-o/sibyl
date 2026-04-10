@@ -243,7 +243,14 @@ class NFLPredictionModel(PredictionModel):
             else:
                 home_win_prob = float(self._win_prob_model.predict_proba(X)[0, 1])
 
-            # Apply beta calibration if available
+            # Apply beta calibration if available.
+            # NOTE: Beta calibration is applied BEFORE the Bayesian blend.
+            # This means the calibrated XGBoost probability is blended
+            # with the raw Bayesian posterior.  Applying calibration
+            # after the blend would be more principled (calibrate the
+            # final prediction), but would require a calibration model
+            # trained on blended outputs.  The current order is a
+            # pragmatic choice that works well empirically.
             if self._beta_cal is not None:
                 home_win_prob = self._beta_cal.transform(home_win_prob)
 

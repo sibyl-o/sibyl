@@ -447,10 +447,12 @@ class WeatherModelTrainer:
 
         if groups is not None:
             # Group-aware: assign all samples from same group to same split.
-            # A group belongs to train if its date <= cutoff_date.
+            # A group belongs to train if its LATEST date <= cutoff_date.
+            # Using max() (not min()) prevents future-data leakage: a group
+            # that spans the cutoff goes to val, not train.
             group_dates = pd.DataFrame({"group": groups, "date": dates})
-            group_min_date = group_dates.groupby("group")["date"].min()
-            train_groups = set(group_min_date[group_min_date <= cutoff_date].index)
+            group_max_date = group_dates.groupby("group")["date"].max()
+            train_groups = set(group_max_date[group_max_date <= cutoff_date].index)
             train_mask = groups.isin(train_groups)
             val_mask = ~train_mask
         else:

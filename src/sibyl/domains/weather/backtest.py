@@ -80,6 +80,10 @@ class WeatherBacktester:
                 Required keys: city, target_date, forecast_high_f,
                 forecast_low_f, observed_high_f, observed_low_f.
             market_prob: Assumed market probability (default 50c).
+                Using a uniform 50c assumption overestimates edge — real
+                market prices would vary by contract and time.  For
+                realistic PnL estimation, pass actual historical market
+                prices per observation.
 
         Returns:
             BacktestResult with accuracy, Brier score, and PnL.

@@ -166,8 +166,8 @@ class TestOffenseFeatureExtractor:
     def test_pp_pct(self, sample_game, games_df, skater_df):
         ext = OffenseFeatureExtractor()
         features = ext.extract(sample_game, games_df, skater_df)
-        # BOS: pp_goals = 8+5=13, max gp = 60, pp_pct = 13/(60*5.0)
-        expected_home = 13.0 / (60 * 5.0)
+        # BOS: pp_goals = 8+5=13, max gp = 60, pp_pct = 13/(60*3.5)
+        expected_home = 13.0 / (60 * 3.5)
         assert features["home_pp_pct"] == pytest.approx(expected_home, rel=1e-4)
 
     def test_pp_goals_per_game(self, sample_game, games_df, skater_df):
@@ -179,8 +179,8 @@ class TestOffenseFeatureExtractor:
     def test_pp_pct_diff(self, sample_game, games_df, skater_df):
         ext = OffenseFeatureExtractor()
         features = ext.extract(sample_game, games_df, skater_df)
-        h_pp = 13.0 / (60 * 5.0)
-        a_pp = 14.0 / (62 * 5.0)
+        h_pp = 13.0 / (60 * 3.5)
+        a_pp = 14.0 / (62 * 3.5)
         assert features["pp_pct_diff"] == pytest.approx(h_pp - a_pp, rel=1e-4)
 
     def test_none_games_df_returns_nan(self, sample_game, skater_df):

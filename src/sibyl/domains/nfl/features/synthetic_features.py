@@ -238,7 +238,14 @@ class SyntheticFeatureExtractor:
             rationality = (fourth_down_rate - LEAGUE_AVG_4TH_DOWN_GO_RATE) * success_rate
             features[f"res_{side}_coaching_rationality"] = float(rationality)
 
-        # Additional research-driven features (estimated from available data)
+        # Additional research-driven features (estimated from available data).
+        # NOTE: 6 of these 12 features (per side) are CONSTANT proxies
+        # that provide no discriminative signal.  They are retained for
+        # schema compatibility with trained models:
+        #   - rookie_qb_adj (always 1.0), career_year_regression (1.0),
+        #     injury_recovery (1.0), 2pt_aggressiveness (0.10),
+        #     1st_down_pass_rate (0.58)
+        # Only yac_over_expected varies (scaled from off EPA).
         for side in ["home", "away"]:
             # Rookie QB adjustment (proxy - assume veteran)
             features[f"res_{side}_rookie_qb_adj"] = 1.0

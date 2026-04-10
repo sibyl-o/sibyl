@@ -52,7 +52,11 @@ class OpponentFeatureExtractor:
 
         Args:
             db: NFLDatabase instance
-            lookback_window: Number of games for rolling averages (default: 8)
+            lookback_window: Number of games for rolling averages (default: 8).
+                Some internal queries use fixed windows (e.g., scoring
+                efficiency uses full season-to-date) while exponential
+                decay uses DECAY_HALFLIFE=4.  The lookback_window controls
+                the maximum number of games fetched for weighted averages.
         """
         self.db = db
         self.lookback_window = lookback_window
@@ -646,7 +650,10 @@ class OpponentFeatureExtractor:
                 td_rate = float(result[0])
                 fg_rate = float(result[1] or 0.0)
                 to_rate = float(result[2] or 0.0)
-                # Approximate pts_per_drive: ~7*TD + 3*FG, scaled per play → per ~6 plays per drive
+                # Approximate pts_per_drive: ~7*TD + 3*FG, scaled per play → per ~6 plays per drive.
+                # This is an estimate — actual pts/drive requires drive-level data
+                # (not available in the current schema).  The 6 plays/drive
+                # multiplier is the NFL average; real values range 5-8.
                 pts_per_drive = (7.0 * td_rate + 3.0 * fg_rate) * 6.0
                 return {
                     "pts_per_drive": round(pts_per_drive, 4),

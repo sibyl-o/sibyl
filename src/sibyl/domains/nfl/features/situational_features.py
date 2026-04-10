@@ -342,11 +342,15 @@ class SituationalFeatureExtractor:
         last_week = row[0] if row and row[0] is not None else None
 
         if last_week is None:
-            # Season opener or no previous game
+            # Season opener (week 1) or no previous game found.
+            # For week 1, teams typically have ~200 days rest since the
+            # previous season.  Using 10.0 as a "normal long rest" proxy
+            # avoids the misleading 0.0 (which looks like a back-to-back).
+            default_rest = 10.0 if week == 1 else 0.0
             return {
-                "days_since_last_game": 0.0,
+                "days_since_last_game": default_rest,
                 "is_short_week": 0.0,
-                "is_long_week": 0.0,
+                "is_long_week": 1.0 if week == 1 else 0.0,
                 "is_post_bye": 0.0,
             }
 
