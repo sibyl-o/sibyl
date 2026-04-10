@@ -189,6 +189,15 @@ class MeanReversionStrategy(TradingStrategy):
         if not self._check_cooldown(contract_id):
             return []
 
+        # Skip entry if already holding a position on this contract
+        if positions:
+            for pos in positions:
+                if pos.contract_id == contract_id and pos.quantity > 0:
+                    self._stats["skipped_existing_position"] = (
+                        self._stats.get("skipped_existing_position", 0) + 1
+                    )
+                    return []
+
         # Check entry conditions
         if abs(z_score) <= self._config.entry_z_threshold:
             return []

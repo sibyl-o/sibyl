@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -143,8 +144,12 @@ class BlackLittermanAllocator:
                     [domain_pnls.get(d, np.zeros(min_len))[:min_len] for d in self._domains]
                 )
                 raw_cov = np.cov(pnl_matrix, rowvar=False)
-                # Regularize
-                raw_cov += np.eye(self._n) * 1e-6
+
+                # Zero-PnL domains create singular/zero-variance columns —
+                # add ridge regularization proportional to mean diagonal to
+                # keep the matrix invertible for Black-Litterman.
+                diag_mean = max(float(np.diag(raw_cov).mean()), 1e-8)
+                raw_cov += np.eye(self._n) * (diag_mean * 1e-4)
 
                 # Marchenko-Pastur denoising (requires n > p)
                 if self._config.denoise_covariance and min_len > self._n:
@@ -166,8 +171,14 @@ class BlackLittermanAllocator:
                         len(domain_pnls),
                         min_len,
                     )
+                self._cov_updated_at = time.monotonic()
         except Exception:
-            logger.debug("Failed to update from tracker", exc_info=True)
+            logger.warning(
+                "Failed to update covariance from tracker — stale covariance "
+                "may remain (last update: %.0fs ago)",
+                time.monotonic() - getattr(self, "_cov_updated_at", 0.0),
+                exc_info=True,
+            )
 
     def allocate(self) -> AllocationResult:
         """Compute Black-Litterman posterior weights.

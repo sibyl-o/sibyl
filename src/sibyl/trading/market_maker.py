@@ -307,14 +307,23 @@ class MarketMaker(TradingStrategy):
             self._inventory[contract_id] = prev - quantity
             self._stats["ask_fills"] += 1
 
-        # Track spread captured per-contract when both sides have filled
+        # Track spread captured per-contract: only count the initial
+        # round-trip (first bid fill paired with first ask fill) to avoid
+        # double-counting on subsequent fills at the same quote level.
         bid_key = f"_bid_fills_{contract_id}"
         ask_key = f"_ask_fills_{contract_id}"
+        prev_bid = self._stats.get(bid_key, 0)
+        prev_ask = self._stats.get(ask_key, 0)
         if side == "yes":
-            self._stats[bid_key] = self._stats.get(bid_key, 0) + 1
+            self._stats[bid_key] = prev_bid + 1
         else:
-            self._stats[ask_key] = self._stats.get(ask_key, 0) + 1
-        if self._stats.get(bid_key, 0) > 0 and self._stats.get(ask_key, 0) > 0:
+            self._stats[ask_key] = prev_ask + 1
+        # Credit spread only on the first completed pair (0→1 transition)
+        if prev_bid == 0 and side == "yes" and self._stats.get(ask_key, 0) > 0:
+            last_bid, last_ask = self._last_quotes.get(contract_id, (None, None))
+            if last_bid is not None and last_ask is not None:
+                self._stats["spread_captured_cents"] += (last_ask - last_bid) * quantity
+        elif prev_ask == 0 and side != "yes" and self._stats.get(bid_key, 0) > 0:
             last_bid, last_ask = self._last_quotes.get(contract_id, (None, None))
             if last_bid is not None and last_ask is not None:
                 self._stats["spread_captured_cents"] += (last_ask - last_bid) * quantity

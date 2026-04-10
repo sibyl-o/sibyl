@@ -485,12 +485,17 @@ class PPOStrategyTuner:
             cumulative_pnl += pnl
 
             if event_type == "settlement":
-                if entry.get("outcome_yes", False):
+                # Determine win/loss from realized PnL, not just outcome_yes.
+                # A NO-side bet wins when outcome_yes is False (pnl > 0).
+                if pnl > 0:
                     wins += 1
                     consec_losses = 0
-                else:
+                elif pnl < 0:
                     losses += 1
                     consec_losses += 1
+                else:
+                    # Zero PnL (e.g. cancelled) — no-op for win/loss tracking
+                    pass
 
             total = wins + losses
             win_rate = wins / total if total > 0 else 0.5

@@ -553,6 +553,50 @@ class CrossExchangeArbStrategy(TradingStrategy):
         return stale
 
     # ------------------------------------------------------------------
+    # Cleanup
+    # ------------------------------------------------------------------
+
+    _TERMINAL_STATUSES = frozenset({"filled", "aborted"})
+    _MAX_TRACKED_PAIRS = 500
+
+    def cleanup_settled_pairs(self, max_age_seconds: float = 3600.0) -> int:
+        """Remove terminal (filled/aborted) pairs older than *max_age_seconds*.
+
+        Prevents unbounded growth of ``_active_pairs``.  Called
+        automatically from ``summary()`` and can be invoked explicitly
+        by the orchestrator after settlement events.
+
+        Returns the number of pairs removed.
+        """
+        now = datetime.now(UTC)
+        to_remove: list[str] = []
+        for pair_id, pair in self._active_pairs.items():
+            if pair.status not in self._TERMINAL_STATUSES:
+                continue
+            oldest = min(pair.kalshi_leg.created_at, pair.polymarket_leg.created_at)
+            age = (now - oldest).total_seconds()
+            if age > max_age_seconds:
+                to_remove.append(pair_id)
+
+        # Also evict if we're over the hard cap, oldest-first
+        if len(self._active_pairs) > self._MAX_TRACKED_PAIRS:
+            terminal = [
+                (pid, min(p.kalshi_leg.created_at, p.polymarket_leg.created_at))
+                for pid, p in self._active_pairs.items()
+                if p.status in self._TERMINAL_STATUSES and pid not in to_remove
+            ]
+            terminal.sort(key=lambda x: x[1])
+            excess = len(self._active_pairs) - self._MAX_TRACKED_PAIRS
+            to_remove.extend(pid for pid, _ in terminal[:excess])
+
+        for pid in to_remove:
+            del self._active_pairs[pid]
+
+        if to_remove:
+            logger.info("Cleaned up %d settled/aborted arb pairs", len(to_remove))
+        return len(to_remove)
+
+    # ------------------------------------------------------------------
     # Diagnostics
     # ------------------------------------------------------------------
 
@@ -562,6 +606,9 @@ class CrossExchangeArbStrategy(TradingStrategy):
         Returns:
             Dict with completed arbs, profit, active/partial/cancelled counts.
         """
+        # Housekeeping: prune stale terminal pairs on each summary call
+        self.cleanup_settled_pairs()
+
         active = sum(1 for p in self._active_pairs.values() if p.status == "pending")
         partial = sum(1 for p in self._active_pairs.values() if p.status == "partial")
         cancelled = sum(1 for p in self._active_pairs.values() if p.status == "aborted")

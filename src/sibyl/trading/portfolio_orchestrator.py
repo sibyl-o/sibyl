@@ -417,16 +417,46 @@ class PortfolioOrchestrator:
         returns: pd.DataFrame,
         base_weights: dict[str, float],
     ) -> dict[str, float]:
-        """Apply entropy pooling with model-confidence views."""
+        """Apply entropy pooling with model-confidence views.
+
+        Builds views from recent return momentum per domain: domains with
+        positive trailing mean get an equality view at that return level,
+        scaled by a confidence proportional to t-stat strength.  Without
+        these views entropy pooling degenerates to equal-weight.
+        """
         try:
             from sibyl.trading.portfolio_allocator import (
                 EntropyPoolingAllocator,
+                EntropyView,
             )
 
-            allocator = EntropyPoolingAllocator()
+            views: list[EntropyView] = []
+            for domain in returns.columns:
+                col = returns[domain].dropna()
+                if len(col) < 10:
+                    continue
+                mu = float(col.mean())
+                std = float(col.std())
+                if std < 1e-12:
+                    continue
+                # Confidence from t-stat, clamped to [0.1, 0.9]
+                t_stat = abs(mu) / (std / len(col) ** 0.5)
+                confidence = float(np.clip(t_stat / 5.0, 0.1, 0.9))
+                views.append(
+                    EntropyView(
+                        domain=domain,
+                        expected_return=mu,
+                        confidence=confidence,
+                    )
+                )
+
+            allocator = EntropyPoolingAllocator(
+                min_weight=self._config.min_weight,
+                max_weight=self._config.max_weight,
+            )
             result = allocator.allocate(
                 returns={d: list(returns[d]) for d in returns.columns},
-                views=[],
+                views=views,
             )
             return dict(result.weights)
         except Exception:

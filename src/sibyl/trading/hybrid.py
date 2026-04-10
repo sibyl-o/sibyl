@@ -144,6 +144,9 @@ class HybridStrategy(TradingStrategy):
         # Context for models
         self._context: dict[str, Any] = {}
 
+        # Track contracts with active directional signals for fill classification
+        self._directional_contracts: set[str] = set()
+
         # Live bankroll: updated by LiveTrader after each equity snapshot.
         self._live_bankroll_cents: int = cfg.bankroll_cents
 
@@ -246,6 +249,7 @@ class HybridStrategy(TradingStrategy):
                 prediction,
             )
             if signals:
+                self._directional_contracts.add(contract_id)
                 self._stats["directional_signals"] += len(signals)
                 logger.info(
                     "HYBRID directional: %s edge=%d fv=%.1f mkt=%d",
@@ -271,12 +275,12 @@ class HybridStrategy(TradingStrategy):
         """Forward fills to MM for inventory tracking."""
         await self._mm.on_fill(contract_id, side, price_cents, quantity)
 
-        if side == "yes":
-            is_directional = quantity > self._config.mm_config.quote_size
-            key = "directional_fills" if is_directional else "mm_fills"
-            self._stats[key] += 1
-        else:
-            self._stats["mm_fills"] += 1
+        # Classify fill by checking whether this contract has a pending
+        # directional signal.  Quantity heuristic is unreliable: a directional
+        # order may happen to match mm_config.quote_size.
+        is_directional = contract_id in getattr(self, "_directional_contracts", set())
+        key = "directional_fills" if is_directional else "mm_fills"
+        self._stats[key] += 1
 
     # ------------------------------------------------------------------
     # Prediction
