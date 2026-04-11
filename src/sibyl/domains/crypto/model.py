@@ -1241,10 +1241,17 @@ class CryptoPredictionModel(PredictionModel):
             daily_vol = float(np.std(log_returns))
             if daily_vol <= 0:
                 return None
-            # H4: Detect annualization factor from data interval
+            # H4: Detect annualization factor from data interval.
+            # Use the 'timestamp' column (not the index, which is RangeIndex
+            # after reset_index in CryptoPriceService.get_prices()).
             annualization_factor = 365  # default: daily crypto
-            if isinstance(prices.index, pd.DatetimeIndex) and len(prices) >= 2:
-                median_delta = pd.Series(prices.index[-31:]).diff().dropna().median()
+            ts_col = None
+            if "timestamp" in prices.columns:
+                ts_col = pd.to_datetime(prices["timestamp"])
+            elif isinstance(prices.index, pd.DatetimeIndex):
+                ts_col = prices.index
+            if ts_col is not None and len(ts_col) >= 2:
+                median_delta = pd.Series(ts_col[-31:]).diff().dropna().median()
                 if median_delta is not None and hasattr(median_delta, "total_seconds"):
                     interval_hours = median_delta.total_seconds() / 3600
                     if interval_hours < 2:  # ~hourly data

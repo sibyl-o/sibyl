@@ -662,7 +662,7 @@ class PolymarketWalletMonitor:
 
         # Update last seen timestamp
         if events:
-            newest = max(events, key=lambda e: e.timestamp)
+            newest = max(events, key=lambda e: _parse_epoch(e.timestamp))
             self._last_seen_trade[wallet] = _parse_epoch(newest.timestamp)
 
         # Evict oldest entries if dedup set is too large (memory leak prevention)
