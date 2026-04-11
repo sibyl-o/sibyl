@@ -690,6 +690,13 @@ class CopyTradeExecutor:
         Applies all risk filters, computes Kelly sizing, optionally
         checks cross-exchange prices, places order (or logs in dry_run mode).
         """
+        # Check main system kill switch FIRST — before any processing,
+        # including dry-run. This prevents accumulating phantom positions
+        # when the main system has halted trading.
+        if self._system_kill_switch_fn is not None and self._system_kill_switch_fn():
+            logger.warning("Copy trade blocked: main system kill switch is active")
+            return None
+
         self._sync_ocaml_positions()
         rejection = self._filter_signal(signal)
         if rejection:
@@ -856,11 +863,6 @@ class CopyTradeExecutor:
             # Record for settlement tracking (Phase 3B)
             self._record_copy_trade(signal, quantity, entry_price)
             return fill_info
-
-        # Check main system kill switch before placing any orders
-        if self._system_kill_switch_fn is not None and self._system_kill_switch_fn():
-            logger.warning("Copy trade blocked: main system kill switch is active")
-            return None
 
         # Live execution
         client = self._poly_client

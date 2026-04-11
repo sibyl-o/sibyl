@@ -329,7 +329,7 @@ class TestFullMoneyPath:
             model_prob=0.70,
             market_mid=50,
             bankroll=10_000,
-            max_daily_loss_pct=0.05,  # 5% = $5 loss triggers kill
+            max_daily_loss_pct=0.001,  # 0.1% = $0.10 loss triggers kill
         )
 
         await trader.start()
@@ -348,26 +348,25 @@ class TestFullMoneyPath:
         equity = pnl.total_equity_cents
         risk_mgr.update_equity(equity)
 
-        # If loss > 5% of 10000 = 500 cents, kill switch should trigger
-        if pnl.realized_pnl_cents < -500:
-            assert risk_mgr.kill_switch.is_triggered, (
-                f"Kill switch should be triggered after {pnl.realized_pnl_cents}¢ loss"
-            )
+        # With 0.1% threshold on 10000¢, any loss > 10¢ triggers kill
+        assert pnl.realized_pnl_cents < 0, "Trade should have lost money"
+        assert risk_mgr.kill_switch.is_triggered, (
+            f"Kill switch should be triggered after {pnl.realized_pnl_cents}¢ loss "
+            f"(threshold={0.001 * 10_000}¢)"
+        )
 
-            # Try another cycle — should not generate any signals
-            client.register_contract(
-                "TEST-ANOTHER",
-                mid_price_cents=50,
-                contract_type=ContractType.CUSTOM,
-                domain="test",
-            )
-            trader._config.contract_ids = ["TEST-ANOTHER"]
-            await trader._poll_cycle()
+        # Try another cycle — should not generate any signals
+        client.register_contract(
+            "TEST-ANOTHER",
+            mid_price_cents=50,
+            contract_type=ContractType.CUSTOM,
+            domain="test",
+        )
+        trader._config.contract_ids = ["TEST-ANOTHER"]
+        await trader._poll_cycle()
 
-            # No new positions
-            assert "TEST-ANOTHER" not in pnl.open_position_ids, (
-                "Kill switch should prevent new trades"
-            )
+        # No new positions
+        assert "TEST-ANOTHER" not in pnl.open_position_ids, "Kill switch should prevent new trades"
 
         await trader.stop()
 

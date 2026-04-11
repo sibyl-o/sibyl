@@ -89,6 +89,16 @@ class WebhookConfig:
     notify_events: frozenset[str] = ALL_EVENT_TYPES
     large_trade_threshold_cents: int = 500  # $5
     fallback_path: str = "data/failed_webhooks.jsonl"
+    require_https: bool = True  # Reject non-HTTPS URLs (security)
+
+    def __post_init__(self) -> None:
+        if self.require_https:
+            for url in self.urls:
+                if not url.startswith("https://"):
+                    raise ValueError(
+                        f"Webhook URL must use HTTPS (got {url[:30]}...). "
+                        f"Set require_https=False to allow HTTP (not recommended)."
+                    )
 
 
 # ---------------------------------------------------------------------------

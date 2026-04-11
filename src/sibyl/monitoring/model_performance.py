@@ -36,9 +36,9 @@ class ModelPerformanceConfig:
     # Rolling window size (number of settlements)
     window_size: int = 50
     # Minimum accuracy before alerting (below this = degraded)
-    min_accuracy: float = 0.52  # Barely above random
-    # Maximum Brier score before alerting (above this = degraded)
-    max_brier: float = 0.30  # Bad calibration
+    min_accuracy: float = 0.53  # WARNING at 53%, model losing edge
+    # Maximum Brier score before alerting (0.25 = no skill / random chance)
+    max_brier: float = 0.22  # Alert before reaching random-chance level
     # Minimum settlements before evaluating (cold start protection)
     min_observations: int = 20
     # Alert file path

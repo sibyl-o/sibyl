@@ -69,6 +69,12 @@ def _load_key_table() -> dict[str, Role]:
 
 _key_table: dict[str, Role] = _load_key_table()
 
+if not _key_table:
+    logger.warning(
+        "No dashboard API keys configured. Set SIBYL_DASHBOARD_ADMIN_KEY "
+        "env var for authentication, or SIBYL_AUTH_DISABLED=1 for open access."
+    )
+
 
 def reload_keys() -> None:
     """Reload API keys from environment (for testing or hot-reload)."""
@@ -120,9 +126,21 @@ def require_role(min_role: Role) -> Callable[..., Any]:
     _header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
     async def _check_role(api_key: str | None = Security(_header)) -> Role:
-        # No keys configured → open access (backward compatible)
+        # No keys configured: check for explicit opt-out
         if not auth_enabled():
-            return Role.ADMIN
+            if os.environ.get("SIBYL_AUTH_DISABLED") == "1":
+                return Role.ADMIN
+            # Fail-closed: deny access when keys are missing
+            # without explicit opt-out. This prevents silent
+            # open-access from a misconfigured deployment.
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Dashboard authentication not configured. "
+                    "Set SIBYL_DASHBOARD_ADMIN_KEY env var, or "
+                    "set SIBYL_AUTH_DISABLED=1 to allow open access."
+                ),
+            )
 
         role = resolve_role(api_key)
         if role is None:
