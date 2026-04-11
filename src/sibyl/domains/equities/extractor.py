@@ -3439,7 +3439,7 @@ class EquitiesFeatureExtractor:
             if macro is not None and "VIXCLS" in macro:
                 vix_df = macro["VIXCLS"]
                 if not vix_df.empty:
-                    vix = float(vix_df.iloc[-1].iloc[0])
+                    vix = float(vix_df.iloc[-1].get("value", float("nan")))  # was .iloc[0] (read timestamp not value)
 
             if not np.isnan(vix):
                 if vix < 15:
