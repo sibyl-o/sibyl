@@ -57,6 +57,24 @@ class KillSwitchConfig:
     max_consecutive_losing_days: int = 5
     min_rolling_7d_sharpe: float = -1.0
 
+    def __post_init__(self) -> None:
+        """Validate safety-critical thresholds.
+
+        A typo like max_daily_loss_pct=10 (1000%) silently disables the
+        kill switch. These checks prevent misconfiguration from turning
+        the system into a runaway train.
+        """
+        if not 0 < self.max_daily_loss_pct <= 1.0:
+            raise ValueError(
+                f"max_daily_loss_pct must be in (0, 1.0], got {self.max_daily_loss_pct}"
+            )
+        if not 0 < self.max_drawdown_pct <= 1.0:
+            raise ValueError(f"max_drawdown_pct must be in (0, 1.0], got {self.max_drawdown_pct}")
+        if self.max_consecutive_errors < 1:
+            raise ValueError(
+                f"max_consecutive_errors must be >= 1, got {self.max_consecutive_errors}"
+            )
+
 
 @dataclass
 class KillSwitchEvent:

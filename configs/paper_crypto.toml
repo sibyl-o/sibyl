@@ -64,7 +64,7 @@ log_dir = "logs/trading"
 
 [domains.crypto]
 enabled = true
-model_dir = "models/crypto_v11"    # Was crypto_v6 — stale experimental model
+model_dir = "models/crypto_v16b"
 price_interval = "1h"
 
 [trader]
