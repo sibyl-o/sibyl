@@ -1,0 +1,514 @@
+"""Copy trader sub-app command implementations."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+console = Console()
+
+
+def copy_profile_impl(top_n: int, max_trades: int, output: str) -> None:
+    import asyncio as _asyncio
+
+    from sibyl.domains.crypto.polymarket_wallet_monitor import (
+        PolymarketWalletMonitor,
+        WalletMonitorConfig,
+    )
+    from sibyl.execution.wallet_profiler import WalletProfileConfig, WalletProfiler
+
+    async def _run() -> None:
+        console.print(f"[bold green]Sibyl Copy Profile[/] -- Profiling top {top_n} wallets")
+        monitor = PolymarketWalletMonitor(config=WalletMonitorConfig(track_top_n=top_n))
+        n = await monitor.refresh_leaderboard()
+        wallets = list(monitor.leaders.keys())
+        console.print(f"  Leaderboard: {n} leaders loaded, profiling {len(wallets)}")
+
+        profiler = WalletProfiler(
+            config=WalletProfileConfig(max_trades_per_wallet=max_trades, data_path=Path(output)),
+        )
+        try:
+            from rich.progress import Progress
+
+            with Progress(console=console) as progress:
+                task = progress.add_task("Profiling wallets...", total=len(wallets))
+                profiles = {}
+                for w in wallets:
+                    p = await profiler.profile_wallet(w)
+                    if p is not None:
+                        profiles[w] = p
+                    progress.advance(task)
+            profiler.save(profiles)
+            console.print(f"\n[green]Profiled {len(profiles)} wallets -> {output}[/]")
+
+            table = Table(title="Top 10 Profiled Wallets (by win rate)")
+            table.add_column("Wallet", style="dim", width=12)
+            table.add_column("Trades", justify="right")
+            table.add_column("Win Rate", justify="right")
+            table.add_column("Freq/day", justify="right")
+            table.add_column("Avg Size", justify="right")
+            table.add_column("HHI", justify="right")
+            table.add_column("Hold (hrs)", justify="right")
+
+            sorted_p = sorted(profiles.values(), key=lambda p: p.win_rate, reverse=True)
+            for p in sorted_p[:10]:
+                table.add_row(
+                    p.wallet[:12],
+                    str(p.total_trades),
+                    f"{p.win_rate:.1%}",
+                    f"{p.trade_frequency_per_day:.1f}",
+                    f"${p.avg_trade_size_usd:,.0f}",
+                    f"{p.domain_concentration:.2f}",
+                    f"{p.avg_holding_period_hours:.0f}",
+                )
+            console.print(table)
+        finally:
+            await profiler.close()
+
+    _asyncio.run(_run())
+
+
+def copy_clusters_impl(profiles_path: str, n_clusters: int, output: str) -> None:
+    from sibyl.execution.wallet_cluster import WalletClusterConfig, WalletClusterer
+    from sibyl.execution.wallet_profiler import WalletProfileConfig, WalletProfiler
+
+    console.print("[bold green]Sibyl Copy Clusters[/] -- Clustering wallets")
+    profiler = WalletProfiler(config=WalletProfileConfig(data_path=Path(profiles_path)))
+    profiles = profiler.load()
+    if not profiles:
+        console.print(f"[red]No profiles found at {profiles_path}[/]")
+        console.print("Run first: sibyl copy profile")
+        raise typer.Exit(1)
+
+    console.print(f"  Loaded {len(profiles)} profiles")
+    clusterer = WalletClusterer(
+        config=WalletClusterConfig(n_clusters=n_clusters, data_path=Path(output))
+    )
+    results, centroids = clusterer.fit(profiles)
+    clusterer.save(results, centroids)
+
+    console.print(f"\n[green]{len(results)} wallets -> {len(centroids)} clusters -> {output}[/]")
+
+    table = Table(title="Cluster Summary")
+    table.add_column("Cluster", justify="right")
+    table.add_column("Members", justify="right")
+    table.add_column("Win Rate", justify="right")
+    table.add_column("Trade Size", justify="right")
+    table.add_column("Freq/day", justify="right")
+    table.add_column("HHI", justify="right")
+    table.add_column("Hold (hrs)", justify="right")
+
+    for c in sorted(centroids, key=lambda x: x.n_members, reverse=True):
+        table.add_row(
+            str(c.cluster_id),
+            str(c.n_members),
+            f"{c.centroid.get('win_rate', 0):.1%}",
+            f"${c.centroid.get('avg_trade_size_usd', 0):,.0f}",
+            f"{c.centroid.get('trade_frequency_per_day', 0):.1f}",
+            f"{c.centroid.get('domain_concentration', 0):.2f}",
+            f"{c.centroid.get('avg_holding_period_hours', 0):.0f}",
+        )
+    console.print(table)
+
+
+def copy_monitor_impl(top_n: int, poll: float, ipc_dir: str) -> None:
+    import asyncio as _asyncio
+
+    from sibyl.domains.crypto.polymarket_wallet_monitor import (
+        PolymarketWalletMonitor,
+        WalletMonitorConfig,
+    )
+
+    cfg = WalletMonitorConfig(track_top_n=top_n, poll_interval_s=poll, ipc_dir=ipc_dir)
+    mon = PolymarketWalletMonitor(config=cfg)
+    console.print(f"[green]Starting copy trader monitor[/] -- tracking top {top_n}")
+    try:
+        _asyncio.run(mon.run())
+    except KeyboardInterrupt:
+        console.print("[yellow]Monitor stopped.[/]")
+
+
+def copy_leaders_impl(top_n: int) -> None:
+    import asyncio as _asyncio
+
+    from sibyl.domains.crypto.polymarket_wallet_monitor import (
+        PolymarketWalletMonitor,
+        WalletMonitorConfig,
+    )
+
+    async def _fetch() -> PolymarketWalletMonitor:
+        cfg = WalletMonitorConfig(track_top_n=top_n)
+        mon = PolymarketWalletMonitor(config=cfg)
+        await mon.refresh_leaderboard()
+        return mon
+
+    mon = _asyncio.run(_fetch())
+
+    tbl = Table(title=f"Top {len(mon.leaders)} Polymarket Leaders")
+    tbl.add_column("Rank", justify="right")
+    tbl.add_column("Name")
+    tbl.add_column("PnL", justify="right")
+    tbl.add_column("ROI", justify="right")
+    tbl.add_column("Bucket")
+    tbl.add_column("Wallet")
+
+    for profile in sorted(mon.leaders.values(), key=lambda p: p.rank):
+        tbl.add_row(
+            str(profile.rank),
+            profile.name,
+            f"${profile.pnl:,.0f}",
+            f"{profile.roi:.1%}",
+            profile.bucket,
+            profile.wallet[:10] + "...",
+        )
+    console.print(tbl)
+
+
+def copy_signals_impl(ipc_dir: str) -> None:
+    ipc_path = Path(ipc_dir) / "leader_signals.json"
+    if not ipc_path.exists():
+        console.print("[yellow]No leader signals file found.[/]")
+        raise typer.Exit(0)
+
+    data = json.loads(ipc_path.read_text())
+    sigs = data.get("signals", [])
+    exits = data.get("exits", [])
+
+    console.print(
+        f"[bold]Cycle {data.get('scan_cycle', '?')}[/] -- "
+        f"{data.get('leaders_tracked', '?')} tracked, "
+        f"{data.get('leaders_active', '?')} active"
+    )
+
+    if sigs:
+        tbl = Table(title=f"{len(sigs)} Leader Signals")
+        tbl.add_column("Leader")
+        tbl.add_column("Bucket")
+        tbl.add_column("Side")
+        tbl.add_column("Price", justify="right")
+        tbl.add_column("Conv", justify="right")
+        tbl.add_column("Market")
+        for s in sigs:
+            tbl.add_row(
+                s.get("leader_name", "?"),
+                s.get("leader_bucket", "?"),
+                s.get("side", "?"),
+                f"{s.get('leader_price_cents', 0)}c",
+                str(s.get("convergence_count", 0)),
+                s.get("market_title", "")[:50],
+            )
+        console.print(tbl)
+    else:
+        console.print("[dim]No entry signals.[/]")
+
+    if exits:
+        tbl2 = Table(title=f"{len(exits)} Leader Exits")
+        tbl2.add_column("Leader")
+        tbl2.add_column("Side")
+        tbl2.add_column("Price", justify="right")
+        tbl2.add_column("Conv Exit", justify="right")
+        tbl2.add_column("Token")
+        for e in exits:
+            tbl2.add_row(
+                e.get("leader_name", "?"),
+                e.get("exit_side", "?"),
+                f"{e.get('exit_price_cents', 0)}c",
+                str(e.get("convergence_exit_count", 0)),
+                e.get("token_id", "")[:20],
+            )
+        console.print(tbl2)
+
+
+def copy_run_impl(
+    config: str,
+    bankroll: int,
+    kelly_cap: float,
+    min_convergence: int,
+    top_n: int,
+    poll: float,
+    ipc_dir: str,
+    live: bool,
+) -> None:
+    """Run copy trader: full implementation delegated from __init__.py."""
+    import asyncio as _asyncio
+    import signal as _signal
+
+    from sibyl.domains.crypto.polymarket_wallet_monitor import (
+        PolymarketWalletMonitor,
+        WalletMonitorConfig,
+    )
+    from sibyl.execution.copy_trade_executor import CopyExecutorConfig, CopyTradeExecutor
+    from sibyl.execution.leader_scorer import LeaderScorer
+
+    exec_kwargs: dict[str, Any] = {
+        "bankroll_cents": bankroll,
+        "kelly_fraction_cap": kelly_cap,
+        "min_convergence": min_convergence,
+        "ipc_dir": ipc_dir,
+        "dry_run": not live,
+        "enable_jitter": True,
+        "enable_bayesian_scaling": True,
+        "enable_adversarial_checks": True,
+    }
+    mon_kwargs: dict[str, Any] = {"track_top_n": top_n, "ipc_dir": ipc_dir}
+    if config:
+        import tomllib
+
+        with open(config, "rb") as f:
+            toml = tomllib.load(f)
+        if "executor" in toml:
+            exec_kwargs.update(toml["executor"])
+        if "monitor" in toml:
+            mon_kwargs.update(toml["monitor"])
+        if live:
+            exec_kwargs["dry_run"] = False
+
+    exec_cfg = CopyExecutorConfig(**exec_kwargs)
+    mon_cfg = WalletMonitorConfig(**mon_kwargs)
+
+    scorer = LeaderScorer(data_path=Path("data/leader_trades.parquet"))
+    executor = CopyTradeExecutor(config=exec_cfg, scorer=scorer)
+    mon = PolymarketWalletMonitor(config=mon_cfg)
+
+    mode_str = "[red]LIVE[/]" if live else "[green]DRY RUN[/]"
+    console.print(
+        f"[bold]Copy trader {mode_str}[/] -- "
+        f"bankroll={bankroll}c, kelly={kelly_cap}, "
+        f"convergence>={min_convergence}, top-{top_n}"
+    )
+
+    async def _run() -> None:
+        import structlog
+
+        log = structlog.get_logger("copy_trader")
+        shutdown = _asyncio.Event()
+        paper_realized_cents: list[int] = [0]
+        paper_trades: list[int] = [0]
+        paper_wins: list[int] = [0]
+
+        def _handle_signal(*_: Any) -> None:
+            log.info("Shutdown signal received")
+            shutdown.set()
+
+        loop = _asyncio.get_running_loop()
+        for sig in (_signal.SIGTERM, _signal.SIGINT):
+            loop.add_signal_handler(sig, _handle_signal)
+
+        stats_interval = 60.0
+        last_stats = 0.0
+        import time as _time
+
+        async def _monitor_task() -> None:
+            while not shutdown.is_set():
+                try:
+                    await mon.run_once()
+                except Exception:
+                    log.exception("Monitor cycle failed")
+                try:
+                    await _asyncio.wait_for(
+                        shutdown.wait(), timeout=mon_cfg.priority_poll_interval_s
+                    )
+                    return
+                except TimeoutError:
+                    pass
+
+        async def _executor_task() -> None:
+            nonlocal last_stats
+            await _asyncio.sleep(mon_cfg.priority_poll_interval_s + 1)
+            raw_signals: list = []
+
+            while not shutdown.is_set():
+                try:
+                    ipc_path = Path(ipc_dir) / "leader_signals.json"
+                    if ipc_path.exists():
+                        data = json.loads(ipc_path.read_text())
+                        raw_signals = data.get("signals", [])
+
+                        if raw_signals:
+                            from sibyl.domains.crypto.polymarket_wallet_monitor import LeaderSignal
+
+                            parsed = []
+                            for s in raw_signals:
+                                try:
+                                    parsed.append(
+                                        LeaderSignal(
+                                            leader_wallet=s["leader_wallet"],
+                                            leader_name=s["leader_name"],
+                                            leader_rank=s["leader_rank"],
+                                            leader_roi=s["leader_roi"],
+                                            leader_bucket=s["leader_bucket"],
+                                            token_id=s["token_id"],
+                                            market_title=s["market_title"],
+                                            side=s["side"],
+                                            leader_price_cents=s["leader_price_cents"],
+                                            leader_size=s["leader_size"],
+                                            current_yes_bid=s["current_yes_bid"],
+                                            current_yes_ask=s["current_yes_ask"],
+                                            leader_confidence=s["leader_confidence"],
+                                            convergence_count=s["convergence_count"],
+                                            time_to_resolution_hours=s.get(
+                                                "time_to_resolution_hours", 480.0
+                                            ),
+                                            detected_at=s.get("detected_at", ""),
+                                            domain=s.get("domain", "general"),
+                                            source_exchange=s.get("source_exchange", "polymarket"),
+                                        )
+                                    )
+                                except (KeyError, TypeError):
+                                    continue
+                            if parsed:
+                                fills = await executor.execute_batch(parsed)
+                                if fills:
+                                    executor.write_fills_ipc(fills)
+                                    log.info("Executed %d/%d signals", len(fills), len(parsed))
+
+                    if exec_cfg.enable_exit_management:
+                        for token_id in list(executor._positions.keys()):
+                            qty = executor._positions.get(token_id, 0)
+                            if qty <= 0:
+                                continue
+                            entry = executor._position_entries.get(token_id)
+                            if entry is None:
+                                continue
+                            entry_price, _, side = entry
+                            current = entry_price
+                            ttr = 480.0
+                            if ipc_path.exists():
+                                for s in raw_signals:
+                                    if s.get("token_id") == token_id:
+                                        current = (
+                                            s.get("current_yes_bid", entry_price)
+                                            + s.get("current_yes_ask", entry_price)
+                                        ) // 2
+                                        raw_ttr = s.get("time_to_resolution_hours", 480.0)
+                                        if raw_ttr > 0:
+                                            ttr = raw_ttr
+                                        break
+                            exit_info = executor.should_exit_position(token_id, current, ttr)
+                            if exit_info:
+                                exit_qty = exit_info["quantity"]
+                                exit_price = exit_info["exit_price_cents"]
+                                if side == "BUY":
+                                    pnl = (exit_price - entry_price) * exit_qty
+                                else:
+                                    pnl = (entry_price - exit_price) * exit_qty
+                                paper_realized_cents[0] += pnl
+                                paper_trades[0] += 1
+                                if pnl > 0:
+                                    paper_wins[0] += 1
+                                log.info(
+                                    "EXIT %s: %s qty=%d entry=%dc exit=%dc pnl=%+dc",
+                                    exit_info["reason"],
+                                    token_id[:10],
+                                    exit_qty,
+                                    entry_price,
+                                    exit_price,
+                                    pnl,
+                                )
+                                executor._positions.pop(token_id, None)
+                                executor._position_entries.pop(token_id, None)
+                                executor._active_leaders.pop(token_id, None)
+
+                    now = _time.monotonic()
+                    if now - last_stats > stats_interval:
+                        last_stats = now
+                        st = executor.stats
+                        unrealized = 0
+                        for tid, qty in executor._positions.items():
+                            if qty <= 0:
+                                continue
+                            ent = executor._position_entries.get(tid)
+                            if ent is None:
+                                continue
+                            ep, _, sd = ent
+                            cp = ep
+                            if ipc_path.exists():
+                                for s in raw_signals:
+                                    if s.get("token_id") == tid:
+                                        cp = (
+                                            s.get("current_yes_bid", ep)
+                                            + s.get("current_yes_ask", ep)
+                                        ) // 2
+                                        break
+                            if sd == "BUY":
+                                unrealized += (cp - ep) * qty
+                            else:
+                                unrealized += (ep - cp) * qty
+                        total_pnl = paper_realized_cents[0] + unrealized
+                        wr = (
+                            f"{paper_wins[0] / paper_trades[0] * 100:.0f}%"
+                            if paper_trades[0] > 0
+                            else "n/a"
+                        )
+                        log.info(
+                            "Stats: pos=%d ord=%d real=%+dc unreal=%+dc net=%+dc trds=%d wins=%s",
+                            st["active_positions"],
+                            st["orders_placed"],
+                            paper_realized_cents[0],
+                            unrealized,
+                            total_pnl,
+                            paper_trades[0],
+                            wr,
+                        )
+                        from datetime import UTC, datetime
+
+                        state = {
+                            "initial_equity_cents": bankroll,
+                            "realized_pnl_cents": paper_realized_cents[0],
+                            "unrealized_pnl_cents": unrealized,
+                            "trade_count": st["orders_placed"],
+                            "winning_trades": paper_wins[0],
+                            "closed_trades": paper_trades[0],
+                            "positions": {t: q for t, q in executor._positions.items() if q > 0},
+                            "start_time": datetime.now(UTC).isoformat(),
+                            "kill_switch_active": st["kill_switch_active"],
+                        }
+                        state_path = (
+                            Path("/opt/sibyl/shared/state") / "paper_copy_trader_state.json"
+                        )
+                        try:
+                            state_path.parent.mkdir(parents=True, exist_ok=True)
+                            state_path.write_text(json.dumps(state, indent=2))
+                        except Exception:
+                            pass
+                        try:
+                            fills_path = Path(ipc_dir) / "copy_fills.json"
+                            fills_path.write_text(
+                                json.dumps(
+                                    {
+                                        "fills": [],
+                                        "updated_at": datetime.now(UTC).isoformat(),
+                                        "positions": {
+                                            t: q for t, q in executor._positions.items() if q > 0
+                                        },
+                                        "orders_placed": st["orders_placed"],
+                                        "orders_filled": st.get("orders_filled", 0),
+                                    },
+                                    indent=2,
+                                )
+                            )
+                        except Exception:
+                            pass
+
+                except Exception:
+                    log.exception("Executor cycle failed")
+
+                try:
+                    await _asyncio.wait_for(shutdown.wait(), timeout=poll)
+                    return
+                except TimeoutError:
+                    pass
+
+        async with _asyncio.TaskGroup() as tg:
+            tg.create_task(_monitor_task())
+            tg.create_task(_executor_task())
+
+        scorer.save()
+        log.info("Copy trader stopped. Final stats: %s", executor.stats)
+
+    _asyncio.run(_run())

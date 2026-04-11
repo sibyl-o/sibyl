@@ -60,20 +60,11 @@ DEFAULT_MODEL_DIR = "models/production/game_outcome_v2"
 
 
 @dataclass
-class DirectionalConfig(StrategyConfig):
-    """Configuration specific to directional edge trading.
+class KellyConfig:
+    """Kelly criterion sizing parameters."""
 
-    Extends base StrategyConfig with edge thresholds and sizing parameters.
-    """
-
-    model_dir: str = DEFAULT_MODEL_DIR
-    min_edge_cents: int = 5  # Higher than base (3) — directional needs more edge
-    max_contracts_per_signal: int = 50  # Conservative for directional
-    prediction_cache_seconds: int = 300  # Cache model predictions for 5 min
-    use_meta_labeling: bool = True  # Filter trades through meta-label quality gate
-    use_kelly_sizing: bool = True  # Size positions with Kelly criterion
     kelly_fraction_cap: float = 0.25  # Max Kelly fraction (quarter-Kelly default)
-    bankroll_cents: int = 100_000  # Default bankroll for sizing ($1,000)
+    use_kelly_sizing: bool = True  # Size positions with Kelly criterion
 
     # Correlation-aware Kelly sizing
     # Group budget: max Kelly fraction for all contracts sharing an underlying
@@ -83,17 +74,6 @@ class DirectionalConfig(StrategyConfig):
     portfolio_kelly_cap: float = 0.25
     # Cross-group correlation (e.g., BTC/ETH ≈ 0.6-0.8)
     cross_group_correlation: float = 0.7
-
-    # Exit signal parameters
-    enable_exits: bool = True  # Generate exit signals when edge reverses
-    exit_edge_cents: int = 0  # Close when edge drops to this (0 = no edge left)
-    stop_loss_cents: int = 0  # Exit if position loss exceeds this (0 = disabled)
-    partial_exit_enabled: bool = False  # Enable graduated position exits
-    partial_exit_edge_cents: int = 5  # Partial exit when edge drops below this
-
-    # Dynamic exit: ramp up exit threshold near expiry
-    dynamic_exit_enabled: bool = False  # Ramp up exit threshold near expiry
-    dynamic_exit_ramp_hours: float = 24.0  # Hours before expiry to start ramping
 
     # Vol-targeting overlay (Ch. 6.5, 151 Trading Strategies)
     # When > 0, scale Kelly size by vol_target / realized_vol (capped at 2x).
@@ -112,6 +92,43 @@ class DirectionalConfig(StrategyConfig):
     # scale Kelly down linearly to min_scale at correlation=1.0.
     correlation_scale_threshold: float = 0.85
     correlation_min_scale: float = 0.3
+
+    # Wasserstein-Kelly: DRO sizing (replaces fixed kelly_fraction_cap when enabled)
+    use_wasserstein_kelly: bool = False
+    wasserstein_default_radius: float = 0.05
+    wasserstein_min_radius: float = 0.01
+
+    # HMM regime-dependent Kelly caps: maps regime index (0=bull, 1=neutral,
+    # 2=bear) to max Kelly fraction.  Enables sizing smaller in bear
+    # regimes and larger in bull regimes for ~5-10% Sharpe improvement.
+    regime_kelly_caps: dict[int, float] | None = field(
+        default_factory=lambda: {0: 0.33, 1: 0.25, 2: 0.15}
+    )
+
+    # Wasserstein-Kelly radius scaling per regime: maps regime index to
+    # multiplier applied to the DRO radius.  Bear = larger radius (more
+    # conservative), bull = smaller (more aggressive).  None = no scaling.
+    regime_radius_multipliers: dict[int, float] | None = None
+
+
+@dataclass
+class ExitConfig:
+    """Exit signal parameters."""
+
+    enable_exits: bool = True  # Generate exit signals when edge reverses
+    exit_edge_cents: int = 0  # Close when edge drops to this (0 = no edge left)
+    stop_loss_cents: int = 0  # Exit if position loss exceeds this (0 = disabled)
+    partial_exit_enabled: bool = False  # Enable graduated position exits
+    partial_exit_edge_cents: int = 5  # Partial exit when edge drops below this
+
+    # Dynamic exit: ramp up exit threshold near expiry
+    dynamic_exit_enabled: bool = False  # Ramp up exit threshold near expiry
+    dynamic_exit_ramp_hours: float = 24.0  # Hours before expiry to start ramping
+
+
+@dataclass
+class BiasConfig:
+    """Favorite-longshot bias and YES/NO asymmetry correction."""
 
     # Favorite-longshot bias filter (Burgi, Deng & Whelan 2025)
     # Longshots (<15¢) have severe overpricing; require higher edge to trade.
@@ -148,7 +165,11 @@ class DirectionalConfig(StrategyConfig):
     no_highprice_threshold_cents: int = 90  # NO above this gets edge bonus
     no_highprice_edge_multiplier: float = 0.5  # NO edge multiplier at high prices
 
-    # Maker positioning (Becker 2025): post passively when spread is wide
+
+@dataclass
+class MakerConfig:
+    """Maker positioning parameters (Becker 2025)."""
+
     maker_enabled: bool = True
     maker_spread_threshold_cents: int = 4  # Post passively when spread >= this
     maker_offset_cents: int = 0  # Cents inside BBO (0 = at BBO)
@@ -156,32 +177,20 @@ class DirectionalConfig(StrategyConfig):
     maker_requote_aggression_cents: int = 1  # Price improvement per requote
     maker_max_requotes: int = 3  # Max requotes before giving up
 
-    # Calibration regime gate: skip or scale signals in poorly-calibrated buckets
+
+@dataclass
+class CalibrationConfig:
+    """Calibration regime gate parameters."""
+
     calibration_regime_filter: bool = False
     calibration_audit_path: str = ""  # Path to calibration audit JSON
     overconfident_scale: float = 0.5  # Scale quantity for overconfident buckets
     underconfident_scale: float = 0.5  # Scale quantity for underconfident buckets
 
-    # Wasserstein-Kelly: DRO sizing (replaces fixed kelly_fraction_cap when enabled)
-    use_wasserstein_kelly: bool = False
-    wasserstein_default_radius: float = 0.05
-    wasserstein_min_radius: float = 0.01
 
-    # HMM regime-dependent Kelly caps: maps regime index (0=bull, 1=neutral,
-    # 2=bear) to max Kelly fraction.  Enables sizing smaller in bear
-    # regimes and larger in bull regimes for ~5-10% Sharpe improvement.
-    regime_kelly_caps: dict[int, float] | None = field(
-        default_factory=lambda: {0: 0.33, 1: 0.25, 2: 0.15}
-    )
-
-    # Wasserstein-Kelly radius scaling per regime: maps regime index to
-    # multiplier applied to the DRO radius.  Bear = larger radius (more
-    # conservative), bull = smaller (more aggressive).  None = no scaling.
-    regime_radius_multipliers: dict[int, float] | None = None
-
-    # Cost model: deduct transaction costs from edge before gating.
-    # None = no cost deduction (legacy behavior).
-    cost_model: CostModel | None = None
+@dataclass
+class OverlayConfig:
+    """Signal overlay and filter parameters."""
 
     # Options-divergence signal: use options-implied probability as a
     # secondary alpha source when it diverges significantly from the market
@@ -230,32 +239,6 @@ class DirectionalConfig(StrategyConfig):
     use_sentiment_filter: bool = False
     sentiment_contra_scale: float = 0.5  # Scale Kelly by this when sentiment contradicts
 
-    # Diagnostic mode: log every signal evaluation with full context
-    # (model_prob, market_price, edge, side, cost deduction, gating reasons).
-    # Enable for specific domains to diagnose prediction/execution issues.
-    diagnostic_mode: bool = False
-
-    # Regime execution tactics (N2): multiplicative scaling of min_edge + kelly_cap
-    # based on HMM regime state.  Complementary to regime_kelly_caps (absolute
-    # caps): tactics adjusts first (multiplicative), then caps constrain (absolute min).
-    use_regime_tactics: bool = True
-    bull_min_edge_mult: float = 1.25
-    neutral_min_edge_mult: float = 1.0
-    bear_min_edge_mult: float = 0.75
-    bull_kelly_scale: float = 0.8
-    neutral_kelly_scale: float = 1.0
-    bear_kelly_scale: float = 0.6
-    unknown_regime_mult: float = 1.0
-    unknown_kelly_scale: float = 1.0
-
-    # VolatilityTracker: EWMA realized-vol from settlement P&L, reduces Kelly
-    # when vol spikes above target.  Subscribes to SettlementBus.
-    use_vol_tracker: bool = False
-    vol_tracker_window: int = 50
-    vol_tracker_halflife: float = 24.0
-    vol_tracker_target_vol: float = 0.10
-    vol_tracker_min_kelly_scale: float = 0.3
-
     # Logit jump-diffusion: post-jump edge scaling (Task 6 execution wiring).
     # When enabled and logit_post_jump > 0.5, scale options_adjusted_edge down
     # to dampen signals immediately after detected jumps.
@@ -278,8 +261,162 @@ class DirectionalConfig(StrategyConfig):
     weather_consensus_threshold_f: float = 2.0  # Max disagreement for consensus boost
     weather_disagreement_threshold_f: float = 5.0  # Min disagreement for reduction
 
+
+@dataclass
+class RegimeConfig:
+    """Regime execution tactics and volatility tracking parameters."""
+
+    # Regime execution tactics (N2): multiplicative scaling of min_edge + kelly_cap
+    # based on HMM regime state.  Complementary to regime_kelly_caps (absolute
+    # caps): tactics adjusts first (multiplicative), then caps constrain (absolute min).
+    use_regime_tactics: bool = True
+    bull_min_edge_mult: float = 1.25
+    neutral_min_edge_mult: float = 1.0
+    bear_min_edge_mult: float = 0.75
+    bull_kelly_scale: float = 0.8
+    neutral_kelly_scale: float = 1.0
+    bear_kelly_scale: float = 0.6
+    unknown_regime_mult: float = 1.0
+    unknown_kelly_scale: float = 1.0
+
+    # VolatilityTracker: EWMA realized-vol from settlement P&L, reduces Kelly
+    # when vol spikes above target.  Subscribes to SettlementBus.
+    use_vol_tracker: bool = False
+    vol_tracker_window: int = 50
+    vol_tracker_halflife: float = 24.0
+    vol_tracker_target_vol: float = 0.10
+    vol_tracker_min_kelly_scale: float = 0.3
+
+
+# Mapping from flat field names to (sub-config group, field name).
+# Used by DirectionalConfig.__init__ for backward-compatible construction.
+_FLAT_FIELD_MAP: dict[str, tuple[str, str]] = {}
+
+
+def _build_flat_field_map() -> dict[str, tuple[str, str]]:
+    """Build flat-field-name -> (group, field) mapping from sub-config dataclasses."""
+    import dataclasses as _dc
+
+    mapping: dict[str, tuple[str, str]] = {}
+    for group_name, cls in [
+        ("kelly", KellyConfig),
+        ("exits", ExitConfig),
+        ("bias", BiasConfig),
+        ("maker", MakerConfig),
+        ("calibration", CalibrationConfig),
+        ("overlay", OverlayConfig),
+        ("regime", RegimeConfig),
+    ]:
+        for f in _dc.fields(cls):
+            mapping[f.name] = (group_name, f.name)
+    return mapping
+
+
+_FLAT_FIELD_MAP = _build_flat_field_map()
+
+# Sub-config group name -> class mapping
+_SUB_CONFIG_CLASSES: dict[str, type] = {
+    "kelly": KellyConfig,
+    "exits": ExitConfig,
+    "bias": BiasConfig,
+    "maker": MakerConfig,
+    "calibration": CalibrationConfig,
+    "overlay": OverlayConfig,
+    "regime": RegimeConfig,
+}
+
+
+@dataclass
+class DirectionalConfig(StrategyConfig):
+    """Configuration specific to directional edge trading.
+
+    Extends base StrategyConfig with edge thresholds and sizing parameters.
+    Fields are organized into sub-config groups for clarity:
+    - kelly: Kelly criterion sizing (caps, correlation, shrinkage, Wasserstein)
+    - exits: Exit signal parameters (stop-loss, partial, dynamic)
+    - bias: Favorite-longshot bias and YES/NO asymmetry correction
+    - maker: Passive maker positioning
+    - calibration: Calibration regime gate
+    - overlay: Signal overlays and filters (options, settlement, expiry, events, etc.)
+    - regime: Regime execution tactics and volatility tracking
+
+    Backward compatible: flat field names (e.g. ``kelly_fraction_cap``) can
+    still be passed as kwargs to ``__init__`` and are routed to the correct
+    sub-config group.  Property accessors ensure ``config.kelly_fraction_cap``
+    reads/writes are equivalent to ``config.kelly.kelly_fraction_cap``.
+    """
+
+    model_dir: str = DEFAULT_MODEL_DIR
+    min_edge_cents: int = 5  # Higher than base (3) — directional needs more edge
+    max_contracts_per_signal: int = 50  # Conservative for directional
+    prediction_cache_seconds: int = 300  # Cache model predictions for 5 min
+    use_meta_labeling: bool = True  # Filter trades through meta-label quality gate
+    bankroll_cents: int = 100_000  # Default bankroll for sizing ($1,000)
+
+    # Cost model: deduct transaction costs from edge before gating.
+    # None = no cost deduction (legacy behavior).
+    cost_model: CostModel | None = None
+
+    # Diagnostic mode: log every signal evaluation with full context
+    # (model_prob, market_price, edge, side, cost deduction, gating reasons).
+    # Enable for specific domains to diagnose prediction/execution issues.
+    diagnostic_mode: bool = False
+
     # Maximum prediction cache entries (H2: prevent unbounded growth)
     prediction_cache_max_entries: int = 500
+
+    # Sub-config groups
+    kelly: KellyConfig = field(default_factory=KellyConfig)
+    exits: ExitConfig = field(default_factory=ExitConfig)
+    bias: BiasConfig = field(default_factory=BiasConfig)
+    maker: MakerConfig = field(default_factory=MakerConfig)
+    calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
+    overlay: OverlayConfig = field(default_factory=OverlayConfig)
+    regime: RegimeConfig = field(default_factory=RegimeConfig)
+
+    def __init__(self, **kwargs: Any) -> None:
+        """Initialize with backward-compatible flat kwargs support.
+
+        Flat field names (e.g. ``kelly_fraction_cap=0.3``) are automatically
+        routed to the correct sub-config group.  Sub-config objects can also
+        be passed directly (e.g. ``kelly=KellyConfig(...)``).
+        """
+        import dataclasses as _dc
+
+        # Separate flat kwargs destined for sub-configs from direct fields
+        sub_kwargs: dict[str, dict[str, Any]] = {g: {} for g in _SUB_CONFIG_CLASSES}
+        direct_kwargs: dict[str, Any] = {}
+
+        for key, value in kwargs.items():
+            if key in _FLAT_FIELD_MAP and key not in _SUB_CONFIG_CLASSES:
+                group, fname = _FLAT_FIELD_MAP[key]
+                # Only route to sub-config if group not passed as object
+                if group not in kwargs or not isinstance(kwargs[group], _SUB_CONFIG_CLASSES[group]):
+                    sub_kwargs[group][fname] = value
+                else:
+                    # Sub-config object was passed; ignore conflicting flat kwarg
+                    pass
+            else:
+                direct_kwargs[key] = key if False else value  # noqa: SIM211
+
+        # Build sub-configs from flat kwargs when no sub-config object was passed
+        for group, flat_kw in sub_kwargs.items():
+            if group not in direct_kwargs and flat_kw:
+                direct_kwargs[group] = _SUB_CONFIG_CLASSES[group](**flat_kw)
+
+        # Set all dataclass fields (own + inherited from StrategyConfig)
+        for f in _dc.fields(self.__class__):
+            if f.name in direct_kwargs:
+                val = direct_kwargs[f.name]
+            elif f.default is not _dc.MISSING:
+                val = f.default
+            elif f.default_factory is not _dc.MISSING:
+                val = f.default_factory()
+            else:
+                raise TypeError(f"Missing required argument: {f.name!r}")
+            object.__setattr__(self, f.name, val)
+
+        self.__post_init__()
 
     def __post_init__(self) -> None:
         """Validate configuration parameters (H1: config validation)."""
@@ -289,24 +426,47 @@ class DirectionalConfig(StrategyConfig):
             raise ValueError(
                 f"max_contracts_per_signal must be >= 1, got {self.max_contracts_per_signal}"
             )
-        if not (0.0 < self.kelly_fraction_cap <= 1.0):
-            raise ValueError(f"kelly_fraction_cap must be in (0, 1], got {self.kelly_fraction_cap}")
+        if not (0.0 < self.kelly.kelly_fraction_cap <= 1.0):
+            raise ValueError(
+                f"kelly_fraction_cap must be in (0, 1], got {self.kelly.kelly_fraction_cap}"
+            )
         if self.bankroll_cents <= 0:
             raise ValueError(f"bankroll_cents must be > 0, got {self.bankroll_cents}")
         if self.prediction_cache_seconds < 0:
             raise ValueError(
                 f"prediction_cache_seconds must be >= 0, got {self.prediction_cache_seconds}"
             )
-        if not (0.0 < self.group_kelly_cap <= 1.0):
-            raise ValueError(f"group_kelly_cap must be in (0, 1], got {self.group_kelly_cap}")
-        if not (0.0 < self.portfolio_kelly_cap <= 1.0):
+        if not (0.0 < self.kelly.group_kelly_cap <= 1.0):
+            raise ValueError(f"group_kelly_cap must be in (0, 1], got {self.kelly.group_kelly_cap}")
+        if not (0.0 < self.kelly.portfolio_kelly_cap <= 1.0):
             raise ValueError(
-                f"portfolio_kelly_cap must be in (0, 1], got {self.portfolio_kelly_cap}"
+                f"portfolio_kelly_cap must be in (0, 1], got {self.kelly.portfolio_kelly_cap}"
             )
-        if not (0.0 <= self.cross_group_correlation <= 1.0):
+        if not (0.0 <= self.kelly.cross_group_correlation <= 1.0):
             raise ValueError(
-                f"cross_group_correlation must be in [0, 1], got {self.cross_group_correlation}"
+                "cross_group_correlation must be in [0, 1], "
+                f"got {self.kelly.cross_group_correlation}"
             )
+
+    # Backward-compatible attribute access for flat field names.
+    # ``__getattr__`` and ``__setattr__`` delegate to the appropriate
+    # sub-config group so that external code (PPO tuner, config adjuster,
+    # tests) using e.g. ``config.kelly_fraction_cap`` continues to work.
+
+    def __getattr__(self, name: str) -> Any:
+        """Delegate flat field reads to the correct sub-config group."""
+        if name in _FLAT_FIELD_MAP:
+            group, fname = _FLAT_FIELD_MAP[name]
+            return getattr(object.__getattribute__(self, group), fname)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Route flat field writes to the correct sub-config group."""
+        if name in _FLAT_FIELD_MAP:
+            group, fname = _FLAT_FIELD_MAP[name]
+            setattr(object.__getattribute__(self, group), fname, value)
+        else:
+            object.__setattr__(self, name, value)
 
 
 @dataclass
@@ -1161,18 +1321,18 @@ class DirectionalStrategy(TradingStrategy):
         """
         base = self._config.exit_edge_cents
         if not self._config.dynamic_exit_enabled:
-            return base
+            return int(base)
         expiration = market_data.expiration
         if expiration is None:
-            return base
+            return int(base)
         hours_left = (expiration - datetime.now(UTC)).total_seconds() / 3600.0
         if hours_left <= 0:
             return self._config.min_edge_cents
         if hours_left >= self._config.dynamic_exit_ramp_hours:
-            return base
+            return int(base)
         ramp_pct = 1.0 - hours_left / self._config.dynamic_exit_ramp_hours
         ceiling = self._config.min_edge_cents
-        return base + round((ceiling - base) * ramp_pct)
+        return int(base + round((ceiling - base) * ramp_pct))
 
     def _check_exit(
         self,
@@ -1678,7 +1838,7 @@ class DirectionalStrategy(TradingStrategy):
             return 1.0
 
         # Sentiment contradicts model → scale down
-        return self._config.sentiment_contra_scale
+        return float(self._config.sentiment_contra_scale)
 
     def _compute_maker_price(
         self,
@@ -1709,7 +1869,7 @@ class DirectionalStrategy(TradingStrategy):
             # Edge check: model_prob_cents - passive_price >= min_edge
             if passive_price > model_prob_cents - min_edge:
                 return None
-            return max(1, min(99, passive_price))
+            return int(max(1, min(99, passive_price)))
 
         # Side.NO: NO buy price = 100 - ask price, offset goes toward aggressive
         passive_price = (100 - best_ask) + offset
@@ -1717,7 +1877,7 @@ class DirectionalStrategy(TradingStrategy):
         no_prob_cents = 100 - model_prob_cents
         if passive_price > no_prob_cents - min_edge:
             return None
-        return max(1, min(99, passive_price))
+        return int(max(1, min(99, passive_price)))
 
     def _compute_meta_prob(self, full_output: dict[str, Any], market_price_cents: int) -> float:
         """Run meta-labeling classifier on this trade opportunity.
@@ -1846,7 +2006,7 @@ class DirectionalStrategy(TradingStrategy):
         Priority: explicit calibration_n > Venn-ABERS interval width > config default.
         """
         if full_output is None:
-            return self._config.default_n_effective
+            return float(self._config.default_n_effective)
         n = full_output.get("calibration_n")
         if n is not None and n > 0:
             return float(n)
@@ -1855,7 +2015,7 @@ class DirectionalStrategy(TradingStrategy):
         if p_lo is not None and p_hi is not None:
             width = max(float(p_hi) - float(p_lo), 1e-6)
             return 1.0 / (width * width)
-        return self._config.default_n_effective
+        return float(self._config.default_n_effective)
 
     def _bayesian_kelly(
         self,

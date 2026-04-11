@@ -22,10 +22,21 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sibyl.constants import IPC_BASE_DIR
 from sibyl.domains.crypto.polymarket_wallet_monitor import LeaderSignal
+
+if TYPE_CHECKING:
+    from sibyl.execution.fill_probability import FillProbabilityModel
+    from sibyl.execution.leader_scorer import LeaderScorer
+    from sibyl.execution.leader_settlement_tracker import LeaderSettlementTracker
+    from sibyl.execution.maker_taker import MakerTakerOptimizer
+    from sibyl.execution.smart_order_router import SmartOrderRouter
+    from sibyl.markets.base import MarketClient
+    from sibyl.monitoring.adversarial import AdversarialDetector
+    from sibyl.trading.regime_execution import RegimeExecutionTactics
+    from sibyl.trading.vol_tracker import VolatilityTracker
 
 logger = logging.getLogger(__name__)
 
@@ -149,24 +160,24 @@ class CopyTradeExecutor:
     def __init__(
         self,
         config: CopyExecutorConfig | None = None,
-        polymarket_client: Any = None,
-        kalshi_client: Any = None,
-        scorer: Any = None,
-        adversarial: Any = None,
-        settlement_tracker: Any = None,
+        polymarket_client: MarketClient | None = None,
+        kalshi_client: MarketClient | None = None,
+        scorer: LeaderScorer | None = None,
+        adversarial: AdversarialDetector | None = None,
+        settlement_tracker: LeaderSettlementTracker | None = None,
         contract_matcher: Any = None,
         # Imp 1: domain model blend
         model_prob_fn: Callable[[str, str, str], float | None] | None = None,
         # Imp 3: leader correlation
         correlation_tracker: Any = None,
         # Imp 4: regime sizing
-        regime_tactics: Any = None,
-        vol_tracker: Any = None,
+        regime_tactics: RegimeExecutionTactics | None = None,
+        vol_tracker: VolatilityTracker | None = None,
         # Imp 5: maker positioning
-        fill_model: Any = None,
-        maker_taker: Any = None,
+        fill_model: FillProbabilityModel | None = None,
+        maker_taker: MakerTakerOptimizer | None = None,
         # Imp 7: smart venue routing
-        smart_router: Any = None,
+        smart_router: SmartOrderRouter | None = None,
         # Imp 8: Thompson bandit leader weighting
         leader_bandit: Any = None,
     ):

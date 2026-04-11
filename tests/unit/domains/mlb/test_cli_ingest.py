@@ -23,7 +23,7 @@ def _mock_mlb_db():
 
 
 class TestIngestMLBFlags:
-    @patch("sibyl.cli._ingest_mlb")
+    @patch("sibyl.cli.ingest_cli._ingest_mlb")
     def test_ingest_mlb_passes_boxscores_flag(self, mock_fn) -> None:
         """--include-boxscores flag is forwarded to _ingest_mlb."""
         result = runner.invoke(app, ["ingest", "mlb", "all", "--include-boxscores"])
@@ -32,7 +32,7 @@ class TestIngestMLBFlags:
             _, kwargs = mock_fn.call_args
             assert kwargs.get("include_boxscores") is True
 
-    @patch("sibyl.cli._ingest_mlb")
+    @patch("sibyl.cli.ingest_cli._ingest_mlb")
     def test_ingest_mlb_default_no_boxscores(self, mock_fn) -> None:
         """Without --include-boxscores, flag defaults to False."""
         result = runner.invoke(app, ["ingest", "mlb", "all"])

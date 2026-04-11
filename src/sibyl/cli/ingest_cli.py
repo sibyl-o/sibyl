@@ -1,0 +1,467 @@
+"""Ingest and database commands."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+console = Console()
+
+
+def ingest_impl(
+    domain: str,
+    source: str,
+    season: int | None,
+    week: int | None,
+    seasons: str | None,
+    start_season: int | None,
+    end_season: int | None,
+    backfill: bool,
+    tickers: str | None,
+    lookback_days: int,
+    include_boxscores: bool,
+    include_statcast: bool,
+) -> None:
+    """Implementation of the 'ingest' command."""
+    import asyncio
+    import subprocess
+
+    if domain == "crypto":
+        _ingest_crypto(source, season, console)
+        return
+
+    if domain == "mlb":
+        _ingest_mlb(
+            seasons,
+            console,
+            include_boxscores=include_boxscores,
+            include_statcast=include_statcast,
+        )
+        return
+
+    if domain == "nhl":
+        _ingest_nhl(seasons, console)
+        return
+
+    if domain == "equities":
+        _ingest_equities(source, tickers, console, lookback_days=lookback_days)
+        return
+
+    if domain != "nfl":
+        console.print(f"[red]Unknown domain: {domain}. Valid: nfl, crypto, mlb, nhl, equities[/]")
+        raise typer.Exit(1)
+
+    # R-based ingestion sources
+    r_sources = {
+        "pbp": "ingest_pbp.R",
+        "schedule": "ingest_current_season.R",
+        "injuries": "ingest_injuries.R",
+        "tracking": "ingest_tracking.R",
+        "qbr-history": "ingest_qbr.R",
+        "coaching": "ingest_coaching.R",
+        "bulk": "ingest_bulk.R",
+    }
+
+    # Python-based ingestion sources
+    py_sources = {"odds", "odds-backfill", "scores", "qbr", "coaching-staff", "news"}
+
+    ingestion_dir = Path(__file__).resolve().parent.parent / "domains" / "nfl" / "ingestion"
+
+    # Handle "all" orchestrator
+    if source == "all":
+        _ingest_all(ingestion_dir, season, console)
+        return
+
+    if source in r_sources:
+        script = ingestion_dir / r_sources[source]
+        if not script.exists():
+            console.print(f"[red]R script not found: {script}[/]")
+            raise typer.Exit(1)
+
+        cmd = ["Rscript", str(script)]
+        if seasons is not None:
+            cmd.extend(["--seasons", seasons])
+        elif season is not None:
+            cmd.extend(["--season", str(season)])
+
+        console.print(f"[bold green]Ingesting[/] {source} via [cyan]{r_sources[source]}[/]")
+        result = subprocess.run(cmd, capture_output=False)
+        if result.returncode != 0:
+            console.print(f"[red]Ingestion failed with exit code {result.returncode}[/]")
+            raise typer.Exit(result.returncode)
+
+    elif source in py_sources:
+        if source == "coaching-staff":
+            _ingest_coaching_staff(start_season or 2018, end_season or 2024, console)
+            return
+
+        if source == "qbr" and backfill:
+            _ingest_qbr_backfill(start_season or 2006, end_season or 2025, console)
+            return
+
+        if source == "odds-backfill":
+            _ingest_odds_backfill(start_season or 2022, end_season or 2024, console)
+            return
+
+        if source == "news":
+            _ingest_news(season, week, backfill, console)
+            return
+
+        if season is None or week is None:
+            console.print("[red]--season and --week are required for Python ingesters[/]")
+            raise typer.Exit(1)
+
+        console.print(f"[bold green]Ingesting[/] {source} for season={season} week={week}")
+
+        if source == "odds":
+            from sibyl.domains.nfl.ingestion.odds_ingest import OddsConfig, OddsIngester
+
+            config = OddsConfig.from_env()
+            if not config.api_key:
+                console.print("[red]ODDS_API_KEY environment variable is required[/]")
+                raise typer.Exit(1)
+            ingester = OddsIngester(config=config)
+            try:
+                count = asyncio.run(ingester.ingest(season=season, week=week))
+            finally:
+                asyncio.run(ingester.close())
+
+        elif source == "scores":
+            from sibyl.domains.nfl.ingestion.scores_ingest import ScoresIngester
+
+            scores_ing = ScoresIngester()
+            try:
+                count = asyncio.run(scores_ing.ingest(season=season, week=week))
+            finally:
+                asyncio.run(scores_ing.close())
+
+        elif source == "qbr":
+            from sibyl.domains.nfl.ingestion.qbr_ingest import QBRIngester
+
+            qbr_ing = QBRIngester()
+            try:
+                count = asyncio.run(qbr_ing.ingest(season=season, week=week))
+            finally:
+                asyncio.run(qbr_ing.close())
+
+        console.print(f"[green]Done.[/] {count} records processed.")
+
+    else:
+        valid = sorted(list(r_sources.keys()) + list(py_sources) + ["all"])
+        console.print(f"[red]Unknown source: {source}[/]")
+        console.print(f"Valid sources: {', '.join(valid)}")
+        raise typer.Exit(1)
+
+
+def _ingest_coaching_staff(start_season: int, end_season: int, console: Console) -> None:
+    """Run PFR coaching scraper for OC/DC data."""
+    console.print(f"[bold green]Scraping[/] coaching staff from PFR ({start_season}-{end_season})")
+
+    from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+    from sibyl.domains.nfl.ingestion.scrape_coaching import CoachingScraper, load_into_db
+
+    scraper = CoachingScraper()
+    records = scraper.scrape_all(start_season, end_season)
+
+    db = NFLDatabase(NFLDatabaseConfig.from_env())
+    try:
+        stored = load_into_db(records, db)
+        console.print(f"[green]Done.[/] {stored} coaching records stored.")
+    finally:
+        db.close()
+
+
+def _ingest_qbr_backfill(start_season: int, end_season: int, console: Console) -> None:
+    """Backfill QBR via ESPN API across all seasons/weeks."""
+    import asyncio
+
+    console.print(f"[bold green]Backfilling[/] QBR via ESPN API ({start_season}-{end_season})")
+
+    from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+    from sibyl.domains.nfl.ingestion.qbr_ingest import QBRIngester
+
+    db = NFLDatabase(NFLDatabaseConfig.from_env())
+    ingester = QBRIngester(db=db)
+    try:
+        count = asyncio.run(ingester.backfill(start_season, end_season))
+        console.print(f"[green]Done.[/] {count} QBR records backfilled.")
+    finally:
+        asyncio.run(ingester.close())
+        db.close()
+
+
+def _ingest_odds_backfill(start_season: int, end_season: int, console: Console) -> None:
+    """Backfill historical odds via The Odds API (targeted -- only missing data)."""
+    import asyncio
+
+    console.print(f"[bold green]Backfilling[/] historical odds ({start_season}-{end_season})")
+
+    from sibyl.domains.nfl.ingestion.backfill_odds import run_backfill
+
+    seasons = list(range(start_season, end_season + 1))
+    asyncio.run(run_backfill(seasons=seasons, resume=True))
+    console.print("[green]Done.[/] Odds backfill complete.")
+
+
+def _ingest_news(
+    season: int | None,
+    week: int | None,
+    backfill: bool,
+    console: Console,
+) -> None:
+    """Ingest NFL news articles into semantic_news."""
+    import asyncio
+
+    from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+    from sibyl.domains.nfl.ingestion.ingest_news import NewsIngester
+
+    db = NFLDatabase(NFLDatabaseConfig.from_env())
+    ingester = NewsIngester(db=db)
+
+    try:
+        if backfill:
+            if season is None:
+                from datetime import date
+
+                today = date.today()
+                season = today.year if today.month >= 9 else today.year - 1
+            console.print(f"[bold green]Backfilling[/] news for season {season}")
+            s = season
+
+            async def _run() -> int:
+                try:
+                    return await ingester.backfill(s)
+                finally:
+                    await ingester.close()
+
+        elif season is not None and week is not None:
+            console.print(f"[bold green]Ingesting[/] news for all teams S{season}W{week}")
+            s, w = season, week
+
+            async def _run() -> int:
+                try:
+                    return await ingester.ingest_all_teams(s, w)
+                finally:
+                    await ingester.close()
+
+        else:
+            console.print("[red]Specify --season + --week, or --backfill[/]")
+            raise typer.Exit(1)
+
+        count = asyncio.run(_run())
+        console.print(f"[green]Done.[/] {count} articles ingested.")
+
+    finally:
+        db.close()
+
+
+def _ingest_all(ingestion_dir: Path, season: int | None, console: Console) -> None:
+    """Run all NFL ingestion scripts."""
+    import subprocess
+
+    scripts = [
+        "ingest_pbp.R",
+        "ingest_current_season.R",
+        "ingest_injuries.R",
+        "ingest_tracking.R",
+        "ingest_qbr.R",
+        "ingest_coaching.R",
+        "ingest_bulk.R",
+    ]
+    for script_name in scripts:
+        script = ingestion_dir / script_name
+        if not script.exists():
+            console.print(f"[yellow]Skipping {script_name} (not found)[/]")
+            continue
+        cmd = ["Rscript", str(script)]
+        if season is not None:
+            cmd.extend(["--season", str(season)])
+        console.print(f"[bold green]Ingesting[/] via [cyan]{script_name}[/]")
+        result = subprocess.run(cmd, capture_output=False)
+        if result.returncode != 0:
+            console.print(f"[red]{script_name} failed (exit {result.returncode})[/]")
+
+
+def _ingest_crypto(source: str, _season: int | None, console: Console) -> None:
+    """Ingest crypto data."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    from sibyl.domains.crypto.data.store import CryptoDataStore
+
+    store = CryptoDataStore("data/crypto")
+
+    if source == "ohlcv":
+        from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
+
+        fetcher = CryptoDataFetcher()
+        for asset in ("BTC", "ETH"):
+            console.print(f"  Fetching OHLCV for [cyan]{asset}[/]...")
+            start = datetime(2020, 1, 1, tzinfo=UTC)
+            end = datetime.now(UTC)
+            bars = asyncio.run(fetcher.fetch_klines(asset, "1d", start, end))
+            n = store.save(asset, "1d", bars)
+            console.print(f"    -> {n} bars saved")
+    elif source == "all":
+        console.print("[bold green]Use 'sibyl fetch-data --all' for full crypto data fetch[/]")
+    else:
+        console.print(f"[yellow]Crypto ingestion source '{source}' — use fetch-data command[/]")
+
+
+def _ingest_mlb(
+    seasons_str: str | None,
+    console: Console,
+    include_boxscores: bool = False,
+    include_statcast: bool = False,
+) -> None:
+    """Ingest MLB data."""
+    import asyncio
+
+    from sibyl.domains.mlb.data.ingestion import MLBIngestion
+    from sibyl.domains.mlb.db import MLBDatabase
+
+    console.print("[bold green]Ingesting MLB data[/]")
+    db = MLBDatabase()
+    ingestion = MLBIngestion(db=db)
+
+    season_list = [int(s.strip()) for s in seasons_str.split(",")] if seasons_str else [2024]
+
+    for season in season_list:
+        result = ingestion.ingest_season(
+            season,
+            include_statcast=include_statcast,
+            include_boxscores=include_boxscores,
+        )
+        console.print(f"  Season {season}: {result}")
+
+
+def _ingest_nhl(seasons_str: str | None, console: Console) -> None:
+    """Ingest NHL data."""
+    import asyncio
+
+    from sibyl.domains.nhl.ingestion import NHLIngestion
+
+    console.print("[bold green]Ingesting NHL data[/]")
+    ingestion = NHLIngestion()
+
+    season_list = None
+    if seasons_str:
+        season_list = [int(s.strip()) for s in seasons_str.split(",")]
+
+    try:
+        asyncio.run(ingestion.ingest(seasons=season_list))
+    finally:
+        asyncio.run(ingestion.close())
+
+
+def _ingest_equities(
+    source: str,
+    tickers: str | None,
+    console: Console,
+    lookback_days: int = 1100,
+) -> None:
+    """Ingest equities data."""
+    import asyncio
+
+    from sibyl.domains.equities.ingestion import EquityIngestion
+
+    ticker_list = [t.strip().upper() for t in tickers.split(",")] if tickers else None
+    console.print(f"[bold green]Ingesting equities data[/] — source={source}")
+    if ticker_list:
+        console.print(f"  Tickers: {ticker_list}")
+
+    ingestion = EquityIngestion()
+    try:
+        counts = asyncio.run(
+            ingestion.ingest(source, tickers=ticker_list, lookback_days=lookback_days)
+        )
+    finally:
+        asyncio.run(ingestion.close())
+
+    for src_name, count in counts.items():
+        console.print(f"  {src_name}: [cyan]{count}[/] rows")
+    console.print("[green]Equities ingestion complete[/]")
+
+
+def db_impl(action: str) -> None:
+    """Implementation of the 'db' command."""
+    if action == "init":
+        schema_path = (
+            Path(__file__).resolve().parent.parent / "domains" / "nfl" / "ingestion" / "schema.sql"
+        )
+        if not schema_path.exists():
+            console.print(f"[red]Schema file not found: {schema_path}[/]")
+            raise typer.Exit(1)
+
+        console.print(f"[bold green]Initializing NFL database[/] from {schema_path.name}")
+
+        from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+
+        db_config = NFLDatabaseConfig.from_env()
+        database = NFLDatabase(db_config)
+        try:
+            schema_sql = schema_path.read_text()
+            database.execute(schema_sql)
+            console.print("[green]Schema applied successfully.[/]")
+        except Exception as e:
+            console.print(f"[red]Error applying schema: {e}[/]")
+            raise typer.Exit(1) from e
+        finally:
+            database.close()
+
+    elif action == "status":
+        from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+
+        db_config = NFLDatabaseConfig.from_env()
+        database = NFLDatabase(db_config)
+        try:
+            tables = [
+                "games",
+                "plays",
+                "injuries",
+                "team_injury_load",
+                "nextgen_passing",
+                "nextgen_rushing",
+                "nextgen_receiving",
+                "odds_history",
+                "espn_qbr",
+                "coaching_staff",
+                "rosters_weekly",
+                "snap_counts",
+                "pfr_passing",
+                "pfr_defense",
+                "combine",
+                "depth_charts",
+                "ftn_charting",
+                "participation",
+                "semantic_news",
+            ]
+            table = Table(title="NFL Database Status")
+            table.add_column("Table", style="cyan")
+            table.add_column("Rows", justify="right")
+
+            for tbl in tables:
+                try:
+                    from psycopg2 import sql
+
+                    q = sql.SQL("SELECT COUNT(*) FROM {}").format(sql.Identifier(tbl))
+                    with database.get_connection() as conn:
+                        with conn.cursor() as cur:
+                            cur.execute(q)
+                            row = cur.fetchone()
+                    count = row[0] if row else "N/A"
+                except Exception:
+                    count = "[red]missing[/]"
+                table.add_row(tbl, str(count))
+
+            console.print(table)
+        finally:
+            database.close()
+
+    else:
+        console.print(f"[red]Unknown action: {action}[/]")
+        console.print("Valid actions: init, status")
+        raise typer.Exit(1)

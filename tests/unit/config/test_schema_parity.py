@@ -21,7 +21,20 @@ def test_schema_covers_all_directional_config_fields():
     # - model_dir: set from domain config, not strategy config
     # - bankroll_cents: set from risk config
     # - cost_model: set by factory (KALSHI_COSTS or None)
-    injected = {"model_dir", "bankroll_cents", "cost_model"}
+    # Sub-config groups are structural (DirectionalConfig only, not in schema):
+    # - kelly, exits, bias, maker, calibration, overlay, regime
+    injected = {
+        "model_dir",
+        "bankroll_cents",
+        "cost_model",
+        "kelly",
+        "exits",
+        "bias",
+        "maker",
+        "calibration",
+        "overlay",
+        "regime",
+    }
 
     missing = config_fields - schema_fields - injected
     assert missing == set(), f"DirectionalStrategyConfig missing fields: {missing}"

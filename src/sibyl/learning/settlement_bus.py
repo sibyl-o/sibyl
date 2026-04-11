@@ -56,36 +56,42 @@ class SettlementBus:
         logger.info("settlement_subscribe %s", type(subscriber).__name__)
 
     def publish(self, event: SettlementEvent) -> None:
+        # Snapshot subscriber list and drain retry queue under lock,
+        # then release lock before iterating — prevents slow subscribers
+        # from blocking other publishers.
         with self._lock:
-            logger.debug(
-                "settlement_publish %s to %d subscribers",
-                event.contract_id,
-                len(self._subscribers),
-            )
-            # Retry previously failed deliveries first
+            subs = list(self._subscribers)
             self._drain_retry_queue()
 
-            failed: list[str] = []
-            for sub in self._subscribers:
-                try:
-                    sub.on_settlement(event)
-                except Exception:
-                    failed.append(type(sub).__name__)
-                    logger.exception(
-                        "Subscriber %s failed on %s",
-                        type(sub).__name__,
-                        event.contract_id,
-                    )
-                    self._retry_queue.append((event, sub, 1))
-            if failed:
-                self._total_failures += len(failed)
-                logger.warning(
-                    "settlement_delivery_failures: %d/%d subscribers failed for %s: %s",
-                    len(failed),
-                    len(self._subscribers),
+        logger.debug(
+            "settlement_publish %s to %d subscribers",
+            event.contract_id,
+            len(subs),
+        )
+
+        failed: list[str] = []
+        for sub in subs:
+            try:
+                sub.on_settlement(event)
+            except Exception:
+                failed.append(type(sub).__name__)
+                logger.exception(
+                    "Subscriber %s failed on %s",
+                    type(sub).__name__,
                     event.contract_id,
-                    ", ".join(failed),
                 )
+                with self._lock:
+                    self._retry_queue.append((event, sub, 1))
+        if failed:
+            with self._lock:
+                self._total_failures += len(failed)
+            logger.warning(
+                "settlement_delivery_failures: %d/%d subscribers failed for %s: %s",
+                len(failed),
+                len(subs),
+                event.contract_id,
+                ", ".join(failed),
+            )
 
     def _drain_retry_queue(self) -> None:
         """Attempt to redeliver previously failed events."""
