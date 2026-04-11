@@ -1,0 +1,134 @@
+(** Cash-secured put (CSP) strategy — systematic put selling for value entry.
+
+    Sells OTM puts on high-conviction stocks not currently held, acting as
+    a paid limit buy order.  Part of the "wheel" cycle:
+    CSP → assignment → covered call → call away → repeat.
+
+    SOTA parameters (PUT Index research, WisdomTree 2025):
+    - Delta: 0.20-0.30 (10-15% OTM)
+    - DTE: 30-45 days
+    - IV Rank min: 50 (sell rich premium)
+    - Max 5% portfolio per position (cash-secured) *)
+
+open! Core
+open Sibyl_contract.Instrument
+open Sibyl_contract.Greeks
+
+type config =
+  { iv_rank_min : float          (** Min IV rank, default 50.0 *)
+  ; conviction_min : float       (** Min model conviction to sell CSP, default 0.60 *)
+  ; delta_target : float         (** Target put delta (absolute), default 0.25 *)
+  ; target_dte_days : int        (** Target DTE, default 45 *)
+  ; max_dte_days : int           (** Max DTE, default 60 *)
+  ; min_dte_days : int           (** Min DTE, default 21 *)
+  ; profit_target_pct : float    (** Take profit at this %, default 0.50 *)
+  ; max_positions : int          (** Max concurrent CSPs, default 5 *)
+  ; max_portfolio_pct : float    (** Max % of portfolio per CSP, default 0.05 *)
+  ; min_premium_cents : int      (** Min premium per contract, default 75 *)
+  }
+
+let default_config =
+  { iv_rank_min = 50.0
+  ; conviction_min = 0.60
+  ; delta_target = 0.25
+  ; target_dte_days = 45
+  ; max_dte_days = 60
+  ; min_dte_days = 21
+  ; profit_target_pct = 0.50
+  ; max_positions = 5
+  ; max_portfolio_pct = 0.05
+  ; min_premium_cents = 75
+  }
+
+type csp_position =
+  { underlying : string
+  ; strike : float
+  ; premium_received_cents : int
+  ; contracts : int
+  ; opened_at : string
+  }
+
+(** Compute put strike from spot and target delta.
+    Approximate: strike ≈ spot × (1 - delta × σ × √τ × factor) *)
+let compute_put_strike ~spot ~sigma ~tau ~delta_target =
+  let otm_distance = delta_target *. sigma *. Float.sqrt tau *. 2.0 in
+  spot *. (1.0 -. otm_distance)
+
+let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strategy_intf.strategy =
+  let active_csps : (string, csp_position) Hashtbl.t =
+    Hashtbl.create (module String) ~size:16
+  in
+
+  let on_tick _orderbooks _regime =
+    let signals =
+      match Sibyl_ipc.Bridge.read_signals bridge with
+      | Ok (Some sq) -> sq.signals
+      | _ -> []
+    in
+
+    let n_active = Hashtbl.length active_csps in
+    if n_active >= config.max_positions then []
+    else begin
+      List.filter_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
+        if Hashtbl.mem active_csps sig_.instrument then None
+        else if Float.(sig_.confidence < config.conviction_min) then None
+        else begin
+          let spot = 100.0 in  (* placeholder *)
+          let sigma = 0.30 in  (* placeholder *)
+          let tau = Float.of_int config.target_dte_days /. 365.0 in
+          let strike = compute_put_strike ~spot ~sigma ~tau
+            ~delta_target:config.delta_target in
+
+          let bs_params = Sibyl_pricing.Black_scholes.{
+            spot; strike; tte = tau; vol = sigma; rate = 0.05;
+            option_type = Put
+          } in
+          let premium_cents = match Sibyl_pricing.Black_scholes.price bs_params with
+            | Ok px -> Float.to_int (px *. 100.0)
+            | Error _ -> 0
+          in
+
+          if premium_cents < config.min_premium_cents then None
+          else begin
+            let expiry = Covered_call_strategy.target_expiry_date
+              ~dte_days:config.target_dte_days in
+            Some Strategy_intf.{
+              instrument = Option {
+                underlying = sig_.instrument;
+                strike; expiry;
+                option_type = Put; style = American; multiplier = 100;
+              };
+              side = Sell;
+              price_cents = premium_cents;
+              quantity = 1;
+              reason = sprintf "CSP: %s 1@%.0f conv=%.2f prem=%dc"
+                sig_.instrument strike sig_.confidence premium_cents;
+            }
+          end
+        end
+      )
+      |> fun sigs -> List.take sigs (config.max_positions - n_active)
+    end
+  in
+
+  let on_fill (fill : fill) =
+    let ticker = match fill.instrument with
+      | Option { underlying; _ } -> underlying | _ -> "" in
+    if String.length ticker > 0 then
+      Hashtbl.set active_csps ~key:ticker ~data:{
+        underlying = ticker;
+        strike = (match fill.instrument with Option { strike; _ } -> strike | _ -> 0.0);
+        premium_received_cents = fill.price_cents * fill.quantity;
+        contracts = fill.quantity;
+        opened_at = Time_float.(to_string_utc (now ()));
+      }
+  in
+
+  let portfolio_greeks () =
+    let n = Float.of_int (Hashtbl.length active_csps) in
+    { delta = -0.25 *. n *. 100.0; gamma = 0.0; theta = n *. 2.0;
+      vega = 0.0; rho = 0.0 }
+  in
+
+  { Strategy_intf.name = "csp_wheel"; on_tick; on_fill;
+    portfolio_greeks; get_vol_arb_status = None }

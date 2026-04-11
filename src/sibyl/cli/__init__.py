@@ -924,6 +924,11 @@ def version() -> None:
 monitor_app = typer.Typer(help="Autonomous paper trading monitor.")
 app.add_typer(monitor_app, name="monitor")
 
+# Options trading subcommands
+from sibyl.cli.options_cli import options_app
+
+app.add_typer(options_app, name="options")
+
 
 def _create_monitor_engine(config: str | None) -> Any:
     """Build a PaperMonitorEngine from config."""

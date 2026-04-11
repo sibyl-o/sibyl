@@ -1,0 +1,37 @@
+[Unit]
+Description=Sibyl options order proxy (OCaml → Public.com/Alpaca)
+After=network-online.target sibyl-dx-paper.service
+Wants=network-online.target
+Requires=sibyl-dx-paper.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/opt/sibyl/current
+ExecStart=/opt/sibyl/current/.venv/bin/sibyl options proxy \
+    --exchange alpaca \
+    --dry-run
+WatchdogSec=60
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=10
+RestartMaxDelaySec=120
+RestartSteps=5
+MemoryMax=512M
+CPUWeight=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/sibyl/shared/logs /opt/sibyl/shared/data /tmp/sibyl-dx
+ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-options-proxy
+
+[Install]
+WantedBy=multi-user.target
