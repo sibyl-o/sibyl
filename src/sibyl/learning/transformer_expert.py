@@ -21,6 +21,8 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.learning.sequence_expert import SequenceExpert
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -317,7 +319,7 @@ class _TransformerXLNetwork(_BaseModule):  # type: ignore[valid-type, misc]
 # ---------------------------------------------------------------------------
 
 
-class TransformerXLExpert:
+class TransformerXLExpert(SequenceExpert):
     """Transformer-XL expert for time series probability prediction.
 
     Implements the standard Sibyl DL expert interface: ``predict_proba``,

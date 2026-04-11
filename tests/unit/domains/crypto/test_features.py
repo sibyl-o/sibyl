@@ -978,7 +978,7 @@ class TestBackwardCompat:
             # Phase 1: Social Sentiment
             "reddit_engagement_ratio",
             "social_volume_change_pct",
-            "social_sentiment_composite",
+            "social_volume",
             # Phase 2: Adverse Selection
             "adverse_selection_5m",
             # Phase 2: Dollar Bar
@@ -1523,11 +1523,12 @@ class TestSocialSentimentFeatures:
             reddit_active_users=5000,
             social_volume_change_pct=0.15,
             reddit_engagement_ratio=0.6,
+            social_volume=0.75,
         )
         features = extractor.extract(prices, meta, as_of, social_sentiment=sentiment)
         assert features["reddit_engagement_ratio"] == pytest.approx(0.05)
         assert features["social_volume_change_pct"] == pytest.approx(0.15)
-        assert features["social_sentiment_composite"] == pytest.approx(0.6)
+        assert features["social_volume"] == pytest.approx(0.75)
 
     def test_nan_without_sentiment(self, extractor):
         prices = _make_prices(100)
@@ -1536,7 +1537,7 @@ class TestSocialSentimentFeatures:
         features = extractor.extract(prices, meta, as_of)
         assert math.isnan(features["reddit_engagement_ratio"])
         assert math.isnan(features["social_volume_change_pct"])
-        assert math.isnan(features["social_sentiment_composite"])
+        assert math.isnan(features["social_volume"])
 
     def test_zero_subscribers_gives_nan(self, extractor):
         from types import SimpleNamespace

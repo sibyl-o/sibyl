@@ -18,5 +18,7 @@ def ensure_ts(dt: datetime, series: pd.Series) -> pd.Timestamp:
     if series_tz is not None and ts.tzinfo is None:
         ts = ts.tz_localize(series_tz)
     elif series_tz is None and ts.tzinfo is not None:
-        ts = ts.tz_localize(None)
+        # tz_convert(None) strips timezone from aware timestamp (pandas 2.x safe).
+        # tz_localize(None) would raise TypeError on already-aware timestamps.
+        ts = ts.tz_convert(None) if hasattr(ts, "tz_convert") else ts.replace(tzinfo=None)
     return ts

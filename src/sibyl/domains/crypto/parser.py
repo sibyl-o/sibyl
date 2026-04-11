@@ -166,9 +166,26 @@ class CryptoContractParser(ContractParser):
         contract_type = "price_above" if direction == "T" else "price_below"
         # Use int strike when possible (no decimal part)
         strike_val: int | float = int(strike) if strike == int(strike) else strike
-        # Convert ET hour to UTC (ET = UTC-5, no DST handling — Kalshi uses ET year-round)
-        expiry_hour_utc = (hour_et + 5) % 24 if hour_et is not None else 23
-        expiry_minute_utc = 0 if hour_et is not None else 59
+        # Convert ET hour to UTC using DST-aware ZoneInfo.
+        # Kalshi ET respects DST: EST=UTC-5 (winter), EDT=UTC-4 (summer).
+        expiry_hour_utc = 23
+        expiry_minute_utc = 59
+        if hour_et is not None:
+            try:
+                from zoneinfo import ZoneInfo
+
+                et_tz = ZoneInfo("America/New_York")
+                # Build a datetime in ET, extract the UTC offset
+                from datetime import datetime as _dt
+
+                probe = _dt(year, month, day, hour_et, tzinfo=et_tz)
+                utc_offset_h = int(probe.utcoffset().total_seconds() // 3600)  # type: ignore[union-attr]
+                expiry_hour_utc = (hour_et - utc_offset_h) % 24
+                expiry_minute_utc = 0
+            except Exception:
+                # Fallback: assume EST (UTC-5) if ZoneInfo unavailable
+                expiry_hour_utc = (hour_et + 5) % 24
+                expiry_minute_utc = 0
         return ContractMetadata(
             domain="crypto",
             contract_type=contract_type,

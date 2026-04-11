@@ -14,7 +14,7 @@ def extract_social_features(
     Features (3):
         reddit_engagement_ratio: active_users / subscribers (spike = contrarian).
         social_volume_change_pct: 24h social volume change.
-        social_sentiment_composite: overall sentiment [-1, 1].
+        social_volume: normalized social mentions [0, 1].
 
     Args:
         social_sentiment: Social sentiment snapshot object, or None.
@@ -27,7 +27,7 @@ def extract_social_features(
         return {
             "reddit_engagement_ratio": nan,
             "social_volume_change_pct": nan,
-            "social_sentiment_composite": nan,
+            "social_volume": nan,
         }
 
     subscribers = getattr(social_sentiment, "reddit_subscribers", 0)
@@ -41,9 +41,8 @@ def extract_social_features(
             "social_volume_change_pct",
             nan,
         ),
-        "social_sentiment_composite": getattr(
-            social_sentiment,
-            "reddit_engagement_ratio",
-            nan,
-        ),
+        # social_sentiment_composite removed — it was a duplicate of
+        # reddit_engagement_ratio after the rename from overall_sentiment.
+        # Use social_volume (normalized mentions [0, 1]) as a distinct signal.
+        "social_volume": getattr(social_sentiment, "social_volume", nan),
     }

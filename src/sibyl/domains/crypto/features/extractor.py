@@ -597,7 +597,7 @@ class CryptoFeatureExtractor:
             # Social sentiment requires CryptoCompare social API
             "reddit_engagement_ratio",
             "social_volume_change_pct",
-            "social_sentiment_composite",
+            "social_volume",
             # Adverse selection requires trade fill analysis
             "adverse_selection_5m",
             # Dollar bar features require aggregated bar data
@@ -854,7 +854,7 @@ class CryptoFeatureExtractor:
             # Social sentiment (CryptoCompare social stats)
             "reddit_engagement_ratio",
             "social_volume_change_pct",
-            "social_sentiment_composite",
+            "social_volume",
             # Adverse selection (rolling 5m fill quality)
             "adverse_selection_5m",
             # Dollar bar features (DollarBarAggregator — information arrival)
