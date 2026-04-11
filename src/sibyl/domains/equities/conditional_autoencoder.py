@@ -178,7 +178,9 @@ class ConditionalAutoencoder:
         self._fitted = False
         self._n_characteristics: int = 0
         self._n_assets: int = 0
-        self._device: Any = torch.device("cpu")
+        # Use MPS on Apple Silicon, CUDA on NVIDIA, fallback to CPU
+        from sibyl.learning.device import DeviceManager
+        self._device: Any = DeviceManager.get().device
 
     def _build_networks(self, n_characteristics: int, n_assets: int) -> None:
         """Initialize the two sub-networks."""

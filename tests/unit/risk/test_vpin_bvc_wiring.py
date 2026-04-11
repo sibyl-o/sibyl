@@ -178,7 +178,6 @@ class TestLiveTraderVPINPriceFeed:
         trader._vpin_estimator = mock_vpin
         trader._price_history = mock_price_history
         trader._risk_manager = mock_risk
-        trader._flash_crash_detector = None
         trader._contracts = {"BTC-70K"}
         trader._running = True
 

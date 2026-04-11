@@ -125,13 +125,11 @@ class LiveTrader:
         # expired contracts.  Returns (contract_id, favorable) pairs.
         self._contract_settler: Any = None
         self._strategy_selector: Any = None  # Optional strategy selector (bandit)
-        self._shortfall_tracker: Any = None  # Optional ImplementationShortfallTracker
         self._drawdown_predictor: Any = None  # Optional DrawdownPredictor
         self._ppo_tuner: Any = None  # Optional PPOStrategyTuner
 
         self._settlement_bus = settlement_bus
         self._vpin_estimator = vpin_estimator
-        self._flash_crash_detector: Any = None  # Optional FlashCrashDetector
 
         # DXBridge IPC (OCaml derivatives engine)
         self._dx_bridge: Any = None
@@ -512,14 +510,6 @@ class LiveTrader:
                             side=vpin_side,
                             price_change=pc,
                         )
-                # Feed flash crash detector with mid price and spread
-                if self._flash_crash_detector is not None:
-                    self._flash_crash_detector.update_price(md.last_price_cents)
-                    bid = ob.best_bid_cents if ob is not None else None
-                    ask = ob.best_ask_cents if ob is not None else None
-                    if bid is not None and ask is not None:
-                        spread = ask - bid
-                        self._flash_crash_detector.update_spread(float(spread))
                 self._risk_manager.record_api_success()
                 await self._handle_market_data(contract_id, md, ob, positions=positions)
             except MarketError as exc:
