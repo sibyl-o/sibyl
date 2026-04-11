@@ -384,6 +384,11 @@ class DirectionalStrategy(TradingStrategy):
         # Context for models that need it (e.g. NFL week)
         self._context: dict[str, Any] = {}
 
+        # Prediction quality gate — pre-signal quality chokepoint
+        from sibyl.risk.prediction_quality_gate import PredictionQualityGate
+
+        self._quality_gate = PredictionQualityGate()
+
         # Correlation-aware Kelly: tracks Kelly allocation per group per cycle
         self._group_kelly_used: dict[str, float] = {}
 
@@ -1432,16 +1437,30 @@ class DirectionalStrategy(TradingStrategy):
                 context = {**self._context, **domain_ctx}
                 result = model.predict_full(contract_id, metadata, **context)
 
-                # Respect hard stop from model (e.g., crypto ML unavailable).
-                # Fail-closed: if should_trade is explicitly False, block.
-                # If the key is missing (non-crypto domains), allow trade.
-                if result.get("should_trade") is False:
-                    logger.warning(
-                        "Model returned should_trade=False for %s (model_type=%s)",
-                        contract_id,
-                        result.get("model_type", "unknown"),
+                # Prediction quality gate: checks should_trade flag, data
+                # freshness, NaN ratio, and expert failure ratio.
+                # Fail-open on gate exceptions to avoid blocking trading.
+                try:
+                    qc = self._quality_gate.check(
+                        result,
+                        context={
+                            "data_freshness": context.get("data_freshness", {}),
+                        },
                     )
-                    return None
+                    if not qc.passed:
+                        logger.warning(
+                            "Quality gate blocked %s: %s (score=%.2f)",
+                            contract_id,
+                            qc.reason,
+                            qc.quality_score,
+                        )
+                        return None
+                except Exception:
+                    logger.debug(
+                        "Quality gate error for %s, failing open",
+                        contract_id,
+                        exc_info=True,
+                    )
 
                 prob = float(result.get("probability", 0.5))
                 conf = float(result.get("confidence", 0.0))
