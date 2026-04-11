@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 
 import numpy as np
 
-from sibyl.domains.base import ContractMetadata, PredictionModel
+from sibyl.domains.base import ContractMetadata, PredictionModel, _validate_feature_schema
 from sibyl.learning.calibration import BayesianCalibrationTracker
 
 logger = logging.getLogger(__name__)
@@ -174,6 +174,12 @@ class MLBPredictionModel(PredictionModel):
                     logger.info("MLB Bayesian expert loaded from %s", bayesian_dir)
                 except Exception:
                     logger.warning("Failed to load MLB Bayesian expert", exc_info=True)
+
+            # Validate feature schema against loaded model
+            if self._feature_names:
+                _validate_feature_schema(
+                    self._win_prob_model, self._feature_names, "MLB win_prob"
+                )
 
             self._loaded = True
             logger.info(

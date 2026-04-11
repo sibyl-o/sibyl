@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 import numpy as np
 
-from sibyl.domains.base import ContractMetadata, PredictionModel
+from sibyl.domains.base import ContractMetadata, PredictionModel, _validate_feature_schema
 from sibyl.learning.calibration import BayesianCalibrationTracker
 
 logger = logging.getLogger(__name__)
@@ -195,6 +195,12 @@ class EquitiesPredictionModel(PredictionModel):
 
             # Phase 2: Load deep learning experts (optional, fail silently)
             self._load_dl_experts(model_path)
+
+            # Validate feature schema against loaded model
+            if self._feature_names:
+                _validate_feature_schema(
+                    self._classifier, self._feature_names, "Equities"
+                )
 
             self._loaded = True
             logger.info(

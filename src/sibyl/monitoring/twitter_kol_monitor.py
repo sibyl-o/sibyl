@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sibyl.constants import IPC_BASE_DIR
+
 logger = logging.getLogger(__name__)
 
 
@@ -21,7 +23,7 @@ logger = logging.getLogger(__name__)
 class KOLMonitorConfig:
     poll_interval_s: float = 900.0  # 15 min
     sentiment_shift_threshold: float = 0.5
-    ipc_dir: str = "/tmp/sibyl-dx"
+    ipc_dir: str = IPC_BASE_DIR
     max_daily_llm_cost_usd: float = 5.0
     mirror_base_url: str = "https://twstalker.com"
     enabled: bool = True

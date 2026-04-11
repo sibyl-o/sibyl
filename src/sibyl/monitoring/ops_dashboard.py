@@ -19,6 +19,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sibyl.constants import IPC_BASE_DIR
+
 # ---------------------------------------------------------------------------
 # DashboardDataReader — file-backed data with mtime caching
 # ---------------------------------------------------------------------------
@@ -59,7 +61,7 @@ class DashboardDataReader:
     def __init__(
         self,
         project_root: Path,
-        ipc_dir: Path = Path("/tmp/sibyl-dx"),
+        ipc_dir: Path = Path(IPC_BASE_DIR),
         cache_ttl_s: float = 2.0,
     ) -> None:
         self.project_root = project_root

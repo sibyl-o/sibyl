@@ -23,9 +23,12 @@ Usage:
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -186,3 +189,38 @@ class DomainPlugin(ABC):
 
         Default: no-op.
         """
+
+
+# ---------------------------------------------------------------------------
+# Shared utilities
+# ---------------------------------------------------------------------------
+
+
+def _validate_feature_schema(
+    model: Any,
+    feature_names: list[str],
+    model_name: str,
+) -> bool:
+    """Check XGBoost model feature count matches feature_names.
+
+    Compares ``model.n_features_in_`` (set by XGBoost after fit) against
+    the length of *feature_names* loaded from ``feature_names.json``.
+
+    Returns True if valid (or if the check cannot be performed because
+    the model lacks ``n_features_in_``).  Returns False on mismatch and
+    logs a warning so operators can investigate.
+    """
+    expected = getattr(model, "n_features_in_", None)
+    if expected is None:
+        return True
+    actual = len(feature_names)
+    if expected != actual:
+        logger.warning(
+            "%s feature count mismatch: model expects %d features "
+            "but feature_names.json has %d",
+            model_name,
+            expected,
+            actual,
+        )
+        return False
+    return True

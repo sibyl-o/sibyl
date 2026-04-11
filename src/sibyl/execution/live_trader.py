@@ -42,11 +42,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from sibyl.config.schema import SibylConfig
     from sibyl.execution.execution_ml import ExecutionMLSelector
     from sibyl.execution.execution_timing import ExecutionTimingAnalyzer
     from sibyl.execution.fill_probability import FillProbabilityModel
     from sibyl.execution.hawkes_process import HawkesEstimator
     from sibyl.execution.maker_taker import MakerTakerOptimizer
+    from sibyl.execution.price_history import PriceHistoryTracker
+    from sibyl.execution.reconciliation import Reconciler
+    from sibyl.ipc.bridge import DXBridge
+    from sibyl.risk.drawdown_predictor import DrawdownPredictor
+    from sibyl.risk.vpin_gate import VPINEstimator
+    from sibyl.trading.ppo_tuner import PPOStrategyTuner
 
 import structlog.contextvars
 
@@ -120,12 +127,12 @@ class LiveTrader:
         drawdown_monitor: DrawdownMonitor | None = None,
         trade_logger: TradeLogger | None = None,
         alert_manager: AlertManager | None = None,
-        reconciler: Any | None = None,
+        reconciler: Reconciler | None = None,
         price_feed: Any | None = None,
-        price_history: Any | None = None,
+        price_history: PriceHistoryTracker | None = None,
         signal_registry: dict[str, dict] | None = None,
         settlement_bus: SettlementBus | None = None,
-        vpin_estimator: Any | None = None,
+        vpin_estimator: VPINEstimator | None = None,
     ):
         self._config = config
         self._client = client
@@ -143,20 +150,20 @@ class LiveTrader:
         self._contract_refresher: Any = None  # Optional () -> list[str] callback
 
         # Hot-reload: SibylConfig + config file path (set by factory)
-        self._sibyl_config: Any = None  # Optional SibylConfig for hot-reload
+        self._sibyl_config: SibylConfig | None = None  # For hot-reload
         self._config_path: str | None = None  # Path to TOML config file
         # Optional (set[str]) -> list[tuple[str, bool]] callback for settling
         # expired contracts.  Returns (contract_id, favorable) pairs.
-        self._contract_settler: Any = None
-        self._strategy_selector: Any = None  # Optional strategy selector (bandit)
-        self._drawdown_predictor: Any = None  # Optional DrawdownPredictor
-        self._ppo_tuner: Any = None  # Optional PPOStrategyTuner
+        self._contract_settler: Any = None  # (set[str]) -> list[tuple[str, bool]]
+        self._strategy_selector: Any = None  # ContextualStrategySelector
+        self._drawdown_predictor: DrawdownPredictor | None = None
+        self._ppo_tuner: PPOStrategyTuner | None = None
 
         self._settlement_bus = settlement_bus
         self._vpin_estimator = vpin_estimator
 
         # DXBridge IPC (OCaml derivatives engine)
-        self._dx_bridge: Any = None
+        self._dx_bridge: DXBridge | None = None
         self._dx_signal_instruments: list[str] = []
         self._dx_position_stale_s: float = 300.0
 
@@ -814,7 +821,7 @@ class LiveTrader:
                                 datetime.now(UTC).hour,
                             ),
                         }
-                        predicted = self._execution_alpha.execution_ml.predict(ml_features)
+                        predicted = _eml.predict(ml_features)
                         signal.metadata["execution_ml_style"] = predicted
                         if "execution_style" not in signal.metadata and predicted == "passive":
                             signal.metadata["execution_style"] = "maker"

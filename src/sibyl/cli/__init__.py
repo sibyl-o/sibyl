@@ -20,6 +20,8 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from sibyl.constants import IPC_BASE_DIR
+
 if TYPE_CHECKING:
     from sibyl.domains.nfl.market_scanner import ScanResult, ScanSummary
 
@@ -6549,7 +6551,7 @@ def copy_clusters(
 def monitor(
     top_n: int = typer.Option(200, help="Track top N wallets"),
     poll: float = typer.Option(30.0, help="Poll interval in seconds"),
-    ipc_dir: str = typer.Option("/tmp/sibyl-dx", help="IPC directory"),
+    ipc_dir: str = typer.Option(IPC_BASE_DIR, help="IPC directory"),
 ) -> None:
     """Run wallet monitor — polls Polymarket, writes IPC signals."""
     import asyncio as _asyncio
@@ -6615,7 +6617,7 @@ def leaders(
 
 @copy_app.command()
 def signals(
-    ipc_dir: str = typer.Option("/tmp/sibyl-dx", help="IPC directory"),
+    ipc_dir: str = typer.Option(IPC_BASE_DIR, help="IPC directory"),
 ) -> None:
     """Show current leader signals from IPC."""
     ipc_path = Path(ipc_dir) / "leader_signals.json"
@@ -6680,7 +6682,7 @@ def copy_run(
     min_convergence: int = typer.Option(2, help="Min leader convergence"),
     top_n: int = typer.Option(200, help="Track top N wallets"),
     poll: float = typer.Option(5.0, help="Executor poll interval seconds"),
-    ipc_dir: str = typer.Option("/tmp/sibyl-dx", help="IPC directory"),
+    ipc_dir: str = typer.Option(IPC_BASE_DIR, help="IPC directory"),
     live: bool = typer.Option(False, help="Live execution (default: dry run)"),
 ) -> None:
     """Run copy trader: monitor + executor + exit management in one loop."""
@@ -7008,7 +7010,7 @@ app.add_typer(kol_app, name="kol")
 @kol_app.command()
 def kol_monitor(
     poll: float = typer.Option(900.0, help="Poll interval in seconds"),
-    ipc_dir: str = typer.Option("/tmp/sibyl-dx", help="IPC directory"),
+    ipc_dir: str = typer.Option(IPC_BASE_DIR, help="IPC directory"),
 ) -> None:
     """Run KOL sentiment monitor."""
     import asyncio as _asyncio
@@ -7026,7 +7028,7 @@ def kol_monitor(
 
 @kol_app.command()
 def kol_status(
-    ipc_dir: str = typer.Option("/tmp/sibyl-dx", help="IPC directory"),
+    ipc_dir: str = typer.Option(IPC_BASE_DIR, help="IPC directory"),
 ) -> None:
     """Show latest KOL signals from IPC."""
     path = Path(ipc_dir) / "kol_signals.json"

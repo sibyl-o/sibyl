@@ -32,6 +32,7 @@ except ImportError:
     _orjson = None  # type: ignore[assignment]
     _HAS_ORJSON = False
 
+from sibyl.constants import IPC_BASE_DIR
 from sibyl.ipc.message import (
     ArbOpportunity,
     ArbQueue,
@@ -57,7 +58,7 @@ from sibyl.ipc.message import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_BASE_DIR = "/tmp/sibyl-dx"
+DEFAULT_BASE_DIR = IPC_BASE_DIR
 
 
 def _now_iso() -> str:

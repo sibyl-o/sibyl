@@ -27,6 +27,8 @@ from typing import Any
 
 import httpx
 
+from sibyl.constants import IPC_BASE_DIR
+
 try:
     import orjson
 
@@ -97,7 +99,7 @@ class WalletMonitorConfig:
     leaderboard_refresh_m: float = 60.0
     min_trade_size_usd: float = 100.0
     track_exits: bool = True
-    ipc_dir: str = "/tmp/sibyl-dx"
+    ipc_dir: str = IPC_BASE_DIR
     request_timeout_s: float = 10.0
     batch_size: int = 50
 

@@ -925,6 +925,653 @@ def create_risk_manager(
     return rm, vpin_estimator
 
 
+def _setup_crypto_price_service(
+    config: SibylConfig,
+    domain_names: list[str],
+) -> Any:
+    """Create and preload the CryptoPriceService for paper crypto trading.
+
+    Returns None if crypto is not in the domain list or paper mode is off.
+    """
+    from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
+    from sibyl.domains.crypto.data.price_service import CryptoPriceService
+    from sibyl.domains.crypto.data.store import CryptoDataStore
+
+    data_dir = "data/crypto"
+    crypto_cfg = config.domains.get("crypto")
+    if crypto_cfg and "data_dir" in crypto_cfg.extra:
+        data_dir = crypto_cfg.extra["data_dir"]
+
+    interval = "1d"
+    if crypto_cfg and "price_interval" in crypto_cfg.extra:
+        interval = crypto_cfg.extra["price_interval"]
+
+    store = CryptoDataStore(data_dir)
+    fetcher = CryptoDataFetcher()
+
+    # Optional supplementary data fetchers
+    derivatives_fetcher = None
+    iv_fetcher = None
+    macro_fetcher = None
+    fear_greed_fetcher = None
+    try:
+        from sibyl.domains.crypto.data.derivatives_fetcher import (
+            DerivativesFetcher,
+        )
+
+        derivatives_fetcher = DerivativesFetcher()
+    except Exception:
+        logger.debug("DerivativesFetcher unavailable", exc_info=True)
+    try:
+        from sibyl.domains.crypto.data.iv_fetcher import IVFetcher
+
+        iv_fetcher = IVFetcher()
+    except Exception:
+        logger.debug("IVFetcher unavailable", exc_info=True)
+    try:
+        from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
+
+        macro_fetcher = MacroFetcher()
+    except Exception:
+        logger.debug("MacroFetcher unavailable", exc_info=True)
+    try:
+        from sibyl.domains.crypto.data.fear_greed_fetcher import FearGreedFetcher
+
+        fear_greed_fetcher = FearGreedFetcher()
+    except Exception:
+        logger.debug("FearGreedFetcher unavailable", exc_info=True)
+
+    crypto_price_service = CryptoPriceService(
+        store,
+        fetcher=fetcher,
+        interval=interval,
+        derivatives_fetcher=derivatives_fetcher,
+        iv_fetcher=iv_fetcher,
+        macro_fetcher=macro_fetcher,
+        fear_greed_fetcher=fear_greed_fetcher,
+    )
+    crypto_price_service.preload(["BTC", "ETH"])
+    crypto_price_service.preload_supplementary(["BTC", "ETH"])
+
+    # Bootstrap: fetch initial data if no parquet exists for this interval
+    if interval != "1d":
+        import asyncio
+
+        for asset in ("BTC", "ETH"):
+            prices = crypto_price_service.get_prices(asset, lookback_bars=1)
+            if prices.empty:
+                try:
+                    asyncio.run(crypto_price_service.refresh(asset))
+                except Exception:
+                    logger.warning(
+                        "Bootstrap fetch failed for %s (%s interval). "
+                        "Trader will attempt recovery via contract refresh loop.",
+                        asset,
+                        interval,
+                        exc_info=True,
+                    )
+
+    return crypto_price_service
+
+
+def _auto_generate_contracts(
+    domain_names: list[str],
+    config: SibylConfig,
+    client: MarketClient,
+    crypto_price_service: Any,
+    contract_ids: list[str],
+    paper: bool,
+) -> tuple[list[str], Any]:
+    """Auto-generate paper contracts for each domain and sync prices.
+
+    Returns (updated_contract_ids, contract_refresher).
+    """
+    import asyncio
+
+    tc = config.trader
+    contract_refresher = None
+
+    # Auto-generate crypto contracts if enabled
+    if paper and "crypto" in domain_names and crypto_price_service is not None:
+        auto_gen = tc.auto_generate_contracts
+        if auto_gen or not contract_ids:
+            from sibyl.domains.crypto.contract_generator import generate_paper_contracts
+
+            spot_prices = {}
+            for asset in ("BTC", "ETH"):
+                prices = crypto_price_service.get_prices(asset, lookback_bars=1)
+                if not prices.empty:
+                    spot_prices[asset] = float(prices["close"].iloc[-1])
+            if spot_prices:
+                contract_ids = generate_paper_contracts(spot_prices)
+                logger.info(
+                    "Auto-generated %d paper contracts from spot prices: %s",
+                    len(contract_ids),
+                    {k: f"${v:,.0f}" for k, v in spot_prices.items()},
+                )
+            else:
+                logger.critical(
+                    "No spot prices available for crypto paper contracts. "
+                    "Trader will start with 0 contracts and attempt "
+                    "recovery via contract refresh loop. "
+                    "Run 'sibyl fetch-data' first or check network connectivity.",
+                )
+
+            # Always create refresher so the contract refresh loop can
+            # recover from a failed bootstrap (empty price cache at startup)
+            def _make_refresher(svc):
+                def _refresh():
+                    spots = {}
+                    for a in ("BTC", "ETH"):
+                        p = svc.get_prices(a, lookback_bars=1)
+                        if not p.empty:
+                            spots[a] = float(p["close"].iloc[-1])
+                    return generate_paper_contracts(spots) if spots else []
+
+                return _refresh
+
+            contract_refresher = _make_refresher(crypto_price_service)
+
+    # Auto-generate economics contracts if enabled
+    if paper and "economics" in domain_names:
+        from sibyl.domains.economics.contract_generator import (
+            generate_paper_contracts as generate_econ_contracts,
+        )
+
+        econ_contracts = generate_econ_contracts()
+        if econ_contracts:
+            contract_ids = contract_ids + econ_contracts
+            logger.info(
+                "Auto-generated %d economics paper contracts",
+                len(econ_contracts),
+            )
+
+    # Weather contracts: use real Kalshi contracts only (no synthetic)
+    # Synthetic ForecastEx contracts disabled — they don't exist on Kalshi
+    # and fill at fake 50c prices. Real contracts discovered below via
+    # _scan_client Kalshi API.
+
+    # Auto-generate NHL/MLB contracts via Kalshi scanner.
+    # Paper mode uses PaperMarketClient which lacks get_events/get_markets,
+    # so we create a separate KalshiClient (demo mode) for scanning.
+    _scan_client = None
+    if paper and ({"nhl", "mlb", "weather"} & set(domain_names)):
+        try:
+            from sibyl.exchanges.kalshi.auth import KalshiAuth
+            from sibyl.exchanges.kalshi.client import KalshiClient
+
+            _scan_client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+        except Exception:
+            logger.warning("Could not create Kalshi scan client for NHL/MLB", exc_info=True)
+
+    if paper and "nhl" in domain_names and _scan_client is not None:
+        auto_gen = tc.auto_generate_contracts
+        if auto_gen or not contract_ids:
+            from sibyl.domains.nhl.contract_generator import (
+                generate_nhl_contracts_sync,
+            )
+
+            nhl_contracts = generate_nhl_contracts_sync(_scan_client)
+            if nhl_contracts:
+                contract_ids = contract_ids + nhl_contracts
+                logger.info(
+                    "Auto-generated %d NHL paper contracts via scanner",
+                    len(nhl_contracts),
+                )
+
+    if paper and "mlb" in domain_names and _scan_client is not None:
+        auto_gen = tc.auto_generate_contracts
+        if auto_gen or not contract_ids:
+            from sibyl.domains.mlb.contract_generator import (
+                generate_mlb_contracts_sync,
+            )
+
+            mlb_contracts = generate_mlb_contracts_sync(_scan_client)
+            if mlb_contracts:
+                contract_ids = contract_ids + mlb_contracts
+                logger.info(
+                    "Auto-generated %d MLB paper contracts via scanner",
+                    len(mlb_contracts),
+                )
+
+    if paper and "weather" in domain_names and _scan_client is not None:
+        auto_gen = tc.auto_generate_contracts
+        if auto_gen or not contract_ids:
+            _WEATHER_SERIES = [
+                "KXHIGHNY",
+                "KXHIGHCH",
+                "KXHIGHLA",
+                "KXHIGHDC",
+                "KXHIGHMI",
+                "KXHIGHDAL",
+                "KXHIGHHOU",
+                "KXHIGHDEN",
+                "KXHIGHSF",
+                "KXHIGHATL",
+                "KXHIGHPHL",
+                "KXHIGHBOS",
+                "KXHIGHSEA",
+                "KXHIGHSTL",
+                "KXLOWNY",
+                "KXLOWCH",
+                "KXLOWLA",
+                "KXLOWDC",
+                "KXRAINNY",
+                "KXRAINCH",
+                "KXRAINLA",
+            ]
+
+            try:
+                # Create a fresh scan client inside the new loop
+                # (httpx async client is bound to its event loop)
+                async def _discover_weather_fresh() -> list[str]:
+                    from sibyl.exchanges.kalshi.auth import KalshiAuth
+                    from sibyl.exchanges.kalshi.client import KalshiClient
+
+                    _wc = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+                    found: list[str] = []
+                    for series in _WEATHER_SERIES:
+                        try:
+                            events = await _wc.get_events(
+                                series_ticker=series, limit=5, status="open"
+                            )
+                            for ev in events[:3]:
+                                eticker = ev.get("event_ticker", "")
+                                markets = await _wc.get_markets(event_ticker=eticker, limit=10)
+                                for m in markets:
+                                    t = m.get("ticker", "")
+                                    if t:
+                                        found.append(t)
+                        except Exception:
+                            pass
+                    try:
+                        await _wc.close()
+                    except Exception:
+                        pass
+                    return found
+
+                _wloop = asyncio.new_event_loop()
+                weather_contracts = _wloop.run_until_complete(_discover_weather_fresh())
+                _wloop.close()
+            except Exception:
+                logger.warning("Weather Kalshi discovery failed", exc_info=True)
+                weather_contracts = []
+            if weather_contracts:
+                contract_ids = contract_ids + weather_contracts
+                logger.info(
+                    "Auto-generated %d weather paper contracts via Kalshi",
+                    len(weather_contracts),
+                )
+
+    # Sync paper client with real Kalshi prices for NHL/MLB/Weather
+    # so fills happen at realistic market levels
+    if paper and _scan_client is not None and hasattr(client, "set_price"):
+
+        async def _sync_prices() -> int:
+            from sibyl.exchanges.kalshi.auth import KalshiAuth
+            from sibyl.exchanges.kalshi.client import KalshiClient
+
+            _sc = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+            synced = 0
+            for cid in contract_ids:
+                try:
+                    _ob = await _sc.get_orderbook(cid)
+                    if _ob.best_bid_cents and _ob.best_ask_cents:
+                        _mid = (_ob.best_bid_cents + _ob.best_ask_cents) // 2
+                        client.register_contract(cid, mid_price_cents=_mid)  # type: ignore[attr-defined]
+                        synced += 1
+                    else:
+                        _md = await _sc.get_market_data(cid)
+                        if _md.last_price_cents > 0:
+                            client.register_contract(cid, mid_price_cents=_md.last_price_cents)  # type: ignore[attr-defined]
+                            synced += 1
+                except Exception:
+                    pass
+            try:
+                await _sc.close()
+            except Exception:
+                pass
+            return synced
+
+        try:
+            _loop = asyncio.new_event_loop()
+            _synced = _loop.run_until_complete(_sync_prices())
+            _loop.close()
+        except Exception:
+            logger.warning("Paper price sync failed", exc_info=True)
+            _synced = 0
+        if _synced:
+            logger.info(
+                "Synced %d/%d paper contracts with real Kalshi prices",
+                _synced,
+                len(contract_ids),
+            )
+
+    return contract_ids, contract_refresher
+
+
+def _restore_checkpoint(
+    trader_config: LiveTraderConfig,
+    pnl_tracker: PnLTracker,
+    drawdown_monitor: DrawdownMonitor,
+    risk_mgr: RiskManager,
+    executor: TradeExecutor,
+    client: MarketClient,
+    paper: bool,
+) -> tuple[PnLTracker, dict[str, dict]]:
+    """Load PnL checkpoint and signal registry, restoring full state.
+
+    Returns (pnl_tracker, signal_registry). The pnl_tracker may be replaced
+    with one loaded from checkpoint.
+    """
+    signal_registry: dict[str, dict] = {}
+    if not trader_config.checkpoint_path:
+        return pnl_tracker, signal_registry
+
+    try:
+        pnl_tracker = PnLTracker.from_checkpoint(trader_config.checkpoint_path)
+        logger.info("Loaded PnL checkpoint from %s", trader_config.checkpoint_path)
+
+        # Restore KillSwitch state from checkpoint (prevents the killer
+        # bug where peak equity resets to bankroll on crash-restart,
+        # effectively doubling permissible daily loss)
+        aux = pnl_tracker.auxiliary_state
+        if aux.get("kill_switch"):
+            risk_mgr.kill_switch.restore_state(aux["kill_switch"])
+            logger.info(
+                "Restored kill switch state: triggered=%s, peak=$%.2f",
+                aux["kill_switch"].get("triggered", False),
+                aux["kill_switch"].get("peak_equity_cents", 0) / 100,
+            )
+
+        # Restore DrawdownMonitor state (peak equity, max drawdown)
+        if aux.get("drawdown"):
+            drawdown_monitor.restore_state(aux["drawdown"])
+            logger.info(
+                "Restored drawdown monitor: peak=$%.2f, max_dd=%.1f%%",
+                aux["drawdown"].get("peak_equity_cents", 0) / 100,
+                aux["drawdown"].get("max_drawdown_pct", 0) * 100,
+            )
+
+        # Restore tracked orders from checkpoint
+        if aux.get("tracked_orders"):
+            n = executor.restore_tracked_orders(aux["tracked_orders"])
+            if n:
+                logger.info("Restored %d tracked orders from checkpoint", n)
+
+        # Merge checkpointed position IDs into the active contract list
+        # so they continue to receive price updates and exit checks
+        position_ids = pnl_tracker.open_position_ids
+        current_set = set(trader_config.contract_ids)
+        missing = position_ids - current_set
+        if missing:
+            trader_config.contract_ids = trader_config.contract_ids + sorted(missing)
+            logger.info(
+                "Added %d checkpoint position contracts to active list",
+                len(missing),
+            )
+            # Register restored contracts with paper client
+            if paper:
+                from sibyl.markets.paper_client import PaperMarketClient
+
+                if isinstance(client, PaperMarketClient):
+                    for cid in missing:
+                        client.register_contract(cid, mid_price_cents=50)
+
+        # Restore position state into paper client so strategy sees
+        # existing holdings (prevents duplicate signals after restart)
+        if paper:
+            from sibyl.markets.paper_client import PaperMarketClient
+
+            if isinstance(client, PaperMarketClient):
+                restored_count = 0
+                for cid, pos_state in pnl_tracker._positions.items():
+                    if pos_state.quantity <= 0:
+                        continue
+                    # Compute weighted average entry price from FIFO
+                    total_cost = sum(p * q for p, q in pos_state.fills_fifo)
+                    total_qty = sum(q for _, q in pos_state.fills_fifo)
+                    avg_entry = total_cost // total_qty if total_qty > 0 else 0
+                    # Set position in paper client
+                    client._positions[cid] = Position(
+                        contract_id=cid,
+                        side=pos_state.side,
+                        quantity=pos_state.quantity,
+                        avg_entry_cents=avg_entry,
+                    )
+                    restored_count += 1
+                if restored_count:
+                    # Sync paper balance to PnL tracker's cash (the
+                    # authoritative source after checkpoint restore)
+                    client._balance_cents = pnl_tracker._cash_cents
+                    logger.info(
+                        "Restored %d positions to paper client (balance: %d\u00a2)",
+                        restored_count,
+                        client._balance_cents,
+                    )
+    except FileNotFoundError:
+        logger.info("No checkpoint at %s, starting fresh", trader_config.checkpoint_path)
+
+    # Load signal registry for settlement pairing
+    import json
+
+    reg_path = Path(trader_config.checkpoint_path).parent / "signal_registry.json"
+    if reg_path.is_file():
+        try:
+            signal_registry = json.loads(reg_path.read_text())
+            logger.info(
+                "Loaded signal registry (%d entries) from %s",
+                len(signal_registry),
+                reg_path,
+            )
+        except Exception:
+            logger.warning("Failed to load signal registry", exc_info=True)
+
+    return pnl_tracker, signal_registry
+
+
+def _wire_execution_alpha(trader: LiveTrader, config: SibylConfig) -> None:
+    """Wire execution alpha modules into trader._execution_alpha.
+
+    Handles: ExecutionMLSelector, ExecutionTimingAnalyzer,
+    MakerTakerOptimizer, FillProbabilityModel, HawkesEstimator.
+    """
+    # Execution ML selector (opt-in -- learned order type prediction)
+    if config.execution_ml.enabled and config.execution_ml.model_path:
+        try:
+            from sibyl.execution.execution_ml import ExecutionMLSelector
+
+            ml_path = Path(config.execution_ml.model_path)
+            if ml_path.is_file():
+                trader._execution_alpha.execution_ml = ExecutionMLSelector.load(str(ml_path))
+                logger.info(
+                    "Execution ML selector loaded (fitted=%s) from %s",
+                    trader._execution_alpha.execution_ml.is_fitted,
+                    ml_path,
+                )
+            else:
+                logger.info(
+                    "Execution ML model not found at %s -- selector inactive",
+                    ml_path,
+                )
+        except Exception:
+            logger.warning("Failed to load execution ML selector", exc_info=True)
+
+    # Execution timing analyzer (opt-in -- defer to liquid windows)
+    if config.execution_timing.enabled:
+        try:
+            from sibyl.execution.execution_timing import ExecutionTimingAnalyzer
+
+            trader._execution_alpha.timing_analyzer = ExecutionTimingAnalyzer(
+                max_deferral_hours=config.execution_timing.max_deferral_hours,
+                liquidity_threshold=config.execution_timing.liquidity_threshold,
+            )
+            logger.info(
+                "Execution timing analyzer enabled (max_deferral=%dh, liq_threshold=%.2f)",
+                config.execution_timing.max_deferral_hours,
+                config.execution_timing.liquidity_threshold,
+            )
+        except Exception:
+            logger.warning("Failed to create execution timing analyzer", exc_info=True)
+
+    # Maker/taker optimizer (opt-in -- limit vs market order selection)
+    if config.maker_taker.enabled:
+        try:
+            from sibyl.execution.maker_taker import MakerTakerOptimizer
+
+            trader._execution_alpha.maker_taker_optimizer = MakerTakerOptimizer(
+                fee_cents=config.maker_taker.fee_cents,
+                expected_queue_hours=config.maker_taker.expected_queue_hours,
+            )
+            logger.info(
+                "Maker/taker optimizer enabled (fee=%.1f\u00a2, queue=%.1fh)",
+                config.maker_taker.fee_cents,
+                config.maker_taker.expected_queue_hours,
+            )
+        except Exception:
+            logger.warning("Failed to create maker/taker optimizer", exc_info=True)
+
+    # Fill probability model (paired with maker/taker -- provides dynamic fill_prob)
+    if config.maker_taker.enabled:
+        try:
+            from sibyl.execution.fill_probability import FillProbabilityModel
+
+            trader._execution_alpha.fill_probability_model = FillProbabilityModel()
+            logger.info("Fill probability model initialized (untrained -- uses default 0.5)")
+        except Exception:
+            logger.debug("FillProbabilityModel not available", exc_info=True)
+
+    # Hawkes self-exciting point process (opt-in -- order flow intensity)
+    if config.hawkes.enabled:
+        try:
+            from sibyl.execution.hawkes_process import HawkesEstimator, HawkesParams
+
+            trader._execution_alpha.hawkes_estimator = HawkesEstimator(
+                HawkesParams(
+                    mu=config.hawkes.mu,
+                    alpha=config.hawkes.alpha,
+                    beta=config.hawkes.beta,
+                )
+            )
+            logger.info(
+                "Hawkes estimator enabled (mu=%.2f, alpha=%.2f, beta=%.2f)",
+                config.hawkes.mu,
+                config.hawkes.alpha,
+                config.hawkes.beta,
+            )
+        except Exception:
+            logger.warning("Failed to create Hawkes estimator", exc_info=True)
+
+
+def _wire_optional_modules(
+    trader: LiveTrader,
+    config: SibylConfig,
+    strat: TradingStrategy,
+    strategy: str,
+    domain_names: list[str],
+    settlement_bus: Any,
+    dd_predictor: Any,
+    strategy_selector: Any,
+    contract_refresher: Any,
+    crypto_price_service: Any,
+    paper: bool,
+) -> None:
+    """Wire optional modules into a LiveTrader instance.
+
+    Handles: SibylConfig, strategy selector, drawdown predictor,
+    contract refresher, PPO tuner, execution quality trigger,
+    DXBridge, contract settler.
+    """
+    # Wire SibylConfig for SIGUSR1 hot-reload (config_path set by CLI)
+    trader._sibyl_config = config
+
+    if strategy_selector is not None:
+        trader._strategy_selector = strategy_selector
+
+    if dd_predictor is not None:
+        trader._drawdown_predictor = dd_predictor
+
+    if contract_refresher is not None:
+        trader._contract_refresher = contract_refresher
+
+    # PPO strategy tuner (opt-in)
+    if config.ppo_tuner.enabled:
+        try:
+            from sibyl.trading.ppo_tuner import PPOStrategyTuner
+            from sibyl.trading.ppo_tuner import PPOTunerConfig as _PPOCfg
+
+            dir_config = _find_directional_config(strat)
+            ppo_cfg = _PPOCfg(
+                enabled=True,
+                update_every_n_cycles=config.ppo_tuner.update_every_n_cycles,
+                min_edge_floor=config.ppo_tuner.min_edge_floor,
+                min_edge_ceiling=config.ppo_tuner.min_edge_ceiling,
+                kelly_cap_floor=config.ppo_tuner.kelly_cap_floor,
+                kelly_cap_ceiling=config.ppo_tuner.kelly_cap_ceiling,
+                edge_step_cents=config.ppo_tuner.edge_step_cents,
+                kelly_step=config.ppo_tuner.kelly_step,
+                model_path=config.ppo_tuner.model_path,
+                sharpe_window_hours=config.ppo_tuner.sharpe_window_hours,
+            )
+            ppo_tuner = PPOStrategyTuner(config=ppo_cfg, strategy_config=dir_config)
+            if ppo_cfg.model_path:
+                try:
+                    ppo_tuner.load(ppo_cfg.model_path)
+                    logger.info("PPO tuner model loaded from %s", ppo_cfg.model_path)
+                except FileNotFoundError:
+                    logger.info("No PPO model at %s -- tuner inactive", ppo_cfg.model_path)
+            trader._ppo_tuner = ppo_tuner
+        except ImportError:
+            logger.warning("PPO tuner enabled but stable-baselines3 not installed")
+        except Exception:
+            logger.warning("Failed to create PPO tuner", exc_info=True)
+
+    # Execution quality retrain trigger (subscribes to settlement bus)
+    if config.execution_quality.enabled:
+        try:
+            from sibyl.learning.refit_trigger import ExecutionQualityRefitTrigger
+
+            eq_trigger = ExecutionQualityRefitTrigger(
+                domain=domain_names[0],
+                model_name="execution_quality",
+                min_trades=config.execution_quality.min_trades,
+                edge_capture_threshold=config.execution_quality.edge_capture_threshold,
+            )
+            settlement_bus.subscribe(eq_trigger)
+            logger.info(
+                "Execution quality trigger subscribed (min_trades=%d, threshold=%.2f)",
+                config.execution_quality.min_trades,
+                config.execution_quality.edge_capture_threshold,
+            )
+        except Exception:
+            logger.warning("Failed to create execution quality trigger", exc_info=True)
+
+    # Execution alpha modules (ML selector, timing, maker/taker, fill prob, hawkes)
+    _wire_execution_alpha(trader, config)
+
+    # DXBridge IPC (opt-in -- OCaml derivatives engine)
+    if config.dx_bridge.enabled:
+        try:
+            from sibyl.ipc.bridge import DXBridge
+
+            dx_bridge = DXBridge(base_dir=config.dx_bridge.base_dir)
+            trader._dx_bridge = dx_bridge
+            trader._dx_signal_instruments = config.dx_bridge.signal_instruments
+            trader._dx_position_stale_s = config.dx_bridge.position_stale_s
+            logger.info(
+                "DXBridge enabled (base_dir=%s, instruments=%s)",
+                config.dx_bridge.base_dir,
+                config.dx_bridge.signal_instruments,
+            )
+        except Exception:
+            logger.warning("Failed to create DXBridge", exc_info=True)
+
+    # Wire contract settler for auto-settling expired paper contracts
+    if paper and "crypto" in domain_names and crypto_price_service is not None:
+        settler = _make_crypto_settler(crypto_price_service)
+        trader._contract_settler = settler
+
+
 def create_live_trader(
     config: SibylConfig,
     *,
@@ -956,83 +1603,7 @@ def create_live_trader(
     # Create price service for crypto domain (paper mode)
     crypto_price_service = None
     if paper and "crypto" in domain_names:
-        from sibyl.domains.crypto.data.fetcher import CryptoDataFetcher
-        from sibyl.domains.crypto.data.price_service import CryptoPriceService
-        from sibyl.domains.crypto.data.store import CryptoDataStore
-
-        data_dir = "data/crypto"
-        crypto_cfg = config.domains.get("crypto")
-        if crypto_cfg and "data_dir" in crypto_cfg.extra:
-            data_dir = crypto_cfg.extra["data_dir"]
-
-        interval = "1d"
-        if crypto_cfg and "price_interval" in crypto_cfg.extra:
-            interval = crypto_cfg.extra["price_interval"]
-
-        store = CryptoDataStore(data_dir)
-        fetcher = CryptoDataFetcher()
-
-        # Optional supplementary data fetchers
-        derivatives_fetcher = None
-        iv_fetcher = None
-        macro_fetcher = None
-        fear_greed_fetcher = None
-        try:
-            from sibyl.domains.crypto.data.derivatives_fetcher import (
-                DerivativesFetcher,
-            )
-
-            derivatives_fetcher = DerivativesFetcher()
-        except Exception:
-            logger.debug("DerivativesFetcher unavailable", exc_info=True)
-        try:
-            from sibyl.domains.crypto.data.iv_fetcher import IVFetcher
-
-            iv_fetcher = IVFetcher()
-        except Exception:
-            logger.debug("IVFetcher unavailable", exc_info=True)
-        try:
-            from sibyl.domains.crypto.data.macro_fetcher import MacroFetcher
-
-            macro_fetcher = MacroFetcher()
-        except Exception:
-            logger.debug("MacroFetcher unavailable", exc_info=True)
-        try:
-            from sibyl.domains.crypto.data.fear_greed_fetcher import FearGreedFetcher
-
-            fear_greed_fetcher = FearGreedFetcher()
-        except Exception:
-            logger.debug("FearGreedFetcher unavailable", exc_info=True)
-
-        crypto_price_service = CryptoPriceService(
-            store,
-            fetcher=fetcher,
-            interval=interval,
-            derivatives_fetcher=derivatives_fetcher,
-            iv_fetcher=iv_fetcher,
-            macro_fetcher=macro_fetcher,
-            fear_greed_fetcher=fear_greed_fetcher,
-        )
-        crypto_price_service.preload(["BTC", "ETH"])
-        crypto_price_service.preload_supplementary(["BTC", "ETH"])
-
-        # Bootstrap: fetch initial data if no parquet exists for this interval
-        if interval != "1d":
-            import asyncio
-
-            for asset in ("BTC", "ETH"):
-                prices = crypto_price_service.get_prices(asset, lookback_bars=1)
-                if prices.empty:
-                    try:
-                        asyncio.run(crypto_price_service.refresh(asset))
-                    except Exception:
-                        logger.warning(
-                            "Bootstrap fetch failed for %s (%s interval). "
-                            "Trader will attempt recovery via contract refresh loop.",
-                            asset,
-                            interval,
-                            exc_info=True,
-                        )
+        crypto_price_service = _setup_crypto_price_service(config, domain_names)
 
     registry = create_domain_registry(
         config,
@@ -1362,227 +1933,11 @@ def create_live_trader(
     tc = config.trader
     mode = "paper" if paper else tc.mode
 
-    # Auto-generate crypto contracts if enabled
+    # Auto-generate contracts for all domains and sync paper prices
     contract_ids = tc.contract_ids
-    contract_refresher = None
-    if paper and "crypto" in domain_names and crypto_price_service is not None:
-        auto_gen = tc.auto_generate_contracts
-        if auto_gen or not contract_ids:
-            from sibyl.domains.crypto.contract_generator import generate_paper_contracts
-
-            spot_prices = {}
-            for asset in ("BTC", "ETH"):
-                prices = crypto_price_service.get_prices(asset, lookback_bars=1)
-                if not prices.empty:
-                    spot_prices[asset] = float(prices["close"].iloc[-1])
-            if spot_prices:
-                contract_ids = generate_paper_contracts(spot_prices)
-                logger.info(
-                    "Auto-generated %d paper contracts from spot prices: %s",
-                    len(contract_ids),
-                    {k: f"${v:,.0f}" for k, v in spot_prices.items()},
-                )
-            else:
-                logger.critical(
-                    "No spot prices available for crypto paper contracts. "
-                    "Trader will start with 0 contracts and attempt "
-                    "recovery via contract refresh loop. "
-                    "Run 'sibyl fetch-data' first or check network connectivity.",
-                )
-
-            # Always create refresher so the contract refresh loop can
-            # recover from a failed bootstrap (empty price cache at startup)
-            def _make_refresher(svc):
-                def _refresh():
-                    spots = {}
-                    for a in ("BTC", "ETH"):
-                        p = svc.get_prices(a, lookback_bars=1)
-                        if not p.empty:
-                            spots[a] = float(p["close"].iloc[-1])
-                    return generate_paper_contracts(spots) if spots else []
-
-                return _refresh
-
-            contract_refresher = _make_refresher(crypto_price_service)
-
-    # Auto-generate economics contracts if enabled
-    if paper and "economics" in domain_names:
-        from sibyl.domains.economics.contract_generator import (
-            generate_paper_contracts as generate_econ_contracts,
-        )
-
-        econ_contracts = generate_econ_contracts()
-        if econ_contracts:
-            contract_ids = contract_ids + econ_contracts
-            logger.info(
-                "Auto-generated %d economics paper contracts",
-                len(econ_contracts),
-            )
-
-    # Weather contracts: use real Kalshi contracts only (no synthetic)
-    # Synthetic ForecastEx contracts disabled — they don't exist on Kalshi
-    # and fill at fake 50c prices. Real contracts discovered below via
-    # _scan_client Kalshi API.
-
-    # Auto-generate NHL/MLB contracts via Kalshi scanner.
-    # Paper mode uses PaperMarketClient which lacks get_events/get_markets,
-    # so we create a separate KalshiClient (demo mode) for scanning.
-    _scan_client = None
-    if paper and ({"nhl", "mlb", "weather"} & set(domain_names)):
-        try:
-            from sibyl.exchanges.kalshi.auth import KalshiAuth
-            from sibyl.exchanges.kalshi.client import KalshiClient
-
-            _scan_client = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
-        except Exception:
-            logger.warning("Could not create Kalshi scan client for NHL/MLB", exc_info=True)
-
-    if paper and "nhl" in domain_names and _scan_client is not None:
-        auto_gen = tc.auto_generate_contracts
-        if auto_gen or not contract_ids:
-            from sibyl.domains.nhl.contract_generator import (
-                generate_nhl_contracts_sync,
-            )
-
-            nhl_contracts = generate_nhl_contracts_sync(_scan_client)
-            if nhl_contracts:
-                contract_ids = contract_ids + nhl_contracts
-                logger.info(
-                    "Auto-generated %d NHL paper contracts via scanner",
-                    len(nhl_contracts),
-                )
-
-    if paper and "mlb" in domain_names and _scan_client is not None:
-        auto_gen = tc.auto_generate_contracts
-        if auto_gen or not contract_ids:
-            from sibyl.domains.mlb.contract_generator import (
-                generate_mlb_contracts_sync,
-            )
-
-            mlb_contracts = generate_mlb_contracts_sync(_scan_client)
-            if mlb_contracts:
-                contract_ids = contract_ids + mlb_contracts
-                logger.info(
-                    "Auto-generated %d MLB paper contracts via scanner",
-                    len(mlb_contracts),
-                )
-
-    if paper and "weather" in domain_names and _scan_client is not None:
-        import asyncio
-
-        auto_gen = tc.auto_generate_contracts
-        if auto_gen or not contract_ids:
-            _WEATHER_SERIES = [
-                "KXHIGHNY",
-                "KXHIGHCH",
-                "KXHIGHLA",
-                "KXHIGHDC",
-                "KXHIGHMI",
-                "KXHIGHDAL",
-                "KXHIGHHOU",
-                "KXHIGHDEN",
-                "KXHIGHSF",
-                "KXHIGHATL",
-                "KXHIGHPHL",
-                "KXHIGHBOS",
-                "KXHIGHSEA",
-                "KXHIGHSTL",
-                "KXLOWNY",
-                "KXLOWCH",
-                "KXLOWLA",
-                "KXLOWDC",
-                "KXRAINNY",
-                "KXRAINCH",
-                "KXRAINLA",
-            ]
-
-            try:
-                # Create a fresh scan client inside the new loop
-                # (httpx async client is bound to its event loop)
-                async def _discover_weather_fresh() -> list[str]:
-                    from sibyl.exchanges.kalshi.auth import KalshiAuth
-                    from sibyl.exchanges.kalshi.client import KalshiClient
-
-                    _wc = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
-                    found: list[str] = []
-                    for series in _WEATHER_SERIES:
-                        try:
-                            events = await _wc.get_events(
-                                series_ticker=series, limit=5, status="open"
-                            )
-                            for ev in events[:3]:
-                                eticker = ev.get("event_ticker", "")
-                                markets = await _wc.get_markets(event_ticker=eticker, limit=10)
-                                for m in markets:
-                                    t = m.get("ticker", "")
-                                    if t:
-                                        found.append(t)
-                        except Exception:
-                            pass
-                    try:
-                        await _wc.close()
-                    except Exception:
-                        pass
-                    return found
-
-                _wloop = asyncio.new_event_loop()
-                weather_contracts = _wloop.run_until_complete(_discover_weather_fresh())
-                _wloop.close()
-            except Exception:
-                logger.warning("Weather Kalshi discovery failed", exc_info=True)
-                weather_contracts = []
-            if weather_contracts:
-                contract_ids = contract_ids + weather_contracts
-                logger.info(
-                    "Auto-generated %d weather paper contracts via Kalshi",
-                    len(weather_contracts),
-                )
-
-    # Sync paper client with real Kalshi prices for NHL/MLB/Weather
-    # so fills happen at realistic market levels
-    import asyncio
-
-    if paper and _scan_client is not None and hasattr(client, "set_price"):
-
-        async def _sync_prices() -> int:
-            from sibyl.exchanges.kalshi.auth import KalshiAuth
-            from sibyl.exchanges.kalshi.client import KalshiClient
-
-            _sc = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
-            synced = 0
-            for cid in contract_ids:
-                try:
-                    _ob = await _sc.get_orderbook(cid)
-                    if _ob.best_bid_cents and _ob.best_ask_cents:
-                        _mid = (_ob.best_bid_cents + _ob.best_ask_cents) // 2
-                        client.register_contract(cid, mid_price_cents=_mid)  # type: ignore[attr-defined]
-                        synced += 1
-                    else:
-                        _md = await _sc.get_market_data(cid)
-                        if _md.last_price_cents > 0:
-                            client.register_contract(cid, mid_price_cents=_md.last_price_cents)  # type: ignore[attr-defined]
-                            synced += 1
-                except Exception:
-                    pass
-            try:
-                await _sc.close()
-            except Exception:
-                pass
-            return synced
-
-        try:
-            _loop = asyncio.new_event_loop()
-            _synced = _loop.run_until_complete(_sync_prices())
-            _loop.close()
-        except Exception:
-            logger.warning("Paper price sync failed", exc_info=True)
-            _synced = 0
-        if _synced:
-            logger.info(
-                "Synced %d/%d paper contracts with real Kalshi prices",
-                _synced,
-                len(contract_ids),
-            )
+    contract_ids, contract_refresher = _auto_generate_contracts(
+        domain_names, config, client, crypto_price_service, contract_ids, paper
+    )
 
     trader_config = LiveTraderConfig(
         mode=mode,

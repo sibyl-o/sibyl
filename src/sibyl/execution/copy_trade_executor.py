@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from sibyl.constants import IPC_BASE_DIR
 from sibyl.domains.crypto.polymarket_wallet_monitor import LeaderSignal
 
 logger = logging.getLogger(__name__)
@@ -47,7 +48,7 @@ class CopyExecutorConfig:
     )
     # Kill switch
     max_daily_loss_cents: int = 500
-    ipc_dir: str = "/tmp/sibyl-dx"
+    ipc_dir: str = IPC_BASE_DIR
     dry_run: bool = True
     # Leader quality scoring
     min_domain_affinity: float = 0.55

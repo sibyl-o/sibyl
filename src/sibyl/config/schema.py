@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from sibyl.architect.config import ArchitectConfig
+from sibyl.constants import IPC_BASE_DIR
 from sibyl.llm_budget import LLMBudgetConfig
 
 logger = logging.getLogger(__name__)
@@ -544,7 +545,7 @@ class DXBridgeConfig:
     """Configuration for OCaml derivatives engine IPC bridge."""
 
     enabled: bool = False
-    base_dir: str = "/tmp/sibyl-dx/"
+    base_dir: str = IPC_BASE_DIR + "/"
     heartbeat_interval_s: float = 5.0
     position_stale_s: float = 30.0
     signal_instruments: list[str] = field(default_factory=list)

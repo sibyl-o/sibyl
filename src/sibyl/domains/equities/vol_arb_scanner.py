@@ -23,6 +23,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from sibyl.constants import IPC_BASE_DIR
+
 logger = logging.getLogger(__name__)
 
 
@@ -39,7 +41,7 @@ class VolArbScanner:
     def __init__(
         self,
         iv_cache_dir: str = "data/equities/options_iv",
-        ipc_dir: str = "/tmp/sibyl-dx",
+        ipc_dir: str = IPC_BASE_DIR,
     ) -> None:
         self._iv_cache_dir = Path(iv_cache_dir)
         self._ipc_dir = Path(ipc_dir)

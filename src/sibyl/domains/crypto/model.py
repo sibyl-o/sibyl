@@ -17,6 +17,7 @@ import json
 import logging
 import math
 from collections import deque
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,220 @@ from sibyl.learning.calibration import BayesianCalibrationTracker
 from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _ExpertSpec:
+    """Descriptor for an optional expert model loaded/run by CryptoPredictionModel.
+
+    Fields:
+        name: Human-readable name for logging (e.g. "TFT").
+        attr: Instance attribute name on the model (e.g. "_tft_expert").
+        subdir: Subdirectory under model_dir to look for artifacts.
+        config_file: File inside subdir whose existence triggers loading.
+        module_path: Fully-qualified Python module to import from.
+        class_name: Class to import and call .load() on.
+        load_as_str: Pass str(path) to .load() instead of Path.
+        predict_mode: How prediction is invoked in predict_full:
+            - "sequence": uses _build_feature_sequence(lookback, ctx)
+            - "tabular": uses predict_single(features_dict, feature_names)
+            - "ohlcv": uses _ohlcv_sequence from context
+            - "bayesian": uses predict_single(features_dict, expert.feature_names)
+            - None: not called in predict_full (load-only, e.g. regime detectors)
+        result_key: Key in the result dict (e.g. "tft_prob").
+        needs_history: Whether to skip prediction if no real history available.
+        lookback_via_config: If True, lookback is on expert.config.lookback
+            instead of expert.lookback. Only relevant for predict_mode="sequence".
+        catch_import_error: If True, catch ImportError during load (optional dep).
+        extra_load_kwargs: Additional keyword arguments for special-case loading.
+    """
+
+    name: str
+    attr: str
+    subdir: str
+    config_file: str = "config.json"
+    module_path: str = ""
+    class_name: str = ""
+    load_as_str: bool = True
+    predict_mode: str | None = None
+    result_key: str = ""
+    needs_history: bool = False
+    lookback_via_config: bool = False
+    catch_import_error: bool = True
+    extra_load_kwargs: dict[str, Any] = field(default_factory=dict)
+
+
+# ── Expert registry ──────────────────────────────────────────────
+# Each entry fully describes how to load and run one optional expert.
+# Order matches the original code for deterministic logging.
+
+_EXPERT_SPECS: list[_ExpertSpec] = [
+    # ── Deep-learning sequence experts ──
+    _ExpertSpec(
+        name="TFT",
+        attr="_tft_expert",
+        subdir="tft",
+        module_path="sibyl.domains.crypto.tft_model",
+        class_name="TFTCryptoModel",
+        predict_mode="sequence",
+        result_key="tft_prob",
+        needs_history=True,
+    ),
+    _ExpertSpec(
+        name="ChronosLite",
+        attr="_chronos_expert",
+        subdir="chronos_lite",
+        module_path="sibyl.domains.crypto.chronos_lite",
+        class_name="ChronosLiteModel",
+        predict_mode="ohlcv",
+        result_key="chronos_prob",
+    ),
+    _ExpertSpec(
+        name="PatchTST",
+        attr="_patchtst_expert",
+        subdir="patch_tst",
+        module_path="sibyl.domains.crypto.patch_tst_model",
+        class_name="PatchTSTModel",
+        predict_mode="sequence",
+        result_key="patchtst_prob",
+        needs_history=True,
+    ),
+    _ExpertSpec(
+        name="Mamba",
+        attr="_mamba_expert",
+        subdir="mamba",
+        module_path="sibyl.domains.crypto.mamba_model",
+        class_name="MambaCryptoModel",
+        predict_mode="sequence",
+        result_key="mamba_prob",
+        needs_history=True,
+    ),
+    _ExpertSpec(
+        name="iTransformer",
+        attr="_itransformer_expert",
+        subdir="itransformer",
+        module_path="sibyl.domains.crypto.itransformer_model",
+        class_name="ITransformerModel",
+        predict_mode="sequence",
+        result_key="itransformer_prob",
+        needs_history=True,
+    ),
+    _ExpertSpec(
+        name="KAN",
+        attr="_kan_expert",
+        subdir="kan",
+        module_path="sibyl.domains.crypto.kan_model",
+        class_name="KANModel",
+        predict_mode="sequence",
+        result_key="kan_prob",
+        needs_history=True,
+    ),
+    _ExpertSpec(
+        name="WaveNet",
+        attr="_wavenet_expert",
+        subdir="wavenet",
+        module_path="sibyl.domains.crypto.wavenet_model",
+        class_name="WaveNetCryptoModel",
+        predict_mode="sequence",
+        result_key="wavenet_prob",
+        needs_history=True,
+        lookback_via_config=True,
+    ),
+    _ExpertSpec(
+        name="Diffusion",
+        attr="_diffusion_expert",
+        subdir="diffusion",
+        module_path="sibyl.domains.crypto.diffusion_model",
+        class_name="DiffusionForecaster",
+        predict_mode="sequence",
+        result_key="diffusion_prob",
+        needs_history=True,
+        lookback_via_config=True,
+    ),
+    _ExpertSpec(
+        name="Transformer-XL",
+        attr="_transformer_xl_expert",
+        subdir="transformer_xl",
+        module_path="sibyl.learning.transformer_expert",
+        class_name="TransformerXLExpert",
+        predict_mode="sequence",
+        result_key="transformer_xl_prob",
+        needs_history=True,
+        lookback_via_config=True,
+    ),
+    _ExpertSpec(
+        name="FinCast",
+        attr="_fincast_expert",
+        subdir="fincast",
+        module_path="sibyl.domains.crypto.fincast_expert",
+        class_name="FinCastExpert",
+        predict_mode="sequence",
+        result_key="fincast_prob",
+        needs_history=True,
+        lookback_via_config=True,
+    ),
+    _ExpertSpec(
+        name="GNN",
+        attr="_gnn_expert",
+        subdir="gnn",
+        module_path="sibyl.domains.crypto.gnn_model",
+        class_name="GNNCryptoModel",
+        predict_mode="sequence",
+        result_key="gnn_prob",
+        needs_history=True,
+        lookback_via_config=True,
+    ),
+    # ── Tabular experts ──
+    _ExpertSpec(
+        name="TabPFN",
+        attr="_tabpfn_expert",
+        subdir="tabpfn",
+        module_path="sibyl.learning.tabpfn_expert",
+        class_name="TabPFNExpert",
+        load_as_str=False,
+        predict_mode="tabular",
+        result_key="tabpfn_prob",
+    ),
+    # ── Bayesian expert ──
+    _ExpertSpec(
+        name="Crypto Bayesian",
+        attr="_bayesian_expert",
+        subdir="bayesian",
+        config_file="posterior.json",
+        module_path="sibyl.domains.crypto.bayesian_expert",
+        class_name="CryptoBayesianExpert",
+        load_as_str=False,
+        predict_mode="bayesian",
+        result_key="bayesian_prob",
+        catch_import_error=False,
+    ),
+    # ── Regime detectors (load-only, used in _predict_ml) ──
+    _ExpertSpec(
+        name="CorrelationRegimeDetector",
+        attr="_correlation_regime",
+        subdir="",
+        config_file="correlation_regime.json",
+        module_path="sibyl.learning.correlation_regime",
+        class_name="CorrelationRegimeDetector",
+        load_as_str=False,
+    ),
+    _ExpertSpec(
+        name="HMMRegimeDetector",
+        attr="_hmm_detector",
+        subdir="",
+        config_file="hmm_regime.json",
+        module_path="sibyl.learning.hmm_regime",
+        class_name="HMMRegimeDetector",
+        load_as_str=False,
+    ),
+    _ExpertSpec(
+        name="NeuralRegimeDetector",
+        attr="_neural_regime",
+        subdir="neural_regime",
+        module_path="sibyl.learning.neural_regime",
+        class_name="NeuralRegimeDetector",
+    ),
+]
 
 # Default parameters
 # M3: These defaults are used ONLY as Black-Scholes fallback when no live
@@ -93,22 +308,9 @@ class CryptoPredictionModel(PredictionModel):
         self._catboost_stacker: Any = None
         self._regime_moe_stacker: Any = None
         self._regime_conformal: Any = None
-        self._tabpfn_expert: Any = None
-        self._tft_expert: Any = None
-        self._chronos_expert: Any = None
-        self._patchtst_expert: Any = None
-        self._mamba_expert: Any = None
-        self._itransformer_expert: Any = None
-        self._kan_expert: Any = None
-        self._wavenet_expert: Any = None
-        self._diffusion_expert: Any = None
-        self._transformer_xl_expert: Any = None
-        self._fincast_expert: Any = None
-        self._gnn_expert: Any = None
-        self._bayesian_expert: Any = None
-        self._correlation_regime: Any = None
-        self._hmm_detector: Any = None
-        self._neural_regime: Any = None
+        # Initialize all expert/regime-detector attributes from the registry
+        for spec in _EXPERT_SPECS:
+            setattr(self, spec.attr, None)
         self._dx_bridge: Any = None  # Optional DXBridge for regime export to OCaml
         self._target_mode: str = "outcome"  # "outcome", "edge_residual", "edge_class"
         self._feature_mismatch_fatal: bool = False  # Set True in load() if unresolvable
@@ -355,360 +557,9 @@ class CryptoPredictionModel(PredictionModel):
                 else:
                     self._regime_conformal = None
 
-                # Load TabPFN expert if available (optional dependency)
-                tabpfn_dir = Path(self._model_dir) / "tabpfn"
-                tabpfn_config_path = tabpfn_dir / "config.json"
-                if tabpfn_config_path.exists():
-                    try:
-                        from sibyl.learning.tabpfn_expert import TabPFNExpert
-
-                        self._tabpfn_expert = TabPFNExpert.load(tabpfn_dir)
-                        logger.info(
-                            "TabPFN expert loaded from %s",
-                            tabpfn_dir,
-                        )
-                    except ImportError:
-                        logger.debug(
-                            "tabpfn not installed, skipping TabPFN expert",
-                        )
-                        self._tabpfn_expert = None
-                    except Exception:
-                        logger.warning(
-                            "TabPFN expert load failed",
-                            exc_info=True,
-                        )
-                        self._tabpfn_expert = None
-                else:
-                    self._tabpfn_expert = None
-
-                # Load TFT expert if available (optional dependency)
-                tft_dir = Path(self._model_dir) / "tft"
-                tft_config_path = tft_dir / "config.json"
-                if tft_config_path.exists():
-                    try:
-                        from sibyl.domains.crypto.tft_model import TFTCryptoModel
-
-                        self._tft_expert = TFTCryptoModel.load(str(tft_dir))
-                        logger.info("TFT expert loaded from %s", tft_dir)
-                    except ImportError:
-                        logger.debug("torch not installed, skipping TFT expert")
-                        self._tft_expert = None
-                    except Exception:
-                        logger.warning("TFT expert load failed", exc_info=True)
-                        self._tft_expert = None
-                else:
-                    self._tft_expert = None
-
-                # Load ChronosLite expert if available (optional dependency)
-                chronos_dir = Path(self._model_dir) / "chronos_lite"
-                chronos_config_path = chronos_dir / "config.json"
-                if chronos_config_path.exists():
-                    try:
-                        from sibyl.domains.crypto.chronos_lite import ChronosLiteModel
-
-                        self._chronos_expert = ChronosLiteModel.load(str(chronos_dir))
-                        logger.info("ChronosLite expert loaded from %s", chronos_dir)
-                    except ImportError:
-                        logger.debug("torch not installed, skipping ChronosLite expert")
-                        self._chronos_expert = None
-                    except Exception:
-                        logger.warning("ChronosLite expert load failed", exc_info=True)
-                        self._chronos_expert = None
-                else:
-                    self._chronos_expert = None
-
-                # Load PatchTST expert if available (optional dependency)
-                patchtst_dir = Path(self._model_dir) / "patch_tst"
-                patchtst_config_path = patchtst_dir / "config.json"
-                if patchtst_config_path.exists():
-                    try:
-                        from sibyl.domains.crypto.patch_tst_model import PatchTSTModel
-
-                        self._patchtst_expert = PatchTSTModel.load(str(patchtst_dir))
-                        logger.info("PatchTST expert loaded from %s", patchtst_dir)
-                    except ImportError:
-                        logger.debug("torch not installed, skipping PatchTST expert")
-                        self._patchtst_expert = None
-                    except Exception:
-                        logger.warning("PatchTST expert load failed", exc_info=True)
-                        self._patchtst_expert = None
-                else:
-                    self._patchtst_expert = None
-
-                # Load Mamba expert if available (optional dependency)
-                mamba_dir = Path(self._model_dir) / "mamba"
-                mamba_config_path = mamba_dir / "config.json"
-                if mamba_config_path.exists():
-                    try:
-                        from sibyl.domains.crypto.mamba_model import MambaCryptoModel
-
-                        self._mamba_expert = MambaCryptoModel.load(str(mamba_dir))
-                        logger.info("Mamba expert loaded from %s", mamba_dir)
-                    except ImportError:
-                        logger.debug("torch not installed, skipping Mamba expert")
-                        self._mamba_expert = None
-                    except Exception:
-                        logger.warning("Mamba expert load failed", exc_info=True)
-                        self._mamba_expert = None
-                else:
-                    self._mamba_expert = None
-
-                # Load iTransformer expert if available (optional dependency)
-                itransformer_dir = Path(self._model_dir) / "itransformer"
-                itransformer_config_path = itransformer_dir / "config.json"
-                if itransformer_config_path.exists():
-                    try:
-                        from sibyl.domains.crypto.itransformer_model import (
-                            ITransformerModel,
-                        )
-
-                        self._itransformer_expert = ITransformerModel.load(
-                            str(itransformer_dir),
-                        )
-                        logger.info(
-                            "iTransformer expert loaded from %s",
-                            itransformer_dir,
-                        )
-                    except ImportError:
-                        logger.debug(
-                            "torch not installed, skipping iTransformer expert",
-                        )
-                        self._itransformer_expert = None
-                    except Exception:
-                        logger.warning(
-                            "iTransformer expert load failed",
-                            exc_info=True,
-                        )
-                        self._itransformer_expert = None
-                else:
-                    self._itransformer_expert = None
-
-                # Load KAN expert if available (optional dependency)
-                kan_dir = Path(self._model_dir) / "kan"
-                kan_config_path = kan_dir / "config.json"
-                if kan_config_path.exists():
-                    try:
-                        from sibyl.domains.crypto.kan_model import KANModel
-
-                        self._kan_expert = KANModel.load(str(kan_dir))
-                        logger.info("KAN expert loaded from %s", kan_dir)
-                    except ImportError:
-                        logger.debug(
-                            "torch not installed, skipping KAN expert",
-                        )
-                        self._kan_expert = None
-                    except Exception:
-                        logger.warning(
-                            "KAN expert load failed",
-                            exc_info=True,
-                        )
-                        self._kan_expert = None
-                else:
-                    self._kan_expert = None
-
-                # Load WaveNet expert if available (optional dependency)
-                wavenet_dir = Path(self._model_dir) / "wavenet"
-                wavenet_config_path = wavenet_dir / "config.json"
-                if wavenet_config_path.exists():
-                    try:
-                        from sibyl.domains.crypto.wavenet_model import (
-                            WaveNetCryptoModel,
-                        )
-
-                        self._wavenet_expert = WaveNetCryptoModel.load(
-                            str(wavenet_dir),
-                        )
-                        logger.info("WaveNet expert loaded from %s", wavenet_dir)
-                    except ImportError:
-                        logger.debug(
-                            "torch not installed, skipping WaveNet expert",
-                        )
-                        self._wavenet_expert = None
-                    except Exception:
-                        logger.warning(
-                            "WaveNet expert load failed",
-                            exc_info=True,
-                        )
-                        self._wavenet_expert = None
-                else:
-                    self._wavenet_expert = None
-
-                # Load Diffusion expert if available (optional dependency)
-                diffusion_dir = Path(self._model_dir) / "diffusion"
-                diffusion_config_path = diffusion_dir / "config.json"
-                if diffusion_config_path.exists():
-                    try:
-                        from sibyl.domains.crypto.diffusion_model import (
-                            DiffusionForecaster,
-                        )
-
-                        self._diffusion_expert = DiffusionForecaster.load(
-                            str(diffusion_dir),
-                        )
-                        logger.info("Diffusion expert loaded from %s", diffusion_dir)
-                    except ImportError:
-                        logger.debug(
-                            "torch not installed, skipping Diffusion expert",
-                        )
-                        self._diffusion_expert = None
-                    except Exception:
-                        logger.warning(
-                            "Diffusion expert load failed",
-                            exc_info=True,
-                        )
-                        self._diffusion_expert = None
-                else:
-                    self._diffusion_expert = None
-
-                # Load Transformer-XL expert if available (optional dependency)
-                txl_dir = Path(self._model_dir) / "transformer_xl"
-                txl_config_path = txl_dir / "config.json"
-                if txl_config_path.exists():
-                    try:
-                        from sibyl.learning.transformer_expert import (
-                            TransformerXLExpert,
-                        )
-
-                        self._transformer_xl_expert = TransformerXLExpert.load(
-                            str(txl_dir),
-                        )
-                        logger.info(
-                            "Transformer-XL expert loaded from %s",
-                            txl_dir,
-                        )
-                    except ImportError:
-                        logger.debug(
-                            "torch not installed, skipping Transformer-XL expert",
-                        )
-                        self._transformer_xl_expert = None
-                    except Exception:
-                        logger.warning(
-                            "Transformer-XL expert load failed",
-                            exc_info=True,
-                        )
-                        self._transformer_xl_expert = None
-                else:
-                    self._transformer_xl_expert = None
-
-                # Load FinCast expert if available (optional dependency)
-                fincast_dir = Path(self._model_dir) / "fincast"
-                fincast_config_path = fincast_dir / "config.json"
-                if fincast_config_path.exists():
-                    try:
-                        from sibyl.domains.crypto.fincast_expert import (
-                            FinCastExpert,
-                        )
-
-                        self._fincast_expert = FinCastExpert.load(
-                            str(fincast_dir),
-                        )
-                        logger.info("FinCast expert loaded from %s", fincast_dir)
-                    except ImportError:
-                        logger.debug(
-                            "torch not installed, skipping FinCast expert",
-                        )
-                        self._fincast_expert = None
-                    except Exception:
-                        logger.warning(
-                            "FinCast expert load failed",
-                            exc_info=True,
-                        )
-                        self._fincast_expert = None
-                else:
-                    self._fincast_expert = None
-
-                # Load GNN expert if available (optional dependency)
-                gnn_dir = Path(self._model_dir) / "gnn"
-                gnn_config_path = gnn_dir / "config.json"
-                if gnn_config_path.exists():
-                    try:
-                        from sibyl.domains.crypto.gnn_model import (
-                            GNNCryptoModel,
-                        )
-
-                        self._gnn_expert = GNNCryptoModel.load(
-                            str(gnn_dir),
-                        )
-                        logger.info("GNN expert loaded from %s", gnn_dir)
-                    except ImportError:
-                        logger.debug(
-                            "torch not installed, skipping GNN expert",
-                        )
-                        self._gnn_expert = None
-                    except Exception:
-                        logger.warning(
-                            "GNN expert load failed",
-                            exc_info=True,
-                        )
-                        self._gnn_expert = None
-                else:
-                    self._gnn_expert = None
-
-                # Load CorrelationRegimeDetector if saved
-                corr_regime_path = Path(self._model_dir) / "correlation_regime.json"
-                if corr_regime_path.exists():
-                    try:
-                        from sibyl.learning.correlation_regime import (
-                            CorrelationRegimeDetector,
-                        )
-
-                        self._correlation_regime = CorrelationRegimeDetector.load(
-                            corr_regime_path,
-                        )
-                        logger.info("CorrelationRegimeDetector loaded")
-                    except ImportError:
-                        logger.debug("hmmlearn not installed, skipping correlation regime")
-                        self._correlation_regime = None
-                    except Exception:
-                        logger.warning("CorrelationRegimeDetector load failed", exc_info=True)
-                        self._correlation_regime = None
-
-                # Load HMMRegimeDetector if saved (for hmm_regime features)
-                hmm_path = Path(self._model_dir) / "hmm_regime.json"
-                if hmm_path.exists():
-                    try:
-                        from sibyl.learning.hmm_regime import HMMRegimeDetector
-
-                        self._hmm_detector = HMMRegimeDetector.load(hmm_path)
-                        logger.info("HMMRegimeDetector loaded")
-                    except ImportError:
-                        logger.debug("hmmlearn not installed, skipping HMM regime")
-                        self._hmm_detector = None
-                    except Exception:
-                        logger.warning("HMMRegimeDetector load failed", exc_info=True)
-                        self._hmm_detector = None
-
-                # Load NeuralRegimeDetector if saved (optional torch dep)
-                neural_regime_dir = Path(self._model_dir) / "neural_regime"
-                neural_regime_config = neural_regime_dir / "config.json"
-                if neural_regime_config.exists():
-                    try:
-                        from sibyl.learning.neural_regime import NeuralRegimeDetector
-
-                        self._neural_regime = NeuralRegimeDetector.load(
-                            str(neural_regime_dir),
-                        )
-                        logger.info("NeuralRegimeDetector loaded")
-                    except ImportError:
-                        logger.debug("torch not installed, skipping neural regime")
-                        self._neural_regime = None
-                    except Exception:
-                        logger.warning("NeuralRegimeDetector load failed", exc_info=True)
-                        self._neural_regime = None
-
-                # Load Bayesian expert if available
-                bayesian_dir = Path(self._model_dir) / "bayesian"
-                if (bayesian_dir / "posterior.json").exists():
-                    try:
-                        from sibyl.domains.crypto.bayesian_expert import (
-                            CryptoBayesianExpert,
-                        )
-
-                        self._bayesian_expert = CryptoBayesianExpert.load(bayesian_dir)
-                        logger.info("Crypto Bayesian expert loaded from %s", bayesian_dir)
-                    except Exception:
-                        logger.warning("Crypto Bayesian expert load failed", exc_info=True)
-                        self._bayesian_expert = None
+                # Load all optional experts via registry-driven loop
+                for spec in _EXPERT_SPECS:
+                    self._load_expert(spec)
 
                 logger.info(
                     "Crypto ML model loaded from %s (%d features)",
@@ -745,22 +596,8 @@ class CryptoPredictionModel(PredictionModel):
         self._catboost_stacker = None
         self._regime_moe_stacker = None
         self._regime_conformal = None
-        self._tabpfn_expert = None
-        self._tft_expert = None
-        self._patchtst_expert = None
-        self._mamba_expert = None
-        self._itransformer_expert = None
-        self._kan_expert = None
-        self._wavenet_expert = None
-        self._diffusion_expert = None
-        self._transformer_xl_expert = None
-        self._fincast_expert = None
-        self._gnn_expert = None
-        self._bayesian_expert = None
-        self._chronos_expert = None
-        self._correlation_regime = None
-        self._hmm_detector = None
-        self._neural_regime = None
+        for spec in _EXPERT_SPECS:
+            setattr(self, spec.attr, None)
 
     @property
     def meta_labeler(self) -> Any:
@@ -829,6 +666,100 @@ class CryptoPredictionModel(PredictionModel):
         context["_cold_start"] = True  # Signal callers to skip DL experts
         return np.tile(feat_vec, (lookback, 1))
 
+    def _load_expert(self, spec: _ExpertSpec) -> None:
+        """Load a single optional expert from its on-disk artifacts.
+
+        Sets ``self.<spec.attr>`` to the loaded expert or None.
+        """
+        import importlib
+
+        base = Path(self._model_dir)
+        if spec.subdir:
+            artifact_dir = base / spec.subdir
+            config_path = artifact_dir / spec.config_file
+        else:
+            # Flat file directly under model_dir (e.g. hmm_regime.json)
+            config_path = base / spec.config_file
+            artifact_dir = base
+
+        if not config_path.exists():
+            setattr(self, spec.attr, None)
+            return
+
+        try:
+            mod = importlib.import_module(spec.module_path)
+            cls = getattr(mod, spec.class_name)
+            load_arg: str | Path = str(artifact_dir) if spec.load_as_str else artifact_dir
+            # Flat-file experts (no subdir) load from the config file path itself
+            if not spec.subdir:
+                load_arg = str(config_path) if spec.load_as_str else config_path
+            expert = cls.load(load_arg)
+            setattr(self, spec.attr, expert)
+            logger.info("%s expert loaded from %s", spec.name, artifact_dir)
+        except ImportError:
+            if spec.catch_import_error:
+                logger.debug(
+                    "Optional dependency missing, skipping %s expert",
+                    spec.name,
+                )
+            else:
+                logger.warning("%s expert load failed (import)", spec.name, exc_info=True)
+            setattr(self, spec.attr, None)
+        except Exception:
+            logger.warning("%s expert load failed", spec.name, exc_info=True)
+            setattr(self, spec.attr, None)
+
+    def _run_expert(
+        self,
+        spec: _ExpertSpec,
+        result: dict[str, Any],
+        seq_ctx: dict[str, Any],
+        has_real_history: bool,
+        context: dict[str, Any],
+    ) -> float | None:
+        """Run a single expert prediction and store it in ``result``.
+
+        Returns the probability or None if the expert was skipped/failed.
+        """
+        expert = getattr(self, spec.attr, None)
+        if expert is None or not expert.is_fitted:
+            return None
+        if spec.needs_history and not has_real_history:
+            return None
+
+        try:
+            prob: float | None = None
+            if spec.predict_mode == "sequence":
+                lookback = expert.config.lookback if spec.lookback_via_config else expert.lookback
+                feature_seq = self._build_feature_sequence(lookback, seq_ctx)
+                prob = expert.predict_single(feature_seq)
+            elif spec.predict_mode == "tabular":
+                prob = expert.predict_single(
+                    result.get("_features", {}),
+                    self._feature_names,
+                )
+            elif spec.predict_mode == "ohlcv":
+                ohlcv_seq = context.get("_ohlcv_sequence")
+                if ohlcv_seq is None:
+                    logger.debug(
+                        "No _ohlcv_sequence in context, skipping %s",
+                        spec.name,
+                    )
+                    return None
+                prob = expert.predict_single(ohlcv_seq)
+            elif spec.predict_mode == "bayesian":
+                prob = expert.predict_single(
+                    result.get("_features", {}),
+                    expert.feature_names,
+                )
+
+            if prob is not None:
+                result[spec.result_key] = prob
+            return prob
+        except Exception:
+            logger.debug("%s prediction failed", spec.name, exc_info=True)
+            return None
+
     def predict_full(
         self, contract_id: str, metadata: ContractMetadata, **context: Any
     ) -> dict[str, Any]:
@@ -874,21 +805,6 @@ class CryptoPredictionModel(PredictionModel):
                         2,
                     )
 
-                # TabPFN expert prediction (optional)
-                tabpfn_prob: float | None = None
-                if self._tabpfn_expert is not None and self._tabpfn_expert.is_fitted:
-                    try:
-                        tabpfn_prob = self._tabpfn_expert.predict_single(
-                            result.get("_features", {}),
-                            self._feature_names,
-                        )
-                        result["tabpfn_prob"] = tabpfn_prob
-                    except Exception:
-                        logger.debug(
-                            "TabPFN prediction failed",
-                            exc_info=True,
-                        )
-
                 # Prepare context dict for _build_feature_sequence
                 _seq_ctx: dict[str, Any] = dict(context)
                 _seq_ctx["_current_features"] = result.get("_features", {})
@@ -897,270 +813,20 @@ class CryptoPredictionModel(PredictionModel):
                     len(self._feature_history) > 0 or context.get("_feature_sequence") is not None
                 )
 
-                # TFT expert prediction (optional, needs feature sequence)
-                tft_prob: float | None = None
-                if (
-                    self._tft_expert is not None
-                    and self._tft_expert.is_fitted
-                    and _has_real_history
-                ):
-                    try:
-                        feature_seq = self._build_feature_sequence(
-                            self._tft_expert.lookback,
+                # Run all experts via registry-driven loop
+                _expert_results: dict[str, float | None] = {"options": options_prob}
+                for spec in _EXPERT_SPECS:
+                    if spec.predict_mode is not None:
+                        prob = self._run_expert(
+                            spec,
+                            result,
                             _seq_ctx,
+                            _has_real_history,
+                            context,
                         )
-                        tft_prob = self._tft_expert.predict_single(feature_seq)
-                        result["tft_prob"] = tft_prob
-                    except Exception:
-                        logger.debug(
-                            "TFT prediction failed",
-                            exc_info=True,
-                        )
+                        # Use subdir as the summary key (matches original keys)
+                        _expert_results[spec.subdir] = prob
 
-                # PatchTST expert prediction (optional, needs feature sequence)
-                patchtst_prob: float | None = None
-                if (
-                    self._patchtst_expert is not None
-                    and self._patchtst_expert.is_fitted
-                    and _has_real_history
-                ):
-                    try:
-                        feature_seq = self._build_feature_sequence(
-                            self._patchtst_expert.lookback,
-                            _seq_ctx,
-                        )
-                        patchtst_prob = self._patchtst_expert.predict_single(
-                            feature_seq,
-                        )
-                        result["patchtst_prob"] = patchtst_prob
-                    except Exception:
-                        logger.debug(
-                            "PatchTST prediction failed",
-                            exc_info=True,
-                        )
-
-                # Mamba expert prediction (optional, needs feature sequence)
-                mamba_prob: float | None = None
-                if (
-                    self._mamba_expert is not None
-                    and self._mamba_expert.is_fitted
-                    and _has_real_history
-                ):
-                    try:
-                        feature_seq = self._build_feature_sequence(
-                            self._mamba_expert.lookback,
-                            _seq_ctx,
-                        )
-                        mamba_prob = self._mamba_expert.predict_single(
-                            feature_seq,
-                        )
-                        result["mamba_prob"] = mamba_prob
-                    except Exception:
-                        logger.debug(
-                            "Mamba prediction failed",
-                            exc_info=True,
-                        )
-
-                # iTransformer expert prediction (optional, needs feature sequence)
-                itransformer_prob: float | None = None
-                if (
-                    self._itransformer_expert is not None
-                    and self._itransformer_expert.is_fitted
-                    and _has_real_history
-                ):
-                    try:
-                        feature_seq = self._build_feature_sequence(
-                            self._itransformer_expert.lookback,
-                            _seq_ctx,
-                        )
-                        itransformer_prob = self._itransformer_expert.predict_single(feature_seq)
-                        result["itransformer_prob"] = itransformer_prob
-                    except Exception:
-                        logger.debug(
-                            "iTransformer prediction failed",
-                            exc_info=True,
-                        )
-
-                # KAN expert prediction (optional, needs feature sequence)
-                kan_prob: float | None = None
-                if (
-                    self._kan_expert is not None
-                    and self._kan_expert.is_fitted
-                    and _has_real_history
-                ):
-                    try:
-                        feature_seq = self._build_feature_sequence(
-                            self._kan_expert.lookback,
-                            _seq_ctx,
-                        )
-                        kan_prob = self._kan_expert.predict_single(feature_seq)
-                        result["kan_prob"] = kan_prob
-                    except Exception:
-                        logger.debug(
-                            "KAN prediction failed",
-                            exc_info=True,
-                        )
-
-                # WaveNet expert prediction (optional, needs feature sequence)
-                wavenet_prob: float | None = None
-                if (
-                    self._wavenet_expert is not None
-                    and self._wavenet_expert.is_fitted
-                    and _has_real_history
-                ):
-                    try:
-                        feature_seq = self._build_feature_sequence(
-                            self._wavenet_expert.config.lookback,
-                            _seq_ctx,
-                        )
-                        wavenet_prob = self._wavenet_expert.predict_single(
-                            feature_seq,
-                        )
-                        result["wavenet_prob"] = wavenet_prob
-                    except Exception:
-                        logger.debug(
-                            "WaveNet prediction failed",
-                            exc_info=True,
-                        )
-
-                # Diffusion expert prediction (optional, needs feature sequence)
-                diffusion_prob: float | None = None
-                if (
-                    self._diffusion_expert is not None
-                    and self._diffusion_expert.is_fitted
-                    and _has_real_history
-                ):
-                    try:
-                        feature_seq = self._build_feature_sequence(
-                            self._diffusion_expert.config.lookback,
-                            _seq_ctx,
-                        )
-                        diffusion_prob = self._diffusion_expert.predict_single(
-                            feature_seq,
-                        )
-                        result["diffusion_prob"] = diffusion_prob
-                    except Exception:
-                        logger.debug(
-                            "Diffusion prediction failed",
-                            exc_info=True,
-                        )
-
-                # Transformer-XL expert prediction (optional, needs feature sequence)
-                transformer_xl_prob: float | None = None
-                if (
-                    self._transformer_xl_expert is not None
-                    and self._transformer_xl_expert.is_fitted
-                    and _has_real_history
-                ):
-                    try:
-                        feature_seq = self._build_feature_sequence(
-                            self._transformer_xl_expert.config.lookback,
-                            _seq_ctx,
-                        )
-                        transformer_xl_prob = self._transformer_xl_expert.predict_single(
-                            feature_seq
-                        )
-                        result["transformer_xl_prob"] = transformer_xl_prob
-                    except Exception:
-                        logger.debug(
-                            "Transformer-XL prediction failed",
-                            exc_info=True,
-                        )
-
-                # FinCast expert prediction (optional, needs feature sequence)
-                fincast_prob: float | None = None
-                if (
-                    self._fincast_expert is not None
-                    and self._fincast_expert.is_fitted
-                    and _has_real_history
-                ):
-                    try:
-                        feature_seq = self._build_feature_sequence(
-                            self._fincast_expert.config.lookback,
-                            _seq_ctx,
-                        )
-                        fincast_prob = self._fincast_expert.predict_single(
-                            feature_seq,
-                        )
-                        result["fincast_prob"] = fincast_prob
-                    except Exception:
-                        logger.debug(
-                            "FinCast prediction failed",
-                            exc_info=True,
-                        )
-
-                # GNN expert prediction (optional, needs feature sequence)
-                gnn_prob: float | None = None
-                if (
-                    self._gnn_expert is not None
-                    and self._gnn_expert.is_fitted
-                    and _has_real_history
-                ):
-                    try:
-                        feature_seq = self._build_feature_sequence(
-                            self._gnn_expert.config.lookback,
-                            _seq_ctx,
-                        )
-                        gnn_prob = self._gnn_expert.predict_single(feature_seq)
-                        result["gnn_prob"] = gnn_prob
-                    except Exception:
-                        logger.debug(
-                            "GNN prediction failed",
-                            exc_info=True,
-                        )
-
-                # ChronosLite expert prediction (optional, needs OHLCV sequence)
-                chronos_prob: float | None = None
-                if self._chronos_expert is not None and self._chronos_expert.is_fitted:
-                    try:
-                        ohlcv_seq = context.get("_ohlcv_sequence")
-                        if ohlcv_seq is not None:
-                            chronos_prob = self._chronos_expert.predict_single(
-                                ohlcv_seq,
-                            )
-                            result["chronos_prob"] = chronos_prob
-                        else:
-                            logger.debug(
-                                "No _ohlcv_sequence in context, skipping ChronosLite",
-                            )
-                    except Exception:
-                        logger.debug(
-                            "ChronosLite prediction failed",
-                            exc_info=True,
-                        )
-
-                # Bayesian expert prediction (optional, uses feature dict)
-                bayesian_prob: float | None = None
-                if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
-                    try:
-                        bayesian_prob = self._bayesian_expert.predict_single(
-                            result.get("_features", {}),
-                            self._bayesian_expert.feature_names,
-                        )
-                        result["bayesian_prob"] = bayesian_prob
-                    except Exception:
-                        logger.debug(
-                            "Bayesian prediction failed",
-                            exc_info=True,
-                        )
-
-                # ── Expert failure summary ──
-                _expert_results = {
-                    "options": options_prob,
-                    "tabpfn": tabpfn_prob,
-                    "tft": tft_prob,
-                    "chronos_lite": chronos_prob,
-                    "patch_tst": patchtst_prob,
-                    "mamba": mamba_prob,
-                    "itransformer": itransformer_prob,
-                    "kan": kan_prob,
-                    "wavenet": wavenet_prob,
-                    "diffusion": diffusion_prob,
-                    "transformer_xl": transformer_xl_prob,
-                    "fincast": fincast_prob,
-                    "gnn": gnn_prob,
-                    "bayesian": bayesian_prob,
-                }
                 _active = [k for k, v in _expert_results.items() if v is not None]
                 _failed = [k for k, v in _expert_results.items() if v is None]
                 if _failed:

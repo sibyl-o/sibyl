@@ -33,6 +33,8 @@ from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
+from sibyl.constants import IPC_BASE_DIR
+
 logger = logging.getLogger(__name__)
 
 
@@ -65,7 +67,7 @@ class OptionsSignal:
 
 
 # Default IPC signal directory for sibyl-dx
-IPC_DIR = Path("/tmp/sibyl-dx")
+IPC_DIR = Path(IPC_BASE_DIR)
 
 
 class OptionsSignalGenerator:
