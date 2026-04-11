@@ -77,6 +77,10 @@ VALID_SOURCES = frozenset(
         "uw_flow",
         "uw_congressional",
         "uw_market_tide",
+        "uw_insider",
+        "uw_greeks",
+        "uw_volatility",
+        "uw_shorts",
         # Orchestrator
         "all",
     }
@@ -329,7 +333,7 @@ class EquityIngestion:
 
             _t0 = _time.monotonic()
             _step = 0
-            _total_steps = 24
+            _total_steps = 28
 
             def _log_progress(name: str) -> None:
                 nonlocal _step
@@ -392,6 +396,14 @@ class EquityIngestion:
             _log_progress("uw_congressional")
             counts.update(await self._ingest_uw_market_tide())
             _log_progress("uw_market_tide")
+            counts.update(await self._ingest_uw_insider(ticker_list))
+            _log_progress("uw_insider")
+            counts.update(await self._ingest_uw_greeks(ticker_list))
+            _log_progress("uw_greeks")
+            counts.update(await self._ingest_uw_volatility(ticker_list))
+            _log_progress("uw_volatility")
+            counts.update(await self._ingest_uw_shorts(ticker_list))
+            _log_progress("uw_shorts")
         else:
             dispatch = {
                 "prices": lambda: self._ingest_prices(ticker_list, lookback_days),
@@ -418,6 +430,10 @@ class EquityIngestion:
                 "uw_flow": lambda: self._ingest_uw_flow(ticker_list),
                 "uw_congressional": lambda: self._ingest_uw_congressional(ticker_list),
                 "uw_market_tide": lambda: self._ingest_uw_market_tide(),
+                "uw_insider": lambda: self._ingest_uw_insider(ticker_list),
+                "uw_greeks": lambda: self._ingest_uw_greeks(ticker_list),
+                "uw_volatility": lambda: self._ingest_uw_volatility(ticker_list),
+                "uw_shorts": lambda: self._ingest_uw_shorts(ticker_list),
             }
             counts.update(await dispatch[source]())
 
@@ -1519,6 +1535,124 @@ class EquityIngestion:
         except Exception:
             logger.warning("uw_market_tide fetch failed", exc_info=True)
         return {"uw_market_tide": 0}
+
+    # ── Sprint 1 UW fetchers ──────────────────────────────
+
+    async def _ingest_uw_insider(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch insider transactions from Unusual Whales."""
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                return {"uw_insider": 0}
+        except Exception:
+            return {"uw_insider": 0}
+
+        from sibyl.domains.equities.data.uw_insider_fetcher import UWInsiderFetcher
+
+        fetcher = UWInsiderFetcher(client=client)
+        total = 0
+        for i, ticker in enumerate(tickers):
+            try:
+                txns = await fetcher.fetch(ticker, limit=100)
+                if txns:
+                    signals = UWInsiderFetcher.compute_signals(txns)
+                    df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                    total += self._store.save_uw_insider(ticker, df)
+                if (i + 1) % 50 == 0:
+                    logger.info("uw_insider [%d/%d]", i + 1, len(tickers))
+            except Exception:
+                logger.debug("uw_insider failed for %s", ticker, exc_info=True)
+        return {"uw_insider": total}
+
+    async def _ingest_uw_greeks(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch greek exposure (GEX) from Unusual Whales."""
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                return {"uw_greeks": 0}
+        except Exception:
+            return {"uw_greeks": 0}
+
+        from sibyl.domains.equities.data.uw_greeks_fetcher import UWGreeksFetcher
+
+        fetcher = UWGreeksFetcher(client=client)
+        total = 0
+        for i, ticker in enumerate(tickers):
+            try:
+                records = await fetcher.fetch(ticker)
+                if records:
+                    signals = UWGreeksFetcher.compute_signals(records)
+                    df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                    total += self._store.save_uw_greeks(ticker, df)
+                if (i + 1) % 50 == 0:
+                    logger.info("uw_greeks [%d/%d]", i + 1, len(tickers))
+            except Exception:
+                logger.debug("uw_greeks failed for %s", ticker, exc_info=True)
+        return {"uw_greeks": total}
+
+    async def _ingest_uw_volatility(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch IV/RV data from Unusual Whales."""
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                return {"uw_volatility": 0}
+        except Exception:
+            return {"uw_volatility": 0}
+
+        from sibyl.domains.equities.data.uw_volatility_fetcher import UWVolatilityFetcher
+
+        fetcher = UWVolatilityFetcher(client=client)
+        total = 0
+        for i, ticker in enumerate(tickers):
+            try:
+                data = await fetcher.fetch(ticker)
+                if data:
+                    signals = UWVolatilityFetcher.compute_signals(data)
+                    df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                    total += self._store.save_uw_volatility(ticker, df)
+                if (i + 1) % 50 == 0:
+                    logger.info("uw_volatility [%d/%d]", i + 1, len(tickers))
+            except Exception:
+                logger.debug("uw_volatility failed for %s", ticker, exc_info=True)
+        return {"uw_volatility": total}
+
+    async def _ingest_uw_shorts(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch short interest/volume from Unusual Whales."""
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                return {"uw_shorts": 0}
+        except Exception:
+            return {"uw_shorts": 0}
+
+        from sibyl.domains.equities.data.uw_shorts_fetcher import UWShortsFetcher
+
+        fetcher = UWShortsFetcher(client=client)
+        total = 0
+        for i, ticker in enumerate(tickers):
+            try:
+                data = await fetcher.fetch(ticker)
+                if data:
+                    signals = UWShortsFetcher.compute_signals(data)
+                    df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                    total += self._store.save_uw_shorts(ticker, df)
+                if (i + 1) % 50 == 0:
+                    logger.info("uw_shorts [%d/%d]", i + 1, len(tickers))
+            except Exception:
+                logger.debug("uw_shorts failed for %s", ticker, exc_info=True)
+        return {"uw_shorts": total}
 
     # ── UW Alert Checks ────────────────────────────────────
 

@@ -175,6 +175,17 @@ _CASH_FLOW_COLS = [
     "share_repurchase",
     "debt_repayment",
 ]
+_UW_INSIDER_COLS = ["date", "uw_insider_net_buys", "uw_insider_buy_value",
+    "uw_insider_sell_value", "uw_insider_buy_ratio", "uw_insider_officer_buys",
+    "uw_insider_cluster_flag", "uw_insider_conviction"]
+_UW_GREEKS_COLS = ["date", "uw_net_gex", "uw_net_delta", "uw_gex_zscore",
+    "uw_vanna_exposure", "uw_charm_exposure", "uw_gex_sign", "uw_delta_skew"]
+_UW_VOLATILITY_COLS = ["date", "uw_iv_current", "uw_rv_current", "uw_iv_rv_spread",
+    "uw_iv_rank", "uw_iv_percentile", "uw_iv_term_slope", "uw_implied_move_30d",
+    "uw_vol_regime"]
+_UW_SHORTS_COLS = ["date", "uw_si_float_pct", "uw_days_to_cover", "uw_si_change",
+    "uw_short_vol_ratio", "uw_short_vol_zscore", "uw_ftd_level", "uw_borrow_rate",
+    "uw_squeeze_score"]
 
 
 class EquityDataStore:
@@ -843,6 +854,50 @@ class EquityDataStore:
             end,
         )
 
+    # ── UW Insider ────────────────────────────────────────
+
+    def _uw_insider_path(self, ticker: str) -> Path:
+        return self._dir / "uw_insider" / f"{ticker.upper()}.parquet"
+
+    def save_uw_insider(self, ticker: str, df: pd.DataFrame) -> int:
+        return self._save_df(self._uw_insider_path(ticker), df)
+
+    def load_uw_insider(self, ticker: str, start=None, end=None) -> pd.DataFrame:
+        return self._load_df(self._uw_insider_path(ticker), _UW_INSIDER_COLS, start, end)
+
+    # ── UW Greeks/GEX ────────────────────────────────────
+
+    def _uw_greeks_path(self, ticker: str) -> Path:
+        return self._dir / "uw_greeks" / f"{ticker.upper()}.parquet"
+
+    def save_uw_greeks(self, ticker: str, df: pd.DataFrame) -> int:
+        return self._save_df(self._uw_greeks_path(ticker), df)
+
+    def load_uw_greeks(self, ticker: str, start=None, end=None) -> pd.DataFrame:
+        return self._load_df(self._uw_greeks_path(ticker), _UW_GREEKS_COLS, start, end)
+
+    # ── UW Volatility ────────────────────────────────────
+
+    def _uw_volatility_path(self, ticker: str) -> Path:
+        return self._dir / "uw_volatility" / f"{ticker.upper()}.parquet"
+
+    def save_uw_volatility(self, ticker: str, df: pd.DataFrame) -> int:
+        return self._save_df(self._uw_volatility_path(ticker), df)
+
+    def load_uw_volatility(self, ticker: str, start=None, end=None) -> pd.DataFrame:
+        return self._load_df(self._uw_volatility_path(ticker), _UW_VOLATILITY_COLS, start, end)
+
+    # ── UW Shorts ────────────────────────────────────────
+
+    def _uw_shorts_path(self, ticker: str) -> Path:
+        return self._dir / "uw_shorts" / f"{ticker.upper()}.parquet"
+
+    def save_uw_shorts(self, ticker: str, df: pd.DataFrame) -> int:
+        return self._save_df(self._uw_shorts_path(ticker), df)
+
+    def load_uw_shorts(self, ticker: str, start=None, end=None) -> pd.DataFrame:
+        return self._load_df(self._uw_shorts_path(ticker), _UW_SHORTS_COLS, start, end)
+
     # ── Utility ────────────────────────────────────────────
 
     def has_data(self, ticker: str, data_type: str) -> bool:
@@ -883,6 +938,10 @@ class EquityDataStore:
             "uw_flow": self._uw_flow_path,
             "uw_congressional": self._uw_congressional_path,
             "uw_market_tide": lambda _t: self._uw_market_tide_path(),
+            "uw_insider": self._uw_insider_path,
+            "uw_greeks": self._uw_greeks_path,
+            "uw_volatility": self._uw_volatility_path,
+            "uw_shorts": self._uw_shorts_path,
         }
         path_fn = path_map.get(data_type)
         if path_fn is None:

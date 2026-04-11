@@ -96,6 +96,10 @@ class EquitiesFeatureExtractor:
         uw_flow_signals: dict[str, float] | None = None,
         uw_congressional_signals: dict[str, float] | None = None,
         uw_market_tide_signals: dict[str, float] | None = None,
+        uw_insider_signals: dict[str, float] | None = None,
+        uw_greeks_signals: dict[str, float] | None = None,
+        uw_volatility_signals: dict[str, float] | None = None,
+        uw_shorts_signals: dict[str, float] | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -364,6 +368,58 @@ class EquitiesFeatureExtractor:
                 features[key] = uw_market_tide_signals.get(key, float("nan"))
         else:
             for key in _UW_TIDE_KEYS:
+                features[key] = float("nan")
+
+        # UW insider signals (7)
+        _UW_INSIDER_KEYS = (
+            "uw_insider_net_buys", "uw_insider_buy_value", "uw_insider_sell_value",
+            "uw_insider_buy_ratio", "uw_insider_officer_buys",
+            "uw_insider_cluster_flag", "uw_insider_conviction",
+        )
+        if uw_insider_signals is not None:
+            for key in _UW_INSIDER_KEYS:
+                features[key] = uw_insider_signals.get(key, float("nan"))
+        else:
+            for key in _UW_INSIDER_KEYS:
+                features[key] = float("nan")
+
+        # UW greeks/GEX signals (7)
+        _UW_GREEKS_KEYS = (
+            "uw_net_gex", "uw_net_delta", "uw_gex_zscore",
+            "uw_vanna_exposure", "uw_charm_exposure",
+            "uw_gex_sign", "uw_delta_skew",
+        )
+        if uw_greeks_signals is not None:
+            for key in _UW_GREEKS_KEYS:
+                features[key] = uw_greeks_signals.get(key, float("nan"))
+        else:
+            for key in _UW_GREEKS_KEYS:
+                features[key] = float("nan")
+
+        # UW volatility signals (8)
+        _UW_VOL_KEYS = (
+            "uw_iv_current", "uw_rv_current", "uw_iv_rv_spread",
+            "uw_iv_rank", "uw_iv_percentile", "uw_iv_term_slope",
+            "uw_implied_move_30d", "uw_vol_regime",
+        )
+        if uw_volatility_signals is not None:
+            for key in _UW_VOL_KEYS:
+                features[key] = uw_volatility_signals.get(key, float("nan"))
+        else:
+            for key in _UW_VOL_KEYS:
+                features[key] = float("nan")
+
+        # UW shorts signals (8)
+        _UW_SHORTS_KEYS = (
+            "uw_si_float_pct", "uw_days_to_cover", "uw_si_change",
+            "uw_short_vol_ratio", "uw_short_vol_zscore",
+            "uw_ftd_level", "uw_borrow_rate", "uw_squeeze_score",
+        )
+        if uw_shorts_signals is not None:
+            for key in _UW_SHORTS_KEYS:
+                features[key] = uw_shorts_signals.get(key, float("nan"))
+        else:
+            for key in _UW_SHORTS_KEYS:
                 features[key] = float("nan")
 
         # ── Composite factor z-scores (AQR methodology) ──────────
