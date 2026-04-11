@@ -119,7 +119,12 @@ class UnusualWhalesClient:
                     continue
 
                 resp.raise_for_status()
-                return dict(resp.json())
+                parsed = resp.json()
+                # Some endpoints (e.g. /stock/{ticker}/flow-recent) return
+                # a bare list instead of {"data": [...]}.  Normalize.
+                if isinstance(parsed, list):
+                    return {"data": parsed}
+                return dict(parsed)
 
             except httpx.HTTPStatusError as exc:
                 logger.warning(

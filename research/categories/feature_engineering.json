@@ -1269,5 +1269,89 @@
     "implemented_at": "2026-02-24T00:00:00+00:00",
     "implemented_in_session": "H2 (DollarBarAggregator + VolumeBarAggregator in data/bar_aggregators.py)",
     "benchmark": null
+  },
+  "intangible-adjusted-book-to-market": {
+    "title": "Intangible-Adjusted Book-to-Market",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Intangible Value",
+        "authors": "Eisfeldt, A., Kim, E. & Papanikolaou, D.",
+        "year": "2022",
+        "url": ""
+      },
+      {
+        "title": "Intangible Capital and the Investment-q Relation",
+        "authors": "Peters, R. & Taylor, L.",
+        "year": "2017",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/equities/extractor.py",
+        "symbol": "_value_features",
+        "action": "extend",
+        "notes": "Capitalize R&D (5yr amortize) + SGA (30% capitalize) to compute intangible-adjusted book-to-market ratio."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-04-11T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-04-11T00:00:00+00:00",
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "roic-wacc-persistence": {
+    "title": "ROIC-WACC Persistence Signal",
+    "category": "feature_engineering",
+    "status": "implemented",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Measuring the Moat: Assessing the Magnitude and Sustainability of Value Creation",
+        "authors": "Mauboussin, M. & Callahan, D.",
+        "year": "2014",
+        "url": ""
+      },
+      {
+        "title": "Value Investing: From Graham to Buffett and Beyond",
+        "authors": "Greenwald, B. et al.",
+        "year": "2020",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "src/sibyl/domains/equities/extractor.py",
+        "symbol": "_quality_features",
+        "action": "extend",
+        "notes": "Quality = ROIC - WACC with exponential decay persistence. Measures sustainable competitive advantage."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-04-11T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": "2026-04-11T00:00:00+00:00",
+    "implemented_in_session": null,
+    "benchmark": null
   }
 }

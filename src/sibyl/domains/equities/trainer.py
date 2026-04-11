@@ -65,6 +65,7 @@ class EquitiesTrainerConfig:
     use_causal: bool = False  # PC algorithm post-Boruta pruning
     expanding_window: bool = False  # expanding vs fixed training window
     multi_horizon: bool = False  # train 63d+126d+252d ensemble
+    quality_gate_pct: float = 0.0  # drop bottom N% on quality_composite (AQR: 0.20)
 
     # Deep learning expert toggles (Phase 2 alpha recovery plan)
     use_tft: bool = False  # Temporal Fusion Transformer expert
@@ -202,6 +203,34 @@ class EquitiesModelTrainer:
                 path,
                 before,
                 len(keep_cols),
+            )
+
+        # Quality exclusion gate (AQR: "avoiding the worst > distinguishing good from great")
+        if cfg.quality_gate_pct > 0 and "quality_composite" in feature_df.columns:
+            before = len(feature_df)
+            # Per-date quality threshold: exclude bottom N% within each date slice
+            qc = feature_df["quality_composite"]
+            # Group by date level of the MultiIndex (ticker, date)
+            date_level = feature_df.index.get_level_values("date") if "date" in feature_df.index.names else None
+            if date_level is not None:
+                thresholds = feature_df.groupby(level="date")["quality_composite"].transform(
+                    lambda s: s.quantile(cfg.quality_gate_pct)
+                )
+                mask = qc >= thresholds
+            else:
+                threshold = qc.quantile(cfg.quality_gate_pct)
+                mask = qc >= threshold
+            # Also keep rows where quality_composite is NaN (don't penalize missing data)
+            mask = mask | qc.isna()
+            feature_df = feature_df.loc[mask]
+            target_series = target_series.loc[feature_df.index]
+            after = len(feature_df)
+            logger.info(
+                "Quality gate (bottom %.0f%%): %d -> %d samples (dropped %d)",
+                cfg.quality_gate_pct * 100,
+                before,
+                after,
+                before - after,
             )
 
         if len(feature_df) < cfg.min_samples:

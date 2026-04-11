@@ -4,10 +4,10 @@ Provides sweep detection, institutional flow classification, and
 premium-weighted directional signals that Alpaca's basic options chain
 data lacks.  Also provides market-wide flow gauges (tide, sector flow).
 
-Endpoints:
-    GET /stock/{ticker}/flow   — per-ticker options flow
-    GET /flow/alerts           — market-wide unusual flow alerts
-    GET /market/market-tide    — aggregate market flow gauge
+Endpoints (per UW OpenAPI spec configs/uw_openapi.yaml):
+    GET /stock/{ticker}/flow-recent  — per-ticker options flow
+    GET /option-trades/flow-alerts   — market-wide unusual flow alerts
+    GET /market/market-tide          — aggregate market flow gauge
 
 Usage:
     client = UnusualWhalesClient()
@@ -73,7 +73,7 @@ class UWFlowFetcher:
         client = self._ensure_client()
         ticker = ticker.upper()
 
-        data = await client.get(f"/stock/{ticker}/flow")
+        data = await client.get(f"/stock/{ticker}/flow-recent")
         if not data:
             return []
 

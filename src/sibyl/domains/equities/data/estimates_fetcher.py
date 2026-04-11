@@ -88,16 +88,19 @@ class EstimatesFetcher:
 
         results = []
         for entry in data:
+            # FMP /stable/ API uses short field names (epsAvg, epsHigh, etc.)
+            # Older /api/v3/ used long names (estimatedEpsAvg, etc.)
+            # Support both for compatibility.
             results.append(
                 {
                     "date": entry.get("date", ""),
-                    "estimated_eps_avg": entry.get("estimatedEpsAvg"),
-                    "estimated_revenue_avg": entry.get("estimatedRevenueAvg"),
-                    "number_of_analysts": entry.get("numberAnalystEstimatedEps"),
-                    "estimated_eps_low": entry.get("estimatedEpsLow"),
-                    "estimated_eps_high": entry.get("estimatedEpsHigh"),
-                    "estimated_revenue_low": entry.get("estimatedRevenueLow"),
-                    "estimated_revenue_high": entry.get("estimatedRevenueHigh"),
+                    "estimated_eps_avg": entry.get("epsAvg", entry.get("estimatedEpsAvg")),
+                    "estimated_revenue_avg": entry.get("revenueAvg", entry.get("estimatedRevenueAvg")),
+                    "number_of_analysts": entry.get("numAnalystsEps", entry.get("numberAnalystEstimatedEps")),
+                    "estimated_eps_low": entry.get("epsLow", entry.get("estimatedEpsLow")),
+                    "estimated_eps_high": entry.get("epsHigh", entry.get("estimatedEpsHigh")),
+                    "estimated_revenue_low": entry.get("revenueLow", entry.get("estimatedRevenueLow")),
+                    "estimated_revenue_high": entry.get("revenueHigh", entry.get("estimatedRevenueHigh")),
                 }
             )
 
@@ -108,88 +111,145 @@ class EstimatesFetcher:
     def compute_estimates_signals(estimates: list[dict]) -> dict:
         """Compute feature-ready estimates signals.
 
+        Uses multi-period consensus analysis to approximate Mill Street
+        revision breadth.  FMP provides consensus EPS for multiple forward
+        periods (FY+1 .. FY+N).  Comparing adjacent periods reveals how
+        the growth curve is shifting:
+
+        * **revision_breadth**: fraction of adjacent-period pairs where
+          growth expectations are rising.  Range [-1, +1].  Approximates
+          (analysts_raising - analysts_lowering) / total_analysts.
+        * **revision_magnitude**: RMS of per-period EPS growth rates,
+          capturing the *intensity* of revisions.
+        * **dispersion_change**: (latest dispersion - previous dispersion),
+          negative = analysts converging (strong signal confirmation).
+
         Args:
-            estimates: List of estimate dicts from fetch_estimates().
+            estimates: List of estimate dicts from fetch_estimates(),
+                most recent period first.
 
         Returns:
-            Dict with keys:
-                eps_revision_pct: Change between latest and previous
-                    estimate as a percentage.
-                revenue_revision_pct: Change between latest and previous
-                    revenue estimate as a percentage.
-                analyst_count: Number of analysts covering.
-                estimate_dispersion: (high - low) / abs(avg) — analyst
-                    disagreement for EPS.
-                revision_breadth: Direction indicator (+1 upward,
-                    -1 downward, 0 neutral).
-                revision_magnitude: Absolute % change in EPS consensus.
+            Dict with 8 signal keys (see code).
         """
+        import math
+
+        NAN = float("nan")
+        defaults = {
+            "eps_revision_pct": NAN,
+            "revenue_revision_pct": NAN,
+            "analyst_count": 0,
+            "estimate_dispersion": NAN,
+            "revision_breadth": NAN,
+            "revision_magnitude": NAN,
+            "dispersion_change": NAN,
+            "eps_revision_trend": NAN,
+        }
+
+        if not estimates:
+            return defaults
+
         if len(estimates) < 2:
-            return {
-                "eps_revision_pct": float("nan"),
-                "revenue_revision_pct": float("nan"),
-                "analyst_count": estimates[0].get("number_of_analysts", 0) if estimates else 0,
-                "estimate_dispersion": float("nan"),
-                "revision_breadth": 0,
-                "revision_magnitude": float("nan"),
-            }
+            defaults["analyst_count"] = estimates[0].get("number_of_analysts", 0) or 0
+            return defaults
 
         latest = estimates[0]
         previous = estimates[1]
 
-        # --- EPS revision ---
+        # --- EPS revision (FY+1 vs FY+2 consensus change) ---
         eps_latest = latest.get("estimated_eps_avg")
         eps_prev = previous.get("estimated_eps_avg")
 
-        eps_revision_pct = float("nan")
+        eps_revision_pct = NAN
         if eps_latest is not None and eps_prev is not None:
             try:
                 if eps_prev != 0:
                     eps_revision_pct = (eps_latest - eps_prev) / abs(eps_prev) * 100
             except (TypeError, ZeroDivisionError):
-                eps_revision_pct = float("nan")
+                pass
 
         # --- Revenue revision ---
         rev_latest = latest.get("estimated_revenue_avg")
         rev_prev = previous.get("estimated_revenue_avg")
 
-        revenue_revision_pct = float("nan")
+        revenue_revision_pct = NAN
         if rev_latest is not None and rev_prev is not None:
             try:
                 if rev_prev != 0:
                     revenue_revision_pct = (rev_latest - rev_prev) / abs(rev_prev) * 100
             except (TypeError, ZeroDivisionError):
-                revenue_revision_pct = float("nan")
+                pass
 
         # --- Analyst count ---
         analyst_count = latest.get("number_of_analysts", 0) or 0
 
         # --- Estimate dispersion: (high - low) / abs(avg) ---
-        eps_high = latest.get("estimated_eps_high")
-        eps_low = latest.get("estimated_eps_low")
-        eps_avg = latest.get("estimated_eps_avg")
+        def _dispersion(entry: dict) -> float:
+            h, l, a = entry.get("estimated_eps_high"), entry.get("estimated_eps_low"), entry.get("estimated_eps_avg")
+            if h is not None and l is not None and a is not None:
+                try:
+                    if a != 0:
+                        return (h - l) / abs(a)
+                except (TypeError, ZeroDivisionError):
+                    pass
+            return NAN
 
-        estimate_dispersion = float("nan")
-        if eps_high is not None and eps_low is not None and eps_avg is not None:
+        estimate_dispersion = _dispersion(latest)
+
+        # --- Dispersion change (convergence signal) ---
+        prev_dispersion = _dispersion(previous)
+        dispersion_change = NAN
+        if not math.isnan(estimate_dispersion) and not math.isnan(prev_dispersion):
+            dispersion_change = estimate_dispersion - prev_dispersion
+
+        # --- Multi-period revision breadth (Mill Street approximation) ---
+        # Compare adjacent forward periods: if growth expectation between
+        # FY+k and FY+k+1 is rising, that's a "raising" signal.
+        # breadth = (periods_rising - periods_falling) / total_pairs
+        n_up = 0
+        n_down = 0
+        growth_rates: list[float] = []
+
+        for i in range(len(estimates) - 1):
+            curr_eps = estimates[i].get("estimated_eps_avg")
+            next_eps = estimates[i + 1].get("estimated_eps_avg")
+            if curr_eps is None or next_eps is None:
+                continue
             try:
-                if eps_avg != 0:
-                    estimate_dispersion = (eps_high - eps_low) / abs(eps_avg)
+                if next_eps != 0:
+                    growth = (curr_eps - next_eps) / abs(next_eps)
+                    growth_rates.append(growth)
+                    # Threshold: >1% change counts as directional
+                    if growth > 0.01:
+                        n_up += 1
+                    elif growth < -0.01:
+                        n_down += 1
             except (TypeError, ZeroDivisionError):
-                estimate_dispersion = float("nan")
+                continue
 
-        # --- Revision breadth and magnitude ---
-        if eps_revision_pct != eps_revision_pct:  # NaN check
-            revision_breadth = 0
-            revision_magnitude = float("nan")
-        elif eps_revision_pct > 0:
-            revision_breadth = 1
-            revision_magnitude = abs(eps_revision_pct)
-        elif eps_revision_pct < 0:
-            revision_breadth = -1
-            revision_magnitude = abs(eps_revision_pct)
+        total_pairs = n_up + n_down
+        if total_pairs > 0:
+            revision_breadth = (n_up - n_down) / total_pairs
         else:
-            revision_breadth = 0
-            revision_magnitude = 0.0
+            revision_breadth = NAN
+
+        # --- Revision magnitude: RMS of growth rates ---
+        if growth_rates:
+            revision_magnitude = math.sqrt(sum(g * g for g in growth_rates) / len(growth_rates)) * 100
+        else:
+            revision_magnitude = NAN
+
+        # --- EPS revision trend: slope of growth rates across periods ---
+        # Positive = acceleration (later periods revised up more)
+        if len(growth_rates) >= 3:
+            # Simple slope: compare first half avg to second half avg
+            mid = len(growth_rates) // 2
+            first_half = sum(growth_rates[:mid]) / mid
+            second_half = sum(growth_rates[mid:]) / (len(growth_rates) - mid)
+            eps_revision_trend = second_half - first_half
+        elif len(growth_rates) == 2:
+            eps_revision_trend = growth_rates[1] - growth_rates[0]
+        else:
+            eps_revision_trend = NAN
 
         return {
             "eps_revision_pct": eps_revision_pct,
@@ -198,4 +258,6 @@ class EstimatesFetcher:
             "estimate_dispersion": estimate_dispersion,
             "revision_breadth": revision_breadth,
             "revision_magnitude": revision_magnitude,
+            "dispersion_change": dispersion_change,
+            "eps_revision_trend": eps_revision_trend,
         }

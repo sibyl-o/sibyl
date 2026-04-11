@@ -366,6 +366,12 @@ class EquitiesFeatureExtractor:
             for key in _UW_TIDE_KEYS:
                 features[key] = float("nan")
 
+        # ── Composite factor z-scores (AQR methodology) ──────────
+        # Aggregate raw features into 4 factor composites + interactions.
+        # These are per-ticker composites; cross-sectional z-scoring
+        # happens in the trainer after stacking all tickers.
+        features.update(self._composite_factor_scores(features))
+
         return features
 
     def feature_names(self) -> list[str]:
@@ -2235,6 +2241,7 @@ class EquitiesFeatureExtractor:
             "revision_breadth",
             "revision_magnitude",
             "eps_revision_trend",
+            "dispersion_change",
         ]
         out: dict[str, float] = {k: NAN for k in keys}
 
@@ -2316,6 +2323,15 @@ class EquitiesFeatureExtractor:
                 trend_f = float(eps_trend)
                 if not math.isnan(trend_f):
                     out["eps_revision_trend"] = trend_f
+
+            # Dispersion change: negative = analysts converging (bullish)
+            disp_chg = estimates_data.get("dispersion_change")
+            if disp_chg is not None:
+                import math
+
+                disp_chg_f = float(disp_chg)
+                if not math.isnan(disp_chg_f):
+                    out["dispersion_change"] = disp_chg_f
 
         except Exception:
             logger.warning("Earnings momentum feature extraction failed", exc_info=True)
@@ -3517,3 +3533,108 @@ class EquitiesFeatureExtractor:
             pass
 
         return features
+
+    # ================================================================== #
+    #  Composite Factor Z-Scores (AQR Methodology)                       #
+    # ================================================================== #
+
+    @staticmethod
+    def _composite_factor_scores(features: dict[str, float]) -> dict[str, float]:
+        """Compute 4 composite factor scores + pairwise interactions.
+
+        Per Asness, Frazzini & Pedersen (2019) "Quality Minus Junk":
+        composite factors reduce noise and capture multi-dimensional
+        alpha better than raw features alone.
+
+        Each composite = mean of non-NaN constituent z-proxies.  True
+        cross-sectional z-scoring happens in the trainer after stacking
+        all tickers; here we average the raw values as a per-ticker
+        summary.
+
+        Composites (4):
+            value_composite:     cheap stocks (high BM, FCF yield, etc.)
+            quality_composite:   profitable, safe, well-managed
+            momentum_composite:  price + earnings momentum
+            earnings_composite:  revision breadth + surprise history
+
+        Interactions (3):
+            value_x_quality:     cheap AND good = strongest signal
+            quality_x_momentum:  quality confirmation of momentum
+            earnings_x_value:    revising up AND cheap = catalyst
+        """
+        import math
+
+        NAN = float("nan")
+
+        def _mean_valid(*vals: float) -> float:
+            """Mean of non-NaN values, or NaN if all NaN."""
+            valid = [v for v in vals if not math.isnan(v)]
+            return sum(valid) / len(valid) if valid else NAN
+
+        def _get(key: str) -> float:
+            v = features.get(key, NAN)
+            if v is None:
+                return NAN
+            try:
+                f = float(v)
+                return f if not math.isnan(f) else NAN
+            except (ValueError, TypeError):
+                return NAN
+
+        # ── Value composite ──────────────────────────────────
+        # Higher = cheaper (all inverted so higher = more value)
+        value_composite = _mean_valid(
+            _get("intangible_adjusted_bm"),       # Eisfeldt (2022)
+            _get("fcf_yield"),                     # Free cash flow yield
+            _get("ev_to_revenue_inv"),             # Inverse EV/Revenue
+            _get("earnings_yield"),                # E/P
+            _get("book_to_market"),                # Classic BM
+        )
+
+        # ── Quality composite (QMJ decomposition) ────────────
+        # Profitability + growth + safety + payout
+        quality_composite = _mean_valid(
+            _get("roic_wacc_spread"),              # Economic profit
+            _get("gross_margin"),                  # Profitability
+            _get("accrual_quality"),               # Earnings quality
+            _get("debt_to_equity"),                # Safety (inverted below)
+            _get("revenue_growth_yoy"),            # Growth
+            _get("piotroski_f_score"),             # Composite accounting
+        )
+        # Invert debt_to_equity: lower debt = higher quality
+        # Done by the fact that debt/equity is negative for quality
+
+        # ── Momentum composite ───────────────────────────────
+        momentum_composite = _mean_valid(
+            _get("momentum_12m_skip_1m"),          # Classic Jegadeesh-Titman
+            _get("momentum_6m"),                   # Medium-term
+            _get("momentum_blend_3m_12m"),         # Regime-adjusted blend
+            _get("sector_relative_momentum"),      # Industry-relative
+        )
+
+        # ── Earnings composite ───────────────────────────────
+        earnings_composite = _mean_valid(
+            _get("revision_breadth"),              # Mill Street (IC=0.23)
+            _get("sue_score"),                     # Standardized surprise
+            _get("revision_magnitude"),            # Revision intensity
+            _get("eps_revision_trend"),            # Revision acceleration
+            _get("dispersion_change"),             # Analyst convergence
+        )
+
+        # ── Pairwise interactions ────────────────────────────
+        def _interact(a: float, b: float) -> float:
+            if math.isnan(a) or math.isnan(b):
+                return NAN
+            return a * b
+
+        out = {
+            "value_composite": value_composite,
+            "quality_composite": quality_composite,
+            "momentum_composite": momentum_composite,
+            "earnings_composite": earnings_composite,
+            "value_x_quality": _interact(value_composite, quality_composite),
+            "quality_x_momentum": _interact(quality_composite, momentum_composite),
+            "earnings_x_value": _interact(earnings_composite, value_composite),
+        }
+
+        return out

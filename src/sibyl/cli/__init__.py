@@ -448,6 +448,11 @@ def train(
         "--multi-horizon",
         help="Train 63d+126d+252d ensemble (equities)",
     ),
+    quality_gate: float = typer.Option(
+        0.0,
+        "--quality-gate",
+        help="Exclude bottom N%% on quality_composite before ranking (equities, AQR: 0.20)",
+    ),
 ) -> None:
     """Train prediction models for a domain."""
     from sibyl.cli.training import train_impl
@@ -501,6 +506,7 @@ def train(
         expanding,
         causal,
         multi_horizon,
+        quality_gate,
     )
 
 

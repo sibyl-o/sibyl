@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 # Rate-limit delays (seconds between requests per API).
 _POLYGON_DELAY = 12.5  # 5 calls/min free tier
-_FMP_DELAY = 0.08  # 750 calls/min Premium tier
+_FMP_DELAY = 0.20  # 300 calls/min Starter tier
 _EDGAR_DELAY = 0.15  # 10 req/sec
 _ALPACA_DELAY = 0.3  # 200 req/min
 _FRED_DELAY = 0.5  # 120 req/min

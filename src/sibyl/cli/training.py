@@ -723,6 +723,7 @@ def _train_equities(
     expanding_window: bool = False,
     use_causal: bool = False,
     multi_horizon: bool = False,
+    quality_gate_pct: float = 0.0,
 ) -> None:
     """Train equities XGBoost model for stock outperformance prediction."""
     from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
@@ -744,6 +745,8 @@ def _train_equities(
             overrides["expanding_window"] = True
         if use_causal:
             overrides["use_causal"] = True
+        if quality_gate_pct > 0:
+            overrides["quality_gate_pct"] = quality_gate_pct
         config = EquitiesTrainerConfig.value_preset(**overrides)
     else:
         # lambdarank requires cross-sectional mode
@@ -758,6 +761,7 @@ def _train_equities(
             model_type=model_type,
             expanding_window=expanding_window,
             use_causal=use_causal,
+            quality_gate_pct=quality_gate_pct,
         )
 
     console.print("[bold green]Sibyl Train[/] -- Equities domain")
@@ -768,6 +772,7 @@ def _train_equities(
     console.print(f"  Horizon:    [cyan]{config.target_horizon_days}d[/]")
     console.print(f"  Ranker:     [cyan]{config.model_type}[/]")
     console.print(f"  Boruta:     [cyan]{config.use_boruta}[/]")
+    console.print(f"  QualGate:   [cyan]{config.quality_gate_pct:.0%}[/]")
     console.print(f"  Universe:   [cyan]{config.universe_file or 'default'}[/]")
     console.print(f"  Features:   [cyan]{config.feature_allowlist_file or 'default'}[/]")
     console.print()
@@ -858,6 +863,7 @@ def train_impl(
     expanding: bool,
     causal: bool,
     multi_horizon: bool,
+    quality_gate: float = 0.0,
 ) -> None:
     """Implementation of the 'train' command."""
     # --bayesian-test implies --bayesian
@@ -960,6 +966,7 @@ def train_impl(
             expanding_window=expanding,
             use_causal=causal,
             multi_horizon=multi_horizon,
+            quality_gate_pct=quality_gate,
         )
         if bayesian:
             _train_bayesian("equities", output_dir=output, test_mode=bayesian_test)

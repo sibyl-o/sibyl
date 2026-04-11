@@ -1068,5 +1068,286 @@
       "equities"
     ],
     "phase": "implemented"
+  },
+  "252-day-horizon-for-value-factors": {
+    "title": "252-Day Horizon for Value Factors",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 1,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Long-horizon predictability: A cautionary tale",
+        "authors": "Flint, E. & Vermaak, J.",
+        "year": "2021",
+        "url": ""
+      },
+      {
+        "title": "Quant models and downside risk",
+        "authors": "Qian, E., Hua, R. & Sorensen, E.",
+        "year": "2007",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "domains/equities/trainer.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": "Switch target from 21d to 252d horizon. Fundamental features reach max IC at 12 months. LTCG tax benefit."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-04-11T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "earnings-revisions-breadth-mill-street": {
+    "title": "Earnings Revisions Breadth (Mill Street Research)",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 1,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Earnings Revisions Breadth as Return Predictor",
+        "authors": "Mill Street Research",
+        "year": "2024",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "domains/equities/extractor.py",
+        "symbol": "_earnings_momentum_features",
+        "action": "modify",
+        "notes": "Compute (analysts_raising - analysts_lowering) / total_analysts over 100-day window. IC=0.23 per Mill Street Research."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-04-11T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "composite-factor-z-scores-aqr-qmj": {
+    "title": "Composite Factor Z-Scores (AQR QMJ Methodology)",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Quality Minus Junk",
+        "authors": "Asness, C., Frazzini, A. & Pedersen, L.",
+        "year": "2019",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "domains/equities/extractor.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": "4 composite z-scores (value, quality, momentum, earnings) + pairwise interactions instead of 300+ raw features."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-04-11T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "quality-exclusion-gate": {
+    "title": "Quality Exclusion Gate (Bottom 20% Filter)",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "low",
+    "ev_impact": "significant",
+    "papers": [
+      {
+        "title": "Quality Minus Junk",
+        "authors": "Asness, C., Frazzini, A. & Pedersen, L.",
+        "year": "2019",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "domains/equities/trainer.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": "Exclude bottom 20% quality_z before ranking. AQR: 'Avoiding worst > distinguishing good from great'."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-04-11T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "multi-horizon-blend-value-earnings": {
+    "title": "Multi-Horizon Blend (Value 252d + Earnings Catalyst 63d)",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium-high",
+    "ev_impact": "moderate",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/trainer.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": "Value backbone 252d (70%) + earnings catalyst 63d (30%)."
+      },
+      {
+        "file": "domains/equities/model.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": "Dual-model inference blending two horizon outputs."
+      }
+    ],
+    "depends_on": [
+      "252-day-horizon-for-value-factors"
+    ],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-04-11T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "tabm-ensemble-member": {
+    "title": "TabM Ensemble Member (ICLR 2025)",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "papers": [
+      {
+        "title": "TabM: Advancing Tabular Deep Learning with Parameter-Efficient Ensembling",
+        "authors": "Gorishniy, Y. et al.",
+        "year": "2025",
+        "url": ""
+      }
+    ],
+    "code_targets": [
+      {
+        "file": "domains/equities/tabm_model.py",
+        "symbol": "",
+        "action": "new",
+        "notes": "Simple tabular DL architecture (~200 lines PyTorch) for ensembling with XGBoost. CPU only (MPS counterproductive)."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-04-11T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "fmp-cash-flow-statement-features": {
+    "title": "FMP Cash Flow Statement Features",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/data/cashflow_fetcher.py",
+        "symbol": "",
+        "action": "new",
+        "notes": "New FMP endpoints: FCF conversion ratio, operating CF margin, capex intensity, working capital change."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-04-11T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
+  },
+  "uw-dark-pool-market-tide-features": {
+    "title": "UW Dark Pool + Market Tide Features (Unusual Whales)",
+    "category": "equities",
+    "status": "proposed",
+    "priority": 2,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "papers": [],
+    "code_targets": [
+      {
+        "file": "domains/equities/data/uw_fetcher.py",
+        "symbol": "",
+        "action": "modify",
+        "notes": "15 features from Unusual Whales: dark pool (7), market tide (4), greeks/congressional (4). Already wired, needs data accumulation."
+      }
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "",
+    "proposed_at": "2026-04-11T00:00:00+00:00",
+    "evaluated_at": null,
+    "implemented_at": null,
+    "implemented_in_session": null,
+    "benchmark": null
   }
 }
