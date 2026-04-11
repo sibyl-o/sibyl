@@ -270,6 +270,10 @@ class ExecutorConfig:
     cancel_timeout_seconds: float = 5.0  # Per-request cancel_order timeout
     max_pending_signals: int = 20  # Backpressure: skip signals above this
 
+    # Circuit breaker: auto-halt per-contract after N consecutive rejects
+    circuit_breaker_max_rejects: int = 5
+    circuit_breaker_cooldown_s: float = 300.0  # 5 minutes
+
 
 # ---------------------------------------------------------------------------
 # Order tracking
@@ -321,6 +325,10 @@ class TradeExecutor:
         self._rejected_count = 0
         self._total_fees_cents = 0
 
+        # Circuit breaker: per-contract consecutive reject counter
+        self._circuit_reject_counts: dict[str, int] = {}
+        self._circuit_open_until: dict[str, float] = {}  # contract → monotonic deadline
+
         # Callbacks
         self.on_fill: Callable[[Order, Signal], None] | None = None
         self.on_reject: Callable[[Order, Signal, str], None] | None = None
@@ -356,6 +364,31 @@ class TradeExecutor:
         """
         if not signals:
             return []
+
+        # Circuit breaker: skip contracts with open circuits
+        import time as _time
+
+        now = _time.monotonic()
+        filtered: list[Signal] = []
+        for sig in signals:
+            cid = sig.contract_id
+            deadline = self._circuit_open_until.get(cid, 0)
+            if now < deadline:
+                logger.info(
+                    "Circuit breaker OPEN for %s — skipping (%.0fs remaining)",
+                    cid[:20],
+                    deadline - now,
+                )
+                continue
+            elif deadline > 0:
+                # Cooldown expired — close the circuit
+                self._circuit_open_until.pop(cid, None)
+                self._circuit_reject_counts.pop(cid, None)
+            filtered.append(sig)
+
+        if not filtered:
+            return []
+        signals = filtered
 
         # Convert signals to orders (with slippage adjustment)
         orders = []
@@ -786,6 +819,8 @@ class TradeExecutor:
 
         if order.status == OrderStatus.FILLED:
             self._filled_count += 1
+            # Circuit breaker: reset reject count on fill (circuit closes)
+            self._circuit_reject_counts.pop(signal.contract_id, None)
             # Track exchange fees
             if self._cost_model is not None:
                 fill_price = order.avg_fill_price_cents or order.price_cents
@@ -812,6 +847,23 @@ class TradeExecutor:
 
         elif order.status == OrderStatus.REJECTED:
             self._rejected_count += 1
+            # Circuit breaker: track consecutive rejects per contract
+            import time as _time
+
+            cid = signal.contract_id
+            count = self._circuit_reject_counts.get(cid, 0) + 1
+            self._circuit_reject_counts[cid] = count
+            if count >= self._config.circuit_breaker_max_rejects:
+                self._circuit_open_until[cid] = (
+                    _time.monotonic() + self._config.circuit_breaker_cooldown_s
+                )
+                logger.warning(
+                    "Circuit breaker OPEN for %s: %d consecutive rejects, "
+                    "cooldown %.0fs",
+                    cid[:20],
+                    count,
+                    self._config.circuit_breaker_cooldown_s,
+                )
             tracked = self._tracked.get(order.order_id)
             reason = tracked.last_error if tracked else "unknown"
             if self.on_reject:
