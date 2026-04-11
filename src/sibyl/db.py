@@ -121,11 +121,19 @@ class SibylDatabase:
 
     @contextmanager
     def get_connection(self) -> Iterator[Any]:
-        """Borrow a connection from the pool (auto-returned on exit)."""
+        """Borrow a connection from the pool (auto-returned on exit).
+
+        Rolls back any uncommitted transaction on exit to prevent
+        dirty connections from leaking into the pool.
+        """
         conn = self._fresh_connection()
         try:
             yield conn
         finally:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
             self._return_connection(conn)
 
     @contextmanager
@@ -169,6 +177,7 @@ class SibylDatabase:
                 else:
                     raise
             except BaseException:
+                conn.rollback()
                 self._return_connection(conn)
                 raise
         return []  # pragma: no cover
@@ -202,6 +211,7 @@ class SibylDatabase:
                 else:
                     raise
             except BaseException:
+                conn.rollback()
                 self._return_connection(conn)
                 raise
         return []  # pragma: no cover
@@ -234,6 +244,7 @@ class SibylDatabase:
                 else:
                     raise
             except BaseException:
+                conn.rollback()
                 self._return_connection(conn)
                 raise
         return None  # pragma: no cover
@@ -267,6 +278,7 @@ class SibylDatabase:
                 else:
                     raise
             except BaseException:
+                conn.rollback()
                 self._return_connection(conn)
                 raise
         return None  # pragma: no cover
@@ -299,6 +311,7 @@ class SibylDatabase:
                 else:
                     raise
             except BaseException:
+                conn.rollback()
                 self._return_connection(conn)
                 raise
 
@@ -333,6 +346,7 @@ class SibylDatabase:
                 else:
                     raise
             except BaseException:
+                conn.rollback()
                 self._return_connection(conn)
                 raise
         return None  # pragma: no cover

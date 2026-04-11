@@ -160,6 +160,7 @@ class TestPgPersistence:
         mock_conn.cursor.return_value.__enter__ = lambda s: mock_cursor
         mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
         bus._publisher_conn = mock_conn
+        bus._reader_conn = mock_conn  # Notify handler reads via _reader_conn
         bus._pg_available = True
         return bus, mock_conn, mock_cursor
 

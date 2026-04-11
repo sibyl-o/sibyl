@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import logging
 import time
 from collections.abc import Iterator
@@ -449,7 +450,11 @@ class CryptoDataStore:
             else:
                 combined = new_df.sort_values("timestamp").reset_index(drop=True)
 
-            combined.to_parquet(path, index=False)
+            # Atomic write: write to temp file then rename so concurrent
+            # readers never see a partially-written parquet.
+            tmp_path = path.with_suffix(".parquet.tmp")
+            combined.to_parquet(tmp_path, index=False)
+            os.replace(str(tmp_path), str(path))
             self._update_schema_file(schema_path, combined)
         logger.info("Saved %d rows to %s", len(combined), path)
         return len(combined)
@@ -635,7 +640,9 @@ class CryptoDataStore:
             else:
                 combined = new_df.sort_values(timestamp_col).reset_index(drop=True)
 
-            combined.to_parquet(path, index=False)
+            tmp_path = path.with_suffix(".parquet.tmp")
+            combined.to_parquet(tmp_path, index=False)
+            os.replace(str(tmp_path), str(path))
             self._update_schema_file(schema_path, combined)
         logger.info("Saved %d rows to %s", len(combined), path)
         return len(combined)

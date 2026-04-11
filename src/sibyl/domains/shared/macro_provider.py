@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from pathlib import Path
 
@@ -84,17 +85,27 @@ class MacroDataProvider:
         self._ttl = ttl_seconds
         self._cache: dict[str, pd.DataFrame] | None = None
         self._cache_time: float = 0.0
+        self._lock = threading.Lock()
 
     def load(self) -> dict[str, pd.DataFrame]:
         """Load all FRED parquets, returning dict[series_id -> DataFrame].
 
-        Uses monotonic-clock TTL caching.  Thread-safe enough for the
-        single-threaded prediction pipeline.
+        Uses monotonic-clock TTL caching with double-checked locking
+        for thread safety.
         """
         now = time.monotonic()
         if self._cache is not None and (now - self._cache_time) < self._ttl:
             return self._cache
 
+        with self._lock:
+            # Re-check after acquiring lock (another thread may have loaded)
+            now = time.monotonic()
+            if self._cache is not None and (now - self._cache_time) < self._ttl:
+                return self._cache
+            return self._load_uncached()
+
+    def _load_uncached(self) -> dict[str, pd.DataFrame]:
+        """Load all FRED parquets (called under lock)."""
         macro: dict[str, pd.DataFrame] = {}
         for series_id in ALL_FRED_SERIES:
             path = self._data_dir / f"macro_{series_id}.parquet"
@@ -110,9 +121,17 @@ class MacroDataProvider:
                     df = df.rename(columns={"date": "timestamp"})
                 df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
                 if "value" not in df.columns:
-                    # Use last column as value
-                    val_col = [c for c in df.columns if c != "timestamp"][-1]
-                    df = df.rename(columns={val_col: "value"})
+                    # Explicitly find the value column — don't guess by position
+                    non_ts = [c for c in df.columns if c != "timestamp"]
+                    if len(non_ts) == 1:
+                        df = df.rename(columns={non_ts[0]: "value"})
+                    else:
+                        logger.warning(
+                            "FRED parquet %s has %d non-timestamp columns %s "
+                            "and no 'value' column — skipping",
+                            path, len(non_ts), non_ts,
+                        )
+                        continue
                 df["value"] = pd.to_numeric(df["value"], errors="coerce")
                 df = df.dropna(subset=["value"])
                 df = df.sort_values("timestamp").reset_index(drop=True)
@@ -121,7 +140,7 @@ class MacroDataProvider:
                 logger.debug("Failed to load FRED parquet %s", path, exc_info=True)
 
         self._cache = macro
-        self._cache_time = now
+        self._cache_time = time.monotonic()
         logger.debug("MacroDataProvider loaded %d/%d FRED series", len(macro), len(ALL_FRED_SERIES))
         return macro
 

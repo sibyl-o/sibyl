@@ -660,7 +660,7 @@ class RiskManager:
                 and hasattr(pos, "avg_entry_cents")
                 and pos.contract_id
                 and isinstance(pos.quantity, int)
-                and pos.quantity > 0
+                and pos.quantity != 0
             ):
                 validated.append(pos)
             else:
@@ -743,12 +743,23 @@ class RiskManager:
                 if features is not None:
                     self._run_health_check(features)
                 else:
-                    # H7: Warn when health check cache is stale but no features to refresh
-                    logger.warning(
-                        "Feature health cache stale (%.0fs > %ds) but no features "
-                        "available for refresh",
+                    # Fail-closed: stale cache with no features to refresh
+                    # must block trading — we cannot verify data pipeline health.
+                    logger.error(
+                        "Feature health cache stale (%.0fs > %ds) and no features "
+                        "available for refresh — blocking signal (fail-closed)",
                         age,
                         self.config.health_check_cache_seconds,
+                    )
+                    return RiskCheckResult(
+                        approved=False,
+                        signal=signal,
+                        reason=(
+                            f"Feature health: cache stale ({age:.0f}s) "
+                            f"and no features to refresh (fail-closed)"
+                        ),
+                        layer="feature_health",
+                        original_quantity=signal.quantity,
                     )
 
         # Evaluate result

@@ -14,13 +14,30 @@ Usage:
 
 from __future__ import annotations
 
+import fcntl
 import logging
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
+    """Acquire an exclusive file lock on *path*.lock for the duration of the block."""
+    lock_path = path.with_name(path.name + ".lock")
+    lock_fd = open(lock_path, "w")  # noqa: SIM115
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        lock_fd.close()
 
 _PRICE_COLS = ["date", "open", "high", "low", "close", "volume", "vwap"]
 _FUNDAMENTAL_COLS = [
@@ -188,19 +205,23 @@ class EquityDataStore:
         if _is_date_col:
             new_df[sort_col] = pd.to_datetime(new_df[sort_col], utc=True)
 
-        if path.exists():
-            existing = pd.read_parquet(path)
-            if _is_date_col and sort_col in existing.columns:
-                existing[sort_col] = pd.to_datetime(existing[sort_col], utc=True)
-            combined = pd.concat([existing, new_df], ignore_index=True)
-            combined = combined.drop_duplicates(subset=dedup_subset, keep="last")
-            if sort_col in combined.columns:
-                combined = combined.sort_values(sort_col).reset_index(drop=True)
-        else:
-            combined = new_df.sort_values(sort_col).reset_index(drop=True)
-
         path.parent.mkdir(parents=True, exist_ok=True)
-        combined.to_parquet(path, index=False)
+        with _file_lock(path):
+            if path.exists():
+                existing = pd.read_parquet(path)
+                if _is_date_col and sort_col in existing.columns:
+                    existing[sort_col] = pd.to_datetime(existing[sort_col], utc=True)
+                combined = pd.concat([existing, new_df], ignore_index=True)
+                combined = combined.drop_duplicates(subset=dedup_subset, keep="last")
+                if sort_col in combined.columns:
+                    combined = combined.sort_values(sort_col).reset_index(drop=True)
+            else:
+                combined = new_df.sort_values(sort_col).reset_index(drop=True)
+
+            # Atomic write: temp file then rename
+            tmp_path = path.with_suffix(".parquet.tmp")
+            combined.to_parquet(tmp_path, index=False)
+            os.replace(str(tmp_path), str(path))
         logger.info("Saved %d rows to %s", len(combined), path)
         return len(combined)
 

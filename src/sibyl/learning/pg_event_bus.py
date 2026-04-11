@@ -53,6 +53,7 @@ class PgEventBus:
 
         self._pg_available = False
         self._publisher_conn: Any = None
+        self._reader_conn: Any = None  # Dedicated connection for listener thread reads
         self._listener: _PgListener | None = None
         self._reconnect_thread: threading.Thread | None = None
         self._stop_requested = False
@@ -254,6 +255,12 @@ class PgEventBus:
             dsn = self._dsn or self._default_dsn()
             listener_conn = psycopg2.connect(dsn, password=self._password)
 
+            # Dedicated read-only connection for the listener thread's
+            # _on_notify handler.  psycopg2 connections are NOT thread-safe,
+            # so the listener must never touch _publisher_conn.
+            self._reader_conn = psycopg2.connect(dsn, password=self._password)
+            self._reader_conn.autocommit = True
+
             self._listener = _PgListener(
                 conn=listener_conn,
                 channels=["sibyl_settlement", "sibyl_cross_domain"],
@@ -273,8 +280,12 @@ class PgEventBus:
             event_type = meta.get("event_type")
             domain = meta.get("domain")
 
-            # Fetch full payload
-            with self._publisher_conn.cursor() as cur:
+            # Fetch full payload using dedicated reader connection
+            # (thread-safe: _reader_conn is only used from listener thread)
+            reader = self._reader_conn
+            if reader is None:
+                return
+            with reader.cursor() as cur:
                 cur.execute(
                     "SELECT payload, producer_id FROM sibyl_events WHERE id = %s",
                     (event_id,),
