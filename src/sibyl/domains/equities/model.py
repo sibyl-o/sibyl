@@ -280,7 +280,7 @@ class EquitiesPredictionModel(PredictionModel):
                         horizon_dirs[int(h_str)] = str(h_path)
             else:
                 # Auto-discover sibling dirs matching pattern
-                for horizon in (5, 10, 21, 42, 63, 126):
+                for horizon in (5, 10, 21, 42, 63, 126, 252):
                     candidates = [
                         parent / f"{base}_{horizon}d",
                         parent / f"{base.rsplit('_', 1)[0]}_{horizon}d",

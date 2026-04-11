@@ -509,7 +509,71 @@ class EquitiesModelTrainer:
         # Phase 2: Train optional deep learning experts
         self._train_dl_experts(X_train, y_train, feature_names)
 
+        # Multi-horizon blend: train additional horizon models as siblings
+        if cfg.multi_horizon:
+            self._train_multi_horizon_siblings(store, universe, fixed_tickers)
+
         return metrics
+
+    def _train_multi_horizon_siblings(
+        self,
+        store: Any,
+        universe: Any,
+        tickers: list[str] | None,
+    ) -> None:
+        """Train companion horizon models for ensemble blending.
+
+        When the primary model is 252d (value backbone), trains a 63d
+        model (earnings catalyst overlay) as a sibling directory.
+        The HorizonEnsemble auto-discovers these at inference time.
+        """
+        cfg = self.config
+        primary_h = cfg.target_horizon_days
+
+        # Define sibling horizons based on primary
+        if primary_h >= 252:
+            siblings = [63]   # Value backbone + earnings catalyst
+        elif primary_h >= 126:
+            siblings = [21, 252]
+        else:
+            siblings = [63, 126, 252]
+
+        base_dir = Path(cfg.output_dir)
+
+        for horizon in siblings:
+            sibling_dir = base_dir.parent / f"{base_dir.name}_{horizon}d"
+            logger.info(
+                "Multi-horizon: training %dd sibling model -> %s",
+                horizon,
+                sibling_dir,
+            )
+
+            try:
+                sibling_config = EquitiesTrainerConfig(
+                    data_dir=cfg.data_dir,
+                    output_dir=str(sibling_dir),
+                    universe_file=cfg.universe_file,
+                    feature_allowlist_file=cfg.feature_allowlist_file,
+                    mode=cfg.mode,
+                    target_horizon_days=horizon,
+                    model_type=cfg.model_type,
+                    use_boruta=cfg.use_boruta,
+                    expanding_window=cfg.expanding_window,
+                    use_causal=cfg.use_causal,
+                    quality_gate_pct=cfg.quality_gate_pct,
+                    multi_horizon=False,  # prevent recursion
+                )
+                sibling_trainer = EquitiesModelTrainer(config=sibling_config)
+                sibling_metrics = sibling_trainer.train()
+                logger.info(
+                    "Multi-horizon %dd done: Rank IC=%.4f",
+                    horizon,
+                    sibling_metrics.get("rank_ic", 0.0),
+                )
+            except Exception:
+                logger.warning(
+                    "Multi-horizon %dd training failed", horizon, exc_info=True
+                )
 
     def _build_feature_matrix(
         self,
