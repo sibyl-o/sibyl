@@ -350,14 +350,19 @@ class AlpacaClient(MarketClient):
 
         alpaca_side = _side_to_alpaca(order.side)
 
+        order_type = "limit"
+        if hasattr(order, "order_type") and order.order_type == "market":
+            order_type = "market"
+
         body: dict = {
             "symbol": order.contract_id,
             "side": alpaca_side,
-            "type": "limit",
+            "type": order_type,
             "time_in_force": "day",
-            "limit_price": str(order.price_cents / 100.0),
             "client_order_id": order.order_id,
         }
+        if order_type == "limit":
+            body["limit_price"] = str(order.price_cents / 100.0)
 
         # Alpaca uses qty as string; supports fractional shares
         body["qty"] = str(order.quantity)
@@ -407,7 +412,7 @@ class AlpacaClient(MarketClient):
         if price_cents < 1:
             price_cents = 1
 
-        qty = int(float(alpaca_order.qty)) or 1
+        qty = int(float(alpaca_order.qty))
         filled_qty = int(float(alpaca_order.filled_qty))
         avg_fill = (
             _dollars_to_cents(alpaca_order.filled_avg_price) if alpaca_order.filled_avg_price else 0
@@ -726,6 +731,7 @@ class AlpacaClient(MarketClient):
             "limit_price": str(limit_price_cents / 100.0),
             "qty": str(qty),
             "asset_class": "us_option",
+            "order_class": "simple",
         }
         if order_id:
             body["client_order_id"] = order_id

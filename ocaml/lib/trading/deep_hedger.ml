@@ -283,6 +283,14 @@ let on_tick (state : state) (ob : orderbook) (regime : Regime.regime_state optio
       else update_spot state ~spot_price:spot
     | None -> state
   in
+  (* Enforce minimum rebalance interval to prevent unbounded signal frequency *)
+  let now = Time_ns.now () in
+  let elapsed_s =
+    Time_ns.Span.to_sec (Time_ns.diff now state.last_hedge_time)
+  in
+  if Float.(elapsed_s < state.config.rebalance_interval_s)
+  then ([], state)  (* cooldown not elapsed — skip this tick *)
+  else
   match state.nn with
   | Some net -> nn_on_tick state ob net regime
   | None ->

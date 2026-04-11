@@ -68,7 +68,6 @@ let order_body (ord : order) : Yojson.Safe.t =
     ; "type", `String "limit"
     ; "time_in_force", `String "day"
     ; "limit_price", `String (sprintf "%.2f" (Float.of_int ord.price_cents /. 100.0))
-    ; "order_class", `String ""
     ; "asset_class", `String asset_class
     ]
 

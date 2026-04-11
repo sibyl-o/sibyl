@@ -130,10 +130,10 @@ class UWGreeksFetcher:
         if _valid(call_c) and _valid(put_c):
             out["uw_charm_exposure"] = call_c + put_c
 
-        # GEX z-score: compare latest to recent history
+        # GEX z-score: compare latest to recent history (exclude current)
         if len(records) >= 5:
             gex_history = []
-            for r in records[:20]:
+            for r in records[1:21]:  # exclude records[0] to avoid self-contamination
                 cg = r.get("call_gamma", NAN)
                 pg = r.get("put_gamma", NAN)
                 if _valid(cg) and _valid(pg):

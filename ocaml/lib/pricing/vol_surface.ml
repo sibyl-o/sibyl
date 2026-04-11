@@ -112,10 +112,10 @@ let fit (points : vol_point list) ~(spot : float) : params option =
     let result = minimize ~f:objective ~x0 ~max_iter:2000 () in
     let p = { a = result.(0); b = result.(1); rho = result.(2)
             ; m = result.(3); sigma = result.(4) } in
-    (* Validate: b > 0, |rho| < 1, sigma > 0, residual < 0.1 *)
+    (* Validate: b > 0, |rho| < 1, sigma > 0, residual < 0.01 *)
     let residual = objective result in
     if Float.(p.b <= 0.0) || Float.(Float.abs p.rho >= 1.0)
-       || Float.(p.sigma <= 0.0) || Float.(residual > 0.1)
+       || Float.(p.sigma <= 0.0) || Float.(residual > 0.01)
     then None
     else Some p
 
