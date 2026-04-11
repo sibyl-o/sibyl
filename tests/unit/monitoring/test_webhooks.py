@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -14,9 +12,7 @@ from sibyl.monitoring.webhooks import (
     ALL_EVENT_TYPES,
     EVENT_CIRCUIT_BREAKER,
     EVENT_KILL_SWITCH,
-    EVENT_LARGE_TRADE,
     EVENT_MODEL_DEGRADATION,
-    EVENT_SYSTEM,
     WebhookConfig,
     WebhookNotifier,
     _detect_format,
@@ -25,7 +21,6 @@ from sibyl.monitoring.webhooks import (
     _format_slack,
     format_payload,
 )
-
 
 # ============================================================
 # Configuration
@@ -124,15 +119,11 @@ class TestFormatGeneric:
 
 class TestFormatPayload:
     def test_slack_url(self):
-        payload = format_payload(
-            "https://hooks.slack.com/services/T/B/X", "system", "hi", {}
-        )
+        payload = format_payload("https://hooks.slack.com/services/T/B/X", "system", "hi", {})
         assert "text" in payload
 
     def test_discord_url(self):
-        payload = format_payload(
-            "https://discord.com/api/webhooks/123/abc", "system", "hi", {}
-        )
+        payload = format_payload("https://discord.com/api/webhooks/123/abc", "system", "hi", {})
         assert "embeds" in payload
 
     def test_generic_url(self):

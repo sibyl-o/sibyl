@@ -175,6 +175,7 @@ class TestLiveTraderVPINPriceFeed:
         mock_risk.record_api_success.return_value = None
 
         trader = LiveTrader.__new__(LiveTrader)
+        trader._audit = None
         trader._vpin_estimator = mock_vpin
         trader._price_history = mock_price_history
         trader._risk_manager = mock_risk
@@ -290,6 +291,7 @@ class TestLiveTraderVPINFeed:
         from sibyl.execution.live_trader import ExecutionAlphaContext
 
         trader = LiveTrader.__new__(LiveTrader)
+        trader._audit = None
         trader._execution_alpha = ExecutionAlphaContext()
         trader._vpin_estimator = mock_vpin
         trader._price_history = mock_price_history
@@ -334,6 +336,7 @@ class TestLiveTraderVPINFeed:
         from sibyl.execution.live_trader import ExecutionAlphaContext
 
         trader = LiveTrader.__new__(LiveTrader)
+        trader._audit = None
         trader._execution_alpha = ExecutionAlphaContext()
         trader._vpin_estimator = mock_vpin
         trader._price_history = None

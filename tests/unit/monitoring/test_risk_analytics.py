@@ -8,7 +8,6 @@ from sibyl.monitoring.risk_analytics import (
     BUILTIN_SCENARIOS,
     PortfolioRiskAnalyzer,
     RiskReport,
-    ScenarioResult,
     StressScenario,
 )
 
@@ -144,9 +143,7 @@ class TestStressTest:
 
     def test_default_shock_fallback(self, analyzer):
         positions = [{"value_cents": 10000, "domain": "unknown_domain"}]
-        scenario = [
-            StressScenario(name="Default", description="", shocks={"_default": -0.20})
-        ]
+        scenario = [StressScenario(name="Default", description="", shocks={"_default": -0.20})]
         results = analyzer.stress_test(positions, scenarios=scenario)
         assert results[0].loss_cents == 2000
 

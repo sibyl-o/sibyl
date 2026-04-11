@@ -1,3 +1,5 @@
+# mypy: disable-error-code="assignment"
+# FastAPI Depends() returns Callable but endpoint params are typed as Role.
 """Ops dashboard — lightweight FastAPI read-only view of Sibyl state.
 
 Reads JSON/JSONL checkpoints, trade logs, model registry, IPC files,
@@ -1213,7 +1215,8 @@ def create_app(project_root: Path | None = None) -> Any:
                 if eq is not None:
                     all_equity.append(int(eq))
 
-        report = risk_analyzer.daily_report(positions, all_equity or None)
+        equity_history: list[int | float] | None = all_equity or None  # type: ignore[assignment]
+        report = risk_analyzer.daily_report(positions, equity_history)
         return risk_analyzer.report_to_dict(report)
 
     # -- Database health endpoint ---------------------------------------------
