@@ -10,7 +10,7 @@ action: warn
 
 Before committing, verify these are current with the changes being committed:
 
-1. **MCP knowledge graph** — Use `mcp__memory__read_graph` to check if new classes/modules were added, paths changed, or relations altered. Update with `mcp__memory__*` tools as needed.
+1. **Serena memories** — Use `mcp__plugin_serena_serena__list_memories` to check if project context needs updating. Update with `write_memory`/`edit_memory` as needed.
 2. **Project CLAUDE.md** — Does module map, key classes, stats, or architecture need updating?
 3. **Auto-memory MEMORY.md** — Does project status, test count, or key patterns need updating?
 4. **README.md** — Do usage examples or feature descriptions need updating?

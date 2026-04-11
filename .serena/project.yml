@@ -125,17 +125,17 @@ default_modes:
 
 # initial prompt for the project. It will always be given to the LLM upon activating the project
 # (contrary to the memories, which are loaded on demand).
-initial_prompt: "Sibyl: prediction market trading system (Kalshi/Polymarket/Alpaca/Kraken/IBKR).
-  7 domains: NFL (XGBoost, PostgreSQL), Crypto (XGBoost+BS+DirichletStacker, parquet,
-  cross-exchange matching), Economics (rule-based + Bayesian, FRED), MLB (XGBoost,
-  12 sub-extractors, 151 features, PostgreSQL), NHL (XGBoost, PostgreSQL), Weather
-  (bias-corrected GFS+XGBoost, 42 features, 4-season bias, ensemble uncertainty, Open-Meteo
-  + NWS + GFS Ensemble), Equities (XGBoost+Claude LLM, Polygon/FMP/SEC EDGAR). OCaml
-  sibyl-dx derivatives engine (87 lib + 82 test files, pricing/Greeks/vol arb/market
-  making). Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto
-  v11 (31 features from 129, 87.45% acc, 0.963 AUC). Python 3.13 + OCaml, src layout,
-  636 source files, 14972 unit tests + 220 integration. Entry: src/sibyl/cli/, Factory:
-  src/sibyl/cli/factory.py."
+initial_prompt: "Sibyl: prediction market trading system. 6 exchanges: Kalshi, Polymarket,
+  Alpaca, Kraken, IBKR, Public.com (primary brokerage, SDK-wrapped, commission-free).
+  7 domains: NFL (XGBoost, PostgreSQL), Crypto (XGBoost+BetaCal, parquet), Economics
+  (rule-based + Bayesian, FRED), MLB (XGBoost, 151 features, PostgreSQL), NHL (XGBoost,
+  PostgreSQL), Weather (bias-corrected GFS+XGBoost, Open-Meteo+NWS+GFS Ensemble),
+  Equities (XGBoost+Claude LLM, Polygon/FMP/SEC EDGAR). OCaml sibyl-dx derivatives
+  engine (169 .ml files, pricing/Greeks/vol arb/market making). Production models:
+  NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v16b (53 features, 84.49% acc,
+  0.934 AUC). Also: 5 SQL schemas, 5 Stan Bayesian models (no LSP). Python 3.13 +
+  OCaml, src layout, 655 source files, ~15400 unit tests + 220 integration, ~214K src LOC.
+  Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py."
 
 # time budget (seconds) per tool call for the retrieval of additional symbol information
 # such as docstrings or parameter information.
@@ -165,7 +165,7 @@ line_ending:
 # To access ignored memory files, use the read_file tool on the raw file path.
 # Extends the list from the global configuration, merging the two lists.
 # Example: ["_archive/.*", "_episodes/.*"]
-ignored_memory_patterns: []
+ignored_memory_patterns: ["_archive/.*"]
 
 # advanced configuration option allowing to configure language server-specific options.
 # Maps the language key to the options.
