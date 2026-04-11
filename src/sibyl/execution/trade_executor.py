@@ -858,8 +858,7 @@ class TradeExecutor:
                     _time.monotonic() + self._config.circuit_breaker_cooldown_s
                 )
                 logger.warning(
-                    "Circuit breaker OPEN for %s: %d consecutive rejects, "
-                    "cooldown %.0fs",
+                    "Circuit breaker OPEN for %s: %d consecutive rejects, cooldown %.0fs",
                     cid[:20],
                     count,
                     self._config.circuit_breaker_cooldown_s,

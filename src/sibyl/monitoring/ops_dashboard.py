@@ -1008,20 +1008,24 @@ def create_app(project_root: Path | None = None) -> Any:
     from fastapi import FastAPI, Query
     from fastapi.responses import FileResponse, HTMLResponse
 
+    from sibyl.monitoring.auth import Role, require_role
+    from sibyl.monitoring.risk_analytics import PortfolioRiskAnalyzer
+
     if project_root is None:
         # Infer from package location: src/sibyl/monitoring → 3 levels up
         project_root = Path(__file__).resolve().parents[3]
 
     reader = DashboardDataReader(project_root)
+    risk_analyzer = PortfolioRiskAnalyzer()
     static_dir = Path(__file__).resolve().parent / "static"
 
     app = FastAPI(
         title="Sibyl Ops Dashboard",
         description="Read-only view of Sibyl trading system state",
-        version="0.2.0",
+        version="0.3.0",
     )
 
-    # -- Bearer token auth middleware ----------------------------------------
+    # -- Bearer token auth middleware (legacy, kept for backward compat) ------
 
     _dashboard_token = os.environ.get("SIBYL_DASHBOARD_TOKEN", "")
     _AUTH_EXEMPT_PATHS = {"/", "/health", "/openapi.json", "/docs", "/redoc"}
@@ -1069,12 +1073,17 @@ def create_app(project_root: Path | None = None) -> Any:
     async def index() -> FileResponse:
         return FileResponse(static_dir / "dashboard.html", media_type="text/html")
 
+    # -- RBAC-protected endpoints -----------------------------------------------
+    # PUBLIC: /health (above), /api/status
+    # ANALYST: all data-read endpoints
+    # ADMIN: config changes, kill switch (future)
+
     @app.get("/api/status")
-    async def api_status() -> dict[str, Any]:
+    async def api_status(_role: Role = require_role(Role.PUBLIC)) -> dict[str, Any]:
         return reader.read_status()
 
     @app.get("/api/trading")
-    async def api_trading() -> list[dict[str, Any]]:
+    async def api_trading(_role: Role = require_role(Role.ANALYST)) -> list[dict[str, Any]]:
         states = reader.read_paper_states()
         # Cross-reference with model registry for status badges
         models = reader.read_model_registry()
@@ -1098,58 +1107,114 @@ def create_app(project_root: Path | None = None) -> Any:
         return states
 
     @app.get("/api/models")
-    async def api_models() -> list[dict[str, Any]]:
+    async def api_models(_role: Role = require_role(Role.ANALYST)) -> list[dict[str, Any]]:
         return reader.read_model_registry()
 
     @app.get("/api/ipc")
-    async def api_ipc() -> dict[str, Any]:
+    async def api_ipc(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
         return reader.read_ipc_status()
 
     @app.get("/api/trades")
-    async def api_trades(limit: int = Query(200, ge=1, le=1000)) -> list[dict[str, Any]]:
+    async def api_trades(
+        limit: int = Query(200, ge=1, le=1000),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> list[dict[str, Any]]:
         return reader.read_trade_log(limit=limit)
 
     @app.get("/api/experiments")
     async def api_experiments(
         limit: int = Query(50, ge=1, le=500),
+        _role: Role = require_role(Role.ANALYST),
     ) -> list[dict[str, Any]]:
         return reader.read_experiments(limit=limit)
 
     @app.get("/api/risk")
-    async def api_risk() -> dict[str, Any]:
+    async def api_risk(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
         return reader.read_risk_state()
 
     @app.get("/api/research")
-    async def api_research() -> dict[str, Any]:
+    async def api_research(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
         return reader.read_research()
 
     @app.get("/api/equities")
-    async def api_equities() -> dict[str, Any]:
+    async def api_equities(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
         return reader.read_equities()
 
     @app.get("/api/allocation")
-    async def api_allocation() -> dict[str, Any]:
+    async def api_allocation(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
         return reader.read_allocation()
 
     @app.get("/api/execution-quality")
-    async def api_execution_quality() -> dict[str, Any]:
+    async def api_execution_quality(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
         return reader.read_execution_quality()
 
     @app.get("/api/processes")
-    async def api_processes() -> dict[str, Any]:
+    async def api_processes(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
         return reader.read_process_health()
 
     @app.get("/api/supervisor")
-    async def api_supervisor() -> dict[str, Any]:
+    async def api_supervisor(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
         return reader.read_supervisor_state()
 
     @app.get("/api/data-freshness")
-    async def api_data_freshness() -> dict[str, Any]:
+    async def api_data_freshness(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
         return reader.read_data_freshness()
 
     @app.get("/api/settlements")
-    async def api_settlements() -> dict[str, Any]:
+    async def api_settlements(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
         return reader.read_settlements()
+
+    # -- Risk report (daily analytics) ----------------------------------------
+
+    @app.get("/api/risk-report")
+    async def api_risk_report(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Daily risk analytics: VaR, stress testing, concentration."""
+        states = reader.read_paper_states()
+        models = reader.read_model_registry()
+
+        # Build deprecated set
+        deprecated: set[str] = set()
+        for m in models:
+            if m.get("status") == "deprecated":
+                mid = m.get("model_id", "")
+                ver = mid.split("_", 1)[-1] if "_" in mid else ""
+                if ver:
+                    deprecated.add(ver)
+
+        # Build position list from active paper states
+        positions: list[dict[str, Any]] = []
+        all_equity: list[int] = []
+
+        for s in states:
+            if s["version"] in deprecated:
+                continue
+            domain = s.get("domain", "unknown")
+            # Each paper state represents a strategy with open positions
+            for _cid, pos in (s.get("positions") or {}).items():
+                if isinstance(pos, dict):
+                    qty = pos.get("quantity", 0)
+                    fills = pos.get("fills_fifo", [])
+                    avg_price = fills[0][0] if fills and fills[0] else 50
+                    positions.append(
+                        {
+                            "value_cents": abs(qty) * avg_price,
+                            "domain": domain,
+                        }
+                    )
+            # Collect equity history
+            for h in s.get("pnl_history", []):
+                eq = h.get("equity_cents")
+                if eq is not None:
+                    all_equity.append(int(eq))
+
+        report = risk_analyzer.daily_report(positions, all_equity or None)
+        return risk_analyzer.report_to_dict(report)
 
     # -- Database health endpoint ---------------------------------------------
 
@@ -1158,7 +1223,7 @@ def create_app(project_root: Path | None = None) -> Any:
     _DB_HEALTH_TTL = 30.0  # seconds
 
     @app.get("/api/db-health")
-    async def api_db_health() -> dict[str, Any]:
+    async def api_db_health(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
         nonlocal _db_health_ts
         now = time.monotonic()
         if _db_health_cache and (now - _db_health_ts) < _DB_HEALTH_TTL:
@@ -1210,7 +1275,9 @@ def create_app(project_root: Path | None = None) -> Any:
     # -- Architect endpoints -------------------------------------------------
 
     @app.get("/api/architect/state")
-    async def api_architect_state() -> dict[str, Any]:
+    async def api_architect_state(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
         """Current architect daemon state from DuckDB knowledge graph."""
         try:
             from sibyl.architect.knowledge_graph import KnowledgeGraph
@@ -1231,6 +1298,7 @@ def create_app(project_root: Path | None = None) -> Any:
     @app.get("/api/architect/decisions")
     async def api_architect_decisions(
         limit: int = Query(20, ge=1, le=100),
+        _role: Role = require_role(Role.ANALYST),
     ) -> list[dict[str, Any]]:
         """Recent architect decisions from audit trail."""
         try:
@@ -1246,7 +1314,9 @@ def create_app(project_root: Path | None = None) -> Any:
             return []
 
     @app.get("/api/architect/graph")
-    async def api_architect_graph() -> dict[str, Any]:
+    async def api_architect_graph(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
         """Cross-domain correlation graph data."""
         try:
             from sibyl.architect.knowledge_graph import KnowledgeGraph

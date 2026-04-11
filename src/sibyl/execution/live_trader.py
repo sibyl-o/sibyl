@@ -173,6 +173,9 @@ class LiveTrader:
         # Heartbeat monitor (optional, set by factory or caller)
         self._heartbeat: Any = None
 
+        # Audit trail (optional, set by factory or caller)
+        self._audit: Any = None
+
         # Signal registry: maps contract_id → prediction data for settlement pairing
         self._signal_registry: dict[str, dict] = signal_registry or {}
         self._cycle_signal_contracts: set[str] = set()  # Audit C14: track signals per cycle
@@ -667,6 +670,19 @@ class LiveTrader:
         if positions is None:
             positions = await self._client.get_positions()
 
+        # Audit: market snapshot at decision time
+        if self._audit is not None:
+            try:
+                self._audit.log_market_snapshot(
+                    contract_id=contract_id,
+                    bid=md.yes_bid_cents,
+                    ask=md.yes_ask_cents,
+                    mid=md.mid_cents,
+                    volume=md.volume_24h,
+                )
+            except Exception:
+                logger.debug("Audit market snapshot failed", exc_info=True)
+
         # Use strategy selector (bandit) if available, else primary strategy
         active_strategy = self._strategy
         if self._strategy_selector is not None:
@@ -714,6 +730,18 @@ class LiveTrader:
 
         for signal in signals:
             self._signals_generated += 1
+
+            # Audit: log signal generation
+            if self._audit is not None:
+                try:
+                    self._audit.log_signal(
+                        signal,
+                        model_prob=signal.model_prob,
+                        market_price=signal.price_cents,
+                        edge_cents=signal.edge_cents,
+                    )
+                except Exception:
+                    logger.debug("Audit signal log failed", exc_info=True)
 
             # Skip arb legs whose pair failed atomic risk check
             if str(id(signal)) in _arb_blocked_ids:
@@ -765,6 +793,17 @@ class LiveTrader:
             # Risk check (includes liquidity gate via order book)
             # Reuse positions fetched above to avoid TOCTOU race
             result = self._risk_manager.check_signal(signal, positions=positions, orderbook=ob)
+
+            # Audit: log risk check result
+            if self._audit is not None:
+                try:
+                    self._audit.log_risk_check(
+                        signal,
+                        result,
+                        layer_details={"layer": result.layer, "reason": result.reason},
+                    )
+                except Exception:
+                    logger.debug("Audit risk check log failed", exc_info=True)
 
             if self._trade_logger:
                 self._trade_logger.log_signal(signal, result)
@@ -851,6 +890,14 @@ class LiveTrader:
                         )
 
                 order = await self._executor.submit_signal(result.signal)
+
+                # Audit: log order sent
+                if self._audit is not None:
+                    try:
+                        self._audit.log_order_sent(order, signal)
+                    except Exception:
+                        logger.debug("Audit order sent log failed", exc_info=True)
+
                 self._cycle_signals.append(
                     {
                         "contract_id": signal.contract_id,
@@ -985,6 +1032,13 @@ class LiveTrader:
         if self._drawdown_monitor:
             self._drawdown_monitor.record_equity(equity)
 
+        # Audit: log fill
+        if self._audit is not None:
+            try:
+                self._audit.log_order_fill(order, signal, fill_price, order.filled_quantity)
+            except Exception:
+                logger.debug("Audit order fill log failed", exc_info=True)
+
         # Log
         if self._trade_logger:
             self._trade_logger.log_fill(
@@ -1026,6 +1080,17 @@ class LiveTrader:
 
         # Handle kill switch if triggered
         if ks_event:
+            # Audit: log kill switch from fill callback
+            if self._audit is not None:
+                try:
+                    self._audit.log_kill_switch(
+                        reason=ks_event.reason,
+                        equity_cents=ks_event.equity_at_trigger_cents,
+                        trigger_value=ks_event.trigger_value,
+                    )
+                except Exception:
+                    logger.debug("Audit kill switch log failed", exc_info=True)
+
             if self._trade_logger:
                 self._trade_logger.log_kill_switch(ks_event)
             if self._alert_manager:
@@ -1252,6 +1317,19 @@ class LiveTrader:
                     pnl,
                 )
 
+                # Audit: log settlement
+                if self._audit is not None:
+                    try:
+                        sig_data_peek = self._signal_registry.get(contract_id, {})
+                        self._audit.log_settlement(
+                            contract_id=contract_id,
+                            outcome=favorable,
+                            pnl_cents=pnl,
+                            model_prob=sig_data_peek.get("model_prob"),
+                        )
+                    except Exception:
+                        logger.debug("Audit settlement log failed", exc_info=True)
+
                 # Emit settlement event with paired prediction data
                 sig_data = self._signal_registry.pop(contract_id, {})
                 if self._trade_logger:
@@ -1322,6 +1400,17 @@ class LiveTrader:
 
     async def _handle_kill_switch(self, event) -> None:
         """Handle kill switch activation: log, alert, cancel orders."""
+        # Audit: log kill switch activation
+        if self._audit is not None:
+            try:
+                self._audit.log_kill_switch(
+                    reason=event.reason,
+                    equity_cents=event.equity_at_trigger_cents,
+                    trigger_value=event.trigger_value,
+                )
+            except Exception:
+                logger.debug("Audit kill switch log failed", exc_info=True)
+
         if self._trade_logger:
             self._trade_logger.log_kill_switch(event)
         if self._alert_manager:
