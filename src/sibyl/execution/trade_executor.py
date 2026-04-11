@@ -698,11 +698,26 @@ class TradeExecutor:
                     timeout_s,
                     attempt + 1,
                 )
+                cancel_ok = False
                 try:
                     async with asyncio.timeout(self._config.cancel_timeout_seconds):
                         await self._client.cancel_order(order.order_id)
+                    cancel_ok = True
                 except Exception:
-                    logger.debug("Cancel after timeout failed", exc_info=True)
+                    logger.warning(
+                        "Cancel after timeout FAILED — order may be live at "
+                        "exchange. NOT retrying to avoid duplicate.",
+                        exc_info=True,
+                    )
+                if not cancel_ok:
+                    # Cancel failed: original order may be live. Do NOT retry.
+                    # Mark as rejected locally; reconciliation will detect
+                    # the discrepancy if the order actually filled.
+                    order.status = OrderStatus.REJECTED
+                    if tracked:
+                        tracked.last_error = "Timeout + cancel failure — possible phantom order"
+                    self._handle_result(order, signal)
+                    return order
                 if attempt < self._config.max_retries:
                     backoff = self._backoff_ms(attempt)
                     await asyncio.sleep(backoff / 1000)

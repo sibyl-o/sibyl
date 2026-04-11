@@ -181,8 +181,11 @@ class CopyTradeExecutor:
         smart_router: SmartOrderRouter | None = None,
         # Imp 8: Thompson bandit leader weighting
         leader_bandit: Any = None,
+        # Main system kill switch check (injected from RiskManager)
+        system_kill_switch_fn: Callable[[], bool] | None = None,
     ):
         self.config = config or CopyExecutorConfig()
+        self._system_kill_switch_fn = system_kill_switch_fn
         self._poly_client = polymarket_client
         self._kalshi_client = kalshi_client
         self._scorer = scorer
@@ -853,6 +856,11 @@ class CopyTradeExecutor:
             # Record for settlement tracking (Phase 3B)
             self._record_copy_trade(signal, quantity, entry_price)
             return fill_info
+
+        # Check main system kill switch before placing any orders
+        if self._system_kill_switch_fn is not None and self._system_kill_switch_fn():
+            logger.warning("Copy trade blocked: main system kill switch is active")
+            return None
 
         # Live execution
         client = self._poly_client
