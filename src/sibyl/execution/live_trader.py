@@ -170,6 +170,9 @@ class LiveTrader:
         # Execution alpha modules (all opt-in, set via factory)
         self._execution_alpha = ExecutionAlphaContext()
 
+        # Heartbeat monitor (optional, set by factory or caller)
+        self._heartbeat: Any = None
+
         # Signal registry: maps contract_id → prediction data for settlement pairing
         self._signal_registry: dict[str, dict] = signal_registry or {}
         self._cycle_signal_contracts: set[str] = set()  # Audit C14: track signals per cycle
@@ -565,6 +568,11 @@ class LiveTrader:
             self._strategy.update_bankroll(equity)
             if self._drawdown_monitor:
                 self._drawdown_monitor.record_equity(equity)
+
+        # Heartbeat: signal that the trading loop is alive
+        if self._heartbeat is not None:
+            self._heartbeat.pulse()
+            self._heartbeat.check_kill_switch(self._risk_manager)
 
         # Zero-signal detection
         if not self._cycle_signals:
