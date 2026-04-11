@@ -1562,9 +1562,9 @@ class EquitiesModelTrainer:
                             seq_length=1,
                             static_dim=1,
                             temporal_dim=n_feat,
-                            n_epochs=50,
-                            batch_size=32,
-                            patience=5,
+                            n_epochs=20,
+                            batch_size=512,
+                            patience=3,
                         )
                     )
                     import numpy as np

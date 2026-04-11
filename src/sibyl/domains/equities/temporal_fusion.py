@@ -277,10 +277,9 @@ class EquitiesTFTModel:
     def __init__(self, config: EquitiesTFTConfig | None = None) -> None:
         _check_torch()
         self._config = config or EquitiesTFTConfig()
-        # Use MPS on Apple Silicon, CUDA on NVIDIA, fallback to CPU
-        from sibyl.learning.device import get_device
-
-        self._device = get_device()
+        # Force CPU — MPS kernel-launch overhead is 10-100x slower for
+        # small batches (batch_size<=512, seq_length=1). See post-mortem.
+        self._device = torch.device("cpu")
         self._net = _TemporalFusionNetwork(
             static_dim=self._config.static_dim,
             temporal_dim=self._config.temporal_dim,
@@ -354,10 +353,10 @@ class EquitiesTFTModel:
         for epoch in range(cfg.n_epochs):
             # --- Training ---
             self._net.train()
-            epoch_loss = 0.0
+            epoch_loss_acc = torch.tensor(0.0, device=dev)
             n_batches = 0
 
-            indices = torch.randperm(n_train)
+            indices = torch.randperm(n_train, device=dev)
             for start in range(0, n_train, cfg.batch_size):
                 idx = indices[start : start + cfg.batch_size]
                 sb, tb, yb = s_train[idx], t_train[idx], y_train[idx]
@@ -368,10 +367,10 @@ class EquitiesTFTModel:
                 loss.backward()
                 optimizer.step()
 
-                epoch_loss += loss.item()
+                epoch_loss_acc += loss.detach()  # stay on-device, no sync
                 n_batches += 1
 
-            avg_train = epoch_loss / max(n_batches, 1)
+            avg_train = float(epoch_loss_acc.item()) / max(n_batches, 1)  # 1 sync/epoch
             history["train_loss"].append(avg_train)
 
             # --- Validation ---
