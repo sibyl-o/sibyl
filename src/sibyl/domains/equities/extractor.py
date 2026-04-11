@@ -100,6 +100,7 @@ class EquitiesFeatureExtractor:
         uw_greeks_signals: dict[str, float] | None = None,
         uw_volatility_signals: dict[str, float] | None = None,
         uw_shorts_signals: dict[str, float] | None = None,
+        fmp_value_signals: dict[str, float] | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -368,6 +369,24 @@ class EquitiesFeatureExtractor:
                 features[key] = uw_market_tide_signals.get(key, float("nan"))
         else:
             for key in _UW_TIDE_KEYS:
+                features[key] = float("nan")
+
+        # FMP value signals (25)
+        _FMP_VALUE_KEYS = (
+            "fmp_dcf_value", "fmp_dcf_upside", "fmp_dcf_margin_of_safety",
+            "fmp_ev_current", "fmp_ev_change_1y", "fmp_ev_to_mcap",
+            "fmp_div_yield", "fmp_div_growth_3y", "fmp_div_payout_consistency", "fmp_div_years",
+            "fmp_gross_margin_ttm", "fmp_net_margin_ttm", "fmp_roe_ttm", "fmp_roa_ttm",
+            "fmp_fcf_yield_ttm", "fmp_ev_to_ebitda_ttm", "fmp_net_debt_to_ebitda_ttm",
+            "fmp_owner_earnings", "fmp_maintenance_capex_ratio",
+            "fmp_overall_score", "fmp_dcf_score", "fmp_roe_score", "fmp_roa_score",
+            "fmp_de_score", "fmp_pe_score",
+        )
+        if fmp_value_signals is not None:
+            for key in _FMP_VALUE_KEYS:
+                features[key] = fmp_value_signals.get(key, float("nan"))
+        else:
+            for key in _FMP_VALUE_KEYS:
                 features[key] = float("nan")
 
         # UW insider signals (7)

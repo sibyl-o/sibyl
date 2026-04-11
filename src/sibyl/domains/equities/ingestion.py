@@ -66,6 +66,7 @@ VALID_SOURCES = frozenset(
         "grades",
         "growth",
         # Tier 3
+        "fmp_value",
         "cash_flow",
         "options",
         "transcripts",
@@ -333,7 +334,7 @@ class EquityIngestion:
 
             _t0 = _time.monotonic()
             _step = 0
-            _total_steps = 28
+            _total_steps = 29
 
             def _log_progress(name: str) -> None:
                 nonlocal _step
@@ -383,6 +384,8 @@ class EquityIngestion:
             _log_progress("growth")
             counts.update(await self._ingest_cash_flow(ticker_list))
             _log_progress("cash_flow")
+            counts.update(await self._ingest_fmp_value(ticker_list))
+            _log_progress("fmp_value")
             counts.update(await self._ingest_financial_scores(ticker_list))
             _log_progress("financial_scores")
             counts.update(await self._ingest_macro())
@@ -424,6 +427,7 @@ class EquityIngestion:
                 "grades": lambda: self._ingest_grades(ticker_list),
                 "growth": lambda: self._ingest_growth(ticker_list),
                 "cash_flow": lambda: self._ingest_cash_flow(ticker_list),
+                "fmp_value": lambda: self._ingest_fmp_value(ticker_list),
                 "financial_scores": lambda: self._ingest_financial_scores(ticker_list),
                 "macro": lambda: self._ingest_macro(),
                 "dark_pool": lambda: self._ingest_dark_pool(ticker_list),
@@ -1255,6 +1259,36 @@ class EquityIngestion:
             await fetcher.close()
 
         return {"cash_flow": total}
+
+    async def _ingest_fmp_value(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch DCF, EV, dividends, TTM ratios, owner earnings, ratings from FMP."""
+        from sibyl.domains.equities.data.fmp_value_fetcher import FMPValueFetcher
+
+        fetcher = FMPValueFetcher()
+        total = 0
+
+        try:
+            for i, ticker in enumerate(tickers):
+                try:
+                    data = await fetcher.fetch(ticker)
+                    if data:
+                        signals = FMPValueFetcher.compute_signals(data)
+                        df = pd.DataFrame([{
+                            "date": pd.Timestamp.now().strftime("%Y-%m-%d"),
+                            **signals,
+                        }])
+                        total += self._store.save_fmp_value(ticker, df)
+                    if (i + 1) % 50 == 0:
+                        logger.info("fmp_value [%d/%d]", i + 1, len(tickers))
+                except Exception:
+                    logger.debug("fmp_value failed for %s", ticker, exc_info=True)
+        finally:
+            await fetcher.close()
+
+        return {"fmp_value": total}
 
     async def _ingest_financial_scores(
         self,

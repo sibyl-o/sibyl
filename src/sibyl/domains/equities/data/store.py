@@ -175,6 +175,13 @@ _CASH_FLOW_COLS = [
     "share_repurchase",
     "debt_repayment",
 ]
+_FMP_VALUE_COLS = ["date", "fmp_dcf_value", "fmp_dcf_upside", "fmp_dcf_margin_of_safety",
+    "fmp_ev_current", "fmp_ev_change_1y", "fmp_ev_to_mcap",
+    "fmp_div_yield", "fmp_div_growth_3y", "fmp_div_payout_consistency", "fmp_div_years",
+    "fmp_gross_margin_ttm", "fmp_net_margin_ttm", "fmp_roe_ttm", "fmp_roa_ttm", "fmp_fcf_yield_ttm",
+    "fmp_ev_to_ebitda_ttm", "fmp_net_debt_to_ebitda_ttm",
+    "fmp_owner_earnings", "fmp_maintenance_capex_ratio",
+    "fmp_overall_score", "fmp_dcf_score", "fmp_roe_score", "fmp_roa_score", "fmp_de_score", "fmp_pe_score"]
 _UW_INSIDER_COLS = ["date", "uw_insider_net_buys", "uw_insider_buy_value",
     "uw_insider_sell_value", "uw_insider_buy_ratio", "uw_insider_officer_buys",
     "uw_insider_cluster_flag", "uw_insider_conviction"]
@@ -854,6 +861,17 @@ class EquityDataStore:
             end,
         )
 
+    # ── FMP Value ─────────────────────────────────────────
+
+    def _fmp_value_path(self, ticker: str) -> Path:
+        return self._dir / "fmp_value" / f"{ticker.upper()}.parquet"
+
+    def save_fmp_value(self, ticker: str, df: pd.DataFrame) -> int:
+        return self._save_df(self._fmp_value_path(ticker), df)
+
+    def load_fmp_value(self, ticker: str, start=None, end=None) -> pd.DataFrame:
+        return self._load_df(self._fmp_value_path(ticker), _FMP_VALUE_COLS, start, end)
+
     # ── UW Insider ────────────────────────────────────────
 
     def _uw_insider_path(self, ticker: str) -> Path:
@@ -938,6 +956,7 @@ class EquityDataStore:
             "uw_flow": self._uw_flow_path,
             "uw_congressional": self._uw_congressional_path,
             "uw_market_tide": lambda _t: self._uw_market_tide_path(),
+            "fmp_value": self._fmp_value_path,
             "uw_insider": self._uw_insider_path,
             "uw_greeks": self._uw_greeks_path,
             "uw_volatility": self._uw_volatility_path,
