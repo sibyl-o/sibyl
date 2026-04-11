@@ -38,9 +38,13 @@ from sibyl.ipc.message import (
     ArbQueue,
     ContractEdge,
     EdgeQueue,
+    GreeksRequest,
+    GreeksResponse,
     HaltState,
     Heartbeat,
     MLSignal,
+    OrderRequest,
+    OrderResponse,
     PositionLedger,
     RegimeIPC,
     SignalQueue,
@@ -48,7 +52,11 @@ from sibyl.ipc.message import (
     VolRegimeIPC,
     arb_queue_from_json,
     edge_queue_from_json,
+    greeks_request_from_json,
+    greeks_response_from_json,
     halt_state_from_json,
+    order_request_from_json,
+    order_response_from_json,
     position_ledger_from_json,
     regime_ipc_from_json,
     to_json,
@@ -368,3 +376,48 @@ class DXBridge:
         if data is None:
             return None
         return arb_queue_from_json(data)
+
+    # ── Order proxy (OCaml writes, Python reads + executes) ──
+
+    def read_order_request(self) -> OrderRequest | None:
+        """Read options order request from OCaml. None if no file."""
+        data = self._read_json("order_request.json")
+        if data is None:
+            return None
+        return order_request_from_json(data)
+
+    def write_order_response(self, response: OrderResponse) -> None:
+        """Write execution result back to OCaml."""
+        self._atomic_write("order_response.json", to_json(response) + "\n")
+        logger.info(
+            "IPC order response: req=%s status=%s",
+            response.request_id,
+            response.status,
+        )
+
+    def clear_order_request(self) -> None:
+        """Remove consumed order request file."""
+        try:
+            self._path("order_request.json").unlink()
+        except FileNotFoundError:
+            pass
+
+    # ── Greeks service (Python writes request, OCaml responds) ──
+
+    def write_greeks_request(self, request: GreeksRequest) -> None:
+        """Write Greeks computation request for OCaml."""
+        self._atomic_write("greeks_request.json", to_json(request) + "\n")
+
+    def read_greeks_response(self) -> GreeksResponse | None:
+        """Read Greeks response from OCaml. None if not yet computed."""
+        data = self._read_json("greeks_response.json")
+        if data is None:
+            return None
+        return greeks_response_from_json(data)
+
+    def clear_greeks_response(self) -> None:
+        """Remove consumed Greeks response."""
+        try:
+            self._path("greeks_response.json").unlink()
+        except FileNotFoundError:
+            pass

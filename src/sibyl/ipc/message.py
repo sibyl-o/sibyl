@@ -184,6 +184,65 @@ class VolArbIPC:
     updated_at: str  # ISO 8601 UTC
 
 
+# ── Order proxy (OCaml writes request, Python reads + executes) ─
+
+
+@dataclass(frozen=True, slots=True)
+class OrderLeg:
+    """Single leg of a multi-leg options order."""
+
+    symbol: str  # OCC symbol (e.g. "AAPL260620C00200000")
+    side: str  # "BUY" / "SELL"
+    quantity: int
+    limit_price_cents: int
+
+
+@dataclass(frozen=True, slots=True)
+class OrderRequest:
+    """Options order request from OCaml → Python proxy."""
+
+    request_id: str  # unique ID for request/response matching
+    underlying: str  # e.g. "AAPL"
+    strategy: str  # "covered_call" | "csp" | "vrp" | "iron_condor" | "protective_put"
+    order_type: str  # "limit" | "market"
+    legs: list[OrderLeg]  # 1 leg = single, 2+ = multi-leg
+    created_at: str  # ISO 8601 UTC
+
+
+@dataclass(frozen=True, slots=True)
+class OrderResponse:
+    """Execution result from Python proxy → OCaml."""
+
+    request_id: str
+    status: str  # "filled" | "partial" | "rejected" | "error"
+    order_id: str  # exchange order ID
+    fill_price_cents: int
+    filled_quantity: int
+    error_message: str
+    responded_at: str  # ISO 8601 UTC
+
+
+@dataclass(frozen=True, slots=True)
+class GreeksRequest:
+    """Greeks computation request from Python → OCaml."""
+
+    request_id: str
+    underlying: str
+    spot_price_cents: int
+    contracts: list[dict]  # [{symbol, strike, expiry, option_type}]
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class GreeksResponse:
+    """Greeks computation response from OCaml → Python."""
+
+    request_id: str
+    greeks: list[dict]  # [{symbol, delta, gamma, vega, theta, rho, iv}]
+    svi_params: dict | None  # SVI surface params if fitted
+    responded_at: str
+
+
 # ── Serialization helpers ─────────────────────────────────────
 
 
@@ -272,4 +331,51 @@ def arb_queue_from_json(data: dict) -> ArbQueue:
         opportunities=opps,
         updated_at=data["updated_at"],
         scan_cycle=data["scan_cycle"],
+    )
+
+
+def order_request_from_json(data: dict) -> OrderRequest:
+    """Parse order_request JSON dict from OCaml."""
+    legs = [OrderLeg(**leg) for leg in data.get("legs", [])]
+    return OrderRequest(
+        request_id=data["request_id"],
+        underlying=data["underlying"],
+        strategy=data["strategy"],
+        order_type=data["order_type"],
+        legs=legs,
+        created_at=data["created_at"],
+    )
+
+
+def order_response_from_json(data: dict) -> OrderResponse:
+    """Parse order_response JSON dict."""
+    return OrderResponse(
+        request_id=data["request_id"],
+        status=data["status"],
+        order_id=data.get("order_id", ""),
+        fill_price_cents=data.get("fill_price_cents", 0),
+        filled_quantity=data.get("filled_quantity", 0),
+        error_message=data.get("error_message", ""),
+        responded_at=data["responded_at"],
+    )
+
+
+def greeks_request_from_json(data: dict) -> GreeksRequest:
+    """Parse greeks_request JSON dict from Python."""
+    return GreeksRequest(
+        request_id=data["request_id"],
+        underlying=data["underlying"],
+        spot_price_cents=data["spot_price_cents"],
+        contracts=data.get("contracts", []),
+        created_at=data["created_at"],
+    )
+
+
+def greeks_response_from_json(data: dict) -> GreeksResponse:
+    """Parse greeks_response JSON dict from OCaml."""
+    return GreeksResponse(
+        request_id=data["request_id"],
+        greeks=data.get("greeks", []),
+        svi_params=data.get("svi_params"),
+        responded_at=data["responded_at"],
     )

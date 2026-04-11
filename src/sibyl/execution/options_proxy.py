@@ -1,0 +1,288 @@
+"""Options order proxy — reads OCaml order requests via IPC, executes on Public.com/Alpaca.
+
+This is the bridge that enables OCaml-first execution through Python exchanges.
+OCaml handles all pricing, risk, and strategy logic, then writes order requests
+to IPC.  This proxy reads them, executes via the appropriate exchange client,
+and writes the response back for OCaml to consume.
+
+Architecture:
+    OCaml (pricing + risk) → order_request.json → OptionsOrderProxy → Public.com/Alpaca
+                           ← order_response.json ←
+
+Usage:
+    proxy = OptionsOrderProxy(exchange="public")
+    await proxy.run()  # runs forever, polling IPC
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import UTC, datetime
+
+from sibyl.ipc.bridge import DXBridge
+from sibyl.ipc.message import OrderRequest, OrderResponse, to_json
+
+logger = logging.getLogger(__name__)
+
+
+class OptionsOrderProxy:
+    """Poll IPC for OCaml order requests, execute on exchange, write response."""
+
+    def __init__(
+        self,
+        exchange: str = "alpaca",
+        *,
+        dry_run: bool = True,
+        poll_interval: float = 0.5,
+        ipc_base_dir: str = "",
+    ) -> None:
+        self._exchange_name = exchange
+        self._dry_run = dry_run
+        self._poll_interval = poll_interval
+        self._bridge = DXBridge(ipc_base_dir) if ipc_base_dir else DXBridge()
+        self._client = None
+        self._running = False
+        self._orders_executed = 0
+
+    async def _ensure_client(self):
+        """Lazy-initialize the exchange client."""
+        if self._client is not None:
+            return self._client
+
+        if self._exchange_name == "public":
+            from sibyl.exchanges.public.client import PublicClient
+            self._client = PublicClient.from_env()
+        elif self._exchange_name == "alpaca":
+            from sibyl.exchanges.alpaca.client import AlpacaClient
+            self._client = await AlpacaClient.create()
+        else:
+            raise ValueError(f"Unsupported exchange: {self._exchange_name}")
+
+        logger.info("Options proxy initialized with %s client", self._exchange_name)
+        return self._client
+
+    async def run(self) -> None:
+        """Main poll loop — read order requests, execute, write responses."""
+        self._running = True
+        logger.info(
+            "Options order proxy started (exchange=%s, dry_run=%s)",
+            self._exchange_name,
+            self._dry_run,
+        )
+
+        while self._running:
+            try:
+                request = self._bridge.read_order_request()
+                if request is not None:
+                    logger.info(
+                        "Order request: id=%s strategy=%s underlying=%s legs=%d",
+                        request.request_id,
+                        request.strategy,
+                        request.underlying,
+                        len(request.legs),
+                    )
+                    response = await self._execute(request)
+                    self._bridge.write_order_response(response)
+                    self._bridge.clear_order_request()
+                    self._orders_executed += 1
+            except Exception:
+                logger.error("Order proxy error", exc_info=True)
+
+            await asyncio.sleep(self._poll_interval)
+
+    def stop(self) -> None:
+        """Signal the proxy to stop."""
+        self._running = False
+
+    async def _execute(self, req: OrderRequest) -> OrderResponse:
+        """Execute an order request and return the response."""
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+        if self._dry_run:
+            logger.info(
+                "DRY RUN: would execute %s %s (%d legs)",
+                req.strategy,
+                req.underlying,
+                len(req.legs),
+            )
+            for leg in req.legs:
+                logger.info(
+                    "  leg: %s %s %d @ %d cents",
+                    leg.side,
+                    leg.symbol,
+                    leg.quantity,
+                    leg.limit_price_cents,
+                )
+            return OrderResponse(
+                request_id=req.request_id,
+                status="filled",  # simulate fill in dry run
+                order_id=f"dry-{req.request_id}",
+                fill_price_cents=req.legs[0].limit_price_cents if req.legs else 0,
+                filled_quantity=req.legs[0].quantity if req.legs else 0,
+                error_message="",
+                responded_at=now,
+            )
+
+        try:
+            client = await self._ensure_client()
+
+            if len(req.legs) > 1:
+                return await self._execute_multileg(client, req, now)
+            elif len(req.legs) == 1:
+                return await self._execute_single(client, req, now)
+            else:
+                return OrderResponse(
+                    request_id=req.request_id,
+                    status="rejected",
+                    order_id="",
+                    fill_price_cents=0,
+                    filled_quantity=0,
+                    error_message="No legs in order request",
+                    responded_at=now,
+                )
+        except Exception as exc:
+            logger.error("Order execution failed: %s", exc, exc_info=True)
+            return OrderResponse(
+                request_id=req.request_id,
+                status="error",
+                order_id="",
+                fill_price_cents=0,
+                filled_quantity=0,
+                error_message=str(exc)[:200],
+                responded_at=now,
+            )
+
+    async def _execute_single(self, client, req: OrderRequest, now: str) -> OrderResponse:
+        """Execute a single-leg options order."""
+        leg = req.legs[0]
+
+        if self._exchange_name == "alpaca":
+            from sibyl.markets.base import Side
+            side = Side.BUY if leg.side == "BUY" else Side.SELL
+            order = await client.place_options_order(
+                symbol=leg.symbol,
+                side=side,
+                qty=leg.quantity,
+                limit_price_cents=leg.limit_price_cents,
+                order_id=req.request_id,
+            )
+            return OrderResponse(
+                request_id=req.request_id,
+                status="filled" if order.status.name == "FILLED" else "partial",
+                order_id=order.exchange_order_id or order.order_id,
+                fill_price_cents=order.price_cents,
+                filled_quantity=order.quantity,
+                error_message="",
+                responded_at=now,
+            )
+
+        elif self._exchange_name == "public":
+            # Public.com uses SDK order placement
+            order = await client.place_order(
+                symbol=leg.symbol,
+                side="buy" if leg.side == "BUY" else "sell",
+                quantity=leg.quantity,
+                order_type="limit",
+                limit_price=leg.limit_price_cents / 100.0,
+            )
+            return OrderResponse(
+                request_id=req.request_id,
+                status="filled",
+                order_id=str(getattr(order, "id", req.request_id)),
+                fill_price_cents=leg.limit_price_cents,
+                filled_quantity=leg.quantity,
+                error_message="",
+                responded_at=now,
+            )
+
+        return OrderResponse(
+            request_id=req.request_id,
+            status="error",
+            order_id="",
+            fill_price_cents=0,
+            filled_quantity=0,
+            error_message=f"Unknown exchange: {self._exchange_name}",
+            responded_at=now,
+        )
+
+    async def _execute_multileg(self, client, req: OrderRequest, now: str) -> OrderResponse:
+        """Execute a multi-leg options order (spreads, straddles, etc.)."""
+        if self._exchange_name != "public":
+            # Alpaca doesn't support multi-leg — execute legs sequentially
+            logger.warning("Multi-leg on %s: executing legs sequentially", self._exchange_name)
+            for leg in req.legs:
+                single_req = OrderRequest(
+                    request_id=f"{req.request_id}-{leg.symbol}",
+                    underlying=req.underlying,
+                    strategy=req.strategy,
+                    order_type=req.order_type,
+                    legs=[leg],
+                    created_at=req.created_at,
+                )
+                await self._execute_single(client, single_req, now)
+            return OrderResponse(
+                request_id=req.request_id,
+                status="filled",
+                order_id=req.request_id,
+                fill_price_cents=0,
+                filled_quantity=req.legs[0].quantity,
+                error_message="sequential execution (no multi-leg support)",
+                responded_at=now,
+            )
+
+        # Public.com multi-leg order
+        try:
+            from publicdotcom import MultilegOrderRequest, OrderLeg as PubLeg
+
+            pub_legs = []
+            for leg in req.legs:
+                pub_legs.append(PubLeg(
+                    symbol=leg.symbol,
+                    side="buy" if leg.side == "BUY" else "sell",
+                    quantity=leg.quantity,
+                ))
+
+            # Net debit/credit from leg prices
+            net_price = sum(
+                (leg.limit_price_cents if leg.side == "BUY" else -leg.limit_price_cents)
+                for leg in req.legs
+            )
+
+            ml_request = MultilegOrderRequest(
+                legs=pub_legs,
+                order_type="limit",
+                limit_price=abs(net_price) / 100.0,
+                time_in_force="day",
+            )
+
+            result = await client.place_multileg_order(ml_request)
+            return OrderResponse(
+                request_id=req.request_id,
+                status="filled",
+                order_id=str(result) if result else req.request_id,
+                fill_price_cents=abs(net_price),
+                filled_quantity=req.legs[0].quantity,
+                error_message="",
+                responded_at=now,
+            )
+        except ImportError:
+            return OrderResponse(
+                request_id=req.request_id,
+                status="error",
+                order_id="",
+                fill_price_cents=0,
+                filled_quantity=0,
+                error_message="publicdotcom SDK not installed",
+                responded_at=now,
+            )
+        except Exception as exc:
+            return OrderResponse(
+                request_id=req.request_id,
+                status="error",
+                order_id="",
+                fill_price_cents=0,
+                filled_quantity=0,
+                error_message=str(exc)[:200],
+                responded_at=now,
+            )
