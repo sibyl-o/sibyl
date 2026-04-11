@@ -1372,16 +1372,16 @@ class CryptoModelTrainer:
                 try:
                     from sibyl.learning.neural_regime import NeuralRegimeTrainer
 
-                    regime_labels = self._compute_regime_labels(samples)
-                    if regime_labels is not None and len(regime_labels) == len(samples):
+                    regime_labels = self._compute_regime_labels(train_df)
+                    if regime_labels is not None and len(regime_labels) == len(train_df):
                         nr_trainer = NeuralRegimeTrainer()
-                        if "ret_1d" in samples.columns:
-                            returns = samples["ret_1d"].values
+                        if "ret_1d" in train_df.columns:
+                            returns = train_df["ret_1d"].values
                         else:
-                            returns = np.diff(np.log(np.clip(samples["close"].values, 1e-10, None)))
+                            returns = np.diff(np.log(np.clip(train_df["close"].values, 1e-10, None)))
                             returns = np.concatenate([[0.0], returns])
-                        if "rolling_vol_7d" in samples.columns:
-                            rolling_vol = samples["rolling_vol_7d"].values
+                        if "rolling_vol_7d" in train_df.columns:
+                            rolling_vol = train_df["rolling_vol_7d"].values
                         else:
                             rolling_vol = np.array(
                                 [
@@ -1389,8 +1389,8 @@ class CryptoModelTrainer:
                                     for i in range(len(returns))
                                 ]
                             )
-                        if "volume" in samples.columns:
-                            log_volume = np.log1p(samples["volume"].values)
+                        if "volume" in train_df.columns:
+                            log_volume = np.log1p(train_df["volume"].values)
                         else:
                             log_volume = np.zeros(len(returns))
 
@@ -1625,8 +1625,8 @@ class CryptoModelTrainer:
                         config=fc_cfg,
                     )
                     fincast.fit(
-                        X=samples[pruned_features].values.astype(np.float32),
-                        y=samples["label"].values.astype(np.float32),
+                        X=train_df[pruned_features].values.astype(np.float32),
+                        y=train_df["label"].values.astype(np.float32),
                     )
                     fincast_dir = str(self._output_dir / "fincast")
                     fincast.save(fincast_dir)

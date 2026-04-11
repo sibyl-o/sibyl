@@ -245,13 +245,16 @@ class ConditionalAutoencoder:
             self._char_net.train()
             self._factor_net.train()
 
-            # Shuffle time periods
-            perm = np.random.permutation(T)
+            # Sequential batching — DO NOT shuffle time periods.
+            # Gu-Kelly-Xiu (2021) requires chronological batches because
+            # the FactorNetwork extracts factors from the contemporaneous
+            # cross-section of returns. Shuffling pairs characteristics[t]
+            # with returns[t'] where t != t', violating temporal causality.
             epoch_loss = 0.0
             n_batches = 0
 
             for start in range(0, T, self.config.batch_size):
-                batch_idx = perm[start : start + self.config.batch_size]
+                batch_idx = list(range(start, min(start + self.config.batch_size, T)))
                 batch_chars = torch.from_numpy(characteristics[batch_idx]).to(
                     self._device
                 )  # (B, N, P)

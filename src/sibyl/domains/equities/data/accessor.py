@@ -37,8 +37,13 @@ class DataAccessor:
             return pd.DataFrame()
 
         if date_col not in df.columns:
-            logger.warning("DataAccessor: date_col '%s' not in DataFrame", date_col)
-            return df  # pass through if no date column
+            logger.warning(
+                "DataAccessor: date_col '%s' not in DataFrame (columns: %s) "
+                "— returning empty DataFrame (fail-closed)",
+                date_col,
+                list(df.columns),
+            )
+            return pd.DataFrame()  # Fail-closed: don't leak unfiltered data
 
         # Normalize as_of for string comparison (date columns)
         as_of_date = as_of.date() if isinstance(as_of, datetime) else as_of

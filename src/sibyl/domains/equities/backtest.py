@@ -371,6 +371,7 @@ class EquityBacktester:
             holdings_history=holdings_history,
             start_date=start_date,
             end_date=end_date,
+            rebalance_frequency_days=cfg.rebalance_frequency_days,
         )
 
         logger.info(
@@ -573,6 +574,7 @@ class EquityBacktester:
         holdings_history: list[dict],
         start_date: pd.Timestamp,
         end_date: pd.Timestamp,
+        rebalance_frequency_days: int = 30,
     ) -> BacktestResult:
         """Compute performance metrics from backtest results."""
         total_return = (final_capital / initial_capital) - 1.0 if initial_capital > 0 else 0.0
@@ -588,7 +590,7 @@ class EquityBacktester:
         if len(daily_returns) > 1:
             returns_arr = np.array(daily_returns)
             period_vol = float(np.std(returns_arr, ddof=1))
-            periods_per_year = 365.25 / 30.0  # ~12 monthly periods
+            periods_per_year = 365.25 / rebalance_frequency_days
             annualized_vol = period_vol * np.sqrt(periods_per_year)
             risk_free_rate = 0.04  # Approximate 2024-2026 T-bill rate
             excess_return = annualized_return - risk_free_rate
@@ -620,7 +622,9 @@ class EquityBacktester:
             # Approximate benchmark period return as total / n_periods
             bench_period_return = benchmark_return / max(len(daily_returns), 1)
             excess_returns = returns_arr - bench_period_return
-            tracking_error = float(np.std(excess_returns, ddof=1)) * np.sqrt(365.25 / 30.0)
+            tracking_error = float(np.std(excess_returns, ddof=1)) * np.sqrt(
+                365.25 / rebalance_frequency_days
+            )
             hit_rate = float(np.mean(excess_returns > 0))
             if tracking_error > 0:
                 information_ratio = annualized_excess / tracking_error

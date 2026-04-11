@@ -1173,27 +1173,33 @@ class EquitiesModelTrainer:
                 f"{val_start.date()} and {test_start.date()}"
             )
 
-        # 3-way split of val: 60% for early stopping, 40% for calibration
-        val_dates = X_val.index.get_level_values("date").sort_values()
-        val_es_cutoff = int(len(val_dates) * 0.6)
+        # 3-way split of val: 60% for early stopping, 40% for calibration.
+        # Use UNIQUE dates (not row count) so the cutoff is temporal, not
+        # inflated by the number of tickers per date.
+        val_dates_all = X_val.index.get_level_values("date").sort_values()
+        unique_val_dates = val_dates_all.unique().sort_values()
+        n_unique = len(unique_val_dates)
+        val_es_date_idx = int(n_unique * 0.6)
 
-        if val_es_cutoff == 0 or val_es_cutoff >= len(val_dates):
+        if val_es_date_idx == 0 or val_es_date_idx >= n_unique:
             logger.warning(
-                "Insufficient val data for 3-way split (%d samples), "
+                "Insufficient val data for 3-way split (%d unique dates), "
                 "using full val for both ES and calibration",
-                len(X_val),
+                n_unique,
             )
             X_val_es, y_val_es = X_val, y_val
             X_val_cal, y_val_cal = X_val, y_val
         else:
-            # Sort by date, split temporally
+            # Sort by date, split temporally using the unique date cutoff
             val_sorted = X_val.sort_index(level="date")
             val_target_sorted = y_val.loc[val_sorted.index]
 
-            X_val_es = val_sorted.iloc[:val_es_cutoff]
-            y_val_es = val_target_sorted.iloc[:val_es_cutoff]
-            X_val_cal = val_sorted.iloc[val_es_cutoff:]
-            y_val_cal = val_target_sorted.iloc[val_es_cutoff:]
+            es_cutoff_date = unique_val_dates[val_es_date_idx]
+            es_mask = val_sorted.index.get_level_values("date") <= es_cutoff_date
+            X_val_es = val_sorted[es_mask]
+            y_val_es = val_target_sorted[es_mask]
+            X_val_cal = val_sorted[~es_mask]
+            y_val_cal = val_target_sorted[~es_mask]
 
             logger.info(
                 "Val split: %d val_es (60%%), %d val_cal (40%%)",

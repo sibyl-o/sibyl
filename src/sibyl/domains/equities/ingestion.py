@@ -94,6 +94,8 @@ _FRED_SERIES = [
     "ICSA",  # Initial jobless claims (weekly)
     "UNRATE",  # Unemployment rate (monthly)
     "CPIAUCSL",  # CPI index (monthly)
+    "T10YIE",  # 10Y breakeven inflation rate
+    "DFF",  # Effective federal funds rate
 ]
 
 

@@ -127,6 +127,22 @@ class EquitiesFeatureExtractor:
         """
         features = self._empty_features()
 
+        # Defense-in-depth: filter ALL price DataFrames to as_of BEFORE
+        # dispatching to any sub-method.  This prevents the class of bug
+        # that killed equities_v1 — individual sub-methods forgetting to
+        # apply their own PIT filter.
+        if as_of is not None:
+            from sibyl.domains.equities.data.accessor import DataAccessor
+
+            if prices is not None and "date" in prices.columns:
+                prices = DataAccessor.filter_before(prices, as_of, "date")
+            if spy_prices is not None and "date" in spy_prices.columns:
+                spy_prices = DataAccessor.filter_before(spy_prices, as_of, "date")
+            if sector_etf_prices is not None and "date" in sector_etf_prices.columns:
+                sector_etf_prices = DataAccessor.filter_before(
+                    sector_etf_prices, as_of, "date",
+                )
+
         features.update(self._technical_features(prices, as_of))
         features.update(
             self._cross_sectional_alpha_features(
