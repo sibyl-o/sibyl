@@ -26,14 +26,17 @@
 | FC-3 | `risk/position_limits.py:488` | `reduced=signal.quantity != signal.quantity` (always False) | Expiry concentration reductions invisible to monitoring | Claude, Gemini, OpenAI |
 | FC-4 | `domains/crypto/copy_trade_executor.py:109` | `abs(pnl) >= limit` triggers kill switch on profits too | Copy trader halts on profitable days | Claude |
 
-### Data Leakage / Look-Ahead Bias (4)
+### Data Leakage / Look-Ahead Bias (7)
 
 | ID | File | Issue | Impact | Confirmed By |
 |----|------|-------|--------|--------------|
-| DL-1 | `domains/equities/model.py:485` | `as_of` parameter not enforced (defaults to None) | Catastrophic look-ahead bias in backtesting | Gemini |
-| DL-2 | `domains/equities/model.py:513-525` | Sector medians may include target stock's own data | Cross-sectional data leakage inflates backtest metrics | Gemini |
-| DL-3 | `domains/crypto/trainer.py:~1628` | FinCastExpert trained on full dataset, not train fold | Validation metrics optimistically inflated | Claude |
-| DL-4 | `domains/equities/data/accessor.py:52-55` | Naive as_of datetime forcibly localized as UTC | Subtle look-ahead bias if caller passes local time | Claude |
+| DL-1 | `domains/equities/extractor.py:131-136` | **32+ features see future prices** — `_cross_sectional_alpha_features` (14 features) and `_qlib_features` (18 features) receive raw unfiltered prices with NO as_of guard | **Same bug that killed equities v1.** All training/backtesting corrupted. | Claude (100% confidence) |
+| DL-2 | `domains/equities/conditional_autoencoder.py:249` | Time-period shuffle pairs characteristics[t] with returns[t'] — breaks Gu-Kelly-Xiu temporal causality | Factor extraction contaminated by non-contemporaneous returns | Claude (95% confidence) |
+| DL-3 | `domains/equities/model.py:485` | `as_of` parameter not enforced (defaults to None) | Catastrophic look-ahead bias in backtesting | Gemini |
+| DL-4 | `domains/equities/model.py:513-525` | Sector medians may include target stock's own data | Cross-sectional data leakage inflates backtest metrics | Gemini |
+| DL-5 | `domains/crypto/trainer.py:~1628` | FinCastExpert trained on full dataset, not train fold | Validation metrics optimistically inflated | Claude |
+| DL-6 | `domains/equities/data/accessor.py:52-55` | Naive as_of datetime forcibly localized as UTC | Subtle look-ahead bias if caller passes local time | Claude |
+| DL-7 | `domains/equities/data/accessor.py:41` | DataAccessor returns full DataFrame on schema mismatch | PIT guard fails open — silently defeats data leakage barrier | Claude (90% confidence) |
 
 ### Infrastructure / Thread Safety (4)
 
@@ -83,10 +86,18 @@
 - H-C7: Backtest uses different architecture than production (stacker enabled, lower n_estimators)
 - H-C8: BAW American pricer result discarded (returns European probability)
 
-### Equities Model (3)
+### Equities Domain (11)
 - H-E1: Regressor output clipping [0.01, 0.99] distorts distribution pre-calibration
 - H-E2: Bayesian expert may double-count macro features with ML model
 - H-E3: macro_features may contain forward-looking data (release lags, revisions)
+- H-E4: FRED series missing T10YIE and DFF — interest rate features permanently NaN
+- H-E5: val_es_cutoff uses row count not unique dates — ES window near-empty for 460 tickers
+- H-E6: Backtest Sharpe annualization hardcodes monthly (quarterly Sharpe understated ~30%)
+- H-E7: LLM analyst budget records 1/3 of actual cost ($0.15 vs $0.45 per analysis)
+- H-E8: Quality filter bypassed when FMP quality data missing (endpoints dead)
+- H-E9: Bayesian portfolio 0.1 scale factor disconnected from NIW posterior
+- H-E10: Ownership signals as_of defaults to data max (look-ahead in training)
+- H-E11: Correlation regime detector updated 460x per date with identical value
 
 ### Data Layer (10)
 - H-D1: Crypto store load() reads without file lock (partial parquet read during write)
@@ -156,16 +167,16 @@
 | Category | CRITICAL | HIGH | MEDIUM | LOW | Total |
 |----------|----------|------|--------|-----|-------|
 | Financial Correctness | 4 | 0 | 0 | 0 | 4 |
-| Data Leakage | 4 | 3 | 0 | 0 | 7 |
+| Data Leakage | 7 | 4 | 0 | 0 | 11 |
 | Thread Safety | 4 | 5 | 2 | 0 | 11 |
 | Exchange Integration | 4 | 3 | 1 | 0 | 8 |
 | Risk Manager | 0 | 5 | 3 | 0 | 8 |
 | Crypto Domain | 3 | 8 | 8 | 5 | 24 |
 | Data Layer | 5 | 10 | 9 | 3 | 27 |
-| Equities Model | 2 | 3 | 3 | 0 | 8 |
-| **TOTAL** | **16** | **33** | **24** | **8** | **81** |
+| Equities Domain | 3 | 8 | 8 | 0 | 19 |
+| **TOTAL** | **19** | **41** | **32** | **8** | **100** |
 
-Note: Equities domain agent review still pending — final count will be higher.
+Equities domain review completed — see audit_2026_04_10_equities_domain.md for full details.
 
 ---
 

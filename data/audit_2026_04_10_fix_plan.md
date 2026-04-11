@@ -117,16 +117,62 @@ These fix data corruption and leakage issues that affect model training quality.
 
 These fix issues that invalidate model metrics and could explain inflated accuracy.
 
-### Fix 2.1: Enforce as_of in Equities [DL-1]
-**File:** `src/sibyl/domains/equities/model.py`
-**Change:** Make `as_of` required in backtest mode. If `context.get("as_of")` is None and a `backtest_mode` flag is set, raise `ValueError`.
-**Also check:** What does the extractor do when `as_of=None`? If it defaults to now(), that's the root cause.
-**Risk:** Medium — may break callers that don't pass as_of.
+### Fix 2.1: PIT Filter for Cross-Sectional Alpha Features [DL-1, CRITICAL-E1]
+**File:** `src/sibyl/domains/equities/extractor.py`
+**Change:** Add `as_of` parameter to `_cross_sectional_alpha_features()` and apply `DataAccessor.filter_before(prices, as_of, "date")` at the top. Pass `as_of` from call site at line 132.
+**Impact:** Fixes 14 features seeing future data.
+**Risk:** Low — additive change.
 
-### Fix 2.2: Leave-One-Out Sector Medians [DL-2]
+### Fix 2.2: PIT Filter for Qlib Features [DL-1, CRITICAL-E2]
+**File:** `src/sibyl/domains/equities/extractor.py`
+**Change:** Add `as_of` parameter to `_qlib_features()`, apply PIT filter, pass `as_of` at line 163.
+**Impact:** Fixes 18 additional features seeing future data.
+**Risk:** Low — additive change.
+
+### Fix 2.3: Defense-in-Depth PIT Filtering [DL-1]
+**File:** `src/sibyl/domains/equities/extractor.py`
+**Change:** In `extract()`, filter `prices` BEFORE dispatching to ANY sub-method:
+```python
+if as_of is not None and prices is not None:
+    prices = DataAccessor.filter_before(prices, as_of, "date")
+```
+This prevents the pattern where some methods remember to filter and others don't.
+**Risk:** Low — defense-in-depth.
+
+### Fix 2.4: Conditional Autoencoder Remove Time Shuffle [CRITICAL-E3]
+**File:** `src/sibyl/domains/equities/conditional_autoencoder.py`
+**Change:** Remove `perm = np.random.permutation(T)`. Batch sequentially.
+**Risk:** Low — removes incorrect shuffling.
+
+### Fix 2.5: DataAccessor Fail-Closed on Missing Column [HIGH-E1]
+**File:** `src/sibyl/domains/equities/data/accessor.py`
+**Change:** Line 41: Return `pd.DataFrame()` instead of `return df` when date column is missing.
+**Risk:** Medium — may surface hidden schema issues.
+
+### Fix 2.6: Add Missing FRED Series [HIGH-E2]
+**File:** `src/sibyl/domains/equities/ingestion.py`
+**Change:** Add `"T10YIE"` and `"DFF"` to `_FRED_SERIES`.
+**Risk:** None.
+
+### Fix 2.7: Enforce as_of in Equities Model [DL-3]
+**File:** `src/sibyl/domains/equities/model.py`
+**Change:** Make `as_of` required in backtest mode. Raise `ValueError` if not provided.
+**Risk:** Medium — may break callers.
+
+### Fix 2.8: Leave-One-Out Sector Medians [DL-4]
 **File:** `src/sibyl/domains/equities/trainer.py` + `model.py`
-**Change:** During training, compute sector medians excluding the target stock. At inference, current implementation is correct (using market-wide cross-section).
+**Change:** During training, compute sector medians excluding the target stock.
 **Risk:** Medium — requires trainer modification and retraining.
+
+### Fix 2.9: Trainer val_es_cutoff Fix [HIGH-E5]
+**File:** `src/sibyl/domains/equities/trainer.py`
+**Change:** Use `val_dates.unique()` then compute 60% of unique dates, not rows.
+**Risk:** Low.
+
+### Fix 2.10: Backtest Sharpe Annualization [HIGH-E6]
+**File:** `src/sibyl/domains/equities/backtest.py`
+**Change:** Use `365.25 / self._config.rebalance_frequency_days` instead of hardcoded `365.25 / 30.0`.
+**Risk:** None.
 
 ### Fix 2.3: FinCastExpert/NeuralRegime Training Leak [DL-3]
 **File:** `src/sibyl/domains/crypto/trainer.py`
@@ -292,9 +338,9 @@ Phase 5 (Operations)    ← Independent, lowest priority
 |-------|--------|--------|----------|
 | Phase 0 | 7 fixes | 2-3 hours | **IMMEDIATE** |
 | Phase 1 | 9 fixes | 1-2 days | **HIGH** |
-| Phase 2 | 7 fixes | 2-3 days | **HIGH** |
+| Phase 2 | 13 fixes (incl. equities PIT) | 3-4 days | **CRITICAL** |
 | Phase 3 | 4 fixes | 1-2 days | **HIGH** |
 | Phase 4 | 6 fixes | 1-2 days | MEDIUM |
 | Phase 5 | 10 fixes | 3-5 days | MEDIUM |
 | Phase 6 | 3 retrains | 1-2 days | After 1-3 |
-| **Total** | **46 fixes** | **~10-15 days** | — |
+| **Total** | **52 fixes** | **~12-18 days** | — |
