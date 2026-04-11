@@ -67,9 +67,9 @@ class EquitiesTrainerConfig:
     multi_horizon: bool = False  # train 63d+126d+252d ensemble
 
     # Deep learning expert toggles (Phase 2 alpha recovery plan)
-    use_tft: bool = False           # Temporal Fusion Transformer expert
-    use_autoencoder: bool = False   # Conditional autoencoder (Gu-Kelly-Xiu 2021)
-    use_factor_timing: bool = False # Factor timing macro overlay
+    use_tft: bool = False  # Temporal Fusion Transformer expert
+    use_autoencoder: bool = False  # Conditional autoencoder (Gu-Kelly-Xiu 2021)
+    use_factor_timing: bool = False  # Factor timing macro overlay
 
     n_estimators: int = 500
     early_stopping_rounds: int = 50
@@ -1555,14 +1555,16 @@ class EquitiesModelTrainer:
                     # Config dimensions must match actual inputs:
                     # static_dim=1 (dummy zeros), temporal_dim=n_features, seq_length=1
                     n_feat = len(feature_names)
-                    tft = EquitiesTFTModel(config=EquitiesTFTConfig(
-                        seq_length=1,
-                        static_dim=1,
-                        temporal_dim=n_feat,
-                        n_epochs=50,
-                        batch_size=32,
-                        patience=5,
-                    ))
+                    tft = EquitiesTFTModel(
+                        config=EquitiesTFTConfig(
+                            seq_length=1,
+                            static_dim=1,
+                            temporal_dim=n_feat,
+                            n_epochs=50,
+                            batch_size=32,
+                            patience=5,
+                        )
+                    )
                     import numpy as np
 
                     X_arr = np.nan_to_num(np.asarray(X_train, dtype=np.float32), nan=0.0)

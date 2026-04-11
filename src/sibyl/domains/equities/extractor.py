@@ -140,7 +140,9 @@ class EquitiesFeatureExtractor:
                 spy_prices = DataAccessor.filter_before(spy_prices, as_of, "date")
             if sector_etf_prices is not None and "date" in sector_etf_prices.columns:
                 sector_etf_prices = DataAccessor.filter_before(
-                    sector_etf_prices, as_of, "date",
+                    sector_etf_prices,
+                    as_of,
+                    "date",
                 )
 
         features.update(self._technical_features(prices, as_of))
@@ -195,7 +197,10 @@ class EquitiesFeatureExtractor:
         features.update(self._earnings_quality_features(fundamentals, fundamentals_history))
         features.update(
             self._capital_allocation_features(
-                fundamentals, fundamentals_history, macro, as_of=as_of,
+                fundamentals,
+                fundamentals_history,
+                macro,
+                as_of=as_of,
             )
         )
 
@@ -1057,14 +1062,12 @@ class EquitiesFeatureExtractor:
                                 beta = cov[0, 1] / mkt_var
                                 residuals = stock_rets - beta * market_rets
                                 out["idio_vol_1m"] = float(
-                                    np.std(residuals, ddof=1)
-                                    * np.sqrt(_TRADING_DAYS_PER_YEAR)
+                                    np.std(residuals, ddof=1) * np.sqrt(_TRADING_DAYS_PER_YEAR)
                                 )
                 if np.isnan(out["idio_vol_1m"]):
                     # Fallback: total vol if no SPY data
                     out["idio_vol_1m"] = float(
-                        np.std(stock_rets, ddof=1)
-                        * np.sqrt(_TRADING_DAYS_PER_YEAR)
+                        np.std(stock_rets, ddof=1) * np.sqrt(_TRADING_DAYS_PER_YEAR)
                     )
 
             # --- Amihud (2002) illiquidity ratio ---
@@ -1142,7 +1145,9 @@ class EquitiesFeatureExtractor:
     # ================================================================== #
 
     def _fundamental_features(
-        self, fundamentals: dict | None, as_of: datetime | None = None,
+        self,
+        fundamentals: dict | None,
+        as_of: datetime | None = None,
     ) -> dict[str, float]:
         """Extract fundamental ratios from FMP data."""
         keys = [
@@ -1370,6 +1375,7 @@ class EquitiesFeatureExtractor:
                 "llm_valuation_attractiveness": "valuation_attractiveness",
                 "llm_overall_conviction": "overall_conviction",
             }
+
             # C4: llm_analysis may be dict (from plugin) or object. Handle both.
             def _llm_get(key: str, default=None):
                 if isinstance(llm_analysis, dict):
@@ -2191,9 +2197,8 @@ class EquitiesFeatureExtractor:
             # CapEx to Depreciation: abs(CapEx) / D&A
             # C11: was margin_expansion (completely unrelated metric)
             capex = fundamentals.get("capital_expenditures") or fundamentals.get("capex")
-            depreciation = (
-                fundamentals.get("depreciation_amortization")
-                or fundamentals.get("depreciation")
+            depreciation = fundamentals.get("depreciation_amortization") or fundamentals.get(
+                "depreciation"
             )
             if capex is not None and depreciation is not None and float(depreciation) > 0:
                 out["capex_to_depreciation"] = abs(float(capex)) / float(depreciation)
@@ -3031,11 +3036,11 @@ class EquitiesFeatureExtractor:
         # Approximate normalization: center and scale by typical range for each metric.
         _QMJ_NORM: dict[str, tuple[float, float]] = {
             # (center, scale) — approximate cross-sectional medians and MADs
-            "gross_margin": (0.35, 0.20),    # typical 15%-55%
-            "roic": (0.10, 0.08),            # typical 2%-18%
-            "roe": (0.12, 0.10),             # typical 2%-22%
-            "fcf_yield": (0.04, 0.03),       # typical 1%-7%
-            "current_ratio": (1.5, 0.8),     # typical 0.7-2.3
+            "gross_margin": (0.35, 0.20),  # typical 15%-55%
+            "roic": (0.10, 0.08),  # typical 2%-18%
+            "roe": (0.12, 0.10),  # typical 2%-22%
+            "fcf_yield": (0.04, 0.03),  # typical 1%-7%
+            "current_ratio": (1.5, 0.8),  # typical 0.7-2.3
         }
         qmj_components = []
         for key, weight in [

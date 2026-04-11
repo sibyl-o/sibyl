@@ -103,9 +103,7 @@ class TestGet:
         client._limiter.handle_response = AsyncMock(return_value=False)
 
         await client.get("/stock/AAPL/flow", params={"limit": "100"})
-        client._client.get.assert_called_once_with(
-            "/stock/AAPL/flow", params={"limit": "100"}
-        )
+        client._client.get.assert_called_once_with("/stock/AAPL/flow", params={"limit": "100"})
 
     @pytest.mark.asyncio
     async def test_get_returns_empty_without_key(self, client_no_key):
@@ -129,9 +127,7 @@ class TestGet:
 
     @pytest.mark.asyncio
     async def test_get_returns_empty_on_timeout(self, client):
-        client._client.get = AsyncMock(
-            side_effect=httpx.TimeoutException("timed out")
-        )
+        client._client.get = AsyncMock(side_effect=httpx.TimeoutException("timed out"))
         client._limiter.acquire = AsyncMock()
 
         result = await client.get("/darkpool/AAPL")
@@ -139,9 +135,7 @@ class TestGet:
 
     @pytest.mark.asyncio
     async def test_get_returns_empty_on_connect_error(self, client):
-        client._client.get = AsyncMock(
-            side_effect=httpx.ConnectError("connection refused")
-        )
+        client._client.get = AsyncMock(side_effect=httpx.ConnectError("connection refused"))
         client._limiter.acquire = AsyncMock()
 
         result = await client.get("/darkpool/AAPL")
@@ -171,9 +165,7 @@ class TestGet:
     async def test_get_retries_on_network_error_then_succeeds(self, client):
         mock_resp = _mock_response(200, {"data": "ok"})
 
-        client._client.get = AsyncMock(
-            side_effect=[httpx.ConnectError("fail"), mock_resp]
-        )
+        client._client.get = AsyncMock(side_effect=[httpx.ConnectError("fail"), mock_resp])
         client._limiter.acquire = AsyncMock()
         client._limiter.handle_response = AsyncMock(return_value=False)
 
@@ -182,9 +174,7 @@ class TestGet:
 
     @pytest.mark.asyncio
     async def test_get_returns_empty_after_max_retries(self, client):
-        client._client.get = AsyncMock(
-            side_effect=httpx.ConnectError("persistent failure")
-        )
+        client._client.get = AsyncMock(side_effect=httpx.ConnectError("persistent failure"))
         client._limiter.acquire = AsyncMock()
 
         result = await client.get("/test")

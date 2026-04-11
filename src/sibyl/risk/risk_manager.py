@@ -291,7 +291,11 @@ class RiskManager:
         # Fail-closed is intentional: a broken risk layer must block, not pass.
         with self._lock:
             return self._check_signal_unlocked(
-                signal, features, positions, orderbook, audit_mode=audit_mode,
+                signal,
+                features,
+                positions,
+                orderbook,
+                audit_mode=audit_mode,
             )
 
     def _check_signal_unlocked(

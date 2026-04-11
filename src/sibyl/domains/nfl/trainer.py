@@ -365,8 +365,10 @@ class NFLModelTrainer:
         else:
             # Create a sortable key from season*100+week
             val_sort_key = (
-                games_indexed["season"] * 100 + games_indexed["week"]
-            ).reindex(X_val.index).sort_values()
+                (games_indexed["season"] * 100 + games_indexed["week"])
+                .reindex(X_val.index)
+                .sort_values()
+            )
         val_eval_cutoff = int(len(val_sort_key) * 0.6)
 
         if val_eval_cutoff == 0 or val_eval_cutoff >= len(val_sort_key):

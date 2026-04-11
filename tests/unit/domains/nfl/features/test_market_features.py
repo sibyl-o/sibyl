@@ -87,10 +87,18 @@ class TestMarketFeatureExtractor:
         # Missing data returns NaN so the model can distinguish
         # "no movement" from "no data available"
         for key in [
-            "spread_movement", "total_movement", "spread_movement_pct",
-            "movement_direction", "sharp_indicator", "reverse_line_move",
-            "consensus_spread", "spread_dispersion", "total_dispersion",
-            "books_count", "opening_consensus", "closing_vs_opening_consensus",
+            "spread_movement",
+            "total_movement",
+            "spread_movement_pct",
+            "movement_direction",
+            "sharp_indicator",
+            "reverse_line_move",
+            "consensus_spread",
+            "spread_dispersion",
+            "total_dispersion",
+            "books_count",
+            "opening_consensus",
+            "closing_vs_opening_consensus",
         ]:
             assert math.isnan(features[key]), f"Expected NaN for {key}, got {features[key]}"
 

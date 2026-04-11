@@ -66,6 +66,7 @@ def _parse_epoch(ts: Any) -> int:
             return 0
     return 0
 
+
 POLYMARKET_DATA_API = "https://data-api.polymarket.com"
 POLYMARKET_GAMMA_API = "https://gamma-api.polymarket.com"
 

@@ -154,9 +154,7 @@ def _make_sdk_order(**overrides) -> SdkOrder:
     """Build a minimal SDK Order for testing."""
     defaults = {
         "order_id": "abc-def-123",
-        "instrument": OrderInstrument(
-            symbol="AAPL", type=SdkInstrumentType.EQUITY
-        ),
+        "instrument": OrderInstrument(symbol="AAPL", type=SdkInstrumentType.EQUITY),
         "type": SdkOrderType.LIMIT,
         "side": SdkOrderSide.BUY,
         "status": SdkOrderStatus.NEW,
@@ -243,30 +241,22 @@ class TestSdkPositionToSibyl:
         assert pos.domain == "equities"
 
     def test_fractional_position_filtered(self):
-        pos = sdk_position_to_sibyl(
-            _make_portfolio_position(quantity="0.5")
-        )
+        pos = sdk_position_to_sibyl(_make_portfolio_position(quantity="0.5"))
         assert pos is None
 
     def test_no_cost_basis(self):
-        pos = sdk_position_to_sibyl(
-            _make_portfolio_position(costBasis=None)
-        )
+        pos = sdk_position_to_sibyl(_make_portfolio_position(costBasis=None))
         assert pos is not None
         assert pos.avg_entry_cents == 0
 
     def test_short_position_returned_with_sell(self):
-        pos = sdk_position_to_sibyl(
-            _make_portfolio_position(quantity="-5")
-        )
+        pos = sdk_position_to_sibyl(_make_portfolio_position(quantity="-5"))
         assert pos is not None
         assert pos.side == Side.SELL
         assert pos.quantity == 5
 
     def test_fractional_short_position_filtered(self):
-        pos = sdk_position_to_sibyl(
-            _make_portfolio_position(quantity="-0.5")
-        )
+        pos = sdk_position_to_sibyl(_make_portfolio_position(quantity="-0.5"))
         assert pos is None
 
 
@@ -278,9 +268,7 @@ class TestSdkPositionToSibyl:
 def _make_quote(**overrides) -> SdkQuote:
     """Build a minimal SDK Quote for testing."""
     defaults = {
-        "instrument": OrderInstrument(
-            symbol="AAPL", type=SdkInstrumentType.EQUITY
-        ),
+        "instrument": OrderInstrument(symbol="AAPL", type=SdkInstrumentType.EQUITY),
         "outcome": QuoteOutcome.SUCCESS,
         "last": Decimal("150.00"),
         "bid": Decimal("149.90"),
@@ -368,16 +356,22 @@ class TestBuildOrderRequest:
 
     def test_core_session_default(self):
         order = Order(
-            order_id="x", contract_id="AAPL", side=Side.BUY,
-            price_cents=15000, quantity=1,
+            order_id="x",
+            contract_id="AAPL",
+            side=Side.BUY,
+            price_cents=15000,
+            quantity=1,
         )
         request = build_order_request(order)
         assert request.equity_market_session.value == "CORE"
 
     def test_extended_session(self):
         order = Order(
-            order_id="x", contract_id="AAPL", side=Side.BUY,
-            price_cents=15000, quantity=1,
+            order_id="x",
+            contract_id="AAPL",
+            side=Side.BUY,
+            price_cents=15000,
+            quantity=1,
         )
         request = build_order_request(order, extended_hours=True)
         assert request.equity_market_session.value == "EXTENDED"

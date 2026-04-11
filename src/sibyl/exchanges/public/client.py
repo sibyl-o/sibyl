@@ -125,14 +125,16 @@ if TYPE_CHECKING:
     from public_api_sdk.models.async_new_order import AsyncNewOrder
 
 # Terminal states — orders in these states should not be cancelled.
-_TERMINAL_STATUSES = frozenset({
-    SdkOrderStatus.FILLED,
-    SdkOrderStatus.CANCELLED,
-    SdkOrderStatus.QUEUED_CANCELLED,
-    SdkOrderStatus.REJECTED,
-    SdkOrderStatus.EXPIRED,
-    SdkOrderStatus.REPLACED,
-})
+_TERMINAL_STATUSES = frozenset(
+    {
+        SdkOrderStatus.FILLED,
+        SdkOrderStatus.CANCELLED,
+        SdkOrderStatus.QUEUED_CANCELLED,
+        SdkOrderStatus.REJECTED,
+        SdkOrderStatus.EXPIRED,
+        SdkOrderStatus.REPLACED,
+    }
+)
 
 logger = logging.getLogger(__name__)
 
@@ -204,9 +206,7 @@ class PublicClient(MarketClient):
     # MarketClient ABC — 9 abstract methods
     # ==================================================================
 
-    async def place_order(
-        self, order: Order, *, extended_hours: bool = False
-    ) -> Order:
+    async def place_order(self, order: Order, *, extended_hours: bool = False) -> Order:
         """Submit a limit order to Public.com.
 
         Generates a UUID4 for the SDK's deduplication key. The order placement
@@ -276,9 +276,7 @@ class PublicClient(MarketClient):
     async def get_orderbook(self, contract_id: str) -> OrderBook:
         """Get a single-level order book from the NBBO quote."""
         sdk = await self._client()
-        instrument = OrderInstrument(
-            symbol=contract_id, type=SdkInstrumentType.EQUITY
-        )
+        instrument = OrderInstrument(symbol=contract_id, type=SdkInstrumentType.EQUITY)
         quotes = await self._call_sdk(sdk.get_quotes([instrument]))
         if not quotes:
             raise ContractNotFoundError(f"No quote for {contract_id}")
@@ -287,9 +285,7 @@ class PublicClient(MarketClient):
     async def get_market_data(self, contract_id: str) -> MarketData:
         """Get latest market data snapshot from a quote."""
         sdk = await self._client()
-        instrument = OrderInstrument(
-            symbol=contract_id, type=SdkInstrumentType.EQUITY
-        )
+        instrument = OrderInstrument(symbol=contract_id, type=SdkInstrumentType.EQUITY)
         quotes = await self._call_sdk(sdk.get_quotes([instrument]))
         if not quotes:
             raise ContractNotFoundError(f"No quote for {contract_id}")
@@ -298,9 +294,7 @@ class PublicClient(MarketClient):
     async def get_contract(self, contract_id: str) -> Contract:
         """Get instrument metadata as a Sibyl Contract."""
         sdk = await self._client()
-        instrument = await self._call_sdk(
-            sdk.get_instrument(contract_id, SdkInstrumentType.EQUITY)
-        )
+        instrument = await self._call_sdk(sdk.get_instrument(contract_id, SdkInstrumentType.EQUITY))
         return sdk_instrument_to_contract(
             contract_id,
             instrument.instrument.type if instrument.instrument else SdkInstrumentType.EQUITY,
@@ -367,9 +361,7 @@ class PublicClient(MarketClient):
                 await self._call_sdk(sdk.cancel_order(sdk_order.order_id))
                 cancelled += 1
             except MarketError:
-                logger.warning(
-                    "Failed to cancel order %s", sdk_order.order_id
-                )
+                logger.warning("Failed to cancel order %s", sdk_order.order_id)
         return cancelled
 
     # ==================================================================
@@ -390,23 +382,23 @@ class PublicClient(MarketClient):
     ) -> HistoryResponsePage:
         """Get paginated account transaction history."""
         sdk = await self._client()
-        request = HistoryRequest(
-            start=start,
-            end=end,
-            page_size=page_size,
-            next_token=next_token,
-        ) if any(v is not None for v in (start, end, page_size, next_token)) else None
+        request = (
+            HistoryRequest(
+                start=start,
+                end=end,
+                page_size=page_size,
+                next_token=next_token,
+            )
+            if any(v is not None for v in (start, end, page_size, next_token))
+            else None
+        )
         return await self._call_sdk(sdk.get_history(request))
 
-    async def get_options_chain(
-        self, underlying: str, expiration_date: str
-    ) -> OptionChainResponse:
+    async def get_options_chain(self, underlying: str, expiration_date: str) -> OptionChainResponse:
         """Get the full options chain for an underlying symbol and expiration."""
         sdk = await self._client()
         request = OptionChainRequest(
-            instrument=OrderInstrument(
-                symbol=underlying, type=SdkInstrumentType.EQUITY
-            ),
+            instrument=OrderInstrument(symbol=underlying, type=SdkInstrumentType.EQUITY),
             expiration_date=expiration_date,
         )
         return await self._call_sdk(sdk.get_option_chain(request))
@@ -415,9 +407,7 @@ class PublicClient(MarketClient):
         """Get available option expiration dates for a symbol."""
         sdk = await self._client()
         request = OptionExpirationsRequest(
-            instrument=OrderInstrument(
-                symbol=symbol, type=SdkInstrumentType.EQUITY
-            ),
+            instrument=OrderInstrument(symbol=symbol, type=SdkInstrumentType.EQUITY),
         )
         resp = await self._call_sdk(sdk.get_option_expirations(request))
         return resp.expirations or []
@@ -428,44 +418,32 @@ class PublicClient(MarketClient):
         resp = await self._call_sdk(sdk.get_option_greeks(osi_symbols))
         return resp.greeks or []
 
-    async def perform_preflight(
-        self, request: PreflightRequest
-    ) -> PreflightResponse:
+    async def perform_preflight(self, request: PreflightRequest) -> PreflightResponse:
         """Estimate commission, fees, and buying power impact before placing an order."""
         sdk = await self._client()
-        return await self._call_sdk(
-            sdk.perform_preflight_calculation(request)
-        )
+        return await self._call_sdk(sdk.perform_preflight_calculation(request))
 
     async def perform_multileg_preflight(
         self, request: PreflightMultiLegRequest
     ) -> PreflightMultiLegResponse:
         """Estimate impact of a multi-leg options order."""
         sdk = await self._client()
-        return await self._call_sdk(
-            sdk.perform_multi_leg_preflight_calculation(request)
-        )
+        return await self._call_sdk(sdk.perform_multi_leg_preflight_calculation(request))
 
-    async def place_multileg_order(
-        self, request: MultilegOrderRequest
-    ) -> str:
+    async def place_multileg_order(self, request: MultilegOrderRequest) -> str:
         """Place a multi-leg options order. Returns the order ID."""
         sdk = await self._client()
         new_order = await self._call_sdk(sdk.place_multileg_order(request))
         return new_order.order_id
 
-    async def cancel_and_replace(
-        self, request: CancelAndReplaceRequest
-    ) -> str:
+    async def cancel_and_replace(self, request: CancelAndReplaceRequest) -> str:
         """Atomically cancel an existing order and replace it. Returns new order ID.
 
         Note: As of 2026-04, cancel-and-replace is supported for crypto
         (quantity-based) and options orders only. Equity support is planned.
         """
         sdk = await self._client()
-        new_order = await self._call_sdk(
-            sdk.cancel_and_replace_order(request)
-        )
+        new_order = await self._call_sdk(sdk.cancel_and_replace_order(request))
         return new_order.order_id
 
     async def place_fractional_order(
@@ -486,9 +464,7 @@ class PublicClient(MarketClient):
         order_id = str(uuid4())
         request = OrderRequest(
             order_id=order_id,
-            instrument=OrderInstrument(
-                symbol=contract_id, type=SdkInstrumentType.EQUITY
-            ),
+            instrument=OrderInstrument(symbol=contract_id, type=SdkInstrumentType.EQUITY),
             order_side=_side_to_sdk(side),
             order_type=SdkOrderType.LIMIT,
             expiration=OrderExpirationRequest(
@@ -517,9 +493,7 @@ class PublicClient(MarketClient):
         order_id = str(uuid4())
         request = OrderRequest(
             order_id=order_id,
-            instrument=OrderInstrument(
-                symbol=contract_id, type=SdkInstrumentType.EQUITY
-            ),
+            instrument=OrderInstrument(symbol=contract_id, type=SdkInstrumentType.EQUITY),
             order_side=_side_to_sdk(side),
             order_type=SdkOrderType.MARKET,
             expiration=OrderExpirationRequest(
@@ -530,24 +504,16 @@ class PublicClient(MarketClient):
         new_order = await self._call_sdk(sdk.place_order(request))
         return new_order.order_id
 
-    async def get_batch_quotes(
-        self, symbols: list[str]
-    ) -> dict[str, MarketData]:
+    async def get_batch_quotes(self, symbols: list[str]) -> dict[str, MarketData]:
         """Get quotes for multiple symbols in a single API call.
 
         Returns a dict mapping symbol -> MarketData.
         """
         sdk = await self._client()
-        instruments = [
-            OrderInstrument(symbol=s, type=SdkInstrumentType.EQUITY)
-            for s in symbols
-        ]
+        instruments = [OrderInstrument(symbol=s, type=SdkInstrumentType.EQUITY) for s in symbols]
         quotes = await self._call_sdk(sdk.get_quotes(instruments))
         return {
-            q.instrument.symbol: sdk_quote_to_market_data(
-                q, q.instrument.symbol
-            )
-            for q in quotes
+            q.instrument.symbol: sdk_quote_to_market_data(q, q.instrument.symbol) for q in quotes
         }
 
     # ------------------------------------------------------------------
@@ -609,10 +575,7 @@ class PublicClient(MarketClient):
             Subscription ID (use with ``unsubscribe_prices``).
         """
         sdk = await self._client()
-        instruments = [
-            OrderInstrument(symbol=s, type=SdkInstrumentType.EQUITY)
-            for s in symbols
-        ]
+        instruments = [OrderInstrument(symbol=s, type=SdkInstrumentType.EQUITY) for s in symbols]
         config = SubscriptionConfig(
             polling_frequency_seconds=polling_frequency_seconds,
         )
@@ -733,13 +696,9 @@ class PublicClient(MarketClient):
         if type_filter or trading_filter:
             kwargs: dict = {}
             if type_filter:
-                kwargs["type_filter"] = [
-                    SdkInstrumentType(t) for t in type_filter
-                ]
+                kwargs["type_filter"] = [SdkInstrumentType(t) for t in type_filter]
             if trading_filter:
-                kwargs["trading_filter"] = [
-                    Trading(t) for t in trading_filter
-                ]
+                kwargs["trading_filter"] = [Trading(t) for t in trading_filter]
             request = InstrumentsRequest(**kwargs)
         resp = await self._call_sdk(sdk.get_all_instruments(request))
         return resp.instruments or []

@@ -3384,8 +3384,14 @@ def paper(
         console.print("Train first: sibyl train equities --preset value --boruta")
         raise typer.Exit(1)
 
-    if not os.environ.get("ALPACA_API_KEY"):
-        console.print("[red]ALPACA_API_KEY not set[/]")
+    # Determine exchange: prefer Public.com if configured, fall back to Alpaca
+    exchange = "alpaca"
+    if os.environ.get("PUBLIC_API_SECRET") and os.environ.get("PUBLIC_ACCOUNT_ID"):
+        exchange = "public"
+    elif not os.environ.get("ALPACA_API_KEY"):
+        console.print("[red]No exchange credentials found.[/]")
+        console.print("Set PUBLIC_API_SECRET + PUBLIC_ACCOUNT_ID (preferred)")
+        console.print("  or ALPACA_API_KEY + ALPACA_SECRET_KEY")
         raise typer.Exit(1)
 
     config_path = Path("configs/paper_equities.toml")
@@ -3394,10 +3400,12 @@ def paper(
         raise typer.Exit(1)
 
     # Show current top picks before starting
+    exchange_label = "Public.com" if exchange == "public" else "Alpaca"
     console.print("[bold green]Sibyl Paper Trading — Equities Value[/]")
-    console.print(f"  Config: [cyan]{config_path}[/]")
-    console.print(f"  Model:  [cyan]{model_path}[/]")
-    console.print("  Mode:   [cyan]paper (Alpaca)[/]")
+    console.print(f"  Config:   [cyan]{config_path}[/]")
+    console.print(f"  Model:    [cyan]{model_path}[/]")
+    console.print(f"  Exchange: [cyan]{exchange_label}[/]")
+    console.print("  Mode:     [cyan]paper[/]")
     console.print()
 
     # Launch paper trader
@@ -3408,7 +3416,7 @@ def paper(
         "run",
         "--paper",
         "--exchange",
-        "alpaca",
+        exchange,
         "--config",
         str(config_path),
         "--domain",

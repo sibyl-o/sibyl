@@ -336,7 +336,10 @@ class EquityIngestion:
                 elapsed = _time.monotonic() - _t0
                 logger.info(
                     "ingestion progress [%d/%d] %s complete (%.0fs elapsed)",
-                    _step, _total_steps, name, elapsed,
+                    _step,
+                    _total_steps,
+                    name,
+                    elapsed,
                 )
 
             counts.update(await self._ingest_prices(ticker_list, lookback_days))
@@ -1349,7 +1352,10 @@ class EquityIngestion:
 
                 logger.info(
                     "dark_pool [%d/%d] %s: %d prints",
-                    i + 1, len(tickers), ticker, len(prints),
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(prints),
                 )
             except Exception:
                 logger.warning("dark_pool %s failed", ticker, exc_info=True)
@@ -1390,7 +1396,10 @@ class EquityIngestion:
 
                 logger.info(
                     "uw_flow [%d/%d] %s: %d records",
-                    i + 1, len(tickers), ticker, len(flow),
+                    i + 1,
+                    len(tickers),
+                    ticker,
+                    len(flow),
                 )
             except Exception:
                 logger.warning("uw_flow %s failed", ticker, exc_info=True)
@@ -1445,7 +1454,8 @@ class EquityIngestion:
 
         logger.info(
             "uw_congressional: %d trades across %d tickers",
-            len(all_trades), len(by_ticker),
+            len(all_trades),
+            len(by_ticker),
         )
         return {"uw_congressional": total}
 

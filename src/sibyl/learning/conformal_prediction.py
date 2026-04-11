@@ -366,13 +366,9 @@ class AdaptiveConformalPredictor:
         _MAX_RESIDUALS = 10_000
         if len(self._residuals) >= _MAX_RESIDUALS:
             # Drop oldest, append newest — single allocation
-            self._residuals = np.concatenate(
-                [self._residuals[1:], [new_residual]]
-            )
+            self._residuals = np.concatenate([self._residuals[1:], [new_residual]])
         else:
-            self._residuals = np.concatenate(
-                [self._residuals, [new_residual]]
-            )
+            self._residuals = np.concatenate([self._residuals, [new_residual]])
 
     def on_settlement(self, event: Any) -> None:
         """SettlementBus subscriber protocol.

@@ -299,7 +299,9 @@ class PortfolioOrchestrator:
             self._config.total_bankroll_cents,
             int(
                 self._config.total_bankroll_cents
-                * exposure_factor * vol_leverage * portfolio_kelly_lev
+                * exposure_factor
+                * vol_leverage
+                * portfolio_kelly_lev
             ),
         )
         bankroll_cents = {}

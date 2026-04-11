@@ -874,8 +874,11 @@ class CopyTradeExecutor:
                     self._positions.get(signal.token_id, 0) + quantity
                 )
             else:
-                logger.info("Order %s placed but not immediately filled (status=%s)",
-                           order.order_id[:8], getattr(result, "status", "unknown"))
+                logger.info(
+                    "Order %s placed but not immediately filled (status=%s)",
+                    order.order_id[:8],
+                    getattr(result, "status", "unknown"),
+                )
             self._active_leaders[signal.token_id] = signal.leader_wallet
             self._position_entries[signal.token_id] = (
                 entry_price,

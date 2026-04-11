@@ -14,9 +14,9 @@ Signal flow:
 
 Usage:
     from sibyl.domains.equities.options_signals import OptionsSignalGenerator
-    from sibyl.exchanges.alpaca.client import AlpacaClient
 
-    gen = OptionsSignalGenerator(client=alpaca_client)
+    # Any client with get_options_chain() works (Alpaca, Public.com, etc.)
+    gen = OptionsSignalGenerator(client=exchange_client)
     signals = await gen.generate_signals(
         underlying="AAPL",
         direction=1,        # bullish

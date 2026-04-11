@@ -335,8 +335,11 @@ async def fetch_snapshot(
             )
             await asyncio.sleep(wait_secs)
             return await fetch_snapshot(
-                client, api_key, snapshot_date,
-                _retry_count=_retry_count + 1, _max_retries=_max_retries,
+                client,
+                api_key,
+                snapshot_date,
+                _retry_count=_retry_count + 1,
+                _max_retries=_max_retries,
             )
 
         response.raise_for_status()

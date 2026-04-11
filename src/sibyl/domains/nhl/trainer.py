@@ -811,7 +811,9 @@ class NHLModelTrainer:
                 if len(fold_train_ids) == 0 or len(fold_val_ids) == 0:
                     logger.debug(
                         "Tuning fold %d empty (train=%d, val=%d), skipping",
-                        fold_val, len(fold_train_ids), len(fold_val_ids),
+                        fold_val,
+                        len(fold_train_ids),
+                        len(fold_val_ids),
                     )
                     continue
 
@@ -847,7 +849,8 @@ class NHLModelTrainer:
 
             if not fold_briers:
                 logger.warning(
-                    "All tuning folds empty for combo %s — skipping", override,
+                    "All tuning folds empty for combo %s — skipping",
+                    override,
                 )
             if fold_briers:
                 mean_brier = float(np.mean(fold_briers))

@@ -782,9 +782,7 @@ class CryptoPredictionModel(PredictionModel):
             ValueError: If price is NaN, negative, or zero.
         """
         if not isinstance(price, (int, float)) or math.isnan(price) or price <= 0:
-            raise ValueError(
-                f"set_spot_price: price must be > 0, got {price} for {asset}"
-            )
+            raise ValueError(f"set_spot_price: price must be > 0, got {price} for {asset}")
         self._spot_prices[asset.upper()] = price
 
     def set_volatility(self, asset: str, vol: float) -> None:
@@ -903,8 +901,7 @@ class CryptoPredictionModel(PredictionModel):
                 _seq_ctx["_current_features"] = result.get("_features", {})
                 # H1: Check if we have real history or will cold-start tile
                 _has_real_history = (
-                    len(self._feature_history) > 0
-                    or context.get("_feature_sequence") is not None
+                    len(self._feature_history) > 0 or context.get("_feature_sequence") is not None
                 )
 
                 # TFT expert prediction (optional, needs feature sequence)

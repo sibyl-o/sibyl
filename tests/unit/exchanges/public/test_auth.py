@@ -46,9 +46,7 @@ class TestSdkConfig:
     """Test SDK config property methods."""
 
     def test_sdk_auth_config(self):
-        auth = PublicAuth(
-            api_secret="my-secret", account_id="ACCT1", validity_minutes=30
-        )
+        auth = PublicAuth(api_secret="my-secret", account_id="ACCT1", validity_minutes=30)
         config = auth.sdk_auth_config
 
         assert config.api_secret_key == "my-secret"

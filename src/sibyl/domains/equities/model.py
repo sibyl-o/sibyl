@@ -249,9 +249,7 @@ class EquitiesPredictionModel(PredictionModel):
                 )
 
                 ft_cfg = _json.loads((ft_dir / "config.json").read_text())
-                self._factor_timing_expert = FactorTimingModel(
-                    config=FactorTimingConfig(**ft_cfg)
-                )
+                self._factor_timing_expert = FactorTimingModel(config=FactorTimingConfig(**ft_cfg))
                 logger.info("Factor timing expert loaded from %s", ft_dir)
             except Exception:
                 logger.debug("Factor timing expert load failed", exc_info=True)
@@ -392,7 +390,10 @@ class EquitiesPredictionModel(PredictionModel):
         if features_present < _MIN_FEATURES_FOR_INFERENCE:
             logger.info(
                 "Only %d/%d features present for %s (min %d), returning no-edge",
-                features_present, features_total, ticker, _MIN_FEATURES_FOR_INFERENCE,
+                features_present,
+                features_total,
+                ticker,
+                _MIN_FEATURES_FOR_INFERENCE,
             )
             return {"probability": 0.5, "confidence": 0.0}
 

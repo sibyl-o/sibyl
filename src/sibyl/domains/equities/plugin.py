@@ -210,9 +210,7 @@ class EquitiesDomainPlugin(DomainPlugin):
                 from sibyl.domains.equities.dark_pool_signals import DarkPoolSignalGenerator
 
                 dp_gen = DarkPoolSignalGenerator(store=store)
-                ctx["dark_pool_signals"] = dp_gen.compute(
-                    ticker, avg_daily_volume=avg_vol
-                )
+                ctx["dark_pool_signals"] = dp_gen.compute(ticker, avg_daily_volume=avg_vol)
 
             # UW flow: split into recent (7d) and history for z-scores.
             uw_flow_df = store.load_uw_flow(ticker)

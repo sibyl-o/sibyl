@@ -307,11 +307,7 @@ def build_order_request(
     """
     sdk_order_id = str(uuid4())
 
-    session = (
-        SdkEquityMarketSession.EXTENDED
-        if extended_hours
-        else SdkEquityMarketSession.CORE
-    )
+    session = SdkEquityMarketSession.EXTENDED if extended_hours else SdkEquityMarketSession.CORE
 
     return OrderRequest(
         order_id=sdk_order_id,
@@ -330,9 +326,7 @@ def build_order_request(
     )
 
 
-def sdk_instrument_to_contract(
-    symbol: str, instrument_type: SdkInstrumentType
-) -> Contract:
+def sdk_instrument_to_contract(symbol: str, instrument_type: SdkInstrumentType) -> Contract:
     """Build a Sibyl Contract from instrument metadata."""
     contract_type = _SDK_TYPE_TO_CONTRACT.get(instrument_type, ContractType.CUSTOM)
     asset_class = "equity"

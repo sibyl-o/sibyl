@@ -290,9 +290,7 @@ class DirectionalConfig(StrategyConfig):
                 f"max_contracts_per_signal must be >= 1, got {self.max_contracts_per_signal}"
             )
         if not (0.0 < self.kelly_fraction_cap <= 1.0):
-            raise ValueError(
-                f"kelly_fraction_cap must be in (0, 1], got {self.kelly_fraction_cap}"
-            )
+            raise ValueError(f"kelly_fraction_cap must be in (0, 1], got {self.kelly_fraction_cap}")
         if self.bankroll_cents <= 0:
             raise ValueError(f"bankroll_cents must be > 0, got {self.bankroll_cents}")
         if self.prediction_cache_seconds < 0:
@@ -300,9 +298,7 @@ class DirectionalConfig(StrategyConfig):
                 f"prediction_cache_seconds must be >= 0, got {self.prediction_cache_seconds}"
             )
         if not (0.0 < self.group_kelly_cap <= 1.0):
-            raise ValueError(
-                f"group_kelly_cap must be in (0, 1], got {self.group_kelly_cap}"
-            )
+            raise ValueError(f"group_kelly_cap must be in (0, 1], got {self.group_kelly_cap}")
         if not (0.0 < self.portfolio_kelly_cap <= 1.0):
             raise ValueError(
                 f"portfolio_kelly_cap must be in (0, 1], got {self.portfolio_kelly_cap}"
@@ -2071,7 +2067,9 @@ class DirectionalStrategy(TradingStrategy):
             if new_total > self._config.group_kelly_cap * 1.5:
                 logger.warning(
                     "Group %s allocation %.2f would exceed 1.5x cap %.2f — reducing qty to 0",
-                    group, new_total, self._config.group_kelly_cap,
+                    group,
+                    new_total,
+                    self._config.group_kelly_cap,
                 )
                 return 0
             self._group_kelly_used[group] = new_total

@@ -439,8 +439,7 @@ class LiveTrader:
                 )
                 if self._price_feed_failures >= self._config.max_price_feed_failures:
                     logger.error(
-                        "Price feed stale: %d consecutive failures — "
-                        "market data may be outdated",
+                        "Price feed stale: %d consecutive failures — market data may be outdated",
                         self._price_feed_failures,
                     )
 

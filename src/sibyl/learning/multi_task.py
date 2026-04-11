@@ -366,9 +366,7 @@ class MultiTaskModel:
                     optimizer.zero_grad()
                     weighted_loss.backward()
                     # Gradient clipping to prevent exploding gradients
-                    torch.nn.utils.clip_grad_norm_(
-                        self._network.parameters(), max_norm=1.0
-                    )
+                    torch.nn.utils.clip_grad_norm_(self._network.parameters(), max_norm=1.0)
                     optimizer.step()
 
                     epoch_losses[domain] += loss.item()

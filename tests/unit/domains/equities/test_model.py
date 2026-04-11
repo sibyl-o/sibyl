@@ -204,8 +204,11 @@ class TestBayesianBlending:
 
         mock_extractor = MagicMock()
         mock_extractor.extract.return_value = {
-            "feat_a": 1.0, "feat_b": 2.0, "feat_c": 3.0,
-            "feat_d": 4.0, "feat_e": 5.0,
+            "feat_a": 1.0,
+            "feat_b": 2.0,
+            "feat_c": 3.0,
+            "feat_d": 4.0,
+            "feat_e": 5.0,
         }
         model._feature_extractor = mock_extractor
 

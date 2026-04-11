@@ -151,7 +151,7 @@ class OptionsFlowFetcher:
             if hasattr(snap, "option_type"):
                 is_put = snap.option_type == "put"
             else:
-                suffix = sym[len(ticker):]
+                suffix = sym[len(ticker) :]
                 if len(suffix) >= 7:
                     # Position 6 in suffix is the C/P indicator
                     is_put = suffix[6] == "P"

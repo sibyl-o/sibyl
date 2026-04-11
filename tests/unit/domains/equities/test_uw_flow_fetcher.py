@@ -151,8 +151,10 @@ class TestFetchTickerFlow:
         mock_client.get.return_value = {
             "data": [
                 {
-                    "total_premium": "10000", "put_call": "call",
-                    "date": f"2026-04-0{i}", "volume": "100",
+                    "total_premium": "10000",
+                    "put_call": "call",
+                    "date": f"2026-04-0{i}",
+                    "volume": "100",
                 }
                 for i in range(1, 6)
             ]
@@ -260,7 +262,7 @@ class TestComputeFlowSignals:
     def test_institutional_ratio(self):
         flow = [
             _make_flow(100_000),  # institutional (>= 50K)
-            _make_flow(10_000),   # not institutional
+            _make_flow(10_000),  # not institutional
             _make_flow(200_000),  # institutional
         ]
         signals = UWFlowFetcher.compute_flow_signals(flow)
@@ -290,6 +292,7 @@ class TestComputeFlowSignals:
 
     def test_zscore_with_history(self):
         import random
+
         rng = random.Random(42)
         history = []
         for day in range(1, 31):
@@ -372,6 +375,7 @@ class TestComputeMarketTideSignals:
 
     def test_zscore_with_history(self):
         import random
+
         rng = random.Random(42)
         # 25 days of history with varying tide (need nonzero std)
         history = [
@@ -406,7 +410,7 @@ class TestAggregationHelpers:
         premiums = _aggregate_daily_premiums(records)
         assert len(premiums) == 2
         assert premiums[0] == 300_000  # day 1
-        assert premiums[1] == 50_000   # day 2
+        assert premiums[1] == 50_000  # day 2
 
     def test_daily_premiums_empty(self):
         assert _aggregate_daily_premiums([]) == []
@@ -414,8 +418,8 @@ class TestAggregationHelpers:
     def test_daily_large_counts(self):
         records = [
             _make_flow(200_000, date="2026-04-01"),  # large
-            _make_flow(50_000, date="2026-04-01"),    # not large
-            _make_flow(150_000, date="2026-04-02"),   # large
+            _make_flow(50_000, date="2026-04-01"),  # not large
+            _make_flow(150_000, date="2026-04-02"),  # large
         ]
         counts = _aggregate_daily_large_counts(records)
         assert len(counts) == 2

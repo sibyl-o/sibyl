@@ -203,9 +203,9 @@ class NeuralRegimeDetector:
             # from HMM labels, so convention must match.
             return {
                 "regime": float(regime),
-                "bull_prob": float(p[-1]),   # highest index = bull
+                "bull_prob": float(p[-1]),  # highest index = bull
                 "neutral_prob": float(p[1]) if len(p) > 2 else 0.0,
-                "bear_prob": float(p[0]),    # lowest index = bear
+                "bear_prob": float(p[0]),  # lowest index = bear
                 "_label_convention": "ascending_by_mean_return",
             }
         except Exception:

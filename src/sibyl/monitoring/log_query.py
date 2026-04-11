@@ -234,7 +234,8 @@ class LogQueryEngine:
         # Use word-boundary matching to avoid corrupting column names or
         # string literals that contain "logs" as a substring (e.g. "catalogs").
         import re
-        resolved = re.sub(r'\blogs\b', self._base_query(), sql, count=1)
+
+        resolved = re.sub(r"\blogs\b", self._base_query(), sql, count=1)
         return self._exec(resolved)
 
     def checkpoint_nonblocking(self) -> None:

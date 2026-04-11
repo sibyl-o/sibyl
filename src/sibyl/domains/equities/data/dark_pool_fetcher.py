@@ -225,9 +225,7 @@ class DarkPoolFetcher:
                 arr = np.array(historical_ratios)
                 std = np.std(arr, ddof=1)
                 if std > 0:
-                    out["dp_buy_volume_zscore"] = (
-                        out["dp_buy_volume_ratio"] - np.mean(arr)
-                    ) / std
+                    out["dp_buy_volume_zscore"] = (out["dp_buy_volume_ratio"] - np.mean(arr)) / std
 
             historical_volumes = _compute_daily_volumes(history)
             if len(historical_volumes) >= 20:

@@ -129,7 +129,9 @@ class MacroDataProvider:
                         logger.warning(
                             "FRED parquet %s has %d non-timestamp columns %s "
                             "and no 'value' column — skipping",
-                            path, len(non_ts), non_ts,
+                            path,
+                            len(non_ts),
+                            non_ts,
                         )
                         continue
                 df["value"] = pd.to_numeric(df["value"], errors="coerce")

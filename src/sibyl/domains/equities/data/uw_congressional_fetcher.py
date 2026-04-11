@@ -119,18 +119,20 @@ class UWCongressionalFetcher:
                     except (ValueError, TypeError):
                         pass
 
-                results.append({
-                    "date": date_str,
-                    "ticker": trade_ticker,
-                    "representative": name,
-                    "chamber": chamber,
-                    "transaction_type": txn_type,
-                    "amount_range": amount,
-                    "party": party,
-                    "transaction_date": txn_date_str,
-                    "disclosure_date": disc_date_str,
-                    "filing_delay_days": filing_delay,
-                })
+                results.append(
+                    {
+                        "date": date_str,
+                        "ticker": trade_ticker,
+                        "representative": name,
+                        "chamber": chamber,
+                        "transaction_type": txn_type,
+                        "amount_range": amount,
+                        "party": party,
+                        "transaction_date": txn_date_str,
+                        "disclosure_date": disc_date_str,
+                        "filing_delay_days": filing_delay,
+                    }
+                )
             except (ValueError, TypeError, KeyError):
                 continue
 

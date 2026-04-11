@@ -79,9 +79,7 @@ def _make_client_with_mock() -> tuple[PublicClient, AsyncMock]:
 def _make_sdk_order(**overrides) -> SdkOrder:
     defaults = {
         "order_id": "order-uuid-1",
-        "instrument": OrderInstrument(
-            symbol="AAPL", type=SdkInstrumentType.EQUITY
-        ),
+        "instrument": OrderInstrument(symbol="AAPL", type=SdkInstrumentType.EQUITY),
         "type": SdkOrderType.LIMIT,
         "side": SdkOrderSide.BUY,
         "status": SdkOrderStatus.NEW,
@@ -184,9 +182,7 @@ class TestPlaceOrder:
     @pytest.mark.asyncio
     async def test_place_order_insufficient_funds(self):
         client, mock_sdk = _make_client_with_mock()
-        mock_sdk.place_order.side_effect = SdkValidationError(
-            "Insufficient buying power"
-        )
+        mock_sdk.place_order.side_effect = SdkValidationError("Insufficient buying power")
 
         order = Order(
             order_id="broke",
@@ -209,9 +205,7 @@ class TestCancelOrder:
     async def test_cancel_and_get(self):
         client, mock_sdk = _make_client_with_mock()
         mock_sdk.cancel_order.return_value = None
-        mock_sdk.get_order.return_value = _make_sdk_order(
-            status=SdkOrderStatus.CANCELLED
-        )
+        mock_sdk.get_order.return_value = _make_sdk_order(status=SdkOrderStatus.CANCELLED)
 
         result = await client.cancel_order("order-uuid-1")
 
@@ -341,9 +335,7 @@ class TestGetContract:
     async def test_equity_contract(self):
         client, mock_sdk = _make_client_with_mock()
         mock_instrument = MagicMock()
-        mock_instrument.instrument = OrderInstrument(
-            symbol="AAPL", type=SdkInstrumentType.EQUITY
-        )
+        mock_instrument.instrument = OrderInstrument(symbol="AAPL", type=SdkInstrumentType.EQUITY)
         mock_sdk.get_instrument.return_value = mock_instrument
 
         contract = await client.get_contract("AAPL")
@@ -396,12 +388,8 @@ class TestCancelAllOrders:
     async def test_cancels_active_orders(self):
         client, mock_sdk = _make_client_with_mock()
         active_order = _make_sdk_order(order_id="active-1")
-        filled_order = _make_sdk_order(
-            order_id="filled-1", status=SdkOrderStatus.FILLED
-        )
-        mock_sdk.get_portfolio.return_value = _make_portfolio(
-            orders=[active_order, filled_order]
-        )
+        filled_order = _make_sdk_order(order_id="filled-1", status=SdkOrderStatus.FILLED)
+        mock_sdk.get_portfolio.return_value = _make_portfolio(orders=[active_order, filled_order])
         mock_sdk.cancel_order.return_value = None
 
         count = await client.cancel_all_orders()
@@ -456,8 +444,11 @@ class TestErrorMapping:
         mock_sdk.place_order.side_effect = ValueError("order_id must be UUID4")
 
         order = Order(
-            order_id="bad", contract_id="AAPL", side=Side.BUY,
-            price_cents=15000, quantity=1,
+            order_id="bad",
+            contract_id="AAPL",
+            side=Side.BUY,
+            price_cents=15000,
+            quantity=1,
         )
         with pytest.raises(OrderRejectedError, match="Validation failed"):
             await client.place_order(order)
@@ -477,8 +468,11 @@ class TestExtendedHours:
         mock_sdk.place_order.return_value = mock_new_order
 
         order = Order(
-            order_id="ext", contract_id="AAPL", side=Side.BUY,
-            price_cents=15000, quantity=1,
+            order_id="ext",
+            contract_id="AAPL",
+            side=Side.BUY,
+            price_cents=15000,
+            quantity=1,
         )
         result = await client.place_order(order, extended_hours=True)
 
@@ -546,8 +540,11 @@ class TestPlaceOrderTracked:
         mock_sdk.place_order.return_value = mock_new_order
 
         order = Order(
-            order_id="track", contract_id="AAPL", side=Side.BUY,
-            price_cents=15000, quantity=5,
+            order_id="track",
+            contract_id="AAPL",
+            side=Side.BUY,
+            price_cents=15000,
+            quantity=5,
         )
         result = await client.place_order_tracked(order)
 

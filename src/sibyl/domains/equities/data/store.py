@@ -39,6 +39,7 @@ def _file_lock(path: Path) -> Iterator[None]:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         lock_fd.close()
 
+
 _PRICE_COLS = ["date", "open", "high", "low", "close", "volume", "vwap"]
 _FUNDAMENTAL_COLS = [
     "date",
@@ -663,7 +664,8 @@ class EquityDataStore:
     def save_dark_pool(self, ticker: str, df: pd.DataFrame) -> int:
         """Save dark pool print data, returns total rows."""
         return self._save_df(
-            self._dark_pool_path(ticker), df,
+            self._dark_pool_path(ticker),
+            df,
             dedup_col=["date", "price", "size"],
         )
 
@@ -692,7 +694,8 @@ class EquityDataStore:
     def save_uw_flow(self, ticker: str, df: pd.DataFrame) -> int:
         """Save Unusual Whales options flow data, returns total rows."""
         return self._save_df(
-            self._uw_flow_path(ticker), df,
+            self._uw_flow_path(ticker),
+            df,
             dedup_col=["date", "premium", "option_type", "strike"],
         )
 
@@ -711,9 +714,18 @@ class EquityDataStore:
         return self._load_df(
             self._uw_flow_path(ticker),
             [
-                "date", "premium", "option_type", "strike", "expiry",
-                "sentiment", "is_sweep", "is_block", "ask_side_premium",
-                "bid_side_premium", "is_bullish", "is_institutional",
+                "date",
+                "premium",
+                "option_type",
+                "strike",
+                "expiry",
+                "sentiment",
+                "is_sweep",
+                "is_block",
+                "ask_side_premium",
+                "bid_side_premium",
+                "is_bullish",
+                "is_institutional",
             ],
             start,
             end,
@@ -727,7 +739,8 @@ class EquityDataStore:
     def save_uw_congressional(self, ticker: str, df: pd.DataFrame) -> int:
         """Save UW congressional trade data, returns total rows."""
         return self._save_df(
-            self._uw_congressional_path(ticker), df,
+            self._uw_congressional_path(ticker),
+            df,
             dedup_col=["date", "representative", "transaction_type"],
         )
 
@@ -746,9 +759,16 @@ class EquityDataStore:
         return self._load_df(
             self._uw_congressional_path(ticker),
             [
-                "date", "ticker", "representative", "chamber",
-                "transaction_type", "amount_range", "party",
-                "transaction_date", "disclosure_date", "filing_delay_days",
+                "date",
+                "ticker",
+                "representative",
+                "chamber",
+                "transaction_type",
+                "amount_range",
+                "party",
+                "transaction_date",
+                "disclosure_date",
+                "filing_delay_days",
             ],
             start,
             end,
@@ -776,8 +796,12 @@ class EquityDataStore:
         return self._load_df(
             self._uw_market_tide_path(),
             [
-                "date", "market_tide", "call_premium", "put_premium",
-                "institutional_flow", "retail_flow",
+                "date",
+                "market_tide",
+                "call_premium",
+                "put_premium",
+                "institutional_flow",
+                "retail_flow",
             ],
             start,
             end,

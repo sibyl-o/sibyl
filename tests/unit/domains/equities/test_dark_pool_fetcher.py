@@ -102,7 +102,7 @@ class TestFetch:
         assert len(prints) == 2
         assert prints[0]["price"] == 150.55
         assert prints[0]["size"] == 5000.0
-        assert prints[0]["side"] == "buy"   # 150.55 > midpoint 150.50
+        assert prints[0]["side"] == "buy"  # 150.55 > midpoint 150.50
         assert prints[1]["side"] == "sell"  # 150.45 < midpoint 150.50
 
     @pytest.mark.asyncio
@@ -128,7 +128,7 @@ class TestFetch:
 
         prints = await fetcher.fetch("AAPL")
         assert len(prints) == 2
-        assert prints[0]["side"] == "buy"   # 150.55 > 150.50
+        assert prints[0]["side"] == "buy"  # 150.55 > 150.50
         assert prints[1]["side"] == "sell"  # 150.42 < 150.50
 
     @pytest.mark.asyncio
@@ -160,8 +160,13 @@ class TestFetch:
     async def test_fetch_respects_limit(self, fetcher, mock_client):
         mock_client.get.return_value = {
             "data": [
-                {"price": "100", "volume": "1000", "nbbo_bid": "99", "nbbo_ask": "101",
-                 "tracking_timestamp": f"2026-04-0{i}T10:00:00Z"}
+                {
+                    "price": "100",
+                    "volume": "1000",
+                    "nbbo_bid": "99",
+                    "nbbo_ask": "101",
+                    "tracking_timestamp": f"2026-04-0{i}T10:00:00Z",
+                }
                 for i in range(1, 6)
             ]
         }
@@ -288,8 +293,8 @@ class TestComputeSignals:
     def test_block_ratio_mixed(self):
         prints = [
             _make_print(100.55, 15_000, 100.0, 101.0),  # block
-            _make_print(100.55, 5_000, 100.0, 101.0),   # not block
-            _make_print(100.55, 3_000, 100.0, 101.0),   # not block
+            _make_print(100.55, 5_000, 100.0, 101.0),  # not block
+            _make_print(100.55, 3_000, 100.0, 101.0),  # not block
         ]
         signals = DarkPoolFetcher.compute_dark_pool_signals(prints)
         assert signals["dp_block_ratio"] == pytest.approx(1.0 / 3.0)
@@ -325,6 +330,7 @@ class TestComputeSignals:
     def test_zscore_features_with_history(self):
         # Create 30 days of history with varying volume per day
         import random
+
         rng = random.Random(42)
         history = []
         for day in range(1, 31):
@@ -403,7 +409,7 @@ class TestHistoryHelpers:
         ratios = _compute_daily_buy_ratios(history)
         assert len(ratios) == 2
         assert ratios[0] == pytest.approx(0.75)  # 3000 / 4000
-        assert ratios[1] == pytest.approx(1.0)   # 5000 / 5000
+        assert ratios[1] == pytest.approx(1.0)  # 5000 / 5000
 
     def test_daily_buy_ratios_empty(self):
         assert _compute_daily_buy_ratios([]) == []

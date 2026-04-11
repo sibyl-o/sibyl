@@ -241,11 +241,7 @@ class CryptoModelTrainer:
         # model was evaluated against during feature selection.
         # L2: Sort by (as_of, contract_id) to make iloc splits deterministic
         # when multiple rows share the same as_of timestamp.
-        sort_cols = (
-            ["as_of", "contract_id"]
-            if "contract_id" in val_df.columns
-            else ["as_of"]
-        )
+        sort_cols = ["as_of", "contract_id"] if "contract_id" in val_df.columns else ["as_of"]
         val_sorted = val_df.sort_values(sort_cols)
         val_es_cutoff = int(len(val_sorted) * 0.6)
         val_cal_prune_cutoff = val_es_cutoff + int(len(val_sorted) * 0.28)
@@ -1384,9 +1380,7 @@ class CryptoModelTrainer:
                             returns = train_df["ret_1d"].values
                         else:
                             close_vals = train_df["close"].values
-                            returns = np.diff(
-                                np.log(np.clip(close_vals, 1e-10, None))
-                            )
+                            returns = np.diff(np.log(np.clip(close_vals, 1e-10, None)))
                             returns = np.concatenate([[0.0], returns])
                         if "rolling_vol_7d" in train_df.columns:
                             rolling_vol = train_df["rolling_vol_7d"].values

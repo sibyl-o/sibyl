@@ -101,8 +101,7 @@ class UWFlowFetcher:
                 ).lower()
                 sentiment = str(r.get("sentiment", "")).lower()
                 is_sweep = (
-                    bool(r.get("is_sweep", False))
-                    or "sweep" in str(r.get("type", "")).lower()
+                    bool(r.get("is_sweep", False)) or "sweep" in str(r.get("type", "")).lower()
                 )
                 is_block = bool(r.get("is_block", False))
 
@@ -117,27 +116,27 @@ class UWFlowFetcher:
                 else:
                     bullish = sentiment in ("bullish", "very_bullish")
 
-                results.append({
-                    "date": date_str,
-                    "premium": premium,
-                    "option_type": option_type,
-                    "strike": _safe_float(r.get("strike", 0)),
-                    "expiry": str(r.get("expiry", r.get("expiration_date", ""))),
-                    "sentiment": sentiment,
-                    "is_sweep": is_sweep,
-                    "is_block": is_block,
-                    "ask_side_premium": ask_side,
-                    "bid_side_premium": bid_side,
-                    "is_bullish": bullish,
-                    # Institutional classification: use UW's flag if available,
-                    # otherwise heuristic based on premium size (>$50K is
-                    # institutional-scale; volume alone is unreliable).
-                    "is_institutional": (
-                        bool(r.get("is_institutional", False))
-                        or premium >= 50_000
-                        or is_block
-                    ),
-                })
+                results.append(
+                    {
+                        "date": date_str,
+                        "premium": premium,
+                        "option_type": option_type,
+                        "strike": _safe_float(r.get("strike", 0)),
+                        "expiry": str(r.get("expiry", r.get("expiration_date", ""))),
+                        "sentiment": sentiment,
+                        "is_sweep": is_sweep,
+                        "is_block": is_block,
+                        "ask_side_premium": ask_side,
+                        "bid_side_premium": bid_side,
+                        "is_bullish": bullish,
+                        # Institutional classification: use UW's flag if available,
+                        # otherwise heuristic based on premium size (>$50K is
+                        # institutional-scale; volume alone is unreliable).
+                        "is_institutional": (
+                            bool(r.get("is_institutional", False)) or premium >= 50_000 or is_block
+                        ),
+                    }
+                )
             except (ValueError, TypeError, KeyError):
                 continue
 
