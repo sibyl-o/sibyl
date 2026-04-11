@@ -17,12 +17,13 @@ paths:
 | Alpaca | API key (`ALPACA_API_KEY`, `ALPACA_SECRET_KEY`) | `exchanges/alpaca/` |
 | Kraken | HMAC-SHA512 nonce (`KRAKEN_API_KEY`, `KRAKEN_API_SECRET`) | `exchanges/kraken/` |
 | IBKR | Socket to IB Gateway (localhost:4001/4002) | `exchanges/ibkr/` |
+| Public.com | Bearer token via SDK (`PUBLIC_API_SECRET`, `PUBLIC_ACCOUNT_ID`) | `exchanges/public/` |
 | Paper | No auth (exchange-agnostic) | `markets/paper_client.py` |
 
 ## Key Patterns
 - All prices in cents (1-99 = 1-99% implied probability)
 - Auth classes use `from_env()` factory pattern
-- REST clients use `httpx.AsyncClient`
+- REST clients use `httpx.AsyncClient` (Public.com wraps official SDK instead)
 - WebSocket clients use `websockets` library
 - Rate limiting is per-exchange (Kraken: public/private split)
 - Paper client wraps any real client for simulation

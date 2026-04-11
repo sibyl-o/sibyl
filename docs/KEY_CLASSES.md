@@ -30,7 +30,7 @@
 
 ## Exchange & Execution
 
-- `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient` (live), `PaperMarketClient` (sim)
+- `MarketClient` (ABC) → `KalshiClient`, `PolymarketClient`, `AlpacaClient`, `KrakenClient`, `IBKRClient`, `PublicClient` (live), `PaperMarketClient` (sim)
 - `LiveTrader.run()` — main async orchestration loop (systemd watchdog, SIGTERM/SIGUSR1 handlers)
 - `CostModel` — configurable slippage + exchange fees (per-side cost, round-trip cost, price adjustment), preset `KALSHI_COSTS` and `POLYMARKET_COSTS`
 - `DynamicCostModel(CostModel)` — order-book-aware slippage: half_spread + linear market impact, preset `KALSHI_DYNAMIC_COSTS` and `POLYMARKET_DYNAMIC_COSTS`
@@ -302,6 +302,8 @@
 - `AlpacaClient` (`exchanges/alpaca/client.py`) — MarketClient for Alpaca: equity spot + options (chain/snapshot/order), fractional shares, paper/live mode
 - `AlpacaAuth` (`exchanges/alpaca/auth.py`) — API key auth (2 headers), paper/live/data URL dispatch
 - `AlpacaOptionsContract` / `AlpacaOptionsSnapshot` (`exchanges/alpaca/schemas.py`) — options chain and NBBO quote dataclasses
+- `PublicClient` (`exchanges/public/client.py`) — MarketClient wrapping official `publicdotcom-py` SDK: equities/options/crypto/ETF/bonds, commission-free, extended hours, price streaming, strategy preflight, fractional/notional orders, multi-leg options
+- `PublicAuth` (`exchanges/public/auth.py`) — Bearer token auth via SDK; `from_env()` factory, produces `ApiKeyAuthConfig` for SDK token lifecycle
 - `Side.BUY` / `Side.SELL` (`markets/base.py`) — equity order sides added to existing YES/NO enum
 - `ContractType.EQUITY` / `ContractType.ETF` / `ContractType.EQUITY_OPTION` — asset class enum values
 

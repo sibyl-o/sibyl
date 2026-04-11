@@ -40,6 +40,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 - `exchanges/alpaca/` — Alpaca implementation (API key auth, REST client, fractional shares, paper mode, options chain/snapshot/order)
 - `exchanges/kraken/` — Kraken implementation (HMAC-SHA512 nonce auth, REST client, public/private rate limiting)
 - `exchanges/ibkr/` — IBKR TWS implementation (socket auth to IB Gateway, equities/CME futures/ForecastEx, BUY-only exit conversion, 3.83% APY tracking)
+- `exchanges/public/` — Public.com implementation (SDK-wrapped, Bearer token auth, equities/options/crypto/ETF/bonds, commission-free, fractional shares, price streaming, strategy preflight)
 - `markets/paper_client.py` — Paper trading (exchange-agnostic)
 
 ## Module Map
@@ -80,7 +81,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 > Full class catalog with descriptions: `docs/KEY_CLASSES.md`
 
 - `TradingStrategy` → DirectionalStrategy, MarketMaker, HybridStrategy, ArbitrageStrategy, StatArbStrategy, CrossExchangeArbStrategy, LongshotFaderStrategy, MeanReversionStrategy, IntraMarketMicroArbStrategy, VRPHarvestStrategy
-- `MarketClient` → KalshiClient, PolymarketClient, AlpacaClient, KrakenClient, IBKRClient, PaperMarketClient
+- `MarketClient` → KalshiClient, PolymarketClient, AlpacaClient, KrakenClient, IBKRClient, PublicClient, PaperMarketClient
 - `DomainPlugin` → NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - `PredictionModel` → NFLPredictionModel (XGBoost), NFLFuturesModel (Elo+MC), CryptoPredictionModel (XGBoost+BetaCal, stacker disabled, BS fallback disabled), EconomicsPredictionModel (rule-based+Bayesian), MLBPredictionModel (XGBoost), NHLPredictionModel (XGBoost), WeatherPredictionModel (GFS+CDF), EquitiesPredictionModel (XGBoost+Claude)
 - `ContractParser` — maps contract IDs to domains (NFL/crypto/economics/MLB/NHL/weather patterns + Polymarket token IDs)
@@ -132,6 +133,12 @@ Connection: Socket to IB Gateway (localhost:4001 live, 4002 paper). No env vars 
 Environment variables (optional): `IBKR_HOST`, `IBKR_PORT`, `IBKR_CLIENT_ID`, `IBKR_PAPER`
 Products: Equities (SMART routing), CME futures (micro BTC/ETH), ForecastEx prediction markets (BUY-only, 3.83% APY)
 Dependency: `ib_async` (optional extra: `pip install sibyl[ibkr]`)
+
+### Public.com
+Environment variables: `PUBLIC_API_SECRET`, `PUBLIC_ACCOUNT_ID`
+Auth: Bearer token via official SDK (`publicdotcom-py`), auto-refresh with 5-min buffer
+Products: Equities, options (single + multi-leg), crypto, ETFs, bonds — commission-free
+Dependency: `publicdotcom-py` (installed)
 
 ## Domain Plugin Development
 
@@ -188,7 +195,7 @@ Dev: pytest, ruff, mypy
 
 - 655 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 40 deploy files, ~214K LOC src, ~213K LOC tests
 - 15440 unit tests + 220 integration tests (all passing)
-- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (new)
+- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - **Full codebase audit (2026-04-05 to 2026-04-10):** Claude+Gemini dual-model review of 152K LOC found 410 bugs (87 CRITICAL, 97 HIGH, 118 MEDIUM, 82 LOW). All 410 fixed across 46 commits. Audit findings in `data/audit_findings_*.md` (8 files).
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), **Crypto v16b PRODUCTION (53 features, 84.49% acc, 0.934 AUC, PBO 0.863, regularized)**, Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757), Equities v2 EXPERIMENTAL (175 features, 50.8% acc, 0.516 AUC — first honest model, v1 had look-ahead bias), MLB v3 experimental, NHL v2 experimental, Weather v2 (bias-corrected GFS). All crypto v1-v15 deprecated, equities v1 deprecated, Economics Bayesian v1/v2 deprecated.

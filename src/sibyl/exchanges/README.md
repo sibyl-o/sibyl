@@ -1,6 +1,6 @@
 # Exchanges
 
-Live exchange implementations for the `MarketClient` ABC. Five exchanges supported: **Kalshi** (US-regulated, RSA-PSS auth), **Polymarket** (CLOB, HMAC-SHA256 auth), **Alpaca** (US equities + options, API key auth), **Kraken** (crypto spot, HMAC-SHA512 nonce auth), and **IBKR** (equities/CME futures/ForecastEx, TWS Gateway socket auth). Kalshi and Polymarket each provide REST client, WebSocket client, auth module, and schema converters. Alpaca, Kraken, and IBKR provide REST/socket clients, auth modules, and schemas.
+Live exchange implementations for the `MarketClient` ABC. Six exchanges supported: **Kalshi** (US-regulated, RSA-PSS auth), **Polymarket** (CLOB, HMAC-SHA256 auth), **Alpaca** (US equities + options, API key auth), **Kraken** (crypto spot, HMAC-SHA512 nonce auth), **IBKR** (equities/CME futures/ForecastEx, TWS Gateway socket auth), and **Public.com** (equities/options/crypto/ETF/bonds, SDK-wrapped Bearer token auth, commission-free). Kalshi and Polymarket each provide REST client, WebSocket client, auth module, and schema converters. Alpaca, Kraken, and IBKR provide REST/socket clients, auth modules, and schemas. Public.com wraps the official `publicdotcom-py` SDK for auth, retry, and streaming.
 
 ## Architecture
 
@@ -29,10 +29,15 @@ Live exchange implementations for the `MarketClient` ABC. Five exchanges support
   │   ├── KrakenClient       REST client → MarketClient (spot trading)
   │   └── schemas            Kraken JSON ↔ internal dataclasses
   │
-  └── exchanges/ibkr/
-      ├── IBKRAuth           Gateway socket auth (host/port/client_id)
-      ├── IBKRClient         TWS Gateway → MarketClient (equities/futures/ForecastEx)
-      └── schemas            IBKR ↔ internal dataclasses (BUY-only exit, APY)
+  ├── exchanges/ibkr/
+  │   ├── IBKRAuth           Gateway socket auth (host/port/client_id)
+  │   ├── IBKRClient         TWS Gateway → MarketClient (equities/futures/ForecastEx)
+  │   └── schemas            IBKR ↔ internal dataclasses (BUY-only exit, APY)
+  │
+  └── exchanges/public/
+      ├── PublicAuth         Bearer token via SDK (api_secret + account_id)
+      ├── PublicClient       SDK wrapper → MarketClient (equities/options/crypto/ETF/bonds)
+      └── schemas            SDK Pydantic models → internal dataclasses (Decimal→cents)
 ```
 
 Schemas are the **only** modules that understand exchange-specific JSON. All other code works with generic dataclasses from `markets/base.py`.
@@ -67,6 +72,15 @@ Schemas are the **only** modules that understand exchange-specific JSON. All oth
 | `client.py` | `AlpacaClient` | REST client: equity spot + options (chain, snapshot, order), fractional shares, paper/live mode, rate-limited |
 | `schemas.py` | `AlpacaAccount`, `AlpacaOrder`, `AlpacaPosition`, `AlpacaQuote`, `AlpacaOptionsContract`, `AlpacaOptionsSnapshot` | Alpaca JSON → internal dataclasses; dollars-to-cents conversion, OCC symbol parsing for options |
 | `__init__.py` | -- | Exports `AlpacaAuth`, `AlpacaClient` |
+
+### public/
+
+| File | Key Classes | Purpose |
+|------|-------------|---------|
+| `auth.py` | `PublicAuth` | Bearer token auth via official SDK; `from_env()` reads `PUBLIC_API_SECRET` + `PUBLIC_ACCOUNT_ID`; produces `ApiKeyAuthConfig` for SDK |
+| `client.py` | `PublicClient` | SDK wrapper: all 9 MarketClient ABC methods + 18 Public-specific extras (options chain/greeks, preflight, multi-leg, fractional/notional orders, price streaming, strategy preflight, batch quotes, cancel-and-replace, instrument discovery) |
+| `schemas.py` | `sdk_order_to_sibyl`, `sdk_position_to_sibyl`, `sdk_quote_to_orderbook`, `sdk_quote_to_market_data`, `build_order_request`, `sdk_instrument_to_contract` | SDK Pydantic models → Sibyl dataclasses; Decimal→cents conversion (ROUND_HALF_UP), status/side mapping, extended hours support |
+| `__init__.py` | -- | Exports `PublicAuth`, `PublicClient` |
 
 ## Auth Comparison
 
@@ -105,6 +119,13 @@ POLYMARKET_ADDRESS=0x...               # Polygon wallet address (checksummed)
 ALPACA_API_KEY=your-api-key-id        # From Alpaca dashboard
 ALPACA_API_SECRET=your-secret         # From Alpaca dashboard
 ALPACA_PAPER=true                     # Use paper trading endpoint
+```
+
+### Public.com
+
+```bash
+PUBLIC_API_SECRET=your-secret-key     # From https://public.com/settings/v2/api
+PUBLIC_ACCOUNT_ID=your-account-id     # Brokerage account ID (e.g. 5OG84982)
 ```
 
 ## Exchange Feature Comparison

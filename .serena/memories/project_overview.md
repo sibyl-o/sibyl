@@ -24,6 +24,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - `exchanges/alpaca/` — Alpaca (API key auth, fractional shares, paper/live mode, options chain/snapshot/order)
 - `exchanges/kraken/` — Kraken (HMAC-SHA512 nonce auth, REST client, public/private rate limiting)
 - `exchanges/ibkr/` — IBKR TWS (socket auth to IB Gateway, equities/CME futures/ForecastEx, BUY-only exit conversion)
+- `exchanges/public/` — Public.com (SDK-wrapped Bearer token auth, equities/options/crypto/ETF/bonds, commission-free, price streaming, strategy preflight)
 - `markets/paper_client.py` — Paper trading (exchange-agnostic)
 
 ## Key Design Decisions
@@ -46,7 +47,7 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - Equities features: 254 (technical + fundamental + LLM-derived + insider + macro + cross-domain + financial scores + 6 KOL signals)
 - Research scout: 35 sources, 6 types (arxiv, reddit, web, github, hackernews, twitter)
 - TwitterKOLMonitor: TwStalker scrape → NLP → regime shift → IPC signals, CLI `sibyl kol`
-- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
+- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC), Economics Bayesian v3 (15 features, Rhat 1.004, ESS 1757)
 - MLB v3 code ready (151 features, 12 sub-extractors, inference pipeline wired, needs training)
 - Experimental: Crypto v12-v14, Weather v2, Equities v7a_short, Sector ETF v1
