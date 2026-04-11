@@ -66,11 +66,17 @@ class OptionsImpliedCalculator:
             crypto markets).
     """
 
-    def __init__(self, *, use_trading_days: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        use_trading_days: bool = False,
+        risk_free_rate: float = 0.045,
+    ) -> None:
         self._use_trading_days = use_trading_days
         self._days_per_year = 252.0 if use_trading_days else 365.0
         # 252 days × 6.5h = 1638h  vs  365 days × 24h = 8760h
         self._hours_per_year = 1638.0 if use_trading_days else 8760.0
+        self._r = risk_free_rate
 
     def vertical_spread_prob(
         self,
@@ -153,10 +159,16 @@ class OptionsImpliedCalculator:
             return None
 
         t = days_to_expiry / self._days_per_year
-        z = math.log(target / spot) / (iv * math.sqrt(t))
 
-        # P(spot > target) = 1 - Φ(z) = Φ(-z)
-        prob = _normal_cdf(-z)
+        # Black-Scholes d2 with Itô drift correction.
+        # d2 = [ln(S/K) + (r - 0.5σ²)T] / (σ√T)
+        # The (r - 0.5σ²)T term is the risk-neutral drift — omitting it
+        # introduces systematic bias (~1-2 cents on typical Kalshi contracts).
+        sqrt_t = math.sqrt(t)
+        d2 = (math.log(spot / target) + (self._r - 0.5 * iv**2) * t) / (iv * sqrt_t)
+
+        # P(spot > target) = N(d2)
+        prob = _normal_cdf(d2)
         return max(0.01, min(0.99, prob))
 
     def touch_prob(

@@ -438,7 +438,13 @@ class CryptoFeatureExtractor:
                     spread=int(kalshi_market.get("spread", 0)),
                     volume_24h=int(kalshi_market.get("volume", 0)),
                     open_interest=int(kalshi_market.get("open_interest", 0)),
-                    model_prob_cents=features.get("moneyness"),
+                    # model_prob_cents is not available at feature extraction
+                    # time — it requires model inference output. Passing None
+                    # makes kalshi_mid_distance NaN (correct: computed post-
+                    # inference in model.py if needed). Previously passed
+                    # moneyness (log(S/K) in [-0.5, 0.5]) which is the wrong
+                    # scale (expected [1, 99] cents).
+                    model_prob_cents=None,
                 )
             )
         else:

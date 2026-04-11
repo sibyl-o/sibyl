@@ -240,18 +240,32 @@ class BAWPricer:
             Float probability in [0.01, 0.99], or None if computation fails.
         """
         try:
-            self.price_call(S, K=target, T=T, sigma=sigma)
-
-            # Normalize: approximate P(S > K) from option price
-            # Using: C ≈ E[max(S-K, 0)] ≈ P(S>K) * E[S-K | S>K]
-            # Simple approximation: P ≈ delta (for European), corrected by
-            # American premium ratio for early exercise
             if T <= 0 or sigma <= 0:
                 return 0.99 if S > target else 0.01
 
+            # Compute BAW American call price
+            baw_result = self.price_call(S, K=target, T=T, sigma=sigma)
+            c_am = baw_result.american_price
+
+            # European d2 for baseline probability
             sqrt_T = math.sqrt(T)
-            d2 = (math.log(S / target) + (self._r - 0.5 * sigma**2) * T) / (sigma * sqrt_T)
-            prob = _norm_cdf(d2)
+            d1 = (math.log(S / target) + (self._r + 0.5 * sigma**2) * T) / (sigma * sqrt_T)
+            d2 = d1 - sigma * sqrt_T
+            prob_eu = _norm_cdf(d2)
+
+            # European call price for comparison
+            discount = math.exp(-self._r * T)
+            c_eu = S * _norm_cdf(d1) - target * discount * _norm_cdf(d2)
+
+            # American adjustment: scale European probability by the ratio
+            # of American to European price (captures early exercise premium).
+            # When C_am > C_bs, the American probability is higher because
+            # early exercise makes it more likely to settle in-the-money.
+            if c_eu > 1e-10:
+                am_ratio = min(c_am / c_eu, 2.0)  # Cap at 2x to avoid extremes
+                prob = prob_eu * am_ratio
+            else:
+                prob = prob_eu
 
             return max(0.01, min(0.99, prob))
 
