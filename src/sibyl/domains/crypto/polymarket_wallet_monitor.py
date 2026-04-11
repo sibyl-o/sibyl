@@ -642,7 +642,7 @@ class PolymarketWalletMonitor:
                 side=side,
                 size=size,
                 price_cents=max(1, min(99, price_cents)),
-                timestamp=timestamp,
+                timestamp=str(raw_ts),
                 market_slug=trade.get("market_slug", ""),
             )
             events.append(event)
