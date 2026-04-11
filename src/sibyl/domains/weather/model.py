@@ -38,8 +38,10 @@ DEFAULT_UNRELIABLE_CITIES: set[str] = {"SFO"}  # Marine layer
 def _normal_cdf(x: float) -> float:
     """Standard normal CDF using math.erfc (no scipy).
 
-    Matches the pattern used in crypto/model.py and other domains.
+    Guards NaN/inf to prevent propagation (matches crypto/model.py pattern).
     """
+    if math.isnan(x) or math.isinf(x):
+        return 0.5
     return 0.5 * math.erfc(-x / math.sqrt(2))
 
 

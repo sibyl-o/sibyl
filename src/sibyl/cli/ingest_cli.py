@@ -318,7 +318,6 @@ def _ingest_mlb(
     include_statcast: bool = False,
 ) -> None:
     """Ingest MLB data."""
-    import asyncio
 
     from sibyl.domains.mlb.data.ingestion import MLBIngestion
     from sibyl.domains.mlb.db import MLBDatabase

@@ -157,6 +157,12 @@ class PgEventBus:
         if self._listener is not None:
             self._listener.stop()
             self._listener = None
+        if self._reader_conn is not None:
+            try:
+                self._reader_conn.close()
+            except Exception:
+                pass
+            self._reader_conn = None
         if self._publisher_conn is not None:
             try:
                 self._publisher_conn.close()

@@ -109,4 +109,7 @@ class BayesianCalibrationTracker:
     # -- Internal ---------------------------------------------------------
 
     def _bucket_for(self, prob: float) -> int:
+        # Clamp to [0, 1] to prevent KeyError on out-of-range probabilities
+        # (e.g., float arithmetic producing -0.001 or 1.001).
+        prob = max(0.0, min(1.0, prob))
         return min(int(prob * self.n_buckets), self.n_buckets - 1)

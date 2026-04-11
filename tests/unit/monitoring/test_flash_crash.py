@@ -330,8 +330,8 @@ class TestSignalCombinations:
         assert status.level == FlashCrashLevel.OK
         assert status.active_signals == 0
 
-    def test_cusum_plus_vpin_critical(self):
-        """CUSUM + VPIN (2 signals) -> CRITICAL."""
+    def test_cusum_plus_vpin_warning(self):
+        """CUSUM + VPIN (2 signals) -> WARNING (need 3 for CRITICAL)."""
         vpin = MagicMock()
         vpin.vpin = 0.9
         detector = FlashCrashDetector(
@@ -341,13 +341,13 @@ class TestSignalCombinations:
         for _ in range(20):
             detector.update_price(50)
         status = detector.update_price(200)
-        assert status.level == FlashCrashLevel.CRITICAL
+        assert status.level == FlashCrashLevel.WARNING
         assert status.active_signals == 2
         assert status.cusum_triggered
         assert status.vpin_elevated
 
-    def test_cusum_plus_spread_critical(self):
-        """CUSUM + spread blow-out (2 signals) -> CRITICAL."""
+    def test_cusum_plus_spread_warning(self):
+        """CUSUM + spread blow-out (2 signals) -> WARNING (need 3 for CRITICAL)."""
         detector = FlashCrashDetector(
             FlashCrashConfig(
                 cusum_threshold=8.0,
@@ -361,12 +361,12 @@ class TestSignalCombinations:
         for _ in range(20):
             detector.update_price(50)
         status = detector.update_price(200)
-        assert status.level == FlashCrashLevel.CRITICAL
+        assert status.level == FlashCrashLevel.WARNING
         assert status.cusum_triggered
         assert status.spread_blowout
 
-    def test_vpin_plus_spread_critical(self):
-        """VPIN + spread blow-out (2 signals) -> CRITICAL."""
+    def test_vpin_plus_spread_warning(self):
+        """VPIN + spread blow-out (2 signals) -> WARNING (need 3 for CRITICAL)."""
         vpin = MagicMock()
         vpin.vpin = 0.9
         detector = FlashCrashDetector(
@@ -381,7 +381,7 @@ class TestSignalCombinations:
             detector.update_spread(2.0)
         detector.update_spread(20.0)
         status = detector.update_price(50)
-        assert status.level == FlashCrashLevel.CRITICAL
+        assert status.level == FlashCrashLevel.WARNING
         assert status.active_signals == 2
         assert status.vpin_elevated
         assert status.spread_blowout
@@ -430,13 +430,15 @@ class TestSignalCombinations:
     def test_transition_critical_back_to_ok(self):
         """After signals clear, level should return to OK.
 
-        Uses only VPIN (no CUSUM trigger) so clearing is deterministic.
+        Uses CUSUM + VPIN + spread (3 signals) to reach CRITICAL,
+        then clears all three.
         """
         vpin = MagicMock()
         vpin.vpin = 0.9
 
         detector = FlashCrashDetector(
             FlashCrashConfig(
+                cusum_threshold=8.0,
                 vpin_threshold=0.8,
                 spread_multiplier=3.0,
                 spread_baseline_window=10,
@@ -445,14 +447,17 @@ class TestSignalCombinations:
             vpin_estimator=vpin,
         )
 
-        # Build spread baseline and trigger blow-out + VPIN => CRITICAL
+        # Build spread baseline and trigger blow-out
         for _ in range(10):
             detector.update_spread(2.0)
         detector.update_spread(20.0)
-        status = detector.update_price(50)
+        # Build CUSUM baseline then trigger with big jump => 3 signals CRITICAL
+        for _ in range(20):
+            detector.update_price(50)
+        status = detector.update_price(200)
         assert status.level == FlashCrashLevel.CRITICAL
 
-        # Clear both signals: lower VPIN and reset spread
+        # Clear all signals: lower VPIN, reset spread, wait for cooldown
         vpin.vpin = 0.3
         time.sleep(1.1)
         # Feed normal spreads to dilute the baseline
@@ -484,10 +489,16 @@ class TestCooldown:
             FlashCrashConfig(
                 cusum_threshold=8.0,
                 vpin_threshold=0.8,
+                spread_multiplier=3.0,
+                spread_baseline_window=10,
                 cooldown_seconds=600,
             ),
             vpin_estimator=vpin,
         )
+        # Add spread blow-out as 3rd signal
+        for _ in range(10):
+            detector.update_spread(2.0)
+        detector.update_spread(20.0)
         for _ in range(20):
             detector.update_price(50)
         status = detector.update_price(200)
@@ -503,10 +514,16 @@ class TestCooldown:
             FlashCrashConfig(
                 cusum_threshold=8.0,
                 vpin_threshold=0.8,
+                spread_multiplier=3.0,
+                spread_baseline_window=10,
                 cooldown_seconds=1,
             ),
             vpin_estimator=vpin,
         )
+        # Add spread blow-out as 3rd signal
+        for _ in range(10):
+            detector.update_spread(2.0)
+        detector.update_spread(20.0)
         for _ in range(20):
             detector.update_price(50)
         detector.update_price(200)  # CRITICAL
@@ -537,18 +554,24 @@ class TestCooldown:
             FlashCrashConfig(
                 cusum_threshold=8.0,
                 vpin_threshold=0.8,
+                spread_multiplier=3.0,
+                spread_baseline_window=10,
                 cooldown_seconds=2,
             ),
             vpin_estimator=vpin,
         )
-        # First CRITICAL
+        # Add spread blow-out as 3rd signal
+        for _ in range(10):
+            detector.update_spread(2.0)
+        detector.update_spread(20.0)
+        # First CRITICAL (CUSUM + VPIN + spread)
         for _ in range(20):
             detector.update_price(50)
         detector.update_price(200)
         assert detector.in_cooldown()
 
         time.sleep(1.0)
-        # Still in cooldown, trigger another CRITICAL
+        # Still in cooldown, trigger another CRITICAL (spread still blown out)
         for _ in range(5):
             detector.update_price(50)
         detector.update_price(200)
@@ -571,13 +594,21 @@ class TestReset:
         vpin = MagicMock()
         vpin.vpin = 0.9
         detector = FlashCrashDetector(
-            FlashCrashConfig(cusum_threshold=8.0, vpin_threshold=0.8),
+            FlashCrashConfig(
+                cusum_threshold=8.0,
+                vpin_threshold=0.8,
+                spread_multiplier=3.0,
+                spread_baseline_window=10,
+            ),
             vpin_estimator=vpin,
         )
+        # Add spread blow-out as 3rd signal
+        for _ in range(10):
+            detector.update_spread(2.0)
+        detector.update_spread(20.0)
         for _ in range(20):
             detector.update_price(50)
-        detector.update_spread(5.0)
-        detector.update_price(200)  # CRITICAL
+        detector.update_price(200)  # CRITICAL (CUSUM + VPIN + spread)
         assert detector.in_cooldown()
 
         detector.reset()
@@ -650,11 +681,16 @@ class TestRiskManagerIntegration:
             FlashCrashConfig(
                 cusum_threshold=8.0,
                 vpin_threshold=0.8,
+                spread_multiplier=3.0,
+                spread_baseline_window=10,
                 cooldown_seconds=600,
             ),
             vpin_estimator=vpin,
         )
-        # Trigger CRITICAL
+        # Trigger CRITICAL: need 3/4 signals (CUSUM + VPIN + spread blow-out)
+        for _ in range(10):
+            detector.update_spread(2.0)
+        detector.update_spread(20.0)  # spread blow-out (3rd signal)
         for _ in range(20):
             detector.update_price(50)
         status = detector.update_price(200)
@@ -846,6 +882,7 @@ class TestEdgeCases:
         """Test the static method for level mapping."""
         assert FlashCrashDetector._level_from_count(0) == FlashCrashLevel.OK
         assert FlashCrashDetector._level_from_count(1) == FlashCrashLevel.WARNING
-        assert FlashCrashDetector._level_from_count(2) == FlashCrashLevel.CRITICAL
+        assert FlashCrashDetector._level_from_count(2) == FlashCrashLevel.WARNING
         assert FlashCrashDetector._level_from_count(3) == FlashCrashLevel.CRITICAL
+        assert FlashCrashDetector._level_from_count(4) == FlashCrashLevel.CRITICAL
         assert FlashCrashDetector._level_from_count(100) == FlashCrashLevel.CRITICAL

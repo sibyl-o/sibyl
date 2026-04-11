@@ -641,11 +641,13 @@ class CryptoModelTrainer:
                     if len(boruta_result.selected) >= 5:
                         pruned_features = boruta_result.selected
                         logger.info(
-                            "Boruta selected %d/%d features (rejected %d, tentative %d)",
-                            len(boruta_result.confirmed),
+                            "Boruta selected %d/%d features "
+                            "(confirmed %d, tentative %d, rejected %d)",
+                            len(boruta_result.selected),
                             len(feature_cols),
-                            len(boruta_result.rejected),
+                            len(boruta_result.confirmed),
                             len(boruta_result.tentative),
+                            len(boruta_result.rejected),
                         )
                         # Skip threshold pruning below — Boruta did the selection
                         min_feature_importance = 0

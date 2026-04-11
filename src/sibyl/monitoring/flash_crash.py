@@ -312,9 +312,13 @@ class FlashCrashDetector:
 
     @staticmethod
     def _level_from_count(active: int) -> FlashCrashLevel:
-        """Map signal count to severity level."""
-        if active >= 2:
+        """Map signal count to severity level.
+
+        With 4 signals (CUSUM, VPIN, spread_blowout, spread_collapsed),
+        3/4 = 75% agreement for CRITICAL, 1-2/4 for WARNING.
+        """
+        if active >= 3:
             return FlashCrashLevel.CRITICAL
-        elif active == 1:
+        elif active >= 1:
             return FlashCrashLevel.WARNING
         return FlashCrashLevel.OK

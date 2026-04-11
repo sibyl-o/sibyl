@@ -144,6 +144,12 @@ class EquitiesFeatureExtractor:
                     as_of,
                     "date",
                 )
+            if filings_data is not None and "date" in filings_data.columns:
+                filings_data = DataAccessor.filter_before(
+                    filings_data,
+                    as_of,
+                    "date",
+                )
 
         features.update(self._technical_features(prices, as_of))
         features.update(

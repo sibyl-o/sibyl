@@ -491,8 +491,9 @@ class LiveTrader:
             try:
                 md = await self._client.get_market_data(contract_id)
                 ob = await self._client.get_orderbook(contract_id)
-                # H13: Validate market data — skip if price is invalid
-                if md.last_price_cents is not None and md.last_price_cents <= 0:
+                # H13: Validate market data — skip if price is None or invalid.
+                # A None price flowing into the strategy causes TypeError downstream.
+                if md.last_price_cents is None or md.last_price_cents <= 0:
                     logger.warning(
                         "Invalid market data for %s: last_price_cents=%s, skipping",
                         contract_id,
@@ -509,7 +510,11 @@ class LiveTrader:
                         try:
                             self._client.set_price(contract_id, real_mid)
                         except Exception:
-                            pass
+                            logger.debug(
+                                "Paper price sync failed for %s",
+                                contract_id,
+                                exc_info=True,
+                            )
                 self._market_prices[contract_id] = md.last_price_cents
                 # Record price in shared tracker (for VPIN, streaming, etc.)
                 if self._price_history is not None:

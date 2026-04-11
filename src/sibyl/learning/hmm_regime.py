@@ -1,9 +1,9 @@
 """Hidden Markov Model regime detection for financial time series.
 
 3-state Gaussian HMM trained on returns + volatility:
-  - State 0 (bull): positive mean return, low volatility
+  - State 0 (bear): negative mean return, high volatility
   - State 1 (neutral): near-zero return, moderate volatility
-  - State 2 (bear): negative mean return, high volatility
+  - State 2 (bull): positive mean return, low volatility
 
 The model is fit once on historical data and then used for online inference.
 State labels are sorted by mean return (highest=bull, lowest=bear) so they

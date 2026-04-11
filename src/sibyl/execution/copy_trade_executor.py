@@ -18,6 +18,7 @@ import asyncio
 import json
 import logging
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -869,7 +870,7 @@ class CopyTradeExecutor:
             from sibyl.markets.base import Order, Side
 
             order = Order(
-                order_id=f"copy_{int(time.time() * 1000)}",
+                order_id=f"copy_{uuid.uuid4().hex[:16]}",
                 contract_id=signal.token_id,
                 # Exec C2: Map correctly — BUY→YES (enter), SELL→SELL (exit position)
                 side=Side.YES if signal.side == "BUY" else Side.SELL,

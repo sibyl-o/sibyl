@@ -559,8 +559,9 @@ class NFLModelTrainer:
         total_model.save_model(str(self.output_dir / "total_model.json"))
         win_prob_model.save_model(str(self.output_dir / "win_prob_model.json"))
 
-        # Save ensemble win_prob models
-        win_prob_model.save_model(str(self.output_dir / "win_prob_seed_42.json"))
+        # Save ensemble win_prob models (seeds 43-46 only — seed 42 IS the primary
+        # model saved above. Previously it was double-saved here, causing the
+        # ensemble to double-count seed 42 at inference time).
         for seed, ens_model in ensemble_win_prob_models:
             ens_model.save_model(str(self.output_dir / f"win_prob_seed_{seed}.json"))
 
