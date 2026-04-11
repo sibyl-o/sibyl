@@ -554,6 +554,31 @@ def backtest(
     )
 
 
+@app.command(name="walk-forward")
+def walk_forward(
+    domain: str = typer.Argument("crypto", help="Domain to backtest"),
+    model_dir: str = typer.Option(
+        "models/crypto_v16b", "--model", help="Path to trained model directory"
+    ),
+    start: str = typer.Option("2026-01-01", "--start", help="Start date YYYY-MM-DD"),
+    end: str = typer.Option("2026-04-01", "--end", help="End date YYYY-MM-DD"),
+    capital: int = typer.Option(
+        10_000, "--capital", help="Initial capital in cents (10000 = $100)"
+    ),
+    cost: int = typer.Option(1, "--cost", help="Slippage per side in cents"),
+    data_dir: str = typer.Option("", "--data-dir", help="Data directory (auto if empty)"),
+    min_edge: int = typer.Option(3, "--min-edge", help="Minimum edge in cents"),
+    kelly_cap: float = typer.Option(0.25, "--kelly-cap", help="Kelly fraction cap"),
+    rebalance_days: int = typer.Option(1, "--rebalance-days", help="Rebalance interval in days"),
+) -> None:
+    """Run walk-forward backtest using production code (Strategy, Risk, Executor, PnL)."""
+    from sibyl.cli.backtest_cli import walk_forward_impl
+
+    walk_forward_impl(
+        domain, model_dir, start, end, capital, cost, data_dir, min_edge, kelly_cap, rebalance_days
+    )
+
+
 @app.command()
 def calibrate(
     domain: str = typer.Argument("crypto", help="Domain to audit"),

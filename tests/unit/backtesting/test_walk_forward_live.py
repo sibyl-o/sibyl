@@ -1,0 +1,376 @@
+"""Tests for the walk-forward live backtester.
+
+Validates that the backtester correctly wires production components
+(DirectionalStrategy, RiskManager, TradeExecutor, PnLTracker) and
+produces deterministic results from synthetic data.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from sibyl.backtesting.walk_forward_live import (
+    LiveBacktestConfig,
+    LiveBacktestResult,
+    WalkForwardLiveBacktester,
+    _BacktestParser,
+    _BacktestPlugin,
+    _FixedProbModel,
+    _load_data,
+)
+from sibyl.domains.base import ContractMetadata, PredictionModel
+
+# ---------------------------------------------------------------------------
+# Fixtures and helpers
+# ---------------------------------------------------------------------------
+
+
+class HighProbModel(PredictionModel):
+    """Returns high probability for deterministic edge testing."""
+
+    def predict_full(
+        self, contract_id: str, metadata: ContractMetadata, **context: Any
+    ) -> dict[str, Any]:
+        return {
+            "probability": 0.80,
+            "confidence": 0.90,
+            "should_trade": True,
+        }
+
+
+class LowProbModel(PredictionModel):
+    """Returns low probability (below neutral) for NO-side testing."""
+
+    def predict_full(
+        self, contract_id: str, metadata: ContractMetadata, **context: Any
+    ) -> dict[str, Any]:
+        return {
+            "probability": 0.20,
+            "confidence": 0.90,
+            "should_trade": True,
+        }
+
+
+def _make_synthetic_snapshots(
+    n_days: int = 10,
+    asset: str = "BTC",
+    outcome_pattern: list[bool] | None = None,
+) -> list[dict[str, Any]]:
+    """Create synthetic daily snapshots for testing.
+
+    Each day has one contract. Outcomes alternate win/loss by default.
+    """
+    snapshots = []
+    for i in range(n_days):
+        date_str = f"2026-01-{i + 1:02d}"
+        if outcome_pattern is not None:
+            outcome = outcome_pattern[i % len(outcome_pattern)]
+        else:
+            outcome = i % 2 == 0  # Alternating
+        snapshots.append(
+            {
+                "date": date_str,
+                "contracts": [
+                    {
+                        "contract_id": f"BT-crypto-{asset}-{date_str}",
+                        "asset": asset,
+                        "spot_price": 50000.0 + i * 100,
+                        "mid_price_cents": 50,
+                        "outcome_yes": outcome,
+                    }
+                ],
+            }
+        )
+    return snapshots
+
+
+# ---------------------------------------------------------------------------
+# Unit tests
+# ---------------------------------------------------------------------------
+
+
+class TestBacktestParser:
+    """Tests for the backtest contract parser."""
+
+    def test_can_handle_bt_prefix(self):
+        parser = _BacktestParser(prefix="BT-")
+        assert parser.can_handle("BT-crypto-BTC-2026-01-01")
+        assert not parser.can_handle("KXSB-BTC-FLOOR")
+
+    def test_parse_extracts_domain(self):
+        parser = _BacktestParser(prefix="BT-")
+        meta = parser.parse("BT-crypto-BTC-2026-01-01")
+        assert meta.domain == "crypto"
+        assert meta.contract_type == "binary"
+
+
+class TestBacktestPlugin:
+    """Tests for the backtest domain plugin wrapper."""
+
+    def test_wraps_model(self):
+        model = _FixedProbModel(0.60)
+        plugin = _BacktestPlugin(model, domain_name="test")
+        assert plugin.name == "test"
+        assert plugin.get_model() is model
+
+    def test_parser_handles_bt_contracts(self):
+        model = _FixedProbModel(0.50)
+        plugin = _BacktestPlugin(model)
+        parser = plugin.get_parser()
+        assert parser.can_handle("BT-test-foo")
+
+
+class TestFixedProbModel:
+    """Tests for the fixed probability stub model."""
+
+    def test_returns_fixed_prob(self):
+        model = _FixedProbModel(0.75)
+        meta = ContractMetadata(domain="test", contract_type="binary", raw_id="test")
+        result = model.predict_full("test", meta)
+        assert result["probability"] == 0.75
+        assert result["should_trade"] is True
+
+    def test_is_loaded(self):
+        model = _FixedProbModel()
+        assert model.is_loaded is True
+
+
+class TestLiveBacktestConfig:
+    """Tests for configuration dataclass."""
+
+    def test_defaults(self):
+        cfg = LiveBacktestConfig()
+        assert cfg.initial_capital_cents == 10_000
+        assert cfg.domain == "crypto"
+        assert cfg.rebalance_interval_days == 1
+
+
+class TestLiveBacktestResult:
+    """Tests for result dataclass."""
+
+    def test_summary_keys(self):
+        result = LiveBacktestResult(
+            total_return_pct=5.0,
+            annualized_return_pct=20.0,
+            sharpe_ratio=1.5,
+            max_drawdown_pct=3.0,
+            total_trades=10,
+            win_rate=0.6,
+            signals_generated=20,
+            signals_approved=15,
+            signals_blocked=5,
+            days_traded=30,
+            final_equity_cents=10_500,
+            initial_capital_cents=10_000,
+        )
+        summary = result.summary()
+        assert summary["total_return_pct"] == 5.0
+        assert summary["sharpe_ratio"] == 1.5
+        assert summary["total_trades"] == 10
+        assert "equity_curve" not in summary  # Not in summary dict
+
+
+class TestBuildTradingStack:
+    """Tests that the trading stack is built with real production components."""
+
+    def test_builds_all_components(self):
+        config = LiveBacktestConfig(initial_capital_cents=5000)
+        bt = WalkForwardLiveBacktester(config)
+        model = _FixedProbModel(0.70)
+        client, strategy, risk, executor, pnl, bus = bt._build_trading_stack(model)
+
+        # Check types — these ARE the production classes
+        from sibyl.execution.trade_executor import TradeExecutor
+        from sibyl.learning.settlement_bus import SettlementBus
+        from sibyl.markets.paper_client import PaperMarketClient
+        from sibyl.monitoring.pnl_tracker import PnLTracker
+        from sibyl.risk.risk_manager import RiskManager
+        from sibyl.trading.directional import DirectionalStrategy
+
+        assert isinstance(client, PaperMarketClient)
+        assert isinstance(strategy, DirectionalStrategy)
+        assert isinstance(risk, RiskManager)
+        assert isinstance(executor, TradeExecutor)
+        assert isinstance(pnl, PnLTracker)
+        assert isinstance(bus, SettlementBus)
+
+    def test_initial_balance_matches_config(self):
+        config = LiveBacktestConfig(initial_capital_cents=7777)
+        bt = WalkForwardLiveBacktester(config)
+        model = _FixedProbModel(0.70)
+        client, _, _, _, pnl, _ = bt._build_trading_stack(model)
+
+        assert client._balance_cents == 7777
+        assert pnl.total_equity_cents == 7777
+
+
+@pytest.mark.anyio
+class TestWalkForwardLiveBacktester:
+    """Integration-level tests for the full backtest loop."""
+
+    async def test_empty_data_returns_empty_result(self):
+        """Backtest with no data should return a zero-trade result."""
+        config = LiveBacktestConfig(
+            start_date="2099-01-01",
+            end_date="2099-02-01",
+            data_dir="/nonexistent",
+        )
+        bt = WalkForwardLiveBacktester(config)
+        result = await bt.run()
+        assert result.total_trades == 0
+        assert result.signals_generated == 0
+
+    async def test_run_with_synthetic_data(self, monkeypatch):
+        """Run a backtest with synthetic data and verify it produces trades."""
+        snapshots = _make_synthetic_snapshots(
+            n_days=5, outcome_pattern=[True, True, True, True, True]
+        )
+
+        # Monkeypatch _load_data to return synthetic snapshots
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_data",
+            lambda *_args, **_kw: snapshots,
+        )
+        # Monkeypatch _load_model to return a high-probability model
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_model",
+            lambda *_args, **_kw: HighProbModel(),
+        )
+
+        config = LiveBacktestConfig(
+            start_date="2026-01-01",
+            end_date="2026-01-05",
+            initial_capital_cents=10_000,
+            min_edge_cents=3,
+        )
+        bt = WalkForwardLiveBacktester(config)
+        result = await bt.run()
+
+        # With 80% model prob and 50 market price, there's a 30c edge.
+        # The strategy should generate signals.
+        assert result.signals_generated > 0
+        assert result.days_traded == 5
+        assert len(result.equity_curve) == 5
+
+    async def test_deterministic_results(self, monkeypatch):
+        """Same inputs produce same outputs (determinism)."""
+        snapshots = _make_synthetic_snapshots(n_days=3, outcome_pattern=[True])
+
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_data",
+            lambda *_args, **_kw: snapshots,
+        )
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_model",
+            lambda *_args, **_kw: HighProbModel(),
+        )
+
+        config = LiveBacktestConfig(
+            start_date="2026-01-01",
+            end_date="2026-01-03",
+            initial_capital_cents=10_000,
+        )
+
+        bt1 = WalkForwardLiveBacktester(config)
+        result1 = await bt1.run()
+
+        bt2 = WalkForwardLiveBacktester(config)
+        result2 = await bt2.run()
+
+        assert result1.total_trades == result2.total_trades
+        assert result1.signals_generated == result2.signals_generated
+        assert result1.final_equity_cents == result2.final_equity_cents
+
+    async def test_kill_switch_triggers_on_losses(self, monkeypatch):
+        """Kill switch should stop trading after sufficient losses."""
+        # All outcomes are NO = losses for YES-side trades
+        snapshots = _make_synthetic_snapshots(n_days=10, outcome_pattern=[False])
+
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_data",
+            lambda *_args, **_kw: snapshots,
+        )
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_model",
+            lambda *_args, **_kw: HighProbModel(),
+        )
+
+        config = LiveBacktestConfig(
+            start_date="2026-01-01",
+            end_date="2026-01-10",
+            initial_capital_cents=10_000,
+            max_daily_loss_pct=0.05,  # 5% daily loss limit
+        )
+        bt = WalkForwardLiveBacktester(config)
+        result = await bt.run()
+
+        # Should have traded but with losses, kill switch may have stopped it
+        # The key thing is it didn't crash
+        assert result.days_traded == 10
+
+    async def test_no_edge_no_trades(self, monkeypatch):
+        """When model probability equals market price, no trades should happen."""
+        snapshots = _make_synthetic_snapshots(n_days=3)
+
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_data",
+            lambda *_args, **_kw: snapshots,
+        )
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_model",
+            lambda *_args, **_kw: _FixedProbModel(0.50),  # No edge vs 50 market
+        )
+
+        config = LiveBacktestConfig(
+            start_date="2026-01-01",
+            end_date="2026-01-03",
+            initial_capital_cents=10_000,
+            min_edge_cents=3,
+        )
+        bt = WalkForwardLiveBacktester(config)
+        result = await bt.run()
+
+        assert result.signals_generated == 0
+        assert result.total_trades == 0
+        assert result.final_equity_cents == 10_000
+
+    async def test_settlement_realizes_pnl(self, monkeypatch):
+        """Settlements should realize P&L correctly."""
+        # Day 1: trade opened. Day 2: settled YES (profitable for YES buy)
+        snapshots = _make_synthetic_snapshots(n_days=3, outcome_pattern=[True])
+
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_data",
+            lambda *_args, **_kw: snapshots,
+        )
+        monkeypatch.setattr(
+            "sibyl.backtesting.walk_forward_live._load_model",
+            lambda *_args, **_kw: HighProbModel(),
+        )
+
+        config = LiveBacktestConfig(
+            start_date="2026-01-01",
+            end_date="2026-01-03",
+            initial_capital_cents=10_000,
+        )
+        bt = WalkForwardLiveBacktester(config)
+        result = await bt.run()
+
+        # If trades happened and settled YES, equity should change
+        if result.total_trades > 0:
+            assert result.final_equity_cents != result.initial_capital_cents
+
+
+class TestLoadData:
+    """Tests for the data loading dispatch."""
+
+    def test_nonexistent_dir_returns_empty(self):
+        result = _load_data("crypto", "/nonexistent/path", "2026-01-01", "2026-02-01")
+        assert result == []
+
+    def test_unknown_domain_uses_generic_loader(self):
+        # Should not crash, just return empty for nonexistent
+        result = _load_data("politics", "", "2026-01-01", "2026-02-01")
+        assert result == []

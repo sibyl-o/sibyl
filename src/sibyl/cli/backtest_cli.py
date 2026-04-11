@@ -258,6 +258,110 @@ def _backtest_economics() -> None:
         console.print(cal_table)
 
 
+def walk_forward_impl(
+    domain: str,
+    model_dir: str,
+    start: str,
+    end: str,
+    capital: int,
+    cost: int,
+    data_dir: str,
+    min_edge: int,
+    kelly_cap: float,
+    rebalance_days: int,
+) -> None:
+    """Run walk-forward backtest using the production trading pipeline."""
+    import asyncio
+
+    from sibyl.backtesting.walk_forward_live import (
+        LiveBacktestConfig,
+        WalkForwardLiveBacktester,
+    )
+    from sibyl.execution.trade_executor import CostModel
+
+    config = LiveBacktestConfig(
+        start_date=start,
+        end_date=end,
+        initial_capital_cents=capital,
+        domain=domain,
+        model_dir=model_dir,
+        rebalance_interval_days=rebalance_days,
+        cost_model=CostModel(slippage_cents=cost),
+        min_edge_cents=min_edge,
+        kelly_fraction_cap=kelly_cap,
+        data_dir=data_dir,
+    )
+
+    console.print("[bold green]Sibyl Walk-Forward Live Backtest[/]")
+    console.print(f"  Domain:     [cyan]{domain}[/]")
+    console.print(f"  Model:      [cyan]{model_dir}[/]")
+    console.print(f"  Period:     [cyan]{start} to {end}[/]")
+    console.print(f"  Capital:    [cyan]{capital}c (${capital / 100:.2f})[/]")
+    console.print(f"  Cost:       [cyan]{cost}c slippage per side[/]")
+    console.print(f"  Min edge:   [cyan]{min_edge}c[/]")
+    console.print(f"  Kelly cap:  [cyan]{kelly_cap:.0%}[/]")
+    console.print(f"  Rebalance:  [cyan]every {rebalance_days} days[/]")
+    if data_dir:
+        console.print(f"  Data dir:   [cyan]{data_dir}[/]")
+    console.print()
+
+    backtester = WalkForwardLiveBacktester(config)
+
+    try:
+        result = asyncio.run(backtester.run())
+    except Exception as e:
+        console.print(f"[red]Walk-forward backtest failed: {e}[/]")
+        raise typer.Exit(1) from e
+
+    # Results table
+    table = Table(title="Walk-Forward Live Backtest Results")
+    table.add_column("Metric", style="bold")
+    table.add_column("Value", justify="right")
+
+    table.add_row("Days Traded", str(result.days_traded))
+    table.add_row("Initial Capital", f"${result.initial_capital_cents / 100:.2f}")
+    table.add_row("Final Equity", f"${result.final_equity_cents / 100:.2f}")
+    table.add_row("Total Return", f"{result.total_return_pct:+.2f}%")
+    table.add_row("Annualized Return", f"{result.annualized_return_pct:+.2f}%")
+    table.add_row("Sharpe Ratio", f"{result.sharpe_ratio:.4f}")
+    table.add_row("Max Drawdown", f"{result.max_drawdown_pct:.2f}%")
+    table.add_row("", "")
+    table.add_row("Total Trades", str(result.total_trades))
+    table.add_row("Win Rate", f"{result.win_rate:.1%}")
+    table.add_row("Signals Generated", str(result.signals_generated))
+    table.add_row("Signals Approved", str(result.signals_approved))
+    table.add_row("Signals Blocked", str(result.signals_blocked))
+
+    console.print(table)
+
+    # Equity curve (sample every 7 days to keep output compact)
+    if result.equity_curve:
+        console.print()
+        step = max(1, len(result.equity_curve) // 20)
+        curve_table = Table(title="Equity Curve (sampled)")
+        curve_table.add_column("Date", style="dim")
+        curve_table.add_column("Equity ($)", justify="right")
+        for i, (date_str, equity) in enumerate(result.equity_curve):
+            if i % step == 0 or i == len(result.equity_curve) - 1:
+                curve_table.add_row(date_str, f"${equity / 100:.2f}")
+        console.print(curve_table)
+
+    # Verdict
+    console.print()
+    if result.total_return_pct > 0:
+        console.print(
+            f"[bold green]Profitable: {result.total_return_pct:+.2f}% return "
+            f"({result.total_trades} trades, {result.win_rate:.0%} win rate)[/]"
+        )
+    elif result.total_trades == 0:
+        console.print("[bold yellow]No trades executed. Check model, data, or edge threshold.[/]")
+    else:
+        console.print(
+            f"[bold red]Unprofitable: {result.total_return_pct:+.2f}% return "
+            f"({result.total_trades} trades, {result.win_rate:.0%} win rate)[/]"
+        )
+
+
 def _backtest_equities(
     model_dir: str = "models/equities_v1",
     benchmark_ticker: str = "VTI",
