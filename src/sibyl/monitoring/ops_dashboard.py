@@ -1163,6 +1163,16 @@ def create_app(project_root: Path | None = None) -> Any:
             return _db_health_cache
 
         result: dict[str, Any] = {}
+
+        # System pool (model registry, events, paper state)
+        try:
+            from sibyl.db import get_db
+
+            result["system"] = get_db().pool_stats()
+        except Exception as exc:
+            result["system"] = {"error": str(exc)}
+
+        # Domain pools
         for domain, module_path, class_name in [
             ("nfl", "sibyl.domains.nfl.db", "NFLDatabase"),
             ("mlb", "sibyl.domains.mlb.db", "MLBDatabase"),
@@ -1177,6 +1187,18 @@ def create_app(project_root: Path | None = None) -> Any:
                 result[domain] = db.pool_stats()
             except Exception as exc:
                 result[domain] = {"error": str(exc)}
+
+        # Aggregate totals across all pools
+        total_max = 0
+        total_used = 0
+        for pool_info in result.values():
+            if isinstance(pool_info, dict) and "error" not in pool_info:
+                total_max += pool_info.get("max_connections", 0)
+                total_used += pool_info.get("used_connections", 0)
+        result["_total"] = {
+            "max_connections": total_max,
+            "used_connections": total_used,
+        }
 
         _db_health_cache.clear()
         _db_health_cache.update(result)

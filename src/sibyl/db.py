@@ -5,6 +5,28 @@ registry, research registry, paper trading state, allocation state,
 and event bus tables.  Follows the same pattern as
 ``sibyl.domains.nfl.db.NFLDatabase`` but with a smaller pool (max 5)
 since system-level operations are less concurrent than domain queries.
+
+Connection Pool Architecture
+----------------------------
+Sibyl uses 4 independent PostgreSQL connection pools, all connecting to
+the SAME database instance. This is intentional: each pool serves a
+different table group with different concurrency patterns.
+
+::
+
+    Pool       | Module                      | max | Tables
+    -----------+-----------------------------+-----+---------------------------
+    system     | sibyl.db (this file)        |   5 | model_registry, research_*,
+               |                             |     | paper_trading_*, sibyl_events
+    nfl        | sibyl.domains.nfl.db        |  10 | games, plays, nextgen_*
+    mlb        | sibyl.domains.mlb.db        |   4 | mlb_games, mlb_*_stats
+    nhl        | sibyl.domains.nhl.db        |   4 | nhl_games, nhl_*_stats
+    -----------+-----------------------------+-----+---------------------------
+    TOTAL                                       23
+
+No table overlap. No cross-pool queries. Zero risk of pool-level deadlock.
+Ensure PostgreSQL max_connections >= 23 + headroom for CLI/migrations.
+Health check: ``GET /api/db-health`` (ops_dashboard.py).
 """
 
 from __future__ import annotations
