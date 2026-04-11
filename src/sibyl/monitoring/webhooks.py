@@ -1,0 +1,419 @@
+"""Webhook notification system for critical trading events.
+
+Sends POST requests to configured webhook URLs when critical events
+occur (kill switch, large trade, circuit breaker, model degradation).
+
+Supports Slack, Discord, and generic webhook formats.  All sends are
+fire-and-forget: failures are logged but never block the trading loop.
+
+Configuration via environment variable ``SIBYL_WEBHOOK_URLS`` (comma-
+separated) or programmatic ``WebhookConfig``.
+
+Usage::
+
+    notifier = WebhookNotifier.from_env()
+    await notifier.notify(
+        "kill_switch",
+        "Kill switch triggered: drawdown -8%",
+        {"equity_cents": 92000},
+    )
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import platform
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Event types
+# ---------------------------------------------------------------------------
+
+EVENT_KILL_SWITCH = "kill_switch"
+EVENT_LARGE_TRADE = "large_trade"
+EVENT_CIRCUIT_BREAKER = "circuit_breaker"
+EVENT_MODEL_DEGRADATION = "model_degradation"
+EVENT_DRAWDOWN = "drawdown"
+EVENT_RISK_BREACH = "risk_breach"
+EVENT_SYSTEM = "system"
+
+ALL_EVENT_TYPES = frozenset(
+    {
+        EVENT_KILL_SWITCH,
+        EVENT_LARGE_TRADE,
+        EVENT_CIRCUIT_BREAKER,
+        EVENT_MODEL_DEGRADATION,
+        EVENT_DRAWDOWN,
+        EVENT_RISK_BREACH,
+        EVENT_SYSTEM,
+    }
+)
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class WebhookConfig:
+    """Webhook notification settings.
+
+    Attributes
+    ----------
+    urls:
+        Webhook endpoint URLs (Slack, Discord, or generic JSON).
+    enabled:
+        Master switch; if False, no notifications are sent.
+    timeout_s:
+        HTTP request timeout per webhook URL.
+    notify_events:
+        Set of event types to notify on. Defaults to all.
+    large_trade_threshold_cents:
+        Trades above this value trigger a ``large_trade`` notification.
+    fallback_path:
+        JSONL file for persisting failed webhook payloads.
+    """
+
+    urls: list[str] = field(default_factory=list)
+    enabled: bool = True
+    timeout_s: float = 5.0
+    notify_events: frozenset[str] = ALL_EVENT_TYPES
+    large_trade_threshold_cents: int = 500  # $5
+    fallback_path: str = "data/failed_webhooks.jsonl"
+
+
+# ---------------------------------------------------------------------------
+# Payload formatters
+# ---------------------------------------------------------------------------
+
+
+def _format_slack(event_type: str, message: str, details: dict[str, Any]) -> dict[str, Any]:
+    """Format payload for Slack incoming webhooks."""
+    icon = {
+        EVENT_KILL_SWITCH: ":rotating_light:",
+        EVENT_LARGE_TRADE: ":moneybag:",
+        EVENT_CIRCUIT_BREAKER: ":no_entry:",
+        EVENT_MODEL_DEGRADATION: ":warning:",
+        EVENT_DRAWDOWN: ":chart_with_downwards_trend:",
+        EVENT_RISK_BREACH: ":shield:",
+        EVENT_SYSTEM: ":gear:",
+    }.get(event_type, ":bell:")
+
+    text = f"{icon} *[{event_type.upper()}]* {message}"
+    if details:
+        detail_lines = [f"  {k}: {v}" for k, v in details.items()]
+        text += "\n" + "\n".join(detail_lines)
+
+    return {"text": text}
+
+
+def _format_discord(event_type: str, message: str, details: dict[str, Any]) -> dict[str, Any]:
+    """Format payload for Discord webhooks."""
+    color = {
+        EVENT_KILL_SWITCH: 0xFF0000,  # Red
+        EVENT_LARGE_TRADE: 0x00FF00,  # Green
+        EVENT_CIRCUIT_BREAKER: 0xFF6600,  # Orange
+        EVENT_MODEL_DEGRADATION: 0xFFFF00,  # Yellow
+        EVENT_DRAWDOWN: 0xFF3300,
+        EVENT_RISK_BREACH: 0xFF9900,
+        EVENT_SYSTEM: 0x3399FF,
+    }.get(event_type, 0x999999)
+
+    embed: dict[str, Any] = {
+        "title": f"Sibyl: {event_type.replace('_', ' ').title()}",
+        "description": message,
+        "color": color,
+        "timestamp": datetime.now(UTC).isoformat(),
+    }
+    if details:
+        embed["fields"] = [{"name": k, "value": str(v), "inline": True} for k, v in details.items()]
+
+    return {"embeds": [embed]}
+
+
+def _format_generic(event_type: str, message: str, details: dict[str, Any]) -> dict[str, Any]:
+    """Format a generic JSON payload."""
+    return {
+        "event_type": event_type,
+        "message": message,
+        "details": details,
+        "timestamp": datetime.now(UTC).isoformat(),
+        "hostname": platform.node(),
+        "source": "sibyl",
+    }
+
+
+def _detect_format(url: str) -> str:
+    """Detect webhook format from URL pattern."""
+    if "hooks.slack.com" in url or "slack.com/api" in url:
+        return "slack"
+    if "discord.com/api/webhooks" in url or "discordapp.com/api/webhooks" in url:
+        return "discord"
+    return "generic"
+
+
+def format_payload(
+    url: str, event_type: str, message: str, details: dict[str, Any]
+) -> dict[str, Any]:
+    """Auto-detect webhook format and build the payload."""
+    fmt = _detect_format(url)
+    if fmt == "slack":
+        return _format_slack(event_type, message, details)
+    if fmt == "discord":
+        return _format_discord(event_type, message, details)
+    return _format_generic(event_type, message, details)
+
+
+# ---------------------------------------------------------------------------
+# WebhookNotifier
+# ---------------------------------------------------------------------------
+
+
+class WebhookNotifier:
+    """Fire-and-forget webhook notification sender.
+
+    All ``notify()`` calls are non-blocking.  HTTP errors are logged and
+    the payload is persisted to a JSONL fallback file so no alert is
+    silently lost.
+    """
+
+    def __init__(self, config: WebhookConfig | None = None) -> None:
+        self.config = config or WebhookConfig()
+        self._total_sent = 0
+        self._total_failed = 0
+
+    # -- Factory ------------------------------------------------------------
+
+    @classmethod
+    def from_env(cls) -> WebhookNotifier:
+        """Create a notifier from environment variables.
+
+        Reads:
+        - ``SIBYL_WEBHOOK_URLS``: comma-separated webhook URLs
+        - ``SIBYL_WEBHOOK_ENABLED``: "0" or "false" to disable
+        - ``SIBYL_WEBHOOK_TIMEOUT``: timeout in seconds (default 5)
+        - ``SIBYL_WEBHOOK_LARGE_TRADE_CENTS``: threshold (default 500)
+        """
+        urls_raw = os.environ.get("SIBYL_WEBHOOK_URLS", "")
+        urls = [u.strip() for u in urls_raw.split(",") if u.strip()]
+
+        enabled_raw = os.environ.get("SIBYL_WEBHOOK_ENABLED", "1").lower()
+        enabled = enabled_raw not in ("0", "false", "no", "off")
+
+        timeout_s = float(os.environ.get("SIBYL_WEBHOOK_TIMEOUT", "5"))
+        threshold = int(os.environ.get("SIBYL_WEBHOOK_LARGE_TRADE_CENTS", "500"))
+
+        return cls(
+            WebhookConfig(
+                urls=urls,
+                enabled=enabled,
+                timeout_s=timeout_s,
+                large_trade_threshold_cents=threshold,
+            )
+        )
+
+    # -- Core ---------------------------------------------------------------
+
+    async def notify(
+        self,
+        event_type: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+    ) -> bool:
+        """Send notification to all configured webhooks.
+
+        Returns True if at least one webhook succeeded (or if notifications
+        are disabled/no URLs configured).  Never raises.
+        """
+        if not self.config.enabled:
+            return True
+        if not self.config.urls:
+            return True
+        if event_type not in self.config.notify_events:
+            logger.debug("Event type %s not in notify_events, skipping", event_type)
+            return True
+
+        details = details or {}
+        any_success = False
+
+        # Fire all webhooks concurrently, don't wait for slow ones
+        tasks = [self._send_one(url, event_type, message, details) for url in self.config.urls]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        for url, result in zip(self.config.urls, results):
+            if isinstance(result, Exception):
+                logger.warning("Webhook to %s raised: %s", url, result)
+                self._total_failed += 1
+                self._persist_failed(url, event_type, message, details)
+            elif result:
+                any_success = True
+                self._total_sent += 1
+            else:
+                self._total_failed += 1
+                self._persist_failed(url, event_type, message, details)
+
+        return any_success
+
+    def notify_sync(
+        self,
+        event_type: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+    ) -> bool:
+        """Synchronous wrapper for ``notify()``.
+
+        Creates a new event loop if none is running (safe for non-async
+        callers like the heartbeat monitor).  If an event loop IS running,
+        schedules the coroutine as a fire-and-forget task.
+        """
+        if not self.config.enabled or not self.config.urls:
+            return True
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop is not None and loop.is_running():
+            # We're inside an async context — schedule but don't block
+            loop.create_task(self.notify(event_type, message, details))
+            return True
+
+        # No running loop — run synchronously
+        return asyncio.run(self.notify(event_type, message, details))
+
+    # -- Internal -----------------------------------------------------------
+
+    async def _send_one(
+        self,
+        url: str,
+        event_type: str,
+        message: str,
+        details: dict[str, Any],
+    ) -> bool:
+        """Send to a single webhook URL. Returns True on success."""
+        try:
+            import httpx
+        except ImportError:
+            logger.warning("httpx not installed, cannot send webhook")
+            return False
+
+        payload = format_payload(url, event_type, message, details)
+
+        try:
+            async with httpx.AsyncClient(timeout=self.config.timeout_s) as client:
+                resp = await client.post(url, json=payload)
+                if resp.status_code >= 400:
+                    logger.warning(
+                        "Webhook POST to %s returned %d: %s",
+                        url,
+                        resp.status_code,
+                        resp.text[:200],
+                    )
+                    return False
+                return True
+        except httpx.TimeoutException:
+            logger.warning("Webhook to %s timed out after %.1fs", url, self.config.timeout_s)
+            return False
+        except Exception as exc:
+            logger.warning("Webhook to %s failed: %s", url, exc)
+            return False
+
+    def _persist_failed(
+        self,
+        url: str,
+        event_type: str,
+        message: str,
+        details: dict[str, Any],
+    ) -> None:
+        """Write failed webhook payload to JSONL fallback file."""
+        try:
+            path = Path(self.config.fallback_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            entry = {
+                "timestamp": datetime.now(UTC).isoformat(),
+                "url": url,
+                "event_type": event_type,
+                "message": message,
+                "details": details,
+            }
+            with path.open("a") as f:
+                f.write(json.dumps(entry, default=str) + "\n")
+        except OSError:
+            logger.debug("Failed to write webhook fallback", exc_info=True)
+
+    # -- Convenience methods ------------------------------------------------
+
+    async def notify_kill_switch(self, reason: str, equity_cents: int = 0) -> bool:
+        """Shorthand for kill switch notifications."""
+        return await self.notify(
+            EVENT_KILL_SWITCH,
+            f"Kill switch triggered: {reason}",
+            {"reason": reason, "equity_cents": equity_cents},
+        )
+
+    async def notify_large_trade(
+        self,
+        contract_id: str,
+        side: str,
+        price_cents: int,
+        quantity: int,
+    ) -> bool:
+        """Notify if trade exceeds the large-trade threshold."""
+        value = price_cents * quantity
+        if value < self.config.large_trade_threshold_cents:
+            return True  # Below threshold, nothing to do
+        return await self.notify(
+            EVENT_LARGE_TRADE,
+            f"{side} {quantity}x {contract_id} @{price_cents}c (${value / 100:.2f})",
+            {
+                "contract_id": contract_id,
+                "side": side,
+                "price_cents": price_cents,
+                "quantity": quantity,
+                "value_cents": value,
+            },
+        )
+
+    async def notify_circuit_breaker(self, layer: str, reason: str) -> bool:
+        """Notify when a risk layer trips."""
+        return await self.notify(
+            EVENT_CIRCUIT_BREAKER,
+            f"Risk layer [{layer}] tripped: {reason}",
+            {"layer": layer, "reason": reason},
+        )
+
+    async def notify_model_degradation(
+        self, model_id: str, metric: str, value: float, threshold: float
+    ) -> bool:
+        """Notify when a model metric degrades past threshold."""
+        return await self.notify(
+            EVENT_MODEL_DEGRADATION,
+            f"Model {model_id}: {metric}={value:.4f} (threshold {threshold:.4f})",
+            {
+                "model_id": model_id,
+                "metric": metric,
+                "value": value,
+                "threshold": threshold,
+            },
+        )
+
+    # -- Stats --------------------------------------------------------------
+
+    @property
+    def stats(self) -> dict[str, int]:
+        """Return send/fail counters."""
+        return {
+            "total_sent": self._total_sent,
+            "total_failed": self._total_failed,
+            "urls_configured": len(self.config.urls),
+        }

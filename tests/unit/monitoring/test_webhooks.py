@@ -1,0 +1,362 @@
+"""Tests for webhook notification system."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from sibyl.monitoring.webhooks import (
+    ALL_EVENT_TYPES,
+    EVENT_CIRCUIT_BREAKER,
+    EVENT_KILL_SWITCH,
+    EVENT_LARGE_TRADE,
+    EVENT_MODEL_DEGRADATION,
+    EVENT_SYSTEM,
+    WebhookConfig,
+    WebhookNotifier,
+    _detect_format,
+    _format_discord,
+    _format_generic,
+    _format_slack,
+    format_payload,
+)
+
+
+# ============================================================
+# Configuration
+# ============================================================
+
+
+class TestWebhookConfig:
+    def test_defaults(self):
+        cfg = WebhookConfig()
+        assert cfg.urls == []
+        assert cfg.enabled is True
+        assert cfg.timeout_s == 5.0
+        assert cfg.large_trade_threshold_cents == 500
+        assert cfg.notify_events == ALL_EVENT_TYPES
+
+    def test_custom(self):
+        cfg = WebhookConfig(
+            urls=["http://example.com/hook"],
+            enabled=False,
+            timeout_s=2.0,
+            large_trade_threshold_cents=1000,
+        )
+        assert len(cfg.urls) == 1
+        assert cfg.enabled is False
+
+
+# ============================================================
+# Format detection
+# ============================================================
+
+
+class TestDetectFormat:
+    def test_slack(self):
+        assert _detect_format("https://hooks.slack.com/services/T00/B00/xxx") == "slack"
+
+    def test_discord(self):
+        assert _detect_format("https://discord.com/api/webhooks/123/abc") == "discord"
+
+    def test_discordapp(self):
+        assert _detect_format("https://discordapp.com/api/webhooks/123/abc") == "discord"
+
+    def test_generic(self):
+        assert _detect_format("https://example.com/webhook") == "generic"
+
+
+# ============================================================
+# Payload formatting
+# ============================================================
+
+
+class TestFormatSlack:
+    def test_has_text(self):
+        payload = _format_slack("kill_switch", "test", {})
+        assert "text" in payload
+        assert "KILL_SWITCH" in payload["text"]
+
+    def test_includes_message(self):
+        payload = _format_slack("system", "hello world", {})
+        assert "hello world" in payload["text"]
+
+    def test_includes_details(self):
+        payload = _format_slack("system", "msg", {"key": "val"})
+        assert "key: val" in payload["text"]
+
+
+class TestFormatDiscord:
+    def test_has_embeds(self):
+        payload = _format_discord("kill_switch", "test", {})
+        assert "embeds" in payload
+        assert len(payload["embeds"]) == 1
+
+    def test_embed_title(self):
+        payload = _format_discord("large_trade", "msg", {})
+        assert "Large Trade" in payload["embeds"][0]["title"]
+
+    def test_color(self):
+        payload = _format_discord("kill_switch", "msg", {})
+        assert payload["embeds"][0]["color"] == 0xFF0000
+
+    def test_fields_from_details(self):
+        payload = _format_discord("system", "msg", {"key": "val"})
+        fields = payload["embeds"][0]["fields"]
+        assert len(fields) == 1
+        assert fields[0]["name"] == "key"
+
+
+class TestFormatGeneric:
+    def test_has_required_fields(self):
+        payload = _format_generic("kill_switch", "msg", {"a": 1})
+        assert payload["event_type"] == "kill_switch"
+        assert payload["message"] == "msg"
+        assert payload["details"] == {"a": 1}
+        assert "timestamp" in payload
+        assert payload["source"] == "sibyl"
+
+
+class TestFormatPayload:
+    def test_slack_url(self):
+        payload = format_payload(
+            "https://hooks.slack.com/services/T/B/X", "system", "hi", {}
+        )
+        assert "text" in payload
+
+    def test_discord_url(self):
+        payload = format_payload(
+            "https://discord.com/api/webhooks/123/abc", "system", "hi", {}
+        )
+        assert "embeds" in payload
+
+    def test_generic_url(self):
+        payload = format_payload("https://example.com/hook", "system", "hi", {})
+        assert "event_type" in payload
+
+
+# ============================================================
+# Factory
+# ============================================================
+
+
+class TestFromEnv:
+    def test_no_env(self):
+        with patch.dict(os.environ, {}, clear=True):
+            n = WebhookNotifier.from_env()
+            assert n.config.urls == []
+            assert n.config.enabled is True
+
+    def test_urls_from_env(self):
+        with patch.dict(
+            os.environ,
+            {"SIBYL_WEBHOOK_URLS": "http://a.com,http://b.com"},
+            clear=True,
+        ):
+            n = WebhookNotifier.from_env()
+            assert len(n.config.urls) == 2
+
+    def test_disabled(self):
+        with patch.dict(
+            os.environ,
+            {"SIBYL_WEBHOOK_ENABLED": "false"},
+            clear=True,
+        ):
+            n = WebhookNotifier.from_env()
+            assert n.config.enabled is False
+
+    def test_timeout(self):
+        with patch.dict(
+            os.environ,
+            {"SIBYL_WEBHOOK_TIMEOUT": "10"},
+            clear=True,
+        ):
+            n = WebhookNotifier.from_env()
+            assert n.config.timeout_s == 10.0
+
+    def test_threshold(self):
+        with patch.dict(
+            os.environ,
+            {"SIBYL_WEBHOOK_LARGE_TRADE_CENTS": "1000"},
+            clear=True,
+        ):
+            n = WebhookNotifier.from_env()
+            assert n.config.large_trade_threshold_cents == 1000
+
+
+# ============================================================
+# Notify
+# ============================================================
+
+
+class TestNotify:
+    @pytest.fixture()
+    def notifier(self):
+        return WebhookNotifier(WebhookConfig(urls=["http://test.com/hook"]))
+
+    @pytest.fixture()
+    def disabled_notifier(self):
+        return WebhookNotifier(WebhookConfig(enabled=False))
+
+    @pytest.fixture()
+    def empty_notifier(self):
+        return WebhookNotifier(WebhookConfig(urls=[]))
+
+    @pytest.mark.asyncio()
+    async def test_disabled_returns_true(self, disabled_notifier):
+        result = await disabled_notifier.notify("system", "test")
+        assert result is True
+
+    @pytest.mark.asyncio()
+    async def test_no_urls_returns_true(self, empty_notifier):
+        result = await empty_notifier.notify("system", "test")
+        assert result is True
+
+    @pytest.mark.asyncio()
+    async def test_filtered_event(self):
+        n = WebhookNotifier(
+            WebhookConfig(
+                urls=["http://test.com"],
+                notify_events=frozenset({"kill_switch"}),
+            )
+        )
+        result = await n.notify("system", "should be filtered")
+        assert result is True
+
+    @pytest.mark.asyncio()
+    async def test_success(self, notifier):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = "ok"
+
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_resp)
+        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_client.__aexit__ = AsyncMock(return_value=None)
+
+        mock_httpx = MagicMock()
+        mock_httpx.AsyncClient = MagicMock(return_value=mock_client)
+        mock_httpx.TimeoutException = TimeoutError
+
+        with patch.dict("sys.modules", {"httpx": mock_httpx}):
+            result = await notifier.notify("system", "test", {"key": "val"})
+            assert result is True
+            assert notifier._total_sent == 1
+
+    @pytest.mark.asyncio()
+    async def test_failure_persists(self, notifier, tmp_path):
+        notifier.config.fallback_path = str(tmp_path / "failed.jsonl")
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 500
+        mock_resp.text = "error"
+
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_resp)
+        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_client.__aexit__ = AsyncMock(return_value=None)
+
+        mock_httpx = MagicMock()
+        mock_httpx.AsyncClient = MagicMock(return_value=mock_client)
+        mock_httpx.TimeoutException = TimeoutError
+
+        with patch.dict("sys.modules", {"httpx": mock_httpx}):
+            result = await notifier.notify("system", "test")
+            assert result is False
+            assert notifier._total_failed == 1
+
+        # Check fallback file was written
+        fallback = tmp_path / "failed.jsonl"
+        assert fallback.exists()
+        entry = json.loads(fallback.read_text().strip())
+        assert entry["event_type"] == "system"
+
+    @pytest.mark.asyncio()
+    async def test_httpx_not_installed(self, notifier, tmp_path):
+        notifier.config.fallback_path = str(tmp_path / "failed.jsonl")
+        with patch.dict("sys.modules", {"httpx": None}):
+            # _send_one will fail because import httpx raises ImportError
+            result = await notifier.notify("system", "test")
+            assert result is False
+
+
+# ============================================================
+# Convenience methods
+# ============================================================
+
+
+class TestConvenienceMethods:
+    @pytest.fixture()
+    def notifier(self):
+        n = WebhookNotifier(WebhookConfig(urls=["http://test.com/hook"]))
+        n.notify = AsyncMock(return_value=True)
+        return n
+
+    @pytest.mark.asyncio()
+    async def test_notify_kill_switch(self, notifier):
+        await notifier.notify_kill_switch("drawdown", 9000)
+        notifier.notify.assert_called_once()
+        args = notifier.notify.call_args
+        assert args[0][0] == EVENT_KILL_SWITCH
+        assert "drawdown" in args[0][1]
+
+    @pytest.mark.asyncio()
+    async def test_notify_large_trade_above_threshold(self, notifier):
+        notifier.config.large_trade_threshold_cents = 500
+        await notifier.notify_large_trade("BTC-YES", "BUY", 60, 10)
+        # 60 * 10 = 600 > 500, should notify
+        notifier.notify.assert_called_once()
+
+    @pytest.mark.asyncio()
+    async def test_notify_large_trade_below_threshold(self, notifier):
+        notifier.config.large_trade_threshold_cents = 500
+        result = await notifier.notify_large_trade("BTC-YES", "BUY", 10, 2)
+        # 10 * 2 = 20 < 500, should NOT notify
+        notifier.notify.assert_not_called()
+        assert result is True
+
+    @pytest.mark.asyncio()
+    async def test_notify_circuit_breaker(self, notifier):
+        await notifier.notify_circuit_breaker("CVaRGate", "Exceeded limit")
+        notifier.notify.assert_called_once()
+        assert notifier.notify.call_args[0][0] == EVENT_CIRCUIT_BREAKER
+
+    @pytest.mark.asyncio()
+    async def test_notify_model_degradation(self, notifier):
+        await notifier.notify_model_degradation("crypto_v16b", "auc", 0.75, 0.85)
+        notifier.notify.assert_called_once()
+        assert notifier.notify.call_args[0][0] == EVENT_MODEL_DEGRADATION
+
+
+# ============================================================
+# Sync wrapper
+# ============================================================
+
+
+class TestNotifySync:
+    def test_sync_disabled(self):
+        n = WebhookNotifier(WebhookConfig(enabled=False))
+        assert n.notify_sync("system", "test") is True
+
+    def test_sync_no_urls(self):
+        n = WebhookNotifier(WebhookConfig(urls=[]))
+        assert n.notify_sync("system", "test") is True
+
+
+# ============================================================
+# Stats
+# ============================================================
+
+
+class TestStats:
+    def test_initial_stats(self):
+        n = WebhookNotifier(WebhookConfig(urls=["http://a.com", "http://b.com"]))
+        s = n.stats
+        assert s["total_sent"] == 0
+        assert s["total_failed"] == 0
+        assert s["urls_configured"] == 2
