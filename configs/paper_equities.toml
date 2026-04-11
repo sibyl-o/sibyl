@@ -1,8 +1,8 @@
 # Sibyl — Paper Trading Config for Equities Value Investing
 # Usage: uv run sibyl run --paper --config configs/paper_equities.toml
 #
-# Value investing: 126-day horizon, quarterly rebalance, conviction-weighted.
-# Top 20 stocks by cross-sectional ranking model.
+# Value investing: 252-day horizon, daily rebalance, conviction-weighted.
+# Top 20 stocks by v5b cross-sectional ranking model (IC=0.139).
 
 paper_mode = true
 
@@ -30,7 +30,7 @@ log_dir = ""
 
 [domains.equities]
 enabled = true
-model_dir = "models/equities_v1"
+model_dir = "models/equities_v5b"
 data_dir = "data/equities"
 
 [trader]
@@ -41,12 +41,12 @@ poll_interval_seconds = 86400.0  # Daily check (value = slow rebalance)
 paper_spread_cents = 2  # Tight spread for equities
 paper_slippage_cents = 0
 
-# Top 20 value picks — populated by sibyl rank
-# Run: sibyl rank --top 20 to regenerate
+# Top 20 value picks from v5b model (2026-04-11)
+# Regenerate: sibyl rank --model models/equities_v5b --top 20
 contract_ids = [
-    "MCK", "GM", "SBUX", "ABBV", "PWR", "MOH", "GE", "BRK.B",
-    "CBRE", "AZO", "TSN", "MCHP", "CNC", "F", "AAL", "WBA",
-    "FMC", "IP", "VTR", "VTRS",
+    "BR", "SMCI", "AXON", "FDS", "SYK", "CHD", "CMG", "CDW",
+    "NVR", "POOL", "TYL", "CPRT", "MSFT", "NOW", "HD", "STE",
+    "BRO", "PCAR", "TTWO", "AON",
 ]
 
 [allocation]

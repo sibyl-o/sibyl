@@ -111,13 +111,22 @@ class EquitiesPredictionModel(PredictionModel):
                 with open(meta_path) as f:
                     self._metadata = json.load(f)
 
-            # Use correct XGBoost wrapper based on training mode
+            # Determine model framework from metadata
             mode = self._metadata.get("mode", "binary") if self._metadata else "binary"
-            if mode == "cross_sectional":
-                self._classifier = xgb.XGBRegressor()
+            model_type = self._metadata.get("model_type", "xgboost") if self._metadata else "xgboost"
+
+            if model_type == "lambdarank":
+                # LightGBM LambdaRank model
+                import lightgbm as lgb
+                self._classifier = lgb.Booster(model_file=str(model_path / "model.json"))
+                logger.info("Loaded LightGBM LambdaRank model from %s", model_path)
             else:
-                self._classifier = xgb.XGBClassifier()
-            self._classifier.load_model(str(model_path / "model.json"))
+                # XGBoost model
+                if mode == "cross_sectional":
+                    self._classifier = xgb.XGBRegressor()
+                else:
+                    self._classifier = xgb.XGBClassifier()
+                self._classifier.load_model(str(model_path / "model.json"))
 
             with open(model_path / "feature_names.json") as f:
                 self._feature_names = json.load(f)
@@ -472,8 +481,13 @@ class EquitiesPredictionModel(PredictionModel):
 
         # Top-5 feature importances
         top5: list[tuple[str, float]] = []
+        importances = None
         if hasattr(self._classifier, "feature_importances_"):
             importances = self._classifier.feature_importances_
+        elif hasattr(self._classifier, "feature_importance"):
+            # LightGBM Booster
+            importances = self._classifier.feature_importance(importance_type="gain")
+        if importances is not None:
             indexed = sorted(
                 zip(feature_cols, importances),
                 key=lambda x: x[1],

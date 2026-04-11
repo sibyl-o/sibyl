@@ -1,0 +1,61 @@
+# Sibyl — Deploy Config for Equities Paper Trading (nucbox)
+# Installed to: /etc/sibyl/paper-equities-alpaca.toml
+#
+# v5b model: Rank IC=0.139, IC IR=1.056, 252-day horizon
+# Daily rebalance, top 20 value picks, Alpaca paper mode
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 2_500_000     # $25,000 paper bankroll
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.20
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.95
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 0
+max_contracts_per_signal = 1
+kelly_fraction_cap = 0.10
+use_meta_labeling = false
+round_trip_cost_cents = 0
+
+[monitoring]
+log_trades = true
+log_dir = "/opt/sibyl/shared/logs"
+
+[exchanges.alpaca]
+enabled = true
+# Env vars from /etc/sibyl/env: ALPACA_API_KEY, ALPACA_API_SECRET
+
+[domains.equities]
+enabled = true
+model_dir = "/opt/sibyl/shared/models/equities_v5b"
+data_dir = "/opt/sibyl/shared/data/equities"
+
+[trader]
+mode = "paper"
+domain = "equities"
+exchange = "alpaca"
+poll_interval_seconds = 86400.0
+paper_spread_cents = 2
+paper_slippage_cents = 0
+
+# Top 20 value picks from v5b model (2026-04-11)
+# Regenerate: sibyl rank --model models/equities_v5b --top 20
+contract_ids = [
+    "BR", "SMCI", "AXON", "FDS", "SYK", "CHD", "CMG", "CDW",
+    "NVR", "POOL", "TYL", "CPRT", "MSFT", "NOW", "HD", "STE",
+    "BRO", "PCAR", "TTWO", "AON",
+]
+
+[allocation]
+enabled = false
+
+[claude_overseer]
+enabled = false
+mode = "advisory"

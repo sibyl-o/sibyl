@@ -1,0 +1,10 @@
+[Unit]
+Description=Sibyl equities daily ingestion timer (06:00 UTC = 01:00 EST)
+
+[Timer]
+OnCalendar=*-*-* 06:00:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
