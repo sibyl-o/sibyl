@@ -386,6 +386,8 @@ class EquitiesModelTrainer:
             params = {
                 **cfg.xgb_params,
                 "n_estimators": cfg.n_estimators,
+                "n_jobs": -1,           # use all CPU cores
+                "tree_method": "hist",  # fastest for CPU training
             }
 
             if is_cross_sectional:

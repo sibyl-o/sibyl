@@ -277,6 +277,10 @@ class EquitiesTFTModel:
     def __init__(self, config: EquitiesTFTConfig | None = None) -> None:
         _check_torch()
         self._config = config or EquitiesTFTConfig()
+        # Use MPS on Apple Silicon, CUDA on NVIDIA, fallback to CPU
+        from sibyl.learning.device import get_device
+
+        self._device = get_device()
         self._net = _TemporalFusionNetwork(
             static_dim=self._config.static_dim,
             temporal_dim=self._config.temporal_dim,
@@ -284,7 +288,7 @@ class EquitiesTFTModel:
             n_heads=self._config.n_heads,
             n_temporal_layers=self._config.n_temporal_layers,
             dropout=self._config.dropout,
-        )
+        ).to(self._device)
         self._fitted = False
 
     @property
@@ -322,13 +326,14 @@ class EquitiesTFTModel:
         n_val = max(1, int(n * val_fraction))
         n_train = n - n_val
 
-        s_train = torch.from_numpy(static_features[:n_train].astype(np.float32))
-        t_train = torch.from_numpy(temporal_features[:n_train].astype(np.float32))
-        y_train = torch.from_numpy(labels[:n_train].astype(np.float32)).unsqueeze(-1)
+        dev = self._device
+        s_train = torch.from_numpy(static_features[:n_train].astype(np.float32)).to(dev)
+        t_train = torch.from_numpy(temporal_features[:n_train].astype(np.float32)).to(dev)
+        y_train = torch.from_numpy(labels[:n_train].astype(np.float32)).unsqueeze(-1).to(dev)
 
-        s_val = torch.from_numpy(static_features[n_train:].astype(np.float32))
-        t_val = torch.from_numpy(temporal_features[n_train:].astype(np.float32))
-        y_val = torch.from_numpy(labels[n_train:].astype(np.float32)).unsqueeze(-1)
+        s_val = torch.from_numpy(static_features[n_train:].astype(np.float32)).to(dev)
+        t_val = torch.from_numpy(temporal_features[n_train:].astype(np.float32)).to(dev)
+        y_val = torch.from_numpy(labels[n_train:].astype(np.float32)).unsqueeze(-1).to(dev)
 
         # NaN -> 0
         s_train = torch.nan_to_num(s_train, nan=0.0)
@@ -420,8 +425,8 @@ class EquitiesTFTModel:
 
         self._net.eval()
         with torch.no_grad():
-            s = torch.from_numpy(static_features.astype(np.float32))
-            t = torch.from_numpy(temporal_features.astype(np.float32))
+            s = torch.from_numpy(static_features.astype(np.float32)).to(self._device)
+            t = torch.from_numpy(temporal_features.astype(np.float32)).to(self._device)
             s = torch.nan_to_num(s, nan=0.0)
             t = torch.nan_to_num(t, nan=0.0)
             out = self._net(s, t)
@@ -455,8 +460,8 @@ class EquitiesTFTModel:
 
         self._net.eval()
         with torch.no_grad():
-            s = torch.from_numpy(static_features.astype(np.float32))
-            t = torch.from_numpy(temporal_features.astype(np.float32))
+            s = torch.from_numpy(static_features.astype(np.float32)).to(self._device)
+            t = torch.from_numpy(temporal_features.astype(np.float32)).to(self._device)
             s = torch.nan_to_num(s, nan=0.0)
             t = torch.nan_to_num(t, nan=0.0)
             weights = self._net.get_attention_weights(s, t).cpu().numpy()
