@@ -22,6 +22,8 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.learning.sequence_expert import SequenceExpert
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -377,7 +379,7 @@ class _GNNNetwork(_BaseModule):  # type: ignore[valid-type, misc]
 # ---------------------------------------------------------------------------
 
 
-class GNNCryptoModel:
+class GNNCryptoModel(SequenceExpert):
     """GNN cross-asset dependency model for crypto probability prediction.
 
     Models cross-asset relationships as a graph with learned adjacency.

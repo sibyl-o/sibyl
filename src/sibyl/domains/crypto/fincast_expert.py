@@ -21,6 +21,8 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.learning.sequence_expert import SequenceExpert
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -172,7 +174,7 @@ class _LocalDecoderTransformer(_BaseModule):  # type: ignore[valid-type, misc]
 # ---------------------------------------------------------------------------
 
 
-class FinCastExpert:
+class FinCastExpert(SequenceExpert):
     """FinCast financial foundation model expert for crypto prediction.
 
     Supports three model sources:

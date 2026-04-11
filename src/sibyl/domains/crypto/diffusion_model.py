@@ -23,6 +23,8 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.learning.sequence_expert import SequenceExpert
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -412,7 +414,7 @@ class _DiffusionNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         return samples
 
 
-class DiffusionForecaster:
+class DiffusionForecaster(SequenceExpert):
     """TimeGrad diffusion model for crypto probability prediction.
 
     DirichletStacker expert interface. Encodes feature sequences with GRU,

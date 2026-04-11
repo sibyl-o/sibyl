@@ -107,6 +107,7 @@ class CryptoContractParser(ContractParser):
             yy = int(m.group(2))
             month_str = m.group(3).upper()
             day = int(m.group(4))
+            hour_et = int(m.group(5))  # Hour in ET (e.g. 17 = 5PM ET)
             direction = m.group(6).upper()
             strike = float(m.group(7))
 
@@ -121,6 +122,7 @@ class CryptoContractParser(ContractParser):
                 day,
                 direction,
                 strike,
+                hour_et=hour_et,
             )
 
         # Fallback: any KXBTC/KXETH contract
@@ -150,11 +152,23 @@ class CryptoContractParser(ContractParser):
         day: int,
         direction: str,
         strike: float,
+        *,
+        hour_et: int | None = None,
     ) -> ContractMetadata:
-        """Build ContractMetadata from parsed price-threshold fields."""
+        """Build ContractMetadata from parsed price-threshold fields.
+
+        Args:
+            hour_et: Hour component from alpha-format contracts (ET timezone).
+                Kalshi crypto contracts use ET hours (e.g. 17 = 5PM ET = 22:00 UTC).
+                When provided, ``expiry_hour_utc`` is set in the extra dict.
+                When absent, defaults to end-of-day 23:59 UTC.
+        """
         contract_type = "price_above" if direction == "T" else "price_below"
         # Use int strike when possible (no decimal part)
         strike_val: int | float = int(strike) if strike == int(strike) else strike
+        # Convert ET hour to UTC (ET = UTC-5, no DST handling — Kalshi uses ET year-round)
+        expiry_hour_utc = (hour_et + 5) % 24 if hour_et is not None else 23
+        expiry_minute_utc = 0 if hour_et is not None else 59
         return ContractMetadata(
             domain="crypto",
             contract_type=contract_type,
@@ -165,6 +179,8 @@ class CryptoContractParser(ContractParser):
                 "expiry_year": year,
                 "expiry_month": month,
                 "expiry_day": day,
+                "expiry_hour_utc": expiry_hour_utc,
+                "expiry_minute_utc": expiry_minute_utc,
                 "direction": "above" if direction == "T" else "below",
                 "cache_key": f"crypto:{asset}:{year}{month:02d}{day:02d}:{direction}{strike_val}",
             },

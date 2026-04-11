@@ -37,11 +37,12 @@ _STRIKE_PCTS = [0.85, 0.90, 0.95, 0.97, 0.99, 1.01, 1.03, 1.05, 1.10, 1.15]
 # Expiry horizons in days
 _EXPIRY_DAYS = [1, 3, 7, 14]
 
-# Decay halflife in days — 180d forces model to learn from diverse regimes
-# (bull, bear, sideways) rather than overfitting to recent conditions.
-# Previous: 60d was too aggressive, overweighted recent regime.
-# Per Claude + Gemini panel consensus (2026-04-05).
-_DECAY_HALFLIFE_DAYS = 180
+# Decay halflife in days — controls how quickly older samples lose weight.
+# Recommended range: Crypto: 45-90d (regime cycle), broader markets: 120-180d
+# Previous: 180d per Claude + Gemini panel consensus (2026-04-05) to learn
+# from diverse regimes (bull, bear, sideways).  Changed to 90d per Gemini
+# recommendation — crypto regime cycles are shorter than equities.
+_DECAY_HALFLIFE_DAYS = 90
 
 # Default XGBoost hyperparameters — regularized per expert panel consensus.
 # Key changes: shallower trees (max_depth 4), slower learning (LR 0.01),
@@ -151,7 +152,8 @@ class CryptoModelTrainer:
             include_fear_greed: Include Fear & Greed features (default: False).
             tune: Run hyperparameter grid search with temporal CV.
             tracker: Optional MLflow tracker for experiment logging.
-            decay_halflife_days: Override sample weight decay halflife (default: 60d).
+            decay_halflife_days: Override sample weight decay halflife (default: 90d).
+                Crypto: 45-90d (regime cycle), broader markets: 120-180d.
             use_boruta: Use BorutaSHAP feature selection instead of importance
                 threshold pruning. Falls back to threshold pruning if shap
                 is not installed.
@@ -1628,10 +1630,22 @@ class CryptoModelTrainer:
                         input_dim=len(pruned_features),
                         config=fc_cfg,
                     )
-                    fincast.fit(
-                        X=train_df[pruned_features].values.astype(np.float32),
-                        y=train_df["label"].values.astype(np.float32),
-                    )
+                    # FinCast expects 3D input (N, L, F) — build sliding windows
+                    lookback = fc_cfg.lookback
+                    X_raw = train_df[pruned_features].values.astype(np.float32)
+                    y_raw = train_df["label"].values.astype(np.float32)
+                    if len(X_raw) > lookback:
+                        X_seq = np.stack(
+                            [X_raw[i - lookback : i] for i in range(lookback, len(X_raw))]
+                        )
+                        y_seq = y_raw[lookback:]
+                        fincast.fit(X=X_seq, y=y_seq)
+                    else:
+                        logger.warning(
+                            "Not enough data for FinCast (need %d, have %d)",
+                            lookback,
+                            len(X_raw),
+                        )
                     fincast_dir = str(self._output_dir / "fincast")
                     fincast.save(fincast_dir)
                     logger.info("FinCast expert saved to %s", fincast_dir)

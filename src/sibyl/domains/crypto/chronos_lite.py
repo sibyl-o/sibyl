@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 
 from sibyl.learning.device import get_device
+from sibyl.learning.sequence_expert import SequenceExpert
 from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
@@ -185,7 +186,7 @@ class _ChronosLiteNetwork(_BaseModule):  # type: ignore[valid-type, misc]
 # ---------------------------------------------------------------------------
 
 
-class ChronosLiteModel:
+class ChronosLiteModel(SequenceExpert):
     """Tokenized-OHLCV Transformer for crypto probability prediction.
 
     Input: (batch, lookback, n_channels) raw OHLCV return sequences
@@ -205,7 +206,7 @@ class ChronosLiteModel:
         dropout: float = 0.1,
     ) -> None:
         _check_torch()
-        self.lookback = lookback
+        self._lookback = lookback
         self.n_channels = n_channels
         self.d_model = d_model
         self.n_heads = n_heads
@@ -222,6 +223,10 @@ class ChronosLiteModel:
             dropout=dropout,
         )
         self._fitted = False
+
+    @property
+    def lookback(self) -> int:
+        return self._lookback
 
     @property
     def is_fitted(self) -> bool:
@@ -273,7 +278,7 @@ class ChronosLiteModel:
         torch.save(self._net.state_dict(), save_dir / "chronos_lite.pt")
 
         meta = {
-            "lookback": self.lookback,
+            "lookback": self._lookback,
             "n_channels": self.n_channels,
             "d_model": self.d_model,
             "n_heads": self.n_heads,

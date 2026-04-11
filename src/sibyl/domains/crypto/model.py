@@ -798,17 +798,40 @@ class CryptoPredictionModel(PredictionModel):
                 bs_prob = bs_result["probability"]
 
                 # Add options-implied expert if chain data is available
-                options_prob = self._get_options_implied_prob(
+                options_full = self._get_options_implied_full(
                     metadata,
                     context,
                 )
-                if options_prob is not None:
+                options_prob: float | None = None
+                if options_full is not None:
+                    options_prob = options_full["consensus"]
                     result["options_implied_prob"] = options_prob
                     # Divergence vs ML prob (for signal metadata and standalone signal)
                     result["options_divergence_pct"] = round(
                         abs(options_prob - ml_prob) * 100,
                         2,
                     )
+                    # Store per-method probabilities in result for downstream consumers
+                    _opts_feature_keys = (
+                        "options_prob_zscore",
+                        "options_prob_touch",
+                        "options_prob_baw",
+                        "options_prob_vertical",
+                        "options_prob_disagreement",
+                        "options_prob_mean",
+                    )
+                    for key in _opts_feature_keys:
+                        result[key] = options_full.get(key)
+                    # Inject into _features so DL experts (via _build_feature_sequence)
+                    # and feature health can see them
+                    features_dict = result.get("_features")
+                    if isinstance(features_dict, dict):
+                        for key in _opts_feature_keys:
+                            features_dict[key] = (
+                                options_full[key]
+                                if options_full.get(key) is not None
+                                else float("nan")
+                            )
 
                 # Prepare context dict for _build_feature_sequence
                 _seq_ctx: dict[str, Any] = dict(context)
@@ -1274,7 +1297,10 @@ class CryptoPredictionModel(PredictionModel):
             return 0.0
 
         try:
-            expiry = datetime(year, month, day, 23, 59, 59, tzinfo=UTC)
+            hour = metadata.extra.get("expiry_hour_utc", 23)
+            minute = metadata.extra.get("expiry_minute_utc", 59)
+            second = 59 if (hour == 23 and minute == 59) else 0
+            expiry = datetime(year, month, day, hour, minute, second, tzinfo=UTC)
         except ValueError:
             return 0.0
 
@@ -1334,6 +1360,24 @@ class CryptoPredictionModel(PredictionModel):
         Gracefully returns None when no options data exists, allowing
         the stacker to operate with just ML + BS experts.
         """
+        full = self._get_options_implied_full(metadata, context)
+        if full is None:
+            return None
+        return full["consensus"]
+
+    def _get_options_implied_full(
+        self,
+        metadata: ContractMetadata,
+        context: dict[str, Any],
+    ) -> dict[str, float | None] | None:
+        """Compute options-implied probabilities with per-method breakdown.
+
+        Returns a dict with individual method probs and consensus, or None
+        when no options data is available.  Keys:
+            options_prob_zscore, options_prob_touch, options_prob_baw,
+            options_prob_vertical, options_prob_disagreement, options_prob_mean
+            (+ consensus — same as options_prob_mean).
+        """
         chain_summaries = context.get("options_summaries")
         implied_vol = context.get("implied_vol")
 
@@ -1368,11 +1412,23 @@ class CryptoPredictionModel(PredictionModel):
                 return None
 
             # Invert for "price_below" contracts
-            prob = result.consensus
-            if contract_type == "price_below":
-                prob = 1.0 - prob
+            def _flip(p: float | None) -> float | None:
+                if p is None:
+                    return None
+                return 1.0 - p if contract_type == "price_below" else p
 
-            return prob
+            consensus = _flip(result.consensus)
+            assert consensus is not None  # n_methods > 0 guarantees this
+
+            return {
+                "options_prob_zscore": _flip(result.zscore_prob),
+                "options_prob_touch": _flip(result.touch_prob),
+                "options_prob_baw": _flip(result.american_prob),
+                "options_prob_vertical": _flip(result.vertical_spread_prob),
+                "options_prob_disagreement": result.disagreement_std,
+                "options_prob_mean": consensus,
+                "consensus": consensus,
+            }
 
         except Exception:
             logger.debug("Options-implied probability failed", exc_info=True)

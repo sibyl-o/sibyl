@@ -23,6 +23,8 @@ from pathlib import Path
 
 import numpy as np
 
+from sibyl.learning.sequence_expert import SequenceExpert
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -123,7 +125,7 @@ class _ITransformerNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         return self.head(x)  # type: ignore[no-any-return]
 
 
-class ITransformerModel:
+class ITransformerModel(SequenceExpert):
     """iTransformer wrapper for DirichletStacker integration.
 
     Provides the same interface as ``PatchTSTModel`` / ``MambaModel``:
@@ -151,7 +153,7 @@ class ITransformerModel:
     ) -> None:
         _check_torch()
         self.input_dim = input_dim
-        self.lookback = lookback
+        self._lookback = lookback
         self.d_model = d_model
         self.n_heads = n_heads
         self.n_layers = n_layers
@@ -168,6 +170,10 @@ class ITransformerModel:
             dropout=dropout,
         )
         self._fitted = False
+
+    @property
+    def lookback(self) -> int:
+        return self._lookback
 
     @property
     def is_fitted(self) -> bool:
@@ -220,7 +226,7 @@ class ITransformerModel:
 
         meta = {
             "input_dim": self.input_dim,
-            "lookback": self.lookback,
+            "lookback": self._lookback,
             "d_model": self.d_model,
             "n_heads": self.n_heads,
             "n_layers": self.n_layers,

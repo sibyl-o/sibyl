@@ -24,6 +24,8 @@ from pathlib import Path
 
 import numpy as np
 
+from sibyl.learning.sequence_expert import SequenceExpert
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -247,7 +249,7 @@ class _MambaNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         return out
 
 
-class MambaCryptoModel:
+class MambaCryptoModel(SequenceExpert):
     """Mamba SSM for crypto probability prediction (DirichletStacker expert).
 
     Input: (batch, lookback, features) sequence of feature vectors
@@ -269,7 +271,7 @@ class MambaCryptoModel:
     ) -> None:
         _check_torch()
         self.input_dim = input_dim
-        self.lookback = lookback
+        self._lookback = lookback
         self.d_model = d_model
         self.d_inner = d_inner
         self.d_state = d_state
@@ -287,6 +289,10 @@ class MambaCryptoModel:
             dropout=dropout,
         )
         self._fitted = False
+
+    @property
+    def lookback(self) -> int:
+        return self._lookback
 
     @property
     def is_fitted(self) -> bool:
@@ -339,7 +345,7 @@ class MambaCryptoModel:
 
         meta = {
             "input_dim": self.input_dim,
-            "lookback": self.lookback,
+            "lookback": self._lookback,
             "d_model": self.d_model,
             "d_inner": self.d_inner,
             "d_state": self.d_state,

@@ -64,6 +64,19 @@ def _ensure_ts(dt: datetime, series: pd.Series) -> pd.Timestamp:
 
 _BARS_PER_DAY = {"1h": 24, "4h": 6, "1d": 1}
 
+# Features injected at prediction time (model.py predict_full), not during
+# training-time extraction.  These are the per-method options-implied
+# probabilities.  Listed here so feature health checkers and DL expert
+# sequence builders can reference them.
+PREDICTION_TIME_FEATURES = [
+    "options_prob_zscore",
+    "options_prob_touch",
+    "options_prob_baw",
+    "options_prob_vertical",
+    "options_prob_disagreement",
+    "options_prob_mean",
+]
+
 
 class CryptoFeatureExtractor:
     """Extract features from crypto OHLCV data for ML prediction."""

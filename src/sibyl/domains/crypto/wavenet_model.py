@@ -24,6 +24,8 @@ from pathlib import Path
 
 import numpy as np
 
+from sibyl.learning.sequence_expert import SequenceExpert
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -253,7 +255,7 @@ class _WaveNetNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         return out
 
 
-class WaveNetCryptoModel:
+class WaveNetCryptoModel(SequenceExpert):
     """WaveNet for crypto probability prediction (DirichletStacker expert).
 
     Input: (batch, lookback, features) sequence of feature vectors
@@ -274,6 +276,10 @@ class WaveNetCryptoModel:
         self._net = _WaveNetNetwork(input_dim, self.config)
         self._device = get_device()
         self._fitted = False
+
+    @property
+    def lookback(self) -> int:
+        return self.config.lookback
 
     @property
     def is_fitted(self) -> bool:

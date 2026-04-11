@@ -23,6 +23,8 @@ from pathlib import Path
 
 import numpy as np
 
+from sibyl.learning.sequence_expert import SequenceExpert
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -128,7 +130,7 @@ class _PatchTSTNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         return out
 
 
-class PatchTSTModel:
+class PatchTSTModel(SequenceExpert):
     """PatchTST for crypto probability prediction.
 
     Input: (batch, lookback, features) sequence of feature vectors
@@ -150,7 +152,7 @@ class PatchTSTModel:
     ) -> None:
         _check_torch()
         self.input_dim = input_dim
-        self.lookback = lookback
+        self._lookback = lookback
         self.patch_size = patch_size
         self.d_model = d_model
         self.n_heads = n_heads
@@ -169,6 +171,10 @@ class PatchTSTModel:
             dropout=dropout,
         )
         self._fitted = False
+
+    @property
+    def lookback(self) -> int:
+        return self._lookback
 
     @property
     def is_fitted(self) -> bool:
@@ -221,7 +227,7 @@ class PatchTSTModel:
 
         meta = {
             "input_dim": self.input_dim,
-            "lookback": self.lookback,
+            "lookback": self._lookback,
             "patch_size": self.patch_size,
             "d_model": self.d_model,
             "n_heads": self.n_heads,

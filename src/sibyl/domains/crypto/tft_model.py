@@ -24,6 +24,8 @@ from pathlib import Path
 
 import numpy as np
 
+from sibyl.learning.sequence_expert import SequenceExpert
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -256,7 +258,7 @@ class _TFTNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         return result
 
 
-class TFTCryptoModel:
+class TFTCryptoModel(SequenceExpert):
     """Temporal Fusion Transformer for crypto probability prediction.
 
     Input: (batch, lookback, features) sequence of feature vectors
@@ -280,7 +282,7 @@ class TFTCryptoModel:
     ) -> None:
         _check_torch()
         self.input_dim = input_dim
-        self.lookback = lookback
+        self._lookback = lookback
         self.hidden_dim = hidden_dim
         self.n_heads = n_heads
         self.n_layers = n_layers
@@ -301,6 +303,10 @@ class TFTCryptoModel:
         )
         self._fitted = False
         self._last_var_weights: dict[str, float] | None = None
+
+    @property
+    def lookback(self) -> int:
+        return self._lookback
 
     @property
     def is_fitted(self) -> bool:
@@ -370,7 +376,7 @@ class TFTCryptoModel:
 
         meta = {
             "input_dim": self.input_dim,
-            "lookback": self.lookback,
+            "lookback": self._lookback,
             "hidden_dim": self.hidden_dim,
             "n_heads": self.n_heads,
             "n_layers": self.n_layers,

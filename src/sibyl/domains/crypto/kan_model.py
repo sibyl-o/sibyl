@@ -25,6 +25,8 @@ from pathlib import Path
 
 import numpy as np
 
+from sibyl.learning.sequence_expert import SequenceExpert
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -223,7 +225,7 @@ class _KANNetwork(_BaseModule):  # type: ignore[valid-type, misc]
         return out
 
 
-class KANModel:
+class KANModel(SequenceExpert):
     """KAN for crypto probability prediction (DirichletStacker expert).
 
     Input: (batch, lookback, features) sequence of feature vectors
@@ -243,7 +245,7 @@ class KANModel:
     ) -> None:
         _check_torch()
         self.input_dim = input_dim
-        self.lookback = lookback
+        self._lookback = lookback
         self.grid_size = grid_size
         self.spline_order = spline_order
         self.hidden_dims = hidden_dims or [64, 32]
@@ -258,6 +260,10 @@ class KANModel:
             dropout=dropout,
         )
         self._fitted = False
+
+    @property
+    def lookback(self) -> int:
+        return self._lookback
 
     @property
     def is_fitted(self) -> bool:
@@ -310,7 +316,7 @@ class KANModel:
 
         meta = {
             "input_dim": self.input_dim,
-            "lookback": self.lookback,
+            "lookback": self._lookback,
             "grid_size": self.grid_size,
             "spline_order": self.spline_order,
             "hidden_dims": self.hidden_dims,
