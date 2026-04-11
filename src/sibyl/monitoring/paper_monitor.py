@@ -415,7 +415,7 @@ class PaperMonitorEngine:
             df = engine.query(
                 f"SELECT COALESCE(SUM(CAST(json_extract(data, '$.pnl_cents') AS INTEGER)), 0) "
                 f"as daily_pnl FROM logs "
-                f"WHERE event = 'fill' AND timestamp >= '{today}'"
+                f"WHERE event = 'settlement' AND timestamp >= '{today}'"
             )
             if not df.empty:
                 reading.daily_pnl_cents = int(df.iloc[0]["daily_pnl"])

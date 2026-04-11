@@ -642,11 +642,12 @@ class RiskManager:
         Call this on every fill, settlement, or periodic equity snapshot.
         Returns a KillSwitchEvent if the kill switch was triggered.
         """
-        return self._kill_switch.update_equity(
-            current_equity_cents=current_equity_cents,
-            positions_open=positions_open,
-            orders_open=orders_open,
-        )
+        with self._lock:
+            return self._kill_switch.update_equity(
+                current_equity_cents=current_equity_cents,
+                positions_open=positions_open,
+                orders_open=orders_open,
+            )
 
     def update_bankroll(self, bankroll_cents: int) -> None:
         """Update bankroll for position limit calculations.
@@ -667,10 +668,11 @@ class RiskManager:
         self, positions_open: int = 0, orders_open: int = 0
     ) -> KillSwitchEvent | None:
         """Record an API error for consecutive error tracking."""
-        return self._kill_switch.record_error(
-            positions_open=positions_open,
-            orders_open=orders_open,
-        )
+        with self._lock:
+            return self._kill_switch.record_error(
+                positions_open=positions_open,
+                orders_open=orders_open,
+            )
 
     def update_external_positions(self, positions: list[Position]) -> None:
         """Update external positions (e.g., from OCaml DX) for consolidated exposure.
@@ -701,7 +703,8 @@ class RiskManager:
 
     def record_api_success(self) -> None:
         """Record a successful API call (resets error counter)."""
-        self._kill_switch.record_success()
+        with self._lock:
+            self._kill_switch.record_success()
 
     def new_trading_day(self, equity_cents: int | None = None) -> None:
         """Reset daily tracking for a new trading day."""

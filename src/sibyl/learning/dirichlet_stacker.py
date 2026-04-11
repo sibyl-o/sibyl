@@ -272,8 +272,15 @@ class DirichletStacker:
             total_r = sum(responsibilities)
             if total_r > 0:
                 responsibilities = [r / total_r for r in responsibilities]
+            # Apply alpha decay before update (consistent with on_settlement)
+            if self._alpha_decay < 1.0:
+                for name in self._alphas:
+                    self._alphas[name] *= self._alpha_decay
+
             for (name, _ll), responsibility in zip(likelihoods.items(), responsibilities):
-                self._alphas[name] = self._alphas.get(name, 0.0) + self._eta * responsibility
+                new_alpha = self._alphas.get(name, 0.0) + self._eta * responsibility
+                # Cap alpha to prevent unbounded growth (consistent with on_settlement)
+                self._alphas[name] = min(new_alpha, self._max_alpha)
 
         self._n_updates += n
         self._fitted = True

@@ -428,8 +428,10 @@ class LiveTrader:
         self._cycle_signals: list[dict] = []
         self._market_prices: dict[str, int] = {}
 
-        # Settle expired contracts before processing new data
-        self._settle_expired()
+        # Settle expired contracts before processing new data.
+        # Run in thread to avoid blocking the async event loop — settlement
+        # does file I/O (JSONL writes) and bus publishing.
+        await asyncio.to_thread(self._settle_expired)
 
         contracts = self._config.contract_ids[: self._config.max_contracts_per_cycle]
 
@@ -581,9 +583,13 @@ class LiveTrader:
         else:
             self._consecutive_empty_cycles = 0
 
-        # Sweep stale maker orders + evict old tracked orders
+        # Sweep stale maker orders + evict old tracked orders.
+        # Skip requoting if kill switch is active — no new orders.
         try:
-            replacements = await self._executor.sweep_stale_orders()
+            if self._risk_manager.kill_switch.is_triggered:
+                replacements = []
+            else:
+                replacements = await self._executor.sweep_stale_orders()
             if replacements:
                 logger.info("Requoted %d stale maker orders", len(replacements))
             evicted = self._executor.evict_stale_tracked()
