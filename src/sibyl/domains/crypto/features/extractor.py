@@ -49,18 +49,16 @@ import numpy as np
 import pandas as pd
 
 from sibyl.domains.base import ContractMetadata
-
-
-def _ensure_ts(dt: datetime, series: pd.Series) -> pd.Timestamp:
-    """Create a pd.Timestamp comparable to a Series' timezone."""
-    ts = pd.Timestamp(dt)
-    series_tz = getattr(series.dt, "tz", None)
-    if series_tz is not None and ts.tzinfo is None:
-        ts = ts.tz_localize(series_tz)
-    elif series_tz is None and ts.tzinfo is not None:
-        ts = ts.tz_localize(None)
-    return ts
-
+from sibyl.domains.crypto.features.calendar import extract_calendar_features
+from sibyl.domains.crypto.features.macro import extract_macro_features
+from sibyl.domains.crypto.features.momentum import extract_momentum_features
+from sibyl.domains.crypto.features.options_features import (
+    extract_iv_skew_features,
+    extract_options_vega_theta_features,
+)
+from sibyl.domains.crypto.features.social import extract_social_features
+from sibyl.domains.crypto.features.utils import ensure_ts as _ensure_ts
+from sibyl.domains.crypto.features.volatility import extract_volatility_features
 
 _BARS_PER_DAY = {"1h": 24, "4h": 6, "1d": 1}
 
@@ -921,32 +919,11 @@ class CryptoFeatureExtractor:
     # --- Feature group implementations ---
 
     def _momentum_features(self, close: np.ndarray) -> dict[str, float]:
-        """Log returns at various lookback periods."""
-        n = len(close)
-        current = close[-1]
-        features: dict[str, float] = {}
+        """Log returns at various lookback periods.
 
-        # Map feature name to day-count; _bars() scales to bar-count
-        # for the configured interval (e.g., 7 days → 168 bars at 1h).
-        lookbacks_days: dict[str, float] = {
-            "ret_1h": 1 / 24,
-            "ret_4h": 4 / 24,
-            "ret_1d": 1,
-            "ret_3d": 3,
-            "ret_7d": 7,
-            "ret_14d": 14,
-            "ret_30d": 30,
-            "ret_90d": 90,
-        }
-
-        for name, days in lookbacks_days.items():
-            bars = self._bars(days)
-            if n > bars and close[-1 - bars] > 0:
-                features[name] = math.log(current / close[-1 - bars])
-            else:
-                features[name] = float("nan")
-
-        return features
+        Delegates to ``features.momentum.extract_momentum_features``.
+        """
+        return extract_momentum_features(close, self._bars)
 
     def _volatility_features(
         self,
@@ -954,38 +931,11 @@ class CryptoFeatureExtractor:
         high: np.ndarray,
         low: np.ndarray,
     ) -> dict[str, float]:
-        """Realized vol and Parkinson estimator."""
-        features: dict[str, float] = {}
-        log_returns = np.diff(np.log(close))
+        """Realized vol and Parkinson estimator.
 
-        for name, days in [("vol_1d", 1), ("vol_7d", 7), ("vol_30d", 30), ("vol_90d", 90)]:
-            window = self._bars(days)
-            if len(log_returns) >= window:
-                features[name] = float(np.std(log_returns[-window:]))
-            else:
-                features[name] = float("nan")
-
-        # Vol-of-vol: std of rolling 7-day vol
-        b7 = self._bars(7)
-        b30 = self._bars(30)
-        if len(log_returns) >= b30:
-            rolling_vols = [
-                np.std(log_returns[i : i + b7])
-                for i in range(len(log_returns) - b30, len(log_returns) - b7 + 1)
-            ]
-            features["vol_of_vol"] = float(np.std(rolling_vols)) if rolling_vols else float("nan")
-        else:
-            features["vol_of_vol"] = float("nan")
-
-        # Parkinson volatility (uses high/low range)
-        b7_p = self._bars(7)
-        if len(high) >= b7_p:
-            hl_ratio = np.log(high[-b7_p:] / np.maximum(low[-b7_p:], 1e-10))
-            features["parkinson_vol"] = float(np.sqrt(np.mean(hl_ratio**2) / (4 * math.log(2))))
-        else:
-            features["parkinson_vol"] = float("nan")
-
-        return features
+        Delegates to ``features.volatility.extract_volatility_features``.
+        """
+        return extract_volatility_features(close, high, low, self._bars)
 
     def _volume_features(self, volume: np.ndarray) -> dict[str, float]:
         """Volume ratios and trends."""
@@ -1147,16 +1097,8 @@ class CryptoFeatureExtractor:
         return features
 
     def _calendar_features(self, as_of: datetime) -> dict[str, float]:
-        """Cyclical calendar features encoded as sin transforms."""
-        hour = as_of.hour
-        dow = as_of.weekday()
-        month = as_of.month
-
-        return {
-            "hour_sin": math.sin(2 * math.pi * hour / 24),
-            "dow_sin": math.sin(2 * math.pi * dow / 7),
-            "month_sin": math.sin(2 * math.pi * (month - 1) / 12),
-        }
+        """Cyclical calendar features. Delegates to ``features.calendar``."""
+        return extract_calendar_features(as_of)
 
     def _derivatives_features(
         self,
@@ -1263,103 +1205,8 @@ class CryptoFeatureExtractor:
         macro: dict[str, pd.DataFrame] | None,
         as_of: datetime,
     ) -> dict[str, float]:
-        """Macro indicator features from FRED data."""
-        features: dict[str, float] = {
-            "vix": float("nan"),
-            "vix_change_7d": float("nan"),
-            "dxy": float("nan"),
-            "yield_10y": float("nan"),
-            "yield_curve": float("nan"),
-            "yield_curve_spread": float("nan"),
-            "fed_balance_sheet_change_4w": float("nan"),
-            "m2_growth_rate": float("nan"),
-            "hy_spread_change_4w": float("nan"),
-            "fed_funds_rate": float("nan"),
-            "fed_funds_rate_change_60d": float("nan"),
-        }
-
-        if macro is None:
-            return features
-
-        def _latest(series_id: str) -> float | None:
-            df = macro.get(series_id)
-            if df is None or df.empty:
-                return None
-            as_of_ts = _ensure_ts(as_of, df["timestamp"])
-            filtered = df[df["timestamp"] <= as_of_ts]
-            if filtered.empty:
-                return None
-            return float(filtered["value"].iloc[-1])
-
-        def _change(series_id: str, lookback: int) -> float | None:
-            df = macro.get(series_id)
-            if df is None or df.empty:
-                return None
-            as_of_ts = _ensure_ts(as_of, df["timestamp"])
-            filtered = df[df["timestamp"] <= as_of_ts]
-            if len(filtered) < lookback + 1:
-                return None
-            current = float(filtered["value"].iloc[-1])
-            past = float(filtered["value"].iloc[-lookback - 1])
-            return current - past
-
-        vix = _latest("VIXCLS")
-        if vix is not None:
-            features["vix"] = vix
-        vix_change = _change("VIXCLS", 5)  # ~5 business days ≈ 7 calendar days
-        if vix_change is not None:
-            features["vix_change_7d"] = vix_change
-
-        dxy = _latest("DTWEXBGS")
-        if dxy is not None:
-            features["dxy"] = dxy
-
-        yield_10y = _latest("DGS10")
-        if yield_10y is not None:
-            features["yield_10y"] = yield_10y
-
-        yield_2y = _latest("DGS2")
-        if yield_10y is not None and yield_2y is not None:
-            features["yield_curve"] = yield_10y - yield_2y
-
-        # --- Phase 1E: expanded macro features ---
-
-        # Yield curve spread: direct T10Y2Y from FRED (more accurate than DGS10-DGS2)
-        yc_spread = _latest("T10Y2Y")
-        if yc_spread is not None:
-            features["yield_curve_spread"] = yc_spread
-
-        # Fed balance sheet change (4-week, ~20 business days)
-        fed_bs_change = _change("WALCL", 20)
-        if fed_bs_change is not None:
-            features["fed_balance_sheet_change_4w"] = fed_bs_change
-
-        # M2 growth rate: YoY (52 weeks ≈ 260 business days)
-        m2_df = macro.get("M2SL")
-        if m2_df is not None and not m2_df.empty:
-            as_of_ts_m2 = _ensure_ts(as_of, m2_df["timestamp"])
-            m2_filtered = m2_df[m2_df["timestamp"] <= as_of_ts_m2]
-            # M2SL is monthly — 52 weeks ≈ 13 monthly observations
-            if len(m2_filtered) >= 13:
-                m2_latest = float(m2_filtered["value"].iloc[-1])
-                m2_year_ago = float(m2_filtered["value"].iloc[-13])
-                if m2_year_ago > 0:
-                    features["m2_growth_rate"] = (m2_latest - m2_year_ago) / m2_year_ago
-
-        # High yield spread change (4-week, ~20 business days)
-        hy_change = _change("BAMLH0A0HYM2", 20)
-        if hy_change is not None:
-            features["hy_spread_change_4w"] = hy_change
-
-        # Fed funds effective rate (DFF) — monetary policy stance
-        dff = _latest("DFF")
-        if dff is not None:
-            features["fed_funds_rate"] = dff
-        dff_change = _change("DFF", 60)  # ~60 business days ≈ 3 months
-        if dff_change is not None:
-            features["fed_funds_rate_change_60d"] = dff_change
-
-        return features
+        """Macro indicator features. Delegates to ``features.macro``."""
+        return extract_macro_features(macro, as_of)
 
     def _microstructure_features(
         self,
@@ -1832,48 +1679,8 @@ class CryptoFeatureExtractor:
         vol_features: dict[str, float],
         cross_asset_iv: float | None,
     ) -> dict[str, float]:
-        """IV skew and cross-asset IV divergence features (Phase 2D).
-
-        BTC skew at -5% = downside hedging pressure.  BTC/ETH IV divergence
-        since mid-2024 means separate vol regimes per asset.
-
-        - iv_skew_25d: Approximation of 25-delta skew via (IV - RV7d) / RV30d.
-          Captures whether short-term vol is elevated vs long-term (skew proxy).
-        - btc_eth_iv_divergence: Difference between this asset's IV and the
-          paired asset's IV.  Captures regime divergence between BTC and ETH vol.
-        - iv_term_structure: Ratio of implied vol to 90d realized vol.
-          >1 means market expects higher vol than realized (fear premium).
-        """
-        features: dict[str, float] = {
-            "iv_skew_25d": float("nan"),
-            "btc_eth_iv_divergence": float("nan"),
-            "iv_term_structure": float("nan"),
-        }
-
-        # --- 25-delta skew approximation ---
-        if implied_vol is not None:
-            vol_7d = vol_features.get("vol_7d")
-            vol_30d = vol_features.get("vol_30d")
-            if (
-                vol_7d is not None
-                and vol_30d is not None
-                and not math.isnan(vol_7d)
-                and not math.isnan(vol_30d)
-                and vol_30d > 0.01
-            ):
-                features["iv_skew_25d"] = (implied_vol - vol_7d) / vol_30d
-
-        # --- BTC/ETH IV divergence ---
-        if implied_vol is not None and cross_asset_iv is not None:
-            features["btc_eth_iv_divergence"] = implied_vol - cross_asset_iv
-
-        # --- IV term structure (IV / RV90d) ---
-        if implied_vol is not None:
-            vol_90d = vol_features.get("vol_90d")
-            if vol_90d is not None and not math.isnan(vol_90d) and vol_90d > 1e-10:
-                features["iv_term_structure"] = implied_vol / vol_90d
-
-        return features
+        """IV skew features. Delegates to ``features.options_features``."""
+        return extract_iv_skew_features(implied_vol, vol_features, cross_asset_iv)
 
     def _options_gex_features(
         self,
@@ -1948,34 +1755,8 @@ class CryptoFeatureExtractor:
     def _options_vega_theta_features(
         options_chain: pd.DataFrame | None,
     ) -> dict[str, float]:
-        """Vega/theta features from Deribit options chain.
-
-        Features (2):
-            net_vega: Aggregate dealer vega exposure (vol sensitivity).
-            atm_theta_avg: Average ATM theta (time decay pressure).
-
-        Both require the ``net_vega`` and ``atm_theta_avg`` columns in
-        the options_chain DataFrame, computed by ``OptionsFetcher``.
-        Returns NaN when data is unavailable.
-        """
-        nan = float("nan")
-        features: dict[str, float] = {
-            "net_vega": nan,
-            "atm_theta_avg": nan,
-        }
-
-        if options_chain is None or options_chain.empty:
-            return features
-
-        latest = options_chain.iloc[-1]
-        nv = latest.get("net_vega")
-        if nv is not None and not (isinstance(nv, float) and math.isnan(nv)):
-            features["net_vega"] = float(nv)
-        at = latest.get("atm_theta_avg")
-        if at is not None and not (isinstance(at, float) and math.isnan(at)):
-            features["atm_theta_avg"] = float(at)
-
-        return features
+        """Vega/theta features. Delegates to ``features.options_features``."""
+        return extract_options_vega_theta_features(options_chain)
 
     def _entropy_features(
         self,
@@ -2765,38 +2546,8 @@ class CryptoFeatureExtractor:
     def _social_sentiment_features(
         social_sentiment: object | None,
     ) -> dict[str, float]:
-        """Social sentiment features from CryptoCompare social API.
-
-        Features (3):
-            reddit_engagement_ratio: active_users / subscribers (spike = contrarian).
-            social_volume_change_pct: 24h social volume change.
-            social_sentiment_composite: overall sentiment [-1, 1].
-        """
-        nan = float("nan")
-        if social_sentiment is None:
-            return {
-                "reddit_engagement_ratio": nan,
-                "social_volume_change_pct": nan,
-                "social_sentiment_composite": nan,
-            }
-
-        subscribers = getattr(social_sentiment, "reddit_subscribers", 0)
-        active = getattr(social_sentiment, "reddit_active_users", 0)
-        engagement = float(active) / float(subscribers) if subscribers > 0 else nan
-
-        return {
-            "reddit_engagement_ratio": engagement,
-            "social_volume_change_pct": getattr(
-                social_sentiment,
-                "social_volume_change_pct",
-                nan,
-            ),
-            "social_sentiment_composite": getattr(
-                social_sentiment,
-                "reddit_engagement_ratio",
-                nan,
-            ),
-        }
+        """Social sentiment features. Delegates to ``features.social``."""
+        return extract_social_features(social_sentiment)
 
     def _logit_diffusion_features(self, close: np.ndarray) -> dict[str, float]:
         """Logit jump-diffusion features (4).

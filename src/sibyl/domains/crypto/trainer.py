@@ -16,9 +16,8 @@ from __future__ import annotations
 import itertools
 import json
 import logging
-import math
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +26,8 @@ import pandas as pd
 
 from sibyl.domains.crypto.data.store import CryptoDataStore
 from sibyl.domains.crypto.features.extractor import CryptoFeatureExtractor
+from sibyl.domains.crypto.training import calibration as cal_helpers
+from sibyl.domains.crypto.training import sample_generation as sg_helpers
 from sibyl.log_config import log_timing
 
 logger = logging.getLogger(__name__)
@@ -1845,411 +1846,34 @@ class CryptoModelTrainer:
     ) -> pd.DataFrame:
         """Generate labeled training samples from price data.
 
-        For each day in the dataset, for each strike/expiry combination:
-            - Extract features at that day
-            - Look ahead to see if price exceeded strike at expiry
-
-        When duckdb is available, uses SQL LEAD() window for label generation
-        (faster than the O(N × S × E) Python loop).
+        Delegates to ``training.sample_generation.generate_samples``.
         """
-        all_rows: list[dict[str, Any]] = []
-
-        # Macro data is asset-independent — load once
-        _MACRO_SERIES = ["VIXCLS", "DTWEXBGS", "DGS10", "DGS2", "DFF"]
-        macro_data: dict[str, pd.DataFrame] = {}
-        for sid in _MACRO_SERIES:
-            mdf = self._store.load_macro(sid)
-            if not mdf.empty:
-                macro_data[sid] = mdf
-
-        # Fear & Greed data — asset-independent, load once (opt-in)
-        fear_greed_df = self._store.load_fear_greed() if include_fear_greed else pd.DataFrame()
-
-        # DeFi liquidity data — asset-independent, load once
-        defi_data: dict[str, pd.DataFrame] = {}
-        stablecoin_df = self._store.load_stablecoin_supply()
-        if not stablecoin_df.empty:
-            defi_data["stablecoin_supply"] = stablecoin_df
-        tvl_df = self._store.load_tvl()
-        if not tvl_df.empty:
-            defi_data["tvl"] = tvl_df
-
-        # Pre-load all asset prices for cross-asset features
-        all_prices: dict[str, pd.DataFrame] = {}
-        for asset in assets:
-            df = self._store.load(asset, self._interval)
-            if not df.empty:
-                all_prices[asset] = df.sort_values("timestamp").reset_index(drop=True)
-
-        # Check if DuckDB fast path is available
-        query_engine = self._store.query_engine
-
-        for asset in assets:
-            if asset not in all_prices:
-                logger.warning("No data for %s, skipping", asset)
-                continue
-
-            prices = all_prices[asset]
-            n = len(prices)
-
-            # Cross-asset data (BTC↔ETH)
-            cross_asset = "ETH" if asset == "BTC" else "BTC"
-            cross_asset_df = all_prices.get(cross_asset)
-
-            # Load supplementary data for this asset
-            funding_df = self._store.load_funding_rates(asset)
-            oi_df = self._store.load_open_interest(asset)
-            iv_df = self._store.load_iv(asset)
-
-            # On-chain data (BTC only — Blockchain.com API is Bitcoin-specific)
-            onchain_data: dict[str, pd.DataFrame] | None = None
-            if asset == "BTC":
-                onchain_data = {}
-                for metric in ["hash-rate", "mempool-size", "n-transactions"]:
-                    odf = self._store.load_onchain(metric)
-                    if not odf.empty:
-                        onchain_data[metric] = odf
-
-            start_idx = 90
-
-            if query_engine is not None:
-                # DuckDB fast path: pre-compute all labels via SQL LEAD()
-                all_rows.extend(
-                    self._generate_samples_duckdb(
-                        query_engine,
-                        asset,
-                        prices,
-                        n,
-                        strike_pcts,
-                        expiry_days,
-                        start_idx,
-                        macro_data,
-                        fear_greed_df,
-                        cross_asset_df,
-                        funding_df,
-                        oi_df,
-                        iv_df,
-                        progress_cb,
-                        include_fear_greed,
-                        defi_data=defi_data,
-                        onchain_data=onchain_data,
-                    )
-                )
-            else:
-                # Pandas fallback: nested Python loops
-                all_rows.extend(
-                    self._generate_samples_pandas(
-                        asset,
-                        prices,
-                        n,
-                        strike_pcts,
-                        expiry_days,
-                        start_idx,
-                        macro_data,
-                        fear_greed_df,
-                        cross_asset_df,
-                        funding_df,
-                        oi_df,
-                        iv_df,
-                        progress_cb,
-                        include_fear_greed,
-                        defi_data=defi_data,
-                        onchain_data=onchain_data,
-                    )
-                )
-
-        if not all_rows:
-            return pd.DataFrame()
-
-        result = pd.DataFrame(all_rows)
-        # Drop rows with NaN in core features (OHLCV-derived).
-        # Supplementary features (derivatives, IV, macro) are expected
-        # to be NaN when their data sources are not provided.
-        core_cols = self._extractor.core_feature_names()
-        result = result.dropna(subset=core_cols)
-
-        logger.info("Generated %d valid training samples", len(result))
-        return result
-
-    def _generate_samples_duckdb(
-        self,
-        engine: Any,
-        asset: str,
-        prices: pd.DataFrame,
-        n: int,
-        strike_pcts: list[float],
-        expiry_days: list[int],
-        start_idx: int,
-        macro_data: dict[str, pd.DataFrame],
-        fear_greed_df: pd.DataFrame,
-        cross_asset_df: pd.DataFrame | None,
-        funding_df: pd.DataFrame,
-        oi_df: pd.DataFrame,
-        iv_df: pd.DataFrame,
-        progress_cb: Any,
-        include_fear_greed: bool,
-        *,
-        defi_data: dict[str, pd.DataFrame] | None = None,
-        onchain_data: dict[str, pd.DataFrame] | None = None,
-    ) -> list[dict[str, Any]]:
-        """Fast label generation via DuckDB LEAD(), then feature extraction."""
-        from sibyl.domains.base import ContractMetadata
-
-        logger.info("Using DuckDB fast path for %s label generation", asset)
-        labels_df = engine.generate_labels_batch(
-            asset,
+        return sg_helpers.generate_samples(
+            self._store,
+            self._extractor,
             self._interval,
+            assets,
             strike_pcts,
             expiry_days,
-            start_idx,
+            progress_cb,
+            include_fear_greed=include_fear_greed,
         )
 
-        if labels_df.empty:
-            return []
+    def _generate_samples_duckdb(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        """Fast label generation via DuckDB LEAD(), then feature extraction.
 
-        total = len(labels_df)
-        if progress_cb:
-            progress_cb(0, total)
+        Delegates to ``training.sample_generation._generate_samples_duckdb``.
+        """
+        return sg_helpers._generate_samples_duckdb(
+            self._extractor, *args, interval=self._interval, **kwargs
+        )
 
-        rows: list[dict[str, Any]] = []
-        count = 0
+    def _generate_samples_pandas(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        """Original pandas-based label generation (fallback when no DuckDB).
 
-        # Group by idx to reuse supplementary data slicing per timestamp
-        for idx, group in labels_df.groupby("idx"):
-            idx_int = int(idx)
-            as_of = prices.iloc[idx_int]["timestamp"].to_pydatetime()
-            as_of_ts = pd.Timestamp(as_of)
-            current_price = float(prices.iloc[idx_int]["close"])
-
-            if current_price <= 0:
-                continue
-
-            # Time-filter supplementary data (once per timestamp)
-            funding_slice = (
-                funding_df[funding_df["timestamp"] <= as_of_ts] if not funding_df.empty else None
-            )
-            oi_slice = oi_df[oi_df["timestamp"] <= as_of_ts] if not oi_df.empty else None
-            implied_vol = None
-            if not iv_df.empty:
-                iv_before = iv_df[iv_df["timestamp"] <= as_of_ts]
-                if not iv_before.empty:
-                    implied_vol = float(iv_before.iloc[-1]["vol"])
-            macro_slice = (
-                {k: v[v["timestamp"] <= as_of_ts] for k, v in macro_data.items()}
-                if macro_data
-                else None
-            )
-            fear_greed_slice = (
-                fear_greed_df[fear_greed_df["timestamp"] <= as_of_ts]
-                if not fear_greed_df.empty and include_fear_greed
-                else None
-            )
-            cross_slice = None
-            if cross_asset_df is not None and not cross_asset_df.empty:
-                cross_slice = cross_asset_df[cross_asset_df["timestamp"] <= as_of_ts]
-
-            for _, label_row in group.iterrows():
-                strike_pct = float(label_row["strike_pct"])
-                days = int(label_row["expiry_days"])
-                label = int(label_row["label"])
-                strike = int(current_price * strike_pct)
-                if strike <= 0:
-                    continue
-
-                expiry_dt = as_of + timedelta(days=days)
-                meta = ContractMetadata(
-                    domain="crypto",
-                    contract_type="price_above",
-                    raw_id=f"TRAIN-{asset}-{strike}-{days}d",
-                    extra={
-                        "asset": asset,
-                        "strike": strike,
-                        "expiry_year": expiry_dt.year,
-                        "expiry_month": expiry_dt.month,
-                        "expiry_day": expiry_dt.day,
-                    },
-                )
-
-                features = self._extractor.extract(
-                    prices.iloc[: idx_int + 1],
-                    meta,
-                    as_of,
-                    funding_rates=funding_slice,
-                    open_interest=oi_slice,
-                    implied_vol=implied_vol,
-                    macro=macro_slice,
-                    cross_asset_prices=cross_slice,
-                    fear_greed=fear_greed_slice,
-                    defi_data=defi_data,
-                    onchain_data=onchain_data,
-                )
-                # Compute BS baseline probability for edge residual target
-                realized_vol = features.get("vol_30d", 0.65)
-                if realized_vol is None or np.isnan(realized_vol):
-                    realized_vol = 0.65  # Default BTC vol
-                tte_years = days / 365.0
-                bs_prob = self._bs_digital_prob(
-                    current_price,
-                    strike,
-                    realized_vol,
-                    tte_years,
-                )
-
-                row: dict[str, Any] = {**features}
-                row["label"] = label
-                row["bs_prob"] = bs_prob
-                row["as_of"] = as_of
-                row["asset"] = asset
-                row["strike"] = strike
-                row["spot"] = current_price
-                row["expiry_days"] = days
-
-                rows.append(row)
-                count += 1
-
-                if progress_cb and count % 500 == 0:
-                    progress_cb(count, total)
-
-        logger.info("DuckDB path: generated %d samples for %s", len(rows), asset)
-        return rows
-
-    def _generate_samples_pandas(
-        self,
-        asset: str,
-        prices: pd.DataFrame,
-        n: int,
-        strike_pcts: list[float],
-        expiry_days: list[int],
-        start_idx: int,
-        macro_data: dict[str, pd.DataFrame],
-        fear_greed_df: pd.DataFrame,
-        cross_asset_df: pd.DataFrame | None,
-        funding_df: pd.DataFrame,
-        oi_df: pd.DataFrame,
-        iv_df: pd.DataFrame,
-        progress_cb: Any,
-        include_fear_greed: bool,
-        *,
-        defi_data: dict[str, pd.DataFrame] | None = None,
-        onchain_data: dict[str, pd.DataFrame] | None = None,
-    ) -> list[dict[str, Any]]:
-        """Original pandas-based label generation (fallback when no DuckDB)."""
-        from sibyl.domains.base import ContractMetadata
-
-        rows: list[dict[str, Any]] = []
-        # Don't cap at n - max_expiry; let per-expiry check handle bounds
-        # so shorter expiries generate valid labels at the tail.
-        min_expiry = min(expiry_days)
-        end_idx = n - min_expiry
-
-        total = max(0, end_idx - start_idx)
-        if progress_cb and total > 0:
-            progress_cb(0, total * len(strike_pcts) * len(expiry_days))
-
-        count = 0
-        for i in range(start_idx, end_idx):
-            as_of = prices.iloc[i]["timestamp"].to_pydatetime()
-            as_of_ts = pd.Timestamp(as_of)
-            current_price = float(prices.iloc[i]["close"])
-
-            if current_price <= 0:
-                continue
-
-            # Time-filter supplementary data to avoid lookahead bias
-            funding_slice = (
-                funding_df[funding_df["timestamp"] <= as_of_ts] if not funding_df.empty else None
-            )
-            oi_slice = oi_df[oi_df["timestamp"] <= as_of_ts] if not oi_df.empty else None
-            implied_vol = None
-            if not iv_df.empty:
-                iv_before = iv_df[iv_df["timestamp"] <= as_of_ts]
-                if not iv_before.empty:
-                    implied_vol = float(iv_before.iloc[-1]["vol"])
-            macro_slice = (
-                {k: v[v["timestamp"] <= as_of_ts] for k, v in macro_data.items()}
-                if macro_data
-                else None
-            )
-            fear_greed_slice = (
-                fear_greed_df[fear_greed_df["timestamp"] <= as_of_ts]
-                if not fear_greed_df.empty and include_fear_greed
-                else None
-            )
-
-            for pct in strike_pcts:
-                strike = int(current_price * pct)
-                if strike <= 0:
-                    continue
-
-                for days in expiry_days:
-                    future_idx = i + days
-                    if future_idx >= n:
-                        continue
-
-                    future_price = float(prices.iloc[future_idx]["close"])
-                    label = 1 if future_price > strike else 0
-
-                    # Build metadata for feature extraction
-                    expiry_dt = as_of + timedelta(days=days)
-                    meta = ContractMetadata(
-                        domain="crypto",
-                        contract_type="price_above",
-                        raw_id=f"TRAIN-{asset}-{strike}-{days}d",
-                        extra={
-                            "asset": asset,
-                            "strike": strike,
-                            "expiry_year": expiry_dt.year,
-                            "expiry_month": expiry_dt.month,
-                            "expiry_day": expiry_dt.day,
-                        },
-                    )
-
-                    # Time-filter cross-asset data
-                    cross_slice = None
-                    if cross_asset_df is not None and not cross_asset_df.empty:
-                        cross_slice = cross_asset_df[cross_asset_df["timestamp"] <= as_of_ts]
-
-                    features = self._extractor.extract(
-                        prices.iloc[: i + 1],
-                        meta,
-                        as_of,
-                        funding_rates=funding_slice,
-                        open_interest=oi_slice,
-                        implied_vol=implied_vol,
-                        macro=macro_slice,
-                        cross_asset_prices=cross_slice,
-                        fear_greed=fear_greed_slice,
-                        defi_data=defi_data,
-                        onchain_data=onchain_data,
-                    )
-                    # Compute BS baseline probability for edge residual target
-                    realized_vol = features.get("vol_30d", 0.65)
-                    if realized_vol is None or np.isnan(realized_vol):
-                        realized_vol = 0.65  # Default BTC vol
-                    tte_years = days / 365.0
-                    bs_prob = self._bs_digital_prob(
-                        current_price,
-                        strike,
-                        realized_vol,
-                        tte_years,
-                    )
-
-                    row: dict[str, Any] = {**features}
-                    row["label"] = label
-                    row["bs_prob"] = bs_prob
-                    row["as_of"] = as_of
-                    row["asset"] = asset
-                    row["strike"] = strike
-                    row["spot"] = current_price
-                    row["expiry_days"] = days
-
-                    rows.append(row)
-                    count += 1
-
-                    if progress_cb and count % 500 == 0:
-                        progress_cb(count, total * len(strike_pcts) * len(expiry_days))
-
-        return rows
+        Delegates to ``training.sample_generation._generate_samples_pandas``.
+        """
+        return sg_helpers._generate_samples_pandas(self._extractor, *args, **kwargs)
 
     @staticmethod
     def _bs_digital_prob(
@@ -2261,14 +1885,9 @@ class CryptoModelTrainer:
     ) -> float:
         """Black-Scholes digital option probability P(S > K at T).
 
-        Uses N(d2) where d2 = [ln(S/K) + (r - σ²/2)T] / (σ√T).
-        Returns 0.5 for degenerate inputs (vol=0, tte=0).
+        Delegates to ``training.sample_generation.bs_digital_prob``.
         """
-        if vol <= 0 or tte_years <= 0 or spot <= 0 or strike <= 0:
-            return 0.5
-        sqrt_t = math.sqrt(tte_years)
-        d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte_years) / (vol * sqrt_t)
-        return 0.5 * math.erfc(-d2 / math.sqrt(2.0))
+        return sg_helpers.bs_digital_prob(spot, strike, vol, tte_years, r)
 
     def _compute_weights(
         self,
@@ -2278,16 +1897,9 @@ class CryptoModelTrainer:
     ) -> np.ndarray:
         """Exponential decay weights: recent samples weighted more heavily.
 
-        Args:
-            timestamps: Series of sample timestamps.
-            halflife: Decay halflife in days (default: module-level constant).
+        Delegates to ``training.sample_generation.compute_weights``.
         """
-        most_recent = timestamps.max()
-        days_ago = (most_recent - timestamps).dt.total_seconds() / 86400.0
-        decay = math.log(2) / halflife
-        weights = np.exp(-decay * days_ago.values)
-        result: np.ndarray = weights / weights.mean()  # Normalize to mean=1
-        return result
+        return sg_helpers.compute_weights(timestamps, halflife=halflife)
 
     @staticmethod
     def _feature_availability_report(
@@ -2296,51 +1908,9 @@ class CryptoModelTrainer:
     ) -> dict[str, dict[str, Any]]:
         """Compute per-feature NaN availability and classify into tiers.
 
-        Tiers:
-            "always" — >95% populated
-            "usually" — 50-95% populated
-            "sometimes" — 5-50% populated
-            "rare" — <5% populated (ghost features)
-
-        Returns:
-            Dict mapping feature name → {available_pct, tier, non_null_count, total}.
+        Delegates to ``training.sample_generation.feature_availability_report``.
         """
-        if df.empty or not feature_cols:
-            return {}
-
-        total = len(df)
-        report: dict[str, dict[str, Any]] = {}
-
-        for col in feature_cols:
-            if col not in df.columns:
-                report[col] = {
-                    "available_pct": 0.0,
-                    "tier": "rare",
-                    "non_null_count": 0,
-                    "total": total,
-                }
-                continue
-
-            non_null = int(df[col].notna().sum())
-            pct = 100.0 * non_null / total if total > 0 else 0.0
-
-            if pct > 95.0:
-                tier = "always"
-            elif pct > 50.0:
-                tier = "usually"
-            elif pct > 5.0:
-                tier = "sometimes"
-            else:
-                tier = "rare"
-
-            report[col] = {
-                "available_pct": round(pct, 2),
-                "tier": tier,
-                "non_null_count": non_null,
-                "total": total,
-            }
-
-        return report
+        return sg_helpers.feature_availability_report(df, feature_cols)
 
     def _merge_dollar_bar_features(
         self,
@@ -2349,54 +1919,9 @@ class CryptoModelTrainer:
     ) -> pd.DataFrame:
         """Merge dollar bar features into training samples (training-time only).
 
-        For each asset, loads pre-aggregated dollar bars from the store and
-        computes 4 summary features. These features are constant per asset
-        (they describe the overall trade flow structure, not per-sample).
-
-        If no dollar bar data exists for any asset, the columns are not added.
+        Delegates to ``training.sample_generation.merge_dollar_bar_features``.
         """
-        try:
-            from sibyl.domains.crypto.data.bar_aggregators import (
-                compute_dollar_bar_features,
-            )
-        except ImportError:
-            return samples
-
-        # Collect per-asset dollar bar features
-        asset_features: dict[str, dict[str, float]] = {}
-        for asset in assets:
-            bars = self._store.load_dollar_bars(asset)
-            if bars is not None and len(bars) > 0:
-                asset_features[asset] = compute_dollar_bar_features(bars)
-
-        if not asset_features:
-            return samples
-
-        # Build a DataFrame mapping asset -> features, then merge
-        feature_rows = []
-        for _, row in samples.iterrows():
-            asset = row.get("asset", "BTC")
-            if asset in asset_features:
-                feature_rows.append(asset_features[asset])
-            else:
-                # NaN for assets without dollar bar data
-                feature_rows.append(
-                    {
-                        "dollar_bar_duration_var": float("nan"),
-                        "dollar_bar_volume_clock": float("nan"),
-                        "dollar_bar_return_autocorr": float("nan"),
-                        "dollar_bar_buy_imbalance": float("nan"),
-                    }
-                )
-
-        bar_df = pd.DataFrame(feature_rows, index=samples.index)
-        result = pd.concat([samples, bar_df], axis=1)
-        logger.info(
-            "Merged dollar bar features for %d/%d assets",
-            len(asset_features),
-            len(assets),
-        )
-        return result
+        return sg_helpers.merge_dollar_bar_features(self._store, samples, assets)
 
     def _compute_va_width_metrics(
         self,
@@ -2405,188 +1930,47 @@ class CryptoModelTrainer:
     ) -> dict[str, float]:
         """Compute Venn-ABERS interval width statistics for monitoring.
 
-        Returns metrics dict with median/q25/q75 widths.
-        Logs warning if median width > 0.25 (overly conservative sizing).
+        Delegates to ``training.calibration.compute_va_width_metrics``.
         """
-        metrics: dict[str, float] = {}
-        if venn_abers is None:
-            return metrics
-
-        widths: list[float] = []
-        for p in y_pred_proba:
-            try:
-                p_lo, p_hi = venn_abers.predict_interval(float(p))
-                widths.append(p_hi - p_lo)
-            except Exception:
-                continue
-
-        if not widths:
-            return metrics
-
-        width_arr = np.array(widths)
-        metrics["va_width_median"] = float(np.median(width_arr))
-        metrics["va_width_q25"] = float(np.percentile(width_arr, 25))
-        metrics["va_width_q75"] = float(np.percentile(width_arr, 75))
-        metrics["va_width_pct_over_030"] = float(np.mean(width_arr > 0.3))
-
-        if metrics["va_width_median"] > 0.25:
-            logger.warning(
-                "Venn-ABERS intervals too wide: median=%.3f, q75=%.3f "
-                "(>50%% of intervals exceed 0.3: %.1f%%). "
-                "Consider using Beta calibration only for tighter sizing.",
-                metrics["va_width_median"],
-                metrics["va_width_q75"],
-                metrics["va_width_pct_over_030"] * 100,
-            )
-        else:
-            logger.info(
-                "Venn-ABERS widths: median=%.3f, q25=%.3f, q75=%.3f",
-                metrics["va_width_median"],
-                metrics["va_width_q25"],
-                metrics["va_width_q75"],
-            )
-
-        return metrics
+        return cal_helpers.compute_va_width_metrics(venn_abers, y_pred_proba)
 
     def _fit_platt(
         self,
         y_pred_proba: np.ndarray,
         y_val: np.ndarray,
     ) -> dict[str, float] | None:
-        """Fit Platt scaling (logistic regression on XGBoost logits).
-
-        Returns dict with 'coef' and 'intercept', or None if fitting fails.
-        """
-        from sklearn.linear_model import LogisticRegression
-
-        # Convert probabilities to logits, clipping to avoid inf
-        probs_clipped = np.clip(y_pred_proba, 1e-7, 1.0 - 1e-7)
-        logits = np.log(probs_clipped / (1.0 - probs_clipped))
-
-        try:
-            platt = LogisticRegression(C=1e10, solver="lbfgs", max_iter=1000)
-            platt.fit(logits.reshape(-1, 1), y_val)
-            params = {
-                "coef": float(platt.coef_[0, 0]),
-                "intercept": float(platt.intercept_[0]),
-            }
-            logger.info(
-                "Platt calibration: coef=%.4f, intercept=%.4f",
-                params["coef"],
-                params["intercept"],
-            )
-            return params
-        except Exception:
-            logger.warning("Platt calibration failed, skipping")
-            return None
+        """Fit Platt scaling. Delegates to ``training.calibration.fit_platt``."""
+        return cal_helpers.fit_platt(y_pred_proba, y_val)
 
     def _fit_venn_abers(
         self,
         y_pred_proba: np.ndarray,
         y_val: np.ndarray,
     ) -> Any | None:
-        """Fit Venn-ABERS conformal calibrator on validation predictions.
-
-        Returns a VennAbersCalibrator, or None if fitting fails.
-        """
-        try:
-            from sibyl.learning.venn_abers import VennAbersCalibrator
-
-            cal = VennAbersCalibrator()
-            cal.fit(y_pred_proba.tolist(), [int(v) for v in y_val.tolist()])
-            logger.info("Venn-ABERS calibrator fitted on %d samples", len(y_val))
-            return cal
-        except Exception:
-            logger.warning("Venn-ABERS calibration failed, skipping", exc_info=True)
-            return None
+        """Fit Venn-ABERS. Delegates to ``training.calibration.fit_venn_abers``."""
+        return cal_helpers.fit_venn_abers(y_pred_proba, y_val)
 
     def _fit_beta_calibration(
         self,
         y_pred_proba: np.ndarray,
         y_val: np.ndarray,
     ) -> Any | None:
-        """Fit 3-param beta calibration on validation predictions.
-
-        Returns a BetaCalibrator, or None if fitting fails.
-        """
-        try:
-            from sibyl.learning.beta_calibration import BetaCalibrator
-
-            cal = BetaCalibrator()
-            cal.fit(y_pred_proba.tolist(), [int(v) for v in y_val.tolist()])
-            logger.info("Beta calibrator fitted on %d samples", len(y_val))
-            return cal
-        except Exception:
-            logger.warning("Beta calibration failed, skipping", exc_info=True)
-            return None
+        """Fit Beta calibration. Delegates to ``training.calibration.fit_beta_calibration``."""
+        return cal_helpers.fit_beta_calibration(y_pred_proba, y_val)
 
     def _compute_bs_validation_probs(
         self,
         val_df: pd.DataFrame,
     ) -> np.ndarray:
-        """Compute Black-Scholes N(d2) for each validation sample.
-
-        Uses 30d realized vol from the sample's price history when available,
-        falling back to asset-specific defaults. Requires 'spot', 'strike',
-        'expiry_days', and optionally 'asset' columns in val_df.
-        """
-        from sibyl.domains.crypto.model import (
-            DEFAULT_BTC_VOL,
-            DEFAULT_ETH_VOL,
-            DEFAULT_RISK_FREE,
-            _normal_cdf,
-        )
-
-        default_vols = {"BTC": DEFAULT_BTC_VOL, "ETH": DEFAULT_ETH_VOL}
-        r = DEFAULT_RISK_FREE
-
-        # Pre-compute 30d realized vol per asset from training data
-        realized_vols = self._compute_realized_vols(val_df)
-
-        probs = []
-        for _, row in val_df.iterrows():
-            spot = row.get("spot", 0)
-            strike = row.get("strike", 0)
-            days = row.get("expiry_days", 7)
-            asset = row.get("asset", "BTC")
-
-            if spot <= 0 or strike <= 0 or days <= 0:
-                probs.append(0.5)
-                continue
-
-            tte = days / 365.25
-            # Use realized vol if available, else asset default
-            vol = realized_vols.get(asset, default_vols.get(asset, DEFAULT_BTC_VOL))
-
-            d2 = (math.log(spot / strike) + (r - 0.5 * vol**2) * tte) / (vol * math.sqrt(tte))
-            probs.append(max(0.01, min(0.99, _normal_cdf(d2))))
-
-        return np.array(probs)
+        """Compute BS N(d2). Delegates to ``training.calibration.compute_bs_validation_probs``."""
+        return cal_helpers.compute_bs_validation_probs(self._store, self._interval, val_df)
 
     def _compute_realized_vols(
         self,
         val_df: pd.DataFrame,
     ) -> dict[str, float]:
-        """Compute 30d annualized realized vol per asset from stored price data.
-
-        Returns dict of asset → annualized_vol.
-        """
-        vols: dict[str, float] = {}
-        assets = val_df["asset"].unique() if "asset" in val_df.columns else ["BTC"]
-
-        for asset in assets:
-            try:
-                prices = self._store.load(asset, self._interval)
-                if len(prices) >= 31:
-                    close = prices["close"].values[-31:]
-                    log_returns = np.diff(np.log(close))
-                    daily_vol = float(np.std(log_returns))
-                    # Annualize: daily_vol * sqrt(365) for crypto (trades 365 days)
-                    vols[asset] = daily_vol * math.sqrt(365)
-            except Exception:
-                pass  # Fall back to default
-
-        return vols
+        """Compute realized vols. Delegates to ``training.calibration.compute_realized_vols``."""
+        return cal_helpers.compute_realized_vols(self._store, self._interval, val_df)
 
     def _fit_dirichlet_stacker(
         self,
@@ -2594,29 +1978,8 @@ class CryptoModelTrainer:
         bs_probs: np.ndarray,
         y_val: np.ndarray,
     ) -> Any | None:
-        """Fit Dirichlet stacker on ML + BS validation predictions.
-
-        Returns a DirichletStacker, or None if fitting fails.
-        """
-        try:
-            from sibyl.learning.dirichlet_stacker import DirichletStacker
-
-            stacker = DirichletStacker(expert_names=["ml", "bs"])
-            stacker.fit(
-                {"ml": ml_probs.tolist(), "bs": bs_probs.tolist()},
-                [int(v) for v in y_val.tolist()],
-            )
-            w = stacker.weights()
-            logger.info(
-                "Dirichlet stacker fitted on %d samples (ml=%.3f, bs=%.3f)",
-                len(y_val),
-                w["ml"],
-                w["bs"],
-            )
-            return stacker
-        except Exception:
-            logger.warning("Dirichlet stacker fitting failed, skipping", exc_info=True)
-            return None
+        """Fit Dirichlet stacker. Delegates to ``training.calibration.fit_dirichlet_stacker``."""
+        return cal_helpers.fit_dirichlet_stacker(ml_probs, bs_probs, y_val)
 
     def _retrain_stacker_with_dl_experts(
         self,
@@ -3026,20 +2389,8 @@ class CryptoModelTrainer:
         y_pred_proba: np.ndarray,
         y_val: np.ndarray,
     ) -> Any | None:
-        """Fit split conformal predictor on validation predictions.
-
-        Returns a SplitConformalPredictor, or None if fitting fails.
-        """
-        try:
-            from sibyl.learning.conformal_prediction import SplitConformalPredictor
-
-            scp = SplitConformalPredictor(alpha=0.1)
-            scp.fit(y_pred_proba.tolist(), [int(v) for v in y_val.tolist()])
-            logger.info("Conformal predictor fitted on %d samples", len(y_val))
-            return scp
-        except Exception:
-            logger.warning("Conformal predictor fitting failed, skipping", exc_info=True)
-            return None
+        """Fit conformal predictor. Delegates to ``training.calibration.fit_conformal``."""
+        return cal_helpers.fit_conformal(y_pred_proba, y_val)
 
     def _fit_catboost_stacker(
         self,
@@ -3049,65 +2400,8 @@ class CryptoModelTrainer:
         venn_abers: Any | None,
         val_df: pd.DataFrame,
     ) -> Any | None:
-        """Fit CatBoost meta-stacker on ML + BS + context meta-features.
-
-        Returns a CatBoostMetaStacker, or None if catboost is not installed
-        or fitting fails.
-        """
-        try:
-            from sibyl.learning.catboost_stacker import CatBoostMetaStacker
-
-            rows = []
-            for i in range(len(ml_probs)):
-                # Compute interval width from Venn-ABERS
-                interval_width = float("nan")
-                if venn_abers is not None:
-                    try:
-                        p_lo, p_hi = venn_abers.predict_interval(float(ml_probs[i]))
-                        interval_width = p_hi - p_lo
-                    except Exception:
-                        pass
-
-                tte_years = float("nan")
-                vol = float("nan")
-                if "expiry_days" in val_df.columns:
-                    tte_years = float(val_df.iloc[i].get("expiry_days", 7)) / 365.25
-
-                rows.append(
-                    {
-                        "ml_prob": float(ml_probs[i]),
-                        "bs_prob": float(bs_probs[i]),
-                        "options_prob": float("nan"),
-                        "ensemble_std": float("nan"),
-                        "interval_width": interval_width,
-                        "time_to_expiry": tte_years,
-                        "vol": vol,
-                        "hmm_regime": float("nan"),
-                    }
-                )
-
-            meta_df = pd.DataFrame(rows)
-            stacker = CatBoostMetaStacker(
-                n_estimators=200,
-                max_depth=4,
-                lr=0.03,
-                seed=42,
-            )
-            stacker.fit(meta_df, [int(v) for v in y_val.tolist()])
-            logger.info(
-                "CatBoost meta-stacker fitted on %d samples",
-                len(y_val),
-            )
-            return stacker
-        except ImportError:
-            logger.debug("catboost not installed, skipping meta-stacker")
-            return None
-        except Exception:
-            logger.warning(
-                "CatBoost meta-stacker fitting failed, skipping",
-                exc_info=True,
-            )
-            return None
+        """Fit CatBoost stacker. Delegates to ``training.calibration.fit_catboost_stacker``."""
+        return cal_helpers.fit_catboost_stacker(ml_probs, bs_probs, y_val, venn_abers, val_df)
 
     def _compute_regime_labels(self, samples: pd.DataFrame) -> np.ndarray:
         """Retroactively compute HMM regime labels for training samples.
