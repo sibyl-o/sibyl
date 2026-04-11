@@ -39,7 +39,14 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from sibyl.execution.execution_ml import ExecutionMLSelector
+    from sibyl.execution.execution_timing import ExecutionTimingAnalyzer
+    from sibyl.execution.fill_probability import FillProbabilityModel
+    from sibyl.execution.hawkes_process import HawkesEstimator
+    from sibyl.execution.maker_taker import MakerTakerOptimizer
 
 import structlog.contextvars
 
@@ -67,11 +74,11 @@ class ExecutionAlphaContext:
     LiveTrader's attribute count.
     """
 
-    timing_analyzer: Any = None  # ExecutionTimingAnalyzer
-    maker_taker_optimizer: Any = None  # MakerTakerOptimizer
-    fill_probability_model: Any = None  # FillProbabilityModel
-    execution_ml: Any = None  # ExecutionMLSelector
-    hawkes_estimator: Any = None  # HawkesEstimator
+    timing_analyzer: ExecutionTimingAnalyzer | None = None
+    maker_taker_optimizer: MakerTakerOptimizer | None = None
+    fill_probability_model: FillProbabilityModel | None = None
+    execution_ml: ExecutionMLSelector | None = None
+    hawkes_estimator: HawkesEstimator | None = None
 
 
 @dataclass
