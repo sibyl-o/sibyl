@@ -53,7 +53,7 @@ class FMPValueFetcher:
             resp = await self._client.get(path, params=params)
             resp.raise_for_status()
             await asyncio.sleep(self._delay)
-            return resp.json()
+            return resp.json()  # type: ignore[no-any-return]
         except Exception as exc:
             logger.debug("FMP %s failed: %s", path, exc)
             await asyncio.sleep(self._delay)

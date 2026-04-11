@@ -90,13 +90,14 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
 
           if premium_cents < config.min_premium_cents then None
           else begin
-            let expiry = Covered_call_strategy.target_expiry_date
+            let (_expiry_str, expiry_date) = Covered_call_strategy.target_expiry_date
               ~dte_days:config.target_dte_days in
             Some Strategy_intf.{
               instrument = Option {
                 underlying = sig_.instrument;
-                strike; expiry;
+                strike_cents = int_of_float (strike *. 100.0); expiry = expiry_date;
                 option_type = Put; style = American; multiplier = 100;
+                exchange = Alpaca;
               };
               side = Sell;
               price_cents = premium_cents;
@@ -117,7 +118,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
     if String.length ticker > 0 then
       Hashtbl.set active_csps ~key:ticker ~data:{
         underlying = ticker;
-        strike = (match fill.instrument with Option { strike; _ } -> strike | _ -> 0.0);
+        strike = (match fill.instrument with Option { strike_cents; _ } -> Float.of_int strike_cents /. 100.0 | _ -> 0.0);
         premium_received_cents = fill.price_cents * fill.quantity;
         contracts = fill.quantity;
         opened_at = Time_float.(to_string_utc (now ()));

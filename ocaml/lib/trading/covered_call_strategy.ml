@@ -85,12 +85,13 @@ let make_occ_symbol ~ticker ~expiry_date ~strike =
   let strike_int = Float.to_int (strike *. 1000.0) in
   sprintf "%s%sC%08d" (String.uppercase ticker) date_part strike_int
 
-(** Compute target expiry date ~N days from now. *)
+(** Compute target expiry date ~N days from now. Returns (date_string, Date.t). *)
 let target_expiry_date ~dte_days =
   let open Time_float in
   let now = now () in
   let target = add now (Span.of_day (Float.of_int dte_days)) in
-  Date.to_string (to_date target ~zone:Time_float.Zone.utc)
+  let d = to_date target ~zone:Time_float.Zone.utc in
+  (Date.to_string d, d)
 
 (** Evaluate a candidate for covered call writing. *)
 let evaluate_candidate (config : config) (c : candidate) : Strategy_intf.signal option =
@@ -118,17 +119,19 @@ let evaluate_candidate (config : config) (c : candidate) : Strategy_intf.signal 
     if premium_cents < config.min_premium_cents then None
     else begin
       let contracts = c.shares_held / 100 in
-      let expiry = target_expiry_date ~dte_days:config.target_dte_days in
-      let occ_symbol = make_occ_symbol ~ticker:c.ticker ~expiry_date:expiry ~strike in
+      let (expiry_str, expiry_date) = target_expiry_date ~dte_days:config.target_dte_days in
+      let occ_symbol = make_occ_symbol ~ticker:c.ticker ~expiry_date:expiry_str ~strike in
+      let _ = occ_symbol in  (* used in order_request IPC, not in signal *)
 
       Some Strategy_intf.{
         instrument = Option {
           underlying = c.ticker;
-          strike;
-          expiry = expiry;
+          strike_cents = int_of_float (strike *. 100.0);
+          expiry = expiry_date;
           option_type = Call;
           style = American;
           multiplier = 100;
+          exchange = Alpaca;
         };
         side = Sell;
         price_cents = premium_cents;
@@ -215,10 +218,10 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
         underlying = ticker;
         option_symbol = instrument_to_string fill.instrument;
         strike = (match fill.instrument with
-          | Option { strike; _ } -> strike
+          | Option { strike_cents; _ } -> Float.of_int strike_cents /. 100.0
           | _ -> 0.0);
         expiry_date = (match fill.instrument with
-          | Option { expiry; _ } -> expiry
+          | Option { expiry; _ } -> Date.to_string expiry
           | _ -> "");
         premium_received_cents = fill.price_cents * fill.quantity;
         contracts = fill.quantity;

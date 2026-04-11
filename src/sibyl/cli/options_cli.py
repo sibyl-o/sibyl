@@ -92,7 +92,10 @@ def scan(
         if candidates_found > 0:
             console.print(table)
         else:
-            console.print("[yellow]No candidates found. Run ingestion first: sibyl ingest equities uw_volatility[/]")
+            console.print(
+                "[yellow]No candidates found. "
+                "Run ingestion first: sibyl ingest equities uw_volatility[/]"
+            )
 
     except Exception as exc:
         console.print(f"[red]Error: {exc}[/]")

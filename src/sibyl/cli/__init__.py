@@ -925,7 +925,7 @@ monitor_app = typer.Typer(help="Autonomous paper trading monitor.")
 app.add_typer(monitor_app, name="monitor")
 
 # Options trading subcommands
-from sibyl.cli.options_cli import options_app
+from sibyl.cli.options_cli import options_app  # noqa: E402
 
 app.add_typer(options_app, name="options")
 

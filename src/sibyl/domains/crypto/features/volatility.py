@@ -6,6 +6,7 @@ Extracted from CryptoFeatureExtractor to reduce extractor.py size.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 import numpy as np
 
@@ -14,7 +15,7 @@ def extract_volatility_features(
     close: np.ndarray,
     high: np.ndarray,
     low: np.ndarray,
-    bars_fn: callable,
+    bars_fn: Callable,
 ) -> dict[str, float]:
     """Realized vol and Parkinson estimator.
 

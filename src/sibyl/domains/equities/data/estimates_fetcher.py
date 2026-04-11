@@ -200,7 +200,7 @@ class EstimatesFetcher:
             if hi is not None and lo is not None and avg is not None:
                 try:
                     if avg != 0:
-                        return (hi - lo) / abs(avg)
+                        return (hi - lo) / abs(avg)  # type: ignore[no-any-return]
                 except (TypeError, ZeroDivisionError):
                     pass
             return NAN

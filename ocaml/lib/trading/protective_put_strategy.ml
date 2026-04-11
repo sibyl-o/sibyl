@@ -48,7 +48,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   let on_tick _orderbooks regime =
     (* Only buy protection in negative GEX regime (trending/volatile) *)
     let gex_negative = match regime with
-      | Some rs -> rs.Regime.direction = 2  (* bear regime *)
+      | Some rs -> Regime.int_of_direction rs.Regime.direction = 2
       | None -> false
     in
 
@@ -85,13 +85,14 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
 
             if premium_cents <= 0 then None
             else begin
-              let expiry = Covered_call_strategy.target_expiry_date
+              let (_expiry_str, expiry_date) = Covered_call_strategy.target_expiry_date
                 ~dte_days:config.target_dte_days in
               Some Strategy_intf.{
                 instrument = Option {
                   underlying = sig_.instrument;
-                  strike; expiry;
+                  strike_cents = int_of_float (strike *. 100.0); expiry = expiry_date;
                   option_type = Put; style = American; multiplier = 100;
+                  exchange = Alpaca;
                 };
                 side = Buy;  (* BUYING protection *)
                 price_cents = premium_cents;
@@ -113,7 +114,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
     if String.length ticker > 0 then
       Hashtbl.set active ~key:ticker ~data:{
         underlying = ticker;
-        strike = (match fill.instrument with Option { strike; _ } -> strike | _ -> 0.0);
+        strike = (match fill.instrument with Option { strike_cents; _ } -> Float.of_int strike_cents /. 100.0 | _ -> 0.0);
         contracts = fill.quantity;
         premium_paid_cents = fill.price_cents * fill.quantity;
         opened_at = Time_float.(to_string_utc (now ()));

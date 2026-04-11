@@ -116,13 +116,15 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                 else begin
                   let structure = if Float.(vrp >= config.vrp_spread_threshold)
                     then "spread" else "put" in
-                  let expiry = Covered_call_strategy.target_expiry_date
+                  let (_expiry_str, expiry_date) = Covered_call_strategy.target_expiry_date
                     ~dte_days:config.target_dte_days in
                   Some Strategy_intf.{
                     instrument = Option {
                       underlying = sig_.instrument;
-                      strike; expiry;
+                      strike_cents = int_of_float (strike *. 100.0);
+                      expiry = expiry_date;
                       option_type = Put; style = American; multiplier = 100;
+                      exchange = Alpaca;
                     };
                     side = Sell;
                     price_cents = premium_cents;
