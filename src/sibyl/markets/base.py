@@ -435,7 +435,11 @@ class ContractNotFoundError(MarketError):
     transient: bool = False
 
 
-class ConnectionError(MarketError):
+class MarketConnectionError(MarketError):
     """Lost connection to exchange."""
 
     transient: bool = True
+
+
+# Backward-compat alias — deprecated, use MarketConnectionError directly.
+ConnectionError = MarketConnectionError  # noqa: A001

@@ -41,13 +41,11 @@ from sibyl.exchanges.ibkr.schemas import (
     parse_ticker_data,
 )
 from sibyl.markets.base import (
-    ConnectionError as MarketConnectionError,
-)
-from sibyl.markets.base import (
     Contract,
     ContractNotFoundError,
     Fill,
     MarketClient,
+    MarketConnectionError,
     MarketData,
     Order,
     OrderBook,

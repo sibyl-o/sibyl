@@ -32,10 +32,8 @@ from datetime import UTC, datetime
 
 from sibyl.log_config import log_timing
 from sibyl.markets.base import (
-    ConnectionError as MarketConnectionError,
-)
-from sibyl.markets.base import (
     MarketClient,
+    MarketConnectionError,
     MarketError,
     Order,
     OrderBook,

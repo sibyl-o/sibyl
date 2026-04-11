@@ -40,15 +40,13 @@ from sibyl.exchanges.alpaca.schemas import (
     _dollars_to_cents,
 )
 from sibyl.markets.base import (
-    ConnectionError as MarketConnectionError,
-)
-from sibyl.markets.base import (
     Contract,
     ContractNotFoundError,
     ContractType,
     Fill,
     InsufficientBalanceError,
     MarketClient,
+    MarketConnectionError,
     MarketData,
     MarketError,
     Order,

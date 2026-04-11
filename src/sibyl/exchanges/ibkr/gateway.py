@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sibyl.exchanges.ibkr.auth import IBKRAuth
-from sibyl.markets.base import ConnectionError as MarketConnectionError
+from sibyl.markets.base import MarketConnectionError
 
 logger = logging.getLogger(__name__)
 

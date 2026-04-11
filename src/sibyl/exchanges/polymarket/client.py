@@ -45,14 +45,12 @@ from sibyl.exchanges.polymarket.schemas import (
     parse_position,
 )
 from sibyl.markets.base import (
-    ConnectionError as MarketConnectionError,
-)
-from sibyl.markets.base import (
     Contract,
     ContractNotFoundError,
     Fill,
     InsufficientBalanceError,
     MarketClient,
+    MarketConnectionError,
     MarketData,
     MarketError,
     Order,

@@ -12,11 +12,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from sibyl.markets.base import (
-    ConnectionError as MarketConnectionError,
-)
-from sibyl.markets.base import (
     ContractNotFoundError,
     InsufficientBalanceError,
+    MarketConnectionError,
     MarketError,
     OrderRejectedError,
     RateLimitError,

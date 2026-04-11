@@ -9,7 +9,7 @@ import pytest
 
 from sibyl.exchanges.ibkr.auth import IBKRAuth
 from sibyl.exchanges.ibkr.gateway import GatewayConnection
-from sibyl.markets.base import ConnectionError as MarketConnectionError
+from sibyl.markets.base import MarketConnectionError
 
 
 @pytest.fixture()

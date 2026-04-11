@@ -16,10 +16,8 @@ from sibyl.execution.trade_executor import (
     TradeExecutor,
 )
 from sibyl.markets.base import (
-    ConnectionError as MarketConnectionError,
-)
-from sibyl.markets.base import (
     MarketClient,
+    MarketConnectionError,
     Order,
     OrderRejectedError,
     OrderStatus,

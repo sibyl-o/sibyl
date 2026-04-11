@@ -11,11 +11,9 @@ import pytest
 from sibyl.exchanges.kraken.auth import KrakenAuth
 from sibyl.exchanges.kraken.client import KrakenClient, KrakenClientConfig
 from sibyl.markets.base import (
-    ConnectionError as MarketConnectionError,
-)
-from sibyl.markets.base import (
     ContractNotFoundError,
     InsufficientBalanceError,
+    MarketConnectionError,
     MarketError,
     Order,
     OrderRejectedError,

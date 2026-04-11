@@ -49,10 +49,10 @@ from public_api_sdk.models.quote import QuoteOutcome
 
 from sibyl.exchanges.public.auth import PublicAuth
 from sibyl.exchanges.public.client import PublicClient
-from sibyl.markets.base import ConnectionError as MarketConnectionError
 from sibyl.markets.base import (
     ContractNotFoundError,
     InsufficientBalanceError,
+    MarketConnectionError,
     MarketError,
     Order,
     OrderRejectedError,

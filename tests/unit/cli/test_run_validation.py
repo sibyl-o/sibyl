@@ -168,9 +168,9 @@ class TestValidConstants:
         for d in ("nfl", "crypto", "economics", "mlb", "nhl", "weather", "equities"):
             assert d in VALID_DOMAINS
 
-    def test_exchanges_include_all_six(self):
-        assert len(VALID_EXCHANGES) == 6
-        for e in ("kalshi", "polymarket", "alpaca", "kraken", "ibkr", "paper"):
+    def test_exchanges_include_all_seven(self):
+        assert len(VALID_EXCHANGES) == 7
+        for e in ("kalshi", "polymarket", "alpaca", "kraken", "ibkr", "public", "paper"):
             assert e in VALID_EXCHANGES
 
     def test_strategies_include_all_ten(self):
