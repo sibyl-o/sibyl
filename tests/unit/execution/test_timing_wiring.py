@@ -52,8 +52,8 @@ class TestTimingWiring:
             executor=MagicMock(),
             pnl_tracker=MagicMock(),
         )
-        assert trader._timing_analyzer is None
+        assert trader._execution_alpha.timing_analyzer is None
 
         analyzer = ExecutionTimingAnalyzer()
-        trader._timing_analyzer = analyzer
-        assert trader._timing_analyzer is analyzer
+        trader._execution_alpha.timing_analyzer = analyzer
+        assert trader._execution_alpha.timing_analyzer is analyzer

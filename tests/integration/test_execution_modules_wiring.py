@@ -170,17 +170,17 @@ class TestExecutionModulesWiring:
         assert trader._dx_position_stale_s == 30.0
 
         # Hawkes (baseline intensity = mu from config)
-        assert trader._hawkes_estimator is not None
+        assert trader._execution_alpha.hawkes_estimator is not None
         assert trader.hawkes_intensity >= 0.0
 
         # Timing
-        assert trader._timing_analyzer is not None
+        assert trader._execution_alpha.timing_analyzer is not None
 
         # MakerTaker
-        assert trader._maker_taker_optimizer is not None
+        assert trader._execution_alpha.maker_taker_optimizer is not None
 
         # ExecutionML (empty model_path → not loaded)
-        assert trader._execution_ml is None
+        assert trader._execution_alpha.execution_ml is None
 
     def test_modules_not_attached_when_disabled(self) -> None:
         """With default config, no execution modules are attached."""
@@ -203,10 +203,10 @@ class TestExecutionModulesWiring:
 
         assert isinstance(trader, LiveTrader)
         assert trader._dx_bridge is None
-        assert trader._hawkes_estimator is None
-        assert trader._timing_analyzer is None
-        assert trader._maker_taker_optimizer is None
-        assert trader._execution_ml is None
+        assert trader._execution_alpha.hawkes_estimator is None
+        assert trader._execution_alpha.timing_analyzer is None
+        assert trader._execution_alpha.maker_taker_optimizer is None
+        assert trader._execution_alpha.execution_ml is None
 
     def test_hawkes_intensity_after_update(self, execution_config: SibylConfig) -> None:
         """HawkesEstimator returns nonzero intensity after fill events."""
@@ -228,8 +228,8 @@ class TestExecutionModulesWiring:
 
         # Simulate fill events
         now = time.monotonic()
-        trader._hawkes_estimator.update(t=now)
-        trader._hawkes_estimator.update(t=now + 0.01)
+        trader._execution_alpha.hawkes_estimator.update(t=now)
+        trader._execution_alpha.hawkes_estimator.update(t=now + 0.01)
 
         intensity = trader.hawkes_intensity
         assert intensity > 0.0

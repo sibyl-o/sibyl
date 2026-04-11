@@ -42,11 +42,11 @@ class TestExecutionMLWiring:
             executor=MagicMock(),
             pnl_tracker=MagicMock(),
         )
-        assert trader._execution_ml is None
+        assert trader._execution_alpha.execution_ml is None
 
         sel = ExecutionMLSelector()
-        trader._execution_ml = sel
-        assert trader._execution_ml is sel
+        trader._execution_alpha.execution_ml = sel
+        assert trader._execution_alpha.execution_ml is sel
 
     def test_execution_ml_predict_with_features(self):
         """Unfitted selector predict should handle all feature keys gracefully."""

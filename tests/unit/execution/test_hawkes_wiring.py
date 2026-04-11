@@ -69,7 +69,7 @@ class TestHawkesWiring:
             pnl_tracker=MagicMock(),
         )
         est = HawkesEstimator(HawkesParams(mu=1.0, alpha=0.5, beta=2.0))
-        trader._hawkes_estimator = est
+        trader._execution_alpha.hawkes_estimator = est
 
         # Simulate some fill events
         t = time.monotonic()

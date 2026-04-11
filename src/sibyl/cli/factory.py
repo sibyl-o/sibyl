@@ -1846,10 +1846,10 @@ def create_live_trader(
 
             ml_path = Path(config.execution_ml.model_path)
             if ml_path.is_file():
-                trader._execution_ml = ExecutionMLSelector.load(str(ml_path))
+                trader._execution_alpha.execution_ml = ExecutionMLSelector.load(str(ml_path))
                 logger.info(
                     "Execution ML selector loaded (fitted=%s) from %s",
-                    trader._execution_ml.is_fitted,
+                    trader._execution_alpha.execution_ml.is_fitted,
                     ml_path,
                 )
             else:
@@ -1865,7 +1865,7 @@ def create_live_trader(
         try:
             from sibyl.execution.execution_timing import ExecutionTimingAnalyzer
 
-            trader._timing_analyzer = ExecutionTimingAnalyzer(
+            trader._execution_alpha.timing_analyzer = ExecutionTimingAnalyzer(
                 max_deferral_hours=config.execution_timing.max_deferral_hours,
                 liquidity_threshold=config.execution_timing.liquidity_threshold,
             )
@@ -1882,7 +1882,7 @@ def create_live_trader(
         try:
             from sibyl.execution.maker_taker import MakerTakerOptimizer
 
-            trader._maker_taker_optimizer = MakerTakerOptimizer(
+            trader._execution_alpha.maker_taker_optimizer = MakerTakerOptimizer(
                 fee_cents=config.maker_taker.fee_cents,
                 expected_queue_hours=config.maker_taker.expected_queue_hours,
             )
@@ -1899,7 +1899,7 @@ def create_live_trader(
         try:
             from sibyl.execution.fill_probability import FillProbabilityModel
 
-            trader._fill_probability_model = FillProbabilityModel()
+            trader._execution_alpha.fill_probability_model = FillProbabilityModel()
             logger.info("Fill probability model initialized (untrained — uses default 0.5)")
         except Exception:
             logger.debug("FillProbabilityModel not available", exc_info=True)
@@ -1909,7 +1909,7 @@ def create_live_trader(
         try:
             from sibyl.execution.hawkes_process import HawkesEstimator, HawkesParams
 
-            trader._hawkes_estimator = HawkesEstimator(
+            trader._execution_alpha.hawkes_estimator = HawkesEstimator(
                 HawkesParams(
                     mu=config.hawkes.mu,
                     alpha=config.hawkes.alpha,

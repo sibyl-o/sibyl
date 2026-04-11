@@ -59,8 +59,8 @@ class TestMakerTakerWiring:
             executor=MagicMock(),
             pnl_tracker=MagicMock(),
         )
-        assert trader._maker_taker_optimizer is None
+        assert trader._execution_alpha.maker_taker_optimizer is None
 
         opt = MakerTakerOptimizer()
-        trader._maker_taker_optimizer = opt
-        assert trader._maker_taker_optimizer is opt
+        trader._execution_alpha.maker_taker_optimizer = opt
+        assert trader._execution_alpha.maker_taker_optimizer is opt

@@ -58,6 +58,23 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass
+class ExecutionAlphaContext:
+    """Optional execution quality modules — all opt-in.
+
+    These modules enhance order execution quality (timing, maker/taker
+    decision, fill probability) but are fully independent of each other
+    and the core trading loop.  Bundled into a single object to reduce
+    LiveTrader's attribute count.
+    """
+
+    timing_analyzer: Any = None  # ExecutionTimingAnalyzer
+    maker_taker_optimizer: Any = None  # MakerTakerOptimizer
+    fill_probability_model: Any = None  # FillProbabilityModel
+    execution_ml: Any = None  # ExecutionMLSelector
+    hawkes_estimator: Any = None  # HawkesEstimator
+
+
+@dataclass
 class LiveTraderConfig:
     """Configuration for the live trader."""
 
@@ -137,11 +154,7 @@ class LiveTrader:
         self._dx_position_stale_s: float = 300.0
 
         # Execution alpha modules (all opt-in, set via factory)
-        self._hawkes_estimator: Any = None
-        self._timing_analyzer: Any = None
-        self._maker_taker_optimizer: Any = None
-        self._fill_probability_model: Any = None
-        self._execution_ml: Any = None
+        self._execution_alpha = ExecutionAlphaContext()
 
         # Signal registry: maps contract_id → prediction data for settlement pairing
         self._signal_registry: dict[str, dict] = signal_registry or {}
@@ -687,10 +700,10 @@ class LiveTrader:
             # Execution timing: defer to more liquid windows
             # L4: Max deferral of 4 hours prevents indefinite trade deferral.
             # After 4 cycles of deferral, the trade executes regardless.
-            if self._timing_analyzer is not None:
+            if self._execution_alpha.timing_analyzer is not None:
                 try:
                     now = datetime.now(UTC)
-                    delay = self._timing_analyzer.optimal_delay_hours(
+                    delay = self._execution_alpha.timing_analyzer.optimal_delay_hours(
                         contract_type=getattr(signal, "domain", "default"),
                         current_hour=now.hour,
                         current_dow=now.weekday(),
@@ -749,14 +762,14 @@ class LiveTrader:
                 # changed — core fields (price, quantity, side) are NOT mutated.
 
                 # Maker/taker optimizer: recommend limit vs market
-                if self._maker_taker_optimizer is not None:
+                if self._execution_alpha.maker_taker_optimizer is not None:
                     try:
                         spread = ob.spread_cents if ob and ob.spread_cents else 0
                         # Use fill probability model if available
                         fill_prob = 0.5
-                        if self._fill_probability_model is not None:
+                        if self._execution_alpha.fill_probability_model is not None:
                             try:
-                                fill_prob = self._fill_probability_model.predict(
+                                fill_prob = self._execution_alpha.fill_probability_model.predict(
                                     spread_bps=float(spread) * 100.0,
                                     depth_ratio=1.0,
                                     mid_vol=0.01,
@@ -765,7 +778,7 @@ class LiveTrader:
                                 )
                             except Exception:
                                 pass  # Fall back to default 0.5
-                        decision = self._maker_taker_optimizer.recommend(
+                        decision = self._execution_alpha.maker_taker_optimizer.recommend(
                             edge_cents=float(signal.edge_cents),
                             fill_prob=fill_prob,
                             spread_cents=float(spread),
@@ -782,7 +795,8 @@ class LiveTrader:
                         logger.debug("Maker/taker optimizer error", exc_info=True)
 
                 # Execution ML selector: learned order type prediction
-                if self._execution_ml is not None and self._execution_ml.is_fitted:
+                _eml = self._execution_alpha.execution_ml
+                if _eml is not None and _eml.is_fitted:
                     try:
                         ml_features = {
                             "spread_bps": (float(ob.spread_cents or 0) if ob else 0.0),
@@ -793,7 +807,7 @@ class LiveTrader:
                                 datetime.now(UTC).hour,
                             ),
                         }
-                        predicted = self._execution_ml.predict(ml_features)
+                        predicted = self._execution_alpha.execution_ml.predict(ml_features)
                         signal.metadata["execution_ml_style"] = predicted
                         if "execution_style" not in signal.metadata and predicted == "passive":
                             signal.metadata["execution_style"] = "maker"
@@ -920,11 +934,11 @@ class LiveTrader:
             )
 
         # Feed Hawkes estimator with fill timestamp
-        if self._hawkes_estimator is not None:
+        if self._execution_alpha.hawkes_estimator is not None:
             try:
                 import time as _time
 
-                self._hawkes_estimator.update(t=_time.monotonic())
+                self._execution_alpha.hawkes_estimator.update(t=_time.monotonic())
             except Exception:
                 logger.debug("Hawkes estimator update error", exc_info=True)
 
@@ -993,12 +1007,15 @@ class LiveTrader:
     @property
     def hawkes_intensity(self) -> float:
         """Current Hawkes process intensity (0.0 if estimator not configured)."""
-        if self._hawkes_estimator is None:
+        if self._execution_alpha.hawkes_estimator is None:
             return 0.0
         try:
             import time as _time
 
-            return float(self._hawkes_estimator.current_intensity(t=_time.monotonic()))
+            intensity = self._execution_alpha.hawkes_estimator.current_intensity(
+                t=_time.monotonic(),
+            )
+            return float(intensity)
         except Exception:
             return 0.0
 

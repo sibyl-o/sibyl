@@ -287,7 +287,10 @@ class TestLiveTraderVPINFeed:
         mock_signal.metadata = {}
 
         # Create trader with mocks
+        from sibyl.execution.live_trader import ExecutionAlphaContext
+
         trader = LiveTrader.__new__(LiveTrader)
+        trader._execution_alpha = ExecutionAlphaContext()
         trader._vpin_estimator = mock_vpin
         trader._price_history = mock_price_history
         trader._pnl_tracker = mock_pnl
@@ -297,7 +300,6 @@ class TestLiveTraderVPINFeed:
         trader._alert_manager = None
         trader._strategy = MagicMock()
         trader._running = True
-        trader._hawkes_estimator = None
 
         # Call fill callback
         trader._on_fill_callback(mock_order, mock_signal)
@@ -329,7 +331,10 @@ class TestLiveTraderVPINFeed:
         mock_signal = MagicMock()
         mock_signal.metadata = {}
 
+        from sibyl.execution.live_trader import ExecutionAlphaContext
+
         trader = LiveTrader.__new__(LiveTrader)
+        trader._execution_alpha = ExecutionAlphaContext()
         trader._vpin_estimator = mock_vpin
         trader._price_history = None
         trader._pnl_tracker = mock_pnl
@@ -339,7 +344,6 @@ class TestLiveTraderVPINFeed:
         trader._alert_manager = None
         trader._strategy = MagicMock()
         trader._running = True
-        trader._hawkes_estimator = None
 
         trader._on_fill_callback(mock_order, mock_signal)
 
