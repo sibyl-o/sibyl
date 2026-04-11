@@ -86,6 +86,7 @@ class ChartPatternVLM:
     def __init__(self, config: ChartVisionConfig | None = None) -> None:
         self._config = config or ChartVisionConfig()
         self._cache: dict[str, tuple[float, ChartAnalysis]] = {}
+        self._client: Any = None  # Shared Anthropic client (created lazily)
 
     @property
     def config(self) -> ChartVisionConfig:
@@ -193,12 +194,13 @@ class ChartPatternVLM:
             return ChartAnalysis(description="anthropic not installed")
 
         try:
-            client = anthropic.Anthropic()
+            if self._client is None:
+                self._client = anthropic.Anthropic()
             b64 = base64.b64encode(png_bytes).decode()
 
             patterns_list = ", ".join(self.PATTERN_MAP.keys())
 
-            msg = client.messages.create(
+            msg = self._client.messages.create(
                 model=self._config.llm_model,
                 max_tokens=300,
                 messages=[

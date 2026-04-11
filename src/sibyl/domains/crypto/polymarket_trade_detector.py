@@ -27,6 +27,7 @@ from sibyl.domains.crypto.polymarket_wallet_monitor import (
     LeaderProfile,
     LeaderSignal,
     TradeEvent,
+    _parse_epoch,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,10 +69,11 @@ class PolymarketTradeDetector:
         self._market_leaders: dict[str, set[str]] = {}
         # wallet -> LeaderProfile
         self._leaders: dict[str, LeaderProfile] = {}
-        # Dedup: trade_id -> True
+        # Dedup: trade_id set, bounded to prevent memory leak in 24/7 service
         self._seen_trade_ids: set[str] = set()
-        # wallet -> last trade timestamp
-        self._last_seen_trade: dict[str, str] = {}
+        self._MAX_SEEN_IDS = 50_000
+        # wallet -> last trade epoch (int, not string)
+        self._last_seen_trade: dict[str, int] = {}
 
         self._ws: Any = None
         self._running = False
@@ -145,9 +147,10 @@ class PolymarketTradeDetector:
             if not trade_id or trade_id in self._seen_trade_ids:
                 continue
 
-            timestamp = trade.get("timestamp", trade.get("created_at", ""))
-            last_seen = self._last_seen_trade.get(wallet, "")
-            if last_seen and timestamp and timestamp <= last_seen:
+            raw_ts = trade.get("timestamp", trade.get("created_at", ""))
+            ts_epoch = _parse_epoch(raw_ts)
+            last_epoch = self._last_seen_trade.get(wallet, 0)
+            if last_epoch and ts_epoch and ts_epoch <= last_epoch:
                 continue
 
             token_id = trade.get("tokenId", trade.get("asset_id", ""))
@@ -171,7 +174,12 @@ class PolymarketTradeDetector:
 
         if events:
             newest = max(events, key=lambda e: e.timestamp)
-            self._last_seen_trade[wallet] = newest.timestamp
+            self._last_seen_trade[wallet] = _parse_epoch(newest.timestamp)
+
+        # Evict oldest entries if dedup set is too large
+        if len(self._seen_trade_ids) > self._MAX_SEEN_IDS:
+            to_keep = list(self._seen_trade_ids)[-self._MAX_SEEN_IDS // 2 :]
+            self._seen_trade_ids = set(to_keep)
 
         return events
 

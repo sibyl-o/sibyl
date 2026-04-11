@@ -56,6 +56,7 @@ class OnChainLLMAnalyzer:
     def __init__(self, config: OnChainLLMConfig | None = None) -> None:
         self._config = config or OnChainLLMConfig()
         self._cache: dict[str, tuple[float, OnChainSignal]] = {}
+        self._client: Any = None  # Shared Anthropic client (created lazily)
 
     @property
     def config(self) -> OnChainLLMConfig:
@@ -86,10 +87,11 @@ class OnChainLLMAnalyzer:
                 return sig
 
         try:
-            import anthropic
+            if self._client is None:
+                import anthropic
 
-            client = anthropic.Anthropic()
-            msg = client.messages.create(
+                self._client = anthropic.Anthropic()
+            msg = self._client.messages.create(
                 model=self._config.llm_model,
                 max_tokens=300,
                 messages=[{"role": "user", "content": prompt}],

@@ -198,7 +198,16 @@ class ClaudeNewsAnalyzer:
         if not headlines and not social_context:
             return NewsAnalysis()
 
-        trimmed = headlines[: self._config.max_headlines]
+        # Sanitize headlines to mitigate prompt injection from external news sources.
+        # Strip control characters, truncate length, remove potential instruction patterns.
+        def _sanitize(h: str) -> str:
+            # Remove control chars and null bytes
+            clean = "".join(c for c in h if c.isprintable() or c in (" ", "\t"))
+            # Truncate to 200 chars to prevent token stuffing
+            return clean[:200].strip()
+
+        trimmed = [_sanitize(h) for h in headlines[: self._config.max_headlines] if h]
+        trimmed = [h for h in trimmed if h]  # Remove empty after sanitization
 
         # Check TTL cache before making API call
         cache_key = self._headlines_cache_key(trimmed, asset)

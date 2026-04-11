@@ -38,6 +38,34 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+
+def _parse_epoch(ts: Any) -> int:
+    """Convert a timestamp (int, float, ISO string, or Unix string) to integer epoch.
+
+    Returns 0 if parsing fails — callers treat 0 as "unknown".
+    """
+    if isinstance(ts, (int, float)):
+        v = int(ts)
+        # Detect seconds vs milliseconds
+        return v // 1000 if v > 2_000_000_000 else v
+    if isinstance(ts, str):
+        ts = ts.strip()
+        if not ts:
+            return 0
+        # Try as integer first
+        try:
+            v = int(ts)
+            return v // 1000 if v > 2_000_000_000 else v
+        except ValueError:
+            pass
+        # Try ISO 8601
+        try:
+            dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            return int(dt.timestamp())
+        except (ValueError, AttributeError):
+            return 0
+    return 0
+
 POLYMARKET_DATA_API = "https://data-api.polymarket.com"
 POLYMARKET_GAMMA_API = "https://gamma-api.polymarket.com"
 
@@ -275,8 +303,9 @@ class PolymarketWalletMonitor:
         self._scan_cycle = 0
         self._last_leaderboard_refresh = 0.0
         self._last_bulk_scan = 0.0
-        self._last_seen_trade: dict[str, str] = {}  # wallet -> last trade timestamp
+        self._last_seen_trade: dict[str, int] = {}  # wallet -> last trade epoch
         self._seen_trade_ids: set[str] = set()
+        self._MAX_SEEN_IDS = 50_000  # Bound to prevent memory leak in 24/7 service
         self._semaphore = asyncio.Semaphore(self.config.max_concurrent_requests)
         self._classifier = PolymarketDomainClassifier()
 
@@ -587,12 +616,12 @@ class PolymarketWalletMonitor:
             if not trade_id or trade_id in self._seen_trade_ids:
                 continue
 
-            timestamp = trade.get("timestamp", trade.get("created_at", ""))
-            # Normalize unix epoch int to string for comparison
-            if isinstance(timestamp, (int, float)):
-                timestamp = str(int(timestamp))
-            last_seen = self._last_seen_trade.get(wallet, "")
-            if last_seen and timestamp and str(timestamp) <= str(last_seen):
+            raw_ts = trade.get("timestamp", trade.get("created_at", ""))
+            # Normalize ALL timestamps to integer epoch for reliable comparison
+            # (avoids string comparison of mixed formats: Unix int vs ISO 8601)
+            ts_epoch = _parse_epoch(raw_ts)
+            last_epoch = self._last_seen_trade.get(wallet, 0)
+            if last_epoch and ts_epoch and ts_epoch <= last_epoch:
                 continue
 
             token_id = trade.get("asset", trade.get("tokenId", trade.get("asset_id", "")))
@@ -631,7 +660,13 @@ class PolymarketWalletMonitor:
         # Update last seen timestamp
         if events:
             newest = max(events, key=lambda e: e.timestamp)
-            self._last_seen_trade[wallet] = newest.timestamp
+            self._last_seen_trade[wallet] = _parse_epoch(newest.timestamp)
+
+        # Evict oldest entries if dedup set is too large (memory leak prevention)
+        if len(self._seen_trade_ids) > self._MAX_SEEN_IDS:
+            # Keep roughly half — simple but effective
+            to_keep = list(self._seen_trade_ids)[-self._MAX_SEEN_IDS // 2 :]
+            self._seen_trade_ids = set(to_keep)
 
         return signals, events
 

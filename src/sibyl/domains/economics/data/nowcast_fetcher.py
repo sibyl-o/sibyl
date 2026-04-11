@@ -132,11 +132,17 @@ class NowcastFetcher:
             # Handle both list-of-dicts and nested formats.
             if isinstance(data, list) and data:
                 latest = data[-1]
-                estimate = float(latest.get("forecast", latest.get("estimate", 0.0)))
+                raw = latest.get("forecast", latest.get("estimate"))
+                if raw is None:
+                    logger.warning("GDPNow: no forecast/estimate field in response")
+                    return None
+                estimate = float(raw)
                 previous = None
                 if len(data) >= 2:
                     prev = data[-2]
-                    previous = float(prev.get("forecast", prev.get("estimate", 0.0)))
+                    prev_raw = prev.get("forecast", prev.get("estimate"))
+                    if prev_raw is not None:
+                        previous = float(prev_raw)
                 return NowcastData(
                     source="gdpnow",
                     estimate=estimate,
@@ -145,7 +151,11 @@ class NowcastFetcher:
                 )
             elif isinstance(data, dict):
                 # Single-object response
-                estimate = float(data.get("forecast", data.get("estimate", 0.0)) or 0.0)
+                raw = data.get("forecast", data.get("estimate"))
+                if raw is None:
+                    logger.warning("GDPNow: no forecast/estimate field in response")
+                    return None
+                estimate = float(raw)
                 return NowcastData(
                     source="gdpnow",
                     estimate=estimate,
