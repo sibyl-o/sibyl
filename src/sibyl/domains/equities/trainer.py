@@ -524,7 +524,8 @@ class EquitiesModelTrainer:
         try:
             from sibyl.domains.shared.macro_provider import MacroDataProvider
 
-            macro_provider = MacroDataProvider(data_dir="data/equities")  # was data/crypto (C3 missed in trainer)
+            # was data/crypto (C3 missed in trainer)
+            macro_provider = MacroDataProvider(data_dir="data/equities")
             fred_macro = macro_provider.load() or None
         except Exception:
             logger.debug("FRED macro data unavailable for training", exc_info=True)
@@ -1523,8 +1524,8 @@ class EquitiesModelTrainer:
             ic_result.n_periods,
         )
 
-        # Phase 2: Train optional deep learning experts
-        self._train_dl_experts(X_train, y_train, feature_names)
+        # DL experts are trained in train() (binary mode) where X_train is in scope.
+        # Cross-sectional evaluation is read-only — no DL training here.
 
         return metrics
 
@@ -1551,16 +1552,23 @@ class EquitiesModelTrainer:
                         EquitiesTFTModel,
                     )
 
-                    tft = EquitiesTFTModel(config=EquitiesTFTConfig(lookback=60))
-                    # TFT needs temporal sequences — build from feature matrix
-                    # For now, use feature matrix directly (seq_len=1, temporal_dim=n_features)
+                    # Config dimensions must match actual inputs:
+                    # static_dim=1 (dummy zeros), temporal_dim=n_features, seq_length=1
+                    n_feat = len(feature_names)
+                    tft = EquitiesTFTModel(config=EquitiesTFTConfig(
+                        seq_length=1,
+                        static_dim=1,
+                        temporal_dim=n_feat,
+                        n_epochs=50,
+                        batch_size=32,
+                        patience=5,
+                    ))
                     import numpy as np
 
-                    X_arr = np.asarray(X_train, dtype=np.float32)
+                    X_arr = np.nan_to_num(np.asarray(X_train, dtype=np.float32), nan=0.0)
                     y_arr = np.asarray(y_train, dtype=np.float32)
-                    # Reshape: (N, 1, F) for single-step temporal
                     static = np.zeros((len(X_arr), 1), dtype=np.float32)
-                    temporal = X_arr.reshape(len(X_arr), 1, -1)
+                    temporal = X_arr.reshape(len(X_arr), 1, n_feat)
                     labels = (y_arr > 0.5).astype(int) if y_arr.max() <= 1.0 else y_arr.astype(int)
                     tft.fit(static, temporal, labels)
                     tft_dir = str(self.output_dir / "tft")
@@ -1575,15 +1583,15 @@ class EquitiesModelTrainer:
             with log_timing(logger, "dl_expert_autoencoder"):
                 try:
                     from sibyl.domains.equities.conditional_autoencoder import (
-                        ConditionalAutoencoder,
                         ConditionalAEConfig,
+                        ConditionalAutoencoder,
                     )
 
                     ae = ConditionalAutoencoder(config=ConditionalAEConfig(n_factors=5))
                     import numpy as np
 
-                    X_arr = np.asarray(X_train, dtype=np.float32)
-                    y_arr = np.asarray(y_train, dtype=np.float32)
+                    X_arr = np.nan_to_num(np.asarray(X_train, dtype=np.float32), nan=0.0)
+                    y_arr = np.nan_to_num(np.asarray(y_train, dtype=np.float32), nan=0.0)
                     # Reshape: (T=1, N, P) — single time step with all samples
                     chars = X_arr.reshape(1, *X_arr.shape)
                     rets = y_arr.reshape(1, -1)
