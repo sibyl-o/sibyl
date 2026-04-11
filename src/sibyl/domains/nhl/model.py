@@ -187,15 +187,6 @@ class NHLPredictionModel(PredictionModel):
         self._bayesian_expert = None
         self._loaded = False
 
-    def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
-        """Predict probability for an NHL contract.
-
-        Returns 0.5 (no-edge) if the model is not loaded or the contract
-        is a futures type without a dedicated model.
-        """
-        result = self.predict_full(contract_id, metadata, **context)
-        return float(result.get("probability", 0.5))
-
     def predict_full(
         self, contract_id: str, metadata: ContractMetadata, **context: Any
     ) -> dict[str, Any]:

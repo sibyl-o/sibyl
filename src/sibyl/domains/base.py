@@ -58,18 +58,17 @@ class PredictionModel(ABC):
     then reused across many predict() calls.
     """
 
-    @abstractmethod
     def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
         """Produce a probability estimate for a contract.
 
-        Args:
-            contract_id: The exchange contract ID.
-            metadata: Parsed contract metadata from the domain's parser.
-            **context: Additional context (e.g., season, week for NFL).
+        Delegates to ``predict_full()`` and extracts the probability.
+        Subclasses should override ``predict_full()`` instead of this method.
 
         Returns:
             Probability (0.0-1.0) that the YES outcome occurs.
         """
+        result = self.predict_full(contract_id, metadata, **context)
+        return float(result.get("probability", 0.5))
 
     @abstractmethod
     def predict_full(

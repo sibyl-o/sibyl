@@ -472,7 +472,7 @@ class LiveTrader:
                     positions = await self._client.get_positions()
                     self._last_known_positions = positions
                 except Exception:
-                    pass  # Keep using existing positions
+                    logger.debug("Position refresh failed, using stale", exc_info=True)
 
             try:
                 md = await self._client.get_market_data(contract_id)

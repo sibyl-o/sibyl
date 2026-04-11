@@ -316,27 +316,6 @@ class EquitiesPredictionModel(PredictionModel):
         self._metadata = {}
         self._loaded = False
 
-    def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
-        """Predict probability of stock outperformance.
-
-        Args:
-            contract_id: Ticker symbol (e.g. "AAPL").
-            metadata: Parsed metadata with domain="equities".
-            **context: Data for feature extraction. Expected keys:
-                prices: pd.DataFrame -- OHLCV price history
-                fundamentals: pd.DataFrame -- fundamental ratios
-                llm_analysis: dict -- LLM analysis signals
-                insider_signals: dict -- insider transaction summary
-                macro: dict -- macro/market regime features
-                earnings: pd.DataFrame -- earnings history
-
-        Returns:
-            Probability (0.0-1.0) that the stock outperforms median
-            over the next 126 days. Returns 0.5 when model not loaded.
-        """
-        result = self.predict_full(contract_id, metadata, **context)
-        return float(result.get("probability", 0.5))
-
     def predict_full(
         self, contract_id: str, metadata: ContractMetadata, **context: Any
     ) -> dict[str, Any]:

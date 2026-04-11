@@ -1496,24 +1496,6 @@ def create_live_trader(
                 "KXRAINLA",
             ]
 
-            async def _discover_weather() -> list[str]:
-                found: list[str] = []
-                for series in _WEATHER_SERIES:
-                    try:
-                        events = await _scan_client.get_events(
-                            series_ticker=series, limit=5, status="open"
-                        )
-                        for ev in events[:3]:
-                            eticker = ev.get("event_ticker", "")
-                            markets = await _scan_client.get_markets(event_ticker=eticker, limit=10)
-                            for m in markets:
-                                t = m.get("ticker", "")
-                                if t:
-                                    found.append(t)
-                    except Exception:
-                        pass
-                return found
-
             try:
                 # Create a fresh scan client inside the new loop
                 # (httpx async client is bound to its event loop)

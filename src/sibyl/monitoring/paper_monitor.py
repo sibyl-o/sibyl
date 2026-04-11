@@ -352,7 +352,7 @@ class PaperMonitorEngine:
             if not df.empty:
                 reading.total_signals = int(df.iloc[0]["cnt"])
         except Exception:
-            pass
+            logger.debug("paper_monitor: log query failed", exc_info=True)
 
         # Approved signals
         try:
@@ -364,7 +364,7 @@ class PaperMonitorEngine:
             if not df.empty:
                 reading.approved_signals = int(df.iloc[0]["cnt"])
         except Exception:
-            pass
+            logger.debug("paper_monitor: log query failed", exc_info=True)
 
         # Fills
         try:
@@ -372,7 +372,7 @@ class PaperMonitorEngine:
             if not df.empty:
                 reading.total_fills = len(df)
         except Exception:
-            pass
+            logger.debug("paper_monitor: log query failed", exc_info=True)
 
         # Settlements: wins/losses
         try:
@@ -389,7 +389,7 @@ class PaperMonitorEngine:
                 reading.losses = reading.total_settlements - reading.wins
                 reading.win_rate = reading.wins / reading.total_settlements
         except Exception:
-            pass
+            logger.debug("paper_monitor: log query failed", exc_info=True)
 
         # Settlement calibration errors (|predicted - actual|)
         try:
@@ -407,7 +407,7 @@ class PaperMonitorEngine:
                     if row["pred"] is not None and row["outcome"] is not None
                 ]
         except Exception:
-            pass
+            logger.debug("paper_monitor: log query failed", exc_info=True)
 
         # Daily P&L
         try:
@@ -420,7 +420,7 @@ class PaperMonitorEngine:
             if not df.empty:
                 reading.daily_pnl_cents = int(df.iloc[0]["daily_pnl"])
         except Exception:
-            pass
+            logger.debug("paper_monitor: log query failed", exc_info=True)
 
         # Consecutive losses (from settlement events, most recent first)
         try:
@@ -438,7 +438,7 @@ class PaperMonitorEngine:
                         break
                 reading.consecutive_losses = streak
         except Exception:
-            pass
+            logger.debug("paper_monitor: log query failed", exc_info=True)
 
     def _collect_from_checkpoint(self, reading: MonitorReading) -> None:
         """Read PnL checkpoint JSON.

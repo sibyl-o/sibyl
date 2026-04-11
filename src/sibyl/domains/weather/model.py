@@ -331,16 +331,6 @@ class WeatherPredictionModel(PredictionModel):
             pass
         return (self._xgb_weight, self._cdf_weight)
 
-    def predict(
-        self,
-        contract_id: str,
-        metadata: ContractMetadata,
-        **context: Any,
-    ) -> float:
-        """Produce probability estimate for a weather contract."""
-        result = self.predict_full(contract_id, metadata, **context)
-        return float(result["probability"])
-
     def predict_full(
         self,
         contract_id: str,

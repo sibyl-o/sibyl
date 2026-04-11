@@ -111,6 +111,7 @@ class CryptoPredictionModel(PredictionModel):
         self._neural_regime: Any = None
         self._dx_bridge: Any = None  # Optional DXBridge for regime export to OCaml
         self._target_mode: str = "outcome"  # "outcome", "edge_residual", "edge_class"
+        self._feature_mismatch_fatal: bool = False  # Set True in load() if unresolvable
         self._feature_history: deque[dict[str, float]] = deque(maxlen=30)
         self._last_features: dict[str, float] = {}  # Cached for feature health checks
         self.calibration_tracker: BayesianCalibrationTracker | None = None
@@ -827,14 +828,6 @@ class CryptoPredictionModel(PredictionModel):
         )
         context["_cold_start"] = True  # Signal callers to skip DL experts
         return np.tile(feat_vec, (lookback, 1))
-
-    def predict(self, contract_id: str, metadata: ContractMetadata, **context: Any) -> float:
-        result = self.predict_full(contract_id, metadata, **context)
-        prob = result.get("probability")
-        if prob is None:
-            logger.warning("predict(): probability missing from result for %s", contract_id)
-            return 0.5
-        return float(prob)
 
     def predict_full(
         self, contract_id: str, metadata: ContractMetadata, **context: Any
