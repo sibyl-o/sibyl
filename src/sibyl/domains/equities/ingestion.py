@@ -606,7 +606,8 @@ class EquityIngestion:
             "ev_to_revenue": "evRevenueTTM",
             "debt_to_equity": "totalDebtToEquity",
             "revenue_per_share": "salesPerShare",
-            "fcf_per_share": "fcfPerShareTTM",  # C2: was fcf_yield (100x error). Actual yield computed in extractor.
+            # C2: was fcf_yield (100x error). Yield computed in extractor.
+            "fcf_per_share": "fcfPerShareTTM",
         }
 
         # Collect all dates from quarterly series
@@ -1499,7 +1500,10 @@ class EquityIngestion:
                 AlertLevel.WARNING,
                 f"Dark Pool Surge: {ticker}",
                 f"DP volume z={dp_vol_z:.1f}, buy ratio={dp_buy_ratio:.2f}",
-                metadata={"ticker": ticker, **{k: v for k, v in signals.items() if not math.isnan(v)}},
+                metadata={
+                    "ticker": ticker,
+                    **{k: v for k, v in signals.items() if not math.isnan(v)},
+                },
             )
 
         # Block trade concentration
@@ -1533,7 +1537,10 @@ class EquityIngestion:
                 AlertLevel.WARNING,
                 f"Unusual Options Sweep: {ticker}",
                 f"Premium z={prem_z:.1f}, sweep%={sweep_pct:.1%}",
-                metadata={"ticker": ticker, **{k: v for k, v in signals.items() if not math.isnan(v)}},
+                metadata={
+                    "ticker": ticker,
+                    **{k: v for k, v in signals.items() if not math.isnan(v)},
+                },
             )
 
     # ── Helpers ───────────────────────────────────────────────
@@ -1637,6 +1644,7 @@ class EquityIngestion:
         peers_dir.mkdir(parents=True, exist_ok=True)
 
         count = 0
+        total = 0
         for ticker in tickers:
             try:
                 peers = await fetcher.fetch_peers(ticker)

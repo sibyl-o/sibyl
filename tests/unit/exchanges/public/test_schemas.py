@@ -6,21 +6,27 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
-
 from public_api_sdk.models.instrument_type import InstrumentType as SdkInstrumentType
 from public_api_sdk.models.order import (
     Order as SdkOrder,
+)
+from public_api_sdk.models.order import (
     OrderInstrument,
+)
+from public_api_sdk.models.order import (
     OrderSide as SdkOrderSide,
+)
+from public_api_sdk.models.order import (
     OrderStatus as SdkOrderStatus,
+)
+from public_api_sdk.models.order import (
     OrderType as SdkOrderType,
 )
 from public_api_sdk.models.portfolio import (
-    CostBasis,
-    PortfolioInstrument,
     PortfolioPosition,
 )
-from public_api_sdk.models.quote import Quote as SdkQuote, QuoteOutcome
+from public_api_sdk.models.quote import Quote as SdkQuote
+from public_api_sdk.models.quote import QuoteOutcome
 
 from sibyl.exchanges.public.schemas import (
     _cents_to_decimal,
@@ -39,10 +45,8 @@ from sibyl.markets.base import (
     ContractType,
     Order,
     OrderStatus,
-    OrderType,
     Side,
 )
-
 
 # ============================================================
 # Dollar/cents conversion

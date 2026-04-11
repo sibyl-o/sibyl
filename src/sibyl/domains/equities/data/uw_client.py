@@ -119,7 +119,7 @@ class UnusualWhalesClient:
                     continue
 
                 resp.raise_for_status()
-                return resp.json()
+                return dict(resp.json())
 
             except httpx.HTTPStatusError as exc:
                 logger.warning(

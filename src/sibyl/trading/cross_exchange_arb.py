@@ -72,6 +72,7 @@ class ArbLeg:
     status: str = "pending"
     order_id: str = ""
     fill_price_cents: int = 0
+    filled_quantity: int = 0
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
@@ -442,7 +443,9 @@ class CrossExchangeArbStrategy(TradingStrategy):
                 and pair.kalshi_leg.status != "filled"
             ):
                 # Trading C1: Track actual fill qty, not just status
-                pair.kalshi_leg.filled_quantity = getattr(pair.kalshi_leg, "filled_quantity", 0) + quantity
+                pair.kalshi_leg.filled_quantity = (
+                    getattr(pair.kalshi_leg, "filled_quantity", 0) + quantity
+                )
                 if pair.kalshi_leg.filled_quantity >= pair.kalshi_leg.quantity:
                     pair.kalshi_leg.status = "filled"
                 else:

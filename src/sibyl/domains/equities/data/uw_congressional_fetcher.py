@@ -81,7 +81,7 @@ class UWCongressionalFetcher:
             logger.warning("Unexpected congressional response: %s", type(raw))
             return []
 
-        results = []
+        results: list[dict] = []
         for r in raw:
             if len(results) >= limit:
                 break

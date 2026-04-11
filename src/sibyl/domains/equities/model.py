@@ -241,12 +241,12 @@ class EquitiesPredictionModel(PredictionModel):
         ft_dir = model_dir / "factor_timing"
         if (ft_dir / "config.json").exists():
             try:
+                import json as _json
+
                 from sibyl.domains.equities.factor_timing import (
                     FactorTimingConfig,
                     FactorTimingModel,
                 )
-
-                import json as _json
 
                 ft_cfg = _json.loads((ft_dir / "config.json").read_text())
                 self._factor_timing_expert = FactorTimingModel(

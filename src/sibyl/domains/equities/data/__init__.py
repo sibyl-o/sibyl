@@ -1,6 +1,7 @@
 """Equity data pipeline: fetchers, store, and universe."""
 
 from sibyl.domains.equities.data.congressional_fetcher import CongressionalFetcher
+from sibyl.domains.equities.data.dark_pool_fetcher import DarkPoolFetcher
 from sibyl.domains.equities.data.earnings_fetcher import EarningsFetcher
 from sibyl.domains.equities.data.estimates_fetcher import EstimatesFetcher
 from sibyl.domains.equities.data.filing_fetcher import FilingFetcher
@@ -17,9 +18,8 @@ from sibyl.domains.equities.data.store import EquityDataStore
 from sibyl.domains.equities.data.transcript_fetcher import TranscriptFetcher
 from sibyl.domains.equities.data.universe import EquityUniverse
 from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
-from sibyl.domains.equities.data.dark_pool_fetcher import DarkPoolFetcher
-from sibyl.domains.equities.data.uw_flow_fetcher import UWFlowFetcher
 from sibyl.domains.equities.data.uw_congressional_fetcher import UWCongressionalFetcher
+from sibyl.domains.equities.data.uw_flow_fetcher import UWFlowFetcher
 
 __all__ = [
     "CongressionalFetcher",

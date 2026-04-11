@@ -5,15 +5,14 @@ from __future__ import annotations
 import math
 from unittest.mock import AsyncMock
 
-import numpy as np
 import pytest
 
 from sibyl.domains.equities.data.dark_pool_fetcher import (
     DarkPoolFetcher,
-    classify_lee_ready,
+    _compute_daily_avg_sizes,
     _compute_daily_buy_ratios,
     _compute_daily_volumes,
-    _compute_daily_avg_sizes,
+    classify_lee_ready,
 )
 
 

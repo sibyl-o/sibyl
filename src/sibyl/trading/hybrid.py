@@ -72,7 +72,8 @@ class HybridConfig(StrategyConfig):
 
     # Model
     model_dir: str = "models/production/game_outcome_v2"
-    prediction_cache_seconds: int = 300  # May be stale in fast markets; tune down for crypto/intraday
+    # May be stale in fast markets; tune down for crypto/intraday
+    prediction_cache_seconds: int = 300
     bankroll_cents: int = 100_000
 
     # Baker-McHale shrinkage: effective sample size default when model

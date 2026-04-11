@@ -870,7 +870,9 @@ class CopyTradeExecutor:
             # Exec C1: Only count as filled if order actually filled (not resting)
             if getattr(result, "status", "filled") == "filled":
                 self._orders_filled += 1
-                self._positions[signal.token_id] = self._positions.get(signal.token_id, 0) + quantity
+                self._positions[signal.token_id] = (
+                    self._positions.get(signal.token_id, 0) + quantity
+                )
             else:
                 logger.info("Order %s placed but not immediately filled (status=%s)",
                            order.order_id[:8], getattr(result, "status", "unknown"))

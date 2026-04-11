@@ -96,9 +96,14 @@ class UWFlowFetcher:
                 except (ValueError, TypeError):
                     date_str = ""
 
-                option_type = str(r.get("put_call", r.get("option_type", r.get("type", "")))).lower()
+                option_type = str(
+                    r.get("put_call", r.get("option_type", r.get("type", "")))
+                ).lower()
                 sentiment = str(r.get("sentiment", "")).lower()
-                is_sweep = bool(r.get("is_sweep", False)) or "sweep" in str(r.get("type", "")).lower()
+                is_sweep = (
+                    bool(r.get("is_sweep", False))
+                    or "sweep" in str(r.get("type", "")).lower()
+                )
                 is_block = bool(r.get("is_block", False))
 
                 ask_side = _safe_float(r.get("total_ask_side_prem", r.get("ask_side_premium", 0)))

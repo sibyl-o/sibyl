@@ -677,9 +677,9 @@ class NFLBacktester:
             # edge = p - (1/decimal_odds) ≈ p - implied_prob
             # Recover p from edge + implied_prob, then apply Kelly
             implied_prob = 1.0 / decimal_odds
-            p = implied_prob + edge
-            q = 1.0 - p
-            kelly_size = (p * b - q) / b if b > 0 else 0.0
+            win_prob = implied_prob + edge
+            lose_prob = 1.0 - win_prob
+            kelly_size = (win_prob * b - lose_prob) / b if b > 0 else 0.0
             kelly_size = max(kelly_size, 0.0)
             bet_size = bankroll * kelly_size * fraction
 

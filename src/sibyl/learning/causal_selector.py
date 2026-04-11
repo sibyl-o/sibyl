@@ -420,7 +420,6 @@ class CausalFeatureSelector:
                     continue
 
                 # Test all conditioning subsets of the given size
-                found_independent = False
                 for cond_set in itertools.combinations(neighbors_i, cond_size):
                     cond_list = list(cond_set)
 
@@ -442,7 +441,6 @@ class CausalFeatureSelector:
                         adj[j, i] = 0
                         sep_sets[(i, j)] = set(cond_list)
                         sep_sets[(j, i)] = set(cond_list)
-                        found_independent = True
                         logger.debug(
                             "Removed edge %s -- %s | %s (p=%.4f)",
                             all_names[i],

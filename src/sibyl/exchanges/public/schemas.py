@@ -16,6 +16,8 @@ Public.com conventions:
 All monetary values are converted to cents internally.
 """
 
+# mypy: disable-error-code="call-arg"
+# SDK (publicdotcom-py) constructor signatures differ from type stubs.
 from __future__ import annotations
 
 import logging
@@ -26,14 +28,24 @@ from uuid import uuid4
 from public_api_sdk.models.instrument_type import InstrumentType as SdkInstrumentType
 from public_api_sdk.models.order import (
     EquityMarketSession as SdkEquityMarketSession,
+)
+from public_api_sdk.models.order import (
     Order as SdkOrder,
+)
+from public_api_sdk.models.order import (
     OrderExpirationRequest,
     OrderInstrument,
     OrderRequest,
-    OrderSide as SdkOrderSide,
-    OrderStatus as SdkOrderStatus,
-    OrderType as SdkOrderType,
     TimeInForce,
+)
+from public_api_sdk.models.order import (
+    OrderSide as SdkOrderSide,
+)
+from public_api_sdk.models.order import (
+    OrderStatus as SdkOrderStatus,
+)
+from public_api_sdk.models.order import (
+    OrderType as SdkOrderType,
 )
 from public_api_sdk.models.portfolio import PortfolioPosition
 from public_api_sdk.models.quote import Quote as SdkQuote
@@ -41,7 +53,6 @@ from public_api_sdk.models.quote import Quote as SdkQuote
 from sibyl.markets.base import (
     Contract,
     ContractType,
-    Fill,
     MarketData,
     Order,
     OrderBook,

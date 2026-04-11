@@ -297,7 +297,10 @@ class PortfolioOrchestrator:
         # Trading C2: Cap effective bankroll at total — prevent leverage compounding
         effective_bankroll = min(
             self._config.total_bankroll_cents,
-            int(self._config.total_bankroll_cents * exposure_factor * vol_leverage * portfolio_kelly_lev),
+            int(
+                self._config.total_bankroll_cents
+                * exposure_factor * vol_leverage * portfolio_kelly_lev
+            ),
         )
         bankroll_cents = {}
         for domain, w in weights.items():

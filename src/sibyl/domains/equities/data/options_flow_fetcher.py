@@ -1,11 +1,18 @@
-"""Fetch options flow and unusual activity from Alpaca.
+"""Fetch options flow and unusual activity from an exchange client.
 
-Uses AlpacaClient.get_options_chain() and get_options_snapshot() to
-detect unusual options activity (put/call ratio, IV percentile, etc.).
+Uses an exchange client's ``get_options_chain()`` and
+``get_options_snapshot()`` to detect unusual options activity
+(put/call ratio, IV percentile, etc.).
 
-Requires ``ALPACA_API_KEY`` and ``ALPACA_SECRET_KEY`` env vars.
+Accepts any client with Alpaca-compatible options methods.  Falls back
+to creating an AlpacaClient from env vars if no client is provided.
 
 Usage:
+    # With explicit client (e.g. AlpacaClient, or any compatible client)
+    fetcher = OptionsFlowFetcher(client=alpaca_client)
+    flow = await fetcher.fetch_options_flow("AAPL")
+
+    # Legacy: auto-creates AlpacaClient from env vars
     fetcher = OptionsFlowFetcher()
     flow = await fetcher.fetch_options_flow("AAPL")
     signals = OptionsFlowFetcher.compute_options_signals(flow)
@@ -21,10 +28,14 @@ logger = logging.getLogger(__name__)
 
 
 class OptionsFlowFetcher:
-    """Detect unusual options activity via Alpaca options chain.
+    """Detect unusual options activity via an exchange options chain.
 
     Aggregates put/call volume, implied volatility, and unusual
     volume flags across the options chain for a given underlying.
+
+    The client must support Alpaca-compatible ``get_options_chain()``
+    and ``get_options_snapshot()`` methods.  If no client is provided,
+    falls back to creating an AlpacaClient from environment variables.
     """
 
     def __init__(
@@ -33,14 +44,15 @@ class OptionsFlowFetcher:
         secret_key: str = "",
         *,
         paper: bool = True,
+        client: object | None = None,
     ) -> None:
         self._api_key = api_key or os.environ.get("ALPACA_API_KEY", "")
         self._secret_key = secret_key or os.environ.get("ALPACA_SECRET_KEY", "")
         self._paper = paper
-        self._client = None
+        self._client = client
 
     async def _ensure_client(self):
-        """Lazy-init Alpaca client."""
+        """Lazy-init exchange client (defaults to Alpaca if none provided)."""
         if self._client is None:
             from sibyl.exchanges.alpaca.client import AlpacaClient
 

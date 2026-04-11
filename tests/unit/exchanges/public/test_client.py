@@ -7,35 +7,46 @@ from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
 from public_api_sdk.exceptions import (
     AuthenticationError as SdkAuthenticationError,
+)
+from public_api_sdk.exceptions import (
     NotFoundError as SdkNotFoundError,
+)
+from public_api_sdk.exceptions import (
     RateLimitError as SdkRateLimitError,
+)
+from public_api_sdk.exceptions import (
     ServerError as SdkServerError,
+)
+from public_api_sdk.exceptions import (
     ValidationError as SdkValidationError,
 )
 from public_api_sdk.models.instrument_type import InstrumentType as SdkInstrumentType
 from public_api_sdk.models.order import (
     Order as SdkOrder,
+)
+from public_api_sdk.models.order import (
     OrderInstrument,
+)
+from public_api_sdk.models.order import (
     OrderSide as SdkOrderSide,
+)
+from public_api_sdk.models.order import (
     OrderStatus as SdkOrderStatus,
+)
+from public_api_sdk.models.order import (
     OrderType as SdkOrderType,
 )
 from public_api_sdk.models.portfolio import (
-    AssetType,
-    BuyingPower,
-    CostBasis,
     Portfolio,
-    PortfolioEquity,
-    PortfolioInstrument,
-    PortfolioPosition,
 )
-from public_api_sdk.models.quote import Quote as SdkQuote, QuoteOutcome
+from public_api_sdk.models.quote import Quote as SdkQuote
+from public_api_sdk.models.quote import QuoteOutcome
 
 from sibyl.exchanges.public.auth import PublicAuth
 from sibyl.exchanges.public.client import PublicClient
+from sibyl.markets.base import ConnectionError as MarketConnectionError
 from sibyl.markets.base import (
     ContractNotFoundError,
     InsufficientBalanceError,
@@ -46,8 +57,6 @@ from sibyl.markets.base import (
     RateLimitError,
     Side,
 )
-from sibyl.markets.base import ConnectionError as MarketConnectionError
-
 
 # ============================================================
 # Helpers

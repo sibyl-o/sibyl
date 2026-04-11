@@ -392,7 +392,10 @@ class MultiTaskModel:
             # pinning large datasets to GPU memory when domains vary in size).
             if epoch > 0:
                 for d in domain_data:
-                    if loss_histories[d][0] > 0 and loss_histories[d][-1] > 10 * loss_histories[d][0]:
+                    if (
+                        loss_histories[d][0] > 0
+                        and loss_histories[d][-1] > 10 * loss_histories[d][0]
+                    ):
                         logger.warning(
                             "MultiTask domain '%s' loss diverging: %.4f → %.4f (epoch %d)",
                             d,

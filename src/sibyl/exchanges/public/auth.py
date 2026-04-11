@@ -23,8 +23,8 @@ import logging
 import os
 from dataclasses import dataclass
 
-from public_api_sdk import ApiKeyAuthConfig
 from public_api_sdk import (
+    ApiKeyAuthConfig,
     AsyncPublicApiClientConfiguration,
 )
 

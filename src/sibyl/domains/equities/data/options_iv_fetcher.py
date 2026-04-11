@@ -1,4 +1,4 @@
-"""Fetch and cache options-implied volatility features from Alpaca.
+"""Fetch and cache options-implied volatility features from an exchange client.
 
 Batch-fetches options chains for liquid equities, computes IV surface
 features (ATM vol, skew, term structure, put-call ratios, VRP), and
@@ -13,7 +13,8 @@ Features produced per ticker per date:
     pc_ratio_volume     : put volume / call volume
     pc_ratio_oi         : put OI / call OI
 
-Requires ``ALPACA_API_KEY`` and ``ALPACA_SECRET_KEY`` env vars.
+Accepts any client with Alpaca-compatible options methods.  Falls back
+to creating an AlpacaClient from env vars if no client is provided.
 """
 
 from __future__ import annotations
@@ -41,14 +42,18 @@ IV_FEATURE_NAMES = [
 
 
 class OptionsIVFetcher:
-    """Batch-fetch options IV data from Alpaca and compute surface features.
+    """Batch-fetch options IV data and compute surface features.
 
     Designed for the training pipeline: fetches current snapshots, computes
     features, and appends to a per-ticker parquet cache.  For training on
     historical data, accumulate snapshots daily via cron.
 
+    The client must support Alpaca-compatible ``get_options_chain()``
+    and ``get_options_snapshot()`` methods.  If no client is provided,
+    falls back to creating an AlpacaClient from environment variables.
+
     Usage:
-        fetcher = OptionsIVFetcher(cache_dir="data/equities/options_iv")
+        fetcher = OptionsIVFetcher(client=exchange_client)
         features = await fetcher.fetch_iv_features("AAPL", spot_price=185.0)
     """
 
@@ -59,14 +64,16 @@ class OptionsIVFetcher:
         *,
         paper: bool = True,
         cache_dir: str = "data/equities/options_iv",
+        client: object | None = None,
     ) -> None:
         self._api_key = api_key or os.environ.get("ALPACA_API_KEY", "")
         self._secret_key = secret_key or os.environ.get("ALPACA_SECRET_KEY", "")
         self._paper = paper
         self._cache_dir = Path(cache_dir)
-        self._client = None
+        self._client = client
 
     async def _ensure_client(self):
+        """Lazy-init exchange client (defaults to Alpaca if none provided)."""
         if self._client is None:
             from sibyl.exchanges.alpaca.client import AlpacaClient
 

@@ -328,4 +328,4 @@ def _compute_daily_avg_sizes(history: list[dict]) -> list[float]:
         size = float(p.get("size", 0))
         if date and size > 0:
             daily_sizes[date].append(size)
-    return [np.mean(daily_sizes[d]) for d in sorted(daily_sizes.keys())]
+    return [float(np.mean(daily_sizes[d])) for d in sorted(daily_sizes.keys())]

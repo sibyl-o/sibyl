@@ -140,11 +140,16 @@ class TestCrossDomainCorrelator:
             economics={"trade_count": 5},
         )
         # Inject correlated equity series into KG
+        # Use dates relative to now so the regime_window query always finds them.
+        from datetime import UTC, datetime, timedelta
+
+        now = datetime.now(UTC)
         for i in range(10):
+            ts = (now - timedelta(days=i)).strftime("%Y-%m-%dT%H:%M:%S")
             kg._conn.execute(
                 "INSERT INTO domain_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
-                    f"2026-03-{27 - i:02d}T10:00:00",
+                    ts,
                     "crypto",
                     100_000 + i * 1000,
                     0.0,
@@ -159,7 +164,7 @@ class TestCrossDomainCorrelator:
             kg._conn.execute(
                 "INSERT INTO domain_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
-                    f"2026-03-{27 - i:02d}T10:00:00",
+                    ts,
                     "economics",
                     100_000 + i * 800,  # Similar trend
                     0.0,

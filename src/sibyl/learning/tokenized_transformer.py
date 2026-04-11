@@ -152,7 +152,8 @@ class TokenizedTransformerPipeline:
             raise ValueError(f"n_heads must be >= 1, got {self.config.n_heads}")
         if self.config.d_model % self.config.n_heads != 0:
             raise ValueError(
-                f"d_model ({self.config.d_model}) must be divisible by n_heads ({self.config.n_heads})"
+                f"d_model ({self.config.d_model}) must be divisible "
+                f"by n_heads ({self.config.n_heads})"
             )
         if self.config.n_layers < 1:
             raise ValueError(f"n_layers must be >= 1, got {self.config.n_layers}")

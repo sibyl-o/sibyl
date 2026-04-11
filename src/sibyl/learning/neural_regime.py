@@ -20,6 +20,7 @@ import json
 import logging
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -155,7 +156,7 @@ class NeuralRegimeDetector:
     def config(self) -> NeuralRegimeConfig:
         return self._config
 
-    def predict(self, features: np.ndarray) -> dict[str, float]:
+    def predict(self, features: np.ndarray) -> dict[str, Any]:
         """Predict regime from feature array.
 
         Args:
@@ -211,7 +212,7 @@ class NeuralRegimeDetector:
             logger.warning("NeuralRegimeDetector.predict() failed", exc_info=True)
             return nan_result
 
-    def predict_from_prices(self, prices: np.ndarray) -> dict[str, float]:
+    def predict_from_prices(self, prices: np.ndarray) -> dict[str, Any]:
         """Predict regime from a raw price series.
 
         Computes log_returns, rolling 7-bar volatility, and approximate

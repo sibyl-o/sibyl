@@ -194,7 +194,9 @@ class EquitiesFeatureExtractor:
         features.update(self._valuation_history_features(fundamentals_history))
         features.update(self._earnings_quality_features(fundamentals, fundamentals_history))
         features.update(
-            self._capital_allocation_features(fundamentals, fundamentals_history, macro, as_of=as_of)
+            self._capital_allocation_features(
+                fundamentals, fundamentals_history, macro, as_of=as_of,
+            )
         )
 
         # SOTA value features (Items 1-7, 10-14, 18)
@@ -864,7 +866,8 @@ class EquitiesFeatureExtractor:
             # --- MACD ---
             macd_line, signal_line = self._macd(close)
             if macd_line is not None and signal_line is not None:
-                out["macd_signal"] = signal_line  # C16: was macd_line - signal_line (same as histogram)
+                # C16: was macd_line - signal_line (same as histogram)
+                out["macd_signal"] = signal_line
                 out["macd_histogram"] = macd_line - signal_line
 
             # --- Bollinger Bands ---
@@ -914,7 +917,9 @@ class EquitiesFeatureExtractor:
                 out["vol_21d"] = float(np.std(log_rets, ddof=1) * np.sqrt(_TRADING_DAYS_PER_YEAR))
             if n > 63:
                 log_rets_63 = np.diff(np.log(close[-64:]))
-                out["vol_63d"] = float(np.std(log_rets_63, ddof=1) * np.sqrt(_TRADING_DAYS_PER_YEAR))
+                out["vol_63d"] = float(
+                    np.std(log_rets_63, ddof=1) * np.sqrt(_TRADING_DAYS_PER_YEAR)
+                )
             if not np.isnan(out["vol_21d"]) and not np.isnan(out["vol_63d"]):
                 if out["vol_63d"] != 0:
                     out["vol_ratio"] = out["vol_21d"] / out["vol_63d"]
@@ -1051,10 +1056,16 @@ class EquitiesFeatureExtractor:
                             if mkt_var > 0:
                                 beta = cov[0, 1] / mkt_var
                                 residuals = stock_rets - beta * market_rets
-                                out["idio_vol_1m"] = float(np.std(residuals, ddof=1) * np.sqrt(_TRADING_DAYS_PER_YEAR))
+                                out["idio_vol_1m"] = float(
+                                    np.std(residuals, ddof=1)
+                                    * np.sqrt(_TRADING_DAYS_PER_YEAR)
+                                )
                 if np.isnan(out["idio_vol_1m"]):
                     # Fallback: total vol if no SPY data
-                    out["idio_vol_1m"] = float(np.std(stock_rets, ddof=1) * np.sqrt(_TRADING_DAYS_PER_YEAR))
+                    out["idio_vol_1m"] = float(
+                        np.std(stock_rets, ddof=1)
+                        * np.sqrt(_TRADING_DAYS_PER_YEAR)
+                    )
 
             # --- Amihud (2002) illiquidity ratio ---
             # Average of |daily return| / dollar volume over past 21 days
@@ -1075,7 +1086,8 @@ class EquitiesFeatureExtractor:
                 avg_vol = np.nanmean(volume[-21:])
                 # Use trailing 252d (or available history) for normalization
                 lookback = min(n, 252)
-                total_avg = np.nanmean(volume[-lookback:]) if np.nanmean(volume[-lookback:]) > 0 else 1.0
+                raw_avg = np.nanmean(volume[-lookback:])
+                total_avg = raw_avg if raw_avg > 0 else 1.0
                 out["turnover_1m"] = float(avg_vol / total_avg)
 
             # --- Maximum daily return in past month (lottery demand) ---
@@ -1129,7 +1141,9 @@ class EquitiesFeatureExtractor:
     #  Category 2: Fundamental Features (25)                              #
     # ================================================================== #
 
-    def _fundamental_features(self, fundamentals: dict | None, as_of: datetime | None = None) -> dict[str, float]:
+    def _fundamental_features(
+        self, fundamentals: dict | None, as_of: datetime | None = None,
+    ) -> dict[str, float]:
         """Extract fundamental ratios from FMP data."""
         keys = [
             "pe_ratio",
@@ -2177,7 +2191,10 @@ class EquitiesFeatureExtractor:
             # CapEx to Depreciation: abs(CapEx) / D&A
             # C11: was margin_expansion (completely unrelated metric)
             capex = fundamentals.get("capital_expenditures") or fundamentals.get("capex")
-            depreciation = fundamentals.get("depreciation_amortization") or fundamentals.get("depreciation")
+            depreciation = (
+                fundamentals.get("depreciation_amortization")
+                or fundamentals.get("depreciation")
+            )
             if capex is not None and depreciation is not None and float(depreciation) > 0:
                 out["capex_to_depreciation"] = abs(float(capex)) / float(depreciation)
 
@@ -2851,7 +2868,8 @@ class EquitiesFeatureExtractor:
             # Accrual persistence: autocorrelation of accruals proxy
             accrual_vals = []
             for row in fundamentals_history:
-                fcf_y = row.get("fcf_yield") or row.get("fcf_per_share")  # prefer ratio over dollars
+                # prefer ratio over dollars
+                fcf_y = row.get("fcf_yield") or row.get("fcf_per_share")
                 roe_y = row.get("roe")
                 if fcf_y is not None and roe_y is not None:
                     try:
@@ -3455,7 +3473,8 @@ class EquitiesFeatureExtractor:
             if macro is not None and "VIXCLS" in macro:
                 vix_df = macro["VIXCLS"]
                 if not vix_df.empty:
-                    vix = float(vix_df.iloc[-1].get("value", float("nan")))  # was .iloc[0] (read timestamp not value)
+                    # was .iloc[0] (read timestamp not value)
+                    vix = float(vix_df.iloc[-1].get("value", float("nan")))
 
             if not np.isnan(vix):
                 if vix < 15:

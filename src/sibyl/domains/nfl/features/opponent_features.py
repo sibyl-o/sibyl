@@ -106,6 +106,19 @@ class OpponentFeatureExtractor:
             }
         )
 
+        # Away team DVOA features (7) — symmetric to home team
+        features.update(
+            {
+                "away_off_epa_opponent_adj": away_dvoa["off_epa_opponent_adjusted"],
+                "away_pass_epa_opponent_adj": away_dvoa["pass_epa_opponent_adjusted"],
+                "away_rush_epa_opponent_adj": away_dvoa["rush_epa_opponent_adjusted"],
+                "away_dvoa_off_approx": away_dvoa["dvoa_off_approx"],
+                "away_dvoa_pass_approx": away_dvoa["dvoa_pass_approx"],
+                "away_dvoa_rush_approx": away_dvoa["dvoa_rush_approx"],
+                "away_dvoa_def_approx": away_dvoa["dvoa_def_approx"],
+            }
+        )
+
         # SoV/SoS features (24 = 12 per team + 3 differentials)
         # Home team (6 base features)
         features["sov_home"] = home_sov["strength_of_victory"]

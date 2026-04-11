@@ -20,10 +20,11 @@ Usage:
     positions = await client.get_positions()
 """
 
+# mypy: disable-error-code="no-any-return,call-arg,arg-type"
+# SDK (publicdotcom-py) has incomplete type stubs — suppress SDK-induced errors.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import logging
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -32,15 +33,27 @@ from uuid import uuid4
 
 from public_api_sdk import (
     AsyncPublicApiClient,
-    InstrumentType as SdkInstrumentType,
     OrderInstrument,
+)
+from public_api_sdk import (
+    InstrumentType as SdkInstrumentType,
 )
 from public_api_sdk.exceptions import (
     APIError as SdkAPIError,
+)
+from public_api_sdk.exceptions import (
     AuthenticationError as SdkAuthenticationError,
+)
+from public_api_sdk.exceptions import (
     NotFoundError as SdkNotFoundError,
+)
+from public_api_sdk.exceptions import (
     RateLimitError as SdkRateLimitError,
+)
+from public_api_sdk.exceptions import (
     ServerError as SdkServerError,
+)
+from public_api_sdk.exceptions import (
     ValidationError as SdkValidationError,
 )
 from public_api_sdk.models import (
@@ -49,29 +62,24 @@ from public_api_sdk.models import (
     MultilegOrderRequest,
     OptionChainRequest,
     OptionExpirationsRequest,
-    OptionType as SdkOptionType,
     OrderRequest,
     PreflightMultiLegRequest,
     PreflightRequest,
     SubscriptionConfig,
 )
+from public_api_sdk.models import (
+    OptionType as SdkOptionType,
+)
 from public_api_sdk.models.order import (
     OrderExpirationRequest,
-    OrderSide as SdkOrderSide,
-    OrderStatus as SdkOrderStatus,
-    OrderType as SdkOrderType,
     TimeInForce,
 )
-
-# Terminal states — orders in these states should not be cancelled.
-_TERMINAL_STATUSES = frozenset({
-    SdkOrderStatus.FILLED,
-    SdkOrderStatus.CANCELLED,
-    SdkOrderStatus.QUEUED_CANCELLED,
-    SdkOrderStatus.REJECTED,
-    SdkOrderStatus.EXPIRED,
-    SdkOrderStatus.REPLACED,
-})
+from public_api_sdk.models.order import (
+    OrderStatus as SdkOrderStatus,
+)
+from public_api_sdk.models.order import (
+    OrderType as SdkOrderType,
+)
 
 from sibyl.exchanges.public.auth import PublicAuth
 from sibyl.exchanges.public.schemas import (
@@ -88,9 +96,10 @@ from sibyl.exchanges.public.schemas import (
 )
 from sibyl.markets.base import (
     ConnectionError as MarketConnectionError,
+)
+from sibyl.markets.base import (
     Contract,
     ContractNotFoundError,
-    ContractType,
     Fill,
     InsufficientBalanceError,
     MarketClient,
@@ -100,7 +109,6 @@ from sibyl.markets.base import (
     OrderBook,
     OrderRejectedError,
     OrderStatus,
-    OrderType,
     Position,
     RateLimitError,
     Side,
@@ -110,14 +118,21 @@ if TYPE_CHECKING:
     from public_api_sdk.models import (
         HistoryResponsePage,
         OptionChainResponse,
-        OptionExpirationsResponse,
         Portfolio,
-        PriceChange,
-        PriceChangeCallback,
         PreflightMultiLegResponse,
         PreflightResponse,
     )
     from public_api_sdk.models.async_new_order import AsyncNewOrder
+
+# Terminal states — orders in these states should not be cancelled.
+_TERMINAL_STATUSES = frozenset({
+    SdkOrderStatus.FILLED,
+    SdkOrderStatus.CANCELLED,
+    SdkOrderStatus.QUEUED_CANCELLED,
+    SdkOrderStatus.REJECTED,
+    SdkOrderStatus.EXPIRED,
+    SdkOrderStatus.REPLACED,
+})
 
 logger = logging.getLogger(__name__)
 

@@ -909,7 +909,11 @@ class CryptoPredictionModel(PredictionModel):
 
                 # TFT expert prediction (optional, needs feature sequence)
                 tft_prob: float | None = None
-                if self._tft_expert is not None and self._tft_expert.is_fitted and _has_real_history:
+                if (
+                    self._tft_expert is not None
+                    and self._tft_expert.is_fitted
+                    and _has_real_history
+                ):
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._tft_expert.lookback,
@@ -925,7 +929,11 @@ class CryptoPredictionModel(PredictionModel):
 
                 # PatchTST expert prediction (optional, needs feature sequence)
                 patchtst_prob: float | None = None
-                if self._patchtst_expert is not None and self._patchtst_expert.is_fitted and _has_real_history:
+                if (
+                    self._patchtst_expert is not None
+                    and self._patchtst_expert.is_fitted
+                    and _has_real_history
+                ):
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._patchtst_expert.lookback,
@@ -943,7 +951,11 @@ class CryptoPredictionModel(PredictionModel):
 
                 # Mamba expert prediction (optional, needs feature sequence)
                 mamba_prob: float | None = None
-                if self._mamba_expert is not None and self._mamba_expert.is_fitted and _has_real_history:
+                if (
+                    self._mamba_expert is not None
+                    and self._mamba_expert.is_fitted
+                    and _has_real_history
+                ):
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._mamba_expert.lookback,
@@ -961,7 +973,11 @@ class CryptoPredictionModel(PredictionModel):
 
                 # iTransformer expert prediction (optional, needs feature sequence)
                 itransformer_prob: float | None = None
-                if self._itransformer_expert is not None and self._itransformer_expert.is_fitted and _has_real_history:
+                if (
+                    self._itransformer_expert is not None
+                    and self._itransformer_expert.is_fitted
+                    and _has_real_history
+                ):
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._itransformer_expert.lookback,
@@ -977,7 +993,11 @@ class CryptoPredictionModel(PredictionModel):
 
                 # KAN expert prediction (optional, needs feature sequence)
                 kan_prob: float | None = None
-                if self._kan_expert is not None and self._kan_expert.is_fitted and _has_real_history:
+                if (
+                    self._kan_expert is not None
+                    and self._kan_expert.is_fitted
+                    and _has_real_history
+                ):
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._kan_expert.lookback,
@@ -993,7 +1013,11 @@ class CryptoPredictionModel(PredictionModel):
 
                 # WaveNet expert prediction (optional, needs feature sequence)
                 wavenet_prob: float | None = None
-                if self._wavenet_expert is not None and self._wavenet_expert.is_fitted and _has_real_history:
+                if (
+                    self._wavenet_expert is not None
+                    and self._wavenet_expert.is_fitted
+                    and _has_real_history
+                ):
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._wavenet_expert.config.lookback,
@@ -1011,7 +1035,11 @@ class CryptoPredictionModel(PredictionModel):
 
                 # Diffusion expert prediction (optional, needs feature sequence)
                 diffusion_prob: float | None = None
-                if self._diffusion_expert is not None and self._diffusion_expert.is_fitted and _has_real_history:
+                if (
+                    self._diffusion_expert is not None
+                    and self._diffusion_expert.is_fitted
+                    and _has_real_history
+                ):
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._diffusion_expert.config.lookback,
@@ -1051,7 +1079,11 @@ class CryptoPredictionModel(PredictionModel):
 
                 # FinCast expert prediction (optional, needs feature sequence)
                 fincast_prob: float | None = None
-                if self._fincast_expert is not None and self._fincast_expert.is_fitted and _has_real_history:
+                if (
+                    self._fincast_expert is not None
+                    and self._fincast_expert.is_fitted
+                    and _has_real_history
+                ):
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._fincast_expert.config.lookback,
@@ -1069,7 +1101,11 @@ class CryptoPredictionModel(PredictionModel):
 
                 # GNN expert prediction (optional, needs feature sequence)
                 gnn_prob: float | None = None
-                if self._gnn_expert is not None and self._gnn_expert.is_fitted and _has_real_history:
+                if (
+                    self._gnn_expert is not None
+                    and self._gnn_expert.is_fitted
+                    and _has_real_history
+                ):
                     try:
                         feature_seq = self._build_feature_sequence(
                             self._gnn_expert.config.lookback,

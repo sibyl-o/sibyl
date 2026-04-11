@@ -446,7 +446,7 @@ class LiveTrader:
 
         # Track contracts with signals generated this cycle to avoid stale
         # positions for subsequent contracts in the same group (audit C14).
-        self._cycle_signal_contracts: set[str] = set()
+        self._cycle_signal_contracts = set()
 
         for contract_id in contracts:
             if not self._running:
@@ -736,7 +736,8 @@ class LiveTrader:
 
             if result.approved:
                 self._signals_approved += 1
-                self._cycle_signal_contracts.add(contract_id)  # Mark for position refresh (audit C14)
+                # Mark for position refresh (audit C14)
+                self._cycle_signal_contracts.add(contract_id)
                 # Persist trace_id in signal metadata for async fill callback
                 if not signal.metadata:
                     signal.metadata = {}
@@ -1066,11 +1067,6 @@ class LiveTrader:
                         self._config,
                         "reconciliation_auto_fix",
                         False,
-                    )
-                    max_fix_qty = getattr(
-                        self._config,
-                        "reconciliation_auto_fix_max_qty",
-                        1,
                     )
                     report = await self._reconciler.run(
                         auto_fix=auto_fix,

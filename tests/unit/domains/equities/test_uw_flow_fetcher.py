@@ -9,9 +9,9 @@ import pytest
 
 from sibyl.domains.equities.data.uw_flow_fetcher import (
     UWFlowFetcher,
-    _aggregate_daily_premiums,
     _aggregate_daily_large_counts,
     _aggregate_daily_pc_ratios,
+    _aggregate_daily_premiums,
     _safe_float,
 )
 
@@ -128,7 +128,12 @@ class TestFetchTickerFlow:
         mock_client.get.return_value = {
             "data": [
                 {"total_premium": "0", "put_call": "call", "date": "2026-04-10"},
-                {"total_premium": "50000", "put_call": "call", "date": "2026-04-10", "volume": "100"},
+                {
+                    "total_premium": "50000",
+                    "put_call": "call",
+                    "date": "2026-04-10",
+                    "volume": "100",
+                },
             ]
         }
         flow = await fetcher.fetch_ticker_flow("AAPL")
@@ -145,7 +150,10 @@ class TestFetchTickerFlow:
     async def test_respects_limit(self, fetcher, mock_client):
         mock_client.get.return_value = {
             "data": [
-                {"total_premium": "10000", "put_call": "call", "date": f"2026-04-0{i}", "volume": "100"}
+                {
+                    "total_premium": "10000", "put_call": "call",
+                    "date": f"2026-04-0{i}", "volume": "100",
+                }
                 for i in range(1, 6)
             ]
         }
