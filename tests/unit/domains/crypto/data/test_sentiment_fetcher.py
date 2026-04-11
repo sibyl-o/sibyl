@@ -193,7 +193,7 @@ class TestCryptoSentimentFetcher:
         )
         assert result.social_volume == 1.0
 
-    def test_overall_sentiment_from_reddit_activity(self):
+    def test_reddit_engagement_ratio_from_reddit_activity(self):
         """Overall sentiment derived from Reddit active/subscriber ratio."""
         fetcher = CryptoSentimentFetcher()
 
@@ -207,7 +207,7 @@ class TestCryptoSentimentFetcher:
                 },
             }
         )
-        assert result.overall_sentiment > 0.0
+        assert result.reddit_engagement_ratio > 0.0
 
         # Low activity ratio → negative sentiment
         result = fetcher._parse_response(
@@ -219,7 +219,7 @@ class TestCryptoSentimentFetcher:
                 },
             }
         )
-        assert result.overall_sentiment < 0.0
+        assert result.reddit_engagement_ratio < 0.0
 
     def test_asset_coin_ids_mapping(self):
         """BTC and ETH have known CryptoCompare coin IDs."""

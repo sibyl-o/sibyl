@@ -1522,7 +1522,7 @@ class TestSocialSentimentFeatures:
             reddit_subscribers=100000,
             reddit_active_users=5000,
             social_volume_change_pct=0.15,
-            overall_sentiment=0.6,
+            reddit_engagement_ratio=0.6,
         )
         features = extractor.extract(prices, meta, as_of, social_sentiment=sentiment)
         assert features["reddit_engagement_ratio"] == pytest.approx(0.05)
@@ -1548,7 +1548,7 @@ class TestSocialSentimentFeatures:
             reddit_subscribers=0,
             reddit_active_users=0,
             social_volume_change_pct=0.0,
-            overall_sentiment=0.0,
+            reddit_engagement_ratio=0.0,
         )
         features = extractor.extract(prices, meta, as_of, social_sentiment=sentiment)
         # Zero subscribers → NaN engagement ratio (division by zero guard)

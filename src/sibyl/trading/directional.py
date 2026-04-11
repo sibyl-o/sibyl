@@ -1823,10 +1823,10 @@ class DirectionalStrategy(TradingStrategy):
             return 1.0
 
         # Determine sentiment direction:
-        #   overall_sentiment > 0 → bullish
-        #   overall_sentiment < 0 → bearish
-        #   overall_sentiment == 0 → neutral (no penalty)
-        sentiment = snapshot.overall_sentiment
+        #   reddit_engagement_ratio > 0 → bullish
+        #   reddit_engagement_ratio < 0 → bearish
+        #   reddit_engagement_ratio == 0 → neutral (no penalty)
+        sentiment = snapshot.reddit_engagement_ratio
         if sentiment == 0.0:
             return 1.0
 

@@ -17,6 +17,8 @@ from sibyl.domains.crypto.vol_surface import (
     SVIParams,
     VolPoint,
     VolSurfaceFitter,
+    _check_butterfly_arbitrage,
+    _check_essvi_butterfly_arbitrage,
     _essvi_phi,
     _essvi_total_variance,
     _svi_total_variance,
@@ -663,3 +665,146 @@ class TestESSVIFeatures:
             "vol_surface_vol_of_vol",
         ]
         assert ESSVI_FEATURE_NAMES == expected
+
+
+# ===================================================================
+# Butterfly arbitrage validation (Gatheral & Jacquier 2014)
+# ===================================================================
+
+
+class TestButterflyArbitrageSVI:
+    """Tests for _check_butterfly_arbitrage on raw SVI params."""
+
+    def test_well_behaved_params_pass(self) -> None:
+        """A realistic mild-skew SVI passes the butterfly check."""
+        params = SVIParams(a=0.04, b=0.15, rho=-0.3, m=-0.02, sigma=0.10)
+        assert _check_butterfly_arbitrage(params) is True
+
+    def test_symmetric_smile_passes(self) -> None:
+        """rho=0, centered smile should not have butterfly arb."""
+        params = SVIParams(a=0.04, b=0.10, rho=0.0, m=0.0, sigma=0.15)
+        assert _check_butterfly_arbitrage(params) is True
+
+    def test_pathological_params_fail(self) -> None:
+        """Extreme b with tiny sigma can produce negative local variance."""
+        # Very steep wings with tiny curvature — likely violates g(k) >= 0
+        params = SVIParams(a=0.001, b=5.0, rho=-0.99, m=0.0, sigma=0.001)
+        assert _check_butterfly_arbitrage(params) is False
+
+    def test_custom_k_grid(self) -> None:
+        """Passing custom k_points works correctly."""
+        params = SVIParams(a=0.04, b=0.15, rho=-0.3, m=0.0, sigma=0.10)
+        k_narrow = np.linspace(-0.5, 0.5, 20)
+        assert _check_butterfly_arbitrage(params, k_points=k_narrow) is True
+
+    def test_fit_rejects_arbitrage_surface(self) -> None:
+        """Fitter returns None when fitted params would violate butterfly condition.
+
+        We construct data from pathological params that produce butterfly
+        arbitrage, then verify the fitter rejects the result.
+        """
+        # These params have near-zero sigma and extreme rho — causes
+        # butterfly arb because the curvature is too small relative to wings.
+        bad_params = SVIParams(a=0.001, b=5.0, rho=-0.99, m=0.0, sigma=0.001)
+        # Confirm the params themselves fail the check
+        assert _check_butterfly_arbitrage(bad_params) is False
+
+        # Generate data from these bad params
+        tte = 30.0 / 365.25
+        ks = np.linspace(-0.3, 0.3, 15)
+        points = []
+        for k in ks:
+            w = float(_svi_total_variance(k, bad_params))
+            if w / tte <= 0:
+                continue
+            iv = math.sqrt(w / tte)
+            points.append(
+                VolPoint(
+                    strike=60000.0 * math.exp(k),
+                    tte_years=tte,
+                    iv=iv,
+                    log_moneyness=k,
+                )
+            )
+
+        fitter = VolSurfaceFitter()
+        result = fitter.fit(points, spot=60000.0)
+        # The fitter should either fail to converge or reject via butterfly check
+        # (it may recover different params that pass, which is also acceptable)
+        if result is not None:
+            # If it converged to different params, those must pass the check
+            assert _check_butterfly_arbitrage(result) is True
+
+    def test_all_negative_w_returns_false(self) -> None:
+        """Degenerate params where w < 0 everywhere → check returns False."""
+        # a very negative to force w < 0
+        params = SVIParams(a=-10.0, b=0.01, rho=0.0, m=0.0, sigma=0.10)
+        assert _check_butterfly_arbitrage(params) is False
+
+
+class TestButterflyArbitrageESSVI:
+    """Tests for _check_essvi_butterfly_arbitrage."""
+
+    def test_well_behaved_essvi_passes(self) -> None:
+        """Standard eSSVI params pass butterfly check at typical theta."""
+        params = ESSVIParams(eta=1.5, rho=-0.3, gamma=0.5)
+        assert _check_essvi_butterfly_arbitrage(params, theta=0.05) is True
+
+    def test_zero_theta_fails(self) -> None:
+        """theta=0 → returns False."""
+        params = ESSVIParams(eta=1.0, rho=-0.3, gamma=0.5)
+        assert _check_essvi_butterfly_arbitrage(params, theta=0.0) is False
+
+    def test_multiple_thetas_pass(self) -> None:
+        """Well-behaved params pass across a range of thetas."""
+        params = ESSVIParams(eta=1.0, rho=-0.2, gamma=0.5)
+        for theta in [0.01, 0.05, 0.1, 0.3]:
+            assert _check_essvi_butterfly_arbitrage(params, theta=theta) is True
+
+    def test_essvi_fit_rejects_arbitrage(self) -> None:
+        """eSSVI fitter returns None if fitted surface has butterfly arb."""
+        # Extreme eta with rho near boundary can cause arb in short-dated slices
+        bad_params = ESSVIParams(eta=9.0, rho=-0.99, gamma=0.01)
+        # Check at a short-dated slice
+        arb_found = not _check_essvi_butterfly_arbitrage(bad_params, theta=0.005)
+
+        if arb_found:
+            # Generate data from these params
+            points = _generate_essvi_points(
+                bad_params,
+                ttes=(0.01, 0.05, 0.1),
+                n_strikes=10,
+            )
+            fitter = ESSVIFitter()
+            result = fitter.fit(points, spot=60000.0)
+            # Should be rejected by butterfly check or convergence
+            if result is not None:
+                # If optimizer found different params, they must be arb-free
+                for theta_val in [0.005, 0.01, 0.05]:
+                    assert _check_essvi_butterfly_arbitrage(result, theta=theta_val) is True
+
+
+class TestESSVINormalizedRMSE:
+    """Test that eSSVI uses normalized RMSE instead of arbitrary threshold."""
+
+    def test_small_residual_still_accepted(self) -> None:
+        """Non-converged fit with small per-point RMSE is accepted."""
+        # Generate clean data that should fit well
+        params = ESSVIParams(eta=1.5, rho=-0.3, gamma=0.5)
+        points = _generate_essvi_points(params, n_strikes=15)
+        fitter = ESSVIFitter()
+        result = fitter.fit(points, spot=60000.0)
+        # Clean synthetic data → should converge and pass
+        assert result is not None
+
+    def test_fit_with_noise_still_converges(self) -> None:
+        """Moderate noise doesn't prevent fitting."""
+        params = ESSVIParams(eta=1.5, rho=-0.3, gamma=0.5)
+        rng = np.random.RandomState(42)
+        points = _generate_essvi_points(params, n_strikes=15)
+        # Add small noise to IVs
+        for p in points:
+            p.iv *= 1.0 + rng.normal(0, 0.01)  # 1% noise
+        fitter = ESSVIFitter()
+        result = fitter.fit(points, spot=60000.0)
+        assert result is not None

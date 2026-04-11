@@ -115,6 +115,63 @@ def _svi_total_variance(k: float | np.ndarray, params: SVIParams) -> float | np.
     return params.a + params.b * (params.rho * diff + np.sqrt(diff**2 + params.sigma**2))
 
 
+def _check_butterfly_arbitrage(
+    params: SVIParams,
+    k_points: np.ndarray | None = None,
+) -> bool:
+    """Check Gatheral-Jacquier (2014) butterfly no-arbitrage condition.
+
+    For SVI total variance w(k), the density is non-negative iff:
+
+        g(k) = (1 - k*w'/(2*w))^2 - (w'^2/4)*(1/w + 1/4) + w''/2 >= 0
+
+    at all log-moneyness points k.
+
+    Args:
+        params: Fitted SVI parameters.
+        k_points: Grid of log-moneyness points to test. Defaults to 50
+            points in [-2, 2].
+
+    Returns:
+        True if no butterfly arbitrage violation found (surface is valid).
+    """
+    if k_points is None:
+        k_points = np.linspace(-2.0, 2.0, 50)
+
+    a, b, rho, m, sigma = params.a, params.b, params.rho, params.m, params.sigma
+
+    diff = k_points - m
+    r = np.sqrt(diff**2 + sigma**2)
+
+    # w(k)
+    w = a + b * (rho * diff + r)
+
+    # w'(k) = b * (rho + diff / r)
+    w_prime = b * (rho + diff / r)
+
+    # w''(k) = b * sigma^2 / r^3
+    w_double_prime = b * sigma**2 / r**3
+
+    # Skip points where w <= 0 (already degenerate)
+    valid = w > 1e-15
+    if not np.any(valid):
+        return False
+
+    w_v = w[valid]
+    wp_v = w_prime[valid]
+    wpp_v = w_double_prime[valid]
+    k_v = k_points[valid]
+
+    # g(k) = (1 - k*w'/(2*w))^2 - (w'^2/4)*(1/w + 1/4) + w''/2
+    term1 = (1.0 - k_v * wp_v / (2.0 * w_v)) ** 2
+    term2 = (wp_v**2 / 4.0) * (1.0 / w_v + 0.25)
+    term3 = wpp_v / 2.0
+
+    g = term1 - term2 + term3
+
+    return bool(np.all(g >= -1e-10))
+
+
 class VolSurfaceFitter:
     """Fit SVI parameterization to options IV data and extract features."""
 
@@ -195,13 +252,20 @@ class VolSurfaceFitter:
             return None
 
         a, b, rho, m, sigma = result.x
-        return SVIParams(
+        fitted = SVIParams(
             a=float(a),
             b=float(b),
             rho=float(rho),
             m=float(m),
             sigma=float(sigma),
         )
+
+        # Butterfly arbitrage check (Gatheral & Jacquier 2014)
+        if not _check_butterfly_arbitrage(fitted):
+            logger.warning("SVI fit rejected: butterfly arbitrage violation detected")
+            return None
+
+        return fitted
 
     def interpolate_vol(
         self,
@@ -293,6 +357,62 @@ def _essvi_total_variance(
     return (theta / 2.0) * (
         1.0 + params.rho * pk + np.sqrt((pk + params.rho) ** 2 + (1.0 - params.rho**2))
     )
+
+
+def _check_essvi_butterfly_arbitrage(
+    params: ESSVIParams,
+    theta: float,
+    k_points: np.ndarray | None = None,
+) -> bool:
+    """Check butterfly no-arbitrage for a single eSSVI slice at given θ.
+
+    Computes the Gatheral-Jacquier g(k) condition using analytical
+    derivatives of the eSSVI total variance formula.
+
+    Args:
+        params: Fitted eSSVI parameters.
+        theta: ATM total variance for this expiry slice.
+        k_points: Grid of log-moneyness points to test.
+
+    Returns:
+        True if no butterfly arbitrage violation found.
+    """
+    if theta <= 0:
+        return False
+    if k_points is None:
+        k_points = np.linspace(-2.0, 2.0, 50)
+
+    phi = _essvi_phi(theta, params.eta, params.gamma)
+    rho = params.rho
+
+    pk = phi * k_points
+    inner = (pk + rho) ** 2 + (1.0 - rho**2)
+    sqrt_inner = np.sqrt(inner)
+
+    # w(k) = θ/2 · (1 + ρ·φ·k + √((φ·k + ρ)² + (1 - ρ²)))
+    w = (theta / 2.0) * (1.0 + rho * pk + sqrt_inner)
+
+    # w'(k) = θ/2 · (ρ·φ + φ·(φ·k + ρ) / √inner)
+    w_prime = (theta / 2.0) * phi * (rho + (pk + rho) / sqrt_inner)
+
+    # w''(k) = θ/2 · φ² · (1 - ρ²) / inner^(3/2)
+    w_double_prime = (theta / 2.0) * phi**2 * (1.0 - rho**2) / inner**1.5
+
+    valid = w > 1e-15
+    if not np.any(valid):
+        return False
+
+    w_v = w[valid]
+    wp_v = w_prime[valid]
+    wpp_v = w_double_prime[valid]
+    k_v = k_points[valid]
+
+    term1 = (1.0 - k_v * wp_v / (2.0 * w_v)) ** 2
+    term2 = (wp_v**2 / 4.0) * (1.0 / w_v + 0.25)
+    term3 = wpp_v / 2.0
+
+    g = term1 - term2 + term3
+    return bool(np.all(g >= -1e-10))
 
 
 class ESSVIFitter:
@@ -394,16 +514,29 @@ class ESSVIFitter:
 
         if not result.success:
             logger.debug("eSSVI optimization did not converge: %s", result.message)
-            # Still use the result if residual is small enough
-            if result.fun > 1.0:
+            # Still use the result if per-point RMSE is small enough
+            n_points = sum(len(ks) for _, ks, _ in slice_data)
+            rmse = math.sqrt(result.fun / max(n_points, 1))
+            if rmse > 0.05:  # 5% total-variance RMSE threshold
                 return None
 
         eta, rho, gamma = result.x
-        return ESSVIParams(
+        fitted = ESSVIParams(
             eta=float(eta),
             rho=float(rho),
             gamma=float(gamma),
         )
+
+        # Butterfly arbitrage check per slice (Gatheral & Jacquier 2014)
+        for theta, _ks, _ws in slice_data:
+            if not _check_essvi_butterfly_arbitrage(fitted, theta):
+                logger.warning(
+                    "eSSVI fit rejected: butterfly arbitrage violation at theta=%.4f",
+                    theta,
+                )
+                return None
+
+        return fitted
 
     def extract_features(self, params: ESSVIParams | None) -> dict[str, float]:
         """Extract 3 ML features from fitted eSSVI parameters.

@@ -2780,7 +2780,7 @@ class CryptoFeatureExtractor:
             ),
             "social_sentiment_composite": getattr(
                 social_sentiment,
-                "overall_sentiment",
+                "reddit_engagement_ratio",
                 nan,
             ),
         }

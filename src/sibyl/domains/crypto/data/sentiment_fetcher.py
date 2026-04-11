@@ -10,7 +10,7 @@ once per trading cycle and cached, so latency is acceptable.
 Usage:
     fetcher = CryptoSentimentFetcher(api_key="...")
     snapshot = fetcher.fetch("BTC")
-    print(snapshot.social_volume, snapshot.overall_sentiment)
+    print(snapshot.social_volume, snapshot.reddit_engagement_ratio)
 """
 
 from __future__ import annotations
@@ -42,7 +42,9 @@ class SentimentSnapshot:
     reddit_subscribers: int = 0
     reddit_active_users: int = 0
     twitter_followers: int = 0
-    overall_sentiment: float = 0.0  # Normalized [-1, 1]
+    # Reddit active/subscribers ratio, normalized [-1, 1].
+    # Measures engagement, NOT directional sentiment.
+    reddit_engagement_ratio: float = 0.0
 
     @property
     def is_default(self) -> bool:
@@ -53,7 +55,7 @@ class SentimentSnapshot:
             and self.reddit_subscribers == 0
             and self.reddit_active_users == 0
             and self.twitter_followers == 0
-            and self.overall_sentiment == 0.0
+            and self.reddit_engagement_ratio == 0.0
         )
 
 
@@ -151,12 +153,12 @@ class CryptoSentimentFetcher:
 
         # Derive sentiment from Reddit activity ratio as a simple proxy.
         # High active_users / subscribers ratio suggests positive engagement.
-        overall_sentiment = 0.0
+        reddit_engagement_ratio = 0.0
         if reddit_subs > 0 and reddit_active > 0:
             ratio = reddit_active / reddit_subs
             # Typical ratio ~0.01-0.05; map to [-1, 1]
             # Neutral at 0.02, bullish above, bearish below
-            overall_sentiment = max(-1.0, min(1.0, (ratio - 0.02) * 50.0))
+            reddit_engagement_ratio = max(-1.0, min(1.0, (ratio - 0.02) * 50.0))
 
         return SentimentSnapshot(
             social_volume=social_volume,
@@ -164,5 +166,5 @@ class CryptoSentimentFetcher:
             reddit_subscribers=reddit_subs,
             reddit_active_users=reddit_active,
             twitter_followers=twitter_followers,
-            overall_sentiment=overall_sentiment,
+            reddit_engagement_ratio=reddit_engagement_ratio,
         )

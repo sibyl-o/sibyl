@@ -2983,7 +2983,7 @@ class TestSentimentFilter:
             reddit_subscribers=5000,
             reddit_active_users=10,  # Low activity -> bearish
             twitter_followers=50000,
-            overall_sentiment=-0.5,  # Bearish
+            reddit_engagement_ratio=-0.5,  # Bearish
         )
         strategy._sentiment_fetcher = mock_fetcher
 
@@ -3022,7 +3022,7 @@ class TestSentimentFilter:
             reddit_subscribers=1000,
             reddit_active_users=100,  # High activity
             twitter_followers=50000,
-            overall_sentiment=0.7,  # Bullish
+            reddit_engagement_ratio=0.7,  # Bullish
         )
         strategy._sentiment_fetcher = mock_fetcher
 
@@ -3051,7 +3051,7 @@ class TestSentimentFilter:
         assert signals[0].metadata["sentiment_scale"] == 1.0
 
     async def test_sentiment_neutral_no_penalty(self):
-        """Neutral sentiment (overall_sentiment=0.0) -> no scaling."""
+        """Neutral sentiment (reddit_engagement_ratio=0.0) -> no scaling."""
         strategy, registry = self._make_strategy(sentiment_contra_scale=0.5)
 
         from sibyl.domains.crypto.data.sentiment_fetcher import SentimentSnapshot
@@ -3062,7 +3062,7 @@ class TestSentimentFilter:
             reddit_subscribers=5000,
             reddit_active_users=100,
             twitter_followers=50000,
-            overall_sentiment=0.0,  # Neutral
+            reddit_engagement_ratio=0.0,  # Neutral
         )
         strategy._sentiment_fetcher = mock_fetcher
 
@@ -3080,7 +3080,7 @@ class TestSentimentFilter:
         mock_fetcher = MagicMock()
         mock_fetcher.fetch.return_value = SentimentSnapshot(
             social_volume=0.5,
-            overall_sentiment=0.3,
+            reddit_engagement_ratio=0.3,
             reddit_subscribers=1000,
             reddit_active_users=50,
         )
@@ -3124,7 +3124,7 @@ class TestSentimentFilter:
             reddit_subscribers=1000,
             reddit_active_users=100,
             twitter_followers=50000,
-            overall_sentiment=0.7,  # Bullish -> contradicts NO signal
+            reddit_engagement_ratio=0.7,  # Bullish -> contradicts NO signal
         )
         strategy._sentiment_fetcher = mock_fetcher
 
