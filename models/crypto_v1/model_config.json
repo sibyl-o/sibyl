@@ -1,0 +1,7 @@
+{
+  "target_mode": "directional",
+  "use_regressor": false,
+  "nan_filter": false,
+  "use_consensus": false,
+  "use_permutation": false
+}

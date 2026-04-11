@@ -12,7 +12,7 @@ Crypto · Economics · Equities · NFL · MLB · NHL · Weather
 
 ## Architecture
 
-Sibyl is a domain-agnostic prediction market trading system supporting multiple prediction domains via a plugin system and multiple exchanges (Kalshi, Polymarket, Alpaca, Kraken, IBKR) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing and vol-arb strategies via file-based IPC.
+Sibyl is a domain-agnostic prediction market trading system supporting multiple prediction domains via a plugin system and multiple exchanges (Kalshi, Polymarket, Alpaca, Kraken, IBKR, Public.com) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing and vol-arb strategies via file-based IPC.
 
 ### System Overview
 
@@ -76,13 +76,13 @@ Seven domains route through a shared plugin architecture. Each domain implements
 
                   MarketClient (ABC)
                         │
-      ┌─────────┬───────┼───────┬─────────┬────────┬────────┐
-      ▼         ▼       ▼       ▼         ▼        ▼        ▼
-   Kalshi  Polymarket Alpaca  Kraken    IBKR     Paper
-   Client    Client   Client  Client   Client   Client
-      ·         ·       ·       ·         ·        ·
-   RSA-PSS  HMAC-256 API key HMAC-512  Socket  in-memory
-   signing  base64url  auth  nonce auth Gateway  no auth
+      ┌─────────┬───────┼───────┬─────────┬────────┬────────┬────────┐
+      ▼         ▼       ▼       ▼         ▼        ▼        ▼        ▼
+   Kalshi  Polymarket Alpaca  Kraken    IBKR    Public    Paper
+   Client    Client   Client  Client   Client   Client   Client
+      ·         ·       ·       ·         ·        ·        ·
+   RSA-PSS  HMAC-256 API key HMAC-512  Socket   Bearer  in-memory
+   signing  base64url  auth  nonce auth Gateway  SDK-auth  no auth
 
      ─────────────────────────────────────────
      DualExchangeExecutor
@@ -552,13 +552,13 @@ See `deploy/README.md` for unit descriptions and bootstrap scripts.
 | R scripts | 39 files |
 | SQL/Stan | 4 SQL + 5 Stan |
 | OCaml source | 87 files, ~16K LOC |
-| Unit tests | 14645 Python + ~1126 OCaml |
-| Integration tests | 205 |
+| Unit tests | 15443 Python + ~1131 OCaml |
+| Integration tests | 220 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) |
-| Research items | 296 (295 implemented, 1 superseded) |
-| Trained models | NFL v3, Crypto v11, Econ Bayesian v3, Weather v1 (production) |
-| Exchanges | Kalshi, Polymarket, Alpaca, Kraken, IBKR |
-| Systemd units | 27 (20 services + 7 timers) + local dev dashboard |
+| Research items | 301 (300 implemented, 1 superseded) |
+| Trained models | NFL v3, Crypto v16b, Econ Bayesian v3, Equities v2, Weather v2 |
+| Exchanges | Kalshi, Polymarket, Alpaca, Kraken, IBKR, Public.com |
+| Systemd units | 28 (21 services + 7 timers) + local dev dashboard |
 
 See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
 

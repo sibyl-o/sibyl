@@ -193,8 +193,8 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 655 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 40 deploy files, ~214K LOC src, ~213K LOC tests
-- 15440 unit tests + 220 integration tests (all passing)
+- 655 Python source files + 39 R + 5 SQL + 5 Stan + 169 OCaml (lib+test) + 40 deploy files, ~215K LOC src, ~219K LOC tests
+- 15443 unit tests + 220 integration tests (all passing)
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - **Full codebase audit (2026-04-05 to 2026-04-10):** Claude+Gemini dual-model review of 152K LOC found 410 bugs (87 CRITICAL, 97 HIGH, 118 MEDIUM, 82 LOW). All 410 fixed across 46 commits. Audit findings in `data/audit_findings_*.md` (8 files).

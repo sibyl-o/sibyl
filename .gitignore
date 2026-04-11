@@ -42,6 +42,14 @@ data/weather/
 ocaml/data/
 ocaml/models/
 
+# Model training artifacts (not needed for inference/deployment)
+models/*/model_seed_*.json
+models/*/model_seed_*.meta.json
+models/*/catboost_stacker.cbm
+models/*/catboost_stacker.meta.json
+models/*/dirichlet_stacker.json
+models/*/feature_availability.json
+
 # Large binary files
 *.pdf
 .hypothesis/
