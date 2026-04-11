@@ -162,6 +162,19 @@ _FINANCIAL_SCORE_COLS = [
     "piotroski_f",
     "interest_coverage",
 ]
+_CASH_FLOW_COLS = [
+    "date",
+    "operating_cash_flow",
+    "capital_expenditure",
+    "free_cash_flow",
+    "net_income",
+    "depreciation",
+    "stock_compensation",
+    "change_working_capital",
+    "dividends_paid",
+    "share_repurchase",
+    "debt_repayment",
+]
 
 
 class EquityDataStore:
@@ -637,6 +650,29 @@ class EquityDataStore:
             end,
         )
 
+    # ── Cash Flow ─────────────────────────────────────────
+
+    def _cash_flow_path(self, ticker: str) -> Path:
+        return self._dir / "cash_flow" / f"{ticker.upper()}.parquet"
+
+    def save_cash_flow(self, ticker: str, df: pd.DataFrame) -> int:
+        """Save annual cash flow statements, returns total rows."""
+        return self._save_df(self._cash_flow_path(ticker), df)
+
+    def load_cash_flow(
+        self,
+        ticker: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Load cash flow statements."""
+        return self._load_df(
+            self._cash_flow_path(ticker),
+            _CASH_FLOW_COLS,
+            start,
+            end,
+        )
+
     # ── Peers ─────────────────────────────────────────────
 
     def _peers_path(self, ticker: str) -> Path:
@@ -841,6 +877,7 @@ class EquityDataStore:
             "financial_scores": self._financial_score_path,
             "grades": self._grades_path,
             "growth": self._growth_path,
+            "cash_flow": self._cash_flow_path,
             "peers": self._peers_path,
             "dark_pool": self._dark_pool_path,
             "uw_flow": self._uw_flow_path,

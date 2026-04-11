@@ -66,6 +66,7 @@ VALID_SOURCES = frozenset(
         "grades",
         "growth",
         # Tier 3
+        "cash_flow",
         "options",
         "transcripts",
         "congressional",
@@ -328,7 +329,7 @@ class EquityIngestion:
 
             _t0 = _time.monotonic()
             _step = 0
-            _total_steps = 23
+            _total_steps = 24
 
             def _log_progress(name: str) -> None:
                 nonlocal _step
@@ -376,6 +377,8 @@ class EquityIngestion:
             _log_progress("grades")
             counts.update(await self._ingest_growth(ticker_list))
             _log_progress("growth")
+            counts.update(await self._ingest_cash_flow(ticker_list))
+            _log_progress("cash_flow")
             counts.update(await self._ingest_financial_scores(ticker_list))
             _log_progress("financial_scores")
             counts.update(await self._ingest_macro())
@@ -408,6 +411,7 @@ class EquityIngestion:
                 "peers": lambda: self._ingest_peers(ticker_list),
                 "grades": lambda: self._ingest_grades(ticker_list),
                 "growth": lambda: self._ingest_growth(ticker_list),
+                "cash_flow": lambda: self._ingest_cash_flow(ticker_list),
                 "financial_scores": lambda: self._ingest_financial_scores(ticker_list),
                 "macro": lambda: self._ingest_macro(),
                 "dark_pool": lambda: self._ingest_dark_pool(ticker_list),
@@ -1203,6 +1207,38 @@ class EquityIngestion:
             await fetcher.close()
 
         return {"growth": total}
+
+    async def _ingest_cash_flow(
+        self,
+        tickers: list[str],
+    ) -> dict[str, int]:
+        """Fetch cash flow statements from FMP."""
+        from sibyl.domains.equities.data.cashflow_fetcher import CashFlowFetcher
+
+        fetcher = CashFlowFetcher()
+        total = 0
+
+        try:
+            for i, ticker in enumerate(tickers):
+                try:
+                    stmts = await fetcher.fetch(ticker, limit=5)
+                    if stmts:
+                        df = pd.DataFrame(stmts)
+                        total += self._store.save_cash_flow(ticker, df)
+                    logger.info(
+                        "cash_flow [%d/%d] %s: %d records",
+                        i + 1,
+                        len(tickers),
+                        ticker,
+                        len(stmts),
+                    )
+                except Exception:
+                    logger.warning("cash_flow failed for %s", ticker, exc_info=True)
+                await asyncio.sleep(self._fmp_delay)
+        finally:
+            await fetcher.close()
+
+        return {"cash_flow": total}
 
     async def _ingest_financial_scores(
         self,
