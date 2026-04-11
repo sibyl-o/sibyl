@@ -1259,6 +1259,7 @@ class DirectionalStrategy(TradingStrategy):
             model_prob=model_prob,
             confidence=prediction.confidence,
             strategy=self.name,
+            domain=contract_domain or "",
             meta_prob=meta_prob,
             metadata=signal_metadata,
         )

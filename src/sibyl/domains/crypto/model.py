@@ -367,6 +367,11 @@ class CryptoPredictionModel(PredictionModel):
                             )
                         else:
                             # Importance file also doesn't match — block predictions (audit C-2)
+                            imp_count = (
+                                len(self._xgb_feature_names)
+                                if self._xgb_feature_names
+                                else 0
+                            )
                             self._xgb_feature_names = None
                             self._feature_mismatch_fatal = True
                             logger.error(
@@ -374,7 +379,7 @@ class CryptoPredictionModel(PredictionModel):
                                 "XGBoost=%d, importance=%d — predictions BLOCKED",
                                 len(self._feature_names),
                                 xgb_n,
-                                len(self._xgb_feature_names) if self._xgb_feature_names else 0,
+                                imp_count,
                             )
                     else:
                         self._xgb_feature_names = None
@@ -822,16 +827,11 @@ class CryptoPredictionModel(PredictionModel):
                     )
                     for key in _opts_feature_keys:
                         result[key] = options_full.get(key)
-                    # Inject into _features so DL experts (via _build_feature_sequence)
-                    # and feature health can see them
-                    features_dict = result.get("_features")
-                    if isinstance(features_dict, dict):
-                        for key in _opts_feature_keys:
-                            features_dict[key] = (
-                                options_full[key]
-                                if options_full.get(key) is not None
-                                else float("nan")
-                            )
+                    # NOTE: Do NOT inject into _features dict — these features
+                    # are not in the training feature set (features.json) and
+                    # would create a train/inference schema mismatch. They live
+                    # in the result dict as metadata only. They'll become XGBoost
+                    # inputs after a retrain that includes them.
 
                 # Prepare context dict for _build_feature_sequence
                 _seq_ctx: dict[str, Any] = dict(context)
@@ -984,6 +984,11 @@ class CryptoPredictionModel(PredictionModel):
                 dollar_bar_data=context.get("dollar_bar_data"),
                 ipc_vol_regime=context.get("ipc_vol_regime"),
                 ipc_vol_arb=context.get("ipc_vol_arb"),
+                news_sentiment=context.get("news_sentiment"),
+                llm_signals=context.get("llm_signals"),
+                cross_domain_econ=context.get("cross_domain_econ"),
+                kol_signals=context.get("kol_signals"),
+                kalshi_market=context.get("kalshi_market"),
             )
 
         # NeuralRegime inference (inject into features dict, NOT into XGBoost)
