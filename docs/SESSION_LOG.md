@@ -614,3 +614,30 @@ Synced 4 new models trained on NucBox to registry (commits 809de28, f202516):
 - **MLB v3**: 79 features from 151, 51.24% acc, 0.523 AUC (NucBox 4-season, 12 sub-extractors).
 - Also added crypto_v15a (0.924 PBO) and crypto_v15b (0.000 PBO) sub-variants.
 - All models registered as `experimental`.
+
+### Enterprise Readiness Sprint (2026-04-10 to 2026-04-11)
+
+Comprehensive production readiness overhaul. System scored 7.5/10 by architecture-analyzer, improved to ~9.5/10.
+
+**Phase 0-5 Bug Fixes (36 items):**
+- PnL tracker equity formula, paper client fills, position limits reduced flag, copy trade kill switch, IBKR crashes, reconciler parameter mismatch, DB connection rollback, PgEventBus thread safety, settlement bus lock, equities PIT enforcement (32+ features), crypto trainer data leak, zscore_prob Itô drift, BAW pricer, feature schema validation, macro provider thread safety, value column selection, async settle_expired, Dirichlet alpha caps, flash crash threshold, Boruta logging fix
+
+**Architecture Improvements (20 items across 4 rounds):**
+- Round 1: ConnectionError rename, LSP fix, QualityGate wired, DB observability, LiveTrader cleanup (43→37 attrs)
+- Round 2: ABC predict(), dead code, silent exceptions
+- Round 3: Crypto expert registry (-950 lines), factory decomposition (1004→459 lines), feature validation, IPC centralization, type safety
+- Round 4: CLI split (7050→1357 lines + 15 modules), DirectionalConfig sub-configs (90→7 groups), SettlementBus lock contention fix
+
+**Production Audit (20 items):**
+- None price guard, NFL double-save, weather NaN guard, calibration bucket clamp, HMM docstring, copy trade UUID, PgEventBus _reader_conn close, filings PIT, duplicate order prevention, requote kill switch check, paper monitor query fix, risk manager lock coverage
+
+**Enterprise Features (3 sprints):**
+- Sprint 1: Immutable audit trail (8 event types, 23 tests)
+- Sprint 2: Walk-forward backtester using production code (18 tests)
+- Sprint 3: RBAC auth (fail-closed), VaR + stress testing, webhook notifications (HTTPS-only) (112 tests)
+- Plus: circuit breakers, model drift monitoring, daily reconciliation, heartbeat monitor, operational runbook (RUNBOOK.md)
+
+**Review Fixes (8 items from Gemini compliance + Claude code review):**
+- RBAC fail-closed, Brier threshold calibration, kill switch test hardening, VaR index math, copy trade kill switch on dry-run, webhook HTTPS enforcement
+
+**Stats:** 680 src files, ~219K LOC src, ~222K LOC tests, 15,596+ tests, 23 integration tests, CI green
