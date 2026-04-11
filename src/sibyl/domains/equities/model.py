@@ -72,6 +72,10 @@ class EquitiesPredictionModel(PredictionModel):
         self._ensemble_weight: float = (
             ensemble_weight if ensemble_weight is not None else self.DEFAULT_ENSEMBLE_WEIGHT
         )
+        # Phase 2: Deep learning experts
+        self._tft_expert: Any = None
+        self._autoencoder_expert: Any = None
+        self._factor_timing_expert: Any = None
 
     def load(self) -> None:
         """Load XGBoost model artifacts from model_dir.
@@ -189,6 +193,9 @@ class EquitiesPredictionModel(PredictionModel):
             # Looks for sibling dirs named <model_dir>_5d, <model_dir>_63d etc.
             self._load_horizon_ensemble(model_path)
 
+            # Phase 2: Load deep learning experts (optional, fail silently)
+            self._load_dl_experts(model_path)
+
             self._loaded = True
             logger.info(
                 "Loaded equities model from %s (%d features%s)",
@@ -201,6 +208,53 @@ class EquitiesPredictionModel(PredictionModel):
 
         except Exception:
             logger.exception("Failed to load equities model from %s", model_path)
+
+    def _load_dl_experts(self, model_path: Path) -> None:
+        """Load optional deep learning experts (Phase 2 alpha recovery)."""
+        model_dir = model_path.parent
+
+        # TFT expert
+        tft_dir = model_dir / "tft"
+        if (tft_dir / "config.json").exists():
+            try:
+                from sibyl.domains.equities.temporal_fusion import EquitiesTFTModel
+
+                self._tft_expert = EquitiesTFTModel.load(str(tft_dir))
+                logger.info("TFT expert loaded from %s", tft_dir)
+            except Exception:
+                logger.debug("TFT expert load failed", exc_info=True)
+
+        # Conditional autoencoder
+        ae_dir = model_dir / "autoencoder"
+        if (ae_dir / "config.json").exists():
+            try:
+                from sibyl.domains.equities.conditional_autoencoder import (
+                    ConditionalAutoencoder,
+                )
+
+                self._autoencoder_expert = ConditionalAutoencoder.load(str(ae_dir))
+                logger.info("Autoencoder expert loaded from %s", ae_dir)
+            except Exception:
+                logger.debug("Autoencoder expert load failed", exc_info=True)
+
+        # Factor timing (stateless — just config)
+        ft_dir = model_dir / "factor_timing"
+        if (ft_dir / "config.json").exists():
+            try:
+                from sibyl.domains.equities.factor_timing import (
+                    FactorTimingConfig,
+                    FactorTimingModel,
+                )
+
+                import json as _json
+
+                ft_cfg = _json.loads((ft_dir / "config.json").read_text())
+                self._factor_timing_expert = FactorTimingModel(
+                    config=FactorTimingConfig(**ft_cfg)
+                )
+                logger.info("Factor timing expert loaded from %s", ft_dir)
+            except Exception:
+                logger.debug("Factor timing expert load failed", exc_info=True)
 
     def _load_horizon_ensemble(self, model_path: Path) -> None:
         """Try to load multi-horizon ensemble from sibling directories."""

@@ -65,6 +65,12 @@ class EquitiesTrainerConfig:
     use_causal: bool = False  # PC algorithm post-Boruta pruning
     expanding_window: bool = False  # expanding vs fixed training window
     multi_horizon: bool = False  # train 63d+126d+252d ensemble
+
+    # Deep learning expert toggles (Phase 2 alpha recovery plan)
+    use_tft: bool = False           # Temporal Fusion Transformer expert
+    use_autoencoder: bool = False   # Conditional autoencoder (Gu-Kelly-Xiu 2021)
+    use_factor_timing: bool = False # Factor timing macro overlay
+
     n_estimators: int = 500
     early_stopping_rounds: int = 50
     xgb_params: dict[str, Any] = field(
@@ -468,6 +474,9 @@ class EquitiesModelTrainer:
                 len(feature_names),
                 self.output_dir,
             )
+
+        # Phase 2: Train optional deep learning experts
+        self._train_dl_experts(X_train, y_train, feature_names)
 
         return metrics
 
@@ -1514,7 +1523,95 @@ class EquitiesModelTrainer:
             ic_result.n_periods,
         )
 
+        # Phase 2: Train optional deep learning experts
+        self._train_dl_experts(X_train, y_train, feature_names)
+
         return metrics
+
+    def _train_dl_experts(
+        self,
+        X_train: Any,
+        y_train: Any,
+        feature_names: list[str],
+    ) -> None:
+        """Train optional deep learning experts after main model.
+
+        Each expert is independent — failures don't affect the main model.
+        Following crypto domain pattern (crypto/trainer.py lines 1274-1368).
+        """
+        from sibyl.log_config import log_timing
+
+        cfg = self.config
+
+        if cfg.use_tft:
+            with log_timing(logger, "dl_expert_tft"):
+                try:
+                    from sibyl.domains.equities.temporal_fusion import (
+                        EquitiesTFTConfig,
+                        EquitiesTFTModel,
+                    )
+
+                    tft = EquitiesTFTModel(config=EquitiesTFTConfig(lookback=60))
+                    # TFT needs temporal sequences — build from feature matrix
+                    # For now, use feature matrix directly (seq_len=1, temporal_dim=n_features)
+                    import numpy as np
+
+                    X_arr = np.asarray(X_train, dtype=np.float32)
+                    y_arr = np.asarray(y_train, dtype=np.float32)
+                    # Reshape: (N, 1, F) for single-step temporal
+                    static = np.zeros((len(X_arr), 1), dtype=np.float32)
+                    temporal = X_arr.reshape(len(X_arr), 1, -1)
+                    labels = (y_arr > 0.5).astype(int) if y_arr.max() <= 1.0 else y_arr.astype(int)
+                    tft.fit(static, temporal, labels)
+                    tft_dir = str(self.output_dir / "tft")
+                    tft.save(tft_dir)
+                    logger.info("TFT expert saved to %s", tft_dir)
+                except ImportError:
+                    logger.warning("TFT requires torch")
+                except Exception:
+                    logger.warning("TFT training failed", exc_info=True)
+
+        if cfg.use_autoencoder:
+            with log_timing(logger, "dl_expert_autoencoder"):
+                try:
+                    from sibyl.domains.equities.conditional_autoencoder import (
+                        ConditionalAutoencoder,
+                        ConditionalAEConfig,
+                    )
+
+                    ae = ConditionalAutoencoder(config=ConditionalAEConfig(n_factors=5))
+                    import numpy as np
+
+                    X_arr = np.asarray(X_train, dtype=np.float32)
+                    y_arr = np.asarray(y_train, dtype=np.float32)
+                    # Reshape: (T=1, N, P) — single time step with all samples
+                    chars = X_arr.reshape(1, *X_arr.shape)
+                    rets = y_arr.reshape(1, -1)
+                    ae.fit(chars, rets)
+                    ae_dir = str(self.output_dir / "autoencoder")
+                    ae.save(ae_dir)
+                    logger.info("Autoencoder expert saved to %s", ae_dir)
+                except ImportError:
+                    logger.warning("Autoencoder requires torch")
+                except Exception:
+                    logger.warning("Autoencoder training failed", exc_info=True)
+
+        if cfg.use_factor_timing:
+            with log_timing(logger, "dl_expert_factor_timing"):
+                try:
+                    import json as _json
+                    from pathlib import Path
+
+                    ft_dir = Path(str(self.output_dir)) / "factor_timing"
+                    ft_dir.mkdir(parents=True, exist_ok=True)
+                    ft_config = {
+                        "factors": ["value", "momentum", "quality", "size", "low_vol"],
+                        "lookback": 252,
+                    }
+                    (ft_dir / "config.json").write_text(_json.dumps(ft_config, indent=2))
+                    logger.info("Factor timing config saved to %s", ft_dir)
+                except Exception:
+                    logger.warning("Factor timing setup failed", exc_info=True)
 
     def _fit_venn_abers(
         self,
