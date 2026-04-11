@@ -124,23 +124,24 @@ class OptionsOrderProxy:
                 responded_at=now,
             )
 
+        if not req.legs:
+            return OrderResponse(
+                request_id=req.request_id,
+                status="rejected",
+                order_id="",
+                fill_price_cents=0,
+                filled_quantity=0,
+                error_message="No legs in order request",
+                responded_at=now,
+            )
+
         try:
             client = await self._ensure_client()
 
             if len(req.legs) > 1:
                 return await self._execute_multileg(client, req, now)
-            elif len(req.legs) == 1:
-                return await self._execute_single(client, req, now)
             else:
-                return OrderResponse(
-                    request_id=req.request_id,
-                    status="rejected",
-                    order_id="",
-                    fill_price_cents=0,
-                    filled_quantity=0,
-                    error_message="No legs in order request",
-                    responded_at=now,
-                )
+                return await self._execute_single(client, req, now)
         except Exception as exc:
             logger.error("Order execution failed: %s", exc, exc_info=True)
             return OrderResponse(

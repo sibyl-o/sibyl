@@ -1,0 +1,136 @@
+"""Deployment config validation tests.
+
+Validates that all config files used for production/paper deployment
+parse correctly and reference valid model paths, tickers, and settings.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+
+@pytest.mark.integration
+class TestPaperEquitiesConfig:
+    """Validate configs/paper_equities.toml."""
+
+    def test_toml_loads(self):
+        import tomllib
+        path = Path("configs/paper_equities.toml")
+        assert path.exists(), f"Config not found: {path}"
+        with open(path, "rb") as f:
+            config = tomllib.load(f)
+        assert config["paper_mode"] is True
+
+    def test_model_dir_exists(self):
+        import tomllib
+        with open("configs/paper_equities.toml", "rb") as f:
+            config = tomllib.load(f)
+        model_dir = config["domains"]["equities"]["model_dir"]
+        assert model_dir != "", "model_dir must not be empty"
+        assert Path(model_dir).exists(), f"Model dir not found: {model_dir}"
+
+    def test_model_has_artifacts(self):
+        import tomllib
+        with open("configs/paper_equities.toml", "rb") as f:
+            config = tomllib.load(f)
+        model_dir = Path(config["domains"]["equities"]["model_dir"])
+        assert (model_dir / "model.json").exists(), "model.json missing"
+        assert (model_dir / "feature_names.json").exists(), "feature_names.json missing"
+        assert (model_dir / "metadata.json").exists(), "metadata.json missing"
+
+    def test_contract_ids_valid(self):
+        import tomllib
+        with open("configs/paper_equities.toml", "rb") as f:
+            config = tomllib.load(f)
+        tickers = config["trader"]["contract_ids"]
+        assert len(tickers) >= 10, f"Expected >= 10 tickers, got {len(tickers)}"
+        for t in tickers:
+            assert isinstance(t, str)
+            assert len(t) >= 1
+
+    def test_risk_config(self):
+        import tomllib
+        with open("configs/paper_equities.toml", "rb") as f:
+            config = tomllib.load(f)
+        risk = config["risk"]
+        assert risk["bankroll_cents"] > 0
+        assert 0 < risk["max_daily_loss_pct"] <= 0.10
+        assert 0 < risk["max_drawdown_pct"] <= 0.50
+        assert risk["enforce_kill_switch"] is True
+
+
+@pytest.mark.integration
+class TestPaperEquitiesAlpacaConfig:
+    """Validate configs/paper_equities_alpaca.toml."""
+
+    def test_toml_loads(self):
+        import tomllib
+        path = Path("configs/paper_equities_alpaca.toml")
+        assert path.exists()
+        with open(path, "rb") as f:
+            config = tomllib.load(f)
+        assert config["paper_mode"] is True
+
+    def test_model_dir_set(self):
+        import tomllib
+        with open("configs/paper_equities_alpaca.toml", "rb") as f:
+            config = tomllib.load(f)
+        model_dir = config["domains"]["equities"]["model_dir"]
+        assert model_dir != "", "model_dir must be set (was empty before fix)"
+
+
+@pytest.mark.integration
+class TestModelRegistry:
+    """Validate model registry state."""
+
+    def test_v5b_registered_production(self):
+        path = Path("models/registry.json")
+        assert path.exists()
+        with open(path) as f:
+            registry = json.load(f)
+        assert "equities_v5b" in registry
+        assert registry["equities_v5b"]["status"] == "production"
+
+    def test_v5a_registered(self):
+        path = Path("models/registry.json")
+        with open(path) as f:
+            registry = json.load(f)
+        assert "equities_v5a" in registry
+
+    def test_v5b_has_model_files(self):
+        model_dir = Path("models/equities_v5b")
+        assert model_dir.exists()
+        assert (model_dir / "model.json").exists()
+        assert (model_dir / "feature_names.json").exists()
+        assert (model_dir / "metadata.json").exists()
+
+
+@pytest.mark.integration
+class TestDeployConfig:
+    """Validate deploy/config.paper-equities.toml."""
+
+    def test_deploy_toml_loads(self):
+        import tomllib
+        path = Path("deploy/config.paper-equities.toml")
+        assert path.exists()
+        with open(path, "rb") as f:
+            config = tomllib.load(f)
+        assert config["paper_mode"] is True
+
+    def test_deploy_has_contract_ids(self):
+        import tomllib
+        with open("deploy/config.paper-equities.toml", "rb") as f:
+            config = tomllib.load(f)
+        tickers = config["trader"]["contract_ids"]
+        assert len(tickers) >= 10
+
+    def test_systemd_units_exist(self):
+        units = [
+            "deploy/systemd/sibyl-equities-paper.service",
+            "deploy/systemd/sibyl-ingest-equities.service",
+            "deploy/systemd/sibyl-ingest-equities.timer",
+            "deploy/systemd/sibyl-options-proxy.service",
+        ]
+        for unit in units:
+            assert Path(unit).exists(), f"Missing systemd unit: {unit}"
