@@ -477,7 +477,7 @@ class TestExtendedHours:
             price_cents=15000,
             quantity=1,
         )
-        result = await client.place_order(order, extended_hours=True)
+        result = await client.place_order_extended_hours(order)
 
         # Verify the order request passed to SDK has EXTENDED session
         call_args = mock_sdk.place_order.call_args

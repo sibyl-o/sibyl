@@ -204,17 +204,27 @@ class PublicClient(MarketClient):
     # MarketClient ABC — 9 abstract methods
     # ==================================================================
 
-    async def place_order(self, order: Order, *, extended_hours: bool = False) -> Order:
-        """Submit a limit order to Public.com.
+    async def place_order(self, order: Order) -> Order:
+        """Submit a limit order to Public.com (regular hours).
 
         Generates a UUID4 for the SDK's deduplication key. The order placement
         is asynchronous on Public.com — the returned order starts as PENDING.
 
-        Args:
-            order: Sibyl Order to place.
-            extended_hours: If True, place in EXTENDED session (pre-market
-                4:00 AM and after-hours until 8:00 PM ET).
+        For extended hours (pre-market / after-hours), use
+        ``place_order_extended_hours()`` instead.
         """
+        return await self._place_order_impl(order, extended_hours=False)
+
+    async def place_order_extended_hours(self, order: Order) -> Order:
+        """Submit a limit order in EXTENDED session (pre-market 4 AM, after-hours 8 PM ET).
+
+        Same as ``place_order()`` but targets the extended trading session.
+        Only supported for equities on Public.com.
+        """
+        return await self._place_order_impl(order, extended_hours=True)
+
+    async def _place_order_impl(self, order: Order, *, extended_hours: bool) -> Order:
+        """Internal: submit order with session selection."""
         sdk = await self._client()
         order_request = build_order_request(order, extended_hours=extended_hours)
         new_order = await self._call_sdk(sdk.place_order(order_request))
