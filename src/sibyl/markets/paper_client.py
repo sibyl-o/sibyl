@@ -447,6 +447,14 @@ class PaperMarketClient(MarketClient):
         if order.side == Side.YES:
             fill_price = market.best_ask_cents
             can_fill = order.price_cents >= fill_price
+        elif order.side == Side.BUY:
+            # Equity/spot BUY: fill at the ask price
+            fill_price = market.best_ask_cents
+            can_fill = order.price_cents >= fill_price
+        elif order.side == Side.SELL:
+            # Equity/spot SELL: fill at the bid price
+            fill_price = market.best_bid_cents
+            can_fill = order.price_cents <= fill_price
         else:
             # NO buy: need to pay (100 - best_bid) to take the other side
             fill_price = 100 - market.best_bid_cents

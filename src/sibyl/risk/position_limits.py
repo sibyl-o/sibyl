@@ -432,6 +432,7 @@ class PositionLimitChecker:
         Prevents building correlated exposure across many contracts
         with the same settlement date (e.g., 10 "BTC above $X" for same day).
         """
+        original_qty = signal.quantity
         max_same = self.config.max_same_expiry_contracts
         if max_same <= 0:
             return LimitCheckResult(approved=True, signal=signal, original_quantity=signal.quantity)
@@ -484,8 +485,8 @@ class PositionLimitChecker:
         return LimitCheckResult(
             approved=True,
             signal=signal,
-            original_quantity=signal.quantity,
-            reduced=signal.quantity != signal.quantity,
+            original_quantity=original_qty,
+            reduced=signal.quantity != original_qty,
             layer="expiry_concentration",
         )
 

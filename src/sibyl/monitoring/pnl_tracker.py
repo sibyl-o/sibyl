@@ -141,20 +141,28 @@ class PnLTracker:
         # Closing fill (opposite side) — FIFO matching
         remaining = quantity
 
+        # Determine if this is equity/spot (BUY/SELL) vs prediction market (YES/NO)
+        is_equity = pos.side in (Side.BUY, Side.SELL)
+
         # First, match against existing FIFO queue
         while remaining > 0 and pos.fills_fifo:
             entry_price, entry_qty = pos.fills_fifo[0]
 
             matched = min(remaining, entry_qty)
 
-            # Closing via opposite-side fill on a binary contract:
-            # YES + NO = 100¢ always.  Buying the opposite side at
-            # `price_cents` means our held side is worth (100 - price_cents).
-            # E.g. held YES@20¢, buy NO@86¢ → YES now worth 14¢, loss = -6¢.
-            exit_price = 100 - price_cents
+            if is_equity:
+                # Equity/spot: exit price IS the fill price directly.
+                # BUY@180, SELL@185 → P&L = (185 - 180) * qty
+                exit_price = price_cents
+            else:
+                # Prediction market: YES + NO = 100¢ always.
+                # Buying the opposite side at `price_cents` means our
+                # held side is worth (100 - price_cents).
+                # E.g. held YES@20¢, buy NO@86¢ → YES now worth 14¢.
+                exit_price = 100 - price_cents
             pnl = (exit_price - entry_price) * matched
             self._realized_pnl_cents += pnl
-            self._cash_cents += exit_price * matched  # Proceeds = current value of held side
+            self._cash_cents += exit_price * matched  # Proceeds from closing
 
             self._trade_count += 1
             if pnl > 0:

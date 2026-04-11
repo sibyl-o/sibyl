@@ -214,21 +214,8 @@ class IBKRClient(MarketClient):
         await self._gateway.ensure_connected()
         self._order_strategies[order.order_id] = order.strategy
 
-        # Item 5.8: Capture decision price (mid at order creation time)
-        decision_price = self._decision_prices.get(order.contract_id, 0)
-        if order.metadata is None:  # type: ignore[attr-defined]
-            order = Order(
-                order_id=order.order_id,
-                contract_id=order.contract_id,
-                side=order.side,
-                price_cents=order.price_cents,
-                quantity=order.quantity,
-                status=order.status,
-                strategy=order.strategy,
-                metadata={"decision_price_cents": decision_price},  # type: ignore[call-arg]
-            )
-        else:
-            order.metadata["decision_price_cents"] = decision_price  # type: ignore[attr-defined]
+        # Item 5.8: Decision price tracking moved to LiveTrader signal metadata.
+        # Order dataclass has no metadata field — removed to prevent AttributeError.
 
         side = order.side
         contract_id = order.contract_id
@@ -354,7 +341,7 @@ class IBKRClient(MarketClient):
         result = []
         for pos in positions:
             contract_id = pos.contract.symbol
-            is_fx = getattr(pos.contract, "exchange", "") == "FORECASTX"
+            is_fx = getattr(pos.contract, "exchange", "") == "FORECASTEX"
             result.append(
                 parse_position_data(
                     contract_id=contract_id,

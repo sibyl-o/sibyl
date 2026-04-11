@@ -90,7 +90,7 @@ class TestReconAutoFix:
             timeout=0.1,
         )
 
-        reconciler.run.assert_called_with(auto_fix=True, max_fix_quantity=2)
+        reconciler.run.assert_called_with(auto_fix=True)
 
 
 class TestReconEscalation:

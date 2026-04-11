@@ -1070,7 +1070,6 @@ class LiveTrader:
                     )
                     report = await self._reconciler.run(
                         auto_fix=auto_fix,
-                        max_fix_quantity=max_fix_qty,
                     )
                     logger.info(
                         "Reconciliation: %s (%d discrepancies)",

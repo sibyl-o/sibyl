@@ -106,7 +106,7 @@ class CopyTradeExecutor:
             self._daily_pnl_reset_day = today
             self._kill_switch_active = False
 
-        if abs(self._daily_pnl_cents) >= self.config.max_daily_loss_cents:
+        if self._daily_pnl_cents <= -self.config.max_daily_loss_cents:
             if not self._kill_switch_active:
                 logger.warning(
                     "Kill switch triggered: daily PnL %d cents exceeds limit %d",

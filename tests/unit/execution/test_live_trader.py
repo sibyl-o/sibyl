@@ -386,7 +386,7 @@ class TestReconciliation:
         except asyncio.CancelledError:
             pass
 
-        reconciler.run.assert_called_with(auto_fix=False, max_fix_quantity=1)
+        reconciler.run.assert_called_with(auto_fix=False)
 
     async def test_fallback_without_reconciler(self):
         """Without reconciler, falls back to basic position/balance check."""
