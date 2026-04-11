@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import date, timedelta
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ class OptionsFlowFetcher:
         secret_key: str = "",
         *,
         paper: bool = True,
-        client: object | None = None,
+        client: Any | None = None,
     ) -> None:
         self._api_key = api_key or os.environ.get("ALPACA_API_KEY", "")
         self._secret_key = secret_key or os.environ.get("ALPACA_SECRET_KEY", "")

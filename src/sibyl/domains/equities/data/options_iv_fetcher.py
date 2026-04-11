@@ -23,6 +23,7 @@ import logging
 import os
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -64,7 +65,7 @@ class OptionsIVFetcher:
         *,
         paper: bool = True,
         cache_dir: str = "data/equities/options_iv",
-        client: object | None = None,
+        client: Any | None = None,
     ) -> None:
         self._api_key = api_key or os.environ.get("ALPACA_API_KEY", "")
         self._secret_key = secret_key or os.environ.get("ALPACA_SECRET_KEY", "")
