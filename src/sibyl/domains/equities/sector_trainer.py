@@ -315,7 +315,7 @@ class SectorETFTrainer:
         try:
             from sibyl.domains.shared.macro_provider import MacroDataProvider
 
-            macro_provider = MacroDataProvider(data_dir="data/crypto")
+            macro_provider = MacroDataProvider(data_dir="data/equities")  # was data/crypto
             fred_macro = macro_provider.load() or None
         except Exception:
             logger.debug("FRED macro data unavailable", exc_info=True)

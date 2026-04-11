@@ -2835,7 +2835,7 @@ class EquitiesFeatureExtractor:
             # Accrual persistence: autocorrelation of accruals proxy
             accrual_vals = []
             for row in fundamentals_history:
-                fcf_y = row.get("fcf_per_share") or row.get("fcf_yield")  # C2 compat
+                fcf_y = row.get("fcf_yield") or row.get("fcf_per_share")  # prefer ratio over dollars
                 roe_y = row.get("roe")
                 if fcf_y is not None and roe_y is not None:
                     try:

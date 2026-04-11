@@ -344,16 +344,16 @@ class EquitiesModelTrainer:
                 )
                 causal_features = causal_result.causal_features
                 if causal_features and len(causal_features) >= 5:
+                    n_before = len(feature_names)
                     feature_names = list(causal_features)
-                    X_train = X_train[list(feature_names)]
-                    X_val_es = X_val_es[list(feature_names)]
-                    X_test = X_test[list(feature_names)]
-                    if X_val_cal is not None:
-                        X_val_cal = X_val_cal[list(feature_names)]
+                    X_train = X_train[feature_names]
+                    X_val_es = X_val_es[feature_names]
+                    X_test = X_test[feature_names]
+                    X_val_cal = X_val_cal[feature_names]
                     logger.info(
                         "Causal selection: %d → %d features",
+                        n_before,
                         len(feature_names),
-                        len(causal_features),
                     )
                 else:
                     logger.info("Causal selection returned < 5 features, keeping Boruta set")

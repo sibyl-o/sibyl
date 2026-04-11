@@ -69,6 +69,10 @@ class EquitiesDomainPlugin(DomainPlugin):
         if not ticker:
             return ctx
 
+        # Inject as_of from metadata for backtesting point-in-time semantics
+        if "as_of" in metadata.extra:
+            ctx["as_of"] = metadata.extra["as_of"]
+
         data_dir = self._config.get("data_dir", "data/equities")
 
         try:
