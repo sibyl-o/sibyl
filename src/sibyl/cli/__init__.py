@@ -100,7 +100,7 @@ console = Console()
 
 # Valid option values for CLI validation
 VALID_DOMAINS = ("nfl", "crypto", "economics", "mlb", "nhl", "weather", "equities")
-VALID_EXCHANGES = ("kalshi", "polymarket", "alpaca", "kraken", "ibkr", "paper")
+VALID_EXCHANGES = ("kalshi", "polymarket", "alpaca", "kraken", "ibkr", "public", "paper")
 VALID_STRATEGIES = (
     "directional",
     "market_maker",

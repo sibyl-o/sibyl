@@ -1,0 +1,12 @@
+[project]
+name = "mcp-public"
+version = "0.1.0"
+description = "MCP server for Public.com brokerage — portfolio, quotes, options, preflight"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp[cli]>=1.0.0",
+    "publicdotcom-py>=0.1.10",
+]
+
+[project.scripts]
+mcp-public = "server:main"
