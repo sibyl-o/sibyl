@@ -1376,7 +1376,7 @@ def _wire_execution_alpha(trader: LiveTrader, config: SibylConfig) -> None:
     Handles: ExecutionMLSelector, ExecutionTimingAnalyzer,
     MakerTakerOptimizer, FillProbabilityModel, HawkesEstimator.
     """
-    # Execution ML selector (opt-in -- learned order type prediction)
+    # Execution ML selector (opt-in \u2014 learned order type prediction)
     if config.execution_ml.enabled and config.execution_ml.model_path:
         try:
             from sibyl.execution.execution_ml import ExecutionMLSelector
@@ -1391,13 +1391,13 @@ def _wire_execution_alpha(trader: LiveTrader, config: SibylConfig) -> None:
                 )
             else:
                 logger.info(
-                    "Execution ML model not found at %s -- selector inactive",
+                    "Execution ML model not found at %s \u2014 selector inactive",
                     ml_path,
                 )
         except Exception:
             logger.warning("Failed to load execution ML selector", exc_info=True)
 
-    # Execution timing analyzer (opt-in -- defer to liquid windows)
+    # Execution timing analyzer (opt-in \u2014 defer to liquid windows)
     if config.execution_timing.enabled:
         try:
             from sibyl.execution.execution_timing import ExecutionTimingAnalyzer
@@ -1414,7 +1414,7 @@ def _wire_execution_alpha(trader: LiveTrader, config: SibylConfig) -> None:
         except Exception:
             logger.warning("Failed to create execution timing analyzer", exc_info=True)
 
-    # Maker/taker optimizer (opt-in -- limit vs market order selection)
+    # Maker/taker optimizer (opt-in \u2014 limit vs market order selection)
     if config.maker_taker.enabled:
         try:
             from sibyl.execution.maker_taker import MakerTakerOptimizer
@@ -1431,17 +1431,17 @@ def _wire_execution_alpha(trader: LiveTrader, config: SibylConfig) -> None:
         except Exception:
             logger.warning("Failed to create maker/taker optimizer", exc_info=True)
 
-    # Fill probability model (paired with maker/taker -- provides dynamic fill_prob)
+    # Fill probability model (paired with maker/taker \u2014 provides dynamic fill_prob)
     if config.maker_taker.enabled:
         try:
             from sibyl.execution.fill_probability import FillProbabilityModel
 
             trader._execution_alpha.fill_probability_model = FillProbabilityModel()
-            logger.info("Fill probability model initialized (untrained -- uses default 0.5)")
+            logger.info("Fill probability model initialized (untrained \u2014 uses default 0.5)")
         except Exception:
             logger.debug("FillProbabilityModel not available", exc_info=True)
 
-    # Hawkes self-exciting point process (opt-in -- order flow intensity)
+    # Hawkes self-exciting point process (opt-in \u2014 order flow intensity)
     if config.hawkes.enabled:
         try:
             from sibyl.execution.hawkes_process import HawkesEstimator, HawkesParams
@@ -1519,7 +1519,7 @@ def _wire_optional_modules(
                     ppo_tuner.load(ppo_cfg.model_path)
                     logger.info("PPO tuner model loaded from %s", ppo_cfg.model_path)
                 except FileNotFoundError:
-                    logger.info("No PPO model at %s -- tuner inactive", ppo_cfg.model_path)
+                    logger.info("No PPO model at %s \u2014 tuner inactive", ppo_cfg.model_path)
             trader._ppo_tuner = ppo_tuner
         except ImportError:
             logger.warning("PPO tuner enabled but stable-baselines3 not installed")
@@ -1549,7 +1549,7 @@ def _wire_optional_modules(
     # Execution alpha modules (ML selector, timing, maker/taker, fill prob, hawkes)
     _wire_execution_alpha(trader, config)
 
-    # DXBridge IPC (opt-in -- OCaml derivatives engine)
+    # DXBridge IPC (opt-in \u2014 OCaml derivatives engine)
     if config.dx_bridge.enabled:
         try:
             from sibyl.ipc.bridge import DXBridge
@@ -1806,7 +1806,7 @@ def create_live_trader(
             config.risk.drawdown_kelly_min_scale,
         )
 
-    # Online feature selection (informational only -- subscribes to settlement bus)
+    # Online feature selection (informational only \u2014 subscribes to settlement bus)
     online_selector = None
     online_feature_selection_enabled = False
     for dname in domain_names:
@@ -1988,106 +1988,9 @@ def create_live_trader(
                     pass  # No event loop — prices update on first poll
 
     # Load PnL checkpoint and signal registry if available
-    signal_registry: dict[str, dict] = {}
-    if trader_config.checkpoint_path:
-        try:
-            pnl_tracker = PnLTracker.from_checkpoint(trader_config.checkpoint_path)
-            logger.info("Loaded PnL checkpoint from %s", trader_config.checkpoint_path)
-
-            # Restore KillSwitch state from checkpoint (prevents the killer
-            # bug where peak equity resets to bankroll on crash-restart,
-            # effectively doubling permissible daily loss)
-            aux = pnl_tracker.auxiliary_state
-            if aux.get("kill_switch"):
-                risk_mgr.kill_switch.restore_state(aux["kill_switch"])
-                logger.info(
-                    "Restored kill switch state: triggered=%s, peak=$%.2f",
-                    aux["kill_switch"].get("triggered", False),
-                    aux["kill_switch"].get("peak_equity_cents", 0) / 100,
-                )
-
-            # Restore DrawdownMonitor state (peak equity, max drawdown)
-            if aux.get("drawdown"):
-                drawdown_monitor.restore_state(aux["drawdown"])
-                logger.info(
-                    "Restored drawdown monitor: peak=$%.2f, max_dd=%.1f%%",
-                    aux["drawdown"].get("peak_equity_cents", 0) / 100,
-                    aux["drawdown"].get("max_drawdown_pct", 0) * 100,
-                )
-
-            # Restore tracked orders from checkpoint
-            if aux.get("tracked_orders"):
-                n = executor.restore_tracked_orders(aux["tracked_orders"])
-                if n:
-                    logger.info("Restored %d tracked orders from checkpoint", n)
-
-            # Merge checkpointed position IDs into the active contract list
-            # so they continue to receive price updates and exit checks
-            position_ids = pnl_tracker.open_position_ids
-            current_set = set(trader_config.contract_ids)
-            missing = position_ids - current_set
-            if missing:
-                trader_config.contract_ids = trader_config.contract_ids + sorted(missing)
-                logger.info(
-                    "Added %d checkpoint position contracts to active list",
-                    len(missing),
-                )
-                # Register restored contracts with paper client
-                if paper:
-                    from sibyl.markets.paper_client import PaperMarketClient
-
-                    if isinstance(client, PaperMarketClient):
-                        for cid in missing:
-                            client.register_contract(cid, mid_price_cents=50)
-
-            # Restore position state into paper client so strategy sees
-            # existing holdings (prevents duplicate signals after restart)
-            if paper:
-                from sibyl.markets.paper_client import PaperMarketClient
-
-                if isinstance(client, PaperMarketClient):
-                    restored_count = 0
-                    for cid, pos_state in pnl_tracker._positions.items():
-                        if pos_state.quantity <= 0:
-                            continue
-                        # Compute weighted average entry price from FIFO
-                        total_cost = sum(p * q for p, q in pos_state.fills_fifo)
-                        total_qty = sum(q for _, q in pos_state.fills_fifo)
-                        avg_entry = total_cost // total_qty if total_qty > 0 else 0
-                        # Set position in paper client
-                        client._positions[cid] = Position(
-                            contract_id=cid,
-                            side=pos_state.side,
-                            quantity=pos_state.quantity,
-                            avg_entry_cents=avg_entry,
-                        )
-                        restored_count += 1
-                    if restored_count:
-                        # Sync paper balance to PnL tracker's cash (the
-                        # authoritative source after checkpoint restore)
-                        client._balance_cents = pnl_tracker._cash_cents
-                        logger.info(
-                            "Restored %d positions to paper client (balance: %d¢)",
-                            restored_count,
-                            client._balance_cents,
-                        )
-        except FileNotFoundError:
-            logger.info("No checkpoint at %s, starting fresh", trader_config.checkpoint_path)
-
-        # Load signal registry for settlement pairing
-        import json
-
-        reg_path = Path(trader_config.checkpoint_path).parent / "signal_registry.json"
-        if reg_path.is_file():
-            try:
-                signal_registry = json.loads(reg_path.read_text())
-                logger.info(
-                    "Loaded signal registry (%d entries) from %s",
-                    len(signal_registry),
-                    reg_path,
-                )
-            except Exception:
-                logger.warning("Failed to load signal registry", exc_info=True)
+    pnl_tracker, signal_registry = _restore_checkpoint(
+        trader_config, pnl_tracker, drawdown_monitor, risk_mgr, executor, client, paper
+    )
 
     # Price history tracker (shared infrastructure for mean-reversion, VPIN, etc.)
     from sibyl.execution.price_history import PriceHistoryTracker
@@ -2112,177 +2015,20 @@ def create_live_trader(
         vpin_estimator=vpin_estimator,
     )
 
-    # Wire SibylConfig for SIGUSR1 hot-reload (config_path set by CLI)
-    trader._sibyl_config = config
-
-    if strategy_selector is not None:
-        trader._strategy_selector = strategy_selector
-
-    if dd_predictor is not None:
-        trader._drawdown_predictor = dd_predictor
-
-    if contract_refresher is not None:
-        trader._contract_refresher = contract_refresher
-
-    # PPO strategy tuner (opt-in)
-    if config.ppo_tuner.enabled:
-        try:
-            from sibyl.trading.ppo_tuner import PPOStrategyTuner
-            from sibyl.trading.ppo_tuner import PPOTunerConfig as _PPOCfg
-
-            dir_config = _find_directional_config(strat)
-            ppo_cfg = _PPOCfg(
-                enabled=True,
-                update_every_n_cycles=config.ppo_tuner.update_every_n_cycles,
-                min_edge_floor=config.ppo_tuner.min_edge_floor,
-                min_edge_ceiling=config.ppo_tuner.min_edge_ceiling,
-                kelly_cap_floor=config.ppo_tuner.kelly_cap_floor,
-                kelly_cap_ceiling=config.ppo_tuner.kelly_cap_ceiling,
-                edge_step_cents=config.ppo_tuner.edge_step_cents,
-                kelly_step=config.ppo_tuner.kelly_step,
-                model_path=config.ppo_tuner.model_path,
-                sharpe_window_hours=config.ppo_tuner.sharpe_window_hours,
-            )
-            ppo_tuner = PPOStrategyTuner(config=ppo_cfg, strategy_config=dir_config)
-            if ppo_cfg.model_path:
-                try:
-                    ppo_tuner.load(ppo_cfg.model_path)
-                    logger.info("PPO tuner model loaded from %s", ppo_cfg.model_path)
-                except FileNotFoundError:
-                    logger.info("No PPO model at %s — tuner inactive", ppo_cfg.model_path)
-            trader._ppo_tuner = ppo_tuner
-        except ImportError:
-            logger.warning("PPO tuner enabled but stable-baselines3 not installed")
-        except Exception:
-            logger.warning("Failed to create PPO tuner", exc_info=True)
-
-    # Execution quality retrain trigger (subscribes to settlement bus)
-    if config.execution_quality.enabled:
-        try:
-            from sibyl.learning.refit_trigger import ExecutionQualityRefitTrigger
-
-            eq_trigger = ExecutionQualityRefitTrigger(
-                domain=domain_names[0],
-                model_name="execution_quality",
-                min_trades=config.execution_quality.min_trades,
-                edge_capture_threshold=config.execution_quality.edge_capture_threshold,
-            )
-            settlement_bus.subscribe(eq_trigger)
-            logger.info(
-                "Execution quality trigger subscribed (min_trades=%d, threshold=%.2f)",
-                config.execution_quality.min_trades,
-                config.execution_quality.edge_capture_threshold,
-            )
-        except Exception:
-            logger.warning("Failed to create execution quality trigger", exc_info=True)
-
-    # Execution ML selector (opt-in — learned order type prediction)
-    if config.execution_ml.enabled and config.execution_ml.model_path:
-        try:
-            from sibyl.execution.execution_ml import ExecutionMLSelector
-
-            ml_path = Path(config.execution_ml.model_path)
-            if ml_path.is_file():
-                trader._execution_alpha.execution_ml = ExecutionMLSelector.load(str(ml_path))
-                logger.info(
-                    "Execution ML selector loaded (fitted=%s) from %s",
-                    trader._execution_alpha.execution_ml.is_fitted,
-                    ml_path,
-                )
-            else:
-                logger.info(
-                    "Execution ML model not found at %s — selector inactive",
-                    ml_path,
-                )
-        except Exception:
-            logger.warning("Failed to load execution ML selector", exc_info=True)
-
-    # Execution timing analyzer (opt-in — defer to liquid windows)
-    if config.execution_timing.enabled:
-        try:
-            from sibyl.execution.execution_timing import ExecutionTimingAnalyzer
-
-            trader._execution_alpha.timing_analyzer = ExecutionTimingAnalyzer(
-                max_deferral_hours=config.execution_timing.max_deferral_hours,
-                liquidity_threshold=config.execution_timing.liquidity_threshold,
-            )
-            logger.info(
-                "Execution timing analyzer enabled (max_deferral=%dh, liq_threshold=%.2f)",
-                config.execution_timing.max_deferral_hours,
-                config.execution_timing.liquidity_threshold,
-            )
-        except Exception:
-            logger.warning("Failed to create execution timing analyzer", exc_info=True)
-
-    # Maker/taker optimizer (opt-in — limit vs market order selection)
-    if config.maker_taker.enabled:
-        try:
-            from sibyl.execution.maker_taker import MakerTakerOptimizer
-
-            trader._execution_alpha.maker_taker_optimizer = MakerTakerOptimizer(
-                fee_cents=config.maker_taker.fee_cents,
-                expected_queue_hours=config.maker_taker.expected_queue_hours,
-            )
-            logger.info(
-                "Maker/taker optimizer enabled (fee=%.1f¢, queue=%.1fh)",
-                config.maker_taker.fee_cents,
-                config.maker_taker.expected_queue_hours,
-            )
-        except Exception:
-            logger.warning("Failed to create maker/taker optimizer", exc_info=True)
-
-    # Fill probability model (paired with maker/taker — provides dynamic fill_prob)
-    if config.maker_taker.enabled:
-        try:
-            from sibyl.execution.fill_probability import FillProbabilityModel
-
-            trader._execution_alpha.fill_probability_model = FillProbabilityModel()
-            logger.info("Fill probability model initialized (untrained — uses default 0.5)")
-        except Exception:
-            logger.debug("FillProbabilityModel not available", exc_info=True)
-
-    # Hawkes self-exciting point process (opt-in — order flow intensity)
-    if config.hawkes.enabled:
-        try:
-            from sibyl.execution.hawkes_process import HawkesEstimator, HawkesParams
-
-            trader._execution_alpha.hawkes_estimator = HawkesEstimator(
-                HawkesParams(
-                    mu=config.hawkes.mu,
-                    alpha=config.hawkes.alpha,
-                    beta=config.hawkes.beta,
-                )
-            )
-            logger.info(
-                "Hawkes estimator enabled (mu=%.2f, alpha=%.2f, beta=%.2f)",
-                config.hawkes.mu,
-                config.hawkes.alpha,
-                config.hawkes.beta,
-            )
-        except Exception:
-            logger.warning("Failed to create Hawkes estimator", exc_info=True)
-
-    # DXBridge IPC (opt-in — OCaml derivatives engine)
-    if config.dx_bridge.enabled:
-        try:
-            from sibyl.ipc.bridge import DXBridge
-
-            dx_bridge = DXBridge(base_dir=config.dx_bridge.base_dir)
-            trader._dx_bridge = dx_bridge
-            trader._dx_signal_instruments = config.dx_bridge.signal_instruments
-            trader._dx_position_stale_s = config.dx_bridge.position_stale_s
-            logger.info(
-                "DXBridge enabled (base_dir=%s, instruments=%s)",
-                config.dx_bridge.base_dir,
-                config.dx_bridge.signal_instruments,
-            )
-        except Exception:
-            logger.warning("Failed to create DXBridge", exc_info=True)
-
-    # Wire contract settler for auto-settling expired paper contracts
-    if paper and "crypto" in domain_names and crypto_price_service is not None:
-        settler = _make_crypto_settler(crypto_price_service)
-        trader._contract_settler = settler
+    # Wire all optional modules (PPO, selectors, DX bridge, execution alpha, etc.)
+    _wire_optional_modules(
+        trader,
+        config,
+        strat,
+        strategy,
+        domain_names,
+        settlement_bus,
+        dd_predictor,
+        strategy_selector,
+        contract_refresher,
+        crypto_price_service,
+        paper,
+    )
 
     return trader
 

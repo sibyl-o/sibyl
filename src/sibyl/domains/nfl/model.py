@@ -167,9 +167,7 @@ class NFLPredictionModel(PredictionModel):
                     logger.warning("Failed to load NFL Bayesian expert", exc_info=True)
 
             # Validate feature schema against loaded model
-            _validate_feature_schema(
-                self._win_prob_model, self._feature_names, "NFL win_prob"
-            )
+            _validate_feature_schema(self._win_prob_model, self._feature_names, "NFL win_prob")
 
             self._loaded = True
             logger.info(

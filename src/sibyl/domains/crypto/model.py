@@ -308,7 +308,12 @@ class CryptoPredictionModel(PredictionModel):
         self._catboost_stacker: Any = None
         self._regime_moe_stacker: Any = None
         self._regime_conformal: Any = None
-        # Initialize all expert/regime-detector attributes from the registry
+        # Initialize all expert/regime-detector attributes from the registry.
+        # Explicit declarations for attributes used directly in predict_full()
+        # (mypy cannot see setattr-based initialization).
+        self._correlation_regime: Any = None
+        self._hmm_detector: Any = None
+        self._neural_regime: Any = None
         for spec in _EXPERT_SPECS:
             setattr(self, spec.attr, None)
         self._dx_bridge: Any = None  # Optional DXBridge for regime export to OCaml

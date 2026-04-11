@@ -216,8 +216,7 @@ def _validate_feature_schema(
     actual = len(feature_names)
     if expected != actual:
         logger.warning(
-            "%s feature count mismatch: model expects %d features "
-            "but feature_names.json has %d",
+            "%s feature count mismatch: model expects %d features but feature_names.json has %d",
             model_name,
             expected,
             actual,

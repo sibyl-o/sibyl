@@ -198,9 +198,7 @@ class EquitiesPredictionModel(PredictionModel):
 
             # Validate feature schema against loaded model
             if self._feature_names:
-                _validate_feature_schema(
-                    self._classifier, self._feature_names, "Equities"
-                )
+                _validate_feature_schema(self._classifier, self._feature_names, "Equities")
 
             self._loaded = True
             logger.info(

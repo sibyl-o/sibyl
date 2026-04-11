@@ -177,9 +177,7 @@ class MLBPredictionModel(PredictionModel):
 
             # Validate feature schema against loaded model
             if self._feature_names:
-                _validate_feature_schema(
-                    self._win_prob_model, self._feature_names, "MLB win_prob"
-                )
+                _validate_feature_schema(self._win_prob_model, self._feature_names, "MLB win_prob")
 
             self._loaded = True
             logger.info(
