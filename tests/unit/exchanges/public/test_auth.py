@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+pytest.importorskip("public_api_sdk", reason="public_api_sdk not installed")
+
 from sibyl.exchanges.public.auth import PublicAuth
 
 

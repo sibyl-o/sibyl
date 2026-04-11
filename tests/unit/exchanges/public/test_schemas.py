@@ -6,6 +6,9 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
+
+pytest.importorskip("public_api_sdk", reason="public_api_sdk not installed")
+
 from public_api_sdk.models.instrument_type import InstrumentType as SdkInstrumentType
 from public_api_sdk.models.order import (
     Order as SdkOrder,

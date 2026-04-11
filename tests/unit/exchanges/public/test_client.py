@@ -7,6 +7,9 @@ from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+pytest.importorskip("public_api_sdk", reason="public_api_sdk not installed")
+
 from public_api_sdk.exceptions import (
     AuthenticationError as SdkAuthenticationError,
 )
