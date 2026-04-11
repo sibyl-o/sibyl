@@ -209,10 +209,26 @@ class PgEventBus:
             logger.warning("PgEventBus: replay failed", exc_info=True)
             return []
 
+    # Maximum events to replay on startup to prevent mass re-updates
+    # that can destabilize calibration after a long outage.
+    _MAX_REPLAY_EVENTS = 200
+
     def _replay_recent(self) -> None:
-        """Replay settlement events from last N hours to local subscribers."""
+        """Replay settlement events from last N hours to local subscribers.
+
+        Capped at _MAX_REPLAY_EVENTS to prevent mass model re-updates
+        on restart after a long outage.
+        """
         since = datetime.now(UTC) - timedelta(hours=self._replay_hours)
         events = self.replay_since(since, "settlement")
+        if len(events) > self._MAX_REPLAY_EVENTS:
+            logger.warning(
+                "PgEventBus: %d events to replay, capping at %d to prevent "
+                "calibration destabilization",
+                len(events),
+                self._MAX_REPLAY_EVENTS,
+            )
+            events = events[-self._MAX_REPLAY_EVENTS :]  # Keep most recent
         for event in events:
             self._local_bus.publish(event)
         if events:

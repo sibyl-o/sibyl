@@ -381,7 +381,11 @@ class LiveTrader:
                     else:
                         self._risk_manager.record_api_success()
                 else:
-                    self._transient_errors = 0  # Reset on non-transient error
+                    # Non-transient error: record as API error but do NOT
+                    # reset _transient_errors counter — a non-transient error
+                    # interspersed with transient errors should not reset the
+                    # transient threshold. The counter accumulates until a
+                    # successful cycle clears it.
                     ks_event = self._risk_manager.record_api_error()
                     if ks_event:
                         await self._handle_kill_switch(ks_event)

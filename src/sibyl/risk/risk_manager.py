@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
@@ -193,6 +194,9 @@ class RiskManager:
         # External positions from OCaml DX (updated per-cycle by LiveTrader)
         self._external_positions: list[Position] = []
 
+        # Thread safety: guards _external_positions, bankroll, and stats
+        self._lock = threading.RLock()
+
         # Stats
         self._total_checks = 0
         self._total_approved = 0
@@ -285,6 +289,21 @@ class RiskManager:
         # In Python 3, Exception does NOT catch KeyboardInterrupt or SystemExit
         # (which derive from BaseException), so Ctrl-C propagates normally.
         # Fail-closed is intentional: a broken risk layer must block, not pass.
+        with self._lock:
+            return self._check_signal_unlocked(
+                signal, features, positions, orderbook, audit_mode=audit_mode,
+            )
+
+    def _check_signal_unlocked(
+        self,
+        signal: Signal,
+        features: dict[str, float] | None,
+        positions: list[Position] | None,
+        orderbook: OrderBook | None,
+        *,
+        audit_mode: bool = False,
+    ) -> RiskCheckResult:
+        """Internal: run signal through all risk layers (caller holds _lock)."""
         self._total_checks += 1
         original_qty = signal.quantity
         positions = positions or []
@@ -325,10 +344,13 @@ class RiskManager:
 
         # Flash crash enhancement (part of Layer 1)
         # If in cooldown after a CRITICAL flash crash event, trigger kill switch.
+        # Only call manual_trigger if not already triggered — otherwise we
+        # overwrite the original trigger reason (e.g., daily_loss).
         if (
             self.config.enforce_flash_crash
             and self._flash_crash_detector is not None
             and self._flash_crash_detector.in_cooldown()
+            and not self._kill_switch.is_triggered
         ):
             self._kill_switch.manual_trigger("flash_crash")
             self._record_block("kill_switch")
@@ -634,7 +656,8 @@ class RiskManager:
                 bankroll_cents,
             )
             return
-        self._position_checker.update_bankroll(bankroll_cents)
+        with self._lock:
+            self._position_checker.update_bankroll(bankroll_cents)
 
     def record_api_error(
         self, positions_open: int = 0, orders_open: int = 0
@@ -652,6 +675,7 @@ class RiskManager:
         Invalid positions are logged and excluded to prevent downstream errors
         in exposure calculations.
         """
+        # Validate outside lock to avoid holding lock during iteration
         validated: list[Position] = []
         for pos in positions:
             if (
@@ -668,7 +692,8 @@ class RiskManager:
                     "Ignoring invalid external position: %r",
                     pos,
                 )
-        self._external_positions = validated
+        with self._lock:
+            self._external_positions = validated
 
     def record_api_success(self) -> None:
         """Record a successful API call (resets error counter)."""
