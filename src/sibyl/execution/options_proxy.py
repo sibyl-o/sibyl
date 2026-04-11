@@ -21,7 +21,7 @@ import logging
 from datetime import UTC, datetime
 
 from sibyl.ipc.bridge import DXBridge
-from sibyl.ipc.message import OrderRequest, OrderResponse, to_json
+from sibyl.ipc.message import OrderRequest, OrderResponse
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +233,8 @@ class OptionsOrderProxy:
 
         # Public.com multi-leg order
         try:
-            from publicdotcom import MultilegOrderRequest, OrderLeg as PubLeg
+            from publicdotcom import MultilegOrderRequest
+            from publicdotcom import OrderLeg as PubLeg
 
             pub_legs = []
             for leg in req.legs:

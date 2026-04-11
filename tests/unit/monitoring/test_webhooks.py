@@ -38,7 +38,7 @@ class TestWebhookConfig:
 
     def test_custom(self):
         cfg = WebhookConfig(
-            urls=["http://example.com/hook"],
+            urls=["https://example.com/hook"],
             enabled=False,
             timeout_s=2.0,
             large_trade_threshold_cents=1000,
@@ -146,7 +146,7 @@ class TestFromEnv:
     def test_urls_from_env(self):
         with patch.dict(
             os.environ,
-            {"SIBYL_WEBHOOK_URLS": "http://a.com,http://b.com"},
+            {"SIBYL_WEBHOOK_URLS": "https://a.com,https://b.com"},
             clear=True,
         ):
             n = WebhookNotifier.from_env()
@@ -188,7 +188,7 @@ class TestFromEnv:
 class TestNotify:
     @pytest.fixture()
     def notifier(self):
-        return WebhookNotifier(WebhookConfig(urls=["http://test.com/hook"]))
+        return WebhookNotifier(WebhookConfig(urls=["https://test.com/hook"]))
 
     @pytest.fixture()
     def disabled_notifier(self):
@@ -212,7 +212,7 @@ class TestNotify:
     async def test_filtered_event(self):
         n = WebhookNotifier(
             WebhookConfig(
-                urls=["http://test.com"],
+                urls=["https://test.com"],
                 notify_events=frozenset({"kill_switch"}),
             )
         )
@@ -284,7 +284,7 @@ class TestNotify:
 class TestConvenienceMethods:
     @pytest.fixture()
     def notifier(self):
-        n = WebhookNotifier(WebhookConfig(urls=["http://test.com/hook"]))
+        n = WebhookNotifier(WebhookConfig(urls=["https://test.com/hook"]))
         n.notify = AsyncMock(return_value=True)
         return n
 
@@ -346,7 +346,7 @@ class TestNotifySync:
 
 class TestStats:
     def test_initial_stats(self):
-        n = WebhookNotifier(WebhookConfig(urls=["http://a.com", "http://b.com"]))
+        n = WebhookNotifier(WebhookConfig(urls=["https://a.com", "https://b.com"]))
         s = n.stats
         assert s["total_sent"] == 0
         assert s["total_failed"] == 0

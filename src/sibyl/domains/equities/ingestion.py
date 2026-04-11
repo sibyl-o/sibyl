@@ -1593,7 +1593,8 @@ class EquityIngestion:
                 txns = await fetcher.fetch(ticker, limit=100)
                 if txns:
                     signals = UWInsiderFetcher.compute_signals(txns)
-                    df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                    today = pd.Timestamp.now().strftime("%Y-%m-%d")
+                    df = pd.DataFrame([{"date": today, **signals}])
                     total += self._store.save_uw_insider(ticker, df)
                 if (i + 1) % 50 == 0:
                     logger.info("uw_insider [%d/%d]", i + 1, len(tickers))
@@ -1622,7 +1623,8 @@ class EquityIngestion:
                 records = await fetcher.fetch(ticker)
                 if records:
                     signals = UWGreeksFetcher.compute_signals(records)
-                    df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                    today = pd.Timestamp.now().strftime("%Y-%m-%d")
+                    df = pd.DataFrame([{"date": today, **signals}])
                     total += self._store.save_uw_greeks(ticker, df)
                 if (i + 1) % 50 == 0:
                     logger.info("uw_greeks [%d/%d]", i + 1, len(tickers))
@@ -1651,7 +1653,8 @@ class EquityIngestion:
                 data = await fetcher.fetch(ticker)
                 if data:
                     signals = UWVolatilityFetcher.compute_signals(data)
-                    df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                    today = pd.Timestamp.now().strftime("%Y-%m-%d")
+                    df = pd.DataFrame([{"date": today, **signals}])
                     total += self._store.save_uw_volatility(ticker, df)
                 if (i + 1) % 50 == 0:
                     logger.info("uw_volatility [%d/%d]", i + 1, len(tickers))
@@ -1680,7 +1683,8 @@ class EquityIngestion:
                 data = await fetcher.fetch(ticker)
                 if data:
                     signals = UWShortsFetcher.compute_signals(data)
-                    df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                    today = pd.Timestamp.now().strftime("%Y-%m-%d")
+                    df = pd.DataFrame([{"date": today, **signals}])
                     total += self._store.save_uw_shorts(ticker, df)
                 if (i + 1) % 50 == 0:
                     logger.info("uw_shorts [%d/%d]", i + 1, len(tickers))

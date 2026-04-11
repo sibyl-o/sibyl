@@ -95,12 +95,20 @@ class EstimatesFetcher:
                 {
                     "date": entry.get("date", ""),
                     "estimated_eps_avg": entry.get("epsAvg", entry.get("estimatedEpsAvg")),
-                    "estimated_revenue_avg": entry.get("revenueAvg", entry.get("estimatedRevenueAvg")),
-                    "number_of_analysts": entry.get("numAnalystsEps", entry.get("numberAnalystEstimatedEps")),
+                    "estimated_revenue_avg": entry.get(
+                        "revenueAvg", entry.get("estimatedRevenueAvg")
+                    ),
+                    "number_of_analysts": entry.get(
+                        "numAnalystsEps", entry.get("numberAnalystEstimatedEps")
+                    ),
                     "estimated_eps_low": entry.get("epsLow", entry.get("estimatedEpsLow")),
                     "estimated_eps_high": entry.get("epsHigh", entry.get("estimatedEpsHigh")),
-                    "estimated_revenue_low": entry.get("revenueLow", entry.get("estimatedRevenueLow")),
-                    "estimated_revenue_high": entry.get("revenueHigh", entry.get("estimatedRevenueHigh")),
+                    "estimated_revenue_low": entry.get(
+                        "revenueLow", entry.get("estimatedRevenueLow")
+                    ),
+                    "estimated_revenue_high": entry.get(
+                        "revenueHigh", entry.get("estimatedRevenueHigh")
+                    ),
                 }
             )
 
@@ -139,7 +147,7 @@ class EstimatesFetcher:
             "revenue_revision_pct": NAN,
             "analyst_count": 0,
             "estimate_dispersion": NAN,
-            "revision_breadth": NAN,
+            "revision_breadth": 0,
             "revision_magnitude": NAN,
             "dispersion_change": NAN,
             "eps_revision_trend": NAN,
@@ -184,11 +192,15 @@ class EstimatesFetcher:
 
         # --- Estimate dispersion: (high - low) / abs(avg) ---
         def _dispersion(entry: dict) -> float:
-            h, l, a = entry.get("estimated_eps_high"), entry.get("estimated_eps_low"), entry.get("estimated_eps_avg")
-            if h is not None and l is not None and a is not None:
+            hi, lo, avg = (
+                entry.get("estimated_eps_high"),
+                entry.get("estimated_eps_low"),
+                entry.get("estimated_eps_avg"),
+            )
+            if hi is not None and lo is not None and avg is not None:
                 try:
-                    if a != 0:
-                        return (h - l) / abs(a)
+                    if avg != 0:
+                        return (hi - lo) / abs(avg)
                 except (TypeError, ZeroDivisionError):
                     pass
             return NAN
@@ -234,7 +246,9 @@ class EstimatesFetcher:
 
         # --- Revision magnitude: RMS of growth rates ---
         if growth_rates:
-            revision_magnitude = math.sqrt(sum(g * g for g in growth_rates) / len(growth_rates)) * 100
+            revision_magnitude = (
+                math.sqrt(sum(g * g for g in growth_rates) / len(growth_rates)) * 100
+            )
         else:
             revision_magnitude = NAN
 

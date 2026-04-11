@@ -82,7 +82,7 @@ class TestEmptyFeatures:
 class TestExtractNoData:
     def test_no_args_all_nan(self, extractor: EquitiesFeatureExtractor) -> None:
         features = extractor.extract()
-        assert len(features) == 323
+        assert len(features) == 386
         assert all(np.isnan(v) for v in features.values())
 
     def test_none_prices_all_nan_technical(self, extractor: EquitiesFeatureExtractor) -> None:

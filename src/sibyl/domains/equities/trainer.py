@@ -211,7 +211,11 @@ class EquitiesModelTrainer:
             # Per-date quality threshold: exclude bottom N% within each date slice
             qc = feature_df["quality_composite"]
             # Group by date level of the MultiIndex (ticker, date)
-            date_level = feature_df.index.get_level_values("date") if "date" in feature_df.index.names else None
+            date_level = (
+                feature_df.index.get_level_values("date")
+                if "date" in feature_df.index.names
+                else None
+            )
             if date_level is not None:
                 thresholds = feature_df.groupby(level="date")["quality_composite"].transform(
                     lambda s: s.quantile(cfg.quality_gate_pct)

@@ -144,7 +144,7 @@ class TestFetchTickerFlow:
     async def test_normalizes_ticker(self, fetcher, mock_client):
         mock_client.get.return_value = {"data": []}
         await fetcher.fetch_ticker_flow("aapl")
-        mock_client.get.assert_called_with("/stock/AAPL/flow")
+        mock_client.get.assert_called_with("/stock/AAPL/flow-recent")
 
     @pytest.mark.asyncio
     async def test_respects_limit(self, fetcher, mock_client):

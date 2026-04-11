@@ -113,7 +113,11 @@ class EquitiesPredictionModel(PredictionModel):
 
             # Determine model framework from metadata
             mode = self._metadata.get("mode", "binary") if self._metadata else "binary"
-            model_type = self._metadata.get("model_type", "xgboost") if self._metadata else "xgboost"
+            model_type = (
+                self._metadata.get("model_type", "xgboost")
+                if self._metadata
+                else "xgboost"
+            )
 
             if model_type == "lambdarank":
                 # LightGBM LambdaRank model

@@ -208,7 +208,19 @@ class TestPredictFullOptionsDivergence:
         mock_extractor.extract = MagicMock(return_value={"f1": 1.0})
         model._extractor = mock_extractor
 
-        model._get_options_implied_prob = MagicMock(return_value=options_prob)  # type: ignore[method-assign]
+        model._get_options_implied_full = MagicMock(  # type: ignore[method-assign]
+            return_value={
+                "consensus": options_prob,
+                "options_prob_zscore": options_prob,
+                "options_prob_touch": options_prob,
+                "options_prob_baw": options_prob,
+                "options_prob_vertical": options_prob,
+                "options_prob_disagreement": 0.0,
+                "options_prob_mean": options_prob,
+            }
+            if options_prob is not None
+            else None
+        )
         return model
 
     def test_options_divergence_pct_present_when_options_available(self):

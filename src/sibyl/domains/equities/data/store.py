@@ -175,24 +175,76 @@ _CASH_FLOW_COLS = [
     "share_repurchase",
     "debt_repayment",
 ]
-_FMP_VALUE_COLS = ["date", "fmp_dcf_value", "fmp_dcf_upside", "fmp_dcf_margin_of_safety",
-    "fmp_ev_current", "fmp_ev_change_1y", "fmp_ev_to_mcap",
-    "fmp_div_yield", "fmp_div_growth_3y", "fmp_div_payout_consistency", "fmp_div_years",
-    "fmp_gross_margin_ttm", "fmp_net_margin_ttm", "fmp_roe_ttm", "fmp_roa_ttm", "fmp_fcf_yield_ttm",
-    "fmp_ev_to_ebitda_ttm", "fmp_net_debt_to_ebitda_ttm",
-    "fmp_owner_earnings", "fmp_maintenance_capex_ratio",
-    "fmp_overall_score", "fmp_dcf_score", "fmp_roe_score", "fmp_roa_score", "fmp_de_score", "fmp_pe_score"]
-_UW_INSIDER_COLS = ["date", "uw_insider_net_buys", "uw_insider_buy_value",
-    "uw_insider_sell_value", "uw_insider_buy_ratio", "uw_insider_officer_buys",
-    "uw_insider_cluster_flag", "uw_insider_conviction"]
-_UW_GREEKS_COLS = ["date", "uw_net_gex", "uw_net_delta", "uw_gex_zscore",
-    "uw_vanna_exposure", "uw_charm_exposure", "uw_gex_sign", "uw_delta_skew"]
-_UW_VOLATILITY_COLS = ["date", "uw_iv_current", "uw_rv_current", "uw_iv_rv_spread",
-    "uw_iv_rank", "uw_iv_percentile", "uw_iv_term_slope", "uw_implied_move_30d",
-    "uw_vol_regime"]
-_UW_SHORTS_COLS = ["date", "uw_si_float_pct", "uw_days_to_cover", "uw_si_change",
-    "uw_short_vol_ratio", "uw_short_vol_zscore", "uw_ftd_level", "uw_borrow_rate",
-    "uw_squeeze_score"]
+_FMP_VALUE_COLS = [
+    "date",
+    "fmp_dcf_value",
+    "fmp_dcf_upside",
+    "fmp_dcf_margin_of_safety",
+    "fmp_ev_current",
+    "fmp_ev_change_1y",
+    "fmp_ev_to_mcap",
+    "fmp_div_yield",
+    "fmp_div_growth_3y",
+    "fmp_div_payout_consistency",
+    "fmp_div_years",
+    "fmp_gross_margin_ttm",
+    "fmp_net_margin_ttm",
+    "fmp_roe_ttm",
+    "fmp_roa_ttm",
+    "fmp_fcf_yield_ttm",
+    "fmp_ev_to_ebitda_ttm",
+    "fmp_net_debt_to_ebitda_ttm",
+    "fmp_owner_earnings",
+    "fmp_maintenance_capex_ratio",
+    "fmp_overall_score",
+    "fmp_dcf_score",
+    "fmp_roe_score",
+    "fmp_roa_score",
+    "fmp_de_score",
+    "fmp_pe_score",
+]
+_UW_INSIDER_COLS = [
+    "date",
+    "uw_insider_net_buys",
+    "uw_insider_buy_value",
+    "uw_insider_sell_value",
+    "uw_insider_buy_ratio",
+    "uw_insider_officer_buys",
+    "uw_insider_cluster_flag",
+    "uw_insider_conviction",
+]
+_UW_GREEKS_COLS = [
+    "date",
+    "uw_net_gex",
+    "uw_net_delta",
+    "uw_gex_zscore",
+    "uw_vanna_exposure",
+    "uw_charm_exposure",
+    "uw_gex_sign",
+    "uw_delta_skew",
+]
+_UW_VOLATILITY_COLS = [
+    "date",
+    "uw_iv_current",
+    "uw_rv_current",
+    "uw_iv_rv_spread",
+    "uw_iv_rank",
+    "uw_iv_percentile",
+    "uw_iv_term_slope",
+    "uw_implied_move_30d",
+    "uw_vol_regime",
+]
+_UW_SHORTS_COLS = [
+    "date",
+    "uw_si_float_pct",
+    "uw_days_to_cover",
+    "uw_si_change",
+    "uw_short_vol_ratio",
+    "uw_short_vol_zscore",
+    "uw_ftd_level",
+    "uw_borrow_rate",
+    "uw_squeeze_score",
+]
 
 
 class EquityDataStore:

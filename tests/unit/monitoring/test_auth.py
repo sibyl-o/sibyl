@@ -154,6 +154,9 @@ class TestAuthEnabled:
 class TestRequireRole:
     """Test require_role via a real FastAPI test client."""
 
+    fastapi = pytest.importorskip("fastapi")
+    starlette = pytest.importorskip("starlette")
+
     @pytest.fixture()
     def _keys_configured(self):
         with patch.dict(
@@ -171,7 +174,9 @@ class TestRequireRole:
 
     @pytest.fixture()
     def _no_keys(self):
-        with patch.dict(os.environ, {}, clear=True):
+        with patch.dict(
+            os.environ, {"SIBYL_AUTH_DISABLED": "1"}, clear=True
+        ):
             reload_keys()
             yield
         reload_keys()

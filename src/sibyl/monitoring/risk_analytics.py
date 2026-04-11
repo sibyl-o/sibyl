@@ -164,8 +164,8 @@ class PortfolioRiskAnalyzer:
 
         # Percentile indices (lower tail = losses).
         # floor(n * p) gives the correct index for historical simulation.
-        idx_5 = min(max(0, int(n * 0.05)), n - 1)
-        idx_1 = min(max(0, int(n * 0.01)), n - 1)
+        idx_5 = max(0, int((n - 1) * 0.05))
+        idx_1 = max(0, int((n - 1) * 0.01))
 
         var_95_pct = sorted_returns[idx_5]
         var_99_pct = sorted_returns[idx_1]

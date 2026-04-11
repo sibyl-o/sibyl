@@ -45,6 +45,7 @@ class FMPValueFetcher:
     async def _get(self, path: str, **params) -> list | dict:
         """Rate-limited FMP GET."""
         import asyncio
+
         if not self._api_key:
             return []
         params["apikey"] = self._api_key
@@ -75,7 +76,11 @@ class FMPValueFetcher:
         ratings = await self._get("/ratings-snapshot", symbol=ticker)
 
         return {
-            "dcf": dcf[0] if isinstance(dcf, list) and dcf else dcf if isinstance(dcf, dict) else {},
+            "dcf": dcf[0]
+            if isinstance(dcf, list) and dcf
+            else dcf
+            if isinstance(dcf, dict)
+            else {},
             "enterprise_values": ev if isinstance(ev, list) else [],
             "dividends": divs if isinstance(divs, list) else [],
             "ratios_ttm": ratios[0] if isinstance(ratios, list) and ratios else {},
@@ -112,12 +117,16 @@ class FMPValueFetcher:
             out["fmp_dcf_value"] = dcf_val
             if _v(dcf_val) and _v(price) and price > 0:
                 out["fmp_dcf_upside"] = (dcf_val - price) / price
-                out["fmp_dcf_margin_of_safety"] = max(0.0, (dcf_val - price) / dcf_val) if dcf_val > 0 else NAN
+                out["fmp_dcf_margin_of_safety"] = (
+                    max(0.0, (dcf_val - price) / dcf_val) if dcf_val > 0 else NAN
+                )
             else:
                 out["fmp_dcf_upside"] = NAN
                 out["fmp_dcf_margin_of_safety"] = NAN
         else:
-            out.update({"fmp_dcf_value": NAN, "fmp_dcf_upside": NAN, "fmp_dcf_margin_of_safety": NAN})
+            out.update(
+                {"fmp_dcf_value": NAN, "fmp_dcf_upside": NAN, "fmp_dcf_margin_of_safety": NAN}
+            )
 
         # --- Enterprise Value ---
         evs = data.get("enterprise_values", [])
@@ -125,10 +134,18 @@ class FMPValueFetcher:
             latest_ev = _sf(evs[0].get("enterpriseValue"))
             latest_mcap = _sf(evs[0].get("marketCapitalization"))
             out["fmp_ev_current"] = latest_ev
-            out["fmp_ev_to_mcap"] = latest_ev / latest_mcap if _v(latest_ev) and _v(latest_mcap) and latest_mcap > 0 else NAN
+            out["fmp_ev_to_mcap"] = (
+                latest_ev / latest_mcap
+                if _v(latest_ev) and _v(latest_mcap) and latest_mcap > 0
+                else NAN
+            )
             if len(evs) >= 2:
                 prev_ev = _sf(evs[1].get("enterpriseValue"))
-                out["fmp_ev_change_1y"] = (latest_ev - prev_ev) / abs(prev_ev) if _v(latest_ev) and _v(prev_ev) and prev_ev != 0 else NAN
+                out["fmp_ev_change_1y"] = (
+                    (latest_ev - prev_ev) / abs(prev_ev)
+                    if _v(latest_ev) and _v(prev_ev) and prev_ev != 0
+                    else NAN
+                )
             else:
                 out["fmp_ev_change_1y"] = NAN
         else:
@@ -166,8 +183,14 @@ class FMPValueFetcher:
             else:
                 out["fmp_div_payout_consistency"] = NAN
         else:
-            out.update({"fmp_div_yield": NAN, "fmp_div_growth_3y": NAN,
-                        "fmp_div_payout_consistency": NAN, "fmp_div_years": NAN})
+            out.update(
+                {
+                    "fmp_div_yield": NAN,
+                    "fmp_div_growth_3y": NAN,
+                    "fmp_div_payout_consistency": NAN,
+                    "fmp_div_years": NAN,
+                }
+            )
 
         # --- TTM Ratios ---
         ratios = data.get("ratios_ttm", {})
@@ -175,8 +198,9 @@ class FMPValueFetcher:
         out["fmp_net_margin_ttm"] = _sf(ratios.get("netProfitMarginTTM"))
         out["fmp_roe_ttm"] = _sf(ratios.get("returnOnEquityTTM"))
         out["fmp_roa_ttm"] = _sf(ratios.get("returnOnAssetsTTM"))
-        out["fmp_fcf_yield_ttm"] = _sf(ratios.get("freeCashFlowYieldTTM",
-                                        ratios.get("freeCashFlowPerShareTTM")))
+        out["fmp_fcf_yield_ttm"] = _sf(
+            ratios.get("freeCashFlowYieldTTM", ratios.get("freeCashFlowPerShareTTM"))
+        )
 
         # --- TTM Metrics ---
         metrics = data.get("metrics_ttm", {})
@@ -190,7 +214,9 @@ class FMPValueFetcher:
             maint = _sf(owners[0].get("maintenanceCapex"))
             avg_ppe = _sf(owners[0].get("averagePPE"))
             out["fmp_owner_earnings"] = oe
-            out["fmp_maintenance_capex_ratio"] = abs(maint) / avg_ppe if _v(maint) and _v(avg_ppe) and avg_ppe > 0 else NAN
+            out["fmp_maintenance_capex_ratio"] = (
+                abs(maint) / avg_ppe if _v(maint) and _v(avg_ppe) and avg_ppe > 0 else NAN
+            )
         else:
             out.update({"fmp_owner_earnings": NAN, "fmp_maintenance_capex_ratio": NAN})
 
