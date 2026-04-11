@@ -1642,7 +1642,7 @@ class EquityIngestion:
                     continue
 
                 df = pd.DataFrame({"peer": peers})
-                df.to_parquet(peers_dir / f"{ticker}.parquet")
+                total += self._store.save_peers(ticker, df)
                 count += 1
                 await asyncio.sleep(self._fmp_delay)
             except Exception as exc:

@@ -327,7 +327,7 @@ class FirmCharacteristicsCalculator:
             end_i = -(i * _TRADING_DAYS_PER_MONTH) if i > 0 else len(prices)
             start_i = -((i + 1) * _TRADING_DAYS_PER_MONTH)
             if abs(start_i) <= n:
-                p_e = prices.iloc[end_i - 1] if i > 0 else prices.iloc[-1]
+                p_e = prices.iloc[end_i] if i > 0 else prices.iloc[-1]  # was end_i-1 (off-by-one)
                 p_s = prices.iloc[start_i]
                 if p_s != 0:
                     monthly_rets.append(p_e / p_s - 1.0)
@@ -464,8 +464,8 @@ class FirmCharacteristicsCalculator:
         # Idiosyncratic vol (full sample proxy)
         feats["idiosyncratic_vol"] = float(np.nanstd(vals) * ann)
 
-        # Total vol
-        feats["total_vol"] = float(np.nanstd(vals))
+        # Total vol (annualized to match other vol features)
+        feats["total_vol"] = float(np.nanstd(vals) * ann)
 
         # Downside vol (semi-deviation)
         neg = vals[vals < 0]

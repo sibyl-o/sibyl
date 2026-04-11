@@ -179,18 +179,23 @@ class EquityDataStore:
         sort_col = dedup_col if isinstance(dedup_col, str) else dedup_col[0]
         dedup_subset = [dedup_col] if isinstance(dedup_col, str) else dedup_col
 
-        if sort_col in new_df.columns:
+        # Convert sort column to datetime if it looks like a date column.
+        # Non-date columns (e.g., "peer" for peers data) are left as-is.
+        _is_date_col = sort_col in new_df.columns and (
+            pd.api.types.is_datetime64_any_dtype(new_df[sort_col])
+            or sort_col in ("date", "timestamp", "trade_date")
+        )
+        if _is_date_col:
             new_df[sort_col] = pd.to_datetime(new_df[sort_col], utc=True)
 
         if path.exists():
             existing = pd.read_parquet(path)
-            # Ensure existing sort column matches new_df's UTC-aware dtype
-            # to avoid TypeError on concat (naive vs aware).
-            if sort_col in existing.columns:
+            if _is_date_col and sort_col in existing.columns:
                 existing[sort_col] = pd.to_datetime(existing[sort_col], utc=True)
             combined = pd.concat([existing, new_df], ignore_index=True)
             combined = combined.drop_duplicates(subset=dedup_subset, keep="last")
-            combined = combined.sort_values(sort_col).reset_index(drop=True)
+            if sort_col in combined.columns:
+                combined = combined.sort_values(sort_col).reset_index(drop=True)
         else:
             combined = new_df.sort_values(sort_col).reset_index(drop=True)
 
