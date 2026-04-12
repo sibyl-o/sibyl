@@ -51,6 +51,7 @@ class OptionsOrderProxy:
         self._orders_executed = 0
         self._daily_order_count = 0
         self._daily_order_date = datetime.now(UTC).date()
+        self._fill_tracker = None  # initialized lazily
 
     async def _ensure_client(self):
         """Lazy-initialize the exchange client."""
@@ -119,6 +120,13 @@ class OptionsOrderProxy:
     def stop(self) -> None:
         """Signal the proxy to stop."""
         self._running = False
+
+    def _track_pending(self, request_id: str, order_id: str, strategy: str = "") -> None:
+        """Register a pending order for fill tracking (async exchanges)."""
+        if self._fill_tracker is None:
+            from sibyl.execution.fill_tracker import FillTracker
+            self._fill_tracker = FillTracker(client=self._client, bridge=self._bridge)
+        self._fill_tracker.track_order(request_id, order_id, strategy)
 
     async def _execute(self, req: OrderRequest) -> OrderResponse:
         """Execute an order request and return the response."""
@@ -301,11 +309,13 @@ class OptionsOrderProxy:
                 quantity=leg.quantity,
             )
             result = await client.place_order(order_obj)
-            # Public.com orders are async — they start as PENDING, not FILLED
+            # Public.com orders are async — track for fill confirmation
+            oid = result.exchange_order_id or result.order_id
+            self._track_pending(req.request_id, oid, req.strategy)
             return OrderResponse(
                 request_id=req.request_id,
                 status="pending",  # NOT "filled" — Public.com is async
-                order_id=result.exchange_order_id or result.order_id,
+                order_id=oid,
                 fill_price_cents=result.price_cents,
                 filled_quantity=0,  # unknown until fill confirmed
                 error_message="",
