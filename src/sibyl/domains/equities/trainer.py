@@ -1779,10 +1779,55 @@ class EquitiesModelTrainer:
             ic_result.n_periods,
         )
 
-        # DL experts are trained in train() (binary mode) where X_train is in scope.
-        # Cross-sectional evaluation is read-only — no DL training here.
+        # v8: Regime-conditional IC — how does model perform in each regime?
+        if "regime_state" in X_test.columns:
+            regime_ic = self._compute_regime_conditional_ic(
+                model, X_test, y_test, dates,
+            )
+            if regime_ic:
+                metrics["regime_ic"] = regime_ic
+                logger.info("Regime-conditional IC: %s", regime_ic)
 
         return metrics
+
+    def _compute_regime_conditional_ic(
+        self,
+        model: Any,
+        X_test: pd.DataFrame,
+        y_test: pd.Series,
+        dates: np.ndarray,
+    ) -> dict[str, float]:
+        """Compute Rank IC per regime for regime-conditional Kelly sizing.
+
+        Splits the test set by regime_state (0=bull, 1=neutral, 2=bear)
+        and computes IC in each slice.  Saved to metadata so the
+        portfolio can scale Kelly by regime-specific IC.
+        """
+        from scipy.stats import spearmanr
+
+        regime_names = {0: "bull", 1: "neutral", 2: "bear"}
+        regime_col = X_test["regime_state"]
+        predicted = model.predict(X_test)
+        actual = y_test.values
+
+        result: dict[str, float] = {}
+        for regime_id, regime_name in regime_names.items():
+            mask = regime_col == regime_id
+            if mask.sum() < 20:
+                continue
+            p = predicted[mask.values]
+            a = actual[mask.values]
+            corr, _ = spearmanr(p, a)
+            if np.isfinite(corr):
+                result[f"ic_{regime_name}"] = round(float(corr), 4)
+                logger.info(
+                    "Regime %s (%d samples): IC=%.4f",
+                    regime_name,
+                    mask.sum(),
+                    corr,
+                )
+
+        return result
 
     def _train_dl_experts(
         self,
