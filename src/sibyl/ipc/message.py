@@ -243,6 +243,43 @@ class GreeksResponse:
     responded_at: str
 
 
+# ── Options market data (Python writes, OCaml reads) ──────────
+
+
+@dataclass(frozen=True, slots=True)
+class OptionsMarketData:
+    """Per-ticker options context for OCaml strategy decisions."""
+
+    ticker: str
+    spot_price_cents: int
+    iv_30d: float
+    rv_30d: float
+    iv_rank: float  # 0-100
+    iv_rv_spread: float
+    gex_sign: int  # +1 = vol suppression, -1 = trending
+    gex_zscore: float
+    max_pain_cents: int
+    si_float_pct: float
+    squeeze_score: float
+    pc_ratio: float
+    inst_net_buying: float
+    insider_conviction: float
+    analyst_consensus: float
+    seasonal_return: float
+    dcf_upside: float
+    conviction: float  # ML model conviction 0-1
+    shares_held: int
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class OptionsMarketDataQueue:
+    """Per-ticker options data for all portfolio tickers."""
+
+    tickers: list[OptionsMarketData]
+    updated_at: str
+
+
 # ── Serialization helpers ─────────────────────────────────────
 
 

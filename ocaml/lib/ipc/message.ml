@@ -88,6 +88,39 @@ type vol_arb_ipc =
   }
 [@@deriving yojson]
 
+(** Per-ticker options market data — Python writes UW/FMP data, OCaml reads
+    for strategy decisions.  Replaces all hardcoded placeholders in
+    covered_call/csp/vrp/iron_condor/protective_put strategies. *)
+type options_market_data =
+  { ticker : string
+  ; spot_price_cents : int
+  ; iv_30d : float
+  ; rv_30d : float
+  ; iv_rank : float             (** 0-100, from UW *)
+  ; iv_rv_spread : float        (** VRP = IV - RV *)
+  ; gex_sign : int              (** +1 = vol suppression, -1 = trending *)
+  ; gex_zscore : float
+  ; max_pain_cents : int
+  ; si_float_pct : float        (** short interest as % of float *)
+  ; squeeze_score : float       (** composite squeeze risk *)
+  ; pc_ratio : float            (** put/call volume ratio *)
+  ; inst_net_buying : float     (** institutional net buying signal *)
+  ; insider_conviction : float  (** insider buy/sell ratio *)
+  ; analyst_consensus : float   (** -1 to +1 *)
+  ; seasonal_return : float     (** expected monthly return *)
+  ; dcf_upside : float          (** DCF intrinsic vs market price *)
+  ; conviction : float          (** ML model conviction 0-1 *)
+  ; shares_held : int           (** current equity position size *)
+  ; updated_at : string
+  }
+[@@deriving yojson]
+
+type options_market_data_queue =
+  { tickers : options_market_data list
+  ; updated_at : string
+  }
+[@@deriving yojson]
+
 (** Contract edge — Python writes per-contract edges, OCaml reads for execution. *)
 type contract_edge =
   { contract_id : string       (** "KXBTC-260315-T95000" *)

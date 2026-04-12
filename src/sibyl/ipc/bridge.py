@@ -43,6 +43,7 @@ from sibyl.ipc.message import (
     HaltState,
     Heartbeat,
     MLSignal,
+    OptionsMarketDataQueue,
     OrderRequest,
     OrderResponse,
     PositionLedger,
@@ -419,3 +420,10 @@ class DXBridge:
             self._path("greeks_response.json").unlink()
         except FileNotFoundError:
             pass
+
+    # ── Options market data (Python writes, OCaml reads) ────
+
+    def write_options_market_data(self, queue: OptionsMarketDataQueue) -> None:
+        """Write per-ticker options context for OCaml strategies."""
+        self._atomic_write("options_market_data.json", to_json(queue) + "\n")
+        logger.debug("wrote options market data for %d tickers", len(queue.tickers))

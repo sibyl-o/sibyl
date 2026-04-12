@@ -361,6 +361,13 @@ let clear_leader_signals t =
   with
   | exn -> Error (sprintf "clear leader signals failed: %s" (Exn.to_string exn))
 
+(* ── Options market data (Python writes UW/FMP, OCaml reads) ── *)
+
+let read_options_market_data t =
+  read_json
+    ~path:(path_of t "options_market_data.json")
+    ~of_yojson:Message.options_market_data_queue_of_yojson
+
 (* ── Unix domain socket for push-based leader signals ── *)
 
 (** Connect to the Python wallet monitor's Unix domain socket.
