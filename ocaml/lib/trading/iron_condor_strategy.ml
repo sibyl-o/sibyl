@@ -140,7 +140,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
         long_put_strike = 0.0; long_call_strike = 0.0;
         net_credit_cents = fill.price_cents * fill.quantity;
         contracts = fill.quantity;
-        opened_at = Time_float.(to_string_utc (now ()));
+        opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
       }
   in
 

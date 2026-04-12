@@ -225,7 +225,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
           | _ -> "");
         premium_received_cents = fill.price_cents * fill.quantity * 100;  (* 100x options multiplier *)
         contracts = fill.quantity;
-        opened_at = Time_float.(to_string_utc (now ()));
+        opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
       } in
       Hashtbl.set active_ccs ~key:ticker ~data:cc
     end
