@@ -330,3 +330,59 @@ class EquitiesRegimeFeatureProvider:
             for c in range(r + 1, n):
                 off_diag.append(abs(corr_mat[r, c]))
         return float(np.mean(off_diag)) if off_diag else None
+
+
+def compute_earnings_season_intensity(as_of: datetime | pd.Timestamp) -> float:
+    """Estimate earnings season intensity from calendar heuristics.
+
+    Peak S&P 500 earnings reporting occurs in the 3-week windows
+    starting ~2 weeks after quarter end:
+        Jan 15 - Feb 7   (Q4 earnings)
+        Apr 15 - May 7   (Q1 earnings)
+        Jul 15 - Aug 7   (Q2 earnings)
+        Oct 15 - Nov 7   (Q3 earnings)
+
+    Returns a value in [0, 1] where >0.3 indicates peak earnings season.
+    This is a deterministic calendar heuristic — no external data needed.
+
+    Args:
+        as_of: Current date.
+
+    Returns:
+        Intensity in [0, 1].
+    """
+    if hasattr(as_of, "month"):
+        month = as_of.month
+        day = as_of.day
+    else:
+        return 0.0
+
+    # Peak windows: (month, start_day, end_day)
+    peak_windows = [
+        (1, 15, 31), (2, 1, 7),   # Q4 earnings
+        (4, 15, 30), (5, 1, 7),   # Q1 earnings
+        (7, 15, 31), (8, 1, 7),   # Q2 earnings
+        (10, 15, 31), (11, 1, 7), # Q3 earnings
+    ]
+
+    for m, d_start, d_end in peak_windows:
+        if month == m and d_start <= day <= d_end:
+            # In peak window — intensity based on position within window
+            window_len = d_end - d_start + 1
+            progress = (day - d_start) / window_len
+            # Peak intensity in the middle of the window
+            return float(0.5 + 0.5 * (1 - abs(2 * progress - 1)))
+
+    # Check ramp-up (1 week before peak) and ramp-down (1 week after)
+    ramp_windows = [
+        (1, 8, 14),  (2, 8, 14),  # Ramp up/down around Q4
+        (4, 8, 14),  (5, 8, 14),  # Ramp up/down around Q1
+        (7, 8, 14),  (8, 8, 14),  # Ramp up/down around Q2
+        (10, 8, 14), (11, 8, 14), # Ramp up/down around Q3
+    ]
+
+    for m, d_start, d_end in ramp_windows:
+        if month == m and d_start <= day <= d_end:
+            return 0.2
+
+    return 0.0
