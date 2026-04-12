@@ -64,7 +64,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/domains/shared/` | FOMC/CPI calendar, FOMCMinutesAnalyzer (keyword hawkish/dovish scoring), Glicko-2 ratings, Becker loader, CPCVSplitter, target permutation test, TailGAN (WGAN-GP stress scenarios), VAEAugmentor (β-VAE tail-focused synthetic data), LogitDiffusionCalibrator (jump-diffusion pricing for prediction markets), MacroDataProvider (shared FRED parquet reader, TTL-cached), CrossDomainSignalProvider (inter-domain signal sharing: econ↔equities), FMPMacroFetcher (sector perf, treasury, risk premium), JaccardDedup (rolling headline deduplication), TextBaselineExpert (TF-IDF k-NN outcome prior), GNNMatchupModel (graph attention for cross-asset/team networks), LSTMSportsModel (LSTM sequence prediction for sports momentum), PointProcessRankingModel (Hawkes process team ranking), NetworkRankingModel (PageRank team ranking), TimeSeriesImputer (adaptive financial data imputation) |
 | `src/sibyl/models/` | Model registry (JSON or PG backend via `SIBYL_REGISTRY_BACKEND`, lifecycle, CLI) |
 | `src/sibyl/cli/` | Typer CLI split into 15 sub-modules (trading, training, copy_cli, ingest_cli, equities_cli, markets_cli, backtest_cli, research_cli, supervisor_cli, models_cli, architect_cli, fetch_data_cli, config_cli, monitor_cli, logs_cli) + coordinator `__init__.py`. Commands: `sibyl run/train/model/research/scan/calibrate/logs/monitor/dashboard/allocate/copy/kol/rank/report-equities/freshness/backtest/walk-forward/reconcile` |
-| `src/sibyl/research/` | Research registry (311 items, 20 categories, JSON or PG backend, CLI with --phase filter), ResearchScout (35 sources: arxiv/reddit/web/github/hackernews/twitter), digest pipeline |
+| `src/sibyl/research/` | Research registry (332 items, 20 categories, JSON or PG backend, CLI with --phase filter), ResearchScout (35 sources: arxiv/reddit/web/github/hackernews/twitter), digest pipeline |
 | `src/sibyl/serving/` | gRPC model serving: server (load/predict/health endpoints), client (async inference), manifest (model artifact packaging), model_loader (dynamic model loading), proto definitions |
 | `src/sibyl/config/` | TOML config loader, schema (TraderConfig, MonitorConfig, PPOTunerConfig, AllocationConfig) |
 | `src/sibyl/supervisor/` | Autonomous paper trading oversight: Watcher (5-min scan, settlement replay, refit queue), Retrainer (subprocess train → validate → deploy), Analyst (daily Claude Haiku diagnosis + meta-learning), InterventionTracker |
@@ -193,15 +193,15 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 706 Python source files + 39 R + 5 SQL + 5 Stan + 174 OCaml (lib+test) + 31 deploy units, ~224K LOC src, ~224K LOC tests
+- 708 Python source files + 39 R + 5 SQL + 5 Stan + 174 OCaml (lib+test) + 31 deploy units, ~225K LOC src, ~224K LOC tests
 - 15,634 unit + 292 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - **Full codebase audit (2026-04-05 to 2026-04-10):** Claude+Gemini dual-model review of 152K LOC found 410 bugs (87 CRITICAL, 97 HIGH, 118 MEDIUM, 82 LOW). All 410 fixed across 46 commits. Audit findings in `data/audit_findings_*.md` (8 files).
-- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), **Crypto v16b PRODUCTION (53 features, 84.49% acc, 0.934 AUC, PBO 0.863, regularized)**, Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757), **Equities v6 PRODUCTION (97 features, Rank IC=0.139, IC IR=1.056, hit rate 89.9%, LightGBM LambdaRank, 252d horizon)**, MLB v3 experimental, NHL v2 experimental, Weather v2 (bias-corrected GFS). All crypto v1-v15 deprecated, equities v1-v5b deprecated, Economics Bayesian v1/v2 deprecated.
+- Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), **Crypto v16b PRODUCTION (53 features, 84.49% acc, 0.934 AUC, PBO 0.863, regularized)**, Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757), **Equities v7 PRODUCTION (97 features, Rank IC=0.139, IC IR=1.056, hit rate 89.9%, LightGBM LambdaRank, 252d horizon, 497 feature pool)**, MLB v3 experimental, NHL v2 experimental, Weather v2 (bias-corrected GFS). All crypto v1-v15 deprecated, equities v1-v6 deprecated, Economics Bayesian v1/v2 deprecated.
 - Production hardening: PredictionQualityGate (wired), should_trade flag (fail-closed), DirichletStacker disabled, kill switch vol scaling + velocity trigger + config validation, settlement bus retry + lock contention fix, IPC staleness hardening, shadow mode, concentration limits, DataAccessor (equities point-in-time enforcement), scale factor caps in risk manager, group Kelly hard cap, circuit breakers at order gateway, heartbeat dead man's switch, model drift monitoring (Brier + accuracy), RBAC auth (fail-closed), webhook notifications (HTTPS-only), immutable audit trail (8 event types), daily reconciliation, async settlement
 - Production infra: 31 systemd units (22 services + 9 timers), deploy hook, 3 bootstraps, RUNBOOK.md
-- Research registry: 311 items across 20 categories
+- Research registry: 332 items across 20 categories
 - Research scout: 35 configured sources in `configs/research_sources.toml`, 6 types (arxiv, reddit, web, github, hackernews, twitter), IDF-weighted dedup
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
