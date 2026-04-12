@@ -161,7 +161,9 @@ class OptionsPositionTracker:
             dte = pos.days_to_expiry
 
             # Close at profit target
-            if pos.is_short and pos.pnl_pct >= profit_target_pct:
+            # For short positions: pnl_pct is negative when profitable
+            # (option decayed → current < avg). Check: pnl_pct <= -target
+            if pos.is_short and pos.pnl_pct <= -profit_target_pct:
                 candidates.append(RollCandidate(
                     position=pos,
                     action="close_profit",

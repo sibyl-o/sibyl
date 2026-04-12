@@ -73,11 +73,21 @@ class OptionsOrderProxy:
     async def run(self) -> None:
         """Main poll loop — read order requests, execute, write responses."""
         self._running = True
+
+        # systemd watchdog integration
+        _sd_notify = None
+        try:
+            from systemd.daemon import notify as _sd_notify
+        except ImportError:
+            pass
+
         logger.info(
             "Options order proxy started (exchange=%s, dry_run=%s)",
             self._exchange_name,
             self._dry_run,
         )
+        if _sd_notify:
+            _sd_notify("READY=1")
 
         while self._running:
             try:
@@ -103,6 +113,8 @@ class OptionsOrderProxy:
                 logger.error("Order proxy error", exc_info=True)
 
             await asyncio.sleep(self._poll_interval)
+            if _sd_notify:
+                _sd_notify("WATCHDOG=1")
 
     def stop(self) -> None:
         """Signal the proxy to stop."""
@@ -127,7 +139,9 @@ class OptionsOrderProxy:
                     error_message=f"Quantity {leg.quantity} exceeds max {self.MAX_CONTRACTS_PER_ORDER}",
                     responded_at=now,
                 )
-            notional = leg.limit_price_cents * leg.quantity * 100  # options multiplier
+            # Notional in dollars = (premium_cents / 100) * qty * 100_shares
+            # = premium_cents * qty (cents cancel out)
+            notional = leg.limit_price_cents * leg.quantity  # dollar notional in cents
             if notional > self.MAX_NOTIONAL_CENTS:
                 return OrderResponse(
                     request_id=req.request_id, status="rejected", order_id="",

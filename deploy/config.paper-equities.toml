@@ -34,7 +34,7 @@ enabled = true
 
 [domains.equities]
 enabled = true
-model_dir = "/opt/sibyl/shared/models/equities_v5b"
+model_dir = "/opt/sibyl/shared/models/equities_v6"
 data_dir = "/opt/sibyl/shared/data/equities"
 
 [trader]

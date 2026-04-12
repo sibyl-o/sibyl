@@ -35,7 +35,7 @@ enabled = true
 
 [domains.equities]
 enabled = true
-model_dir = "models/equities_v5b"
+model_dir = "models/equities_v6"
 data_dir = "data/equities"
 venues = ["alpaca"]
 
