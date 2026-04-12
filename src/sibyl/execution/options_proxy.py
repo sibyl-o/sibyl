@@ -52,6 +52,9 @@ class OptionsOrderProxy:
         self._daily_order_count = 0
         self._daily_order_date = datetime.now(UTC).date()
         self._fill_tracker = None  # initialized lazily
+        # Persistent order ledger for idempotency + crash recovery
+        from sibyl.execution.order_ledger import OrderLedger
+        self._ledger = OrderLedger()
 
     async def _ensure_client(self):
         """Lazy-initialize the exchange client."""
@@ -83,10 +86,19 @@ class OptionsOrderProxy:
             pass
 
         logger.info(
-            "Options order proxy started (exchange=%s, dry_run=%s)",
+            "Options order proxy started (exchange=%s, dry_run=%s, ledger=%d entries)",
             self._exchange_name,
             self._dry_run,
+            self._ledger.total_entries,
         )
+
+        # Startup: verify exchange connectivity before accepting orders
+        if not self._dry_run:
+            await self._verify_connectivity()
+
+        # Startup: reconcile any pending orders from previous run
+        await self._startup_reconcile()
+
         if _sd_notify:
             _sd_notify("READY=1")
 
@@ -104,6 +116,9 @@ class OptionsOrderProxy:
                     try:
                         response = await self._execute(request)
                         self._bridge.write_order_response(response)
+                        # Persist to ledger for crash recovery + idempotency
+                        from dataclasses import asdict
+                        self._ledger.record(request.request_id, asdict(response))
                         self._orders_executed += 1
                         self._daily_order_count += 1
                     finally:
@@ -121,6 +136,54 @@ class OptionsOrderProxy:
         """Signal the proxy to stop."""
         self._running = False
 
+    async def _verify_connectivity(self) -> None:
+        """Verify exchange API connectivity before accepting orders."""
+        max_retries = 5
+        for attempt in range(max_retries):
+            try:
+                client = await self._ensure_client()
+                balance = await client.get_balance_cents()
+                logger.info("Exchange connectivity verified (balance=%d cents)", balance)
+                return
+            except Exception as exc:
+                wait = min(2 ** attempt, 30)
+                logger.warning(
+                    "Exchange not reachable (attempt %d/%d): %s — retrying in %ds",
+                    attempt + 1, max_retries, exc, wait,
+                )
+                await asyncio.sleep(wait)
+        logger.error("Exchange connectivity failed after %d attempts — proceeding anyway", max_retries)
+
+    async def _startup_reconcile(self) -> None:
+        """Reconcile pending orders from previous run on startup."""
+        pending = self._ledger.get_pending()
+        if not pending:
+            logger.info("Startup reconciliation: no pending orders in ledger")
+            return
+
+        logger.info("Startup reconciliation: %d pending orders to check", len(pending))
+        try:
+            client = await self._ensure_client()
+        except Exception:
+            logger.warning("Cannot reconcile — exchange client unavailable")
+            return
+
+        for entry in pending:
+            order_id = entry.get("order_id", "")
+            request_id = entry.get("request_id", "")
+            if not order_id or order_id.startswith("dry-"):
+                continue
+            try:
+                order = await client.get_order(order_id)
+                status_name = order.status.name if hasattr(order.status, "name") else str(order.status)
+                logger.info(
+                    "Reconciled order %s: %s (request=%s)",
+                    order_id, status_name, request_id,
+                )
+                self._ledger.update_status(request_id, status_name.lower())
+            except Exception as exc:
+                logger.warning("Failed to reconcile order %s: %s", order_id, exc)
+
     def _track_pending(self, request_id: str, order_id: str, strategy: str = "") -> None:
         """Register a pending order for fill tracking (async exchanges)."""
         if self._fill_tracker is None:
@@ -130,6 +193,22 @@ class OptionsOrderProxy:
 
     async def _execute(self, req: OrderRequest) -> OrderResponse:
         """Execute an order request and return the response."""
+        # Idempotency: check if this request was already processed
+        if self._ledger.has_request(req.request_id):
+            cached = self._ledger.get_response(req.request_id)
+            if cached:
+                logger.warning("Duplicate request %s — returning cached result (status=%s)",
+                               req.request_id, cached.get("status"))
+                return OrderResponse(
+                    request_id=req.request_id,
+                    status=cached.get("status", "error"),
+                    order_id=cached.get("order_id", ""),
+                    fill_price_cents=cached.get("fill_price_cents", 0),
+                    filled_quantity=cached.get("filled_quantity", 0),
+                    error_message=cached.get("error_message", "duplicate"),
+                    responded_at=cached.get("responded_at", ""),
+                )
+
         now_dt = datetime.now(UTC)
         now = now_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
