@@ -201,7 +201,7 @@ Dev: pytest, ruff, mypy
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), **Crypto v16b PRODUCTION (53 features, 84.49% acc, 0.934 AUC, PBO 0.863, regularized)**, Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757), **Equities v7 PRODUCTION (97 features, Rank IC=0.139, IC IR=1.056, hit rate 89.9%, LightGBM LambdaRank, 252d horizon, 497 feature pool)**, MLB v3 experimental, NHL v2 experimental, Weather v2 (bias-corrected GFS). All crypto v1-v15 deprecated, equities v1-v6 deprecated, Economics Bayesian v1/v2 deprecated.
 - Production hardening: PredictionQualityGate (wired), should_trade flag (fail-closed), DirichletStacker disabled, kill switch vol scaling + velocity trigger + config validation, settlement bus retry + lock contention fix, IPC staleness hardening, shadow mode, concentration limits, DataAccessor (equities point-in-time enforcement), scale factor caps in risk manager, group Kelly hard cap, circuit breakers at order gateway, heartbeat dead man's switch, model drift monitoring (Brier + accuracy), RBAC auth (fail-closed), webhook notifications (HTTPS-only), immutable audit trail (8 event types), daily reconciliation, async settlement
 - Production infra: 31 systemd units (22 services + 9 timers), deploy hook, 3 bootstraps, RUNBOOK.md
-- Research registry: 332 items across 20 categories
+- Research registry: 407 items across 22 categories (341 implemented, 65 proposed, 1 superseded)
 - Research scout: 35 configured sources in `configs/research_sources.toml`, 6 types (arxiv, reddit, web, github, hackernews, twitter), IDF-weighted dedup
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`
