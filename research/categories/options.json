@@ -7,8 +7,20 @@
     "effort": "medium",
     "ev_impact": "significant",
     "description": "Stocks with steeper OTM put IV smirks underperform by 10.9% annualized. Signal: IV(OTM put, delta~-0.25) - IV(ATM call). Extends existing IV skew predictor with exact delta levels.",
-    "papers": [{"title": "What Does the Individual Option Volatility Smirk Tell Us About Future Equity Returns?", "authors": "Xing, Zhang, Zhao", "year": 2010, "venue": "Review of Financial Studies"}],
-    "tags": ["iv-skew", "cross-sectional", "equity-options", "alpha-signal"]
+    "papers": [
+      {
+        "title": "What Does the Individual Option Volatility Smirk Tell Us About Future Equity Returns?",
+        "authors": "Xing, Zhang, Zhao",
+        "year": 2010,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "iv-skew",
+      "cross-sectional",
+      "equity-options",
+      "alpha-signal"
+    ]
   },
   "put-call-parity-deviation": {
     "title": "Put-Call Parity Deviations as Return Signal",
@@ -18,8 +30,19 @@
     "effort": "medium",
     "ev_impact": "significant",
     "description": "Stocks with expensive calls vs puts outperform by 50bps/week. Signal: IV(call) - IV(put) at same strike/expiry, ranked cross-sectionally. Exploits informed trading.",
-    "papers": [{"title": "Deviations from Put-Call Parity and Stock Return Predictability", "authors": "Cremers, Weinbaum", "year": 2010, "venue": "JFQA"}],
-    "tags": ["put-call-parity", "informed-trading", "alpha-signal"]
+    "papers": [
+      {
+        "title": "Deviations from Put-Call Parity and Stock Return Predictability",
+        "authors": "Cremers, Weinbaum",
+        "year": 2010,
+        "venue": "JFQA"
+      }
+    ],
+    "tags": [
+      "put-call-parity",
+      "informed-trading",
+      "alpha-signal"
+    ]
   },
   "option-stock-volume-ratio": {
     "title": "Option-to-Stock Volume Ratio Signal",
@@ -29,8 +52,19 @@
     "effort": "low",
     "ev_impact": "significant",
     "description": "Lowest O/S decile outperforms highest by 19.3% annualized. Low O/S=bullish (informed in stock), high O/S=bearish (negative info in options). Stronger when short-sale costly.",
-    "papers": [{"title": "The Option to Stock Volume Ratio and Future Returns", "authors": "Johnson, So", "year": 2012, "venue": "JFE"}],
-    "tags": ["volume-ratio", "short-sale-constraint", "alpha-signal"]
+    "papers": [
+      {
+        "title": "The Option to Stock Volume Ratio and Future Returns",
+        "authors": "Johnson, So",
+        "year": 2012,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "volume-ratio",
+      "short-sale-constraint",
+      "alpha-signal"
+    ]
   },
   "option-volume-information": {
     "title": "Information in Option Volume for Stock Prices",
@@ -40,8 +74,19 @@
     "effort": "high",
     "ev_impact": "significant",
     "description": "Buy-to-open put-call ratios predict >40bps next-day returns. Requires decomposition of option volume by buyer/seller initiated and opening/closing. Non-public information source.",
-    "papers": [{"title": "The Information in Option Volume for Future Stock Prices", "authors": "Pan, Poteshman", "year": 2006, "venue": "Review of Financial Studies"}],
-    "tags": ["option-volume", "order-flow", "informed-trading"]
+    "papers": [
+      {
+        "title": "The Information in Option Volume for Future Stock Prices",
+        "authors": "Pan, Poteshman",
+        "year": 2006,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "option-volume",
+      "order-flow",
+      "informed-trading"
+    ]
   },
   "variance-risk-premium-predictor": {
     "title": "Variance Risk Premium as Return Predictor",
@@ -51,8 +96,19 @@
     "effort": "medium",
     "ev_impact": "significant",
     "description": "VRP = IV^2 - RV predicts aggregate equity returns at 1-3 month horizons. Positive VRP = buy signal. Extends existing VRP harvest strategy with return-prediction overlay.",
-    "papers": [{"title": "Expected Stock Returns and Variance Risk Premia", "authors": "Bollerslev, Tauchen, Zhou", "year": 2009, "venue": "Review of Financial Studies"}],
-    "tags": ["vrp", "market-timing", "volatility"]
+    "papers": [
+      {
+        "title": "Expected Stock Returns and Variance Risk Premia",
+        "authors": "Bollerslev, Tauchen, Zhou",
+        "year": 2009,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "vrp",
+      "market-timing",
+      "volatility"
+    ]
   },
   "svix-equity-premium": {
     "title": "SVIX: Model-Free Equity Premium from Options",
@@ -62,8 +118,19 @@
     "effort": "medium",
     "ev_impact": "significant",
     "description": "Simple formula: SVIX^2 = (2/T)*integral(OTM option prices/strike^2). Direct equity premium estimate. Avg~5%, spiked >20% in 2008. Simpler and more robust than VRP.",
-    "papers": [{"title": "What is the Expected Return on the Market?", "authors": "Martin", "year": 2017, "venue": "QJE"}],
-    "tags": ["equity-premium", "model-free", "market-timing"]
+    "papers": [
+      {
+        "title": "What is the Expected Return on the Market?",
+        "authors": "Martin",
+        "year": 2017,
+        "venue": "QJE"
+      }
+    ],
+    "tags": [
+      "equity-premium",
+      "model-free",
+      "market-timing"
+    ]
   },
   "risk-neutral-moments": {
     "title": "Risk-Neutral Moments from Option Prices",
@@ -73,8 +140,19 @@
     "effort": "medium",
     "ev_impact": "significant",
     "description": "Model-free extraction of RN variance, skewness, kurtosis from OTM options. Each moment is a separate alpha signal. Negative RN-skewness stocks underperform. Features for XGBoost.",
-    "papers": [{"title": "Stock Return Characteristics, Skew Laws, and Differential Pricing of Individual Equity Options", "authors": "Bakshi, Kapadia, Madan", "year": 2003, "venue": "Review of Financial Studies"}],
-    "tags": ["risk-neutral", "higher-moments", "cross-sectional"]
+    "papers": [
+      {
+        "title": "Stock Return Characteristics, Skew Laws, and Differential Pricing of Individual Equity Options",
+        "authors": "Bakshi, Kapadia, Madan",
+        "year": 2003,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "risk-neutral",
+      "higher-moments",
+      "cross-sectional"
+    ]
   },
   "tail-risk-premium": {
     "title": "Left-Tail Jump Risk Premium",
@@ -84,8 +162,25 @@
     "effort": "high",
     "ev_impact": "significant",
     "description": "Decompose VRP into continuous and jump components. Left-tail premium from deep OTM puts predicts 4.5% annual excess return per 1-SD. Fear index separable from diffusion risk.",
-    "papers": [{"title": "Tails, Fears, and Risk Premia", "authors": "Bollerslev, Todorov", "year": 2011, "venue": "Journal of Finance"}, {"title": "Tail Risk Premia and Return Predictability", "authors": "Bollerslev, Todorov, Xu", "year": 2014, "venue": "JFE"}],
-    "tags": ["tail-risk", "jump-risk", "fear-index"]
+    "papers": [
+      {
+        "title": "Tails, Fears, and Risk Premia",
+        "authors": "Bollerslev, Todorov",
+        "year": 2011,
+        "venue": "Journal of Finance"
+      },
+      {
+        "title": "Tail Risk Premia and Return Predictability",
+        "authors": "Bollerslev, Todorov, Xu",
+        "year": 2014,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "tail-risk",
+      "jump-risk",
+      "fear-index"
+    ]
   },
   "rough-volatility": {
     "title": "Rough Volatility: Fractional Brownian Motion for Vol",
@@ -95,8 +190,19 @@
     "effort": "high",
     "ev_impact": "moderate",
     "description": "Log-vol behaves as fBM with H~0.1. 3-parameter model fits IV surfaces better than classical models. Hurst exponent from multi-scale RV improves vol forecasting for HAR model.",
-    "papers": [{"title": "Volatility is Rough", "authors": "Gatheral, Jaisson, Rosenbaum", "year": 2018, "venue": "Quantitative Finance"}],
-    "tags": ["rough-vol", "hurst-exponent", "vol-surface"]
+    "papers": [
+      {
+        "title": "Volatility is Rough",
+        "authors": "Gatheral, Jaisson, Rosenbaum",
+        "year": 2018,
+        "venue": "Quantitative Finance"
+      }
+    ],
+    "tags": [
+      "rough-vol",
+      "hurst-exponent",
+      "vol-surface"
+    ]
   },
   "nn-vol-calibration": {
     "title": "Neural Network Vol Surface Calibration",
@@ -106,8 +212,19 @@
     "effort": "high",
     "ev_impact": "moderate",
     "description": "NN calibrates full IV surface in milliseconds for any vol model (rough vol, Heston, SABR). Eliminates calibration bottleneck. Direct upgrade for SVI/eSSVI pipeline.",
-    "papers": [{"title": "Deep Learning Volatility", "authors": "Horvath, Muguruza, Tomas", "year": 2021, "venue": "Quantitative Finance"}],
-    "tags": ["neural-network", "calibration", "vol-surface"]
+    "papers": [
+      {
+        "title": "Deep Learning Volatility",
+        "authors": "Horvath, Muguruza, Tomas",
+        "year": 2021,
+        "venue": "Quantitative Finance"
+      }
+    ],
+    "tags": [
+      "neural-network",
+      "calibration",
+      "vol-surface"
+    ]
   },
   "option-return-ml": {
     "title": "Option Return Predictability with Machine Learning",
@@ -117,8 +234,20 @@
     "effort": "high",
     "ev_impact": "significant",
     "description": "12M+ observations 1996-2020. Tree-based ML generates significant long-short option portfolio profits after costs. Features: IV, skew, term structure, volume, OI, Greeks + stock chars. Most Sibyl-compatible paper.",
-    "papers": [{"title": "Option Return Predictability with Machine Learning and Big Data", "authors": "Bali, Beckmeyer, Moerke, Weigert", "year": 2023, "venue": "Review of Financial Studies"}],
-    "tags": ["machine-learning", "option-returns", "cross-sectional", "xgboost"]
+    "papers": [
+      {
+        "title": "Option Return Predictability with Machine Learning and Big Data",
+        "authors": "Bali, Beckmeyer, Moerke, Weigert",
+        "year": 2023,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "machine-learning",
+      "option-returns",
+      "cross-sectional",
+      "xgboost"
+    ]
   },
   "correlation-risk-premium": {
     "title": "Correlation Risk Premium and Dispersion Trading",
@@ -128,8 +257,19 @@
     "effort": "high",
     "ev_impact": "moderate",
     "description": "Implied correlation consistently exceeds realized (39.5% vs 32.5% for S&P500). Gap = economic basis for dispersion trading. Correlation risk premium as CorrelationRegimeDetector feature.",
-    "papers": [{"title": "The Price of Correlation Risk: Evidence from Equity Options", "authors": "Driessen, Maenhout, Vilkov", "year": 2009, "venue": "Journal of Finance"}],
-    "tags": ["correlation", "dispersion", "index-options"]
+    "papers": [
+      {
+        "title": "The Price of Correlation Risk: Evidence from Equity Options",
+        "authors": "Driessen, Maenhout, Vilkov",
+        "year": 2009,
+        "venue": "Journal of Finance"
+      }
+    ],
+    "tags": [
+      "correlation",
+      "dispersion",
+      "index-options"
+    ]
   },
   "vvix-regime-signal": {
     "title": "VVIX (Vol-of-Vol) as Regime Signal",
@@ -138,9 +278,21 @@
     "priority": 4,
     "effort": "low",
     "ev_impact": "moderate",
-    "description": "VVIX spikes raise tail hedge costs. Use as risk-off trigger for VRP harvesting. Strong mean reversion — VVIX z-score for timing. Distinct risk factor from VIX level.",
-    "papers": [{"title": "Volatility-of-Volatility and Tail Risk Hedging Returns", "authors": "Park", "year": 2015, "venue": "Journal of Financial Markets"}],
-    "tags": ["vvix", "regime", "tail-risk", "vol-of-vol"]
+    "description": "VVIX spikes raise tail hedge costs. Use as risk-off trigger for VRP harvesting. Strong mean reversion \u2014 VVIX z-score for timing. Distinct risk factor from VIX level.",
+    "papers": [
+      {
+        "title": "Volatility-of-Volatility and Tail Risk Hedging Returns",
+        "authors": "Park",
+        "year": 2015,
+        "venue": "Journal of Financial Markets"
+      }
+    ],
+    "tags": [
+      "vvix",
+      "regime",
+      "tail-risk",
+      "vol-of-vol"
+    ]
   },
   "deep-smoothing-iv": {
     "title": "Deep Smoothing of Implied Volatility Surface",
@@ -150,8 +302,19 @@
     "effort": "high",
     "ev_impact": "moderate",
     "description": "NN-based IV surface fitting with no-arbitrage soft penalties. ~1% MAPE. Post-processing on eSSVI to smooth and fill gaps. Residual mispricing after smoothing = trading signal.",
-    "papers": [{"title": "Deep Smoothing of the Implied Volatility Surface", "authors": "Ackerer, Tagasovska, Vatter", "year": 2020, "venue": "NeurIPS"}],
-    "tags": ["neural-network", "vol-surface", "arbitrage-free"]
+    "papers": [
+      {
+        "title": "Deep Smoothing of the Implied Volatility Surface",
+        "authors": "Ackerer, Tagasovska, Vatter",
+        "year": 2020,
+        "venue": "NeurIPS"
+      }
+    ],
+    "tags": [
+      "neural-network",
+      "vol-surface",
+      "arbitrage-free"
+    ]
   },
   "essvi-global-calibration": {
     "title": "eSSVI Global Calibration (All Maturities)",
@@ -161,8 +324,19 @@
     "effort": "medium",
     "ev_impact": "moderate",
     "description": "Upgrade eSSVI from sequential per-maturity to global calibration targeting all maturities simultaneously. Guarantees calendar-spread-free fit. Residual mispricing = arb signal.",
-    "papers": [{"title": "Arbitrage-Free SVI Volatility Surfaces", "authors": "Corbetta, Cohort", "year": 2022, "venue": "Quantitative Finance"}],
-    "tags": ["essvi", "calibration", "arbitrage-free"]
+    "papers": [
+      {
+        "title": "Arbitrage-Free SVI Volatility Surfaces",
+        "authors": "Corbetta, Cohort",
+        "year": 2022,
+        "venue": "Quantitative Finance"
+      }
+    ],
+    "tags": [
+      "essvi",
+      "calibration",
+      "arbitrage-free"
+    ]
   },
   "optimal-hedge-frequency": {
     "title": "Optimal Delta-Hedging Frequency Under Transaction Costs",
@@ -172,8 +346,19 @@
     "effort": "low",
     "ev_impact": "moderate",
     "description": "Closed-form optimal hedge interval: dt* = (3c/(gamma*sigma^2))^(2/3). Dynamically set rebalance frequency in OCaml engine instead of fixed intervals.",
-    "papers": [{"title": "Optimization of Sharpe Ratio for Delta-Hedging Strategy", "authors": "Sepp", "year": 2017, "venue": "SSRN"}],
-    "tags": ["delta-hedging", "transaction-costs", "optimal-frequency"]
+    "papers": [
+      {
+        "title": "Optimization of Sharpe Ratio for Delta-Hedging Strategy",
+        "authors": "Sepp",
+        "year": 2017,
+        "venue": "SSRN"
+      }
+    ],
+    "tags": [
+      "delta-hedging",
+      "transaction-costs",
+      "optimal-frequency"
+    ]
   },
   "drl-option-hedging": {
     "title": "Deep RL for Dynamic Option Hedging",
@@ -183,8 +368,19 @@
     "effort": "high",
     "ev_impact": "moderate",
     "description": "Comparison of 8 DRL algorithms for dynamic hedging. PPO outperforms in most settings. Extend existing PPOStrategyTuner to handle hedging action space.",
-    "papers": [{"title": "Deep Reinforcement Learning Algorithms for Option Hedging", "authors": "Neagu, Godin et al.", "year": 2025, "venue": "arXiv"}],
-    "tags": ["reinforcement-learning", "hedging", "ppo"]
+    "papers": [
+      {
+        "title": "Deep Reinforcement Learning Algorithms for Option Hedging",
+        "authors": "Neagu, Godin et al.",
+        "year": 2025,
+        "venue": "arXiv"
+      }
+    ],
+    "tags": [
+      "reinforcement-learning",
+      "hedging",
+      "ppo"
+    ]
   },
   "rl-options-market-making": {
     "title": "Options Market Making via Reinforcement Learning",
@@ -194,8 +390,19 @@
     "effort": "high",
     "ev_impact": "moderate",
     "description": "RL-based options MM jointly optimizing spreads across strikes/maturities. Extends Avellaneda-Stoikov to options. Relevant for Deribit MM in OCaml engine.",
-    "papers": [{"title": "Market Making of Options via Reinforcement Learning", "authors": "Fang, Xu", "year": 2023, "venue": "arXiv"}],
-    "tags": ["market-making", "reinforcement-learning", "avellaneda-stoikov"]
+    "papers": [
+      {
+        "title": "Market Making of Options via Reinforcement Learning",
+        "authors": "Fang, Xu",
+        "year": 2023,
+        "venue": "arXiv"
+      }
+    ],
+    "tags": [
+      "market-making",
+      "reinforcement-learning",
+      "avellaneda-stoikov"
+    ]
   },
   "tail-risk-asset-prices": {
     "title": "Tail Risk Measure from Stock Cross-Section",
@@ -205,8 +412,19 @@
     "effort": "medium",
     "ev_impact": "significant",
     "description": "Cross-sectional tail risk predicts +4.5%/year market excess returns and +5.4%/year cross-sectional alpha. Combine with HMM regime detector and VVIX for multi-factor regime signal.",
-    "papers": [{"title": "Tail Risk and Asset Prices", "authors": "Kelly, Jiang", "year": 2014, "venue": "Review of Financial Studies"}],
-    "tags": ["tail-risk", "cross-sectional", "risk-premium"]
+    "papers": [
+      {
+        "title": "Tail Risk and Asset Prices",
+        "authors": "Kelly, Jiang",
+        "year": 2014,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "tail-risk",
+      "cross-sectional",
+      "risk-premium"
+    ]
   },
   "skew-risk-premium": {
     "title": "Skew Risk Premium and VRP Interaction",
@@ -215,9 +433,20 @@
     "priority": 3,
     "effort": "medium",
     "ev_impact": "marginal",
-    "description": "Skew premium accounts for >40% of IV curve slope. Skew risk tightly related to variance risk — don't independently trade skew and VRP. Important diagnostic for signal overlap.",
-    "papers": [{"title": "The Skew Risk Premium in the Equity Index Market", "authors": "Kozhan, Neuberger, Schneider", "year": 2013, "venue": "Review of Financial Studies"}],
-    "tags": ["skew", "vrp", "signal-overlap"]
+    "description": "Skew premium accounts for >40% of IV curve slope. Skew risk tightly related to variance risk \u2014 don't independently trade skew and VRP. Important diagnostic for signal overlap.",
+    "papers": [
+      {
+        "title": "The Skew Risk Premium in the Equity Index Market",
+        "authors": "Kozhan, Neuberger, Schneider",
+        "year": 2013,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "skew",
+      "vrp",
+      "signal-overlap"
+    ]
   },
   "cheap-tail-hedging": {
     "title": "Naive Cheap-Put Portfolio for Tail Hedging",
@@ -227,7 +456,578 @@
     "effort": "low",
     "ev_impact": "moderate",
     "description": "Sort liquid equity options by dollar price, buy cheapest OTM puts equally weighted. Simple heuristic outperforms sophisticated strategies for crash protection. 0.5% portfolio/month budget.",
-    "papers": [{"title": "Tail Risk Hedging: The Search for Cheap Options", "authors": "Neo, Tee", "year": 2023, "venue": "SSRN"}, {"title": "The Superiority of the Naive Hedging Strategy", "authors": "Cao", "year": 2025, "venue": "Journal of Futures Markets"}],
-    "tags": ["tail-hedging", "portfolio-insurance", "naive-strategy"]
+    "papers": [
+      {
+        "title": "Tail Risk Hedging: The Search for Cheap Options",
+        "authors": "Neo, Tee",
+        "year": 2023,
+        "venue": "SSRN"
+      },
+      {
+        "title": "The Superiority of the Naive Hedging Strategy",
+        "authors": "Cao",
+        "year": 2025,
+        "venue": "Journal of Futures Markets"
+      }
+    ],
+    "tags": [
+      "tail-hedging",
+      "portfolio-insurance",
+      "naive-strategy"
+    ]
+  },
+  "heston-stochastic-vol": {
+    "title": "Heston Stochastic Volatility Model",
+    "category": "options",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "high",
+    "ev_impact": "significant",
+    "description": "Closed-form option pricing with mean-reverting stochastic vol and vol-spot correlation. Industry standard for exotic pricing. Implemented in OCaml DX engine.",
+    "papers": [
+      {
+        "title": "A Closed-Form Solution for Options with Stochastic Volatility",
+        "authors": "Heston",
+        "year": 1993,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "stochastic-vol",
+      "closed-form",
+      "foundation"
+    ]
+  },
+  "sabr-smile-dynamics": {
+    "title": "SABR Model for Smile Dynamics",
+    "category": "options",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "description": "Stochastic alpha-beta-rho model captures smile dynamics under backbone movement. Widely used for swaptions and equity options. Implemented in OCaml DX.",
+    "papers": [
+      {
+        "title": "Managing Smile Risk",
+        "authors": "Hagan, Kumar, Lesniewski, Woodward",
+        "year": 2002,
+        "venue": "Wilmott Magazine"
+      }
+    ],
+    "tags": [
+      "sabr",
+      "smile-dynamics",
+      "swaptions"
+    ]
+  },
+  "dupire-local-vol": {
+    "title": "Dupire Local Volatility Surface",
+    "category": "options",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Extract local vol surface from European option prices. sigma_local(K,T) = sqrt(2*dC/dT / (K^2 * d2C/dK2)). Deterministic but matches all vanillas exactly. Bridge between implied and stochastic vol.",
+    "papers": [
+      {
+        "title": "Pricing with a Smile",
+        "authors": "Dupire",
+        "year": 1994,
+        "venue": "Risk"
+      }
+    ],
+    "tags": [
+      "local-vol",
+      "smile",
+      "calibration"
+    ]
+  },
+  "bergomi-vol-smile-dynamics": {
+    "title": "Stochastic Volatility Modeling (Bergomi Textbook)",
+    "category": "options",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "high",
+    "ev_impact": "moderate",
+    "description": "Definitive textbook on vol modeling: local vol, stochastic vol, forward variance models, smile dynamics. Essential reference for vol surface architecture.",
+    "papers": [
+      {
+        "title": "Stochastic Volatility Modeling",
+        "authors": "Bergomi",
+        "year": 2016,
+        "venue": "Chapman & Hall/CRC"
+      }
+    ],
+    "tags": [
+      "textbook",
+      "vol-modeling",
+      "forward-variance"
+    ]
+  },
+  "gatheral-vol-surface-textbook": {
+    "title": "The Volatility Surface (Gatheral Textbook)",
+    "category": "options",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "high",
+    "ev_impact": "significant",
+    "description": "SVI parameterization, jump wings, arbitrage-free conditions. Foundation for Sibyl's SVI/eSSVI implementation. Butterfly and calendar spread no-arb conditions.",
+    "papers": [
+      {
+        "title": "The Volatility Surface: A Practitioner's Guide",
+        "authors": "Gatheral",
+        "year": 2006,
+        "venue": "Wiley"
+      }
+    ],
+    "tags": [
+      "textbook",
+      "svi",
+      "vol-surface",
+      "foundation"
+    ]
+  },
+  "natenberg-options-textbook": {
+    "title": "Option Volatility and Pricing (Natenberg Textbook)",
+    "category": "options",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "description": "Classic options trading textbook: Greeks, vol trading strategies, risk management, position analysis. Essential for practitioners.",
+    "papers": [
+      {
+        "title": "Option Volatility and Pricing: Advanced Trading Strategies and Techniques",
+        "authors": "Natenberg",
+        "year": 2015,
+        "venue": "McGraw-Hill"
+      }
+    ],
+    "tags": [
+      "textbook",
+      "greeks",
+      "trading-strategies"
+    ]
+  },
+  "taleb-dynamic-hedging": {
+    "title": "Dynamic Hedging (Taleb Textbook)",
+    "category": "options",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Practical guide to managing options portfolios: nonlinear risks, gamma scalping, vega hedging, higher-order Greeks, path dependency. Real-world risk management focus.",
+    "papers": [
+      {
+        "title": "Dynamic Hedging: Managing Vanilla and Exotic Options",
+        "authors": "Taleb",
+        "year": 1997,
+        "venue": "Wiley"
+      }
+    ],
+    "tags": [
+      "textbook",
+      "hedging",
+      "gamma-scalping",
+      "risk-management"
+    ]
+  },
+  "hull-options-textbook": {
+    "title": "Options, Futures, and Other Derivatives (Hull Textbook)",
+    "category": "options",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "description": "Definitive graduate textbook: Black-Scholes, binomial trees, Monte Carlo, interest rate derivatives, credit derivatives, exotic options. Reference standard.",
+    "papers": [
+      {
+        "title": "Options, Futures, and Other Derivatives",
+        "authors": "Hull",
+        "year": 2022,
+        "venue": "Pearson (11th edition)"
+      }
+    ],
+    "tags": [
+      "textbook",
+      "foundation",
+      "black-scholes",
+      "derivatives"
+    ]
+  },
+  "andersen-piterbarg-interest-rate": {
+    "title": "Interest Rate Modeling (Andersen & Piterbarg)",
+    "category": "options",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "high",
+    "ev_impact": "marginal",
+    "description": "3-volume definitive reference on interest rate derivatives: HJM, LIBOR market model, Bermudan swaptions. Most comprehensive mathematical treatment available.",
+    "papers": [
+      {
+        "title": "Interest Rate Modeling",
+        "authors": "Andersen, Piterbarg",
+        "year": 2010,
+        "venue": "Atlantic Financial Press"
+      }
+    ],
+    "tags": [
+      "textbook",
+      "interest-rates",
+      "term-structure"
+    ]
+  },
+  "baw-american-options": {
+    "title": "Barone-Adesi Whaley American Option Approximation",
+    "category": "options",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "description": "Closed-form approximation for American options via quadratic approximation to early exercise boundary. Implemented in Sibyl's american_pricer.py and OCaml DX.",
+    "papers": [
+      {
+        "title": "Efficient Analytic Approximation of American Option Values",
+        "authors": "Barone-Adesi, Whaley",
+        "year": 1987,
+        "venue": "Journal of Finance"
+      }
+    ],
+    "tags": [
+      "american-option",
+      "closed-form",
+      "early-exercise"
+    ]
+  },
+  "garman-klass-vol-estimator": {
+    "title": "Garman-Klass Volatility Estimator",
+    "category": "options",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "description": "OHLC-based vol estimator 8x more efficient than close-to-close. GK = 0.5*log(H/L)^2 - (2*ln2-1)*log(C/O)^2. Used in Parkinson extension. Implemented as realized measure feature.",
+    "papers": [
+      {
+        "title": "On the Estimation of Security Price Volatilities from Historical Data",
+        "authors": "Garman, Klass",
+        "year": 1980,
+        "venue": "Journal of Business"
+      }
+    ],
+    "tags": [
+      "volatility-estimator",
+      "ohlc",
+      "realized-vol"
+    ]
+  },
+  "merton-jump-diffusion": {
+    "title": "Merton Jump-Diffusion Model",
+    "category": "options",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Adds Poisson jumps to geometric Brownian motion. Produces realistic fat tails and volatility smiles. Jump frequency and size are direct regime indicators.",
+    "papers": [
+      {
+        "title": "Option Pricing When Underlying Stock Returns Are Discontinuous",
+        "authors": "Merton",
+        "year": 1976,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "jump-diffusion",
+      "fat-tails",
+      "regime"
+    ]
+  },
+  "avellaneda-stoikov-market-making": {
+    "title": "Avellaneda-Stoikov Optimal Market Making",
+    "category": "options",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "high",
+    "ev_impact": "significant",
+    "description": "Optimal bid-ask spread as function of inventory, volatility, and risk aversion. Foundation for market making strategies. Implemented in both Python and OCaml.",
+    "papers": [
+      {
+        "title": "High-Frequency Trading in a Limit Order Book",
+        "authors": "Avellaneda, Stoikov",
+        "year": 2008,
+        "venue": "Quantitative Finance"
+      }
+    ],
+    "tags": [
+      "market-making",
+      "optimal-spread",
+      "inventory-risk"
+    ]
+  },
+  "almgren-chriss-execution": {
+    "title": "Almgren-Chriss Optimal Execution",
+    "category": "options",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Optimal trade scheduling minimizing execution cost (market impact + risk). TWAP/VWAP benchmarks. Foundation for Sibyl's AlmgrenChrissScheduler.",
+    "papers": [
+      {
+        "title": "Optimal Execution of Portfolio Transactions",
+        "authors": "Almgren, Chriss",
+        "year": 2001,
+        "venue": "Journal of Risk"
+      }
+    ],
+    "tags": [
+      "execution",
+      "market-impact",
+      "twap-vwap"
+    ]
+  },
+  "delta-hedging-transaction-costs": {
+    "title": "Delta Hedging Under Transaction Costs (Leland)",
+    "category": "options",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Modified Black-Scholes with widened implied vol to account for transaction costs: sigma_adj = sigma * sqrt(1 + sqrt(2/pi) * tc / (sigma*sqrt(dt))). Practical hedging adjustment.",
+    "papers": [
+      {
+        "title": "Option Pricing and Replication with Transaction Costs",
+        "authors": "Leland",
+        "year": 1985,
+        "venue": "Journal of Finance"
+      }
+    ],
+    "tags": [
+      "delta-hedging",
+      "transaction-costs",
+      "replication"
+    ]
+  },
+  "variance-swap-replication": {
+    "title": "Variance Swap Replication from Options",
+    "category": "options",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Replicate variance swap payoff from strip of OTM options. Fair strike = model-free implied vol. Foundation for VIX calculation and VRP extraction. Key for options-implied features.",
+    "papers": [
+      {
+        "title": "More Than You Ever Wanted to Know About Volatility Swaps",
+        "authors": "Demeterfi, Derman, Kamal, Zou",
+        "year": 1999,
+        "venue": "Goldman Sachs QS"
+      }
+    ],
+    "tags": [
+      "variance-swap",
+      "model-free",
+      "vix"
+    ]
+  },
+  "realized-vol-signature-plot": {
+    "title": "Realized Volatility and Microstructure Noise",
+    "category": "options",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Two-scale realized vol estimator that separates true vol from microstructure noise. Signature plot for optimal sampling frequency. Implemented in realized measures extractor.",
+    "papers": [
+      {
+        "title": "A Tale of Two Time Scales: Determining Integrated Volatility with Noisy High-Frequency Data",
+        "authors": "Zhang, Mykland, Ait-Sahalia",
+        "year": 2005,
+        "venue": "JASA"
+      }
+    ],
+    "tags": [
+      "realized-vol",
+      "microstructure-noise",
+      "high-frequency"
+    ]
+  },
+  "neural-sde-vol": {
+    "title": "Neural SDE for Volatility Dynamics",
+    "category": "options",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "high",
+    "ev_impact": "moderate",
+    "description": "Learn drift and diffusion functions of vol SDE from data using neural networks. More flexible than parametric models. Captures complex vol dynamics without model specification.",
+    "papers": [
+      {
+        "title": "Neural SDEs as Infinite-Dimensional GANs",
+        "authors": "Kidger, Foster, Li, Lyons",
+        "year": 2021,
+        "venue": "ICML"
+      }
+    ],
+    "tags": [
+      "neural-sde",
+      "deep-learning",
+      "vol-dynamics"
+    ]
+  },
+  "carr-madan-option-pricing": {
+    "title": "Carr-Madan FFT Option Pricing",
+    "category": "options",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Fast Fourier Transform for option pricing from characteristic function. Prices entire option chain in one FFT. Essential for calibrating any affine model (Heston, SVJ, etc.).",
+    "papers": [
+      {
+        "title": "Option Valuation Using the Fast Fourier Transform",
+        "authors": "Carr, Madan",
+        "year": 1999,
+        "venue": "Journal of Computational Finance"
+      }
+    ],
+    "tags": [
+      "fft",
+      "characteristic-function",
+      "calibration"
+    ]
+  },
+  "black-76-futures-options": {
+    "title": "Black '76 Model for Futures Options",
+    "category": "options",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "description": "Black-Scholes adapted for futures: forward price replaces spot, no cost-of-carry. Standard for CME options, swaptions, caps/floors. Used in Sibyl for crypto futures options.",
+    "papers": [
+      {
+        "title": "The Pricing of Commodity Contracts",
+        "authors": "Black",
+        "year": 1976,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "futures-options",
+      "black-76",
+      "commodity"
+    ]
+  },
+  "vanna-volga-pricing": {
+    "title": "Vanna-Volga Method for FX Options",
+    "category": "options",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "marginal",
+    "description": "Practical IV interpolation from 3 market quotes (25d put, ATM, 25d call). Adjusts BS price by hedging costs of vanna and volga. Simple, fast, market-consistent.",
+    "papers": [
+      {
+        "title": "The Vanna-Volga Method for Implied Volatilities",
+        "authors": "Castagna, Mercurio",
+        "year": 2007,
+        "venue": "Risk"
+      }
+    ],
+    "tags": [
+      "vanna-volga",
+      "fx-options",
+      "interpolation"
+    ]
+  },
+  "dispersion-trading-strategy": {
+    "title": "Dispersion Trading: Index Vol vs Single-Stock Vol",
+    "category": "options",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "high",
+    "ev_impact": "significant",
+    "description": "Sell index variance, buy single-stock variance. Exploits persistent implied correlation premium (implied > realized). Avg annual return ~8-12% with moderate drawdowns.",
+    "papers": [
+      {
+        "title": "Dispersion Trading",
+        "authors": "Deng",
+        "year": 2008,
+        "venue": "Barclays Capital Research"
+      }
+    ],
+    "tags": [
+      "dispersion",
+      "correlation",
+      "index-options",
+      "variance-swap"
+    ]
+  },
+  "implied-leverage-effect": {
+    "title": "Leverage Effect in Option-Implied Distributions",
+    "category": "options",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Stock price drops \u2192 vol increases (leverage effect). The asymmetry in option-implied distributions predicts future realized skewness. Extract from risk-neutral density.",
+    "papers": [
+      {
+        "title": "The Leverage Effect in Financial Markets",
+        "authors": "Figlewski, Wang",
+        "year": 2000,
+        "venue": "Journal of Banking & Finance"
+      }
+    ],
+    "tags": [
+      "leverage-effect",
+      "skewness",
+      "risk-neutral-density"
+    ]
+  },
+  "options-informed-trading-detection": {
+    "title": "Detecting Informed Trading in Options Markets",
+    "category": "options",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "high",
+    "ev_impact": "significant",
+    "description": "Unusual options activity before earnings/M&A predicts stock movement. Metrics: volume surge, IV skew change, sweep detection, dark pool activity. Extends existing Kalshi microstructure.",
+    "papers": [
+      {
+        "title": "Does Option Trading Convey Stock Price Information?",
+        "authors": "Hu",
+        "year": 2014,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "informed-trading",
+      "unusual-activity",
+      "earnings"
+    ]
+  },
+  "cboe-vix-methodology": {
+    "title": "VIX Methodology and Term Structure",
+    "category": "options",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "description": "Model-free implied vol from S&P 500 option strip. VIX term structure (contango/backwardation) predicts regime transitions. VIX futures basis as trading signal. Used as macro feature.",
+    "papers": [
+      {
+        "title": "VIX White Paper",
+        "authors": "CBOE",
+        "year": 2019,
+        "venue": "CBOE Exchange"
+      }
+    ],
+    "tags": [
+      "vix",
+      "term-structure",
+      "macro-feature"
+    ]
   }
 }

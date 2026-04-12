@@ -7,8 +7,20 @@
     "effort": "high",
     "ev_impact": "significant",
     "description": "94 firm characteristics predict cross-sectional returns. Tree-based models (RF, GBRT) dominate. 30K+ stock-months, 1957-2016. Foundation for Sibyl's equities extractor. Implemented: FirmCharacteristicsCalculator.",
-    "papers": [{"title": "Empirical Asset Pricing via Machine Learning", "authors": "Gu, Kelly, Xiu", "year": 2020, "venue": "Review of Financial Studies"}],
-    "tags": ["machine-learning", "cross-sectional", "firm-characteristics", "foundation"]
+    "papers": [
+      {
+        "title": "Empirical Asset Pricing via Machine Learning",
+        "authors": "Gu, Kelly, Xiu",
+        "year": 2020,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "machine-learning",
+      "cross-sectional",
+      "firm-characteristics",
+      "foundation"
+    ]
   },
   "fama-french-five-factor": {
     "title": "Fama-French Five-Factor Model",
@@ -18,8 +30,20 @@
     "effort": "low",
     "ev_impact": "significant",
     "description": "Market, size, value (HML), profitability (RMW), investment (CMA). Foundation for all factor investing. Implemented as features in extractor.",
-    "papers": [{"title": "A Five-Factor Asset Pricing Model", "authors": "Fama, French", "year": 2015, "venue": "JFE"}],
-    "tags": ["factor-model", "value", "profitability", "investment"]
+    "papers": [
+      {
+        "title": "A Five-Factor Asset Pricing Model",
+        "authors": "Fama, French",
+        "year": 2015,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "factor-model",
+      "value",
+      "profitability",
+      "investment"
+    ]
   },
   "quality-minus-junk": {
     "title": "Quality Minus Junk (QMJ) Factor",
@@ -29,8 +53,20 @@
     "effort": "medium",
     "ev_impact": "significant",
     "description": "Composite quality score: profitability + growth + safety + payout. Long quality, short junk earns significant alpha. Quality stocks cheap relative to junk. Implemented: MoatScorer composite.",
-    "papers": [{"title": "Quality Minus Junk", "authors": "Asness, Frazzini, Pedersen", "year": 2019, "venue": "Review of Accounting Studies"}],
-    "tags": ["quality", "factor", "profitability", "safety"]
+    "papers": [
+      {
+        "title": "Quality Minus Junk",
+        "authors": "Asness, Frazzini, Pedersen",
+        "year": 2019,
+        "venue": "Review of Accounting Studies"
+      }
+    ],
+    "tags": [
+      "quality",
+      "factor",
+      "profitability",
+      "safety"
+    ]
   },
   "intangible-adjusted-value": {
     "title": "Intangible-Adjusted Book Value",
@@ -40,8 +76,20 @@
     "effort": "medium",
     "ev_impact": "significant",
     "description": "Traditional book value misses R&D and SGA as intangible capital. Adjusted BM = (book + capitalized intangibles) / market cap. Sharpe 0.74 vs 0.43 for traditional HML. Implemented in FirmCharacteristicsCalculator.",
-    "papers": [{"title": "Intangible Capital and the Investment-q Relation", "authors": "Peters, Taylor", "year": 2017, "venue": "JFE"}],
-    "tags": ["book-value", "intangibles", "r-and-d", "value"]
+    "papers": [
+      {
+        "title": "Intangible Capital and the Investment-q Relation",
+        "authors": "Peters, Taylor",
+        "year": 2017,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "book-value",
+      "intangibles",
+      "r-and-d",
+      "value"
+    ]
   },
   "accrual-anomaly": {
     "title": "Accrual Anomaly and Earnings Quality",
@@ -51,8 +99,25 @@
     "effort": "medium",
     "ev_impact": "moderate",
     "description": "High accruals (earnings far from cash flows) predict negative future returns. Accrual quality = std(residuals from regression of accruals on cash flows). Implemented as accrual_quality feature.",
-    "papers": [{"title": "The Quality of Accruals and Earnings", "authors": "Dechow, Dichev", "year": 2002, "venue": "Accounting Review"}, {"title": "Do Stock Prices Fully Reflect Information in Accruals and Cash Flows?", "authors": "Sloan", "year": 1996, "venue": "Accounting Review"}],
-    "tags": ["accruals", "earnings-quality", "fundamental"]
+    "papers": [
+      {
+        "title": "The Quality of Accruals and Earnings",
+        "authors": "Dechow, Dichev",
+        "year": 2002,
+        "venue": "Accounting Review"
+      },
+      {
+        "title": "Do Stock Prices Fully Reflect Information in Accruals and Cash Flows?",
+        "authors": "Sloan",
+        "year": 1996,
+        "venue": "Accounting Review"
+      }
+    ],
+    "tags": [
+      "accruals",
+      "earnings-quality",
+      "fundamental"
+    ]
   },
   "pead-post-earnings-drift": {
     "title": "Post-Earnings Announcement Drift (PEAD)",
@@ -62,8 +127,20 @@
     "effort": "medium",
     "ev_impact": "significant",
     "description": "Stocks with positive earnings surprises (SUE) continue drifting up for 60 days. SUE = (EPS - consensus) / std(forecast errors). One of the most robust anomalies. Implemented: SUE feature + CAP fade rate.",
-    "papers": [{"title": "Post-Earnings-Announcement Drift: Delayed Price Response or Risk Premium?", "authors": "Bernard, Thomas", "year": 1989, "venue": "Journal of Accounting Research"}],
-    "tags": ["earnings", "sue", "drift", "anomaly"]
+    "papers": [
+      {
+        "title": "Post-Earnings-Announcement Drift: Delayed Price Response or Risk Premium?",
+        "authors": "Bernard, Thomas",
+        "year": 1989,
+        "venue": "Journal of Accounting Research"
+      }
+    ],
+    "tags": [
+      "earnings",
+      "sue",
+      "drift",
+      "anomaly"
+    ]
   },
   "piotroski-f-score": {
     "title": "Piotroski F-Score for Value Stock Selection",
@@ -73,8 +150,20 @@
     "effort": "low",
     "ev_impact": "significant",
     "description": "9-point fundamental score (profitability, leverage, efficiency). High F-score value stocks outperform low F-score by 23% annually. Implemented as quality filter in ValuePortfolioBuilder.",
-    "papers": [{"title": "Value Investing: The Use of Historical Financial Statement Information to Separate Winners from Losers", "authors": "Piotroski", "year": 2000, "venue": "Journal of Accounting Research"}],
-    "tags": ["f-score", "fundamental", "value", "quality-filter"]
+    "papers": [
+      {
+        "title": "Value Investing: The Use of Historical Financial Statement Information to Separate Winners from Losers",
+        "authors": "Piotroski",
+        "year": 2000,
+        "venue": "Journal of Accounting Research"
+      }
+    ],
+    "tags": [
+      "f-score",
+      "fundamental",
+      "value",
+      "quality-filter"
+    ]
   },
   "betting-against-beta": {
     "title": "Betting Against Beta (BAB) Factor",
@@ -84,8 +173,19 @@
     "effort": "medium",
     "ev_impact": "moderate",
     "description": "Low-beta stocks earn higher risk-adjusted returns than high-beta. Leverage-constrained investors bid up high-beta. Long leveraged low-beta, short high-beta earns 0.73% monthly alpha.",
-    "papers": [{"title": "Betting Against Beta", "authors": "Frazzini, Pedersen", "year": 2014, "venue": "JFE"}],
-    "tags": ["low-volatility", "anomaly", "leverage-constraint"]
+    "papers": [
+      {
+        "title": "Betting Against Beta",
+        "authors": "Frazzini, Pedersen",
+        "year": 2014,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "low-volatility",
+      "anomaly",
+      "leverage-constraint"
+    ]
   },
   "momentum-crash-hedging": {
     "title": "Momentum Crash Hedging via Dynamic Weighting",
@@ -95,8 +195,19 @@
     "effort": "medium",
     "ev_impact": "moderate",
     "description": "Momentum strategies crash in bear market recoveries. Dynamic weighting based on trailing market variance reduces crash severity by 50% while preserving 75% of returns.",
-    "papers": [{"title": "Momentum Crashes", "authors": "Daniel, Moskowitz", "year": 2016, "venue": "JFE"}],
-    "tags": ["momentum", "crash-risk", "dynamic-weighting"]
+    "papers": [
+      {
+        "title": "Momentum Crashes",
+        "authors": "Daniel, Moskowitz",
+        "year": 2016,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "momentum",
+      "crash-risk",
+      "dynamic-weighting"
+    ]
   },
   "insider-trading-signals": {
     "title": "Insider Trading Signals (Form 4)",
@@ -106,8 +217,19 @@
     "effort": "medium",
     "ev_impact": "moderate",
     "description": "Insider purchases predict positive abnormal returns of 4-8% over 6 months. Cluster purchases (multiple insiders) are strongest signal. Implemented: OwnershipSignalGenerator.",
-    "papers": [{"title": "Are Insiders' Trades Informative?", "authors": "Lakonishok, Lee", "year": 2001, "venue": "Review of Financial Studies"}],
-    "tags": ["insider-trading", "form-4", "ownership"]
+    "papers": [
+      {
+        "title": "Are Insiders' Trades Informative?",
+        "authors": "Lakonishok, Lee",
+        "year": 2001,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "insider-trading",
+      "form-4",
+      "ownership"
+    ]
   },
   "short-interest-predictor": {
     "title": "Short Interest as Return Predictor",
@@ -117,8 +239,19 @@
     "effort": "low",
     "ev_impact": "moderate",
     "description": "High short interest predicts negative returns (-1.1% monthly alpha). Short squeeze risk creates asymmetric returns. Most heavily shorted decile underperforms significantly.",
-    "papers": [{"title": "Short Interest, Institutional Ownership, and Stock Returns", "authors": "Asquith, Pathak, Ritter", "year": 2005, "venue": "JFE"}],
-    "tags": ["short-interest", "institutional", "crowding"]
+    "papers": [
+      {
+        "title": "Short Interest, Institutional Ownership, and Stock Returns",
+        "authors": "Asquith, Pathak, Ritter",
+        "year": 2005,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "short-interest",
+      "institutional",
+      "crowding"
+    ]
   },
   "conditional-autoencoder-factors": {
     "title": "Autoencoder Asset Pricing Models",
@@ -128,8 +261,19 @@
     "effort": "high",
     "ev_impact": "significant",
     "description": "Conditional autoencoder discovers latent factors from firm characteristics and returns. Outperforms PCA and Fama-French factors OOS. Captures time-varying factor loadings. Implemented: ConditionalAutoencoder.",
-    "papers": [{"title": "Autoencoder Asset Pricing Models", "authors": "Gu, Kelly, Xiu", "year": 2021, "venue": "JFE"}],
-    "tags": ["autoencoder", "latent-factors", "deep-learning"]
+    "papers": [
+      {
+        "title": "Autoencoder Asset Pricing Models",
+        "authors": "Gu, Kelly, Xiu",
+        "year": 2021,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "autoencoder",
+      "latent-factors",
+      "deep-learning"
+    ]
   },
   "hierarchical-risk-parity": {
     "title": "Hierarchical Risk Parity (HRP)",
@@ -139,8 +283,19 @@
     "effort": "medium",
     "ev_impact": "significant",
     "description": "Tree-based clustering of assets before inverse-variance allocation. Avoids covariance matrix inversion (numerically unstable). Outperforms Markowitz OOS. Implemented: HRPAllocator.",
-    "papers": [{"title": "Building Diversified Portfolios that Outperform Out-of-Sample", "authors": "Lopez de Prado", "year": 2016, "venue": "Journal of Portfolio Management"}],
-    "tags": ["portfolio", "risk-parity", "clustering"]
+    "papers": [
+      {
+        "title": "Building Diversified Portfolios that Outperform Out-of-Sample",
+        "authors": "Lopez de Prado",
+        "year": 2016,
+        "venue": "Journal of Portfolio Management"
+      }
+    ],
+    "tags": [
+      "portfolio",
+      "risk-parity",
+      "clustering"
+    ]
   },
   "black-litterman-ml-views": {
     "title": "Black-Litterman with ML-Generated Views",
@@ -150,8 +305,19 @@
     "effort": "medium",
     "ev_impact": "moderate",
     "description": "Use ML model predictions as investor views in Black-Litterman framework. Confidence = model confidence score. Blends market equilibrium with model alpha. Implemented: BlackLittermanAllocator.",
-    "papers": [{"title": "Global Portfolio Optimization", "authors": "Black, Litterman", "year": 1992, "venue": "Financial Analysts Journal"}],
-    "tags": ["portfolio", "black-litterman", "bayesian"]
+    "papers": [
+      {
+        "title": "Global Portfolio Optimization",
+        "authors": "Black, Litterman",
+        "year": 1992,
+        "venue": "Financial Analysts Journal"
+      }
+    ],
+    "tags": [
+      "portfolio",
+      "black-litterman",
+      "bayesian"
+    ]
   },
   "kelly-criterion-portfolio": {
     "title": "Kelly Criterion for Portfolio Sizing",
@@ -161,8 +327,19 @@
     "effort": "low",
     "ev_impact": "significant",
     "description": "f* = edge / odds. Fractional Kelly (0.25-0.5x) reduces variance with small expected growth sacrifice. Group Kelly prevents correlated bets from exceeding aggregate limits. Implemented in DirectionalStrategy.",
-    "papers": [{"title": "A New Interpretation of Information Rate", "authors": "Kelly", "year": 1956, "venue": "Bell System Technical Journal"}],
-    "tags": ["kelly", "position-sizing", "risk-management"]
+    "papers": [
+      {
+        "title": "A New Interpretation of Information Rate",
+        "authors": "Kelly",
+        "year": 1956,
+        "venue": "Bell System Technical Journal"
+      }
+    ],
+    "tags": [
+      "kelly",
+      "position-sizing",
+      "risk-management"
+    ]
   },
   "nlp-10k-analysis": {
     "title": "NLP Analysis of SEC Filings (10-K/10-Q)",
@@ -172,8 +349,26 @@
     "effort": "high",
     "ev_impact": "significant",
     "description": "Sentiment and complexity analysis of annual reports predicts returns. MD&A section tone changes signal deteriorating business. LLM-based analysis outperforms bag-of-words. Partially implemented: FilingAnalyzer.",
-    "papers": [{"title": "Lazy Prices", "authors": "Cohen, Malloy, Nguyen", "year": 2020, "venue": "Journal of Finance"}, {"title": "Textual Analysis in Accounting and Finance", "authors": "Loughran, McDonald", "year": 2016, "venue": "Journal of Accounting Research"}],
-    "tags": ["nlp", "sec-filings", "sentiment", "10-k"]
+    "papers": [
+      {
+        "title": "Lazy Prices",
+        "authors": "Cohen, Malloy, Nguyen",
+        "year": 2020,
+        "venue": "Journal of Finance"
+      },
+      {
+        "title": "Textual Analysis in Accounting and Finance",
+        "authors": "Loughran, McDonald",
+        "year": 2016,
+        "venue": "Journal of Accounting Research"
+      }
+    ],
+    "tags": [
+      "nlp",
+      "sec-filings",
+      "sentiment",
+      "10-k"
+    ]
   },
   "congressional-trading": {
     "title": "Congressional Trading Signals",
@@ -183,8 +378,19 @@
     "effort": "medium",
     "ev_impact": "moderate",
     "description": "Senators' stock trades outperform market by 12% annually (pre-STOCK Act). Information advantage from committee assignments. Signal decayed post-2012 but still statistically significant.",
-    "papers": [{"title": "Abnormal Returns from the Common Stock Investments of Members of the U.S. Senate", "authors": "Ziobrowski et al.", "year": 2004, "venue": "JFQA"}],
-    "tags": ["congressional", "insider", "alternative-data"]
+    "papers": [
+      {
+        "title": "Abnormal Returns from the Common Stock Investments of Members of the U.S. Senate",
+        "authors": "Ziobrowski et al.",
+        "year": 2004,
+        "venue": "JFQA"
+      }
+    ],
+    "tags": [
+      "congressional",
+      "insider",
+      "alternative-data"
+    ]
   },
   "factor-timing-macro": {
     "title": "Factor Timing via Macroeconomic Conditions",
@@ -194,8 +400,19 @@
     "effort": "medium",
     "ev_impact": "moderate",
     "description": "Value factor performs best in recovery, momentum in expansion. Condition factor exposures on ISM, term spread, credit spread. Implemented: FactorTimingModel.",
-    "papers": [{"title": "Value and Momentum Everywhere", "authors": "Asness, Moskowitz, Pedersen", "year": 2013, "venue": "Journal of Finance"}],
-    "tags": ["factor-timing", "macro-regime", "value-momentum"]
+    "papers": [
+      {
+        "title": "Value and Momentum Everywhere",
+        "authors": "Asness, Moskowitz, Pedersen",
+        "year": 2013,
+        "venue": "Journal of Finance"
+      }
+    ],
+    "tags": [
+      "factor-timing",
+      "macro-regime",
+      "value-momentum"
+    ]
   },
   "roic-wacc-persistence": {
     "title": "ROIC-WACC Spread Persistence as Quality Signal",
@@ -205,8 +422,20 @@
     "effort": "medium",
     "ev_impact": "moderate",
     "description": "Companies with persistent ROIC > WACC (economic value creation) outperform. Persistence measured via autoregression coefficient. High-persistence + cheap = best combination. Implemented in FirmCharacteristicsCalculator.",
-    "papers": [{"title": "Measuring the Moat: Assessing the Magnitude and Sustainability of Value Creation", "authors": "Mauboussin, Callahan", "year": 2013, "venue": "Credit Suisse Research"}],
-    "tags": ["roic", "moat", "competitive-advantage", "quality"]
+    "papers": [
+      {
+        "title": "Measuring the Moat: Assessing the Magnitude and Sustainability of Value Creation",
+        "authors": "Mauboussin, Callahan",
+        "year": 2013,
+        "venue": "Credit Suisse Research"
+      }
+    ],
+    "tags": [
+      "roic",
+      "moat",
+      "competitive-advantage",
+      "quality"
+    ]
   },
   "advances-in-financial-ml-textbook": {
     "title": "Advances in Financial Machine Learning (Textbook)",
@@ -216,8 +445,21 @@
     "effort": "high",
     "ev_impact": "significant",
     "description": "Lopez de Prado textbook: CPCV, sample uniqueness, fractional differentiation, sequential bootstrap, meta-labeling, bet sizing. Foundation for Sibyl's learning pipeline.",
-    "papers": [{"title": "Advances in Financial Machine Learning", "authors": "Lopez de Prado", "year": 2018, "venue": "Wiley"}],
-    "tags": ["textbook", "cpcv", "meta-labeling", "frac-diff", "foundation"]
+    "papers": [
+      {
+        "title": "Advances in Financial Machine Learning",
+        "authors": "Lopez de Prado",
+        "year": 2018,
+        "venue": "Wiley"
+      }
+    ],
+    "tags": [
+      "textbook",
+      "cpcv",
+      "meta-labeling",
+      "frac-diff",
+      "foundation"
+    ]
   },
   "expected-returns-textbook": {
     "title": "Expected Returns (Textbook)",
@@ -227,8 +469,20 @@
     "effort": "high",
     "ev_impact": "significant",
     "description": "Ilmanen's encyclopedic guide to risk premia across asset classes. Covers value, carry, momentum, volatility, liquidity, and macro timing. Essential for multi-factor portfolio construction.",
-    "papers": [{"title": "Expected Returns: An Investor's Guide to Harvesting Market Rewards", "authors": "Ilmanen", "year": 2011, "venue": "Wiley"}],
-    "tags": ["textbook", "risk-premia", "multi-factor", "carry"]
+    "papers": [
+      {
+        "title": "Expected Returns: An Investor's Guide to Harvesting Market Rewards",
+        "authors": "Ilmanen",
+        "year": 2011,
+        "venue": "Wiley"
+      }
+    ],
+    "tags": [
+      "textbook",
+      "risk-premia",
+      "multi-factor",
+      "carry"
+    ]
   },
   "entropy-pooling-views": {
     "title": "Entropy Pooling for Portfolio Optimization",
@@ -237,9 +491,20 @@
     "priority": 4,
     "effort": "high",
     "ev_impact": "moderate",
-    "description": "Meucci's KL-divergence framework for incorporating views into portfolio optimization. More flexible than Black-Litterman — handles inequality constraints, non-normal views. Implemented: EntropyPoolingAllocator.",
-    "papers": [{"title": "Fully Flexible Views: Theory and Practice", "authors": "Meucci", "year": 2008, "venue": "Risk"}],
-    "tags": ["entropy-pooling", "portfolio", "bayesian"]
+    "description": "Meucci's KL-divergence framework for incorporating views into portfolio optimization. More flexible than Black-Litterman \u2014 handles inequality constraints, non-normal views. Implemented: EntropyPoolingAllocator.",
+    "papers": [
+      {
+        "title": "Fully Flexible Views: Theory and Practice",
+        "authors": "Meucci",
+        "year": 2008,
+        "venue": "Risk"
+      }
+    ],
+    "tags": [
+      "entropy-pooling",
+      "portfolio",
+      "bayesian"
+    ]
   },
   "tax-loss-harvesting": {
     "title": "Systematic Tax-Loss Harvesting",
@@ -249,8 +514,19 @@
     "effort": "medium",
     "ev_impact": "moderate",
     "description": "Automated harvesting of short-term losses while maintaining factor exposure. 1-2% annual after-tax alpha for taxable accounts. Wash sale rule compliance. Implemented in ValuePortfolioBuilder.",
-    "papers": [{"title": "Tax-Aware Portfolio Construction via Convex Optimization", "authors": "Moehle et al.", "year": 2021, "venue": "Journal of Financial Economics"}],
-    "tags": ["tax", "portfolio", "optimization"]
+    "papers": [
+      {
+        "title": "Tax-Aware Portfolio Construction via Convex Optimization",
+        "authors": "Moehle et al.",
+        "year": 2021,
+        "venue": "Journal of Financial Economics"
+      }
+    ],
+    "tags": [
+      "tax",
+      "portfolio",
+      "optimization"
+    ]
   },
   "supply-chain-network-alpha": {
     "title": "Supply Chain Network Signals",
@@ -260,8 +536,19 @@
     "effort": "high",
     "ev_impact": "moderate",
     "description": "Customer stock returns predict supplier returns with 1-month lag. Supply chain links from SEC filings create a network propagation signal. Implemented: SupplyChainAnalyzer.",
-    "papers": [{"title": "The Cross-Section of Expected Stock Returns and the Customer/Supplier Network", "authors": "Cohen, Frazzini", "year": 2008, "venue": "Journal of Finance"}],
-    "tags": ["supply-chain", "network", "lead-lag"]
+    "papers": [
+      {
+        "title": "The Cross-Section of Expected Stock Returns and the Customer/Supplier Network",
+        "authors": "Cohen, Frazzini",
+        "year": 2008,
+        "venue": "Journal of Finance"
+      }
+    ],
+    "tags": [
+      "supply-chain",
+      "network",
+      "lead-lag"
+    ]
   },
   "deep-factor-alpha": {
     "title": "Deep Learning Factor Models for Alpha",
@@ -271,8 +558,19 @@
     "effort": "high",
     "ev_impact": "moderate",
     "description": "Neural network learns nonlinear factor interactions from firm characteristics. Outperforms linear models by 2-4% annually OOS. Time-varying factor loadings. Implemented: DLFactorAlphaModel.",
-    "papers": [{"title": "Deep Learning in Asset Pricing", "authors": "Chen, Pelger, Zhu", "year": 2024, "venue": "Management Science"}],
-    "tags": ["deep-learning", "factor-model", "nonlinear"]
+    "papers": [
+      {
+        "title": "Deep Learning in Asset Pricing",
+        "authors": "Chen, Pelger, Zhu",
+        "year": 2024,
+        "venue": "Management Science"
+      }
+    ],
+    "tags": [
+      "deep-learning",
+      "factor-model",
+      "nonlinear"
+    ]
   },
   "shareholder-yield": {
     "title": "Shareholder Yield as Value Signal",
@@ -282,7 +580,558 @@
     "effort": "low",
     "ev_impact": "moderate",
     "description": "Total shareholder yield = dividend yield + buyback yield + debt paydown. Better value predictor than dividend yield alone. High SY stocks outperform by 2-3% annually. Implemented as feature.",
-    "papers": [{"title": "Shareholder Yield: A Better Approach to Dividend Investing", "authors": "Mebane Faber", "year": 2013, "venue": "Book"}],
-    "tags": ["shareholder-yield", "buyback", "dividend", "value"]
+    "papers": [
+      {
+        "title": "Shareholder Yield: A Better Approach to Dividend Investing",
+        "authors": "Mebane Faber",
+        "year": 2013,
+        "venue": "Book"
+      }
+    ],
+    "tags": [
+      "shareholder-yield",
+      "buyback",
+      "dividend",
+      "value"
+    ]
+  },
+  "greenblatt-magic-formula": {
+    "title": "The Magic Formula (Greenblatt)",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "description": "Rank stocks by earnings yield (EBIT/EV) + ROIC. Top decile beats market by 10%+ annually. Simple quantitative value screen. Good baseline for value portfolio.",
+    "papers": [
+      {
+        "title": "The Little Book That Beats the Market",
+        "authors": "Greenblatt",
+        "year": 2006,
+        "venue": "Wiley"
+      }
+    ],
+    "tags": [
+      "magic-formula",
+      "earnings-yield",
+      "roic",
+      "quantitative-value"
+    ]
+  },
+  "graham-dodd-security-analysis": {
+    "title": "Security Analysis (Graham & Dodd Textbook)",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "significant",
+    "description": "Foundation of value investing: margin of safety, intrinsic value, balance sheet analysis. Graham net-nets (NCAV/market cap > 1) still work internationally.",
+    "papers": [
+      {
+        "title": "Security Analysis",
+        "authors": "Graham, Dodd",
+        "year": 1934,
+        "venue": "McGraw-Hill (6th edition 2008)"
+      }
+    ],
+    "tags": [
+      "textbook",
+      "foundation",
+      "margin-of-safety",
+      "intrinsic-value"
+    ]
+  },
+  "damodaran-valuation-textbook": {
+    "title": "Investment Valuation (Damodaran Textbook)",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Comprehensive DCF, relative valuation, real options. Sector-specific valuation (financials, tech, cyclicals). Online datasets. Standard graduate-level reference.",
+    "papers": [
+      {
+        "title": "Investment Valuation: Tools and Techniques for Determining Any Asset's Value",
+        "authors": "Damodaran",
+        "year": 2012,
+        "venue": "Wiley (3rd edition)"
+      }
+    ],
+    "tags": [
+      "textbook",
+      "dcf",
+      "valuation",
+      "relative-value"
+    ]
+  },
+  "asness-value-momentum-everywhere": {
+    "title": "Value and Momentum Everywhere",
+    "category": "value_investing",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "description": "Value and momentum factors work across asset classes (stocks, bonds, currencies, commodities). Negatively correlated \u2014 combining improves Sharpe. Implemented in FactorTimingModel.",
+    "papers": [
+      {
+        "title": "Value and Momentum Everywhere",
+        "authors": "Asness, Moskowitz, Pedersen",
+        "year": 2013,
+        "venue": "Journal of Finance"
+      }
+    ],
+    "tags": [
+      "value",
+      "momentum",
+      "cross-asset",
+      "multi-factor"
+    ]
+  },
+  "novy-marx-gross-profitability": {
+    "title": "Gross Profitability Premium",
+    "category": "value_investing",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "significant",
+    "description": "Gross profits / assets is the most powerful predictor in the profitability dimension. Outperforms ROE, ROA, earnings-based measures. Fama-French RMW is based on this.",
+    "papers": [
+      {
+        "title": "The Other Side of Value: The Gross Profitability Premium",
+        "authors": "Novy-Marx",
+        "year": 2013,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "profitability",
+      "gross-profit",
+      "cross-sectional"
+    ]
+  },
+  "haugen-baker-low-vol-anomaly": {
+    "title": "Low Volatility Anomaly",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "description": "Low-vol stocks earn higher risk-adjusted returns than high-vol. Robust across markets and time periods. Lottery preference and leverage constraints drive the anomaly.",
+    "papers": [
+      {
+        "title": "The Efficient Market Inefficiency of Capitalization-Weighted Stock Portfolios",
+        "authors": "Haugen, Baker",
+        "year": 1991,
+        "venue": "Journal of Portfolio Management"
+      }
+    ],
+    "tags": [
+      "low-volatility",
+      "anomaly",
+      "idiosyncratic-vol"
+    ]
+  },
+  "demiguel-naive-diversification": {
+    "title": "1/N vs Optimal Diversification",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "description": "Equal-weight (1/N) portfolio outperforms 14 optimization methods OOS with < 250 months of data. Estimation error dominates optimization benefit. Sobering for quant portfolio construction.",
+    "papers": [
+      {
+        "title": "Optimal Versus Naive Diversification: How Inefficient is the 1/N Portfolio Strategy?",
+        "authors": "DeMiguel, Garlappi, Uppal",
+        "year": 2009,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "equal-weight",
+      "naive",
+      "estimation-error",
+      "portfolio"
+    ]
+  },
+  "marchenko-pastur-covariance": {
+    "title": "Marchenko-Pastur Covariance Denoising",
+    "category": "value_investing",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Random matrix theory to denoise sample covariance matrices. Eigenvalues below MP threshold are noise. Denoised covariance improves HRP and Markowitz allocation. Implemented.",
+    "papers": [
+      {
+        "title": "Distribution of Eigenvalues for Some Sets of Random Matrices",
+        "authors": "Marchenko, Pastur",
+        "year": 1967,
+        "venue": "Mathematics of the USSR-Sbornik"
+      }
+    ],
+    "tags": [
+      "random-matrix-theory",
+      "covariance",
+      "denoising"
+    ]
+  },
+  "ang-downside-risk": {
+    "title": "Downside Risk and Cross-Section of Returns",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Stocks with high downside beta (sensitivity to market downturns) earn higher returns. Downside risk \u2260 total vol. Idiosyncratic vol puzzle: high idio-vol stocks underperform.",
+    "papers": [
+      {
+        "title": "The Cross-Section of Volatility and Expected Returns",
+        "authors": "Ang, Hodrick, Xing, Zhang",
+        "year": 2006,
+        "venue": "Journal of Finance"
+      }
+    ],
+    "tags": [
+      "downside-risk",
+      "idiosyncratic-vol",
+      "cross-sectional"
+    ]
+  },
+  "tobek-anomaly-decay": {
+    "title": "Out-of-Sample Anomaly Decay and Persistence",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "significant",
+    "description": "Most anomalies decay 50-80% post-publication. Value, momentum, profitability persist. Essential for deciding which signals to implement. Filter registry items by OOS persistence.",
+    "papers": [
+      {
+        "title": "Does It Pay to Follow Anomalies Research?",
+        "authors": "Tobek, Hronec",
+        "year": 2021,
+        "venue": "Working Paper"
+      }
+    ],
+    "tags": [
+      "anomaly-decay",
+      "out-of-sample",
+      "persistence",
+      "meta-research"
+    ]
+  },
+  "cohen-insider-routine-opportunistic": {
+    "title": "Routine vs Opportunistic Insider Trading",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "significant",
+    "description": "Classify insider trades as routine (same month annually) vs opportunistic. Opportunistic trades predict returns 5x better. Filters noise from insider signal.",
+    "papers": [
+      {
+        "title": "Decoding Inside Information",
+        "authors": "Cohen, Malloy, Pomorski",
+        "year": 2012,
+        "venue": "Journal of Finance"
+      }
+    ],
+    "tags": [
+      "insider-trading",
+      "routine-vs-opportunistic",
+      "signal-filter"
+    ]
+  },
+  "jegadeesh-titman-momentum": {
+    "title": "Cross-Sectional Momentum Strategy",
+    "category": "value_investing",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "significant",
+    "description": "12-month winners outperform 12-month losers by ~12% annually. Skip most recent month (reversal). One of the strongest anomalies. Implemented as momentum features.",
+    "papers": [
+      {
+        "title": "Returns to Buying Winners and Selling Losers",
+        "authors": "Jegadeesh, Titman",
+        "year": 1993,
+        "venue": "Journal of Finance"
+      }
+    ],
+    "tags": [
+      "momentum",
+      "cross-sectional",
+      "winners-losers"
+    ]
+  },
+  "lakonishok-contrarian-value": {
+    "title": "Contrarian Value Strategy",
+    "category": "value_investing",
+    "status": "implemented",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "significant",
+    "description": "Value stocks (low P/E, P/B, P/CF) outperform growth by 10%+ annually over 5 years. Not compensation for risk \u2014 behavioral: extrapolation bias. Foundational for value investing.",
+    "papers": [
+      {
+        "title": "Contrarian Investment, Extrapolation, and Risk",
+        "authors": "Lakonishok, Shleifer, Vishny",
+        "year": 1994,
+        "venue": "Journal of Finance"
+      }
+    ],
+    "tags": [
+      "contrarian",
+      "value",
+      "behavioral",
+      "extrapolation"
+    ]
+  },
+  "greenblatt-earnings-yield-ev": {
+    "title": "Earnings Yield and Enterprise Value Metrics",
+    "category": "value_investing",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "description": "EBIT/EV superior to P/E for value screening: accounts for debt, avoids tax distortions. EV-based multiples dominate in cross-sectional return prediction.",
+    "papers": [
+      {
+        "title": "The Little Book That Still Beats the Market",
+        "authors": "Greenblatt",
+        "year": 2010,
+        "venue": "Wiley"
+      }
+    ],
+    "tags": [
+      "earnings-yield",
+      "enterprise-value",
+      "value-screen"
+    ]
+  },
+  "mclean-pontiff-anomaly-publication": {
+    "title": "Does Academic Research Destroy Stock Return Predictability?",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "significant",
+    "description": "Post-publication, anomaly returns decay by 32% (statistical arb) to 58% (mispricing). Confirms Tobek: filter by OOS persistence. Essential meta-research for signal selection.",
+    "papers": [
+      {
+        "title": "Does Academic Research Destroy Stock Return Predictability?",
+        "authors": "McLean, Pontiff",
+        "year": 2016,
+        "venue": "Journal of Finance"
+      }
+    ],
+    "tags": [
+      "anomaly-decay",
+      "publication-effect",
+      "meta-research"
+    ]
+  },
+  "chen-pelger-deep-factor": {
+    "title": "Deep Learning in Asset Pricing (GAN Factors)",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "high",
+    "ev_impact": "moderate",
+    "description": "GAN-based deep factor model learns nonlinear SDF from firm characteristics. Captures interactions missed by linear models. 2-4% annual alpha improvement over Fama-French.",
+    "papers": [
+      {
+        "title": "Deep Learning in Asset Pricing",
+        "authors": "Chen, Pelger, Zhu",
+        "year": 2024,
+        "venue": "Management Science"
+      }
+    ],
+    "tags": [
+      "deep-learning",
+      "gan",
+      "sdf",
+      "factor-model"
+    ]
+  },
+  "ohlson-score-bankruptcy": {
+    "title": "O-Score Bankruptcy Prediction",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "description": "9-variable logistic model for bankruptcy probability. Complements Altman Z-score with better calibration. Distressed stocks that survive earn high returns (distress risk premium).",
+    "papers": [
+      {
+        "title": "Financial Ratios and the Probabilistic Prediction of Bankruptcy",
+        "authors": "Ohlson",
+        "year": 1980,
+        "venue": "Journal of Accounting Research"
+      }
+    ],
+    "tags": [
+      "bankruptcy",
+      "distress",
+      "logistic-model",
+      "quality-filter"
+    ]
+  },
+  "asness-cliff-notes-on-value": {
+    "title": "The Death and Resurrection of Value Investing",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "low",
+    "ev_impact": "moderate",
+    "description": "Value underperformed 2017-2020 due to intangible economy + low rates. Adjusting for intangibles (Peters-Taylor) + quality (QMJ) restores most of the premium. Key for modern value.",
+    "papers": [
+      {
+        "title": "Reports of Value's Death May Be Greatly Exaggerated",
+        "authors": "Arnott, Harvey, Kalesnik, Linnainmaa",
+        "year": 2021,
+        "venue": "Financial Analysts Journal"
+      }
+    ],
+    "tags": [
+      "value-death",
+      "intangibles",
+      "quality",
+      "modern-value"
+    ]
+  },
+  "israel-moskowitz-short-term-reversal": {
+    "title": "Short-Term Reversal and Market Microstructure",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "1-month reversal strategy profits ~1%/month but largely explained by illiquidity and bid-ask bounce. After microstructure adjustment, much reduced. Important for training data labels.",
+    "papers": [
+      {
+        "title": "The Role of Shorting, Firm Size, and Time on Market Anomalies",
+        "authors": "Israel, Moskowitz",
+        "year": 2013,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "reversal",
+      "microstructure",
+      "illiquidity"
+    ]
+  },
+  "frazzini-betting-against-correlation": {
+    "title": "Betting Against Correlation (BAC)",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 3,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Extension of BAB to correlation: when correlation is high, investors hold undiversified portfolios. Low-correlation stocks earn premium. Separable from BAB and HML.",
+    "papers": [
+      {
+        "title": "Betting Against Correlation: Testing Theories of the Low-Risk Effect",
+        "authors": "Asness, Frazzini, Gormsen, Pedersen",
+        "year": 2020,
+        "venue": "JFE"
+      }
+    ],
+    "tags": [
+      "correlation",
+      "low-risk",
+      "anomaly"
+    ]
+  },
+  "harvey-factor-zoo": {
+    "title": "The Factor Zoo: Multiple Testing in Cross-Section",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 5,
+    "effort": "low",
+    "ev_impact": "significant",
+    "description": "400+ factors published, most are false discoveries due to multiple testing. Require t-stat > 3.0 (not 2.0) for new factors. Essential filter for research registry items.",
+    "papers": [
+      {
+        "title": "... and the Cross-Section of Expected Returns",
+        "authors": "Harvey, Liu, Zhu",
+        "year": 2016,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "multiple-testing",
+      "factor-zoo",
+      "meta-research",
+      "t-stat"
+    ]
+  },
+  "lewellen-institutional-ownership-signal": {
+    "title": "Institutional Ownership and Cross-Sectional Returns",
+    "category": "value_investing",
+    "status": "implemented",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Changes in institutional ownership predict future returns. Herding by institutions creates momentum. Breadth of ownership changes is a stronger signal than level.",
+    "papers": [
+      {
+        "title": "Institutional Investors and the Information Production Role of Financial Analysts",
+        "authors": "Frankel, Kothari, Weber",
+        "year": 2006,
+        "venue": "Journal of Accounting Research"
+      }
+    ],
+    "tags": [
+      "institutional-ownership",
+      "herding",
+      "breadth"
+    ]
+  },
+  "hou-xue-zhang-q-factor": {
+    "title": "Q-Factor Model (Investment CAPM)",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "4-factor model: market, size, investment, ROE. Explains many anomalies better than Fama-French 5-factor. Theoretical basis in investment-based CAPM (production side).",
+    "papers": [
+      {
+        "title": "Digesting Anomalies: An Investment Approach",
+        "authors": "Hou, Xue, Zhang",
+        "year": 2015,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "q-factor",
+      "investment-capm",
+      "anomaly-explanation"
+    ]
+  },
+  "stambaugh-mispricing-factors": {
+    "title": "Mispricing Factors (Stambaugh-Yuan)",
+    "category": "value_investing",
+    "status": "proposed",
+    "priority": 4,
+    "effort": "medium",
+    "ev_impact": "moderate",
+    "description": "Two mispricing factors (management + performance) based on 11 anomalies. Capture return patterns that risk-based models miss. Strong OOS performance.",
+    "papers": [
+      {
+        "title": "Mispricing Factors",
+        "authors": "Stambaugh, Yuan",
+        "year": 2017,
+        "venue": "Review of Financial Studies"
+      }
+    ],
+    "tags": [
+      "mispricing",
+      "anomaly-composite",
+      "factor-model"
+    ]
   }
 }
