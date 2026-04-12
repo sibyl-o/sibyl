@@ -29,6 +29,11 @@ logger = logging.getLogger(__name__)
 class OptionsOrderProxy:
     """Poll IPC for OCaml order requests, execute on exchange, write response."""
 
+    # Safety limits
+    MAX_CONTRACTS_PER_ORDER = 10
+    MAX_NOTIONAL_CENTS = 500_000  # $5,000 max per order
+    MAX_ORDERS_PER_DAY = 50
+
     def __init__(
         self,
         exchange: str = "alpaca",
@@ -44,6 +49,7 @@ class OptionsOrderProxy:
         self._client = None
         self._running = False
         self._orders_executed = 0
+        self._daily_order_count = 0
 
     async def _ensure_client(self):
         """Lazy-initialize the exchange client."""
@@ -51,11 +57,12 @@ class OptionsOrderProxy:
             return self._client
 
         if self._exchange_name == "public":
+            from sibyl.exchanges.public.auth import PublicAuth
             from sibyl.exchanges.public.client import PublicClient
-            self._client = PublicClient.from_env()
+            self._client = PublicClient(auth=PublicAuth.from_env())
         elif self._exchange_name == "alpaca":
             from sibyl.exchanges.alpaca.client import AlpacaClient
-            self._client = await AlpacaClient.create()
+            self._client = AlpacaClient()
         else:
             raise ValueError(f"Unsupported exchange: {self._exchange_name}")
 
@@ -86,6 +93,7 @@ class OptionsOrderProxy:
                     self._bridge.write_order_response(response)
                     self._bridge.clear_order_request()
                     self._orders_executed += 1
+                    self._daily_order_count += 1
             except Exception:
                 logger.error("Order proxy error", exc_info=True)
 
@@ -98,6 +106,32 @@ class OptionsOrderProxy:
     async def _execute(self, req: OrderRequest) -> OrderResponse:
         """Execute an order request and return the response."""
         now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+        # Safety guards — reject oversized orders
+        for leg in req.legs:
+            if leg.quantity > self.MAX_CONTRACTS_PER_ORDER:
+                return OrderResponse(
+                    request_id=req.request_id, status="rejected", order_id="",
+                    fill_price_cents=0, filled_quantity=0,
+                    error_message=f"Quantity {leg.quantity} exceeds max {self.MAX_CONTRACTS_PER_ORDER}",
+                    responded_at=now,
+                )
+            notional = leg.limit_price_cents * leg.quantity * 100  # options multiplier
+            if notional > self.MAX_NOTIONAL_CENTS:
+                return OrderResponse(
+                    request_id=req.request_id, status="rejected", order_id="",
+                    fill_price_cents=0, filled_quantity=0,
+                    error_message=f"Notional ${notional/100:.0f} exceeds max ${self.MAX_NOTIONAL_CENTS/100:.0f}",
+                    responded_at=now,
+                )
+
+        if self._daily_order_count >= self.MAX_ORDERS_PER_DAY:
+            return OrderResponse(
+                request_id=req.request_id, status="rejected", order_id="",
+                fill_price_cents=0, filled_quantity=0,
+                error_message=f"Daily order limit {self.MAX_ORDERS_PER_DAY} reached",
+                responded_at=now,
+            )
 
         if self._dry_run:
             logger.info(
@@ -179,20 +213,24 @@ class OptionsOrderProxy:
             )
 
         elif self._exchange_name == "public":
-            # Public.com uses SDK order placement
-            order = await client.place_order(
-                symbol=leg.symbol,
-                side="buy" if leg.side == "BUY" else "sell",
+            # Public.com: construct Order object, place, return PENDING status
+            from sibyl.markets.base import Order, Side
+            side = Side.BUY if leg.side == "BUY" else Side.SELL
+            order_obj = Order(
+                order_id=req.request_id,
+                contract_id=leg.symbol,
+                side=side,
+                price_cents=leg.limit_price_cents,
                 quantity=leg.quantity,
-                order_type="limit",
-                limit_price=leg.limit_price_cents / 100.0,
             )
+            result = await client.place_order(order_obj)
+            # Public.com orders are async — they start as PENDING, not FILLED
             return OrderResponse(
                 request_id=req.request_id,
-                status="filled",
-                order_id=str(getattr(order, "id", req.request_id)),
-                fill_price_cents=leg.limit_price_cents,
-                filled_quantity=leg.quantity,
+                status="pending",  # NOT "filled" — Public.com is async
+                order_id=result.exchange_order_id or result.order_id,
+                fill_price_cents=result.price_cents,
+                filled_quantity=0,  # unknown until fill confirmed
                 error_message="",
                 responded_at=now,
             )
@@ -234,8 +272,8 @@ class OptionsOrderProxy:
 
         # Public.com multi-leg order
         try:
-            from publicdotcom import MultilegOrderRequest
-            from publicdotcom import OrderLeg as PubLeg
+            from public_api_sdk.models import MultilegOrderRequest
+            from public_api_sdk.models.order import OrderLeg as PubLeg
 
             pub_legs = []
             for leg in req.legs:
@@ -261,10 +299,10 @@ class OptionsOrderProxy:
             result = await client.place_multileg_order(ml_request)
             return OrderResponse(
                 request_id=req.request_id,
-                status="filled",
+                status="pending",  # Public.com is async — not filled yet
                 order_id=str(result) if result else req.request_id,
                 fill_price_cents=abs(net_price),
-                filled_quantity=req.legs[0].quantity,
+                filled_quantity=0,  # unknown until fill confirmed
                 error_message="",
                 responded_at=now,
             )
