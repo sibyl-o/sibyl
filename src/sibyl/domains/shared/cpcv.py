@@ -565,3 +565,25 @@ class CPCVSplitter:
         """Default scorer: accuracy."""
         preds = model.predict(X)
         return float(np.mean(preds == y))
+
+
+# ------------------------------------------------------------------ #
+#  Standalone utilities                                                #
+# ------------------------------------------------------------------ #
+
+
+def deflated_sharpe_ratio(
+    sharpe: float,
+    n_trials: int,
+    variance: float,
+    skewness: float = 0.0,
+    kurtosis: float = 3.0,
+) -> float:
+    """Deflated Sharpe Ratio — module-level convenience wrapper.
+
+    See ``CPCVSplitter.deflated_sharpe_ratio`` for full documentation.
+    Importable as ``from sibyl.domains.shared.cpcv import deflated_sharpe_ratio``.
+    """
+    return CPCVSplitter.deflated_sharpe_ratio(
+        sharpe, n_trials, variance, skewness, kurtosis,
+    )

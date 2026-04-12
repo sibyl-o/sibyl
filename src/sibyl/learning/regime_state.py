@@ -75,3 +75,9 @@ class RegimeState:
 
     # VIX × Correlation character (2D regime classification)
     character: str | None = None  # "calm", "trending", "volatile", "crisis"
+
+    # Recession probability (v8: logistic on yield curve / HY OAS / ISM)
+    recession_prob: float | None = None  # P(recession in 12 months), 0-1
+
+    # Earnings season intensity (v8: fraction of S&P 500 reporting soon)
+    earnings_season_intensity: float | None = None  # 0-1, >0.3 = peak season

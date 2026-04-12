@@ -249,6 +249,13 @@ class RegimeExecutionTactics:
         if state.vix_cor_quadrant == 3:
             kelly *= 0.3
 
+        # Overlay recession probability (v8: defensive when recession risk high)
+        recession_prob = getattr(state, "recession_prob", None)
+        if recession_prob is not None and recession_prob >= 0.40:
+            kelly *= 0.5  # Halve exposure when recession probability is high
+        elif recession_prob is not None and recession_prob >= 0.25:
+            kelly *= 0.75  # Reduce exposure when recession risk is elevated
+
         # Overlay character-based adjustment if present
         character = getattr(state, "character", None)
         if character is not None:
