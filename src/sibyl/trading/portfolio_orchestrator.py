@@ -35,17 +35,18 @@ logger = logging.getLogger(__name__)
 
 
 class RegimeAdaptiveCovariance:
-    """Shrink off-diagonal correlation toward zero in stressed regimes.
+    """Regime-conditional covariance estimation.
 
-    Uses the ``character`` field from :class:`RegimeState` (set by
-    CharacterRegimeDetector) to select a shrinkage intensity.  In calm
-    markets the covariance passes through untouched; in crisis, off-diag
-    correlations are pulled heavily toward zero, making HRP treat assets
-    as more independent and reducing concentration risk.
+    Two modes:
+    1. **Character-based shrinkage** (original): shrinks off-diagonal
+       correlations toward identity based on the character label.
+    2. **State-conditional estimation** (v8): estimates separate covariance
+       matrices per HMM state and returns a probability-weighted average:
+       Σ_forward = P(bull)·Σ_bull + P(neutral)·Σ_neutral + P(bear)·Σ_bear
 
-    Reference:
-        Ledoit & Wolf (2004) — "A well-conditioned estimator for large-
-        dimensional covariance matrices." Similar shrinkage toward identity.
+    References:
+        Ledoit & Wolf (2004) — shrinkage toward identity
+        Ang & Bekaert (2002) — regime-switching covariance
     """
 
     SHRINKAGE: dict[str, float] = {
@@ -54,6 +55,30 @@ class RegimeAdaptiveCovariance:
         "volatile": 0.3,
         "crisis": 0.5,
     }
+
+    def __init__(self) -> None:
+        # Per-regime covariance matrices (set via register_regime_covariances)
+        self._regime_covs: dict[int, np.ndarray] = {}
+
+    def register_regime_covariances(
+        self,
+        returns_history: np.ndarray,
+        regime_labels: np.ndarray,
+        n_regimes: int = 3,
+    ) -> None:
+        """Estimate per-regime covariance matrices from historical data.
+
+        Args:
+            returns_history: (T, N) array of domain returns.
+            regime_labels: (T,) array of regime integers (0=bull, 1=neutral, 2=bear).
+            n_regimes: Number of regime states.
+        """
+        for regime in range(n_regimes):
+            mask = regime_labels == regime
+            if mask.sum() < 10:
+                continue
+            regime_returns = returns_history[mask]
+            self._regime_covs[regime] = np.cov(regime_returns, rowvar=False)
 
     def adjust(self, cov: np.ndarray, character: str | None) -> np.ndarray:
         """Apply regime-dependent correlation shrinkage.
@@ -83,6 +108,55 @@ class RegimeAdaptiveCovariance:
         corr_shrunk = (1.0 - shrink) * corr + shrink * np.eye(len(corr))
 
         return np.asarray(D @ corr_shrunk @ D)
+
+    def adjust_state_conditional(
+        self,
+        cov: np.ndarray,
+        bull_prob: float = 0.33,
+        neutral_prob: float = 0.34,
+        bear_prob: float = 0.33,
+    ) -> np.ndarray:
+        """Probability-weighted forward-looking covariance.
+
+        If per-regime covariances have been registered, returns:
+            Σ = P(bull)·Σ_bull + P(neutral)·Σ_neutral + P(bear)·Σ_bear
+
+        Falls back to the input covariance if regime matrices are missing
+        or dimension-mismatched.
+
+        Args:
+            cov: Fallback/base covariance matrix (N x N).
+            bull_prob: Probability of bull regime.
+            neutral_prob: Probability of neutral regime.
+            bear_prob: Probability of bear regime.
+
+        Returns:
+            Weighted covariance matrix.
+        """
+        if not self._regime_covs:
+            return cov
+
+        n = cov.shape[0]
+        probs = {0: bull_prob, 1: neutral_prob, 2: bear_prob}
+
+        result = np.zeros_like(cov)
+        total_weight = 0.0
+
+        for regime, prob in probs.items():
+            if regime in self._regime_covs:
+                rc = self._regime_covs[regime]
+                if rc.shape == (n, n):
+                    result += prob * rc
+                    total_weight += prob
+
+        if total_weight <= 0:
+            return cov
+
+        # Fill remaining weight with the base covariance
+        if total_weight < 1.0:
+            result += (1.0 - total_weight) * cov
+
+        return np.asarray(result)
 
 
 @dataclass
