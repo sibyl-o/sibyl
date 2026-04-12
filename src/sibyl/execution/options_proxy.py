@@ -90,11 +90,15 @@ class OptionsOrderProxy:
                         request.underlying,
                         len(request.legs),
                     )
-                    response = await self._execute(request)
-                    self._bridge.write_order_response(response)
-                    self._bridge.clear_order_request()
-                    self._orders_executed += 1
-                    self._daily_order_count += 1
+                    try:
+                        response = await self._execute(request)
+                        self._bridge.write_order_response(response)
+                        self._orders_executed += 1
+                        self._daily_order_count += 1
+                    finally:
+                        # ALWAYS clear request to prevent duplicate execution
+                        # even if write_order_response fails (disk full, etc.)
+                        self._bridge.clear_order_request()
             except Exception:
                 logger.error("Order proxy error", exc_info=True)
 

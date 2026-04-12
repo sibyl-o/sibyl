@@ -730,8 +730,7 @@ class AlpacaClient(MarketClient):
             "time_in_force": "day",
             "limit_price": str(limit_price_cents / 100.0),
             "qty": str(qty),
-            "asset_class": "us_option",
-            "order_class": "simple",
+            "order_class": "simple",  # OCC symbol determines asset class
         }
         if order_id:
             body["client_order_id"] = order_id

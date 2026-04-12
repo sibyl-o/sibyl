@@ -398,10 +398,11 @@ class EquitiesPredictionModel(PredictionModel):
         if not is_regressor:
             raw_prob = float(self._classifier.predict_proba(X)[0, 1])
         else:
-            # XGBRegressor returns cross-sectional rank scores.
-            # C1: Was mapping to [0.75, 0.90] ("buy everything" system).
-            # Now returns raw score — portfolio constructor handles ranking.
-            raw_score = float(self._classifier.predict(X)[0])
+            # LightGBM Booster or XGBRegressor: pass DataFrame with column names
+            # to ensure feature order matches training (prevents silent mismatch)
+            import pandas as pd
+            X_df = pd.DataFrame(X, columns=feature_cols)
+            raw_score = float(self._classifier.predict(X_df)[0])
             raw_prob = float(np.clip(raw_score, 0.01, 0.99))
 
         # Apply calibration.

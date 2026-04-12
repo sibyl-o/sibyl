@@ -288,23 +288,22 @@ class UWGammaWallFetcher:
         if not records:
             return out
 
-        call_gammas = []
-        put_gammas = []
+        # Iterate once — keep only rows where BOTH call and put gamma are valid
+        # to prevent zip truncation from mismatched list lengths
+        all_gammas = []
+        total_call_g = 0.0
+        total_put_g = 0.0
         for r in records:
             strike = _sf(r.get("strike", r.get("price")))
             cg = _sf(r.get("call_gamma", r.get("gex_per_1pct_call")))
             pg = _sf(r.get("put_gamma", r.get("gex_per_1pct_put")))
-            if _v(cg):
-                call_gammas.append((strike, cg))
-            if _v(pg):
-                put_gammas.append((strike, pg))
+            if _v(cg) and _v(pg):
+                all_gammas.append((strike, cg + pg))
+                total_call_g += abs(cg)
+                total_put_g += abs(pg)
 
-        if not call_gammas:
+        if not all_gammas:
             return out
-
-        # Find max gamma strike (gamma wall)
-        all_gammas = [(s, cg + pg) for (s, cg), (_, pg)
-                      in zip(call_gammas, put_gammas)]
         if all_gammas:
             max_strike, max_gex = max(all_gammas, key=lambda x: abs(x[1]))
             if spot_price > 0:
@@ -315,9 +314,7 @@ class UWGammaWallFetcher:
         if all_gammas:
             out["uw_negative_gamma_pct"] = neg_count / len(all_gammas)
 
-        # Put gamma concentration
-        total_put_g = sum(abs(pg) for _, pg in put_gammas if _v(pg))
-        total_call_g = sum(abs(cg) for _, cg in call_gammas if _v(cg))
+        # Put gamma concentration (totals computed in single pass above)
         total_g = total_put_g + total_call_g
         if total_g > 0:
             out["uw_put_gamma_concentration"] = total_put_g / total_g

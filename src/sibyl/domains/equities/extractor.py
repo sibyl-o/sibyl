@@ -528,7 +528,8 @@ class EquitiesFeatureExtractor:
         self._inject_signals(features, fmp_extended_signals, (
             "fmp_market_cap", "fmp_mcap_momentum_1y", "fmp_accrual_ratio",
             "fmp_receivables_to_revenue", "fmp_capex_to_depreciation",
-            "fmp_sector_pe", "fmp_insider_buy_ratio", "fmp_insider_count",
+            "fmp_sector_pe", "fmp_insider_buy_ratio", "fmp_insider_net_value",
+            "fmp_insider_count",
         ))
 
         # ── Composite factor z-scores (AQR methodology) ──────────
