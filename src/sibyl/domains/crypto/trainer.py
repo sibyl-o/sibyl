@@ -331,6 +331,7 @@ class CryptoModelTrainer:
 
         # Target mode transformation
         use_regressor = False
+        _cost_aware_weights: np.ndarray | None = None
         if target_mode == "edge_residual" and "bs_prob" in train_df.columns:
             # Predict residual: actual_outcome - bs_baseline
             bs_train = train_df["bs_prob"].values
@@ -426,6 +427,41 @@ class CryptoModelTrainer:
                 len(train_df),
                 len(val_es_df),
             )
+        elif target_mode == "cost_aware" and "bs_prob" in train_df.columns:
+            # Cost-aware Sharpe proxy: weight samples by net_edge^2.
+            # Teaches the model to prioritize signals profitable after costs.
+            # net_edge = |predicted - market| - estimated_cost
+            # We approximate predicted ≈ label for training weight computation.
+            COST_ESTIMATE = 0.03  # ~3 cents cost (fees + spread + impact)
+            bs_train = train_df["bs_prob"].values
+            bs_val_es = val_es_df["bs_prob"].values
+
+            # Compute edge for sample weighting (not target transformation)
+            train_edge = np.abs(y_train.astype(np.float64) - bs_train) - COST_ESTIMATE
+            train_net_edge = np.clip(train_edge, 0, None)
+
+            # Use edge_residual as target (same as edge_residual mode)
+            y_train = y_train.astype(np.float64) - bs_train
+            y_val_es = y_val_es.astype(np.float64) - bs_val_es
+            y_val_cal = (
+                val_cal_calibrate_df["label"].values.astype(np.float64)
+                - val_cal_calibrate_df["bs_prob"].values
+            )
+            use_regressor = True
+
+            # Store cost-aware weights to apply during training
+            # Will be combined with exponential decay weights below
+            _cost_aware_weights = train_net_edge ** 2 + 1e-6  # Sharpe proxy
+            _cost_aware_weights = _cost_aware_weights / _cost_aware_weights.mean()
+
+            logger.info(
+                "Target mode: cost_aware (edge_residual + Sharpe weighting), "
+                "mean net_edge=%.4f, cost=%.2f, weighted samples=%d/%d",
+                float(train_net_edge.mean()),
+                COST_ESTIMATE,
+                int((train_net_edge > 0).sum()),
+                len(train_net_edge),
+            )
         elif target_mode != "outcome":
             logger.warning("Unknown target_mode=%r, using 'outcome'", target_mode)
 
@@ -434,6 +470,11 @@ class CryptoModelTrainer:
         # twice for directional mode).
         halflife = decay_halflife_days or _DECAY_HALFLIFE_DAYS
         weights = self._compute_weights(train_df["as_of"], halflife=halflife)
+
+        # Apply cost-aware weighting if computed above
+        if _cost_aware_weights is not None:
+            weights = weights * _cost_aware_weights
+            logger.info("Applied cost-aware sample weighting (Sharpe proxy)")
 
         # Optional: De Prado AFML sample uniqueness weighting (Ch.4)
         if use_sample_uniqueness:
