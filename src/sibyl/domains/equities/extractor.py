@@ -62,6 +62,20 @@ class EquitiesFeatureExtractor:
     #  Public API                                                         #
     # ------------------------------------------------------------------ #
 
+    @staticmethod
+    def _inject_signals(
+        features: dict[str, float],
+        signals: dict[str, float] | None,
+        keys: tuple[str, ...],
+    ) -> None:
+        """Inject signal dict values into features, defaulting to NaN."""
+        if signals is not None:
+            for key in keys:
+                features[key] = signals.get(key, float("nan"))
+        else:
+            for key in keys:
+                features[key] = float("nan")
+
     def extract(
         self,
         prices: pd.DataFrame | None = None,
@@ -101,6 +115,17 @@ class EquitiesFeatureExtractor:
         uw_volatility_signals: dict[str, float] | None = None,
         uw_shorts_signals: dict[str, float] | None = None,
         fmp_value_signals: dict[str, float] | None = None,
+        uw_net_premium_signals: dict[str, float] | None = None,
+        uw_max_pain_signals: dict[str, float] | None = None,
+        uw_oi_change_signals: dict[str, float] | None = None,
+        uw_options_volume_signals: dict[str, float] | None = None,
+        uw_gamma_wall_signals: dict[str, float] | None = None,
+        uw_inst_ownership_signals: dict[str, float] | None = None,
+        uw_analyst_signals: dict[str, float] | None = None,
+        uw_seasonality_signals: dict[str, float] | None = None,
+        uw_market_wide_signals: dict[str, float] | None = None,
+        uw_earnings_signals: dict[str, float] | None = None,
+        fmp_extended_signals: dict[str, float] | None = None,
     ) -> dict[str, float]:
         """Extract all features at a point in time.
 
@@ -440,6 +465,71 @@ class EquitiesFeatureExtractor:
         else:
             for key in _UW_SHORTS_KEYS:
                 features[key] = float("nan")
+
+        # UW net premium ticks (5)
+        self._inject_signals(features, uw_net_premium_signals, (
+            "uw_net_premium_ratio", "uw_delta_flow_direction",
+            "uw_premium_velocity", "uw_call_premium_zscore", "uw_premium_skew",
+        ))
+
+        # UW max pain (2)
+        self._inject_signals(features, uw_max_pain_signals, (
+            "uw_max_pain_distance", "uw_max_pain_convergence",
+        ))
+
+        # UW OI change (3)
+        self._inject_signals(features, uw_oi_change_signals, (
+            "uw_net_oi_change", "uw_oi_put_call_flow", "uw_max_oi_spike",
+        ))
+
+        # UW options volume (4)
+        self._inject_signals(features, uw_options_volume_signals, (
+            "uw_pc_ratio", "uw_pc_premium_ratio",
+            "uw_options_vol_vs_avg", "uw_premium_concentration",
+        ))
+
+        # UW gamma walls (4)
+        self._inject_signals(features, uw_gamma_wall_signals, (
+            "uw_gamma_wall_distance", "uw_negative_gamma_pct",
+            "uw_put_gamma_concentration", "uw_strike_gex_skew",
+        ))
+
+        # UW institutional ownership (5)
+        self._inject_signals(features, uw_inst_ownership_signals, (
+            "uw_inst_ownership_pct", "uw_inst_net_buying",
+            "uw_activist_flag", "uw_value_investor_pct", "uw_inst_units_trend",
+        ))
+
+        # UW analyst ratings (4)
+        self._inject_signals(features, uw_analyst_signals, (
+            "uw_analyst_consensus", "uw_upgrade_count_30d",
+            "uw_mean_target_vs_price", "uw_analyst_action_momentum",
+        ))
+
+        # UW seasonality (2)
+        self._inject_signals(features, uw_seasonality_signals, (
+            "uw_seasonal_return", "uw_seasonal_win_rate",
+        ))
+
+        # UW market-wide (7)
+        self._inject_signals(features, uw_market_wide_signals, (
+            "uw_market_oi_breadth", "uw_market_pc_ratio", "uw_market_total_volume",
+            "uw_smart_money_ratio", "uw_market_insider_ratio",
+            "uw_market_insider_breadth", "uw_fda_catalyst_count",
+        ))
+
+        # UW earnings reactions (3)
+        self._inject_signals(features, uw_earnings_signals, (
+            "uw_avg_earnings_reaction", "uw_earnings_beat_rate",
+            "uw_expected_move_accuracy",
+        ))
+
+        # FMP extended (8)
+        self._inject_signals(features, fmp_extended_signals, (
+            "fmp_market_cap", "fmp_mcap_momentum_1y", "fmp_accrual_ratio",
+            "fmp_receivables_to_revenue", "fmp_capex_to_depreciation",
+            "fmp_sector_pe", "fmp_insider_buy_ratio", "fmp_insider_count",
+        ))
 
         # ── Composite factor z-scores (AQR methodology) ──────────
         # Aggregate raw features into 4 factor composites + interactions.

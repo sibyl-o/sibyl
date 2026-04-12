@@ -82,6 +82,17 @@ VALID_SOURCES = frozenset(
         "uw_greeks",
         "uw_volatility",
         "uw_shorts",
+        "uw_net_premium",
+        "uw_max_pain",
+        "uw_oi_change",
+        "uw_options_volume",
+        "uw_gamma_walls",
+        "uw_inst_ownership",
+        "uw_analysts",
+        "uw_seasonality",
+        "uw_market_wide",
+        "uw_earnings",
+        "fmp_extended",
         # Orchestrator
         "all",
     }
@@ -334,7 +345,7 @@ class EquityIngestion:
 
             _t0 = _time.monotonic()
             _step = 0
-            _total_steps = 29
+            _total_steps = 40
 
             def _log_progress(name: str) -> None:
                 nonlocal _step
@@ -407,6 +418,28 @@ class EquityIngestion:
             _log_progress("uw_volatility")
             counts.update(await self._ingest_uw_shorts(ticker_list))
             _log_progress("uw_shorts")
+            counts.update(await self._ingest_uw_net_premium(ticker_list))
+            _log_progress("uw_net_premium")
+            counts.update(await self._ingest_uw_max_pain(ticker_list))
+            _log_progress("uw_max_pain")
+            counts.update(await self._ingest_uw_oi_change(ticker_list))
+            _log_progress("uw_oi_change")
+            counts.update(await self._ingest_uw_options_volume(ticker_list))
+            _log_progress("uw_options_volume")
+            counts.update(await self._ingest_uw_gamma_walls(ticker_list))
+            _log_progress("uw_gamma_walls")
+            counts.update(await self._ingest_uw_inst_ownership(ticker_list))
+            _log_progress("uw_inst_ownership")
+            counts.update(await self._ingest_uw_analysts(ticker_list))
+            _log_progress("uw_analysts")
+            counts.update(await self._ingest_uw_seasonality(ticker_list))
+            _log_progress("uw_seasonality")
+            counts.update(await self._ingest_uw_market_wide())
+            _log_progress("uw_market_wide")
+            counts.update(await self._ingest_uw_earnings(ticker_list))
+            _log_progress("uw_earnings")
+            counts.update(await self._ingest_fmp_extended(ticker_list))
+            _log_progress("fmp_extended")
         else:
             dispatch = {
                 "prices": lambda: self._ingest_prices(ticker_list, lookback_days),
@@ -438,6 +471,17 @@ class EquityIngestion:
                 "uw_greeks": lambda: self._ingest_uw_greeks(ticker_list),
                 "uw_volatility": lambda: self._ingest_uw_volatility(ticker_list),
                 "uw_shorts": lambda: self._ingest_uw_shorts(ticker_list),
+                "uw_net_premium": lambda: self._ingest_uw_net_premium(ticker_list),
+                "uw_max_pain": lambda: self._ingest_uw_max_pain(ticker_list),
+                "uw_oi_change": lambda: self._ingest_uw_oi_change(ticker_list),
+                "uw_options_volume": lambda: self._ingest_uw_options_volume(ticker_list),
+                "uw_gamma_walls": lambda: self._ingest_uw_gamma_walls(ticker_list),
+                "uw_inst_ownership": lambda: self._ingest_uw_inst_ownership(ticker_list),
+                "uw_analysts": lambda: self._ingest_uw_analysts(ticker_list),
+                "uw_seasonality": lambda: self._ingest_uw_seasonality(ticker_list),
+                "uw_market_wide": lambda: self._ingest_uw_market_wide(),
+                "uw_earnings": lambda: self._ingest_uw_earnings(ticker_list),
+                "fmp_extended": lambda: self._ingest_fmp_extended(ticker_list),
             }
             counts.update(await dispatch[source]())
 
@@ -1691,6 +1735,169 @@ class EquityIngestion:
             except Exception:
                 logger.debug("uw_shorts failed for %s", ticker, exc_info=True)
         return {"uw_shorts": total}
+
+    # ── Remaining UW P1 + P2 + FMP Extended ────────────────
+
+    async def _ingest_generic_uw_ticker(
+        self, name: str, fetcher_cls, signal_method, tickers: list[str],
+    ) -> dict[str, int]:
+        """Generic pattern for UW per-ticker fetchers."""
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                return {name: 0}
+        except Exception:
+            return {name: 0}
+
+        fetcher = fetcher_cls(client=client)
+        total = 0
+        for i, ticker in enumerate(tickers):
+            try:
+                raw = await fetcher.fetch(ticker)
+                if raw:
+                    signals = signal_method(raw)
+                    df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                    # Save to a generic parquet path
+                    path = self._store._dir / name / f"{ticker.upper()}.parquet"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    df.to_parquet(path, index=False)
+                    total += 1
+                if (i + 1) % 50 == 0:
+                    logger.info("%s [%d/%d]", name, i + 1, len(tickers))
+            except Exception:
+                logger.debug("%s failed for %s", name, ticker, exc_info=True)
+        return {name: total}
+
+    async def _ingest_uw_net_premium(self, tickers: list[str]) -> dict[str, int]:
+        from sibyl.domains.equities.data.uw_options_fetcher import UWNetPremiumFetcher
+        return await self._ingest_generic_uw_ticker(
+            "uw_net_premium", UWNetPremiumFetcher, UWNetPremiumFetcher.compute_signals, tickers)
+
+    async def _ingest_uw_max_pain(self, tickers: list[str]) -> dict[str, int]:
+        from sibyl.domains.equities.data.uw_options_fetcher import UWMaxPainFetcher
+        return await self._ingest_generic_uw_ticker(
+            "uw_max_pain", UWMaxPainFetcher, UWMaxPainFetcher.compute_signals, tickers)
+
+    async def _ingest_uw_oi_change(self, tickers: list[str]) -> dict[str, int]:
+        from sibyl.domains.equities.data.uw_options_fetcher import UWOIChangeFetcher
+        return await self._ingest_generic_uw_ticker(
+            "uw_oi_change", UWOIChangeFetcher, UWOIChangeFetcher.compute_signals, tickers)
+
+    async def _ingest_uw_options_volume(self, tickers: list[str]) -> dict[str, int]:
+        from sibyl.domains.equities.data.uw_options_fetcher import UWOptionsVolumeFetcher
+        return await self._ingest_generic_uw_ticker(
+            "uw_options_volume", UWOptionsVolumeFetcher, UWOptionsVolumeFetcher.compute_signals, tickers)
+
+    async def _ingest_uw_gamma_walls(self, tickers: list[str]) -> dict[str, int]:
+        from sibyl.domains.equities.data.uw_options_fetcher import UWGammaWallFetcher
+        return await self._ingest_generic_uw_ticker(
+            "uw_gamma_walls", UWGammaWallFetcher, UWGammaWallFetcher.compute_signals, tickers)
+
+    async def _ingest_uw_inst_ownership(self, tickers: list[str]) -> dict[str, int]:
+        from sibyl.domains.equities.data.uw_options_fetcher import UWInstitutionalOwnershipFetcher
+        return await self._ingest_generic_uw_ticker(
+            "uw_inst_ownership", UWInstitutionalOwnershipFetcher,
+            UWInstitutionalOwnershipFetcher.compute_signals, tickers)
+
+    async def _ingest_uw_analysts(self, tickers: list[str]) -> dict[str, int]:
+        """Analyst ratings — market-wide, filter per ticker in signal computation."""
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                return {"uw_analysts": 0}
+        except Exception:
+            return {"uw_analysts": 0}
+
+        from sibyl.domains.equities.data.uw_options_fetcher import UWAnalystFetcher
+        fetcher = UWAnalystFetcher(client=client)
+        # Fetch all ratings once (screener endpoint is market-wide)
+        all_ratings = await fetcher.fetch()
+        total = 0
+        for ticker in tickers:
+            signals = UWAnalystFetcher.compute_signals(all_ratings, ticker=ticker)
+            if any(not math.isnan(v) for v in signals.values()):
+                df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                path = self._store._dir / "uw_analysts" / f"{ticker.upper()}.parquet"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                df.to_parquet(path, index=False)
+                total += 1
+        return {"uw_analysts": total}
+
+    async def _ingest_uw_seasonality(self, tickers: list[str]) -> dict[str, int]:
+        from sibyl.domains.equities.data.uw_options_fetcher import UWSeasonalityFetcher
+        return await self._ingest_generic_uw_ticker(
+            "uw_seasonality", UWSeasonalityFetcher, UWSeasonalityFetcher.compute_signals, tickers)
+
+    async def _ingest_uw_market_wide(self) -> dict[str, int]:
+        """Fetch all market-wide UW signals (non-ticker-specific)."""
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                return {"uw_market_wide": 0}
+        except Exception:
+            return {"uw_market_wide": 0}
+
+        from sibyl.domains.equities.data.uw_market_fetcher import UWMarketWideFetcher
+        fetcher = UWMarketWideFetcher(client=client)
+        raw = await fetcher.fetch_all()
+        signals = UWMarketWideFetcher.compute_market_signals(raw)
+        df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+        path = self._store._dir / "uw_market_wide" / "market.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        df.to_parquet(path, index=False)
+        return {"uw_market_wide": 1}
+
+    async def _ingest_uw_earnings(self, tickers: list[str]) -> dict[str, int]:
+        """Fetch historical earnings reactions from UW."""
+        try:
+            client = self._get_uw_client()
+            if not client.has_key:
+                return {"uw_earnings": 0}
+        except Exception:
+            return {"uw_earnings": 0}
+
+        from sibyl.domains.equities.data.uw_market_fetcher import UWMarketWideFetcher
+        fetcher = UWMarketWideFetcher(client=client)
+        total = 0
+        for i, ticker in enumerate(tickers):
+            try:
+                raw = await fetcher.fetch_earnings(ticker)
+                if raw:
+                    signals = UWMarketWideFetcher.compute_earnings_signals(raw)
+                    df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                    path = self._store._dir / "uw_earnings" / f"{ticker.upper()}.parquet"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    df.to_parquet(path, index=False)
+                    total += 1
+                if (i + 1) % 50 == 0:
+                    logger.info("uw_earnings [%d/%d]", i + 1, len(tickers))
+            except Exception:
+                logger.debug("uw_earnings failed for %s", ticker, exc_info=True)
+        return {"uw_earnings": total}
+
+    async def _ingest_fmp_extended(self, tickers: list[str]) -> dict[str, int]:
+        """Fetch extended FMP data (hist mcap, as-reported, sector PE, insider)."""
+        from sibyl.domains.equities.data.fmp_extended_fetcher import FMPExtendedFetcher
+        fetcher = FMPExtendedFetcher()
+        total = 0
+        try:
+            for i, ticker in enumerate(tickers):
+                try:
+                    data = await fetcher.fetch(ticker)
+                    if data:
+                        signals = FMPExtendedFetcher.compute_signals(data)
+                        df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                        path = self._store._dir / "fmp_extended" / f"{ticker.upper()}.parquet"
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        df.to_parquet(path, index=False)
+                        total += 1
+                    if (i + 1) % 50 == 0:
+                        logger.info("fmp_extended [%d/%d]", i + 1, len(tickers))
+                except Exception:
+                    logger.debug("fmp_extended failed for %s", ticker, exc_info=True)
+        finally:
+            await fetcher.close()
+        return {"fmp_extended": total}
 
     # ── UW Alert Checks ────────────────────────────────────
 
