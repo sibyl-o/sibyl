@@ -57,11 +57,8 @@ class OptionsFlowFetcher:
         if self._client is None:
             from sibyl.exchanges.alpaca.client import AlpacaClient
 
-            self._client = AlpacaClient(
-                api_key=self._api_key,
-                secret_key=self._secret_key,
-                paper=self._paper,
-            )
+            from sibyl.exchanges.alpaca.auth import AlpacaAuth
+            self._client = AlpacaClient(auth=AlpacaAuth.from_env())
 
     async def close(self) -> None:
         """Close the underlying Alpaca client."""
