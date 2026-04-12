@@ -84,13 +84,13 @@ class TestPaperEquitiesAlpacaConfig:
 class TestModelRegistry:
     """Validate model registry state."""
 
-    def test_v5b_registered_production(self):
+    def test_v6_registered_production(self):
         path = Path("models/registry.json")
         assert path.exists()
         with open(path) as f:
             registry = json.load(f)
-        assert "equities_v5b" in registry
-        assert registry["equities_v5b"]["status"] == "production"
+        assert "equities_v6" in registry
+        assert registry["equities_v6"]["status"] == "production"
 
     def test_v5a_registered(self):
         path = Path("models/registry.json")
