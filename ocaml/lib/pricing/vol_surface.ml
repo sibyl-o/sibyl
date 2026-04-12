@@ -112,10 +112,18 @@ let fit (points : vol_point list) ~(spot : float) : params option =
     let result = minimize ~f:objective ~x0 ~max_iter:2000 () in
     let p = { a = result.(0); b = result.(1); rho = result.(2)
             ; m = result.(3); sigma = result.(4) } in
-    (* Validate: b > 0, |rho| < 1, sigma > 0, residual < 0.01 *)
+    (* Validate: b > 0, |rho| < 1, sigma > 0, relative residual < 15% *)
     let residual = objective result in
+    (* Compute mean market total variance for relative threshold *)
+    let mean_w = ref 0.0 in
+    for i = 0 to n - 1 do
+      mean_w := !mean_w +. market_w.(i)
+    done;
+    let mean_w_val = if n > 0 then !mean_w /. n_f else 1.0 in
+    let relative_residual = if Float.(mean_w_val > 0.0)
+      then residual /. mean_w_val else residual in
     if Float.(p.b <= 0.0) || Float.(Float.abs p.rho >= 1.0)
-       || Float.(p.sigma <= 0.0) || Float.(residual > 0.01)
+       || Float.(p.sigma <= 0.0) || Float.(relative_residual > 0.15)
     then None
     else Some p
 

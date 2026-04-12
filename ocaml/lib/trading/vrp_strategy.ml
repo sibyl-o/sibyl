@@ -93,9 +93,27 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
           List.filter_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
             if Hashtbl.mem active sig_.instrument then None
             else begin
-              let spot = 100.0 in  (* placeholder *)
-              let iv = 0.30 in     (* placeholder — from UW data *)
-              let rv = 0.22 in     (* placeholder — from UW data *)
+              (* Read real UW data from IPC *)
+              let market_data =
+                match Sibyl_ipc.Bridge.read_options_market_data bridge with
+                | Ok (Some queue) ->
+                  List.find queue.tickers ~f:(fun omd ->
+                    String.(omd.ticker = sig_.instrument))
+                | _ -> None
+              in
+              let spot, iv, rv = match market_data with
+                | Some omd ->
+                  let s = Float.of_int omd.spot_price_cents /. 100.0 in
+                  (s, omd.iv_30d, omd.rv_30d)
+                | None -> (100.0, 0.30, 0.22)  (* fallback *)
+              in
+              (* Gate: only sell vol in suppression regime *)
+              let gex_ok = match market_data with
+                | Some omd -> omd.gex_sign >= 0  (* +1 or 0 *)
+                | None -> true
+              in
+              if not gex_ok then None
+              else begin
               let vrp = (iv -. rv) *. 100.0 in
 
               if Float.(vrp < config.vrp_put_threshold) then None
@@ -133,7 +151,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                       sig_.instrument structure vrp vix_level (sizing *. 100.0) premium_cents;
                   }
                 end
-              end
+              end end
             end
           )
           |> fun sigs -> List.take sigs (config.max_positions - n_active)

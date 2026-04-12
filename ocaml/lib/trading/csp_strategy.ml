@@ -66,15 +66,44 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
       | _ -> []
     in
 
+    (* Read real UW/FMP options market data *)
+    let market_data : (string, Sibyl_ipc.Message.options_market_data) Hashtbl.t =
+      let tbl = Hashtbl.create (module String) ~size:32 in
+      (match Sibyl_ipc.Bridge.read_options_market_data bridge with
+       | Ok (Some queue) ->
+         List.iter queue.tickers ~f:(fun omd ->
+           Hashtbl.set tbl ~key:omd.ticker ~data:omd)
+       | _ -> ());
+      tbl
+    in
+
     let n_active = Hashtbl.length active_csps in
     if n_active >= config.max_positions then []
     else begin
       List.filter_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
         if Hashtbl.mem active_csps sig_.instrument then None
-        else if Float.(sig_.confidence < config.conviction_min) then None
         else begin
-          let spot = 100.0 in  (* placeholder *)
-          let sigma = 0.30 in  (* placeholder *)
+          let omd = match Hashtbl.find market_data sig_.instrument with
+            | Some d -> d
+            | None -> { Sibyl_ipc.Message.ticker = sig_.instrument;
+                spot_price_cents = 0; iv_30d = 0.30; rv_30d = 0.22;
+                iv_rank = 0.0; iv_rv_spread = 0.0; gex_sign = 0;
+                gex_zscore = 0.0; max_pain_cents = 0; si_float_pct = 0.0;
+                squeeze_score = 0.0; pc_ratio = 1.0; inst_net_buying = 0.0;
+                insider_conviction = 0.0; analyst_consensus = 0.0;
+                seasonal_return = 0.0; dcf_upside = 0.0;
+                conviction = sig_.confidence; shares_held = 0;
+                updated_at = "" }
+          in
+          (* Gate: conviction, GEX, IV rank *)
+          if Float.(omd.conviction < config.conviction_min) then None
+          else if omd.gex_sign = -1 then None  (* don't sell puts in trending regime *)
+          else if Float.(omd.iv_rank < Float.of_int (config.iv_rank_min |> Float.to_int)) then None
+          else begin
+            let spot = Float.of_int omd.spot_price_cents /. 100.0 in
+            if Float.(spot <= 0.0) then None
+            else begin
+            let sigma = omd.iv_30d in
           let tau = Float.of_int config.target_dte_days /. 365.0 in
           let strike = compute_put_strike ~spot ~sigma ~tau
             ~delta_target:config.delta_target in
@@ -106,7 +135,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                 sig_.instrument strike sig_.confidence premium_cents;
             }
           end
-        end
+        end end end
       )
       |> fun sigs -> List.take sigs (config.max_positions - n_active)
     end

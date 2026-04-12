@@ -152,7 +152,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
     Hashtbl.create (module String) ~size:32
   in
 
-  let on_tick _orderbooks regime =
+  let on_tick _orderbooks _regime =
     (* Read ML signals from Python for conviction scores *)
     let signals =
       match Sibyl_ipc.Bridge.read_signals bridge with
@@ -160,36 +160,43 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
       | _ -> []
     in
 
-    (* Extract IV rank from regime data *)
-    let _regime_iv_rank =
-      match regime with
-      | Some rs -> rs.Regime.realized_vol *. 100.0  (* rough proxy *)
-      | None -> 0.0
+    (* Read real UW/FMP options market data from IPC *)
+    let market_data : (string, Sibyl_ipc.Message.options_market_data) Hashtbl.t =
+      let tbl = Hashtbl.create (module String) ~size:32 in
+      (match Sibyl_ipc.Bridge.read_options_market_data bridge with
+       | Ok (Some queue) ->
+         List.iter queue.tickers ~f:(fun omd ->
+           Hashtbl.set tbl ~key:omd.ticker ~data:omd)
+       | _ -> ());
+      tbl
     in
 
     (* Check position count *)
     let n_active = Hashtbl.length active_ccs in
     if n_active >= config.max_positions then []
     else begin
-      (* Build candidates from signals *)
+      (* Build candidates from signals + real market data *)
       let candidates =
         List.filter_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
-          (* Only process equity signals with position data *)
-          let conviction = sig_.confidence in
-          (* Use regime vol as IV proxy when UW data not in IPC *)
-          let iv_rank = Float.abs (_regime_iv_rank) in
-          let spot = 100.0 in  (* placeholder — real spot from orderbook *)
-          let iv = 0.30 in  (* placeholder — real IV from chain *)
-
-          if Float.(conviction <= config.conviction_max) then
-            Some { ticker = sig_.instrument
-                 ; shares_held = 100  (* placeholder — from positions *)
-                 ; conviction
-                 ; iv_rank
-                 ; spot_price = spot
-                 ; implied_vol = iv
-                 }
-          else None
+          match Hashtbl.find market_data sig_.instrument with
+          | None -> None  (* no market data for this ticker — skip *)
+          | Some omd ->
+            let conviction = omd.conviction in
+            let spot = Float.of_int omd.spot_price_cents /. 100.0 in
+            if Float.(spot <= 0.0) then None  (* invalid spot — skip *)
+            else if Float.(conviction > config.conviction_max) then None
+            (* Block if squeeze risk too high *)
+            else if Float.(omd.squeeze_score > 2.0) then None
+            (* Block if strong seasonal month (don't cap upside) *)
+            else if Float.(omd.seasonal_return > 0.05) then None
+            else
+              Some { ticker = sig_.instrument
+                   ; shares_held = omd.shares_held
+                   ; conviction
+                   ; iv_rank = omd.iv_rank
+                   ; spot_price = spot
+                   ; implied_vol = omd.iv_30d
+                   }
         )
       in
 

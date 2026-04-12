@@ -45,29 +45,48 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
     Hashtbl.create (module String) ~size:8
   in
 
-  let on_tick _orderbooks regime =
-    (* Only buy protection in negative GEX regime (trending/volatile) *)
-    let gex_negative = match regime with
-      | Some rs -> Regime.int_of_direction rs.Regime.direction = 2
-      | None -> false
-    in
-
-    if not gex_negative then []
+  let on_tick _orderbooks _regime =
+    let n_active = Hashtbl.length active in
+    if n_active >= config.max_positions then []
     else begin
-      let n_active = Hashtbl.length active in
-      if n_active >= config.max_positions then []
-      else begin
-        let signals =
-          match Sibyl_ipc.Bridge.read_signals bridge with
-          | Ok (Some sq) -> sq.signals | _ -> []
-        in
+      let signals =
+        match Sibyl_ipc.Bridge.read_signals bridge with
+        | Ok (Some sq) -> sq.signals | _ -> []
+      in
 
-        (* Look for positions that need protection *)
-        List.filter_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
-          if Hashtbl.mem active sig_.instrument then None
+      (* Read real UW/FMP data from IPC *)
+      let market_data : (string, Sibyl_ipc.Message.options_market_data) Hashtbl.t =
+        let tbl = Hashtbl.create (module String) ~size:32 in
+        (match Sibyl_ipc.Bridge.read_options_market_data bridge with
+         | Ok (Some queue) ->
+           List.iter queue.tickers ~f:(fun omd ->
+             Hashtbl.set tbl ~key:omd.ticker ~data:omd)
+         | _ -> ());
+        tbl
+      in
+
+      List.filter_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
+        if Hashtbl.mem active sig_.instrument then None
+        else begin
+          let omd_opt = Hashtbl.find market_data sig_.instrument in
+          (* Gate on GEX sign from real data (not HMM direction) *)
+          let gex_negative = match omd_opt with
+            | Some omd -> omd.gex_sign = -1  (* dealer short gamma *)
+            | None -> false  (* no data = don't buy protection *)
+          in
+          if not gex_negative then None
           else begin
-            let spot = 100.0 in  (* placeholder *)
-            let sigma = 0.30 in  (* placeholder *)
+            let spot, sigma, iv_rank = match omd_opt with
+              | Some omd ->
+                (Float.of_int omd.spot_price_cents /. 100.0,
+                 omd.iv_30d, omd.iv_rank)
+              | None -> (100.0, 0.30, 50.0)
+            in
+            (* Only buy protection when IV is cheap *)
+            if Float.(iv_rank > config.iv_rank_max) then None
+            else if Float.(spot <= 0.0) then None
+            else begin
+            let sigma = if Float.(sigma <= 0.0) then 0.30 else sigma in
             let tau = Float.of_int config.target_dte_days /. 365.0 in
 
             (* Far OTM put for floor protection *)
@@ -101,10 +120,9 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                   sig_.instrument strike premium_cents;
               }
             end
-          end
+          end end end
         )
         |> fun sigs -> List.take sigs (config.max_positions - n_active)
-      end
     end
   in
 

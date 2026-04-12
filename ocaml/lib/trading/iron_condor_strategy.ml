@@ -78,14 +78,31 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
         | Ok (Some sq) -> sq.signals | _ -> []
       in
 
-      (* IC targets neutral conviction — not strong directional view *)
-      List.filter_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
-        if Hashtbl.mem active sig_.instrument then None
-        (* Only on neutral conviction — no strong directional signal *)
-        else if Float.(Float.abs (sig_.confidence -. 0.5) > 0.15) then None
+      (* IC targets neutral conviction — emit 4-leg signals per IC *)
+      List.concat_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
+        if Hashtbl.mem active sig_.instrument then []
         else begin
-          let spot = 100.0 in  (* placeholder *)
-          let sigma = 0.30 in  (* placeholder *)
+          (* Read real market data from IPC *)
+          let omd_opt =
+            match Sibyl_ipc.Bridge.read_options_market_data bridge with
+            | Ok (Some queue) ->
+              List.find queue.tickers ~f:(fun omd ->
+                String.(omd.ticker = sig_.instrument))
+            | _ -> None
+          in
+          let spot, sigma, iv_rank, gex_sign, conviction, pc_ratio = match omd_opt with
+            | Some omd ->
+              (Float.of_int omd.spot_price_cents /. 100.0, omd.iv_30d,
+               omd.iv_rank, omd.gex_sign, omd.conviction, omd.pc_ratio)
+            | None -> (100.0, 0.30, 0.0, 0, 0.5, 1.0)
+          in
+          (* Gate: IV rank > 50, neutral conviction, positive GEX, P/C not extreme *)
+          if Float.(iv_rank < Float.of_int (config.iv_rank_min |> Float.to_int)) then []
+          else if Float.(Float.abs (conviction -. 0.5) > 0.15) then []
+          else if gex_sign = -1 then []  (* don't sell IC in trending regime *)
+          else if Float.(pc_ratio > 2.0) then []  (* extreme put buying = crash risk *)
+          else if Float.(spot <= 0.0) then []
+          else begin
           let tau = Float.of_int config.target_dte_days /. 365.0 in
           let (sp, sc, lp, lc) = compute_ic_strikes ~spot ~sigma ~tau ~config in
 
@@ -105,24 +122,32 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
             -. (long_put_prem +. long_call_prem) in
           let net_credit_cents = Float.to_int net_credit in
 
-          if net_credit_cents < config.min_credit_cents then None
+          if net_credit_cents < config.min_credit_cents then []
           else begin
             let (_expiry_str, expiry_date) = Covered_call_strategy.target_expiry_date
               ~dte_days:config.target_dte_days in
-            (* Return signal for the short put leg — proxy will handle multi-leg *)
-            Some Strategy_intf.{
-              instrument = Option {
-                underlying = sig_.instrument;
-                strike_cents = int_of_float (sp *. 100.0); expiry = expiry_date;
-                option_type = Put; style = American; multiplier = 100;
-                exchange = Alpaca;
-              };
-              side = Sell;
-              price_cents = net_credit_cents;
-              quantity = 1;
-              reason = sprintf "IC: %s SP=%.0f SC=%.0f LP=%.0f LC=%.0f credit=%dc"
-                sig_.instrument sp sc lp lc net_credit_cents;
-            }
+            (* Emit all 4 legs as separate signals tagged with IC group *)
+            let mk_leg opt_type strike_f side reason_prefix =
+              Strategy_intf.{
+                instrument = Option {
+                  underlying = sig_.instrument;
+                  strike_cents = int_of_float (strike_f *. 100.0); expiry = expiry_date;
+                  option_type = opt_type; style = American; multiplier = 100;
+                  exchange = Alpaca;
+                };
+                side;
+                price_cents = net_credit_cents;  (* net credit for the structure *)
+                quantity = 1;
+                reason = sprintf "IC-%s: %s @%.0f (credit=%dc)"
+                  reason_prefix sig_.instrument strike_f net_credit_cents;
+              }
+            in
+            [
+              mk_leg Put sp Sell "SP";    (* short put *)
+              mk_leg Put lp Buy "LP";     (* long put — wing protection *)
+              mk_leg Call sc Sell "SC";    (* short call *)
+              mk_leg Call lc Buy "LC";    (* long call — wing protection *)
+            ]
           end
         end
       )
