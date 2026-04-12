@@ -53,6 +53,7 @@ rl = [
 ]
 dashboard = ["fastapi>=0.115", "uvicorn[standard]>=0.34"]
 ibkr = ["ib_async>=1.0"]
+public = ["publicdotcom-py>=0.1.10"]
 db = ["alembic>=1.13", "sqlalchemy>=2.0"]
 serving = ["grpcio>=1.60", "grpcio-tools>=1.60", "protobuf>=4.25"]
 rag = ["faiss-cpu>=1.7", "sentence-transformers>=2.2"]

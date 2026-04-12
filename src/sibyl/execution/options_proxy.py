@@ -172,12 +172,73 @@ class OptionsOrderProxy:
         try:
             client = await self._ensure_client()
 
+            # Preflight check before every real order (Public.com only — free)
+            if self._exchange_name == "public" and hasattr(client, "perform_preflight"):
+                try:
+                    preflight_ok = await self._preflight_check(client, req)
+                    if not preflight_ok:
+                        return OrderResponse(
+                            request_id=req.request_id, status="rejected", order_id="",
+                            fill_price_cents=0, filled_quantity=0,
+                            error_message="Preflight rejected (insufficient buying power or invalid)",
+                            responded_at=now,
+                        )
+                except Exception as pf_exc:
+                    logger.warning("Preflight check failed (proceeding): %s", pf_exc)
+
             if len(req.legs) > 1:
                 return await self._execute_multileg(client, req, now)
             else:
                 return await self._execute_single(client, req, now)
         except Exception as exc:
             logger.error("Order execution failed: %s", exc, exc_info=True)
+            return OrderResponse(
+                request_id=req.request_id,
+                status="error",
+                order_id="",
+                fill_price_cents=0,
+                filled_quantity=0,
+                error_message=str(exc)[:200],
+                responded_at=now,
+            )
+
+    async def _preflight_check(self, client, req: OrderRequest) -> bool:
+        """Run preflight on Public.com before order submission.
+
+        Returns True if preflight passes, False if rejected.
+        Preflight is free and catches buying power / validation issues
+        before they hit the order API.
+        """
+        if len(req.legs) > 1:
+            # Multi-leg preflight
+            try:
+                result = await client.perform_multileg_preflight(req)
+                logger.info("Preflight OK: %s %s (multi-leg)", req.strategy, req.underlying)
+                return True
+            except Exception as exc:
+                logger.warning("Preflight rejected %s %s: %s",
+                               req.strategy, req.underlying, exc)
+                return False
+        else:
+            # Single-leg preflight
+            leg = req.legs[0]
+            try:
+                from sibyl.markets.base import Order, Side
+                order = Order(
+                    order_id=f"pf-{req.request_id}",
+                    contract_id=leg.symbol,
+                    side=Side.BUY if leg.side == "BUY" else Side.SELL,
+                    price_cents=leg.limit_price_cents,
+                    quantity=leg.quantity,
+                )
+                result = await client.perform_preflight(order)
+                logger.info("Preflight OK: %s %s %s @ %d",
+                            req.strategy, leg.side, leg.symbol, leg.limit_price_cents)
+                return True
+            except Exception as exc:
+                logger.warning("Preflight rejected %s %s: %s",
+                               req.strategy, leg.symbol, exc)
+                return False
             return OrderResponse(
                 request_id=req.request_id,
                 status="error",
