@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -1320,10 +1321,14 @@ class EquityIngestion:
                     data = await fetcher.fetch(ticker)
                     if data:
                         signals = FMPValueFetcher.compute_signals(data)
-                        df = pd.DataFrame([{
-                            "date": pd.Timestamp.now().strftime("%Y-%m-%d"),
-                            **signals,
-                        }])
+                        df = pd.DataFrame(
+                            [
+                                {
+                                    "date": pd.Timestamp.now().strftime("%Y-%m-%d"),
+                                    **signals,
+                                }
+                            ]
+                        )
                         total += self._store.save_fmp_value(ticker, df)
                     if (i + 1) % 50 == 0:
                         logger.info("fmp_value [%d/%d]", i + 1, len(tickers))
@@ -1739,7 +1744,11 @@ class EquityIngestion:
     # ── Remaining UW P1 + P2 + FMP Extended ────────────────
 
     async def _ingest_generic_uw_ticker(
-        self, name: str, fetcher_cls, signal_method, tickers: list[str],
+        self,
+        name: str,
+        fetcher_cls,
+        signal_method,
+        tickers: list[str],
     ) -> dict[str, int]:
         """Generic pattern for UW per-ticker fetchers."""
         try:
@@ -1756,7 +1765,9 @@ class EquityIngestion:
                 raw = await fetcher.fetch(ticker)
                 if raw:
                     signals = signal_method(raw)
-                    df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                    df = pd.DataFrame(
+                        [{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}]
+                    )
                     # Save to a generic parquet path
                     path = self._store._dir / name / f"{ticker.upper()}.parquet"
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1770,34 +1781,51 @@ class EquityIngestion:
 
     async def _ingest_uw_net_premium(self, tickers: list[str]) -> dict[str, int]:
         from sibyl.domains.equities.data.uw_options_fetcher import UWNetPremiumFetcher
+
         return await self._ingest_generic_uw_ticker(
-            "uw_net_premium", UWNetPremiumFetcher, UWNetPremiumFetcher.compute_signals, tickers)
+            "uw_net_premium", UWNetPremiumFetcher, UWNetPremiumFetcher.compute_signals, tickers
+        )
 
     async def _ingest_uw_max_pain(self, tickers: list[str]) -> dict[str, int]:
         from sibyl.domains.equities.data.uw_options_fetcher import UWMaxPainFetcher
+
         return await self._ingest_generic_uw_ticker(
-            "uw_max_pain", UWMaxPainFetcher, UWMaxPainFetcher.compute_signals, tickers)
+            "uw_max_pain", UWMaxPainFetcher, UWMaxPainFetcher.compute_signals, tickers
+        )
 
     async def _ingest_uw_oi_change(self, tickers: list[str]) -> dict[str, int]:
         from sibyl.domains.equities.data.uw_options_fetcher import UWOIChangeFetcher
+
         return await self._ingest_generic_uw_ticker(
-            "uw_oi_change", UWOIChangeFetcher, UWOIChangeFetcher.compute_signals, tickers)
+            "uw_oi_change", UWOIChangeFetcher, UWOIChangeFetcher.compute_signals, tickers
+        )
 
     async def _ingest_uw_options_volume(self, tickers: list[str]) -> dict[str, int]:
         from sibyl.domains.equities.data.uw_options_fetcher import UWOptionsVolumeFetcher
+
         return await self._ingest_generic_uw_ticker(
-            "uw_options_volume", UWOptionsVolumeFetcher, UWOptionsVolumeFetcher.compute_signals, tickers)
+            "uw_options_volume",
+            UWOptionsVolumeFetcher,
+            UWOptionsVolumeFetcher.compute_signals,
+            tickers,
+        )
 
     async def _ingest_uw_gamma_walls(self, tickers: list[str]) -> dict[str, int]:
         from sibyl.domains.equities.data.uw_options_fetcher import UWGammaWallFetcher
+
         return await self._ingest_generic_uw_ticker(
-            "uw_gamma_walls", UWGammaWallFetcher, UWGammaWallFetcher.compute_signals, tickers)
+            "uw_gamma_walls", UWGammaWallFetcher, UWGammaWallFetcher.compute_signals, tickers
+        )
 
     async def _ingest_uw_inst_ownership(self, tickers: list[str]) -> dict[str, int]:
         from sibyl.domains.equities.data.uw_options_fetcher import UWInstitutionalOwnershipFetcher
+
         return await self._ingest_generic_uw_ticker(
-            "uw_inst_ownership", UWInstitutionalOwnershipFetcher,
-            UWInstitutionalOwnershipFetcher.compute_signals, tickers)
+            "uw_inst_ownership",
+            UWInstitutionalOwnershipFetcher,
+            UWInstitutionalOwnershipFetcher.compute_signals,
+            tickers,
+        )
 
     async def _ingest_uw_analysts(self, tickers: list[str]) -> dict[str, int]:
         """Analyst ratings — market-wide, filter per ticker in signal computation."""
@@ -1809,6 +1837,7 @@ class EquityIngestion:
             return {"uw_analysts": 0}
 
         from sibyl.domains.equities.data.uw_options_fetcher import UWAnalystFetcher
+
         fetcher = UWAnalystFetcher(client=client)
         # Fetch all ratings once (screener endpoint is market-wide)
         all_ratings = await fetcher.fetch()
@@ -1825,8 +1854,10 @@ class EquityIngestion:
 
     async def _ingest_uw_seasonality(self, tickers: list[str]) -> dict[str, int]:
         from sibyl.domains.equities.data.uw_options_fetcher import UWSeasonalityFetcher
+
         return await self._ingest_generic_uw_ticker(
-            "uw_seasonality", UWSeasonalityFetcher, UWSeasonalityFetcher.compute_signals, tickers)
+            "uw_seasonality", UWSeasonalityFetcher, UWSeasonalityFetcher.compute_signals, tickers
+        )
 
     async def _ingest_uw_market_wide(self) -> dict[str, int]:
         """Fetch all market-wide UW signals (non-ticker-specific)."""
@@ -1838,6 +1869,7 @@ class EquityIngestion:
             return {"uw_market_wide": 0}
 
         from sibyl.domains.equities.data.uw_market_fetcher import UWMarketWideFetcher
+
         fetcher = UWMarketWideFetcher(client=client)
         raw = await fetcher.fetch_all()
         signals = UWMarketWideFetcher.compute_market_signals(raw)
@@ -1857,6 +1889,7 @@ class EquityIngestion:
             return {"uw_earnings": 0}
 
         from sibyl.domains.equities.data.uw_market_fetcher import UWMarketWideFetcher
+
         fetcher = UWMarketWideFetcher(client=client)
         total = 0
         for i, ticker in enumerate(tickers):
@@ -1864,7 +1897,9 @@ class EquityIngestion:
                 raw = await fetcher.fetch_earnings(ticker)
                 if raw:
                     signals = UWMarketWideFetcher.compute_earnings_signals(raw)
-                    df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                    df = pd.DataFrame(
+                        [{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}]
+                    )
                     path = self._store._dir / "uw_earnings" / f"{ticker.upper()}.parquet"
                     path.parent.mkdir(parents=True, exist_ok=True)
                     df.to_parquet(path, index=False)
@@ -1878,6 +1913,7 @@ class EquityIngestion:
     async def _ingest_fmp_extended(self, tickers: list[str]) -> dict[str, int]:
         """Fetch extended FMP data (hist mcap, as-reported, sector PE, insider)."""
         from sibyl.domains.equities.data.fmp_extended_fetcher import FMPExtendedFetcher
+
         fetcher = FMPExtendedFetcher()
         total = 0
         try:
@@ -1886,7 +1922,9 @@ class EquityIngestion:
                     data = await fetcher.fetch(ticker)
                     if data:
                         signals = FMPExtendedFetcher.compute_signals(data)
-                        df = pd.DataFrame([{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}])
+                        df = pd.DataFrame(
+                            [{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}]
+                        )
                         path = self._store._dir / "fmp_extended" / f"{ticker.upper()}.parquet"
                         path.parent.mkdir(parents=True, exist_ok=True)
                         df.to_parquet(path, index=False)

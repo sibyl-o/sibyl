@@ -54,6 +54,7 @@ class OptionsOrderProxy:
         self._fill_tracker = None  # initialized lazily
         # Persistent order ledger for idempotency + crash recovery
         from sibyl.execution.order_ledger import OrderLedger
+
         self._ledger = OrderLedger()
 
     async def _ensure_client(self):
@@ -64,9 +65,11 @@ class OptionsOrderProxy:
         if self._exchange_name == "public":
             from sibyl.exchanges.public.auth import PublicAuth
             from sibyl.exchanges.public.client import PublicClient
+
             self._client = PublicClient(auth=PublicAuth.from_env())
         elif self._exchange_name == "alpaca":
             from sibyl.exchanges.alpaca.client import AlpacaClient
+
             self._client = AlpacaClient()
         else:
             raise ValueError(f"Unsupported exchange: {self._exchange_name}")
@@ -118,6 +121,7 @@ class OptionsOrderProxy:
                         self._bridge.write_order_response(response)
                         # Persist to ledger for crash recovery + idempotency
                         from dataclasses import asdict
+
                         self._ledger.record(request.request_id, asdict(response))
                         self._orders_executed += 1
                         self._daily_order_count += 1
@@ -146,13 +150,18 @@ class OptionsOrderProxy:
                 logger.info("Exchange connectivity verified (balance=%d cents)", balance)
                 return
             except Exception as exc:
-                wait = min(2 ** attempt, 30)
+                wait = min(2**attempt, 30)
                 logger.warning(
                     "Exchange not reachable (attempt %d/%d): %s — retrying in %ds",
-                    attempt + 1, max_retries, exc, wait,
+                    attempt + 1,
+                    max_retries,
+                    exc,
+                    wait,
                 )
                 await asyncio.sleep(wait)
-        logger.error("Exchange connectivity failed after %d attempts — proceeding anyway", max_retries)
+        logger.error(
+            "Exchange connectivity failed after %d attempts — proceeding anyway", max_retries
+        )
 
     async def _startup_reconcile(self) -> None:
         """Reconcile pending orders from previous run on startup."""
@@ -175,10 +184,14 @@ class OptionsOrderProxy:
                 continue
             try:
                 order = await client.get_order(order_id)
-                status_name = order.status.name if hasattr(order.status, "name") else str(order.status)
+                status_name = (
+                    order.status.name if hasattr(order.status, "name") else str(order.status)
+                )
                 logger.info(
                     "Reconciled order %s: %s (request=%s)",
-                    order_id, status_name, request_id,
+                    order_id,
+                    status_name,
+                    request_id,
                 )
                 self._ledger.update_status(request_id, status_name.lower())
             except Exception as exc:
@@ -188,6 +201,7 @@ class OptionsOrderProxy:
         """Register a pending order for fill tracking (async exchanges)."""
         if self._fill_tracker is None:
             from sibyl.execution.fill_tracker import FillTracker
+
             self._fill_tracker = FillTracker(client=self._client, bridge=self._bridge)
         self._fill_tracker.track_order(request_id, order_id, strategy)
 
@@ -197,8 +211,11 @@ class OptionsOrderProxy:
         if self._ledger.has_request(req.request_id):
             cached = self._ledger.get_response(req.request_id)
             if cached:
-                logger.warning("Duplicate request %s — returning cached result (status=%s)",
-                               req.request_id, cached.get("status"))
+                logger.warning(
+                    "Duplicate request %s — returning cached result (status=%s)",
+                    req.request_id,
+                    cached.get("status"),
+                )
                 return OrderResponse(
                     request_id=req.request_id,
                     status=cached.get("status", "error"),
@@ -221,9 +238,14 @@ class OptionsOrderProxy:
         for leg in req.legs:
             if leg.quantity > self.MAX_CONTRACTS_PER_ORDER:
                 return OrderResponse(
-                    request_id=req.request_id, status="rejected", order_id="",
-                    fill_price_cents=0, filled_quantity=0,
-                    error_message=f"Quantity {leg.quantity} exceeds max {self.MAX_CONTRACTS_PER_ORDER}",
+                    request_id=req.request_id,
+                    status="rejected",
+                    order_id="",
+                    fill_price_cents=0,
+                    filled_quantity=0,
+                    error_message=(
+                        f"Quantity {leg.quantity} exceeds max {self.MAX_CONTRACTS_PER_ORDER}"
+                    ),
                     responded_at=now,
                 )
             # Notional in dollars = (premium_cents / 100) * qty * 100_shares
@@ -231,16 +253,25 @@ class OptionsOrderProxy:
             notional = leg.limit_price_cents * leg.quantity  # dollar notional in cents
             if notional > self.MAX_NOTIONAL_CENTS:
                 return OrderResponse(
-                    request_id=req.request_id, status="rejected", order_id="",
-                    fill_price_cents=0, filled_quantity=0,
-                    error_message=f"Notional ${notional/100:.0f} exceeds max ${self.MAX_NOTIONAL_CENTS/100:.0f}",
+                    request_id=req.request_id,
+                    status="rejected",
+                    order_id="",
+                    fill_price_cents=0,
+                    filled_quantity=0,
+                    error_message=(
+                        f"Notional ${notional / 100:.0f} exceeds"
+                        f" max ${self.MAX_NOTIONAL_CENTS / 100:.0f}"
+                    ),
                     responded_at=now,
                 )
 
         if self._daily_order_count >= self.MAX_ORDERS_PER_DAY:
             return OrderResponse(
-                request_id=req.request_id, status="rejected", order_id="",
-                fill_price_cents=0, filled_quantity=0,
+                request_id=req.request_id,
+                status="rejected",
+                order_id="",
+                fill_price_cents=0,
+                filled_quantity=0,
                 error_message=f"Daily order limit {self.MAX_ORDERS_PER_DAY} reached",
                 responded_at=now,
             )
@@ -290,9 +321,12 @@ class OptionsOrderProxy:
                     preflight_ok = await self._preflight_check(client, req)
                     if not preflight_ok:
                         return OrderResponse(
-                            request_id=req.request_id, status="rejected", order_id="",
-                            fill_price_cents=0, filled_quantity=0,
-                            error_message="Preflight rejected (insufficient buying power or invalid)",
+                            request_id=req.request_id,
+                            status="rejected",
+                            order_id="",
+                            fill_price_cents=0,
+                            filled_quantity=0,
+                            error_message="Preflight rejected (insufficient buying power)",
                             responded_at=now,
                         )
                 except Exception as pf_exc:
@@ -324,18 +358,18 @@ class OptionsOrderProxy:
         if len(req.legs) > 1:
             # Multi-leg preflight
             try:
-                result = await client.perform_multileg_preflight(req)
+                await client.perform_multileg_preflight(req)
                 logger.info("Preflight OK: %s %s (multi-leg)", req.strategy, req.underlying)
                 return True
             except Exception as exc:
-                logger.warning("Preflight rejected %s %s: %s",
-                               req.strategy, req.underlying, exc)
+                logger.warning("Preflight rejected %s %s: %s", req.strategy, req.underlying, exc)
                 return False
         else:
             # Single-leg preflight
             leg = req.legs[0]
             try:
                 from sibyl.markets.base import Order, Side
+
                 order = Order(
                     order_id=f"pf-{req.request_id}",
                     contract_id=leg.symbol,
@@ -343,13 +377,17 @@ class OptionsOrderProxy:
                     price_cents=leg.limit_price_cents,
                     quantity=leg.quantity,
                 )
-                result = await client.perform_preflight(order)
-                logger.info("Preflight OK: %s %s %s @ %d",
-                            req.strategy, leg.side, leg.symbol, leg.limit_price_cents)
+                await client.perform_preflight(order)
+                logger.info(
+                    "Preflight OK: %s %s %s @ %d",
+                    req.strategy,
+                    leg.side,
+                    leg.symbol,
+                    leg.limit_price_cents,
+                )
                 return True
             except Exception as exc:
-                logger.warning("Preflight rejected %s %s: %s",
-                               req.strategy, leg.symbol, exc)
+                logger.warning("Preflight rejected %s %s: %s", req.strategy, leg.symbol, exc)
                 return False
 
     async def _execute_single(self, client, req: OrderRequest, now: str) -> OrderResponse:
@@ -358,6 +396,7 @@ class OptionsOrderProxy:
 
         if self._exchange_name == "alpaca":
             from sibyl.markets.base import Side
+
             side = Side.BUY if leg.side == "BUY" else Side.SELL
             order = await client.place_options_order(
                 symbol=leg.symbol,
@@ -379,6 +418,7 @@ class OptionsOrderProxy:
         elif self._exchange_name == "public":
             # Public.com: construct Order object, place, return PENDING status
             from sibyl.markets.base import Order, Side
+
             side = Side.BUY if leg.side == "BUY" else Side.SELL
             order_obj = Order(
                 order_id=req.request_id,
@@ -433,8 +473,10 @@ class OptionsOrderProxy:
                     # Fail fast — don't place remaining legs
                     logger.error(
                         "Multi-leg ABORT: leg %s failed (%s), %d of %d legs placed",
-                        leg.symbol, resp.error_message,
-                        len(leg_responses) - 1, len(req.legs),
+                        leg.symbol,
+                        resp.error_message,
+                        len(leg_responses) - 1,
+                        len(req.legs),
                     )
                     return OrderResponse(
                         request_id=req.request_id,
@@ -443,7 +485,7 @@ class OptionsOrderProxy:
                         fill_price_cents=0,
                         filled_quantity=0,
                         error_message=f"Leg {leg.symbol} failed: {resp.error_message}. "
-                                      f"{len(leg_responses)-1}/{len(req.legs)} legs placed.",
+                        f"{len(leg_responses) - 1}/{len(req.legs)} legs placed.",
                         responded_at=now,
                     )
             return OrderResponse(
@@ -463,11 +505,13 @@ class OptionsOrderProxy:
 
             pub_legs = []
             for leg in req.legs:
-                pub_legs.append(PubLeg(
-                    symbol=leg.symbol,
-                    side="buy" if leg.side == "BUY" else "sell",
-                    quantity=leg.quantity,
-                ))
+                pub_legs.append(
+                    PubLeg(
+                        symbol=leg.symbol,
+                        side="buy" if leg.side == "BUY" else "sell",
+                        quantity=leg.quantity,
+                    )
+                )
 
             # Net debit/credit from leg prices
             net_price = sum(

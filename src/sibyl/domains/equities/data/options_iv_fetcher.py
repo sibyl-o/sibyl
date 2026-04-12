@@ -76,9 +76,8 @@ class OptionsIVFetcher:
     async def _ensure_client(self):
         """Lazy-init exchange client (defaults to Alpaca if none provided)."""
         if self._client is None:
-            from sibyl.exchanges.alpaca.client import AlpacaClient
-
             from sibyl.exchanges.alpaca.auth import AlpacaAuth
+            from sibyl.exchanges.alpaca.client import AlpacaClient
             self._client = AlpacaClient(auth=AlpacaAuth.from_env())
 
     async def close(self) -> None:

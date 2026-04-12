@@ -54,8 +54,7 @@ class FillTracker:
             "strategy": strategy,
             "submitted_at": datetime.now(UTC),
         }
-        logger.info("Tracking order %s (request=%s, strategy=%s)",
-                     order_id, request_id, strategy)
+        logger.info("Tracking order %s (request=%s, strategy=%s)", order_id, request_id, strategy)
 
     async def run(self) -> None:
         """Poll pending orders until they reach terminal state."""
@@ -81,7 +80,9 @@ class FillTracker:
         for order_id, info in list(self._pending.items()):
             try:
                 order = await self._client.get_order(order_id)
-                status_name = order.status.name if hasattr(order.status, "name") else str(order.status)
+                status_name = (
+                    order.status.name if hasattr(order.status, "name") else str(order.status)
+                )
 
                 if status_name.upper() in self.TERMINAL:
                     completed.append(order_id)
@@ -90,8 +91,10 @@ class FillTracker:
                         self._fills_confirmed += 1
                         logger.info(
                             "FILL confirmed: order=%s request=%s price=%d qty=%d",
-                            order_id, info["request_id"],
-                            order.price_cents, order.quantity,
+                            order_id,
+                            info["request_id"],
+                            order.price_cents,
+                            order.quantity,
                         )
                         # Write fill response to IPC for OCaml
                         resp = OrderResponse(
@@ -107,7 +110,9 @@ class FillTracker:
                     else:
                         logger.warning(
                             "Order %s terminal: %s (request=%s)",
-                            order_id, status_name, info["request_id"],
+                            order_id,
+                            status_name,
+                            info["request_id"],
                         )
 
                 # Expire stale orders
@@ -115,7 +120,9 @@ class FillTracker:
                 if age > self._max_age and order_id not in completed:
                     logger.warning(
                         "Order %s expired after %.0fs (request=%s)",
-                        order_id, age, info["request_id"],
+                        order_id,
+                        age,
+                        info["request_id"],
                     )
                     completed.append(order_id)
 

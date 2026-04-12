@@ -37,6 +37,7 @@ class FMPExtendedFetcher:
 
     async def _get(self, path: str, **params) -> list | dict:
         import asyncio
+
         if not self._api_key:
             return []
         params["apikey"] = self._api_key
@@ -54,19 +55,21 @@ class FMPExtendedFetcher:
         """Fetch all extended data for a ticker (5 API calls)."""
         ticker = ticker.upper()
 
-        hist_mcap = await self._get("/historical-market-capitalization",
-                                     symbol=ticker, limit="252")
-        as_reported_income = await self._get("/income-statement-as-reported",
-                                             symbol=ticker, period="annual", limit="3")
-        as_reported_cf = await self._get("/cash-flow-statement-as-reported",
-                                         symbol=ticker, period="annual", limit="3")
+        hist_mcap = await self._get("/historical-market-capitalization", symbol=ticker, limit="252")
+        as_reported_income = await self._get(
+            "/income-statement-as-reported", symbol=ticker, period="annual", limit="3"
+        )
+        as_reported_cf = await self._get(
+            "/cash-flow-statement-as-reported", symbol=ticker, period="annual", limit="3"
+        )
         sector_pe = await self._get("/sectors-pe-ratio")
-        insider_trades = await self._get("/insider-trading",
-                                         symbol=ticker, limit="50")
+        insider_trades = await self._get("/insider-trading", symbol=ticker, limit="50")
 
         return {
             "hist_mcap": hist_mcap if isinstance(hist_mcap, list) else [],
-            "as_reported_income": as_reported_income if isinstance(as_reported_income, list) else [],
+            "as_reported_income": as_reported_income
+            if isinstance(as_reported_income, list)
+            else [],
             "as_reported_cf": as_reported_cf if isinstance(as_reported_cf, list) else [],
             "sector_pe": sector_pe if isinstance(sector_pe, list) else [],
             "insider_trades": insider_trades if isinstance(insider_trades, list) else [],
@@ -103,10 +106,10 @@ class FMPExtendedFetcher:
             raw_data = latest.get("data", latest)
             if isinstance(raw_data, dict):
                 # Accrual quality: difference between GAAP and adjusted earnings
-                net_income = _sf(raw_data.get("netincomeloss",
-                                  raw_data.get("netIncome")))
-                operating_cf = _sf(raw_data.get("operatingcashflow",
-                                    raw_data.get("netCashFromOperating")))
+                net_income = _sf(raw_data.get("netincomeloss", raw_data.get("netIncome")))
+                operating_cf = _sf(
+                    raw_data.get("operatingcashflow", raw_data.get("netCashFromOperating"))
+                )
                 if _v(net_income) and _v(operating_cf) and abs(net_income) > 0:
                     # Accrual ratio: (NI - OCF) / |NI| — lower = higher quality
                     out["fmp_accrual_ratio"] = (net_income - operating_cf) / abs(net_income)
@@ -114,11 +117,18 @@ class FMPExtendedFetcher:
                     out["fmp_accrual_ratio"] = NAN
 
                 # Revenue recognition quality
-                revenue = _sf(raw_data.get("revenues",
-                               raw_data.get("revenuefromcontractwithcustomerexcludingassessedtax",
-                               raw_data.get("revenue"))))
-                receivables = _sf(raw_data.get("accountsreceivablenetcurrent",
-                                   raw_data.get("receivables")))
+                revenue = _sf(
+                    raw_data.get(
+                        "revenues",
+                        raw_data.get(
+                            "revenuefromcontractwithcustomerexcludingassessedtax",
+                            raw_data.get("revenue"),
+                        ),
+                    )
+                )
+                receivables = _sf(
+                    raw_data.get("accountsreceivablenetcurrent", raw_data.get("receivables"))
+                )
                 if _v(revenue) and _v(receivables) and revenue > 0:
                     out["fmp_receivables_to_revenue"] = receivables / revenue
                 else:
@@ -136,10 +146,18 @@ class FMPExtendedFetcher:
             latest = as_cf[0]
             raw_data = latest.get("data", latest)
             if isinstance(raw_data, dict):
-                capex = _sf(raw_data.get("capitalexpenditures",
-                             raw_data.get("paymentstoacquirepropertyplantandequipment")))
-                deprec = _sf(raw_data.get("depreciationamortizationandaccretion",
-                              raw_data.get("depreciationAndAmortization")))
+                capex = _sf(
+                    raw_data.get(
+                        "capitalexpenditures",
+                        raw_data.get("paymentstoacquirepropertyplantandequipment"),
+                    )
+                )
+                deprec = _sf(
+                    raw_data.get(
+                        "depreciationamortizationandaccretion",
+                        raw_data.get("depreciationAndAmortization"),
+                    )
+                )
                 if _v(capex) and _v(deprec) and deprec > 0:
                     out["fmp_capex_to_depreciation"] = abs(capex) / deprec
                 else:
@@ -164,14 +182,15 @@ class FMPExtendedFetcher:
         # --- FMP insider trading ---
         insider = data.get("insider_trades", [])
         if insider:
-            buys = sum(1 for r in insider
-                       if r.get("transactionType") in ("P", "Purchase", "P-Purchase"))
-            sells = sum(1 for r in insider
-                        if r.get("transactionType") in ("S", "Sale", "S-Sale"))
+            buys = sum(
+                1 for r in insider if r.get("transactionType") in ("P", "Purchase", "P-Purchase")
+            )
+            sells = sum(1 for r in insider if r.get("transactionType") in ("S", "Sale", "S-Sale"))
             total = buys + sells
             out["fmp_insider_buy_ratio"] = buys / total if total > 0 else NAN
             out["fmp_insider_net_value"] = sum(
-                _sf(r.get("securitiesTransacted", 0)) * _sf(r.get("price", 0))
+                _sf(r.get("securitiesTransacted", 0))
+                * _sf(r.get("price", 0))
                 * (1 if r.get("transactionType") in ("P", "Purchase", "P-Purchase") else -1)
                 for r in insider
             )
