@@ -50,6 +50,7 @@ class OptionsOrderProxy:
         self._running = False
         self._orders_executed = 0
         self._daily_order_count = 0
+        self._daily_order_date = datetime.now(UTC).date()
 
     async def _ensure_client(self):
         """Lazy-initialize the exchange client."""
@@ -105,7 +106,13 @@ class OptionsOrderProxy:
 
     async def _execute(self, req: OrderRequest) -> OrderResponse:
         """Execute an order request and return the response."""
-        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        now_dt = datetime.now(UTC)
+        now = now_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+        # Reset daily counter at midnight UTC
+        if now_dt.date() != self._daily_order_date:
+            self._daily_order_count = 0
+            self._daily_order_date = now_dt.date()
 
         # Safety guards — reject oversized orders
         for leg in req.legs:
@@ -239,15 +246,6 @@ class OptionsOrderProxy:
                 logger.warning("Preflight rejected %s %s: %s",
                                req.strategy, leg.symbol, exc)
                 return False
-            return OrderResponse(
-                request_id=req.request_id,
-                status="error",
-                order_id="",
-                fill_price_cents=0,
-                filled_quantity=0,
-                error_message=str(exc)[:200],
-                responded_at=now,
-            )
 
     async def _execute_single(self, client, req: OrderRequest, now: str) -> OrderResponse:
         """Execute a single-leg options order."""
@@ -310,7 +308,9 @@ class OptionsOrderProxy:
         """Execute a multi-leg options order (spreads, straddles, etc.)."""
         if self._exchange_name != "public":
             # Alpaca doesn't support multi-leg — execute legs sequentially
+            # FAIL FAST: if any leg fails, report error (don't leave partial position)
             logger.warning("Multi-leg on %s: executing legs sequentially", self._exchange_name)
+            leg_responses = []
             for leg in req.legs:
                 single_req = OrderRequest(
                     request_id=f"{req.request_id}-{leg.symbol}",
@@ -320,14 +320,32 @@ class OptionsOrderProxy:
                     legs=[leg],
                     created_at=req.created_at,
                 )
-                await self._execute_single(client, single_req, now)
+                resp = await self._execute_single(client, single_req, now)
+                leg_responses.append(resp)
+                if resp.status in ("error", "rejected"):
+                    # Fail fast — don't place remaining legs
+                    logger.error(
+                        "Multi-leg ABORT: leg %s failed (%s), %d of %d legs placed",
+                        leg.symbol, resp.error_message,
+                        len(leg_responses) - 1, len(req.legs),
+                    )
+                    return OrderResponse(
+                        request_id=req.request_id,
+                        status="error",
+                        order_id=req.request_id,
+                        fill_price_cents=0,
+                        filled_quantity=0,
+                        error_message=f"Leg {leg.symbol} failed: {resp.error_message}. "
+                                      f"{len(leg_responses)-1}/{len(req.legs)} legs placed.",
+                        responded_at=now,
+                    )
             return OrderResponse(
                 request_id=req.request_id,
-                status="filled",
+                status="pending",
                 order_id=req.request_id,
                 fill_price_cents=0,
                 filled_quantity=req.legs[0].quantity,
-                error_message="sequential execution (no multi-leg support)",
+                error_message=f"sequential execution ({len(req.legs)} legs placed)",
                 responded_at=now,
             )
 

@@ -116,7 +116,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
         underlying = ticker;
         strike = (match fill.instrument with Option { strike_cents; _ } -> Float.of_int strike_cents /. 100.0 | _ -> 0.0);
         contracts = fill.quantity;
-        premium_paid_cents = fill.price_cents * fill.quantity;
+        premium_paid_cents = fill.price_cents * fill.quantity * 100;
         opened_at = Time_float.(to_string_utc (now ()));
       }
   in

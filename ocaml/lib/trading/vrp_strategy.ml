@@ -148,7 +148,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
     if String.length ticker > 0 then
       Hashtbl.set active ~key:ticker ~data:{
         underlying = ticker; structure = "put";
-        premium_received_cents = fill.price_cents * fill.quantity;
+        premium_received_cents = fill.price_cents * fill.quantity * 100;
         contracts = fill.quantity;
         opened_at = Time_float.(to_string_utc (now ()));
       }

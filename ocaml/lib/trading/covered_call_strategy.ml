@@ -223,7 +223,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
         expiry_date = (match fill.instrument with
           | Option { expiry; _ } -> Date.to_string expiry
           | _ -> "");
-        premium_received_cents = fill.price_cents * fill.quantity;
+        premium_received_cents = fill.price_cents * fill.quantity * 100;  (* 100x options multiplier *)
         contracts = fill.quantity;
         opened_at = Time_float.(to_string_utc (now ()));
       } in
