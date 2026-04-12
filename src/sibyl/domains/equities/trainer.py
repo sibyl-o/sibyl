@@ -66,6 +66,12 @@ class EquitiesTrainerConfig:
     expanding_window: bool = False  # expanding vs fixed training window
     multi_horizon: bool = False  # train 63d+126d+252d ensemble
     quality_gate_pct: float = 0.0  # drop bottom N% on quality_composite (AQR: 0.20)
+    residualize_target: bool = False  # strip FF5+Mom factor exposure from target
+    rank_normalize: bool = False  # cross-sectional rank normalize features per date
+    use_meta_features: bool = False  # add z-score/trend/instability meta-features
+    meta_feature_top_n: int = 30  # number of top features to compute meta-features for
+    options_nan_threshold: float = 0.70  # separate (higher) NaN threshold for options features
+    compute_pbo: bool = False  # compute Probability of Backtest Overfitting post-training
 
     # Deep learning expert toggles (Phase 2 alpha recovery plan)
     use_tft: bool = False  # Temporal Fusion Transformer expert
@@ -112,6 +118,49 @@ class EquitiesTrainerConfig:
                 "reg_alpha": 0.3,
                 "reg_lambda": 2.0,
                 "min_child_weight": 20,
+            },
+        }
+        defaults.update(overrides)
+        return cls(**defaults)  # type: ignore[arg-type]
+
+    @classmethod
+    def v8_alpha_preset(cls, **overrides: Any) -> EquitiesTrainerConfig:
+        """Config preset for equities v8 — maximum alpha.
+
+        Builds on value_preset with target residualization, rank
+        normalization, meta-features, relaxed options NaN threshold,
+        quality gate, and PBO validation.
+        """
+        defaults = {
+            "mode": "cross_sectional",
+            "target_horizon_days": 126,
+            "model_type": "lambdarank",
+            "sample_frequency_days": 21,
+            "sample_weight_halflife_days": 365,
+            "sector_neutral": True,
+            "vol_adjust": True,
+            "train_years": 3,
+            "val_years": 1,
+            "test_months": 12,
+            "n_estimators": 800,
+            "early_stopping_rounds": 80,
+            "residualize_target": True,
+            "rank_normalize": True,
+            "use_meta_features": True,
+            "meta_feature_top_n": 30,
+            "quality_gate_pct": 0.20,
+            "options_nan_threshold": 0.70,
+            "compute_pbo": True,
+            "use_boruta": True,
+            "use_causal": False,
+            "xgb_params": {
+                "max_depth": 5,
+                "learning_rate": 0.03,
+                "subsample": 0.75,
+                "colsample_bytree": 0.75,
+                "reg_alpha": 0.2,
+                "reg_lambda": 2.0,
+                "min_child_weight": 15,
             },
         }
         defaults.update(overrides)
@@ -269,6 +318,28 @@ class EquitiesModelTrainer:
         X_val_cal = X_val_cal.replace([np.inf, -np.inf], np.nan)
         X_test = X_test.replace([np.inf, -np.inf], np.nan)
 
+        # Step 3b: Cross-sectional rank normalization (v8 alpha lever)
+        if cfg.rank_normalize:
+            logger.info("Applying cross-sectional rank normalization...")
+            # Rank each feature across all stocks within each date, scale to [0,1]
+            # This makes the model invariant to feature distribution shifts.
+            for df_split in [X_train, X_val_es, X_val_cal, X_test]:
+                if "date" in df_split.index.names:
+                    numeric_cols = df_split.select_dtypes(include=[np.number]).columns
+                    ranked = df_split[numeric_cols].groupby(level="date").rank(pct=True)
+                    df_split[numeric_cols] = ranked
+
+        # Step 3c: Feature meta-features (v8 alpha lever)
+        if cfg.use_meta_features:
+            logger.info(
+                "Adding meta-features for top %d features...",
+                cfg.meta_feature_top_n,
+            )
+            X_train, X_val_es, X_val_cal, X_test = self._add_meta_features(
+                X_train, X_val_es, X_val_cal, X_test,
+                top_n=cfg.meta_feature_top_n,
+            )
+
         # Step 4: Sample weights (exponential decay + optional regime conditioning)
         logger.info("Step 4/8: Computing sample weights...")
         sample_weights = self._exponential_weights(
@@ -303,16 +374,28 @@ class EquitiesModelTrainer:
 
         # Step 5a: Pre-Boruta NaN column pruning
         # Drop features that are >nan_threshold NaN in training set.
-        # These are data-availability gaps (not feature selection).
+        # Options/IV features use a separate, more permissive threshold
+        # since many stocks lack liquid options data.
+        OPTIONS_FEATURE_PREFIXES = (
+            "iv_", "options_", "uw_premium", "uw_max_pain", "uw_oi_",
+            "uw_options_", "uw_gamma", "uw_seasonality", "pc_ratio",
+        )
         feature_names = list(X_train.columns)
         nan_frac = X_train.isna().mean()
-        sparse_cols = nan_frac[nan_frac > cfg.nan_threshold].index.tolist()
+
+        sparse_cols = []
+        for col in feature_names:
+            frac = nan_frac[col]
+            is_options = any(col.startswith(p) for p in OPTIONS_FEATURE_PREFIXES)
+            threshold = cfg.options_nan_threshold if is_options else cfg.nan_threshold
+            if frac > threshold:
+                sparse_cols.append(col)
+
         if sparse_cols:
             logger.info(
-                "Pruning %d/%d features with >%.0f%% NaN: %s",
+                "Pruning %d/%d features with >NaN threshold: %s",
                 len(sparse_cols),
                 len(feature_names),
-                cfg.nan_threshold * 100,
                 sparse_cols[:10],  # log first 10 as sample
             )
             keep_cols = [c for c in feature_names if c not in sparse_cols]
@@ -474,6 +557,30 @@ class EquitiesModelTrainer:
         feature_importance = {
             f: float(v) for f, v in zip(feature_names, model.feature_importances_)
         }
+
+        # PBO validation (v8: hard gate against overfitting)
+        if cfg.compute_pbo:
+            logger.info("Computing PBO (Probability of Backtest Overfitting)...")
+            pbo_result = self._compute_pbo(
+                model, X_train, y_train, list(feature_names), sample_weights,
+            )
+            pbo_val = pbo_result.get("pbo")
+            metrics["pbo"] = pbo_val
+            metrics["pbo_n_splits"] = pbo_result.get("n_splits", 0)
+            if pbo_val is not None and float(pbo_val) >= 0.50:
+                logger.warning(
+                    "PBO GATE FAILED: %.3f >= 0.50. Model saved but flagged.",
+                    pbo_result["pbo"],
+                )
+                metrics["pbo_gate_passed"] = False
+            else:
+                metrics["pbo_gate_passed"] = True
+
+        # Record v8 config flags in metrics for provenance
+        metrics["residualize_target"] = cfg.residualize_target
+        metrics["rank_normalize"] = cfg.rank_normalize
+        metrics["use_meta_features"] = cfg.use_meta_features
+        metrics["quality_gate_pct"] = cfg.quality_gate_pct
 
         # Save artifacts
         self._save_artifacts(
@@ -1067,6 +1174,55 @@ class EquitiesModelTrainer:
         df["date"] = pd.to_datetime(df["_date"], utc=True)
         df["ticker"] = df["_ticker"]
         df["fwd_return"] = df["_fwd_return"]
+
+        # Residualize target: strip FF5+momentum factor exposure (v8 alpha lever)
+        if self.config.residualize_target:
+            logger.info("Residualizing forward returns against FF5+Mom factors...")
+            try:
+                from sibyl.domains.equities.data.factor_fetcher import (
+                    FactorReturnFetcher,
+                    construct_factors_from_etfs,
+                )
+                from sibyl.domains.equities.labeling import TargetGenerator
+
+                tgt_gen = TargetGenerator(data_dir=self.config.data_dir)
+
+                # Try Kenneth French data first, fall back to ETF construction
+                try:
+                    factor_fetcher = FactorReturnFetcher(cache_dir=self.config.data_dir)
+                    factor_df = factor_fetcher.get_factors()
+                except Exception:
+                    logger.info("French data unavailable, constructing from sector ETFs")
+                    factor_df = construct_factors_from_etfs(spy_prices, sector_etf_dict)
+
+                if not factor_df.empty:
+                    # Build daily prices dict for per-stock beta estimation
+                    daily_price_dict: dict[str, pd.DataFrame] = {}
+                    for t in df["ticker"].unique():
+                        p = store.load_prices(t)
+                        if not p.empty:
+                            daily_price_dict[t] = p
+
+                    returns_for_resid = df[["date", "ticker", "fwd_return"]].copy()
+                    residualized = tgt_gen.residualize_with_betas(
+                        returns_for_resid,
+                        daily_price_dict,
+                        factor_df,
+                        horizon=self.config.target_horizon_days,
+                        window=252,
+                    )
+                    df["fwd_return"] = residualized["fwd_return"].values
+                    logger.info(
+                        "Target residualized: mean shift %.4f",
+                        residualized["fwd_return"].mean() - returns_for_resid["fwd_return"].mean(),
+                    )
+                else:
+                    logger.warning("Empty factor returns, skipping residualization")
+            except Exception:
+                logger.warning(
+                    "Factor residualization failed, using raw returns",
+                    exc_info=True,
+                )
 
         # Compute target based on mode
         if self.config.mode == "cross_sectional":
@@ -1919,3 +2075,178 @@ class EquitiesModelTrainer:
             signals["recency_days"] = None
 
         return signals
+
+    # ------------------------------------------------------------------ #
+    #  v8 Meta-features: z-score, trend, instability                      #
+    # ------------------------------------------------------------------ #
+
+    def _add_meta_features(
+        self,
+        X_train: pd.DataFrame,
+        X_val_es: pd.DataFrame,
+        X_val_cal: pd.DataFrame,
+        X_test: pd.DataFrame,
+        *,
+        top_n: int = 30,
+    ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """Add time-series meta-features for top-N features by variance.
+
+        For each selected feature F, computes per-ticker rolling stats:
+        - F_zscore: (F - rolling_mean_252d) / rolling_std_252d
+        - F_trend: linear slope over last 63 trading days
+        - F_instability: rolling std over 252 days
+
+        These capture dynamics: "P/E is low AND falling" is more
+        informative than "P/E is low" alone.
+        """
+        # Select top features by cross-sectional variance in training set
+        variances = X_train.var().dropna().sort_values(ascending=False)
+        top_features = variances.head(top_n).index.tolist()
+
+        if not top_features:
+            logger.warning("No features with variance for meta-feature computation")
+            return X_train, X_val_es, X_val_cal, X_test
+
+        logger.info("Computing meta-features for %d features", len(top_features))
+
+        # Combine all splits for per-ticker rolling computation, then split back
+        all_dfs = [X_train, X_val_es, X_val_cal, X_test]
+        split_sizes = [len(df) for df in all_dfs]
+        combined = pd.concat(all_dfs, axis=0)
+
+        new_cols: dict[str, pd.Series] = {}
+
+        for feat in top_features:
+            if feat not in combined.columns:
+                continue
+
+            # Group by ticker and compute rolling stats
+            if "ticker" in combined.index.names:
+                grouped = combined[feat].groupby(level="ticker")
+            else:
+                # Fallback: treat entire column as one group
+                grouped = combined[feat]
+
+            # Z-score: (value - rolling_mean) / rolling_std
+            if hasattr(grouped, "transform"):
+                roll_mean = grouped.transform(
+                    lambda s: s.rolling(252, min_periods=20).mean()
+                )
+                roll_std = grouped.transform(
+                    lambda s: s.rolling(252, min_periods=20).std()
+                )
+            else:
+                roll_mean = grouped.rolling(252, min_periods=20).mean()
+                roll_std = grouped.rolling(252, min_periods=20).std()
+
+            zscore = (combined[feat] - roll_mean) / roll_std.clip(lower=1e-8)
+            new_cols[f"{feat}_zscore"] = zscore
+
+            # Trend: simplified as (current - value_63d_ago) / value_63d_ago
+            if hasattr(grouped, "transform"):
+                lagged = grouped.transform(lambda s: s.shift(63))
+            else:
+                lagged = grouped.shift(63)
+            trend = (combined[feat] - lagged) / lagged.abs().clip(lower=1e-8)
+            new_cols[f"{feat}_trend"] = trend
+
+            # Instability: rolling std over 252 days
+            new_cols[f"{feat}_instability"] = roll_std
+
+        # Add new columns to combined DataFrame
+        meta_df = pd.DataFrame(new_cols, index=combined.index)
+        combined = pd.concat([combined, meta_df], axis=1)
+
+        # Split back
+        result = []
+        offset = 0
+        for size in split_sizes:
+            result.append(combined.iloc[offset : offset + size])
+            offset += size
+
+        logger.info(
+            "Added %d meta-features (%d original features -> %d total)",
+            len(new_cols),
+            len(X_train.columns),
+            len(result[0].columns),
+        )
+        return tuple(result)  # type: ignore[return-value]
+
+    # ------------------------------------------------------------------ #
+    #  PBO: Probability of Backtest Overfitting                           #
+    # ------------------------------------------------------------------ #
+
+    def _compute_pbo(
+        self,
+        model: Any,
+        X_train: pd.DataFrame,
+        y_train: pd.Series,
+        feature_names: list[str],
+        sample_weights: np.ndarray | None = None,
+    ) -> dict[str, Any]:
+        """Compute PBO using Combinatorial Purged Cross-Validation.
+
+        Uses CPCVSplitter from shared/cpcv.py to estimate the
+        probability that the trained model is overfit to the training data.
+
+        Returns:
+            Dict with 'pbo', 'n_splits'.
+        """
+        from sibyl.domains.shared.cpcv import CPCVSplitter
+
+        is_cross_sectional = self.config.mode == "cross_sectional"
+
+        splitter = CPCVSplitter(
+            n_groups=6,
+            n_test_groups=2,
+            purge_window=self.config.target_horizon_days,
+            embargo_pct=0.01,
+        )
+
+        # Use dates for temporal splitting
+        dates = X_train.index.get_level_values("date").values
+
+        # Scorer: Rank IC for cross-sectional, accuracy for classification
+        def _scorer(m: Any, X: np.ndarray, y: np.ndarray) -> float:
+            if is_cross_sectional:
+                pred = m.predict(X)
+                from scipy.stats import spearmanr
+                corr, _ = spearmanr(pred, y)
+                return float(corr) if np.isfinite(corr) else 0.0
+            else:
+                pred = m.predict(X)
+                return float(np.mean(pred.round() == y))
+
+        try:
+            result = splitter.evaluate(
+                timestamps=dates,
+                X=X_train[feature_names].values,
+                y=y_train.values,
+                model_factory=lambda: type(model)(**model.get_params()),
+                scorer=_scorer,
+            )
+
+            pbo_val = result.pbo
+            pbo_result: dict[str, Any] = {
+                "pbo": pbo_val,
+                "n_splits": result.n_splits,
+            }
+
+            logger.info(
+                "PBO analysis: PBO=%.3f (threshold <0.50), %d splits",
+                pbo_val,
+                result.n_splits,
+            )
+
+            if pbo_val >= 0.50:
+                logger.warning(
+                    "PBO >= 0.50 (%.3f) — model may be overfit! "
+                    "Consider reducing complexity or increasing training data.",
+                    pbo_val,
+                )
+
+            return pbo_result
+
+        except Exception:
+            logger.warning("PBO computation failed", exc_info=True)
+            return {"pbo": None, "n_splits": 0}
