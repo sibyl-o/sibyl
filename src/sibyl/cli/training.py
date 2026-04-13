@@ -724,15 +724,27 @@ def _train_equities(
     use_causal: bool = False,
     multi_horizon: bool = False,
     quality_gate_pct: float = 0.0,
+    residualize_target: bool = False,
+    rank_normalize: bool = False,
+    use_meta_features: bool = False,
+    compute_pbo: bool = False,
 ) -> None:
     """Train equities XGBoost model for stock outperformance prediction."""
     from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
 
     output_dir = output or "models/equities_v1"
 
-    if preset == "value":
+    # v8 alpha preset: all alpha levers enabled by default
+    if preset == "v8":
+        overrides: dict = {"output_dir": output_dir}
+        if universe_file:
+            overrides["universe_file"] = universe_file
+        if feature_allowlist_file:
+            overrides["feature_allowlist_file"] = feature_allowlist_file
+        config = EquitiesTrainerConfig.v8_alpha_preset(**overrides)
+    elif preset == "value":
         # Start from value preset, then overlay explicit CLI flags
-        overrides: dict = {"output_dir": output_dir, "use_boruta": use_boruta}
+        overrides = {"output_dir": output_dir, "use_boruta": use_boruta}
         if universe_file:
             overrides["universe_file"] = universe_file
         if feature_allowlist_file:
@@ -762,6 +774,10 @@ def _train_equities(
             expanding_window=expanding_window,
             use_causal=use_causal,
             quality_gate_pct=quality_gate_pct,
+            residualize_target=residualize_target,
+            rank_normalize=rank_normalize,
+            use_meta_features=use_meta_features,
+            compute_pbo=compute_pbo,
         )
 
     console.print("[bold green]Sibyl Train[/] -- Equities domain")
@@ -773,6 +789,8 @@ def _train_equities(
     console.print(f"  Ranker:     [cyan]{config.model_type}[/]")
     console.print(f"  Boruta:     [cyan]{config.use_boruta}[/]")
     console.print(f"  QualGate:   [cyan]{config.quality_gate_pct:.0%}[/]")
+    if config.residualize_target:
+        console.print("  [bold yellow]v8 Alpha:[/] residualize + rank_norm + meta_features + PBO")
     console.print(f"  Universe:   [cyan]{config.universe_file or 'default'}[/]")
     console.print(f"  Features:   [cyan]{config.feature_allowlist_file or 'default'}[/]")
     console.print()
@@ -967,6 +985,7 @@ def train_impl(
             use_causal=causal,
             multi_horizon=multi_horizon,
             quality_gate_pct=quality_gate,
+            compute_pbo=compute_pbo,
         )
         if bayesian:
             _train_bayesian("equities", output_dir=output, test_mode=bayesian_test)
