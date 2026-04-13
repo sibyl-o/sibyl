@@ -104,8 +104,10 @@ class TargetGenerator:
         tickers = result["ticker"].unique()
         n_residualized = 0
 
-        # Pre-sort factor returns
+        # Pre-sort factor returns, ensure tz-naive index
         factors = factor_returns[factor_cols].sort_index()
+        if hasattr(factors.index, "tz") and factors.index.tz is not None:
+            factors.index = factors.index.tz_localize(None)
 
         for ticker in tickers:
             mask = result["ticker"] == ticker
@@ -195,6 +197,9 @@ class TargetGenerator:
         """
         factor_cols = [c for c in factor_returns.columns if c != "RF"]
         factors = factor_returns[factor_cols].sort_index()
+        # Ensure factor index is tz-naive
+        if hasattr(factors.index, "tz") and factors.index.tz is not None:
+            factors.index = factors.index.tz_localize(None)
 
         # Pre-compute daily returns for each ticker
         ticker_daily_rets: dict[str, pd.Series] = {}
@@ -202,7 +207,11 @@ class TargetGenerator:
             if pdf.empty or "close" not in pdf.columns:
                 continue
             s = pdf.sort_values("date").set_index("date")["close"]
-            ticker_daily_rets[ticker] = s.pct_change().dropna()
+            rets = s.pct_change().dropna()
+            # Strip tz for consistent slicing with tz-naive factor index
+            if hasattr(rets.index, "tz") and rets.index.tz is not None:
+                rets.index = rets.index.tz_localize(None)
+            ticker_daily_rets[ticker] = rets
 
         result = fwd_returns.copy()
         n_residualized = 0

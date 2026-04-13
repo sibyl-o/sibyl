@@ -318,16 +318,8 @@ class EquitiesModelTrainer:
         X_val_cal = X_val_cal.replace([np.inf, -np.inf], np.nan)
         X_test = X_test.replace([np.inf, -np.inf], np.nan)
 
-        # Step 3b: Cross-sectional rank normalization (v8 alpha lever)
-        if cfg.rank_normalize:
-            logger.info("Applying cross-sectional rank normalization...")
-            # Rank each feature across all stocks within each date, scale to [0,1]
-            # This makes the model invariant to feature distribution shifts.
-            for df_split in [X_train, X_val_es, X_val_cal, X_test]:
-                if "date" in df_split.index.names:
-                    numeric_cols = df_split.select_dtypes(include=[np.number]).columns
-                    ranked = df_split[numeric_cols].groupby(level="date").rank(pct=True)
-                    df_split[numeric_cols] = ranked
+        # Step 3b: Meta-features added BEFORE Boruta (needs raw values).
+        # Rank normalization applied AFTER Boruta (preserves Boruta signal detection).
 
         # Step 3c: Feature meta-features (v8 alpha lever)
         if cfg.use_meta_features:
@@ -484,6 +476,19 @@ class EquitiesModelTrainer:
                     "Causal feature selection failed, keeping current set",
                     exc_info=True,
                 )
+
+        # Step 5c: Cross-sectional rank normalization (v8 alpha lever)
+        # Applied AFTER Boruta so feature selection uses raw signal magnitudes.
+        # Tree models (LightGBM/XGBoost) handle rank-normalized data natively.
+        if cfg.rank_normalize:
+            logger.info("Applying cross-sectional rank normalization (post-Boruta)...")
+            for df_split in [X_train, X_val_es, X_val_cal, X_test]:
+                if "date" in df_split.index.names:
+                    cols = list(feature_names)
+                    valid_cols = [c for c in cols if c in df_split.columns]
+                    if valid_cols:
+                        ranked = df_split[valid_cols].groupby(level="date").rank(pct=True)
+                        df_split[valid_cols] = ranked
 
         # Step 6: Train model
         is_lambdarank = cfg.model_type == "lambdarank"
