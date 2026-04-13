@@ -131,12 +131,45 @@ tailwind.config = {
       </div>
     </section>
 
-    <!-- Data Freshness -->
+    <!-- Model Performance (2-column) -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <section class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg p-4">
+        <h3 class="font-bold text-gruvbox-aqua text-sm mb-3">Equities v7</h3>
+        <div id="eq-perf" hx-get="/api/equities/performance" hx-trigger="load, every 120s" hx-target="#eq-perf">
+          <div class="text-gruvbox-muted text-xs">Loading...</div>
+        </div>
+      </section>
+      <section class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg p-4">
+        <h3 class="font-bold text-gruvbox-aqua text-sm mb-3">Crypto v17</h3>
+        <div id="crypto-perf" hx-get="/api/crypto/performance" hx-trigger="load, every 60s" hx-target="#crypto-perf">
+          <div class="text-gruvbox-muted text-xs">Loading...</div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Options + Ingestion (2-column) -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <section class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg p-4">
+        <h3 class="font-bold text-gruvbox-aqua text-sm mb-3">Options Proxy</h3>
+        <div id="options-status" hx-get="/api/options/status" hx-trigger="load, every 30s" hx-target="#options-status">
+          <div class="text-gruvbox-muted text-xs">Loading...</div>
+        </div>
+      </section>
+      <section class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg p-4">
+        <h3 class="font-bold text-gruvbox-aqua text-sm mb-3">Ingestion Timer</h3>
+        <div id="ingest-status" hx-get="/api/ingestion/status" hx-trigger="load, every 60s" hx-target="#ingest-status">
+          <div class="text-gruvbox-muted text-xs">Loading...</div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Data Freshness (expanded to 30+ sources) -->
     <section id="data" class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg">
-      <div class="px-4 py-3 border-b border-gruvbox-bg2">
-        <h2 class="font-bold text-gruvbox-aqua">Data Freshness</h2>
+      <div class="px-4 py-3 border-b border-gruvbox-bg2 flex items-center justify-between">
+        <h2 class="font-bold text-gruvbox-aqua">Data Freshness (40 sources)</h2>
+        <span class="text-xs text-gruvbox-muted">AAPL as proxy ticker</span>
       </div>
-      <div id="freshness-content" class="p-4" hx-get="/api/data-freshness" hx-trigger="load, every 60s" hx-target="#freshness-content">
+      <div id="freshness-content" class="p-4 max-h-96 overflow-y-auto" hx-get="/api/data-freshness" hx-trigger="load, every 60s" hx-target="#freshness-content">
         <div class="text-gruvbox-muted">Loading...</div>
       </div>
     </section>
@@ -327,12 +360,113 @@ function initChart() {
   ro.observe(container);
 }
 
+// Render model performance panels
+async function refreshModelPerf() {
+  try {
+    const eq = await (await fetch('/api/equities/performance')).json();
+    const m = eq.metrics || {};
+    document.getElementById('eq-perf').innerHTML = `
+      <div class="grid grid-cols-2 gap-2 text-xs">
+        <div><span class="text-gruvbox-dim">Rank IC:</span> <b class="text-gruvbox-green">${(m.rank_ic||0).toFixed(4)}</b></div>
+        <div><span class="text-gruvbox-dim">IC IR:</span> <b>${(m.rank_ic_ir||0).toFixed(3)}</b></div>
+        <div><span class="text-gruvbox-dim">Hit Rate:</span> <b>${((m.hit_rate||0)*100).toFixed(1)}%</b></div>
+        <div><span class="text-gruvbox-dim">L/S Return:</span> <b>${((m.long_short_return||0)*100).toFixed(1)}%</b></div>
+        <div><span class="text-gruvbox-dim">Features:</span> <b>${eq.n_features||'?'}</b></div>
+        <div><span class="text-gruvbox-dim">Horizon:</span> <b>${eq.horizon||252}d</b></div>
+      </div>`;
+  } catch(e) {}
+  try {
+    const cr = await (await fetch('/api/crypto/performance')).json();
+    const cm = cr.metrics || {};
+    const ks = cr.kill_switch ? '<span class="text-gruvbox-red pulse">● ACTIVE</span>' : '<span class="text-gruvbox-green">● OFF</span>';
+    document.getElementById('crypto-perf').innerHTML = `
+      <div class="grid grid-cols-2 gap-2 text-xs">
+        <div><span class="text-gruvbox-dim">AUC:</span> <b>${(cm.auc||0).toFixed(3)}</b></div>
+        <div><span class="text-gruvbox-dim">Accuracy:</span> <b>${((cm.accuracy||0)*100).toFixed(1)}%</b></div>
+        <div><span class="text-gruvbox-dim">Features:</span> <b>${cm.n_features||'?'}</b></div>
+        <div><span class="text-gruvbox-dim">Trades:</span> <b>${cr.trade_count||0}</b></div>
+        <div><span class="text-gruvbox-dim">Kill Switch:</span> ${ks}</div>
+        <div><span class="text-gruvbox-dim">P&L:</span> <b class="${(cr.pnl_pct||0)>=0?'text-gruvbox-green':'text-gruvbox-red'}">${((cr.pnl_pct||0)*100).toFixed(1)}%</b></div>
+      </div>`;
+  } catch(e) {}
+}
+
+// Render options + ingestion panels
+async function refreshOpsStatus() {
+  try {
+    const opt = await (await fetch('/api/options/status')).json();
+    document.getElementById('options-status').innerHTML = `
+      <div class="text-xs space-y-1">
+        <div><span class="text-gruvbox-dim">Mode:</span> <b class="text-gruvbox-yellow">${opt.proxy_mode||'unknown'}</b></div>
+        <div><span class="text-gruvbox-dim">Total Orders:</span> <b>${opt.total_orders||0}</b></div>
+        <div><span class="text-gruvbox-dim">Pending:</span> <b>${opt.pending_orders||0}</b></div>
+        <div><span class="text-gruvbox-dim">Data Age:</span> <b>${opt.options_data_age_s!=null ? Math.round(opt.options_data_age_s)+'s' : 'no data'}</b></div>
+      </div>`;
+  } catch(e) {}
+  try {
+    const ing = await (await fetch('/api/ingestion/status')).json();
+    const active = ing.timer_active ? '<span class="text-gruvbox-green">● active</span>' : '<span class="text-gruvbox-red">● inactive</span>';
+    document.getElementById('ingest-status').innerHTML = `
+      <div class="text-xs space-y-1">
+        <div><span class="text-gruvbox-dim">Timer:</span> ${active}</div>
+        <div><span class="text-gruvbox-dim">Next Run:</span> <b>${ing.next_trigger||'unknown'}</b></div>
+      </div>`;
+  } catch(e) {}
+}
+
+// Render data freshness as table
+async function refreshFreshness() {
+  try {
+    const d = await (await fetch('/api/data-freshness')).json();
+    const sources = d.sources || [];
+    if (!sources.length) return;
+    const rows = sources.map(s => {
+      const age = s.age_s;
+      const stale = s.stale;
+      const dot = !s.exists ? '⚫' : stale ? '🔴' : age > s.threshold_s * 0.5 ? '🟡' : '🟢';
+      const ageStr = !s.exists ? 'missing' : age < 3600 ? Math.round(age/60)+'m' : Math.round(age/3600)+'h';
+      return `<tr class="text-xs ${stale ? 'text-gruvbox-red' : ''}">
+        <td class="py-1 pr-3">${dot}</td>
+        <td class="py-1 pr-4">${s.name}</td>
+        <td class="py-1 text-right text-gruvbox-dim">${ageStr}</td>
+      </tr>`;
+    }).join('');
+    document.getElementById('freshness-content').innerHTML = `<table class="w-full">${rows}</table>`;
+  } catch(e) {}
+}
+
+// SSE real-time connection
+function connectSSE() {
+  try {
+    const es = new EventSource('/api/stream');
+    es.addEventListener('status', (e) => {
+      // Parse compact status: "equities:$25000|crypto:$9828|kill:OFF"
+      const parts = e.data.split('|');
+      const killPart = parts.find(p => p.startsWith('kill:'));
+      if (killPart) {
+        const ks = document.getElementById('kill-switch');
+        const isActive = killPart.includes('ACTIVE');
+        ks.textContent = isActive ? 'ACTIVE' : 'OFF';
+        ks.className = `text-2xl font-bold ${isActive ? 'text-gruvbox-red pulse' : 'text-gruvbox-green'}`;
+      }
+    });
+    es.onerror = () => { setTimeout(connectSSE, 5000); };
+  } catch(e) { setTimeout(connectSSE, 5000); }
+}
+
 // Initial load + periodic refresh
 initChart();
 refreshOverview();
 refreshTraders();
+refreshModelPerf();
+refreshOpsStatus();
+refreshFreshness();
+connectSSE();
 setInterval(refreshOverview, 30000);
 setInterval(refreshTraders, 30000);
+setInterval(refreshModelPerf, 120000);
+setInterval(refreshOpsStatus, 60000);
+setInterval(refreshFreshness, 60000);
 </script>
 </body>
 </html>

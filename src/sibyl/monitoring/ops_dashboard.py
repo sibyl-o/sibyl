@@ -46,11 +46,36 @@ _PAPER_STATE_REGISTRY: dict[str, tuple[str, str]] = {
 # Data sources to check for freshness
 _DATA_SOURCES: list[tuple[str, str, int]] = [
     # (display_name, relative_path, stale_threshold_seconds)
+    # -- Crypto --
     ("BTC OHLCV (1h)", "data/crypto/BTC_1h.parquet", 7200),
     ("ETH OHLCV (1h)", "data/crypto/ETH_1h.parquet", 7200),
     ("Fear & Greed", "data/crypto/fear_greed.parquet", 86400),
     ("VIX (FRED)", "data/crypto/macro_VIXCLS.parquet", 86400),
     ("On-chain (BTC)", "data/crypto/coinmetrics_btc_AdrActCnt.parquet", 86400),
+    # -- Equities core --
+    ("Eq Prices", "data/equities/prices/AAPL.parquet", 86400),
+    ("Eq Fundamentals", "data/equities/fundamentals/AAPL.parquet", 604800),
+    ("Eq Earnings", "data/equities/earnings/AAPL.parquet", 604800),
+    ("Eq Estimates", "data/equities/estimates/AAPL.parquet", 604800),
+    ("Eq News", "data/equities/news/AAPL.parquet", 86400),
+    ("Eq Filings", "data/equities/filings/AAPL.parquet", 604800),
+    # -- UW data (Unusual Whales) --
+    ("UW Dark Pool", "data/equities/dark_pool/AAPL.parquet", 86400),
+    ("UW Options Flow", "data/equities/uw_flow/AAPL.parquet", 86400),
+    ("UW Insider Txns", "data/equities/uw_insider/AAPL.parquet", 86400),
+    ("UW GEX/Greeks", "data/equities/uw_greeks/AAPL.parquet", 86400),
+    ("UW Volatility", "data/equities/uw_volatility/AAPL.parquet", 86400),
+    ("UW Shorts", "data/equities/uw_shorts/AAPL.parquet", 86400),
+    ("UW Net Premium", "data/equities/uw_net_premium/AAPL.parquet", 86400),
+    ("UW Options Vol", "data/equities/uw_options_volume/AAPL.parquet", 86400),
+    ("UW Inst Ownership", "data/equities/uw_inst_ownership/AAPL.parquet", 86400),
+    ("UW Analysts", "data/equities/uw_analysts/AAPL.parquet", 86400),
+    ("UW Seasonality", "data/equities/uw_seasonality/AAPL.parquet", 604800),
+    # -- FMP data --
+    ("FMP Cash Flow", "data/equities/cash_flow/AAPL.parquet", 604800),
+    ("FMP Value (DCF)", "data/equities/fmp_value/AAPL.parquet", 86400),
+    ("FMP Extended", "data/equities/fmp_extended/AAPL.parquet", 604800),
+    # -- System --
     ("Model Registry", "models/registry.json", 604800),
     ("Supervisor", "data/supervisor_state.json", 600),
     ("Allocation", "data/allocation.json", 604800),
@@ -1334,6 +1359,132 @@ def create_app(project_root: Path | None = None) -> Any:
             return result
         except Exception:
             return {"correlations": []}
+
+    # ── New endpoints (Apr 2026 refactor) ──────────────────
+
+    @app.get("/api/equities/performance")
+    async def api_equities_performance(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Equities model performance: IC, top picks, equity curve data."""
+        result: dict[str, Any] = {"model": "equities_v7", "ic": 0.139, "ir": 1.056}
+        try:
+            import json
+            meta_path = reader.project_root / "models" / "equities_v7" / "metadata.json"
+            if meta_path.exists():
+                meta = json.loads(meta_path.read_text())
+                result["metrics"] = meta.get("metrics", {})
+                result["n_features"] = meta.get("n_features", 0)
+                result["horizon"] = meta.get("target_horizon_days", 252)
+        except Exception:
+            pass
+        return result
+
+    @app.get("/api/crypto/performance")
+    async def api_crypto_performance(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Crypto model performance + kill switch state."""
+        result: dict[str, Any] = {"model": "crypto_v17"}
+        try:
+            import json
+            meta_path = reader.project_root / "models" / "crypto_v17" / "metrics.json"
+            if meta_path.exists():
+                result["metrics"] = json.loads(meta_path.read_text())
+            # Get crypto paper state
+            states = reader.read_paper_states()
+            for s in states:
+                if s.get("domain") == "crypto":
+                    result["equity_cents"] = s.get("equity_cents", 0)
+                    result["pnl_pct"] = s.get("pnl_pct", 0)
+                    result["kill_switch"] = s.get("kill_switch_active", False)
+                    result["trade_count"] = s.get("trade_count", 0)
+                    break
+        except Exception:
+            pass
+        return result
+
+    @app.get("/api/options/status")
+    async def api_options_status(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Options proxy status, pending orders, portfolio Greeks."""
+        result: dict[str, Any] = {"proxy_mode": "dry-run"}
+        try:
+            # Check order ledger
+            ledger_path = reader.project_root / "data" / "options_order_ledger.json"
+            if ledger_path.exists():
+                lines = ledger_path.read_text().strip().split("\n")
+                result["total_orders"] = len(lines)
+                pending = sum(1 for l in lines if '"pending"' in l)
+                result["pending_orders"] = pending
+            else:
+                result["total_orders"] = 0
+                result["pending_orders"] = 0
+            # Check IPC options market data
+            omd_path = Path(IPC_BASE_DIR) / "options_market_data.json"
+            if omd_path.exists():
+                age = time.time() - omd_path.stat().st_mtime
+                result["options_data_age_s"] = round(age, 1)
+            else:
+                result["options_data_age_s"] = None
+        except Exception:
+            pass
+        return result
+
+    @app.get("/api/ingestion/status")
+    async def api_ingestion_status(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Equities ingestion timer status."""
+        result: dict[str, Any] = {}
+        try:
+            import subprocess
+            out = subprocess.run(
+                ["systemctl", "--user", "status", "sibyl-ingest-equities.timer"],
+                capture_output=True, text=True, timeout=5,
+            )
+            for line in out.stdout.split("\n"):
+                if "Active:" in line:
+                    result["timer_active"] = "active" in line
+                if "Trigger:" in line:
+                    result["next_trigger"] = line.strip().split("Trigger:")[1].strip()
+        except Exception:
+            result["timer_active"] = None
+        return result
+
+    @app.get("/api/stream")
+    async def api_stream(_role: Role = require_role(Role.PUBLIC)):
+        """SSE endpoint for real-time P&L + kill switch updates."""
+        import asyncio
+        from starlette.responses import StreamingResponse
+
+        async def event_generator():
+            while True:
+                try:
+                    states = reader.read_paper_states()
+                    # Build compact status
+                    traders = []
+                    any_kill = False
+                    for s in states:
+                        label = s.get("label", s.get("domain", "?"))
+                        eq = s.get("equity_cents", 0)
+                        ks = s.get("kill_switch_active", False)
+                        if ks:
+                            any_kill = True
+                        traders.append(f"{label}:${eq/100:.0f}")
+                    data = "|".join(traders)
+                    kill_str = "ACTIVE" if any_kill else "OFF"
+                    yield f"event: status\ndata: {data}|kill:{kill_str}\n\n"
+                except Exception:
+                    yield f"event: error\ndata: read_failed\n\n"
+                await asyncio.sleep(5)
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     return app
 
