@@ -81,7 +81,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
       (* IC targets neutral conviction — emit 4-leg signals per IC *)
       List.concat_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
         if Hashtbl.mem active sig_.instrument then []
-        else begin
+        else
           (* Read real market data from IPC *)
           let omd_opt =
             match Sibyl_ipc.Bridge.read_options_market_data bridge with
@@ -90,12 +90,15 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                 String.(omd.ticker = sig_.instrument))
             | _ -> None
           in
-          let spot, sigma, iv_rank, gex_sign, conviction, pc_ratio = match omd_opt with
-            | Some omd ->
-              (Float.of_int omd.spot_price_cents /. 100.0, omd.iv_30d,
-               omd.iv_rank, omd.gex_sign, omd.conviction, omd.pc_ratio)
-            | None -> (100.0, 0.30, 0.0, 0, 0.5, 1.0)
-          in
+          match omd_opt with
+          | None -> []  (* no real market data = skip, never fabricate vol *)
+          | Some omd ->
+          let spot = Float.of_int omd.spot_price_cents /. 100.0 in
+          let sigma = omd.iv_30d in
+          let iv_rank = omd.iv_rank in
+          let gex_sign = omd.gex_sign in
+          let conviction = omd.conviction in
+          let pc_ratio = omd.pc_ratio in
           (* Gate: IV rank > 50, neutral conviction, positive GEX, P/C not extreme *)
           if Float.(iv_rank < Float.of_int (config.iv_rank_min |> Float.to_int)) then []
           else if Float.(Float.abs (conviction -. 0.5) > 0.15) then []
@@ -149,9 +152,10 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
               mk_leg Call lc Buy "LC";    (* long call — wing protection *)
             ]
           end
-        end
+          end
       )
-      |> fun sigs -> List.take sigs (config.max_positions - n_active)
+      (* Take complete 4-leg groups only — never truncate mid-condor *)
+      |> fun sigs -> List.take sigs ((config.max_positions - n_active) * 4)
     end
   in
 

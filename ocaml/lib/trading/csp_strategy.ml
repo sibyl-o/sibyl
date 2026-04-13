@@ -83,18 +83,9 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
       List.filter_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
         if Hashtbl.mem active_csps sig_.instrument then None
         else begin
-          let omd = match Hashtbl.find market_data sig_.instrument with
-            | Some d -> d
-            | None -> { Sibyl_ipc.Message.ticker = sig_.instrument;
-                spot_price_cents = 0; iv_30d = 0.30; rv_30d = 0.22;
-                iv_rank = 0.0; iv_rv_spread = 0.0; gex_sign = 0;
-                gex_zscore = 0.0; max_pain_cents = 0; si_float_pct = 0.0;
-                squeeze_score = 0.0; pc_ratio = 1.0; inst_net_buying = 0.0;
-                insider_conviction = 0.0; analyst_consensus = 0.0;
-                seasonal_return = 0.0; dcf_upside = 0.0;
-                conviction = sig_.confidence; shares_held = 0;
-                updated_at = "" }
-          in
+          match Hashtbl.find market_data sig_.instrument with
+          | None -> None  (* no real market data = skip, never fabricate vol *)
+          | Some omd ->
           (* Gate: conviction, GEX, IV rank *)
           if Float.(omd.conviction < config.conviction_min) then None
           else if omd.gex_sign = -1 then None  (* don't sell puts in trending regime *)

@@ -95,6 +95,20 @@ class OptionsOrderProxy:
             self._ledger.total_entries,
         )
 
+        # Restore daily order count from ledger (survive restart)
+        from datetime import UTC, datetime
+
+        today_str = datetime.now(UTC).strftime("%Y-%m-%d")
+        self._daily_order_count = sum(
+            1
+            for entry in self._ledger._cache.values()
+            if entry.get("recorded_at", "").startswith(today_str)
+        )
+        if self._daily_order_count > 0:
+            logger.info(
+                "Restored daily order count: %d (from ledger)", self._daily_order_count
+            )
+
         # Startup: verify exchange connectivity before accepting orders
         if not self._dry_run:
             await self._verify_connectivity()
@@ -125,9 +139,31 @@ class OptionsOrderProxy:
                         self._ledger.record(request.request_id, asdict(response))
                         self._orders_executed += 1
                         self._daily_order_count += 1
-                    finally:
-                        # ALWAYS clear request to prevent duplicate execution
-                        # even if write_order_response fails (disk full, etc.)
+                        # Only clear request after response is written + recorded
+                        self._bridge.clear_order_request()
+                    except Exception:
+                        # Write an error response so OCaml doesn't hang,
+                        # then clear the request to prevent retry loops
+                        logger.error(
+                            "Order execution failed for %s",
+                            request.request_id,
+                            exc_info=True,
+                        )
+                        try:
+                            from datetime import UTC, datetime
+
+                            error_resp = OrderResponse(
+                                request_id=request.request_id,
+                                status="error",
+                                order_id="",
+                                fill_price_cents=0,
+                                filled_quantity=0,
+                                error_message="Internal execution error",
+                                responded_at=datetime.now(UTC).isoformat(),
+                            )
+                            self._bridge.write_order_response(error_resp)
+                        except Exception:
+                            logger.error("Failed to write error response", exc_info=True)
                         self._bridge.clear_order_request()
             except Exception:
                 logger.error("Order proxy error", exc_info=True)
@@ -248,9 +284,9 @@ class OptionsOrderProxy:
                     ),
                     responded_at=now,
                 )
-            # Notional in dollars = (premium_cents / 100) * qty * 100_shares
-            # = premium_cents * qty (cents cancel out)
-            notional = leg.limit_price_cents * leg.quantity  # dollar notional in cents
+            # Notional = premium_cents * qty * 100 (options multiplier)
+            # e.g. $5 premium (500c) × 10 contracts × 100 shares = $50,000
+            notional = leg.limit_price_cents * leg.quantity * 100
             if notional > self.MAX_NOTIONAL_CENTS:
                 return OrderResponse(
                     request_id=req.request_id,

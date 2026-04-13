@@ -122,6 +122,10 @@ class DXBridge:
             self.base_dir.mkdir(parents=True, exist_ok=True)
             os.chmod(str(self.base_dir), 0o700)
 
+        # Clean up stale IPC files from previous runs to prevent
+        # re-processing of old order requests on restart
+        self.cleanup_stale()
+
     def _path(self, filename: str) -> Path:
         return self.base_dir / filename
 
