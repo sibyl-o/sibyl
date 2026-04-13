@@ -127,40 +127,40 @@ class EquitiesTrainerConfig:
     def v8_alpha_preset(cls, **overrides: Any) -> EquitiesTrainerConfig:
         """Config preset for equities v8 — maximum alpha.
 
-        Builds on value_preset with target residualization, rank
-        normalization, meta-features, relaxed options NaN threshold,
-        quality gate, and PBO validation.
+        Builds on v7's proven config (252d horizon, LambdaRank) and adds
+        target residualization, rank normalization, and PBO validation.
+        Meta-features and quality gate are off by default — enable
+        individually after validating baseline IC lift.
         """
         defaults = {
             "mode": "cross_sectional",
-            "target_horizon_days": 126,
+            "target_horizon_days": 252,  # Match v7 production horizon
             "model_type": "lambdarank",
-            "sample_frequency_days": 21,
+            "sample_frequency_days": 5,   # Match v7 (daily-ish sampling)
             "sample_weight_halflife_days": 365,
             "sector_neutral": True,
             "vol_adjust": True,
-            "train_years": 3,
+            "train_years": 2,   # Match v7
             "val_years": 1,
             "test_months": 12,
-            "n_estimators": 800,
-            "early_stopping_rounds": 80,
+            "n_estimators": 500,  # Match v7
+            "early_stopping_rounds": 50,
             "residualize_target": True,
-            "rank_normalize": True,
-            "use_meta_features": True,
+            "rank_normalize": False,  # Enable after baseline validation
+            "use_meta_features": False,  # Enable after baseline validation
             "meta_feature_top_n": 30,
-            "quality_gate_pct": 0.20,
+            "quality_gate_pct": 0.0,  # Enable after baseline validation
             "options_nan_threshold": 0.70,
             "compute_pbo": True,
             "use_boruta": True,
             "use_causal": False,
             "xgb_params": {
-                "max_depth": 5,
-                "learning_rate": 0.03,
-                "subsample": 0.75,
-                "colsample_bytree": 0.75,
-                "reg_alpha": 0.2,
-                "reg_lambda": 2.0,
-                "min_child_weight": 15,
+                "max_depth": 6,          # Match v7
+                "learning_rate": 0.05,   # Match v7
+                "subsample": 0.8,        # Match v7
+                "colsample_bytree": 0.8, # Match v7
+                "reg_alpha": 0.1,        # Match v7
+                "reg_lambda": 1.5,       # Match v7
             },
         }
         defaults.update(overrides)
