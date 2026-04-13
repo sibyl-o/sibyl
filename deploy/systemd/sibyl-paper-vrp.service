@@ -1,0 +1,34 @@
+[Unit]
+Description=Sibyl VRP harvest paper trader (synthetic binary)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/opt/sibyl/current
+ExecStart=/opt/sibyl/current/.venv/bin/python \
+    scripts/paper_vrp.py \
+    --config /etc/sibyl/paper_vrp.toml
+TimeoutStopSec=15
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=30
+RestartMaxDelaySec=300
+RestartSteps=5
+MemoryMax=512M
+CPUWeight=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/sibyl/shared/logs /opt/sibyl/shared/data
+ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-paper-vrp
+
+[Install]
+WantedBy=multi-user.target
