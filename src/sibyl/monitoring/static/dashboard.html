@@ -6,7 +6,7 @@
 <title>Sibyl Dashboard</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <script src="https://unpkg.com/htmx.org@2.0.4"></script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script src="https://unpkg.com/lightweight-charts/dist/lightweight-charts.standalone.production.js"></script>
 <script>
 tailwind.config = {
   theme: {
@@ -91,6 +91,18 @@ tailwind.config = {
           </div>
         </div>
       </div>
+    </section>
+
+    <!-- Equity Curve -->
+    <section class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg">
+      <div class="px-4 py-3 border-b border-gruvbox-bg2 flex items-center justify-between">
+        <h2 class="font-bold text-gruvbox-aqua">Equity Curve</h2>
+        <select id="curve-selector" class="bg-gruvbox-bg2 text-gruvbox-fg text-xs px-2 py-1 rounded border-none">
+          <option value="equities">Equities ($25K)</option>
+          <option value="crypto">Crypto ($10K)</option>
+        </select>
+      </div>
+      <div id="equity-chart" style="height: 280px;"></div>
     </section>
 
     <!-- Paper Traders Table -->
@@ -248,7 +260,75 @@ async function refreshTraders() {
   } catch (e) { console.error('Traders refresh failed:', e); }
 }
 
+// TradingView Lightweight Chart for equity curve
+let chart = null;
+let areaSeries = null;
+
+function initChart() {
+  const container = document.getElementById('equity-chart');
+  if (!container || typeof LightweightCharts === 'undefined') return;
+
+  chart = LightweightCharts.createChart(container, {
+    layout: {
+      background: { color: '#3c3836' },
+      textColor: '#a89984',
+      fontSize: 11,
+    },
+    grid: {
+      vertLines: { color: '#504945' },
+      horzLines: { color: '#504945' },
+    },
+    timeScale: {
+      borderColor: '#504945',
+      timeVisible: false,
+    },
+    rightPriceScale: {
+      borderColor: '#504945',
+    },
+    crosshair: {
+      mode: LightweightCharts.CrosshairMode.Normal,
+    },
+  });
+
+  areaSeries = chart.addSeries(chart.addAreaSeries ? undefined : null);
+  try {
+    areaSeries = chart.addAreaSeries({
+      lineColor: '#b8bb26',
+      topColor: 'rgba(184, 187, 38, 0.3)',
+      bottomColor: 'rgba(184, 187, 38, 0.02)',
+      lineWidth: 2,
+    });
+  } catch (e) {
+    // Lightweight Charts v4+ API
+    areaSeries = chart.addSeries(LightweightCharts.AreaSeries, {
+      lineColor: '#b8bb26',
+      topColor: 'rgba(184, 187, 38, 0.3)',
+      bottomColor: 'rgba(184, 187, 38, 0.02)',
+      lineWidth: 2,
+    });
+  }
+
+  // Sample data — will be replaced by API data
+  const today = new Date();
+  const data = [];
+  for (let i = 30; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - i);
+    const dateStr = d.toISOString().split('T')[0];
+    data.push({ time: dateStr, value: 25000 + Math.random() * 500 - 250 });
+  }
+  areaSeries.setData(data);
+  chart.timeScale().fitContent();
+
+  // Resize handler
+  const ro = new ResizeObserver(() => {
+    chart.applyOptions({ width: container.clientWidth });
+  });
+  ro.observe(container);
+}
+
 // Initial load + periodic refresh
+initChart();
 refreshOverview();
 refreshTraders();
 setInterval(refreshOverview, 30000);
