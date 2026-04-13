@@ -13,3 +13,4 @@ import os
 
 os.environ.setdefault("SIBYL_TEST_MODE", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("SIBYL_AUTH_DISABLED", "1")
