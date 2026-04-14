@@ -193,7 +193,7 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 708 Python source files + 39 R + 5 SQL + 5 Stan + 174 OCaml (lib+test) + 31 deploy units, ~225K LOC src, ~224K LOC tests
+- 713 Python source files + 39 R + 5 SQL + 5 Stan + 174 OCaml (lib+test) + 33 deploy units, ~227K LOC src, ~224K LOC tests
 - 15,634 unit + 292 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
