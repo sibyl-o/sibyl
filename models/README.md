@@ -1,28 +1,37 @@
 # Model Registry
 
-Local model registry for Sibyl's prediction models. 44 registered models across 7 domains (crypto, economics, equities, MLB, NFL, NHL, weather), backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
+Local model registry for Sibyl's prediction models. 72 registered models across 7 domains, backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
 
 ## Status at a Glance
 
 ```
-   3 Production    ███░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   7%
-  29 Experimental  █████████████████████████░░░░░░░░░░░░░░░  66%
-  12 Deprecated    ██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  27%
+   3 Production     ███░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   4%
+  45 Experimental   █████████████████████████░░░░░░░░░░░░░░  63%
+  24 Deprecated     ████████████░░░░░░░░░░░░░░░░░░░░░░░░░░  33%
   ─────────────────────────────────────────────────────────
-  44 Total Models  7 domains (crypto 14, equities 21, economics 3, NFL 2, MLB 2, NHL 1, weather 1)
+  72 Total Models   7 domains
 ```
 
 ## Production Models
 
-The three models currently serving live predictions:
+| | Crypto v16b | NFL v3 | Economics Bayesian v3 | Equities v7 |
+|---|---|---|---|---|
+| **Status** | Production | Production | Production | Production |
+| **Accuracy/IC** | 84.49% | 61.76% | -- | IC=0.139 |
+| **AUC/IR** | 0.934 | 0.661 | -- | IR=1.056 |
+| **PBO** | 0.863 | -- | -- | -- |
+| **Features** | 53 | 418 | 15 (FRED) | 97 (from 497) |
 
-| | Crypto v11 | NFL v3 | Economics Bayesian v3 |
-|---|---|---|---|
-| **Status** | Production | Production | Production |
-| **Accuracy** | 87.45% | 61.76% | -- |
-| **AUC** | 0.963 | 0.661 | -- |
-| **Brier** | 0.106 | 0.229 | -- |
-| **Features** | 31 (from 129) | 418 | 15 (FRED) |
+### Production Candidate: Equities v8c (residualized alpha)
+
+| Metric | v7 (prod) | v8c (candidate) | Delta |
+|--------|-----------|-----------------|-------|
+| IC | 0.139 | 0.112 | -0.027 |
+| IC IR | 1.056 | 1.106 | **+4.7%** |
+| Hit Rate | 87.2% | 89.2% | **+2.0%** |
+| Monotonicity | 0.80 | 0.90 | **+12.5%** |
+| PBO | -- | 0.0 | Pass |
+| Features | 97 | 102 | +5 |
 | **Assets** | BTC, ETH | -- | -- |
 | **Training set** | ~160K samples | 1,349 games | 310 weekly rows |
 | **Validation** | 2025 | 272 (2025 season) | -- |

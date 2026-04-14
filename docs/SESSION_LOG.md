@@ -641,3 +641,37 @@ Comprehensive production readiness overhaul. System scored 7.5/10 by architectur
 - RBAC fail-closed, Brier threshold calibration, kill switch test hardening, VaR index math, copy trade kill switch on dry-run, webhook HTTPS enforcement
 
 **Stats:** 680 src files, ~219K LOC src, ~222K LOC tests, 15,596+ tests, 23 integration tests, CI green
+
+### Apr 12-13: Maximum Alpha Push (Equities > Options > Crypto)
+
+Implemented 17 alpha levers across 7 phases. Trained 6 ablation experiments. v8c validated as production candidate.
+
+**Phase 1 — Equities v8 Training (7 items):**
+- Target residualization (FF5+Mom via FactorReturnFetcher), cross-sectional rank normalization (post-Boruta), feature meta-features (z-score/trend/instability), options NaN threshold (0.70), quality gate (0.20), PBO mandatory gate, v8_alpha_preset CLI (`--preset v8`)
+
+**Phase 2 — Options Strategies (2 items):**
+- VRP harvest systemd deployment unit, PEADOptionsStrategy (pre-earnings IV crush + post-earnings drift)
+
+**Phase 3 — Regime Deepening (4 items):**
+- RecessionProbDetector (logistic on yield curve/HY OAS/ISM, wired into Kelly), regime-conditional covariance (state-weighted Σ in PortfolioOrchestrator), regime-conditional IC (per-regime IC in trainer evaluation for Kelly sizing), earnings season intensity (calendar heuristic)
+
+**Phase 4 — Portfolio Construction (2 items):**
+- AlphaOrthogonalizer (FF5+Mom factor-neutral alpha combination), CostAwareRebalancer (Garleanu-Pedersen 2013)
+
+**Phase 5 — Crypto (1 item):**
+- cost_aware target mode (Sharpe-proxy sample weighting)
+
+**Phase 6 — Backtesting (1 item):**
+- Deflated Sharpe ratio extracted as standalone function
+
+**v8 Ablation Results (6 experiments, controlled):**
+- v8b (retrain baseline): IC=0.111, IR=0.847, hit=87.2%, mono=0.70
+- v8c (+ residualize): IC=0.112, IR=1.106, hit=89.2%, mono=0.90 — WINNER
+- v8d (+ rank norm): IC=0.104, IR=0.881 — hurts
+- v8e (+ quality 20%): IC=0.084, IR=0.720, mono=1.00 — hurts IC
+- v8f (+ meta-features): IC=0.113, IR=0.967 — neutral
+- v8g (+ options NaN): IC=0.112, IR=1.105 — no-op
+
+**Key commits:** 0f9e78d3 (Phase 1), e4473329 (recession+deflated Sharpe), f6ad73a6 (orthogonalizer+earnings), 92273ff3 (GP rebalancer+crypto cost-aware), 877e07b8 (v8c model), 7acf1d49 (ablation results)
+
+**Stats:** 713 src files, ~227K LOC src, ~224K LOC tests, 15,669 unit + 292 integration tests, 33 deploy units, CI green

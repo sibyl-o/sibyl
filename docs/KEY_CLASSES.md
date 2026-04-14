@@ -97,6 +97,18 @@
 - `EconomicsBacktestEvent` — dataclass: contract_id, outcome (0/1), event_date, market_mid_cents
 - `EconomicsBacktestResult` — dataclass: n_events, accuracy, brier_score, log_loss, calibration_error (ECE), total_pnl_cents, by_indicator breakdown
 
+## v8 Alpha Modules (Apr 2026)
+
+- `FactorReturnFetcher` — Kenneth French FF5+Mom daily factor returns, parquet cache, ETF fallback (`equities/data/factor_fetcher.py`)
+- `TargetGenerator.residualize_with_betas()` — per-stock rolling OLS to strip FF5+Mom factor exposure from training target (`equities/labeling.py`)
+- `RecessionProbDetector` — logistic on yield curve/HY OAS/ISM, pre-calibrated coefficients, wired into RegimeExecutionTactics Kelly gating (`learning/recession_detector.py`)
+- `AlphaOrthogonalizer` — cross-sectional regression to strip common factor exposure before combining alphas, inverse-variance weighting (`trading/alpha_orthogonalizer.py`)
+- `CostAwareRebalancer` — Garleanu-Pedersen 2013 cost-proportional portfolio rebalancing (`trading/garleanu_pedersen.py`)
+- `PEADOptionsStrategy` — pre-earnings IV crush + post-earnings drift (SUE-driven), configurable sizing/exits (`trading/pead_options.py`)
+- `compute_earnings_season_intensity()` — calendar heuristic for peak S&P 500 reporting windows (`equities/regime_features.py`)
+- `RegimeState.recession_prob` / `RegimeState.earnings_season_intensity` — new fields for v8 regime gating (`learning/regime_state.py`)
+- `RegimeAdaptiveCovariance.adjust_state_conditional()` — probability-weighted per-HMM-state covariance estimation (`trading/portfolio_orchestrator.py`)
+
 ## Risk Hierarchy
 
 - `RiskManager.check_signal()` — gates ALL signals through 6-layer risk hierarchy: KillSwitch → PositionLimits → [VPIN] → LiquidityGate → FeatureHealth → CVaRGate → DriftGate
