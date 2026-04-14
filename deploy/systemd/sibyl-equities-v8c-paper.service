@@ -1,0 +1,38 @@
+[Unit]
+Description=Sibyl equities v8c paper trader (residualized alpha, Alpaca)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=sibyl
+Group=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/opt/sibyl/current
+ExecStart=/opt/sibyl/current/.venv/bin/sibyl run \
+    --paper \
+    --config /etc/sibyl/paper_equities_v8c.toml \
+    --domain equities \
+    --yes
+WatchdogSec=60
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=10
+RestartMaxDelaySec=120
+RestartSteps=5
+MemoryMax=2G
+CPUWeight=50
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/sibyl/shared/logs /opt/sibyl/shared/data /opt/sibyl/shared/models
+ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-equities-v8c
+
+[Install]
+WantedBy=multi-user.target

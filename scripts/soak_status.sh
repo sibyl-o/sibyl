@@ -18,9 +18,19 @@ echo "═══ EQUITIES PAPER ═══"
 ssh $NUCBOX 'journalctl --user -u sibyl-equities-paper --no-pager 2>&1 | grep "equity=" | tail -3'
 echo
 
+# Equities v8c (A/B test)
+echo "═══ EQUITIES v8c PAPER (residualized alpha) ═══"
+ssh $NUCBOX 'journalctl --user -u sibyl-equities-v8c --no-pager 2>&1 | grep "equity=" | tail -3'
+echo
+
 # Crypto P&L
 echo "═══ CRYPTO PAPER ═══"
 ssh $NUCBOX 'journalctl --user -u sibyl-paper-crypto --no-pager 2>&1 | grep "equity=" | tail -3'
+echo
+
+# VRP Harvest
+echo "═══ VRP HARVEST PAPER ═══"
+ssh $NUCBOX 'journalctl --user -u sibyl-paper-vrp --no-pager 2>&1 | grep -E "equity=|VRP=" | tail -3'
 echo
 
 # Last ingestion

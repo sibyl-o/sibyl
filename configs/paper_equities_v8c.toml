@@ -1,0 +1,50 @@
+# Sibyl — Paper Trading Config for Equities v8c (Residualized Alpha)
+# Usage: uv run sibyl run --paper --config configs/paper_equities_v8c.toml --domain equities
+#
+# v8c model: LambdaRank 252d, FF5+Mom residualized target, 102 features
+# IC IR=1.106, hit rate=89.2%, monotonicity=0.90, PBO=0.0
+#
+# Runs alongside v7 soak for A/B comparison.
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 1_000_000       # $10,000 paper bankroll
+max_daily_loss_pct = 0.03
+max_drawdown_pct = 0.15
+max_consecutive_errors = 10
+max_total_exposure_pct = 0.95
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 0               # Cross-sectional ranking, not edge-based
+max_contracts_per_signal = 1
+kelly_fraction_cap = 0.10        # Max 10% per position
+use_meta_labeling = true
+min_meta_prob = 0.45
+
+[monitoring]
+log_trades = true
+log_dir = ""
+
+[exchanges.alpaca]
+enabled = true
+
+[domains.equities]
+enabled = true
+model_dir = "models/equities_v8c"
+data_dir = "data/equities"
+venues = ["alpaca"]
+
+[trader]
+mode = "paper"
+domain = "equities"
+poll_interval_seconds = 86400.0  # Daily rebalance
+paper_spread_cents = 2
+paper_slippage_cents = 0
+
+[allocation]
+enabled = false
