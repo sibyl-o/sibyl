@@ -75,11 +75,21 @@ def score_universe(model_dir: str, top_n: int) -> list[tuple[str, float]]:
     from sibyl.domains.equities.data.universe import EquityUniverse
     from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
 
-    import xgboost as xgb
-
     model_path = Path(model_dir)
-    mdl = xgb.XGBRegressor()
-    mdl.load_model(str(model_path / "model.json"))
+
+    # Detect model type from metadata (XGBoost vs LightGBM)
+    meta_path = model_path / "metadata.json"
+    model_type = "xgboost"
+    if meta_path.exists():
+        model_type = json.loads(meta_path.read_text()).get("model_type", "xgboost")
+
+    if model_type == "lambdarank":
+        import lightgbm as lgb
+        mdl = lgb.Booster(model_file=str(model_path / "model.json"))
+    else:
+        import xgboost as xgb
+        mdl = xgb.XGBRegressor()
+        mdl.load_model(str(model_path / "model.json"))
     with open(model_path / "feature_names.json") as f:
         feat_names = json.load(f)
 
