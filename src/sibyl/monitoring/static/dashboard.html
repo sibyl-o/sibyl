@@ -233,28 +233,30 @@ async function refreshOverview() {
     if (!r.ok) return;
     const d = await r.json();
 
-    // Update cards from trading data
-    const traders = d.traders || [];
-    for (const t of traders) {
-      if (t.domain === 'equities' || t.label?.includes('equities')) {
-        document.getElementById('equity-val').textContent = `$${(t.equity_cents/100).toLocaleString()}`;
-        const pnl = ((t.equity_cents - 2500000) / 2500000 * 100).toFixed(1);
-        document.getElementById('equity-pnl').textContent = `${pnl > 0 ? '+' : ''}${pnl}%`;
-        document.getElementById('equity-pnl').className = `text-sm ${pnl >= 0 ? 'text-gruvbox-green' : 'text-gruvbox-red'}`;
-      }
-      if (t.domain === 'crypto') {
-        document.getElementById('crypto-val').textContent = `$${(t.equity_cents/100).toLocaleString()}`;
-        const pnl = ((t.equity_cents - 1000000) / 1000000 * 100).toFixed(1);
-        document.getElementById('crypto-pnl').textContent = `${pnl > 0 ? '+' : ''}${pnl}%`;
-        document.getElementById('crypto-pnl').className = `text-sm ${pnl >= 0 ? 'text-gruvbox-green' : 'text-gruvbox-red'}`;
+    // Update cards from by_domain data
+    const byDomain = d.by_domain || {};
+    const totalPnl = d.total_pnl_dollars || 0;
+    document.getElementById('trades-today').textContent = d.total_trades || 0;
+
+    // Use by_domain for P&L display
+    for (const [domain, info] of Object.entries(byDomain)) {
+      if (domain === 'equities' || domain.includes('equities')) {
+        const pnlDollars = (info.pnl_cents || 0) / 100;
+        document.getElementById('equity-pnl').textContent = `$${pnlDollars >= 0 ? '+' : ''}${pnlDollars.toFixed(0)}`;
+        document.getElementById('equity-pnl').className = `text-sm ${pnlDollars >= 0 ? 'text-gruvbox-green' : 'text-gruvbox-red'}`;
       }
     }
 
-    // Kill switch
-    const anyKill = traders.some(t => t.kill_switch_active);
-    const ks = document.getElementById('kill-switch');
-    ks.textContent = anyKill ? 'ACTIVE' : 'OFF';
-    ks.className = `text-2xl font-bold ${anyKill ? 'text-gruvbox-red pulse' : 'text-gruvbox-green'}`;
+    // Kill switch from trading endpoint
+    const tr = await fetch('/api/trading');
+    if (tr.ok) {
+      const traders = await tr.json();
+      const traderList = Array.isArray(traders) ? traders : [];
+      const anyKill = traderList.some(t => t.kill_switch_active);
+      const ks = document.getElementById('kill-switch');
+      ks.textContent = anyKill ? 'ACTIVE' : 'OFF';
+      ks.className = `text-2xl font-bold ${anyKill ? 'text-gruvbox-red pulse' : 'text-gruvbox-green'}`;
+    }
 
     // Trades count
     const totalTrades = traders.reduce((s, t) => s + (t.trade_count || 0), 0);

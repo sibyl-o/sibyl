@@ -6,7 +6,7 @@ and submits equal-weight market orders to Alpaca's paper trading API.
 
 Usage:
     uv run python scripts/paper_equities.py
-    uv run python scripts/paper_equities.py --top 20 --model models/equities_v1
+    uv run python scripts/paper_equities.py --top 20 --model models/equities_v7
 """
 
 from __future__ import annotations
@@ -106,8 +106,28 @@ def score_universe(model_dir: str, top_n: int) -> list[tuple[str, float]]:
         fund_dict = None
         if not fundamentals.empty:
             fund_dict = fundamentals.sort_values("date").iloc[-1].to_dict()
+
+        # Load all available UW/FMP data for this ticker
+        def _load_signals(method_name):
+            try:
+                df = getattr(store, method_name)(ticker)
+                if not df.empty:
+                    return df.iloc[-1].to_dict()
+            except Exception:
+                pass
+            return None
+
         try:
-            features = extractor.extract(prices=prices, fundamentals=fund_dict)
+            features = extractor.extract(
+                prices=prices,
+                fundamentals=fund_dict,
+                dark_pool_signals=_load_signals("load_dark_pool"),
+                uw_flow_signals=_load_signals("load_uw_flow"),
+                uw_insider_signals=_load_signals("load_uw_insider"),
+                uw_greeks_signals=_load_signals("load_uw_greeks"),
+                uw_volatility_signals=_load_signals("load_uw_volatility"),
+                uw_shorts_signals=_load_signals("load_uw_shorts"),
+            )
             fv = pd.DataFrame([{fn: features.get(fn, float("nan")) for fn in feat_names}])
             scores[ticker] = float(mdl.predict(fv)[0])
         except Exception:
@@ -118,7 +138,7 @@ def score_universe(model_dir: str, top_n: int) -> list[tuple[str, float]]:
 
 
 async def rebalance(
-    model_dir: str = "models/equities_v1",
+    model_dir: str = "models/equities_v7",
     top_n: int = 20,
     dry_run: bool = False,
 ) -> None:
@@ -194,7 +214,7 @@ async def rebalance(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Equities paper trading via Alpaca")
-    parser.add_argument("--model", default="models/equities_v1", help="Model directory")
+    parser.add_argument("--model", default="models/equities_v7", help="Model directory")
     parser.add_argument("--top", type=int, default=20, help="Number of stocks")
     parser.add_argument("--dry-run", action="store_true", help="Show trades without executing")
     args = parser.parse_args()
