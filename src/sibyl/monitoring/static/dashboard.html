@@ -516,7 +516,7 @@ async function refreshIPC() {
     const rows = files.map(f => {
       const dot = !f.exists ? '⚫' : f.stale ? '🔴' : '🟢';
       const age = f.exists ? (f.age_seconds < 60 ? Math.round(f.age_seconds)+'s' : Math.round(f.age_seconds/60)+'m') : 'missing';
-      return `<div class="flex justify-between text-xs py-1"><span>${dot} ${f.name}</span><span class="text-gruvbox-dim">${age}</span></div>`;
+      return `<div class="flex justify-between text-xs py-1"><span>${dot} ${f.file||f.name||'?'}</span><span class="text-gruvbox-dim">${age}</span></div>`;
     }).join('');
     document.getElementById('ipc-content').innerHTML = rows || '<div class="text-xs text-gruvbox-muted">No IPC files</div>';
   } catch(e) { document.getElementById('ipc-content').innerHTML = '<div class="text-xs text-gruvbox-muted">Error</div>'; }
