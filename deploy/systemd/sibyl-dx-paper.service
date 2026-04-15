@@ -1,36 +1,28 @@
 [Unit]
-Description=Sibyl-DX OCaml derivatives engine (paper mode)
-After=network-online.target
+Description=Sibyl-DX OCaml derivatives engine (paper, Alpaca options)
+After=network-online.target sibyl-edge-scanner.service
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=sibyl
 Group=sibyl
+WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
-WorkingDirectory=/opt/sibyl/current/ocaml
 ExecStartPre=/usr/bin/mkdir -p /tmp/sibyl-dx
-ExecStartPre=/usr/bin/mkdir -p /opt/sibyl/shared/ocaml/data
-ExecStart=/opt/sibyl/current/ocaml/_build/default/bin/main.exe \
-    paper \
-    -config /etc/sibyl/dx-paper.toml
+ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
+    paper-alpaca \
+    -config configs/paper_alpaca_delta_hedge.toml
 TimeoutStopSec=30
 KillSignal=SIGTERM
 Restart=on-failure
-RestartSec=10
+RestartSec=30
 RestartMaxDelaySec=120
 RestartSteps=5
 MemoryMax=1G
-CPUWeight=50
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=no
-ReadWritePaths=/tmp/sibyl-dx /opt/sibyl/shared/ocaml/data /opt/sibyl/shared/ocaml/models
-ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-dx-paper
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

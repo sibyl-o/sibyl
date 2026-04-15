@@ -1,0 +1,25 @@
+[Unit]
+Description=Sibyl edge scanner (Python ML → IPC → OCaml execution)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sibyl
+Group=sibyl
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/usr/bin/mkdir -p /tmp/sibyl-dx
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/edge_scanner_service.py \
+    --config configs/paper_harvester.toml
+Restart=on-failure
+RestartSec=30
+RestartMaxDelaySec=120
+RestartSteps=5
+MemoryMax=2G
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-edge-scanner
+
+[Install]
+WantedBy=default.target

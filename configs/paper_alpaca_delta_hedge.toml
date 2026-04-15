@@ -1,0 +1,36 @@
+# Sibyl-DX — OCaml paper trading via Alpaca (US equity options)
+# 5 strategies: covered call, CSP, iron condor, protective put, VRP harvest
+# Reads edges from IPC (/tmp/sibyl-dx/contract_edges.json)
+# Sends orders via IPC → Python options proxy → Alpaca
+
+[general]
+mode = "paper"
+checkpoint_path = "data/dx_paper_alpaca_checkpoint.json"
+ipc_dir = "/tmp/sibyl-dx"
+
+[risk]
+bankroll_cents = 500_000           # $5,000 options bankroll
+max_position_contracts = 10
+max_notional_cents = 500_000       # $5,000 max notional per order
+max_daily_orders = 50
+max_delta = 0.50                   # Portfolio delta limit
+max_gamma = 0.10
+max_vega = 500.0
+
+[strategies]
+covered_call = true
+cash_secured_put = true
+iron_condor = true
+protective_put = false              # Disabled — needs long equity positions
+vrp_harvest = true
+
+[hedging]
+delta_hedge = true
+hedge_interval_seconds = 300        # Re-hedge every 5 min
+delta_threshold = 0.05              # Re-hedge if |delta| > 0.05
+
+[execution]
+order_type = "limit"
+limit_offset_cents = 2              # Limit price = mid ± 2¢
+fill_timeout_seconds = 60
+cancel_and_replace = true
