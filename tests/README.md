@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 540+ unit test files + 18 integration test files, covering 11001 unit tests and 205 integration tests.
+Test suite for Sibyl. 730+ unit test files + 26 integration test files, covering 15732 unit tests and 292 integration tests.
 
 ## Stats
 
 ```
- 11001 Unit Tests       ████████████████████████████████████████  98%
-   205 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   2%
+ 15732 Unit Tests       ████████████████████████████████████████  98%
+   292 Integration      █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   2%
   ─────────────────────────────────────────────────────────────────
- 11206 Total Tests       540+ unit files, 18 integration files
+ 16024 Total Tests       730+ unit files, 26 integration files
                          All passing, 0 ruff errors
 ```
 
@@ -18,12 +18,25 @@ Test suite for Sibyl. 540+ unit test files + 18 integration test files, covering
   tests/
   ├── integration/                    Require external services (opt-in)
   │   ├── conftest.py                 DB + crypto data + shared factories
+  │   ├── execution/                  Execution integration tests
+  │   │   └── test_copy_trade_e2e.py  Copy trade full pipeline E2E
+  │   ├── test_chaos.py               Chaos/fault injection tests
   │   ├── test_config_wiring.py       TOML → create_live_trader() assembly
+  │   ├── test_crypto_money_path.py   Crypto money path E2E
   │   ├── test_crypto_trainer.py      Crypto trainer with real parquet
+  │   ├── test_deployment_configs.py  Deployment config validation
+  │   ├── test_economics_fetchers.py  Economics fetcher endpoints
+  │   ├── test_economics_pipeline.py  Economics prediction pipeline
+  │   ├── test_equities_v5b_pipeline.py  Equities v5b pipeline
+  │   ├── test_execution_modules_wiring.py  Execution module wiring
   │   ├── test_execution_monitoring.py  Executor → TCA → PnL → DataQuality
+  │   ├── test_final11_integrity.py   Final 11 integrity checks
+  │   ├── test_full_money_path.py     Full money path E2E
   │   ├── test_futures.py             NFL futures model E2E
   │   ├── test_nfl_features.py        NFL feature extraction from DB
   │   ├── test_nfl_pipeline.py        Full NFL prediction pipeline
+  │   ├── test_options_e2e.py         Options pipeline E2E
+  │   ├── test_paper_equities_pipeline.py  Equities paper trading (63 tests)
   │   ├── test_paper_trading.py       Paper trading async loop
   │   ├── test_risk_cascade.py        6-layer risk hierarchy wired stack
   │   ├── test_schema.py              DB schema validation
@@ -132,6 +145,7 @@ Integration tests require external services and are opt-in:
 | `test_config_wiring.py` | No external deps (TOML config parsing) |
 | `test_risk_cascade.py` | No external deps (risk hierarchy wiring) |
 | `test_execution_monitoring.py` | No external deps (PaperClient + parquet) |
+| `test_paper_equities_pipeline.py` | No external deps (paper equities pipeline, 63 tests) |
 
 ### Integration Fixtures (`integration/conftest.py`)
 

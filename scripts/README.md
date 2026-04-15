@@ -46,6 +46,7 @@ Utility and diagnostic scripts for development, debugging, and Polymarket wallet
 | `research_equities_feature_quality.py` | Equities feature quality analysis (NaN rates, correlations) | `uv run python scripts/research_equities_feature_quality.py` |
 | `research_equities_hparam_sweep.py` | Equities hyperparameter sweep experiments | `uv run python scripts/research_equities_hparam_sweep.py` |
 | `research_alpha_ic.py` | Alpha information coefficient analysis | `uv run python scripts/research_alpha_ic.py` |
+| `paper_equities.py` | Equities paper trading via Alpaca API (value model scoring, ValuePortfolioBuilder, state persistence, monthly rebalancing) | `uv run python scripts/paper_equities.py [--lookback-days N] [--dry-run]` |
 
 ## Categories
 
@@ -84,6 +85,8 @@ Scripts for paper trading across different strategies:
 - **`paper_mm_kalshi.py`** -- Market making paper trader for Kalshi.
 
 - **`paper_edge_harvester.py`** -- Edge harvester paper trading.
+
+- **`paper_equities.py`** -- Equities paper trading via Alpaca API. Scores the full S&P 500 universe with the LightGBM value model (v7/v8), applies quality filtering via `ValuePortfolioBuilder`, and submits equal-weight market orders to Alpaca's paper trading environment. State persistence (JSON), monthly rebalancing, `--lookback-days` for feature window, `--dry-run` for signal-only mode.
 
 ### Monitoring
 

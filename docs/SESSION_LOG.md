@@ -2,24 +2,18 @@
 
 > Extracted from CLAUDE.md. Full implementation history by session.
 
-## Summary Stats (as of 2026-03-21)
+## Summary Stats (as of 2026-04-15)
 
-> Note: Per-session entries below are complete through Phase 5. Sessions after Phase 5 (Phase 6, equities training, sector ETF, NHL audit, MLB v3, crypto alpha overhaul, etc.) are tracked in MEMORY.md session history.
-
-- 633 Python source files + 39 R + 4 SQL + 5 Stan + 87 OCaml lib + 40 deploy files, ~203K LOC src, ~213K LOC tests
-- 14972 unit tests + 220 integration tests (all passing)
+- 713 Python source files + 39 R + 5 SQL + 5 Stan + 174 OCaml lib + 37 deploy units, ~227K LOC src, ~226K LOC tests
+- 15,732 unit tests + 292 integration tests (all passing)
 - Integration tests excluded by default (`addopts`), opt-in via `uv run pytest -m integration`
 - ruff src/ tests/: 0 errors
-- 7 domains: NFL (19 DB tables + 1 view, XGBoost + 5-seed ensemble), Crypto (BS baseline + XGBoost + diverse ensemble (XGB+LGB+CB) + beta calibration + DirichletStacker + MetaLabeler + options-implied 3rd expert, parquet store, EWMA correlation tracker), Economics (rule-based + Bayesian HMM, FRED), MLB (6 DB tables, XGBoost win/spread/total + beta calibration, ~80 features), NHL (5 DB tables, XGBoost win/puck_line/total + beta calibration, ~80+ features, 7 sub-extractors), Weather (bias-corrected GFS, normal CDF, Open-Meteo + NWS + GFS Ensemble), Equities (Claude LLM analyst, XGBoost outperformance, Polygon/FMP/SEC EDGAR data, Alpaca brokerage)
-- Trained models: NFL v3 (418 features, 61.8% win acc, 0.661 AUC), Crypto v11 (31 features from 129, 87.45% acc, 0.963 AUC, PBO 0.838) — production; Crypto v6-v10 experimental/deprecated, Crypto v12 (32/129, 0.879 AUC) — experimental, Crypto v13 (60/129, 0.883 AUC, 7-expert stacker) — experimental, Weather v2 (bias-corrected GFS, 4-season bias, ensemble), Economics Bayesian v1 (2-regime HMM, 17 features, Rhat 1.003) — production, Economics Bayesian v2 (distributional, 15 features, constant sigma, Rhat 1.008) — deprecated, Economics Bayesian v3 (v2 + improved MCMC + per-indicator CPI model) — staging, Equities v0 (staging placeholder, 108 features)
-- Production infra: 28 systemd units (21 services + 7 timers), deploy hook, 3 bootstrap scripts (full + crypto-only + Debian), PG tuning, local dev dashboard service
-- Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new)
-- Strategy layer: domain-agnostic via DomainRegistry routing + domain context injection
-- Observability: signal metadata (JSONL), settlement-outcome pairing, calibration analysis (ECE), per-asset/daily P&L, OpsDashboard (FastAPI, 15 endpoints)
-- Online learning wired: SettlementBus → PerModelTracker + refit triggers + CalibrationDriftDetector → DriftGate in RiskManager; PCA drift in FeatureHealthChecker; Venn-ABERS prediction intervals in all 4 XGBoost domain models; DirichletStacker for crypto ML+BS combination; ClaudeTradeReviewer post-settlement analysis
-- Portfolio: PortfolioOrchestrator (HRP + EntropyPooling + CorrelationRegime → allocation.json), BlackLitterman allocator, `sibyl allocate` CLI
-- Integrations: MLflow experiment tracking, DuckDB query engine, Prefect workflow orchestration (all optional)
-- Research registry: 296 items tracked (295 implemented, 0 proposed, 1 superseded) across 20 categories, `sibyl research` CLI
+- 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
+- 6 exchanges: Kalshi (live), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR/ForecastEx, Public.com (primary brokerage)
+- Production models: NFL v3 (418 features, 61.8% acc), Crypto v16b (53 features, 84.49% acc, 0.934 AUC), Equities v7 (97 features, IC=0.139, LightGBM LambdaRank), v8c candidate (102 features, IC=0.112, residualized)
+- Production infra: 37 systemd units (27 services + 10 timers), deploy hook, 3 bootstraps, PG tuning
+- Research registry: 407 items across 22 categories
+- 72 registered models
 
 ## Per-Session Changelog
 
@@ -675,3 +669,34 @@ Implemented 17 alpha levers across 7 phases. Trained 6 ablation experiments. v8c
 **Key commits:** 0f9e78d3 (Phase 1), e4473329 (recession+deflated Sharpe), f6ad73a6 (orthogonalizer+earnings), 92273ff3 (GP rebalancer+crypto cost-aware), 877e07b8 (v8c model), 7acf1d49 (ablation results)
 
 **Stats:** 713 src files, ~227K LOC src, ~224K LOC tests, 15,669 unit + 292 integration tests, 33 deploy units, CI green
+
+### Apr 14-15: Paper Trading Pipeline + Dashboard Fixes
+
+Equities paper trading live on Alpaca, dashboard data flow fixed, test suite hardened.
+
+**Paper Trading Pipeline Rewrite:**
+- `scripts/paper_equities.py` fully rewritten: full feature pipeline with LightGBM model loading (v7/v8), ValuePortfolioBuilder integration for quality filtering, JSON state persistence, monthly rebalancing logic
+- 18 market orders placed via Alpaca paper ($500 each, 20 top value picks)
+- `--lookback-days` CLI flag, `sibyl paper` command, updated `paper_equities.toml` for value investing config
+- Fixed LightGBM model support (v7/v8 use LambdaRank, not XGBoost)
+- Calibration bypass for ranker mode (mid=50c, no cost model)
+
+**Dashboard Data Flow Fixes (14 bugs across 3 reviews):**
+- Cloudflare Rocket Loader breaking scripts: added `data-cfasync=false` to all script tags
+- Removed HTMX raw JSON dump, render all sections via JS fetch+render
+- 5 critical issues from E2E audit fixed
+
+**Test Fixes (5 pre-existing failures):**
+- Alpaca options, knowledge graph, research categories, config TOML, options tracker
+
+**New Integration Tests:**
+- 63 new integration tests for paper trading pipeline (11 layers)
+- `tests/integration/test_paper_equities_pipeline.py`
+
+**New Deploy Units (4):**
+- `sibyl-equities-rebalance.timer/service` — monthly equities rebalancing
+- `sibyl-equities-snapshot.timer/service` — equities portfolio snapshot
+
+**Key commits:** 241b1046 (Alpaca paper live), 3d416a85 (paper signals working), 8aad60b1 (E2E audit fixes), 4d79e888 (LightGBM fix)
+
+**Stats:** 713 src files, ~227K LOC src, ~226K LOC tests, 15,732 unit + 292 integration tests, 37 deploy units, CI green

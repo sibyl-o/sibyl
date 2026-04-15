@@ -1,6 +1,6 @@
 # Deploy
 
-Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 33 systemd units (24 services + 9 timers), PostgreSQL tuning, and a git-based deploy pipeline with atomic symlink swaps and rollback.
+Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 37 systemd units (27 services + 10 timers), PostgreSQL tuning, and a git-based deploy pipeline with atomic symlink swaps and rollback.
 
 ## Deployment Architecture
 
@@ -78,7 +78,7 @@ All bootstraps:
 
 ## Systemd Units
 
-20 units (15 services + 5 timers) across 5 categories:
+37 units (27 services + 10 timers) across 7 categories:
 
 | Unit | Type | Schedule | Purpose |
 |------|------|----------|---------|
@@ -90,6 +90,9 @@ All bootstraps:
 | `sibyl-paper-crypto-v9.service` | notify | always-on | Crypto paper trading (v9: CUSUM+uniqueness+denoise) |
 | `sibyl-paper-mlb.service` | notify | always-on | MLB paper trading |
 | `sibyl-equities-paper.service` | notify | always-on | Equities paper trading (XGBoost+Claude+Bayesian) |
+| `sibyl-equities-v8c-paper.service` | notify | always-on | Equities v8c A/B soak (residualized target) |
+| `sibyl-paper-weather.service` | notify | always-on | Weather paper trading |
+| `sibyl-paper-vrp.service` | notify | always-on | VRP harvest paper trading |
 | **Derivatives (OCaml)** | | | |
 | `sibyl-dx-live.service` | notify | always-on | OCaml derivatives engine (live) |
 | `sibyl-dx-paper.service` | notify | always-on | OCaml derivatives engine (paper) |
@@ -98,17 +101,33 @@ All bootstraps:
 | **Monitoring** | | | |
 | `sibyl-monitor.service` | oneshot | timer-triggered | Paper trading monitor (collect→evaluate→execute) |
 | `sibyl-monitor.timer` | timer | `*:0/30` | Every 30 minutes (autonomous parameter tuning) |
+| **Supervisor** | | | |
+| `sibyl-supervisor-watch.service` | simple | always-on | Supervisor watcher (5-min scan, settlement replay) |
+| `sibyl-supervisor-watch.timer` | timer | periodic | Supervisor watch schedule |
+| `sibyl-supervisor-digest.service` | oneshot | timer-triggered | Daily Claude Haiku diagnosis |
+| `sibyl-supervisor-digest.timer` | timer | daily | Daily digest trigger |
 | **Training** | | | |
 | `sibyl-train.service` | oneshot | timer-triggered | NFL model retraining |
 | `sibyl-train.timer` | timer | `Tue 04:00` | Weekly Tuesday retrain trigger |
+| **Serving** | | | |
+| `sibyl-model-server.service` | notify | always-on | gRPC model serving (load/predict/health) |
+| `sibyl-architect.service` | notify | always-on | Architecture/research agent |
+| `sibyl-options-proxy.service` | notify | always-on | Options data proxy |
 | **Ingestion** | | | |
 | `sibyl-ingest-odds.service` | oneshot | timer-triggered | NFL odds ingestion |
 | `sibyl-ingest-odds.timer` | timer | `*:0/15` | Every 15 minutes (smart gating in script) |
 | `sibyl-ingest-news.service` | oneshot | timer-triggered | NFL news/injury ingestion |
 | `sibyl-ingest-news.timer` | timer | periodic | News feed pull |
 | `sibyl-ingest-bulk.service` | oneshot | manual | Bulk NFL data ingestion |
+| `sibyl-ingest-equities.service` | oneshot | timer-triggered | Equities data ingestion |
+| `sibyl-ingest-equities.timer` | timer | periodic | Equities ingestion schedule |
 | `sibyl-mlb-ingest.service` | oneshot | timer-triggered | MLB data ingestion |
 | `sibyl-mlb-ingest.timer` | timer | periodic | MLB ingestion schedule |
+| **Equities Scheduling** | | | |
+| `sibyl-equities-rebalance.service` | oneshot | timer-triggered | Monthly equities portfolio rebalance |
+| `sibyl-equities-rebalance.timer` | timer | monthly | Rebalance trigger |
+| `sibyl-equities-snapshot.service` | oneshot | timer-triggered | Equities portfolio snapshot |
+| `sibyl-equities-snapshot.timer` | timer | periodic | Snapshot schedule |
 
 ### Trader Service Hardening
 
