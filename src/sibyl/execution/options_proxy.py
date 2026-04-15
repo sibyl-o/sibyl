@@ -68,9 +68,10 @@ class OptionsOrderProxy:
 
             self._client = PublicClient(auth=PublicAuth.from_env())
         elif self._exchange_name == "alpaca":
+            from sibyl.exchanges.alpaca.auth import AlpacaAuth
             from sibyl.exchanges.alpaca.client import AlpacaClient
 
-            self._client = AlpacaClient()
+            self._client = AlpacaClient(auth=AlpacaAuth.from_env())
         else:
             raise ValueError(f"Unsupported exchange: {self._exchange_name}")
 
