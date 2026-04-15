@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Equities paper trading via Alpaca API.
 
-Scores the universe with the value model, selects top-N tickers,
-and submits equal-weight market orders to Alpaca's paper trading API.
+Scores the universe with the value model, applies quality filtering via
+ValuePortfolioBuilder, and submits equal-weight market orders to Alpaca's
+paper trading API.  Writes paper_equities_state.json for the dashboard.
 
-Usage:
+The 252-day horizon model is designed for monthly rebalancing, NOT daily.
+Run via the sibyl-ingest-equities.timer on the 1st of each month, or
+manually with:
+
     uv run python scripts/paper_equities.py
     uv run python scripts/paper_equities.py --top 20 --model models/equities_v7
+    uv run python scripts/paper_equities.py --dry-run
 """
 
 from __future__ import annotations
@@ -17,7 +22,10 @@ import json
 import logging
 import os
 import sys
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pandas as pd
@@ -28,6 +36,16 @@ logger = logging.getLogger(__name__)
 PAPER_URL = "https://paper-api.alpaca.markets"
 DATA_URL = "https://data.alpaca.markets"
 
+# State file for dashboard integration
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+STATE_FILE = PROJECT_ROOT / "data" / "paper_equities_state.json"
+TRADE_LOG = PROJECT_ROOT / "data" / "paper_equities_trades.jsonl"
+
+
+# ---------------------------------------------------------------------------
+# Alpaca API helpers
+# ---------------------------------------------------------------------------
+
 
 def get_headers() -> dict[str, str]:
     return {
@@ -36,15 +54,55 @@ def get_headers() -> dict[str, str]:
     }
 
 
-async def get_account(client: httpx.AsyncClient) -> dict:
-    resp = await client.get(f"{PAPER_URL}/v2/account", headers=get_headers())
+async def _request_with_retry(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    *,
+    max_retries: int = 3,
+    **kwargs: Any,
+) -> httpx.Response:
+    """HTTP request with exponential backoff for rate limits and transient errors."""
+    for attempt in range(max_retries):
+        resp = await getattr(client, method)(url, headers=get_headers(), **kwargs)
+        if resp.status_code == 429:
+            wait = 2 ** (attempt + 1)
+            logger.warning("Rate limited (429), retrying in %ds...", wait)
+            await asyncio.sleep(wait)
+            continue
+        if resp.status_code >= 500:
+            wait = 2 ** attempt
+            logger.warning("Server error %d, retrying in %ds...", resp.status_code, wait)
+            await asyncio.sleep(wait)
+            continue
+        resp.raise_for_status()
+        return resp
+    # Final attempt without catching
+    resp = await getattr(client, method)(url, headers=get_headers(), **kwargs)
     resp.raise_for_status()
+    return resp
+
+
+async def get_account(client: httpx.AsyncClient) -> dict:
+    resp = await _request_with_retry(client, "get", f"{PAPER_URL}/v2/account")
     return resp.json()
 
 
 async def get_positions(client: httpx.AsyncClient) -> list[dict]:
-    resp = await client.get(f"{PAPER_URL}/v2/positions", headers=get_headers())
-    resp.raise_for_status()
+    resp = await _request_with_retry(client, "get", f"{PAPER_URL}/v2/positions")
+    return resp.json()
+
+
+async def get_orders(client: httpx.AsyncClient, status: str = "all") -> list[dict]:
+    resp = await _request_with_retry(
+        client, "get", f"{PAPER_URL}/v2/orders", params={"status": status, "limit": 500}
+    )
+    return resp.json()
+
+
+async def close_position(client: httpx.AsyncClient, symbol: str) -> dict:
+    """Close a position using DELETE /v2/positions/{symbol} (handles fractional shares)."""
+    resp = await _request_with_retry(client, "delete", f"{PAPER_URL}/v2/positions/{symbol}")
     return resp.json()
 
 
@@ -62,94 +120,367 @@ async def submit_order(
         "type": "market",
         "time_in_force": "day",
     }
-    resp = await client.post(
-        f"{PAPER_URL}/v2/orders", headers=get_headers(), json=body
+    resp = await _request_with_retry(
+        client, "post", f"{PAPER_URL}/v2/orders", json=body
     )
-    resp.raise_for_status()
     return resp.json()
 
 
-def score_universe(model_dir: str, top_n: int) -> list[tuple[str, float]]:
-    """Score all tickers and return top-N by model score."""
+def is_market_hours() -> bool:
+    """Check if US equity markets are likely open (9:30-16:00 ET, Mon-Fri).
+
+    This is a rough check — doesn't account for holidays.
+    Alpaca will reject orders outside market hours for day orders anyway.
+    """
+    from zoneinfo import ZoneInfo
+
+    now = datetime.now(ZoneInfo("America/New_York"))
+    if now.weekday() >= 5:  # Sat/Sun
+        return False
+    market_open = now.replace(hour=9, minute=30, second=0, microsecond=0)
+    market_close = now.replace(hour=16, minute=0, second=0, microsecond=0)
+    return market_open <= now <= market_close
+
+
+# ---------------------------------------------------------------------------
+# Scoring — matches rank_impl feature loading pipeline
+# ---------------------------------------------------------------------------
+
+
+def score_universe(model_dir: str, top_n: int) -> tuple[
+    dict[str, float],  # scores
+    dict[str, dict],   # quality_data
+    dict[str, str],    # sector_map
+]:
+    """Score all tickers using the FULL feature pipeline.
+
+    Matches the feature loading in sibyl rank (equities_cli.py rank_impl).
+    Returns scores, quality data, and sector map for ValuePortfolioBuilder.
+    """
     from sibyl.domains.equities.data.store import EquityDataStore
     from sibyl.domains.equities.data.universe import EquityUniverse
     from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
 
     model_path = Path(model_dir)
+    if not model_path.exists():
+        logger.error("Model directory not found: %s", model_dir)
+        sys.exit(1)
 
-    # Detect model type from metadata (XGBoost vs LightGBM)
+    # Detect model type from metadata
     meta_path = model_path / "metadata.json"
     model_type = "xgboost"
     if meta_path.exists():
         model_type = json.loads(meta_path.read_text()).get("model_type", "xgboost")
 
-    if model_type == "lambdarank":
-        import lightgbm as lgb
-        mdl = lgb.Booster(model_file=str(model_path / "model.json"))
-    else:
-        import xgboost as xgb
-        mdl = xgb.XGBRegressor()
-        mdl.load_model(str(model_path / "model.json"))
-    with open(model_path / "feature_names.json") as f:
+    try:
+        if model_type == "lambdarank":
+            import lightgbm as lgb
+            mdl = lgb.Booster(model_file=str(model_path / "model.json"))
+        else:
+            import xgboost as xgb
+            mdl = xgb.XGBRegressor()
+            mdl.load_model(str(model_path / "model.json"))
+    except Exception as e:
+        logger.error("Failed to load %s model from %s: %s", model_type, model_dir, e)
+        sys.exit(1)
+
+    feat_path = model_path / "feature_names.json"
+    if not feat_path.exists():
+        logger.error("feature_names.json not found in %s", model_dir)
+        sys.exit(1)
+    with open(feat_path) as f:
         feat_names = json.load(f)
 
     store = EquityDataStore()
     universe = EquityUniverse()
     extractor = EquitiesFeatureExtractor()
+    tickers = universe.get_tickers()
+
+    logger.info("Scoring %d tickers with %s model (%d features)...",
+                len(tickers), model_type, len(feat_names))
 
     scores: dict[str, float] = {}
-    for ticker in universe.get_tickers():
+    quality_data: dict[str, dict] = {}
+
+    def _latest_dict(df: pd.DataFrame) -> dict | None:
+        if df.empty:
+            return None
+        if "date" in df.columns:
+            return df.sort_values("date").iloc[-1].to_dict()
+        return df.iloc[-1].to_dict()
+
+    for ticker in tickers:
         prices = store.load_prices(ticker)
         if prices.empty or len(prices) < 30:
             continue
+
+        # Fundamentals + history (critical for quality/growth features)
         fundamentals = store.load_fundamentals(ticker)
         fund_dict = None
+        fund_history = None
         if not fundamentals.empty:
-            fund_dict = fundamentals.sort_values("date").iloc[-1].to_dict()
+            fund_sorted = fundamentals.sort_values("date")
+            fund_dict = fund_sorted.iloc[-1].to_dict()
+            if len(fund_sorted) >= 2:
+                fund_history = fund_sorted.to_dict("records")
 
-        # Load all available UW/FMP data for this ticker
-        def _load_signals(method_name):
-            try:
-                df = getattr(store, method_name)(ticker)
-                if not df.empty:
-                    return df.iloc[-1].to_dict()
-            except Exception:
-                pass
-            return None
-
+        # All signal sources (each returns None if no data)
+        # Cache financial_scores to avoid double load (also used for quality data below)
+        fs_df = store.load_financial_scores(ticker)
         try:
             features = extractor.extract(
                 prices=prices,
                 fundamentals=fund_dict,
-                dark_pool_signals=_load_signals("load_dark_pool"),
-                uw_flow_signals=_load_signals("load_uw_flow"),
-                uw_insider_signals=_load_signals("load_uw_insider"),
-                uw_greeks_signals=_load_signals("load_uw_greeks"),
-                uw_volatility_signals=_load_signals("load_uw_volatility"),
-                uw_shorts_signals=_load_signals("load_uw_shorts"),
+                fundamentals_history=fund_history,
+                # Core signal groups
+                estimates_data=_latest_dict(store.load_estimates(ticker)),
+                financial_scores=_latest_dict(fs_df),
+                grades_signals=_latest_dict(store.load_grades(ticker)),
+                growth_signals=_latest_dict(store.load_growth(ticker)),
+                options_flow=_latest_dict(store.load_options_flow(ticker)),
+                news_signals=_latest_dict(store.load_news(ticker)),
+                institutional_signals=_latest_dict(store.load_institutional(ticker)),
+                short_interest_signals=_latest_dict(store.load_short_interest(ticker)),
+                congressional_signals=_latest_dict(store.load_congressional(ticker)),
+                price_target_data=_latest_dict(store.load_price_targets(ticker)),
+                # UW signals
+                dark_pool_signals=_latest_dict(store.load_dark_pool(ticker)),
+                uw_flow_signals=_latest_dict(store.load_uw_flow(ticker)),
+                uw_insider_signals=_latest_dict(store.load_uw_insider(ticker)),
+                uw_greeks_signals=_latest_dict(store.load_uw_greeks(ticker)),
+                uw_volatility_signals=_latest_dict(store.load_uw_volatility(ticker)),
+                uw_shorts_signals=_latest_dict(store.load_uw_shorts(ticker)),
+                # FMP signals
+                fmp_value_signals=_latest_dict(store.load_fmp_value(ticker)),
+                # Cash flow
+                filings_data=store.load_filing_meta(ticker),
             )
-            fv = pd.DataFrame([{fn: features.get(fn, float("nan")) for fn in feat_names}])
-            scores[ticker] = float(mdl.predict(fv)[0])
-        except Exception:
+        except Exception as e:
+            logger.debug("Feature extraction failed for %s: %s", ticker, e)
             continue
 
-    ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:top_n]
-    return ranked
+        # Score
+        try:
+            fv = pd.DataFrame([{fn: features.get(fn, float("nan")) for fn in feat_names}])
+            score = float(mdl.predict(fv)[0])
+            scores[ticker] = score
+        except Exception as e:
+            logger.debug("Prediction failed for %s: %s", ticker, e)
+            continue
+
+        # Collect quality data for ValuePortfolioBuilder
+        qd: dict[str, Any] = {}
+        if fund_dict:
+            for key in ("pe", "roic", "fcf_yield"):
+                v = fund_dict.get(key)
+                if v is not None:
+                    qd[key] = v
+
+        if not fs_df.empty:
+            latest = fs_df.sort_values("date").iloc[-1]
+            pf = latest.get("piotroski_f")
+            az = latest.get("altman_z")
+            if pf is not None:
+                qd["piotroski_f"] = pf
+            if az is not None:
+                qd["altman_z"] = az
+
+        quality_data[ticker] = qd
+
+    logger.info("Scored %d / %d tickers", len(scores), len(tickers))
+    return scores, quality_data, universe.sector_map
+
+
+# ---------------------------------------------------------------------------
+# State persistence
+# ---------------------------------------------------------------------------
+
+
+def load_state() -> dict[str, Any]:
+    """Load persisted state from disk."""
+    if STATE_FILE.exists():
+        try:
+            return json.loads(STATE_FILE.read_text())
+        except (json.JSONDecodeError, OSError):
+            logger.warning("Corrupt state file, starting fresh")
+    return {}
+
+
+def save_state(state: dict[str, Any]) -> None:
+    """Atomically write state to disk for dashboard consumption."""
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2, default=str))
+    tmp.rename(STATE_FILE)
+    logger.info("State written to %s", STATE_FILE)
+
+
+def log_trade(trade: dict[str, Any]) -> None:
+    """Append trade to persistent JSONL log."""
+    TRADE_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with open(TRADE_LOG, "a") as f:
+        f.write(json.dumps(trade, default=str) + "\n")
+
+
+def build_state(
+    account: dict,
+    positions: list[dict],
+    orders: list[dict],
+    initial_equity_cents: int,
+    start_time: str,
+) -> dict[str, Any]:
+    """Build paper_equities_state.json in the format read_paper_states() expects."""
+    portfolio_value = float(account["portfolio_value"])
+    cash = float(account["cash"])
+    equity_cents = int(portfolio_value * 100)
+    cash_cents = int(cash * 100)
+
+    # Build positions dict
+    pos_dict: dict[str, Any] = {}
+    unrealized_pnl_cents = 0
+    for p in positions:
+        mv = float(p["market_value"])
+        upl = float(p["unrealized_pl"])
+        unrealized_pnl_cents += int(upl * 100)
+        pos_dict[p["symbol"]] = {
+            "qty": p["qty"],
+            "avg_entry_price": p["avg_entry_price"],
+            "market_value_cents": int(mv * 100),
+            "unrealized_pl_cents": int(upl * 100),
+            "side": p.get("side", "long"),
+        }
+
+    # Count trades from filled orders
+    filled = [o for o in orders if o.get("status") == "filled"]
+    # Note: we can't determine winning trades from order data alone
+    # (filled_avg_price is always > 0 — it's the price, not the profit).
+    # Leave at 0; the trade log has avg_entry_price for accurate analysis.
+    winning_trades = 0
+
+    # Realized PnL: equity = initial + realized + unrealized
+    # → realized = equity - initial - unrealized
+    realized_pnl_cents = equity_cents - initial_equity_cents - unrealized_pnl_cents
+
+    # PnL history entry
+    pnl_entry = {
+        "timestamp": datetime.now(UTC).isoformat(),
+        "equity_cents": equity_cents,
+        "cash_cents": cash_cents,
+        "positions": len(positions),
+        "unrealized_pnl_cents": unrealized_pnl_cents,
+    }
+
+    # Load existing pnl_history
+    existing = load_state()
+    pnl_history = existing.get("pnl_history", [])
+    pnl_history.append(pnl_entry)
+    # Keep last 365 entries (daily snapshots for a year)
+    pnl_history = pnl_history[-365:]
+
+    return {
+        "initial_equity_cents": initial_equity_cents,
+        "cash_cents": cash_cents,
+        "equity_cents": equity_cents,
+        "realized_pnl_cents": realized_pnl_cents,
+        "unrealized_pnl_cents": unrealized_pnl_cents,
+        "trade_count": len(filled),
+        "winning_trades": winning_trades,
+        "positions": pos_dict,
+        "pnl_history": pnl_history,
+        "start_time": start_time,
+        "last_rebalance": datetime.now(UTC).isoformat(),
+        "kill_switch": {"triggered": False, "active": False},
+    }
+
+
+# ---------------------------------------------------------------------------
+# Rebalance logic
+# ---------------------------------------------------------------------------
 
 
 async def rebalance(
     model_dir: str = "models/equities_v7",
     top_n: int = 20,
     dry_run: bool = False,
+    force: bool = False,
 ) -> None:
-    """Score universe, compute target portfolio, execute trades."""
-    logger.info("Scoring universe...")
-    ranked = score_universe(model_dir, top_n)
-    target_tickers = {t for t, _ in ranked}
+    """Score universe, apply quality filters, compute target portfolio, execute trades.
 
-    logger.info("Top %d picks:", top_n)
-    for i, (ticker, score) in enumerate(ranked, 1):
-        logger.info("  %2d. %s (score=%.3f)", i, ticker, score)
+    This function:
+    1. Scores all tickers using the full feature pipeline
+    2. Applies ValuePortfolioBuilder quality/sector filters
+    3. Computes target weights (equal-weight or conviction-weighted)
+    4. Closes positions not in target portfolio
+    5. Opens new positions to match target allocation
+    6. Rebalances held positions if drift > threshold
+    7. Writes state for the dashboard
+    """
+    from sibyl.domains.equities.value_portfolio import (
+        ValuePortfolioBuilder,
+        ValuePortfolioConfig,
+    )
+
+    # Check market hours (unless forced)
+    if not force and not dry_run and not is_market_hours():
+        logger.warning("Market is closed. Use --force to override.")
+        return
+
+    # Check if we should rebalance (monthly, unless forced)
+    existing_state = load_state()
+    last_rebalance = existing_state.get("last_rebalance")
+    if last_rebalance and not force and not dry_run:
+        last_dt = datetime.fromisoformat(last_rebalance)
+        days_since = (datetime.now(UTC) - last_dt).days
+        if days_since < 25:  # ~monthly
+            logger.info("Last rebalance was %d days ago. Skipping (use --force to override).", days_since)
+            # Still update state snapshot
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                account = await get_account(client)
+                positions = await get_positions(client)
+                orders = await get_orders(client)
+                state = build_state(
+                    account, positions, orders,
+                    initial_equity_cents=existing_state.get("initial_equity_cents", 2_500_000),
+                    start_time=existing_state.get("start_time", datetime.now(UTC).isoformat()),
+                )
+                save_state(state)
+            return
+
+    # Score universe
+    logger.info("Scoring universe with full feature pipeline...")
+    scores, quality_data, sector_map = score_universe(model_dir, top_n)
+
+    if not scores:
+        logger.error("No tickers scored. Check data ingestion.")
+        return
+
+    # Build quality-filtered portfolio
+    builder = ValuePortfolioBuilder(
+        ValuePortfolioConfig(
+            n_positions=top_n,
+            min_piotroski_f=5,
+            min_altman_z=2.0,
+            max_sector_pct=0.25,
+        )
+    )
+    portfolio = builder.build(
+        scores=scores,
+        quality_data=quality_data,
+        sector_map=sector_map,
+    )
+
+    target_tickers = set(portfolio.holdings.keys())
+    target_weights = portfolio.holdings
+
+    logger.info("Portfolio: %d holdings (%d excluded quality, %d excluded sector)",
+                len(target_tickers), len(portfolio.excluded_quality),
+                len(portfolio.excluded_sector))
+
+    for i, (ticker, weight) in enumerate(
+        sorted(target_weights.items(), key=lambda x: portfolio.scores.get(x[0], 0), reverse=True), 1
+    ):
+        logger.info("  %2d. %s (score=%.3f, weight=%.1f%%)",
+                     i, ticker, portfolio.scores.get(ticker, 0), weight * 100)
 
     async with httpx.AsyncClient(timeout=30.0) as client:
         # Get account
@@ -171,45 +502,160 @@ async def rebalance(
                 p["market_value"], p["unrealized_pl"],
             )
 
-        # Compute target allocation (equal weight)
-        target_weight = 1.0 / top_n
-        target_value_per_stock = portfolio_value * target_weight
-
         # Sells: close positions not in target
-        to_sell = current_tickers - target_tickers
+        to_close = current_tickers - target_tickers
         # Buys: new positions to open
         to_buy = target_tickers - current_tickers
+        # Hold: check for drift
+        to_hold = current_tickers & target_tickers
 
-        logger.info("Rebalance: sell %d, buy %d, hold %d",
-                     len(to_sell), len(to_buy),
-                     len(current_tickers & target_tickers))
+        # Check held positions for drift (rebalance if >15% off target)
+        to_rebalance: dict[str, float] = {}  # ticker -> target_value
+        rebalance_threshold = 0.15
+        for ticker in to_hold:
+            target_value = portfolio_value * target_weights.get(ticker, 0)
+            current_value = current_values.get(ticker, 0)
+            if current_value > 0:
+                drift = abs(current_value - target_value) / current_value
+                if drift > rebalance_threshold:
+                    to_rebalance[ticker] = target_value
+
+        logger.info("Rebalance plan: close %d, buy %d, hold %d, rebalance %d",
+                     len(to_close), len(to_buy), len(to_hold) - len(to_rebalance),
+                     len(to_rebalance))
 
         if dry_run:
-            logger.info("[DRY RUN] Would sell: %s", sorted(to_sell))
+            logger.info("[DRY RUN] Would close: %s", sorted(to_close))
             logger.info("[DRY RUN] Would buy: %s", sorted(to_buy))
             for t in sorted(to_buy):
-                logger.info("[DRY RUN]   %s: $%.2f", t, target_value_per_stock)
+                target_val = portfolio_value * target_weights.get(t, 0)
+                logger.info("[DRY RUN]   %s: $%.2f (%.1f%%)", t, target_val,
+                           target_weights.get(t, 0) * 100)
+            if to_rebalance:
+                logger.info("[DRY RUN] Would rebalance: %s", sorted(to_rebalance.keys()))
             return
 
-        # Execute sells first (free up cash)
-        for ticker in sorted(to_sell):
-            try:
-                order = await submit_order(client, ticker, current_values[ticker], side="sell")
-                logger.info("SELL %s: order %s", ticker, order.get("id", "?"))
-            except Exception as e:
-                logger.error("SELL %s failed: %s", ticker, e)
-            await asyncio.sleep(0.5)
+        # Build entry price lookup for trade logging
+        entry_prices = {p["symbol"]: p.get("avg_entry_price", "0") for p in positions}
 
-        # Execute buys
-        for ticker in sorted(to_buy):
+        # Execute closes first (free up cash) using DELETE endpoint
+        for ticker in sorted(to_close):
             try:
-                order = await submit_order(client, ticker, target_value_per_stock)
-                logger.info("BUY %s: $%.2f order %s", ticker, target_value_per_stock, order.get("id", "?"))
+                result = await close_position(client, ticker)
+                logger.info("CLOSE %s: order %s", ticker, result.get("id", "?"))
+                log_trade({
+                    "timestamp": datetime.now(UTC).isoformat(),
+                    "action": "close",
+                    "symbol": ticker,
+                    "order_id": result.get("id"),
+                    "market_value": current_values.get(ticker, 0),
+                    "avg_entry_price": entry_prices.get(ticker, "0"),
+                })
+            except Exception as e:
+                logger.error("CLOSE %s failed: %s", ticker, e)
+            await asyncio.sleep(0.3)
+
+        # Wait for closes to settle, then refresh account to get actual cash
+        if to_close:
+            logger.info("Waiting 3s for closes to settle...")
+            await asyncio.sleep(3.0)
+            account = await get_account(client)
+            portfolio_value = float(account["portfolio_value"])
+            logger.info("Post-close account: portfolio=$%.2f cash=$%.2f",
+                       portfolio_value, float(account["cash"]))
+
+        # Execute buys — size from refreshed portfolio_value
+        for ticker in sorted(to_buy):
+            target_value = portfolio_value * target_weights.get(ticker, 0)
+            if target_value < 1.0:
+                logger.warning("Skipping %s: target value $%.2f too small", ticker, target_value)
+                continue
+            try:
+                order = await submit_order(client, ticker, target_value)
+                logger.info("BUY %s: $%.2f order %s", ticker, target_value, order.get("id", "?"))
+                log_trade({
+                    "timestamp": datetime.now(UTC).isoformat(),
+                    "action": "buy",
+                    "symbol": ticker,
+                    "notional": target_value,
+                    "weight": target_weights.get(ticker, 0),
+                    "order_id": order.get("id"),
+                })
             except Exception as e:
                 logger.error("BUY %s failed: %s", ticker, e)
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.3)
 
-        logger.info("Rebalance complete.")
+        # Rebalance drifted positions
+        for ticker, target_value in sorted(to_rebalance.items()):
+            current_value = current_values.get(ticker, 0)
+            diff = target_value - current_value
+            if abs(diff) < 10.0:  # skip tiny adjustments
+                continue
+            side = "buy" if diff > 0 else "sell"
+            amount = abs(diff)
+            try:
+                if side == "sell":
+                    # For sells, use close and re-buy at target
+                    # (simpler than trying notional sell on fractional)
+                    logger.info("REBALANCE %s: drift too large, skipping (would need $%.2f %s)",
+                               ticker, amount, side)
+                else:
+                    order = await submit_order(client, ticker, amount, side="buy")
+                    logger.info("REBALANCE BUY %s: +$%.2f order %s",
+                               ticker, amount, order.get("id", "?"))
+                    log_trade({
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "action": "rebalance_buy",
+                        "symbol": ticker,
+                        "notional": amount,
+                        "order_id": order.get("id"),
+                    })
+            except Exception as e:
+                logger.error("REBALANCE %s failed: %s", ticker, e)
+            await asyncio.sleep(0.3)
+
+        # Wait for orders to fill, then snapshot state
+        logger.info("Waiting 5s for orders to fill...")
+        await asyncio.sleep(5.0)
+
+        # Refresh account and positions after trades
+        account = await get_account(client)
+        positions = await get_positions(client)
+        orders = await get_orders(client)
+
+        # Build and save state for dashboard
+        start_time = existing_state.get("start_time", datetime.now(UTC).isoformat())
+        initial_equity = existing_state.get("initial_equity_cents", 2_500_000)
+        state = build_state(account, positions, orders, initial_equity, start_time)
+        save_state(state)
+
+        logger.info("Rebalance complete. Portfolio: $%.2f (%d positions)",
+                    float(account["portfolio_value"]), len(positions))
+
+
+# ---------------------------------------------------------------------------
+# Snapshot-only mode (update dashboard state without rebalancing)
+# ---------------------------------------------------------------------------
+
+
+async def snapshot_only() -> None:
+    """Just read Alpaca state and write paper_equities_state.json.
+
+    Useful for daily dashboard updates without triggering a rebalance.
+    """
+    existing_state = load_state()
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        account = await get_account(client)
+        positions = await get_positions(client)
+        orders = await get_orders(client)
+        state = build_state(
+            account, positions, orders,
+            initial_equity_cents=existing_state.get("initial_equity_cents", 2_500_000),
+            start_time=existing_state.get("start_time", datetime.now(UTC).isoformat()),
+        )
+        save_state(state)
+        logger.info("Snapshot: portfolio=$%.2f, %d positions",
+                    float(account["portfolio_value"]), len(positions))
 
 
 def main() -> None:
@@ -217,13 +663,25 @@ def main() -> None:
     parser.add_argument("--model", default="models/equities_v7", help="Model directory")
     parser.add_argument("--top", type=int, default=20, help="Number of stocks")
     parser.add_argument("--dry-run", action="store_true", help="Show trades without executing")
+    parser.add_argument("--force", action="store_true", help="Force rebalance (ignore schedule/hours)")
+    parser.add_argument("--snapshot", action="store_true",
+                        help="Only update dashboard state, no rebalancing")
     args = parser.parse_args()
 
-    if not os.environ.get("ALPACA_API_KEY"):
-        print("ALPACA_API_KEY not set")
-        sys.exit(1)
+    for var in ("ALPACA_API_KEY", "ALPACA_API_SECRET"):
+        if not os.environ.get(var):
+            print(f"{var} not set")
+            sys.exit(1)
 
-    asyncio.run(rebalance(model_dir=args.model, top_n=args.top, dry_run=args.dry_run))
+    if args.snapshot:
+        asyncio.run(snapshot_only())
+    else:
+        asyncio.run(rebalance(
+            model_dir=args.model,
+            top_n=args.top,
+            dry_run=args.dry_run,
+            force=args.force,
+        ))
 
 
 if __name__ == "__main__":

@@ -34,17 +34,19 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
 - **TOML config**: Cascade: `/etc/sibyl/config.toml` → `~/.config/sibyl/` → `./sibyl.toml` → explicit path → `SIBYL_CONFIG` env var
 - **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
 
-## Stats (as of 2026-04-11)
-- 655 Python source files + 39 R + 5 SQL + 5 Stan + 169 OCaml (lib+test) + 40 deploy files
-- ~214K LOC src, ~219K LOC tests
-- ~15440 unit tests + 220 integration tests (all passing)
+## Stats (as of 2026-04-14)
+- 713 Python source files + 39 R + 5 SQL + 5 Stan + 174 OCaml (lib+test) + 33 deploy units
+- ~227K LOC src, ~224K LOC tests
+- ~15,669 unit tests + 292 integration tests (all passing)
 - 6 exchanges: Kalshi (live), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR, Public.com (primary brokerage)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v16b (53 features, 84.49% acc, 0.934 AUC), Economics Bayesian v3 (15 features, Rhat 1.004)
-- Equities v2 experimental (175 features, 50.8% acc, 0.516 AUC)
-- Research registry: 301 items across 20 categories (300 implemented, 1 superseded)
-- Deploy: 28 systemd units (21 services + 7 timers), post-receive hook, 3 bootstraps
+- Equities v7 PRODUCTION (97 features, IC=0.139, IR=1.056, LambdaRank 252d)
+- Equities v8c CANDIDATE (102 features, IC=0.112, IR=1.106, residualized target, PBO=0.0)
+- Research registry: 407 items across 22 categories (341 implemented, 65 proposed, 1 superseded)
+- Deploy: 33 systemd units (24 services + 9 timers), post-receive hook, 3 bootstraps
 - Full codebase audit (2026-04-05 to 2026-04-10): 410 bugs found and fixed across 46 commits
+- v8 alpha push (2026-04-12 to 2026-04-13): 17 alpha levers, 6 ablation experiments, recession detector, alpha orthogonalizer, GP rebalancer, PEAD strategy, cost-aware crypto training
 - MCP servers: public (brokerage, 16 tools), expert-panel (Gemini/OpenAI), firecrawl, finnhub, alphavantage, massive
 - OCaml sibyl-dx: pricing/Greeks/vol arb/market making, Deribit+Alpaca+Kalshi+Polymarket exchanges
 - Non-indexed languages (no LSP — use `read_file` directly):

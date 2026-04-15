@@ -245,14 +245,20 @@ class TestOptionsPositionTracker:
         assert len(risky) == 1
 
     def test_roll_candidates_dte(self):
+        from datetime import datetime, timedelta
+
         from sibyl.monitoring.options_position_tracker import (
             OptionsPositionTracker, OptionsPosition,
         )
         tracker = OptionsPositionTracker(bridge=None)
+        # Set expiry 7 days out (within roll_dte=10) and current_price near
+        # entry so profit target doesn't fire before the DTE check.
+        expiry = (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d")
         pos = OptionsPosition(
             symbol="TEST", underlying="TEST", option_type="call",
-            strike=100.0, expiry="2026-04-18", quantity=-1,
+            strike=100.0, expiry=expiry, quantity=-1,
             avg_price_cents=200, strategy="covered_call", opened_at="",
+            current_price_cents=180,  # small profit, below 50% target
         )
         tracker.add_position(pos)
         candidates = tracker.roll_candidates(roll_dte=10)

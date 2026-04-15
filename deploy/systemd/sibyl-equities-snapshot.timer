@@ -1,0 +1,11 @@
+[Unit]
+Description=Sibyl equities daily dashboard snapshot (16:30 UTC = after market close)
+
+[Timer]
+# Daily at 16:30 UTC (after market close at 16:00 ET)
+OnCalendar=Mon..Fri *-*-* 20:30:00
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

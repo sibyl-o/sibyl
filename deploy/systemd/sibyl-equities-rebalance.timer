@@ -1,0 +1,11 @@
+[Unit]
+Description=Sibyl equities monthly rebalance (1st of month, 14:30 UTC = 09:30 EST market open)
+
+[Timer]
+# Run on the 1st of each month at market open
+OnCalendar=*-*-01 14:35:00
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

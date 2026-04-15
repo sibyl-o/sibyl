@@ -247,20 +247,30 @@ async function refreshOverview() {
       }
     }
 
-    // Kill switch from trading endpoint
+    // Kill switch + trade count from trading endpoint
     const tr = await fetch('/api/trading');
     if (tr.ok) {
-      const traders = await tr.json();
-      const traderList = Array.isArray(traders) ? traders : [];
-      const anyKill = traderList.some(t => t.kill_switch_active);
+      const traderList = await tr.json();
+      const traders = Array.isArray(traderList) ? traderList : [];
+      const anyKill = traders.some(t => t.kill_switch_active);
       const ks = document.getElementById('kill-switch');
       ks.textContent = anyKill ? 'ACTIVE' : 'OFF';
       ks.className = `text-2xl font-bold ${anyKill ? 'text-gruvbox-red pulse' : 'text-gruvbox-green'}`;
+      const totalTrades = traders.reduce((s, t) => s + (t.trade_count || 0), 0);
+      document.getElementById('trades-today').textContent = totalTrades;
+      // Update per-domain equity cards from live data
+      for (const t of traders) {
+        const eqCents = t.equity_cents ?? (t.initial_equity_cents + (t.total_pnl_cents ?? 0));
+        const eqDollars = (eqCents / 100).toLocaleString(undefined, {minimumFractionDigits: 0, maximumFractionDigits: 0});
+        if (t.domain === 'equities') {
+          const el = document.getElementById('equity-val');
+          if (el) el.textContent = '$' + eqDollars;
+        } else if (t.domain === 'crypto') {
+          const el = document.getElementById('crypto-val');
+          if (el) el.textContent = '$' + eqDollars;
+        }
+      }
     }
-
-    // Trades count
-    const totalTrades = traders.reduce((s, t) => s + (t.trade_count || 0), 0);
-    document.getElementById('trades-today').textContent = totalTrades;
 
   } catch (e) { console.error('Overview refresh failed:', e); }
 }
@@ -271,25 +281,29 @@ async function refreshTraders() {
     const r = await fetch('/api/trading');
     if (!r.ok) return;
     const d = await r.json();
-    const traders = d.traders || d || [];
+    const traders = Array.isArray(d) ? d : [];
     const tbody = document.getElementById('traders-body');
     if (!traders.length) {
       tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-4 text-center text-gruvbox-muted">No traders running</td></tr>';
       return;
     }
     tbody.innerHTML = traders.map(t => {
-      const eq = (t.equity_cents / 100).toLocaleString(undefined, {minimumFractionDigits: 2});
-      const pnl = t.pnl_pct != null ? t.pnl_pct.toFixed(1) : '0.0';
-      const pnlColor = parseFloat(pnl) >= 0 ? 'text-gruvbox-green' : 'text-gruvbox-red';
+      const eqCents = t.equity_cents ?? (t.initial_equity_cents + (t.total_pnl_cents ?? 0));
+      const eq = (eqCents / 100).toLocaleString(undefined, {minimumFractionDigits: 2});
+      const pnl = t.total_pnl_pct != null ? t.total_pnl_pct : 0;
+      const pnlStr = pnl.toFixed(1);
+      const pnlColor = pnl >= 0 ? 'text-gruvbox-green' : 'text-gruvbox-red';
       const ks = t.kill_switch_active ? '<span class="text-gruvbox-red pulse">●</span>' : '<span class="text-gruvbox-green">●</span>';
+      // win_rate is already a percentage (e.g. 55.0), not a fraction
+      const wr = t.win_rate != null ? t.win_rate.toFixed(0) + '%' : '—';
       return `<tr class="hover:bg-gruvbox-bg2">
         <td class="px-4 py-2 font-medium">${t.label || t.domain || 'unknown'}</td>
         <td class="px-4 py-2 text-right">$${eq}</td>
-        <td class="px-4 py-2 text-right ${pnlColor}">${pnl > 0 ? '+' : ''}${pnl}%</td>
+        <td class="px-4 py-2 text-right ${pnlColor}">${pnl >= 0 ? '+' : ''}${pnlStr}%</td>
         <td class="px-4 py-2 text-right">${t.trade_count || 0}</td>
-        <td class="px-4 py-2 text-right">${t.win_rate != null ? (t.win_rate * 100).toFixed(0) + '%' : '—'}</td>
+        <td class="px-4 py-2 text-right">${wr}</td>
         <td class="px-4 py-2 text-center">${ks}</td>
-        <td class="px-4 py-2 text-gruvbox-dim text-xs">${t.model_id || '—'}</td>
+        <td class="px-4 py-2 text-gruvbox-dim text-xs">${t.model_status || t.version || '—'}</td>
       </tr>`;
     }).join('');
   } catch (e) { console.error('Traders refresh failed:', e); }
@@ -325,7 +339,6 @@ function initChart() {
     },
   });
 
-  areaSeries = chart.addSeries(chart.addAreaSeries ? undefined : null);
   try {
     areaSeries = chart.addAreaSeries({
       lineColor: '#b8bb26',
@@ -343,16 +356,8 @@ function initChart() {
     });
   }
 
-  // Sample data — will be replaced by API data
-  const today = new Date();
-  const data = [];
-  for (let i = 30; i >= 0; i--) {
-    const d = new Date(today);
-    d.setDate(d.getDate() - i);
-    const dateStr = d.toISOString().split('T')[0];
-    data.push({ time: dateStr, value: 25000 + Math.random() * 500 - 250 });
-  }
-  areaSeries.setData(data);
+  // Load real equity curve from API
+  loadEquityCurve();
   chart.timeScale().fitContent();
 
   // Resize handler
@@ -360,6 +365,25 @@ function initChart() {
     chart.applyOptions({ width: container.clientWidth });
   });
   ro.observe(container);
+}
+
+// Load real equity curve data from API
+async function loadEquityCurve() {
+  if (!areaSeries) return;
+  try {
+    const r = await fetch('/api/equities/performance');
+    if (!r.ok) return;
+    const d = await r.json();
+    const curve = d.equity_curve || [];
+    if (curve.length > 0) {
+      areaSeries.setData(curve);
+      chart.timeScale().fitContent();
+    } else {
+      // Fallback: flat line at $25,000 if no data yet
+      const today = new Date().toISOString().split('T')[0];
+      areaSeries.setData([{ time: today, value: 25000 }]);
+    }
+  } catch(e) { console.error('Equity curve load failed:', e); }
 }
 
 // Render model performance panels
@@ -388,7 +412,7 @@ async function refreshModelPerf() {
         <div><span class="text-gruvbox-dim">Features:</span> <b>${cm.n_features||'?'}</b></div>
         <div><span class="text-gruvbox-dim">Trades:</span> <b>${cr.trade_count||0}</b></div>
         <div><span class="text-gruvbox-dim">Kill Switch:</span> ${ks}</div>
-        <div><span class="text-gruvbox-dim">P&L:</span> <b class="${(cr.pnl_pct||0)>=0?'text-gruvbox-green':'text-gruvbox-red'}">${((cr.pnl_pct||0)*100).toFixed(1)}%</b></div>
+        <div><span class="text-gruvbox-dim">P&L:</span> <b class="${(cr.pnl_pct||0)>=0?'text-gruvbox-green':'text-gruvbox-red'}">${(cr.pnl_pct||0).toFixed(1)}%</b></div>
       </div>`;
   } catch(e) {}
 }
@@ -452,7 +476,7 @@ function connectSSE() {
         ks.className = `text-2xl font-bold ${isActive ? 'text-gruvbox-red pulse' : 'text-gruvbox-green'}`;
       }
     });
-    es.onerror = () => { setTimeout(connectSSE, 5000); };
+    es.onerror = () => { es.close(); setTimeout(connectSSE, 5000); };
   } catch(e) { setTimeout(connectSSE, 5000); }
 }
 
@@ -491,7 +515,7 @@ async function refreshIPC() {
     const files = d.files || [];
     const rows = files.map(f => {
       const dot = !f.exists ? '⚫' : f.stale ? '🔴' : '🟢';
-      const age = f.exists ? (f.age_s < 60 ? Math.round(f.age_s)+'s' : Math.round(f.age_s/60)+'m') : 'missing';
+      const age = f.exists ? (f.age_seconds < 60 ? Math.round(f.age_seconds)+'s' : Math.round(f.age_seconds/60)+'m') : 'missing';
       return `<div class="flex justify-between text-xs py-1"><span>${dot} ${f.name}</span><span class="text-gruvbox-dim">${age}</span></div>`;
     }).join('');
     document.getElementById('ipc-content').innerHTML = rows || '<div class="text-xs text-gruvbox-muted">No IPC files</div>';
@@ -532,6 +556,7 @@ connectSSE();
 setInterval(refreshOverview, 30000);
 setInterval(refreshTraders, 30000);
 setInterval(refreshModelPerf, 120000);
+setInterval(loadEquityCurve, 120000);
 setInterval(refreshOpsStatus, 60000);
 setInterval(refreshFreshness, 60000);
 setInterval(refreshRisk, 30000);

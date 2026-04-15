@@ -42,6 +42,8 @@ VALID_CATEGORIES = frozenset(
         "equities",
         "sports",
         "infrastructure",
+        "options",
+        "value_investing",
     }
 )
 VALID_EFFORTS = frozenset({"low", "medium", "medium-high", "high"})

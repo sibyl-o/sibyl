@@ -164,10 +164,12 @@ class TestTrainerV8Config:
 
         cfg = EquitiesTrainerConfig.v8_alpha_preset()
         assert cfg.residualize_target is True
-        assert cfg.rank_normalize is True
-        assert cfg.use_meta_features is True
+        # rank_normalize and use_meta_features off by default per v8 ablation
+        # (rank norm hurts IC, meta-features neutral — enable individually)
+        assert cfg.rank_normalize is False
+        assert cfg.use_meta_features is False
         assert cfg.compute_pbo is True
-        assert cfg.quality_gate_pct == 0.20
+        assert cfg.quality_gate_pct == 0.0  # off by default per preset
         assert cfg.options_nan_threshold == 0.70
         assert cfg.model_type == "lambdarank"
 

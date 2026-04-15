@@ -223,6 +223,8 @@ class DashboardDataReader:
         pnl_history = raw.get("pnl_history", [])
 
         total_pnl_cents = realized + unrealized
+        # equity_cents: use explicit field if present, else derive
+        equity_cents = raw.get("equity_cents", initial + total_pnl_cents)
         win_rate = (winning / trade_count * 100) if trade_count > 0 else 0.0
 
         # Compute risk metrics from equity history
@@ -232,6 +234,7 @@ class DashboardDataReader:
         result: dict[str, Any] = {
             "version": version,
             "initial_equity_cents": initial,
+            "equity_cents": equity_cents,
             "cash_cents": cash,
             "realized_pnl_cents": realized,
             "unrealized_pnl_cents": unrealized,
@@ -322,6 +325,7 @@ class DashboardDataReader:
         result: dict[str, Any] = {
             "version": "dx-edge",
             "initial_equity_cents": initial,
+            "equity_cents": total_equity,
             "cash_cents": raw.get("available_cents", 0),
             "realized_pnl_cents": realized,
             "unrealized_pnl_cents": unrealized,
@@ -599,8 +603,19 @@ class DashboardDataReader:
 
         total_positions = sum(s.get("open_positions", 0) for s in states)
 
+        # Per-domain kill switch list for dashboard rendering
+        kill_switches = [
+            {
+                "domain": s.get("domain", "?"),
+                "label": s.get("label", s.get("version", "?")),
+                "active": bool(s.get("kill_switch_active")),
+            }
+            for s in states
+        ]
+
         return {
             "kill_switch_active": kill_active,
+            "kill_switches": kill_switches,
             "total_open_positions": total_positions,
             "ipc_active": ipc.get("active_files", 0),
             "ipc_stale": ipc.get("stale_files", 0),
@@ -931,7 +946,7 @@ class DashboardDataReader:
         sources: list[dict[str, Any]] = []
         for name, rel_path, threshold_s in _DATA_SOURCES:
             p = self.project_root / rel_path
-            entry: dict[str, Any] = {"name": name, "path": rel_path}
+            entry: dict[str, Any] = {"name": name, "path": rel_path, "threshold_s": threshold_s}
             if p.is_file():
                 age_s = time.time() - p.stat().st_mtime
                 entry["exists"] = True
@@ -1378,6 +1393,22 @@ def create_app(project_root: Path | None = None) -> Any:
                 result["horizon"] = meta.get("target_horizon_days", 252)
         except Exception:
             pass
+        # Include equity curve from paper state
+        try:
+            states = reader.read_paper_states()
+            for s in states:
+                if s.get("domain") == "equities":
+                    result["equity_cents"] = s.get("equity_cents", 0)
+                    result["pnl_pct"] = s.get("total_pnl_pct", 0)
+                    result["positions"] = s.get("open_positions", 0)
+                    result["equity_curve"] = [
+                        {"time": h.get("timestamp", "")[:10], "value": h.get("equity_cents", 0) / 100}
+                        for h in s.get("pnl_history", [])
+                        if h.get("timestamp") and h.get("equity_cents")
+                    ]
+                    break
+        except Exception:
+            pass
         return result
 
     @app.get("/api/crypto/performance")
@@ -1396,7 +1427,7 @@ def create_app(project_root: Path | None = None) -> Any:
             for s in states:
                 if s.get("domain") == "crypto":
                     result["equity_cents"] = s.get("equity_cents", 0)
-                    result["pnl_pct"] = s.get("pnl_pct", 0)
+                    result["pnl_pct"] = s.get("total_pnl_pct", 0)
                     result["kill_switch"] = s.get("kill_switch_active", False)
                     result["trade_count"] = s.get("trade_count", 0)
                     break

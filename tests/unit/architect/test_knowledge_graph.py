@@ -16,9 +16,13 @@ def kg():
 
 @pytest.fixture
 def sample_snapshot():
-    """A snapshot with 3 domains."""
+    """A snapshot with 3 domains.  Use a recent timestamp so time-windowed
+    queries (e.g. domain_trend(days=30)) don't break as real time advances."""
+    from datetime import UTC, datetime, timedelta
+
+    recent = (datetime.now(UTC) - timedelta(days=1)).isoformat()
     return SystemSnapshot(
-        timestamp="2026-03-12T10:00:00+00:00",
+        timestamp=recent,
         domains={
             "crypto": DomainSnapshot(
                 domain="crypto",
