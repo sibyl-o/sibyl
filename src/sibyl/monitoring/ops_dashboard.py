@@ -51,7 +51,7 @@ _DATA_SOURCES: list[tuple[str, str, int]] = [
     ("ETH OHLCV (1h)", "data/crypto/ETH_1h.parquet", 7200),
     ("Fear & Greed", "data/crypto/fear_greed.parquet", 86400),
     ("VIX (FRED)", "data/crypto/macro_VIXCLS.parquet", 86400),
-    ("On-chain (BTC)", "data/crypto/coinmetrics_btc_AdrActCnt.parquet", 86400),
+    ("On-chain (BTC)", "data/crypto/onchain_n-transactions.parquet", 86400),
     # -- Equities core --
     ("Eq Prices", "data/equities/prices/AAPL.parquet", 86400),
     ("Eq Fundamentals", "data/equities/fundamentals/AAPL.parquet", 604800),
