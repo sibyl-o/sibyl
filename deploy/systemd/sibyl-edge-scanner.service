@@ -5,8 +5,6 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=sibyl
-Group=sibyl
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
 ExecStartPre=/usr/bin/mkdir -p /tmp/sibyl-dx
