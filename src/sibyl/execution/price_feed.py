@@ -401,3 +401,66 @@ def model_init_price(registry: DomainRegistry, contract_id: str) -> int:
     except Exception:
         logger.debug("model_init_price fallback for %s", contract_id, exc_info=True)
         return 50
+
+
+# ---------------------------------------------------------------------------
+# Kalshi price feed — real market prices for non-crypto domains
+# ---------------------------------------------------------------------------
+
+
+class CompositePriceFeed:
+    """Combines multiple price feeds (e.g. crypto BS + Kalshi real prices)."""
+
+    def __init__(self, *feeds: Any) -> None:
+        self._feeds = feeds
+
+    async def refresh_assets(self, assets: list[str] | None = None) -> None:
+        for feed in self._feeds:
+            await feed.refresh_assets(assets)
+
+    async def update(self, contract_ids: list[str]) -> None:
+        for feed in self._feeds:
+            await feed.update(contract_ids)
+
+
+class KalshiPriceFeed:
+    """Updates PaperMarketClient prices from real Kalshi market data.
+
+    Unlike PaperPriceFeed (crypto-only, uses BS from spot), this fetches
+    actual last-trade prices from the Kalshi API for any domain (NHL, MLB,
+    weather, economics). This creates realistic paper trading: the full model
+    predicts probability, compares to real market prices, and only trades
+    when edge exceeds the cost threshold.
+    """
+
+    def __init__(
+        self,
+        paper_client: PaperMarketClient,
+        kalshi_client: Any,
+    ) -> None:
+        self._paper = paper_client
+        self._kalshi = kalshi_client
+        self._failures: dict[str, int] = {}
+
+    async def refresh_assets(self, assets: list[str] | None = None) -> None:
+        """No-op — Kalshi contracts don't have underlying assets to refresh."""
+
+    async def update(self, contract_ids: list[str]) -> None:
+        """Fetch real prices from Kalshi and update paper client."""
+        import asyncio
+
+        for contract_id in contract_ids:
+            if self._failures.get(contract_id, 0) >= 3:
+                continue  # skip persistently failing contracts
+            try:
+                md = await self._kalshi.get_market_data(contract_id)
+                price = md.last_price_cents
+                if 1 <= price <= 99:
+                    self._paper.set_price(contract_id, price)
+                    self._failures.pop(contract_id, None)
+            except Exception:
+                self._failures[contract_id] = self._failures.get(contract_id, 0) + 1
+                if self._failures[contract_id] <= 1:
+                    logger.debug("Kalshi price fetch failed for %s", contract_id)
+            # Kalshi rate limit: ~10 req/s
+            await asyncio.sleep(0.12)

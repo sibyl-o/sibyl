@@ -1944,14 +1944,39 @@ def create_live_trader(
         local_balance_cents=bankroll,
     )
 
-    # Paper price feed for crypto
+    # Paper price feeds — crypto uses BS from spot, others use real Kalshi prices
     price_feed = None
-    if paper and crypto_price_service is not None:
-        from sibyl.execution.price_feed import PaperPriceFeed
+    if paper:
         from sibyl.markets.paper_client import PaperMarketClient as _PaperClient
 
         if isinstance(client, _PaperClient):
-            price_feed = PaperPriceFeed(client, crypto_price_service, registry)
+            if crypto_price_service is not None:
+                from sibyl.execution.price_feed import PaperPriceFeed
+
+                price_feed = PaperPriceFeed(client, crypto_price_service, registry)
+
+            # For non-crypto domains, create a KalshiPriceFeed with real market data
+            non_crypto = [d for d in domain_names if d != "crypto"]
+            if non_crypto:
+                try:
+                    from sibyl.exchanges.kalshi.auth import KalshiAuth
+                    from sibyl.exchanges.kalshi.client import KalshiClient
+                    from sibyl.execution.price_feed import KalshiPriceFeed
+
+                    kalshi_scan = KalshiClient(auth=KalshiAuth.from_env(), demo=False)
+                    kalshi_feed = KalshiPriceFeed(client, kalshi_scan)
+                    if price_feed is None:
+                        price_feed = kalshi_feed
+                    else:
+                        # Combine crypto BS feed + Kalshi feed
+                        from sibyl.execution.price_feed import CompositePriceFeed
+
+                        price_feed = CompositePriceFeed(price_feed, kalshi_feed)
+                except Exception:
+                    logger.warning(
+                        "Could not create Kalshi price feed — non-crypto domains will use 50¢ prices",
+                        exc_info=True,
+                    )
 
     # Trader config from [trader] section
     tc = config.trader
