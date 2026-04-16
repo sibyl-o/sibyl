@@ -1401,10 +1401,18 @@ def create_app(project_root: Path | None = None) -> Any:
                     result["equity_cents"] = s.get("equity_cents", 0)
                     result["pnl_pct"] = s.get("total_pnl_pct", 0)
                     result["positions"] = s.get("open_positions", 0)
+                    # Build equity curve — handle both "timestamp" and "ts" keys,
+                    # dedup to last entry per day (LightweightCharts needs unique dates)
+                    by_day: dict[str, float] = {}
+                    for h in s.get("pnl_history", []):
+                        ts = h.get("timestamp") or h.get("ts") or ""
+                        eq = h.get("equity_cents")
+                        if ts and eq:
+                            day = ts[:10]
+                            by_day[day] = eq / 100
                     result["equity_curve"] = [
-                        {"time": h.get("timestamp", "")[:10], "value": h.get("equity_cents", 0) / 100}
-                        for h in s.get("pnl_history", [])
-                        if h.get("timestamp") and h.get("equity_cents")
+                        {"time": day, "value": val}
+                        for day, val in sorted(by_day.items())
                     ]
                     break
         except Exception:
@@ -1470,12 +1478,13 @@ def create_app(project_root: Path | None = None) -> Any:
         """Equities ingestion timer status."""
         result: dict[str, Any] = {}
         try:
-            import subprocess
-            out = subprocess.run(
-                ["systemctl", "--user", "status", "sibyl-ingest-equities.timer"],
-                capture_output=True, text=True, timeout=5,
+            import asyncio as _aio
+            proc = await _aio.create_subprocess_exec(
+                "systemctl", "--user", "status", "sibyl-ingest-equities.timer",
+                stdout=_aio.subprocess.PIPE, stderr=_aio.subprocess.PIPE,
             )
-            for line in out.stdout.split("\n"):
+            stdout, _ = await _aio.wait_for(proc.communicate(), timeout=5)
+            for line in stdout.decode().split("\n"):
                 if "Active:" in line:
                     result["timer_active"] = "active" in line
                 if "Trigger:" in line:
