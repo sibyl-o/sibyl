@@ -469,6 +469,9 @@ class DashboardDataReader:
             "vol_arb_status.json",
             "hedge_weights.json",
             "metrics.json",
+            "portfolio_greeks.json",
+            "options_chain.json",
+            "options_market_data.json",
         ]
         now_utc = datetime.now(UTC)
         entries: list[dict[str, Any]] = []
@@ -1456,6 +1459,24 @@ def create_app(project_root: Path | None = None) -> Any:
         except Exception:
             pass
         return result
+
+    @app.get("/api/portfolio-greeks")
+    async def api_portfolio_greeks(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Portfolio-level Greeks from OCaml DX."""
+        greeks_path = reader.ipc_dir / "portfolio_greeks.json"
+        if greeks_path.is_file():
+            try:
+                data = json.loads(greeks_path.read_text())
+                return data
+            except Exception:
+                pass
+        return {
+            "net_delta": 0.0, "net_gamma": 0.0, "net_vega": 0.0,
+            "net_theta": 0.0, "n_options_positions": 0,
+            "n_equity_positions": 0, "updated_at": None,
+        }
 
     @app.get("/api/options/status")
     async def api_options_status(

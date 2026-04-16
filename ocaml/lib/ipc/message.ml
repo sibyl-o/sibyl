@@ -121,6 +121,18 @@ type options_market_data_queue =
   }
 [@@deriving yojson]
 
+(** Portfolio-level Greeks — OCaml computes, dashboard reads. *)
+type portfolio_greeks_ipc =
+  { net_delta : float
+  ; net_gamma : float
+  ; net_vega : float
+  ; net_theta : float
+  ; n_options_positions : int
+  ; n_equity_positions : int
+  ; updated_at : string
+  }
+[@@deriving yojson]
+
 (** Options chain contract — Python fetches from Alpaca, OCaml reads for strategy evaluation. *)
 type options_chain_contract =
   { occ_symbol : string        (** "AAPL260508P00255000" *)

@@ -324,6 +324,11 @@ let read_vol_arb t =
 
 (* ── Metrics (OCaml writes, Python reads) ─────── *)
 
+let write_portfolio_greeks t (msg : Message.portfolio_greeks_ipc) =
+  let json = Message.yojson_of_portfolio_greeks_ipc msg in
+  let content = Yojson.Safe.pretty_to_string json ^ "\n" in
+  atomic_write ~path:(path_of t "portfolio_greeks.json") ~content
+
 let write_metrics t (msg : Message.metrics_ipc) =
   let json = Message.yojson_of_metrics_ipc msg in
   let content = Yojson.Safe.pretty_to_string json ^ "\n" in
