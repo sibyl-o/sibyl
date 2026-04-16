@@ -533,37 +533,35 @@ let build_trading_context
       in
       (strat, Time_float.Span.of_sec dh2_config.rebalance_interval_s)
     | "options_composite" ->
-      (* Multi-strategy: runs CSP + IC + VRP in sequence, each with independent limits *)
+      (* Full composite: 7 strategies with independent position limits *)
       let bridge = Sibyl_ipc.Bridge.create () in
-      let csp = Sibyl_trading.Csp_strategy.create_strategy
-        ~config:{ Sibyl_trading.Csp_strategy.default_config with max_positions = 3 }
-        ~bridge () in
-      let ic = Sibyl_trading.Iron_condor_strategy.create_strategy
-        ~config:{ Sibyl_trading.Iron_condor_strategy.default_config with max_positions = 2 }
-        ~bridge () in
-      let vrp = Sibyl_trading.Vrp_strategy.create_strategy
-        ~config:{ Sibyl_trading.Vrp_strategy.default_config with max_positions = 2 }
-        ~bridge () in
+      let strategies = [
+        (* Income: theta-positive *)
+        Sibyl_trading.Csp_strategy.create_strategy
+          ~config:{ Sibyl_trading.Csp_strategy.default_config with max_positions = 3 } ~bridge ();
+        Sibyl_trading.Iron_condor_strategy.create_strategy
+          ~config:{ Sibyl_trading.Iron_condor_strategy.default_config with max_positions = 2 } ~bridge ();
+        Sibyl_trading.Vrp_strategy.create_strategy
+          ~config:{ Sibyl_trading.Vrp_strategy.default_config with max_positions = 2 } ~bridge ();
+        Sibyl_trading.Butterfly_strategy.create_strategy
+          ~config:Sibyl_trading.Butterfly_strategy.default_config ~bridge ();
+        Sibyl_trading.Calendar_spread_strategy.create_strategy
+          ~config:Sibyl_trading.Calendar_spread_strategy.default_config ~bridge ();
+        (* Vol: gamma-positive *)
+        Sibyl_trading.Earnings_straddle_strategy.create_strategy
+          ~config:{ Sibyl_trading.Earnings_straddle_strategy.default_config with max_positions = 3 } ~bridge ();
+        Sibyl_trading.Gamma_scalp_strategy.create_strategy
+          ~config:{ Sibyl_trading.Gamma_scalp_strategy.default_config with max_positions = 2 } ~bridge ();
+      ] in
       let strat : Sibyl_trading.Strategy_intf.strategy =
         { name = "options_composite"
         ; on_tick = (fun orderbooks regime ->
-            let s1 = csp.on_tick orderbooks regime in
-            let s2 = ic.on_tick orderbooks regime in
-            let s3 = vrp.on_tick orderbooks regime in
-            s1 @ s2 @ s3)
+            List.concat_map strategies ~f:(fun s -> s.on_tick orderbooks regime))
         ; on_fill = (fun fill ->
-            csp.on_fill fill;
-            ic.on_fill fill;
-            vrp.on_fill fill)
+            List.iter strategies ~f:(fun s -> s.on_fill fill))
         ; portfolio_greeks = (fun () ->
-            let g1 = csp.portfolio_greeks () in
-            let g2 = ic.portfolio_greeks () in
-            let g3 = vrp.portfolio_greeks () in
-            { delta = g1.delta +. g2.delta +. g3.delta
-            ; gamma = g1.gamma +. g2.gamma +. g3.gamma
-            ; theta = g1.theta +. g2.theta +. g3.theta
-            ; vega = g1.vega +. g2.vega +. g3.vega
-            ; rho = 0.0 })
+            List.fold strategies ~init:Sibyl_contract.Greeks.zero ~f:(fun acc s ->
+              Sibyl_contract.Greeks.add acc (s.portfolio_greeks ())))
         ; get_vol_arb_status = None
         }
       in

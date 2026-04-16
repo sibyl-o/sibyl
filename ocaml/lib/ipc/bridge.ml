@@ -373,6 +373,11 @@ let read_options_market_data t =
     ~path:(path_of t "options_market_data.json")
     ~of_yojson:Message.options_market_data_queue_of_yojson
 
+let read_earnings_calendar t =
+  read_json
+    ~path:(path_of t "earnings_calendar.json")
+    ~of_yojson:Message.earnings_calendar_ipc_of_yojson
+
 let read_options_chain t =
   read_json
     ~path:(path_of t "options_chain.json")

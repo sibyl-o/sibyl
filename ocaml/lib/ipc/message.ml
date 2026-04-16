@@ -133,6 +133,23 @@ type portfolio_greeks_ipc =
   }
 [@@deriving yojson]
 
+(** Earnings calendar — Python fetches dates, OCaml reads for entry timing. *)
+type earnings_entry =
+  { ticker : string
+  ; date : string            (** "2026-04-28" *)
+  ; time : string            (** "bmo" or "amc" *)
+  ; eps_estimate : float option
+  ; revenue_estimate : float option
+  }
+[@@deriving yojson]
+
+type earnings_calendar_ipc =
+  { earnings : earnings_entry list
+  ; n_upcoming : int
+  ; updated_at : string
+  }
+[@@deriving yojson]
+
 (** Options chain contract — Python fetches from Alpaca, OCaml reads for strategy evaluation. *)
 type options_chain_contract =
   { occ_symbol : string        (** "AAPL260508P00255000" *)
