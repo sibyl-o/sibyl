@@ -17,6 +17,9 @@ instruments = ["SPY", "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA"]
 
 [strategy]
 name = "covered_call"
+# NOTE: covered_call requires >= 100 shares per position.
+# Current portfolio has max 43 shares (F). No positions eligible.
+# Strategy will evaluate but generate 0 signals until portfolio is concentrated.
 
 [risk]
 bankroll_cents = 500_000           # $5,000 options bankroll
