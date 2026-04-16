@@ -42,7 +42,7 @@ _FRED_DELAY = 0.5  # 120 req/min
 # Remove entries here once a higher-tier FMP plan is purchased.
 # FMP gated endpoints — cleared for FMP Premium tier.
 # Re-add entries here if downgrading to free tier.
-_FMP_GATED_ENDPOINTS: frozenset[str] = frozenset()
+_FMP_GATED_ENDPOINTS: frozenset[str] = frozenset({"financial_scores"})
 
 # Maximum age (in seconds) for cached data before re-fetching.
 _CACHE_MAX_AGE = 24 * 3600  # 24 hours
