@@ -231,7 +231,7 @@ class TestReadIpcStatus:
     def test_missing_ipc_files(self, reader: DashboardDataReader):
         result = reader.read_ipc_status()
         assert result["active_files"] == 0
-        assert len(result["files"]) == 7  # 7 known files
+        assert len(result["files"]) == 10  # 10 known IPC files
 
     def test_present_ipc_file(self, reader: DashboardDataReader):
         ipc_dir = reader.ipc_dir

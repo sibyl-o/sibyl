@@ -55,12 +55,17 @@ async def fetch_chain_for_ticker(
 
     # Get available contracts
     try:
-        contracts = await client.get_options_chain(
-            ticker,
-            expiration_date_gte=min_expiry,
-            expiration_date_lte=max_expiry,
-            limit=100,
-        )
+        # Fetch puts and calls separately to avoid limit=100 returning only one type
+        contracts = []
+        for opt_type in ("put", "call"):
+            batch = await client.get_options_chain(
+                ticker,
+                expiration_date_gte=min_expiry,
+                expiration_date_lte=max_expiry,
+                option_type=opt_type,
+                limit=50,
+            )
+            contracts.extend(batch)
     except Exception as e:
         logger.warning("Failed to fetch chain for %s: %s", ticker, e)
         return {"underlying": ticker, "contracts": []}
