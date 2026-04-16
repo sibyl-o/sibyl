@@ -180,10 +180,12 @@ let get_orderbook conn inst =
          fun json ->
            let open Yojson.Safe.Util in
            let quote = json |> member "latestQuote" in
-           let bid_p = quote |> member "bp" |> to_float in
-           let ask_p = quote |> member "ap" |> to_float in
-           let bid_s = quote |> member "bs" |> to_int in
-           let ask_s = quote |> member "as" |> to_int in
+           let to_number j = match j with
+             | `Float f -> f | `Int i -> Float.of_int i | _ -> 0.0 in
+           let bid_p = quote |> member "bp" |> to_number in
+           let ask_p = quote |> member "ap" |> to_number in
+           let bid_s = (try quote |> member "bs" |> to_int with _ -> 0) in
+           let ask_s = (try quote |> member "as" |> to_int with _ -> 0) in
            let bid_cents = Float.iround_nearest_exn (bid_p *. 100.0) in
            let ask_cents = Float.iround_nearest_exn (ask_p *. 100.0) in
            Ok { instrument = inst
@@ -196,10 +198,12 @@ let get_orderbook conn inst =
          fun json ->
            let open Yojson.Safe.Util in
            let quote = json |> member "quote" in
-           let bid_p = quote |> member "bp" |> to_float in
-           let ask_p = quote |> member "ap" |> to_float in
-           let bid_s = quote |> member "bs" |> to_int in
-           let ask_s = quote |> member "as" |> to_int in
+           let to_number j = match j with
+             | `Float f -> f | `Int i -> Float.of_int i | _ -> 0.0 in
+           let bid_p = quote |> member "bp" |> to_number in
+           let ask_p = quote |> member "ap" |> to_number in
+           let bid_s = (try quote |> member "bs" |> to_int with _ -> 0) in
+           let ask_s = (try quote |> member "as" |> to_int with _ -> 0) in
            let bid_cents = Float.iround_nearest_exn (bid_p *. 100.0) in
            let ask_cents = Float.iround_nearest_exn (ask_p *. 100.0) in
            Ok { instrument = inst
