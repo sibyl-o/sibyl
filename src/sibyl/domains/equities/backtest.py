@@ -89,16 +89,28 @@ class ValueScorer:
         self._store = EquityDataStore(data_dir)
         self._model_dir = Path(model_dir)
 
-        # Load model
+        # Load model — detect type from metadata
+        import json as _json
+
+        model_type = "xgboost"
+        meta_path = self._model_dir / "metadata.json"
+        if meta_path.exists():
+            model_type = _json.loads(meta_path.read_text()).get("model_type", "xgboost")
+
         try:
             import joblib
 
             self._model = joblib.load(self._model_dir / "model.joblib")
         except Exception:
-            import xgboost as xgb
+            if model_type == "lambdarank":
+                import lightgbm as lgb
 
-            self._model = xgb.XGBRegressor()
-            self._model.load_model(str(self._model_dir / "model.json"))
+                self._model = lgb.Booster(model_file=str(self._model_dir / "model.json"))
+            else:
+                import xgboost as xgb
+
+                self._model = xgb.XGBRegressor()
+                self._model.load_model(str(self._model_dir / "model.json"))
 
         # Load feature names
         with open(self._model_dir / "feature_names.json") as f:
