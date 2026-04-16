@@ -532,6 +532,20 @@ let build_trading_context
           ~config:dh2_strat_config ~positions ~spot_price:0.0
       in
       (strat, Time_float.Span.of_sec dh2_config.rebalance_interval_s)
+    | "covered_call" ->
+      let bridge = Sibyl_ipc.Bridge.create () in
+      let strat =
+        Sibyl_trading.Covered_call_strategy.create_strategy
+          ~config:Sibyl_trading.Covered_call_strategy.default_config ~bridge ()
+      in
+      (strat, Time_float.Span.of_sec 60.0)  (* 60s tick — options are slow *)
+    | "csp" | "cash_secured_put" ->
+      let bridge = Sibyl_ipc.Bridge.create () in
+      let strat =
+        Sibyl_trading.Csp_strategy.create_strategy
+          ~config:Sibyl_trading.Csp_strategy.default_config ~bridge ()
+      in
+      (strat, Time_float.Span.of_sec 60.0)
     | "edge_harvester" ->
       let eh_config =
         Option.value config.strategy.edge_harvester

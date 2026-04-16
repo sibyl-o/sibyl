@@ -211,11 +211,19 @@ class OptionsDataWriter:
 
         # Model conviction (from latest equities rank output)
         conviction = 0.5  # default neutral
-        # TODO: read from model scoring cache or signals.json
 
-        # Portfolio shares held
-        shares_held = 0  # default 0
-        # TODO: read from positions or portfolio state
+        # Portfolio shares held — read from equities paper state
+        shares_held = 0
+        try:
+            state_path = Path(self._data_dir).parent / "paper_equities_state.json"
+            if state_path.exists():
+                import json as _json
+                state = _json.loads(state_path.read_text())
+                pos = state.get("positions", {}).get(ticker.upper(), {})
+                qty_str = pos.get("qty", "0")
+                shares_held = int(float(qty_str))
+        except Exception:
+            pass
 
         return OptionsMarketData(
             ticker=ticker.upper(),

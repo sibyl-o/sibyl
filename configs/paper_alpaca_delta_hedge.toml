@@ -1,9 +1,9 @@
 # Sibyl-DX — OCaml paper trading via Alpaca (US equity options)
 # Delta hedge strategy over equity positions with IPC market data feed.
 #
-# NOTE: The 5 options strategies (CC/CSP/IC/VRP/protective put) exist as
-# OCaml modules but are not yet wired into the CLI strategy dispatch.
-# Until that's done, this runs delta_hedge over the instruments below.
+# Covered call strategy: sells OTM calls on held equity positions.
+# Reads portfolio shares from IPC (options_market_data.json) and
+# evaluates IV rank, conviction, premium to decide overlay candidates.
 
 [exchange]
 exchange = "alpaca"
@@ -16,13 +16,7 @@ ipc_dir = "/tmp/sibyl-dx"
 instruments = ["SPY", "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA"]
 
 [strategy]
-name = "delta_hedge"
-
-[delta_hedge]
-hedge_instrument = "SPY"
-hedge_tolerance = 0.10
-rebalance_interval_s = 300.0
-max_hedge_lots = 10
+name = "covered_call"
 
 [risk]
 bankroll_cents = 500_000           # $5,000 options bankroll
