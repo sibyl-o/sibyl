@@ -61,7 +61,7 @@ class VRPHarvestConfig(StrategyConfig):
     # Kelly sizing
     base_kelly: float = 0.10  # Base Kelly fraction (conservative)
     max_kelly: float = 0.25  # Cap on Kelly fraction
-    bankroll_cents: int = 10_000_00  # $10,000 default
+    bankroll_cents: int = 1_000_000  # $10,000 default
 
     # Historical calibration (Item 1.2) — blend historical win rate with percentile
     vrp_historical_win_rate: float = 0.868  # VRP positive 86.8% of the time
