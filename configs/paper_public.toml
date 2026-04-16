@@ -1,0 +1,46 @@
+# Sibyl — Public.com Paper Trading (Options + Equities)
+# Requires: PUBLIC_API_SECRET, PUBLIC_ACCOUNT_ID in /etc/sibyl/env
+#
+# Public.com supports single-contract options (no 100-share minimum!),
+# commission-free equities, and crypto. This unlocks options strategies
+# that Alpaca can't do with fractional portfolios.
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 2_500_000
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.15
+max_consecutive_errors = 10
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+reconciliation_escalation_threshold = 99
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 5
+max_contracts_per_signal = 1
+kelly_fraction_cap = 0.10
+use_meta_labeling = false
+round_trip_cost_cents = 0
+
+[monitoring]
+log_trades = true
+diagnostic_mode = true
+
+[exchanges.public]
+enabled = true
+
+[domains.equities]
+enabled = true
+model_dir = "models/equities_v7"
+data_dir = "data/equities"
+
+[trader]
+mode = "paper"
+domain = "equities"
+exchange = "public"
+poll_interval_seconds = 86400.0
+checkpoint_path = "data/paper_public_state.json"
+reconciliation_escalation_threshold = 99
