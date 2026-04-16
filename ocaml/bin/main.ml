@@ -532,6 +532,42 @@ let build_trading_context
           ~config:dh2_strat_config ~positions ~spot_price:0.0
       in
       (strat, Time_float.Span.of_sec dh2_config.rebalance_interval_s)
+    | "options_composite" ->
+      (* Multi-strategy: runs CSP + IC + VRP in sequence, each with independent limits *)
+      let bridge = Sibyl_ipc.Bridge.create () in
+      let csp = Sibyl_trading.Csp_strategy.create_strategy
+        ~config:{ Sibyl_trading.Csp_strategy.default_config with max_positions = 3 }
+        ~bridge () in
+      let ic = Sibyl_trading.Iron_condor_strategy.create_strategy
+        ~config:{ Sibyl_trading.Iron_condor_strategy.default_config with max_positions = 2 }
+        ~bridge () in
+      let vrp = Sibyl_trading.Vrp_strategy.create_strategy
+        ~config:{ Sibyl_trading.Vrp_strategy.default_config with max_positions = 2 }
+        ~bridge () in
+      let strat : Sibyl_trading.Strategy_intf.strategy =
+        { name = "options_composite"
+        ; on_tick = (fun orderbooks regime ->
+            let s1 = csp.on_tick orderbooks regime in
+            let s2 = ic.on_tick orderbooks regime in
+            let s3 = vrp.on_tick orderbooks regime in
+            s1 @ s2 @ s3)
+        ; on_fill = (fun fill ->
+            csp.on_fill fill;
+            ic.on_fill fill;
+            vrp.on_fill fill)
+        ; portfolio_greeks = (fun () ->
+            let g1 = csp.portfolio_greeks () in
+            let g2 = ic.portfolio_greeks () in
+            let g3 = vrp.portfolio_greeks () in
+            { delta = g1.delta +. g2.delta +. g3.delta
+            ; gamma = g1.gamma +. g2.gamma +. g3.gamma
+            ; theta = g1.theta +. g2.theta +. g3.theta
+            ; vega = g1.vega +. g2.vega +. g3.vega
+            ; rho = 0.0 })
+        ; get_vol_arb_status = None
+        }
+      in
+      (strat, Time_float.Span.of_sec 60.0)
     | "covered_call" ->
       let bridge = Sibyl_ipc.Bridge.create () in
       let strat =

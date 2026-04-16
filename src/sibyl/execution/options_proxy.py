@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 
 from sibyl.ipc.bridge import DXBridge
 from sibyl.ipc.message import OrderRequest, OrderResponse
@@ -56,6 +57,33 @@ class OptionsOrderProxy:
         from sibyl.execution.order_ledger import OrderLedger
 
         self._ledger = OrderLedger()
+        self._trade_log_path = Path("data/options_trades.jsonl")
+
+    def _log_trade(self, req: OrderRequest, resp: OrderResponse) -> None:
+        """Log completed trade with full context for P&L attribution."""
+        import json
+        entry = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "request_id": req.request_id,
+            "strategy": req.strategy,
+            "underlying": req.underlying,
+            "legs": [
+                {"symbol": l.symbol, "side": l.side, "qty": l.quantity,
+                 "limit_price_cents": l.limit_price_cents}
+                for l in req.legs
+            ],
+            "status": resp.status,
+            "fill_price_cents": resp.fill_price_cents,
+            "filled_quantity": resp.filled_quantity,
+            "order_id": resp.order_id,
+            "error": resp.error_message if resp.status == "error" else None,
+        }
+        try:
+            self._trade_log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self._trade_log_path, "a") as f:
+                f.write(json.dumps(entry, default=str) + "\n")
+        except Exception:
+            logger.debug("Trade log write failed", exc_info=True)
 
     async def _ensure_client(self):
         """Lazy-initialize the exchange client."""
@@ -138,6 +166,7 @@ class OptionsOrderProxy:
                         from dataclasses import asdict
 
                         self._ledger.record(request.request_id, asdict(response))
+                        self._log_trade(request, response)
                         self._orders_executed += 1
                         self._daily_order_count += 1
                         # Only clear request after response is written + recorded
