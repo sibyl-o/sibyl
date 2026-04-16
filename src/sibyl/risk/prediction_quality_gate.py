@@ -45,7 +45,8 @@ class PredictionQualityConfig:
     enforce_dead_zone: bool = False
     # Maximum acceptable expert failure ratio before reducing confidence.
     # H8: Default 0.8 means block when >80% of experts fail (was 1.0 = disabled).
-    max_expert_failure_ratio: float = 0.8
+    # 1.0 = disabled. Nucbox lacks DL experts; XGBoost alone is sufficient.
+    max_expert_failure_ratio: float = 1.0
     # Block if model returned should_trade=False
     enforce_should_trade: bool = True
 
