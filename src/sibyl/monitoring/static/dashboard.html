@@ -76,8 +76,8 @@ tailwind.config = {
           </div>
           <div class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg p-4">
             <div class="text-gruvbox-dim text-xs uppercase">Crypto</div>
-            <div class="text-2xl font-bold text-gruvbox-red" id="crypto-val">--</div>
-            <div class="text-sm text-gruvbox-dim" id="crypto-pnl">-1.7%</div>
+            <div class="text-2xl font-bold text-gruvbox-dim" id="crypto-val">--</div>
+            <div class="text-sm" id="crypto-pnl">--</div>
           </div>
           <div class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg p-4">
             <div class="text-gruvbox-dim text-xs uppercase">Trades Today</div>
@@ -162,7 +162,7 @@ tailwind.config = {
     <!-- Data Freshness (expanded to 30+ sources) -->
     <section id="data" class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg">
       <div class="px-4 py-3 border-b border-gruvbox-bg2 flex items-center justify-between">
-        <h2 class="font-bold text-gruvbox-aqua">Data Freshness (40 sources)</h2>
+        <h2 class="font-bold text-gruvbox-aqua">Data Freshness</h2>
         <span class="text-xs text-gruvbox-muted">AAPL as proxy ticker</span>
       </div>
       <div id="freshness-content" class="p-4 max-h-96 overflow-y-auto">
@@ -258,12 +258,18 @@ async function refreshOverview() {
       for (const t of traders) {
         const eqCents = t.equity_cents ?? (t.initial_equity_cents + (t.total_pnl_cents ?? 0));
         const eqDollars = (eqCents / 100).toLocaleString(undefined, {minimumFractionDigits: 0, maximumFractionDigits: 0});
+        const pnlPct = t.total_pnl_pct ?? 0;
+        const pnlColor = pnlPct >= 0 ? 'text-gruvbox-green' : 'text-gruvbox-red';
         if (t.domain === 'equities') {
           const el = document.getElementById('equity-val');
-          if (el) el.textContent = '$' + eqDollars;
+          if (el) { el.textContent = '$' + eqDollars; el.className = `text-2xl font-bold ${pnlColor}`; }
+          const pnlEl = document.getElementById('equity-pnl');
+          if (pnlEl) { pnlEl.textContent = (pnlPct >= 0 ? '+' : '') + pnlPct.toFixed(1) + '%'; pnlEl.className = `text-sm ${pnlColor}`; }
         } else if (t.domain === 'crypto') {
           const el = document.getElementById('crypto-val');
-          if (el) el.textContent = '$' + eqDollars;
+          if (el) { el.textContent = '$' + eqDollars; el.className = `text-2xl font-bold ${pnlColor}`; }
+          const pnlEl = document.getElementById('crypto-pnl');
+          if (pnlEl) { pnlEl.textContent = (pnlPct >= 0 ? '+' : '') + pnlPct.toFixed(1) + '%'; pnlEl.className = `text-sm ${pnlColor}`; }
         }
       }
     }
@@ -303,7 +309,7 @@ async function refreshTraders() {
         <td class="px-4 py-2 text-right">${t.trade_count || 0}</td>
         <td class="px-4 py-2 text-right">${wr}</td>
         <td class="px-4 py-2 text-center">${ks}</td>
-        <td class="px-4 py-2 text-gruvbox-dim text-xs">${t.model_status || t.version || '—'}</td>
+        <td class="px-4 py-2 text-xs ${t.model_status==='production'?'text-gruvbox-green':t.model_status==='deprecated'?'text-gruvbox-red':'text-gruvbox-dim'}">${t.model_status || '—'}</td>
       </tr>`;
     }).join('');
   } catch (e) { console.error('Traders refresh failed:', e); }
@@ -374,7 +380,14 @@ async function loadEquityCurve() {
     const r = await fetch('/api/equities/performance');
     if (!r.ok) return;
     const d = await r.json();
-    const curve = d.equity_curve || [];
+    let curve = d.equity_curve || [];
+    if (curve.length === 1) {
+      // LightweightCharts needs 2+ points — add yesterday at same value
+      const pt = curve[0];
+      const yesterday = new Date(pt.time);
+      yesterday.setDate(yesterday.getDate() - 1);
+      curve = [{ time: yesterday.toISOString().split('T')[0], value: pt.value }, pt];
+    }
     if (curve.length > 0) {
       areaSeries.setData(curve);
       chart.timeScale().fitContent();
