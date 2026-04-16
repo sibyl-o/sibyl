@@ -1416,10 +1416,10 @@ def create_app(project_root: Path | None = None) -> Any:
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         """Crypto model performance + kill switch state."""
-        result: dict[str, Any] = {"model": "crypto_v17"}
+        result: dict[str, Any] = {"model": "crypto_v16b"}
         try:
             import json
-            meta_path = reader.project_root / "models" / "crypto_v17" / "metrics.json"
+            meta_path = reader.project_root / "models" / "crypto_v16b" / "metrics.json"
             if meta_path.exists():
                 result["metrics"] = json.loads(meta_path.read_text())
             # Get crypto paper state
