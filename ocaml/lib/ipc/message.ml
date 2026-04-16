@@ -121,6 +121,39 @@ type options_market_data_queue =
   }
 [@@deriving yojson]
 
+(** Options chain contract — Python fetches from Alpaca, OCaml reads for strategy evaluation. *)
+type options_chain_contract =
+  { occ_symbol : string        (** "AAPL260508P00255000" *)
+  ; underlying : string        (** "AAPL" *)
+  ; strike : float             (** strike price in dollars *)
+  ; expiry : string            (** "2026-05-08" ISO date *)
+  ; contract_type : string     [@key "type"]  (** "call" or "put" *)
+  ; bid : float                (** bid price in dollars *)
+  ; ask : float                (** ask price in dollars *)
+  ; last : float               (** last trade price *)
+  ; volume : int               (** daily volume *)
+  ; oi : int                   (** open interest *)
+  ; iv : float                 (** implied volatility *)
+  ; delta : float              (** BS delta *)
+  ; gamma : float              (** BS gamma *)
+  ; theta : float              (** BS theta (per day) *)
+  ; vega : float               (** BS vega *)
+  }
+[@@deriving yojson]
+
+type options_chain_ticker =
+  { underlying : string
+  ; contracts : options_chain_contract list
+  }
+[@@deriving yojson]
+
+type options_chain_queue =
+  { tickers : options_chain_ticker list
+  ; total_contracts : int
+  ; updated_at : string
+  }
+[@@deriving yojson]
+
 (** Contract edge — Python writes per-contract edges, OCaml reads for execution. *)
 type contract_edge =
   { contract_id : string       (** "KXBTC-260315-T95000" *)

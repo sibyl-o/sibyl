@@ -368,6 +368,11 @@ let read_options_market_data t =
     ~path:(path_of t "options_market_data.json")
     ~of_yojson:Message.options_market_data_queue_of_yojson
 
+let read_options_chain t =
+  read_json
+    ~path:(path_of t "options_chain.json")
+    ~of_yojson:Message.options_chain_queue_of_yojson
+
 (* ── Unix domain socket for push-based leader signals ── *)
 
 (** Connect to the Python wallet monitor's Unix domain socket.

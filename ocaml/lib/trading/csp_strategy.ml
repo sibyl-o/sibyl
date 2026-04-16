@@ -60,13 +60,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let on_tick _orderbooks _regime =
-    let signals =
-      match Sibyl_ipc.Bridge.read_signals bridge with
-      | Ok (Some sq) -> sq.signals
-      | _ -> []
-    in
-
-    (* Read real UW/FMP options market data *)
+    (* Read options market data (UW/FMP signals per ticker) *)
     let market_data : (string, Sibyl_ipc.Message.options_market_data) Hashtbl.t =
       let tbl = Hashtbl.create (module String) ~size:32 in
       (match Sibyl_ipc.Bridge.read_options_market_data bridge with
@@ -77,58 +71,84 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
       tbl
     in
 
+    (* Read live options chain from Alpaca (contracts with greeks) *)
+    let chain_data : (string, Sibyl_ipc.Message.options_chain_contract list) Hashtbl.t =
+      let tbl = Hashtbl.create (module String) ~size:32 in
+      (match Sibyl_ipc.Bridge.read_options_chain bridge with
+       | Ok (Some queue) ->
+         List.iter queue.tickers ~f:(fun ticker_data ->
+           Hashtbl.set tbl ~key:ticker_data.underlying ~data:ticker_data.contracts)
+       | _ -> ());
+      tbl
+    in
+
     let n_active = Hashtbl.length active_csps in
     if n_active >= config.max_positions then []
     else begin
-      List.filter_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
-        if Hashtbl.mem active_csps sig_.instrument then None
-        else begin
-          match Hashtbl.find market_data sig_.instrument with
-          | None -> None  (* no real market data = skip, never fabricate vol *)
-          | Some omd ->
-          (* Gate: conviction, GEX, IV rank *)
-          if Float.(omd.conviction < config.conviction_min) then None
-          else if omd.gex_sign = -1 then None  (* don't sell puts in trending regime *)
-          else if Float.(omd.iv_rank < Float.of_int (config.iv_rank_min |> Float.to_int)) then None
+      (* Scan all tickers with market data — no ML signals needed *)
+      let candidates =
+        Hashtbl.fold market_data ~init:[] ~f:(fun ~key:ticker ~data:omd acc ->
+          if Hashtbl.mem active_csps ticker then acc  (* already have CSP on this *)
+          else if omd.gex_sign = -1 then acc  (* don't sell puts in trending regime *)
+          else if Float.(omd.iv_rank < config.iv_rank_min) then acc
           else begin
             let spot = Float.of_int omd.spot_price_cents /. 100.0 in
-            if Float.(spot <= 0.0) then None
+            if Float.(spot <= 0.0) then acc
             else begin
-            let sigma = omd.iv_30d in
-          let tau = Float.of_int config.target_dte_days /. 365.0 in
-          let strike = compute_put_strike ~spot ~sigma ~tau
-            ~delta_target:config.delta_target in
-
-          let bs_params = Sibyl_pricing.Black_scholes.{
-            spot; strike; tte = tau; vol = sigma; rate = 0.05;
-            option_type = Put
-          } in
-          let premium_cents = match Sibyl_pricing.Black_scholes.price bs_params with
-            | Ok px -> Float.to_int (px *. 100.0)
-            | Error _ -> 0
-          in
-
-          if premium_cents < config.min_premium_cents then None
-          else begin
-            let (_expiry_str, expiry_date) = Covered_call_strategy.target_expiry_date
-              ~dte_days:config.target_dte_days in
-            Some Strategy_intf.{
-              instrument = Option {
-                underlying = sig_.instrument;
-                strike_cents = int_of_float (strike *. 100.0); expiry = expiry_date;
-                option_type = Put; style = American; multiplier = 100;
-                exchange = Alpaca;
-              };
-              side = Sell;
-              price_cents = premium_cents;
-              quantity = 1;
-              reason = sprintf "CSP: %s 1@%.0f conv=%.2f prem=%dc"
-                sig_.instrument strike sig_.confidence premium_cents;
-            }
+              (* Find the best put from the live chain *)
+              match Hashtbl.find chain_data ticker with
+              | None -> acc  (* no chain data = skip *)
+              | Some contracts ->
+                (* Filter: OTM puts with delta in target range *)
+                let puts = List.filter contracts ~f:(fun c ->
+                  String.equal c.contract_type "put"
+                  && Float.(c.delta < -0.15 && c.delta > -0.40)
+                  && Float.(c.bid > 0.30)
+                ) in
+                (* Sort by closeness to target delta (-0.25) *)
+                let sorted = List.sort puts ~compare:(fun a b ->
+                  Float.compare
+                    (Float.abs (a.delta +. config.delta_target))
+                    (Float.abs (b.delta +. config.delta_target))
+                ) in
+                match sorted with
+                | [] -> acc
+                | best :: _ ->
+                  let premium_cents = Float.to_int (best.bid *. 100.0) in
+                  if premium_cents < config.min_premium_cents then acc
+                  else begin
+                    let expiry_date = Date.of_string best.expiry in
+                    let sig_ = Strategy_intf.{
+                      instrument = Option {
+                        underlying = ticker;
+                        strike_cents = Float.to_int (best.strike *. 100.0);
+                        expiry = expiry_date;
+                        option_type = Put; style = American; multiplier = 100;
+                        exchange = Alpaca;
+                      };
+                      side = Sell;
+                      price_cents = premium_cents;
+                      quantity = 1;
+                      reason = sprintf "CSP: %s %s Δ=%.2f bid=$%.2f IV=%.0f%% IVR=%.0f"
+                        ticker best.occ_symbol best.delta best.bid
+                        (best.iv *. 100.0) omd.iv_rank;
+                    } in
+                    sig_ :: acc
+                  end
+            end
           end
-        end end end
-      )
-      |> fun sigs -> List.take sigs (config.max_positions - n_active)
+        )
+      in
+      (* Sort by IV rank descending (sell highest IV first), take up to limit *)
+      let sorted = List.sort candidates ~compare:(fun a b ->
+        (* Higher IV rank = better candidate *)
+        let iv_a = match Hashtbl.find market_data (match a.instrument with Option o -> o.underlying | _ -> "") with
+          | Some omd -> omd.iv_rank | None -> 0.0 in
+        let iv_b = match Hashtbl.find market_data (match b.instrument with Option o -> o.underlying | _ -> "") with
+          | Some omd -> omd.iv_rank | None -> 0.0 in
+        Float.compare iv_b iv_a
+      ) in
+      List.take sorted (config.max_positions - n_active)
     end
   in
 
