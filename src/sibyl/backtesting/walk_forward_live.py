@@ -248,12 +248,12 @@ def _load_crypto_data(data_dir: str, start_date: str, end_date: str) -> list[dic
         logger.warning("No date column found in parquet data")
         return []
 
-    df[date_col] = pd.to_datetime(df[date_col])
+    df[date_col] = pd.to_datetime(df[date_col], utc=True)
     df = df.sort_values(date_col)
 
     # Filter date range
-    start_dt = pd.Timestamp(start_date)
-    end_dt = pd.Timestamp(end_date)
+    start_dt = pd.Timestamp(start_date, tz="UTC")
+    end_dt = pd.Timestamp(end_date, tz="UTC")
     df = df[(df[date_col] >= start_dt) & (df[date_col] <= end_dt)]
 
     if df.empty:
@@ -386,10 +386,10 @@ def _load_equities_data(data_dir: str, start_date: str, end_date: str) -> list[d
             ticker_col = candidate
             break
 
-    df[date_col] = pd.to_datetime(df[date_col])
+    df[date_col] = pd.to_datetime(df[date_col], utc=True)
     df = df.sort_values(date_col)
-    start_dt = pd.Timestamp(start_date)
-    end_dt = pd.Timestamp(end_date)
+    start_dt = pd.Timestamp(start_date, tz="UTC")
+    end_dt = pd.Timestamp(end_date, tz="UTC")
     df = df[(df[date_col] >= start_dt) & (df[date_col] <= end_dt)]
 
     if df.empty:
