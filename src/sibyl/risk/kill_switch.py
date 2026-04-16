@@ -112,8 +112,10 @@ class KillSwitch:
         self,
         initial_equity_cents: int,
         config: KillSwitchConfig | None = None,
+        on_trigger: Any | None = None,
     ):
         self.config = config or KillSwitchConfig()
+        self._on_trigger = on_trigger  # Optional callback(event: KillSwitchEvent)
 
         # Equity tracking
         self._peak_equity_cents = initial_equity_cents
@@ -519,5 +521,11 @@ class KillSwitch:
             threshold * 100 if threshold < 1 else threshold,
             self._current_equity_cents / 100,
         )
+
+        if self._on_trigger is not None:
+            try:
+                self._on_trigger(event)
+            except Exception:
+                logger.warning("Kill switch on_trigger callback failed", exc_info=True)
 
         return event
