@@ -1,0 +1,23 @@
+[Unit]
+Description=Sibyl Kraken crypto paper trader (BTC/ETH spot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/home/sibyl/sibyl/.env
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run \
+    --paper \
+    --config configs/paper_kraken.toml \
+    --domain crypto \
+    --yes
+Restart=on-failure
+RestartSec=30
+MemoryMax=2G
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-paper-kraken
+
+[Install]
+WantedBy=default.target

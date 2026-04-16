@@ -1,0 +1,48 @@
+# Sibyl — Kraken Paper Trading (Crypto Spot)
+# Requires: KRAKEN_API_KEY, KRAKEN_API_SECRET in /etc/sibyl/env
+#
+# Kraken provides BTC/ETH spot trading with tight spreads.
+# Used alongside Kalshi crypto for cross-exchange price validation
+# and potential arbitrage detection.
+
+paper_mode = true
+
+[risk]
+bankroll_cents = 1_000_000
+max_daily_loss_pct = 0.10
+max_drawdown_pct = 0.15
+max_consecutive_errors = 10
+enforce_feature_health = false
+enforce_kill_switch = true
+enforce_position_limits = true
+reconciliation_escalation_threshold = 99
+
+[strategy.directional]
+enabled = true
+min_edge_cents = 5
+max_contracts_per_signal = 1
+kelly_fraction_cap = 0.10
+use_meta_labeling = false
+round_trip_cost_cents = 4
+
+[monitoring]
+log_trades = true
+diagnostic_mode = true
+
+[exchanges.kraken]
+enabled = true
+
+[domains.crypto]
+enabled = true
+model_dir = "models/crypto_v17"
+data_dir = "data/crypto"
+
+[trader]
+mode = "paper"
+domain = "crypto"
+exchange = "kraken"
+poll_interval_seconds = 30.0
+checkpoint_path = "data/paper_kraken_state.json"
+auto_generate_contracts = false
+contract_ids = ["XBTUSD", "ETHUSD"]
+reconciliation_escalation_threshold = 99
