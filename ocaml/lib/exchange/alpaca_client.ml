@@ -68,7 +68,6 @@ let order_body (ord : order) : Yojson.Safe.t =
     ; "type", `String "limit"
     ; "time_in_force", `String "day"
     ; "limit_price", `String (sprintf "%.2f" (Float.of_int ord.price_cents /. 100.0))
-    ; "asset_class", `String asset_class
     ]
 
 (** Parse Alpaca order status string. *)
@@ -113,7 +112,7 @@ let cancel_order conn order_id =
   else
     let base_url = Alpaca_auth.trading_url conn.credentials in
     let%bind result = Alpaca_rest.delete conn.rest ~base_url
-      (sprintf "/v2/orders:by_client_order_id?client_order_id=%s" order_id) in
+      (sprintf "/v2/orders/%s" order_id) in
     (match result with
      | Error e -> return (Error e)
      | Ok _ -> return (Ok ()))
@@ -184,8 +183,10 @@ let get_orderbook conn inst =
              | `Float f -> f | `Int i -> Float.of_int i | _ -> 0.0 in
            let bid_p = quote |> member "bp" |> to_number in
            let ask_p = quote |> member "ap" |> to_number in
-           let bid_s = (try quote |> member "bs" |> to_int with _ -> 0) in
-           let ask_s = (try quote |> member "as" |> to_int with _ -> 0) in
+           let to_int_safe j = match j with
+             | `Int i -> i | `Float f -> Float.to_int f | _ -> 0 in
+           let bid_s = to_int_safe (quote |> member "bs") in
+           let ask_s = to_int_safe (quote |> member "as") in
            let bid_cents = Float.iround_nearest_exn (bid_p *. 100.0) in
            let ask_cents = Float.iround_nearest_exn (ask_p *. 100.0) in
            Ok { instrument = inst
@@ -202,8 +203,10 @@ let get_orderbook conn inst =
              | `Float f -> f | `Int i -> Float.of_int i | _ -> 0.0 in
            let bid_p = quote |> member "bp" |> to_number in
            let ask_p = quote |> member "ap" |> to_number in
-           let bid_s = (try quote |> member "bs" |> to_int with _ -> 0) in
-           let ask_s = (try quote |> member "as" |> to_int with _ -> 0) in
+           let to_int_safe j = match j with
+             | `Int i -> i | `Float f -> Float.to_int f | _ -> 0 in
+           let bid_s = to_int_safe (quote |> member "bs") in
+           let ask_s = to_int_safe (quote |> member "as") in
            let bid_cents = Float.iround_nearest_exn (bid_p *. 100.0) in
            let ask_cents = Float.iround_nearest_exn (ask_p *. 100.0) in
            Ok { instrument = inst

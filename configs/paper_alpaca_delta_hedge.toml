@@ -22,16 +22,13 @@ name = "covered_call"
 # Strategy will evaluate but generate 0 signals until portfolio is concentrated.
 
 [risk]
-bankroll_cents = 500_000           # $5,000 options bankroll
-max_position_contracts = 10
-max_notional_cents = 500_000       # $5,000 max notional per order
-max_daily_orders = 50
-max_delta = 0.50                   # Portfolio delta limit
-max_gamma = 0.10
-max_vega = 500.0
-
-[execution]
-order_type = "limit"
-limit_offset_cents = 2              # Limit price = mid ± 2¢
-fill_timeout_seconds = 60
-cancel_and_replace = true
+initial_balance_cents = 500000
+max_abs_delta = 0.50
+max_abs_gamma = 0.10
+max_abs_vega = 500.0
+max_concentration = 0.30
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_position_pct = 0.15
+max_exposure_pct = 0.50
