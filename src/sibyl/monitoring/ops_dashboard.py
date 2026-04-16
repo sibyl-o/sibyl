@@ -1382,10 +1382,17 @@ def create_app(project_root: Path | None = None) -> Any:
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         """Equities model performance: IC, top picks, equity curve data."""
-        result: dict[str, Any] = {"model": "equities_v7", "ic": 0.139, "ir": 1.056}
+        # Find production equities model dynamically from registry
+        models = reader.read_model_registry()
+        eq_model = "equities_v7"  # fallback
+        for m in models:
+            if m.get("domain") == "equities" and m.get("status") == "production":
+                eq_model = m.get("model_id", eq_model)
+                break
+        result: dict[str, Any] = {"model": eq_model}
         try:
             import json
-            meta_path = reader.project_root / "models" / "equities_v7" / "metadata.json"
+            meta_path = reader.project_root / "models" / eq_model / "metadata.json"
             if meta_path.exists():
                 meta = json.loads(meta_path.read_text())
                 result["metrics"] = meta.get("metrics", {})
@@ -1424,10 +1431,17 @@ def create_app(project_root: Path | None = None) -> Any:
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         """Crypto model performance + kill switch state."""
-        result: dict[str, Any] = {"model": "crypto_v16b"}
+        # Find production crypto model dynamically from registry
+        models = reader.read_model_registry()
+        cr_model = "crypto_v16b"  # fallback
+        for m in models:
+            if m.get("domain") == "crypto" and m.get("status") == "production":
+                cr_model = m.get("model_id", cr_model)
+                break
+        result: dict[str, Any] = {"model": cr_model}
         try:
             import json
-            meta_path = reader.project_root / "models" / "crypto_v16b" / "metrics.json"
+            meta_path = reader.project_root / "models" / cr_model / "metrics.json"
             if meta_path.exists():
                 result["metrics"] = json.loads(meta_path.read_text())
             # Get crypto paper state

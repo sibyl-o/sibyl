@@ -71,12 +71,12 @@ tailwind.config = {
         <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
           <div class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg p-4">
             <div class="text-gruvbox-dim text-xs uppercase">Equities</div>
-            <div class="text-2xl font-bold text-gruvbox-green" id="equity-val">$25,000</div>
+            <div class="text-2xl font-bold text-gruvbox-green" id="equity-val">--</div>
             <div class="text-sm text-gruvbox-dim" id="equity-pnl">+0.0%</div>
           </div>
           <div class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg p-4">
             <div class="text-gruvbox-dim text-xs uppercase">Crypto</div>
-            <div class="text-2xl font-bold text-gruvbox-red" id="crypto-val">$9,828</div>
+            <div class="text-2xl font-bold text-gruvbox-red" id="crypto-val">--</div>
             <div class="text-sm text-gruvbox-dim" id="crypto-pnl">-1.7%</div>
           </div>
           <div class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg p-4">
@@ -130,13 +130,13 @@ tailwind.config = {
     <!-- Model Performance (2-column) -->
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
       <section class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg p-4">
-        <h3 class="font-bold text-gruvbox-aqua text-sm mb-3">Equities v7</h3>
+        <h3 class="font-bold text-gruvbox-aqua text-sm mb-3" id="eq-model-label">Equities</h3>
         <div id="eq-perf">
           <div class="text-gruvbox-muted text-xs">Loading...</div>
         </div>
       </section>
       <section class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg p-4">
-        <h3 class="font-bold text-gruvbox-aqua text-sm mb-3">Crypto v16b</h3>
+        <h3 class="font-bold text-gruvbox-aqua text-sm mb-3" id="cr-model-label">Crypto</h3>
         <div id="crypto-perf">
           <div class="text-gruvbox-muted text-xs">Loading...</div>
         </div>
@@ -375,9 +375,9 @@ async function loadEquityCurve() {
       areaSeries.setData(curve);
       chart.timeScale().fitContent();
     } else {
-      // Fallback: flat line at $25,000 if no data yet
+      // Fallback: empty chart if no data yet
       const today = new Date().toISOString().split('T')[0];
-      areaSeries.setData([{ time: today, value: 25000 }]);
+      areaSeries.setData([{ time: today, value: 0 }]);
     }
   } catch(e) { console.error('Equity curve load failed:', e); }
 }
@@ -389,6 +389,7 @@ async function refreshModelPerf() {
     if (!r1.ok) throw new Error('equities perf ' + r1.status);
     const eq = await r1.json();
     const m = eq.metrics || {};
+    document.getElementById('eq-model-label').textContent = eq.model || 'Equities';
     document.getElementById('eq-perf').innerHTML = `
       <div class="grid grid-cols-2 gap-2 text-xs">
         <div><span class="text-gruvbox-dim">Rank IC:</span> <b class="text-gruvbox-green">${(m.rank_ic||0).toFixed(4)}</b></div>
@@ -404,6 +405,7 @@ async function refreshModelPerf() {
     if (!r2.ok) throw new Error('crypto perf ' + r2.status);
     const cr = await r2.json();
     const cm = cr.metrics || {};
+    document.getElementById('cr-model-label').textContent = cr.model || 'Crypto';
     const ks = cr.kill_switch ? '<span class="text-gruvbox-red pulse">● ACTIVE</span>' : '<span class="text-gruvbox-green">● OFF</span>';
     document.getElementById('crypto-perf').innerHTML = `
       <div class="grid grid-cols-2 gap-2 text-xs">
