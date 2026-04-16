@@ -603,6 +603,13 @@ let build_trading_context
           ~config:Sibyl_trading.Protective_put_strategy.default_config ~bridge ()
       in
       (strat, Time_float.Span.of_sec 60.0)
+    | "gamma_scalp" ->
+      let bridge = Sibyl_ipc.Bridge.create () in
+      let strat =
+        Sibyl_trading.Gamma_scalp_strategy.create_strategy
+          ~config:Sibyl_trading.Gamma_scalp_strategy.default_config ~bridge ()
+      in
+      (strat, Time_float.Span.of_sec 60.0)
     | "edge_harvester" ->
       let eh_config =
         Option.value config.strategy.edge_harvester

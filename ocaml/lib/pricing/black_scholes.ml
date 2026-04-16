@@ -101,6 +101,43 @@ let price_and_greeks params : (result, error) Result.t =
           { Sibyl_contract.Greeks.delta; gamma; theta; vega; rho }
       }
 
+(** Compute second-order Greeks (vanna, volga, charm, speed, color).
+    These describe how first-order Greeks change — essential for managing
+    a professional options book. *)
+let second_order_greeks params =
+  match validate params with
+  | Error _ -> Sibyl_contract.Greeks.second_order_zero
+  | Ok () ->
+    let { spot; strike; tte; vol; rate; option_type = _ } = params in
+    let sqrt_t = Float.sqrt tte in
+    let d1 = (Float.log (spot /. strike) +. ((rate +. 0.5 *. vol *. vol) *. tte)) /. (vol *. sqrt_t) in
+    let d2 = d1 -. (vol *. sqrt_t) in
+    let pdf_d1 = Math_utils.norm_pdf d1 in
+    let df = Float.exp (-. rate *. tte) in
+    let _ = df in
+    (* Vanna = dDelta/dVol = -d2 * pdf(d1) / vol = dVega/dSpot *)
+    let vanna = -. d2 *. pdf_d1 /. vol in
+    (* Volga = dVega/dVol = vega * d1 * d2 / vol *)
+    let vega = spot *. pdf_d1 *. sqrt_t in
+    let volga = vega *. d1 *. d2 /. vol in
+    (* Charm = -dDelta/dTime (per day) *)
+    let charm_annual =
+      -. pdf_d1 *. (2.0 *. rate *. tte -. d2 *. vol *. sqrt_t)
+         /. (2.0 *. tte *. vol *. sqrt_t)
+    in
+    let charm = charm_annual /. 365.0 in
+    (* Speed = dGamma/dSpot *)
+    let gamma = pdf_d1 /. (spot *. vol *. sqrt_t) in
+    let speed = -. gamma /. spot *. (d1 /. (vol *. sqrt_t) +. 1.0) in
+    (* Color = dGamma/dTime (per day) *)
+    let color_annual =
+      -. pdf_d1 /. (2.0 *. spot *. tte *. vol *. sqrt_t)
+         *. (2.0 *. rate *. tte +. 1.0 +. d1 *. (2.0 *. rate *. tte -. d2 *. vol *. sqrt_t)
+                                               /. (vol *. sqrt_t))
+    in
+    let color = color_annual /. 365.0 in
+    Sibyl_contract.Greeks.{ vanna; volga; charm; speed; color }
+
 (** Convenience: price only (discards Greeks). *)
 let price params =
   Result.map (price_and_greeks params) ~f:(fun r -> r.price)

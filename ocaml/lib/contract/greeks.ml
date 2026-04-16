@@ -46,3 +46,15 @@ let to_string t =
     t.theta
     t.vega
     t.rho
+
+(** Second-order Greeks — how first-order Greeks change. *)
+type second_order =
+  { vanna : float   (** dDelta/dVol = dVega/dSpot — cross-gamma between spot and vol *)
+  ; volga : float   (** dVega/dVol — convexity of vega; critical for managing vol-of-vol *)
+  ; charm : float   (** dDelta/dTime — delta bleed; how delta changes as time passes *)
+  ; speed : float   (** dGamma/dSpot — third derivative; curvature of gamma *)
+  ; color : float   (** dGamma/dTime — how gamma changes as time passes *)
+  }
+
+let second_order_zero =
+  { vanna = 0.0; volga = 0.0; charm = 0.0; speed = 0.0; color = 0.0 }
