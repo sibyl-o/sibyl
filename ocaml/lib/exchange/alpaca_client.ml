@@ -52,13 +52,10 @@ let disconnect conn =
 
 (** Build order JSON body for Alpaca's /v2/orders endpoint. *)
 let order_body (ord : order) : Yojson.Safe.t =
-  let symbol, asset_class = match ord.instrument with
-    | Option o ->
-      (Alpaca.occ_symbol_of_option o, "us_option")
-    | Future f when equal_exchange f.exchange Alpaca ->
-      (f.underlying, "us_equity")
-    | _ ->
-      (instrument_to_string ord.instrument, "us_equity")
+  let symbol = match ord.instrument with
+    | Option o -> Alpaca.occ_symbol_of_option o
+    | Future f when equal_exchange f.exchange Alpaca -> f.underlying
+    | _ -> instrument_to_string ord.instrument
   in
   let side_str = match ord.side with Buy -> "buy" | Sell -> "sell" in
   `Assoc
