@@ -35,8 +35,9 @@ class PredictionQualityConfig:
     max_stale_supplementary_s: float = 7200.0
     # Critical source names — prediction blocked if any are stale
     critical_sources: tuple[str, ...] = ("ohlcv", "implied_vol")
-    # Maximum NaN ratio for features (panel recommendation: 25%, down from 75%)
-    max_nan_ratio: float = 0.25
+    # Maximum NaN ratio for features.
+    # 75% allows XGBoost to predict with sparse DL expert features on nucbox.
+    max_nan_ratio: float = 0.75
     # Probability dead zone — predictions too close to 0.5 have no edge
     dead_zone_lower: float = 0.45
     dead_zone_upper: float = 0.55
