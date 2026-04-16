@@ -73,26 +73,36 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
     let n_active = Hashtbl.length active in
     if n_active >= config.max_positions then []
     else begin
-      let signals =
-        match Sibyl_ipc.Bridge.read_signals bridge with
-        | Ok (Some sq) -> sq.signals | _ -> []
+      (* Read options market data for IV rank filtering *)
+      let market_data : (string, Sibyl_ipc.Message.options_market_data) Hashtbl.t =
+        let tbl = Hashtbl.create (module String) ~size:32 in
+        (match Sibyl_ipc.Bridge.read_options_market_data bridge with
+         | Ok (Some queue) ->
+           List.iter queue.tickers ~f:(fun omd ->
+             Hashtbl.set tbl ~key:omd.ticker ~data:omd)
+         | _ -> ());
+        tbl
       in
 
-      (* IC targets neutral conviction — emit 4-leg signals per IC *)
-      List.concat_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
-        if Hashtbl.mem active sig_.instrument then []
+      (* Read live options chain for real contract selection *)
+      let chain_data : (string, Sibyl_ipc.Message.options_chain_contract list) Hashtbl.t =
+        let tbl = Hashtbl.create (module String) ~size:32 in
+        (match Sibyl_ipc.Bridge.read_options_chain bridge with
+         | Ok (Some queue) ->
+           List.iter queue.tickers ~f:(fun td ->
+             Hashtbl.set tbl ~key:td.underlying ~data:td.contracts)
+         | _ -> ());
+        tbl
+      in
+
+      (* Scan all tickers with market data — no ML signals needed *)
+      Hashtbl.fold market_data ~init:[] ~f:(fun ~key:ticker ~data:omd acc ->
+        if Hashtbl.mem active ticker then acc
         else
-          (* Read real market data from IPC *)
-          let omd_opt =
-            match Sibyl_ipc.Bridge.read_options_market_data bridge with
-            | Ok (Some queue) ->
-              List.find queue.tickers ~f:(fun omd ->
-                String.(omd.ticker = sig_.instrument))
-            | _ -> None
-          in
-          match omd_opt with
-          | None -> []  (* no real market data = skip, never fabricate vol *)
-          | Some omd ->
+          match Hashtbl.find chain_data ticker with
+          | None -> acc  (* no chain data *)
+          | Some _contracts ->
+          let omd = omd in
           let spot = Float.of_int omd.spot_price_cents /. 100.0 in
           let sigma = omd.iv_30d in
           let iv_rank = omd.iv_rank in
@@ -125,7 +135,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
             -. (long_put_prem +. long_call_prem) in
           let net_credit_cents = Float.to_int net_credit in
 
-          if net_credit_cents < config.min_credit_cents then []
+          if net_credit_cents < config.min_credit_cents then acc
           else begin
             let (_expiry_str, expiry_date) = Covered_call_strategy.target_expiry_date
               ~dte_days:config.target_dte_days in
@@ -133,24 +143,23 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
             let mk_leg opt_type strike_f side reason_prefix =
               Strategy_intf.{
                 instrument = Option {
-                  underlying = sig_.instrument;
+                  underlying = ticker;
                   strike_cents = int_of_float (strike_f *. 100.0); expiry = expiry_date;
                   option_type = opt_type; style = American; multiplier = 100;
                   exchange = Alpaca;
                 };
                 side;
-                price_cents = net_credit_cents;  (* net credit for the structure *)
+                price_cents = net_credit_cents;
                 quantity = 1;
                 reason = sprintf "IC-%s: %s @%.0f (credit=%dc)"
-                  reason_prefix sig_.instrument strike_f net_credit_cents;
+                  reason_prefix ticker strike_f net_credit_cents;
               }
             in
-            [
-              mk_leg Put sp Sell "SP";    (* short put *)
-              mk_leg Put lp Buy "LP";     (* long put — wing protection *)
-              mk_leg Call sc Sell "SC";    (* short call *)
-              mk_leg Call lc Buy "LC";    (* long call — wing protection *)
-            ]
+            mk_leg Put sp Sell "SP"
+            :: mk_leg Put lp Buy "LP"
+            :: mk_leg Call sc Sell "SC"
+            :: mk_leg Call lc Buy "LC"
+            :: acc
           end
           end
       )

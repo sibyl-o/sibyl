@@ -81,25 +81,19 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
       let n_active = Hashtbl.length active in
       if n_active >= config.max_positions then []
       else begin
-        (* Read signals for VRP candidates — prefer liquid large-caps *)
-        let signals =
-          match Sibyl_ipc.Bridge.read_signals bridge with
-          | Ok (Some sq) -> sq.signals | _ -> []
+        (* Scan all tickers from market data — no ML signals needed *)
+        let all_market_data =
+          match Sibyl_ipc.Bridge.read_options_market_data bridge with
+          | Ok (Some queue) -> queue.tickers | _ -> []
         in
 
         let sizing = vix_sizing_mult vix_level in
         if Float.(sizing <= 0.0) then []
         else begin
-          List.filter_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
-            if Hashtbl.mem active sig_.instrument then None
+          List.filter_map all_market_data ~f:(fun (omd : Sibyl_ipc.Message.options_market_data) ->
+            if Hashtbl.mem active omd.ticker then None
             else begin
-              (* Read real UW data from IPC *)
-              let market_data =
-                match Sibyl_ipc.Bridge.read_options_market_data bridge with
-                | Ok (Some queue) ->
-                  List.find queue.tickers ~f:(fun omd ->
-                    String.(omd.ticker = sig_.instrument))
-                | _ -> None
+              let market_data = Some omd
               in
               let spot, iv, rv = match market_data with
                 | Some omd ->
@@ -138,7 +132,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                     ~dte_days:config.target_dte_days in
                   Some Strategy_intf.{
                     instrument = Option {
-                      underlying = sig_.instrument;
+                      underlying = omd.ticker;
                       strike_cents = int_of_float (strike *. 100.0);
                       expiry = expiry_date;
                       option_type = Put; style = American; multiplier = 100;
@@ -148,7 +142,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                     price_cents = premium_cents;
                     quantity = 1;
                     reason = sprintf "VRP: %s %s VRP=%.1f VIX=%.0f sizing=%.0f%% prem=%dc"
-                      sig_.instrument structure vrp vix_level (sizing *. 100.0) premium_cents;
+                      omd.ticker structure vrp vix_level (sizing *. 100.0) premium_cents;
                   }
                 end
               end end

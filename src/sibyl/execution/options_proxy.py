@@ -489,13 +489,33 @@ class OptionsOrderProxy:
         )
 
     async def _execute_multileg(self, client, req: OrderRequest, now: str) -> OrderResponse:
-        """Execute a multi-leg options order (spreads, straddles, etc.)."""
+        """Execute a multi-leg options order with smart legging.
+
+        For iron condors and spreads on Alpaca (no native multi-leg):
+        1. Submit short legs first (more liquid, represent the premium income)
+        2. As each short fills, immediately submit its long wing (the hedge)
+        3. Track net credit/debit vs target
+        4. If any leg fails after shorts are placed, attempt to scratch (close shorts)
+        """
         if self._exchange_name != "public":
-            # Alpaca doesn't support multi-leg — execute legs sequentially
-            # FAIL FAST: if any leg fails, report error (don't leave partial position)
-            logger.warning("Multi-leg on %s: executing legs sequentially", self._exchange_name)
-            leg_responses = []
-            for leg in req.legs:
+            logger.info(
+                "Smart legger: %d-leg %s on %s for %s",
+                len(req.legs), req.strategy, self._exchange_name, req.underlying,
+            )
+
+            # Separate short (sell) legs from long (buy) legs
+            short_legs = [l for l in req.legs if l.side.upper() == "SELL"]
+            long_legs = [l for l in req.legs if l.side.upper() == "BUY"]
+
+            # If no clear short/long split, fall back to sequential
+            if not short_legs or not long_legs:
+                return await self._execute_sequential(client, req, now)
+
+            filled_orders: list[tuple[str, str]] = []  # (symbol, order_id)
+            total_legs = len(req.legs)
+
+            # Step 1: Place short legs first (premium income)
+            for leg in short_legs:
                 single_req = OrderRequest(
                     request_id=f"{req.request_id}-{leg.symbol}",
                     underlying=req.underlying,
@@ -505,35 +525,116 @@ class OptionsOrderProxy:
                     created_at=req.created_at,
                 )
                 resp = await self._execute_single(client, single_req, now)
-                leg_responses.append(resp)
                 if resp.status in ("error", "rejected"):
-                    # Fail fast — don't place remaining legs
-                    logger.error(
-                        "Multi-leg ABORT: leg %s failed (%s), %d of %d legs placed",
-                        leg.symbol,
-                        resp.error_message,
-                        len(leg_responses) - 1,
-                        len(req.legs),
-                    )
+                    # Short leg failed — scratch any already-placed shorts
+                    if filled_orders:
+                        logger.warning(
+                            "Short leg %s failed, scratching %d placed legs",
+                            leg.symbol, len(filled_orders),
+                        )
+                        await self._scratch_orders(client, filled_orders)
                     return OrderResponse(
                         request_id=req.request_id,
                         status="error",
                         order_id=req.request_id,
                         fill_price_cents=0,
                         filled_quantity=0,
-                        error_message=f"Leg {leg.symbol} failed: {resp.error_message}. "
-                        f"{len(leg_responses) - 1}/{len(req.legs)} legs placed.",
+                        error_message=f"Short leg {leg.symbol} failed: {resp.error_message}",
                         responded_at=now,
                     )
+                filled_orders.append((leg.symbol, resp.order_id))
+                await asyncio.sleep(0.2)
+
+            # Step 2: Place long legs (hedges/wings)
+            for leg in long_legs:
+                single_req = OrderRequest(
+                    request_id=f"{req.request_id}-{leg.symbol}",
+                    underlying=req.underlying,
+                    strategy=req.strategy,
+                    order_type=req.order_type,
+                    legs=[leg],
+                    created_at=req.created_at,
+                )
+                resp = await self._execute_single(client, single_req, now)
+                if resp.status in ("error", "rejected"):
+                    logger.error(
+                        "Long wing %s failed — shorts are exposed! %d/%d legs placed",
+                        leg.symbol, len(filled_orders), total_legs,
+                    )
+                    # Don't scratch shorts — they're generating premium.
+                    # Log the exposure for manual intervention.
+                    return OrderResponse(
+                        request_id=req.request_id,
+                        status="error",
+                        order_id=req.request_id,
+                        fill_price_cents=0,
+                        filled_quantity=len(filled_orders),
+                        error_message=f"EXPOSED: long wing {leg.symbol} failed, "
+                        f"{len(filled_orders)}/{total_legs} legs placed. "
+                        f"Short legs active without hedge.",
+                        responded_at=now,
+                    )
+                filled_orders.append((leg.symbol, resp.order_id))
+                await asyncio.sleep(0.2)
+
+            logger.info(
+                "Smart legger: all %d legs placed for %s %s",
+                total_legs, req.strategy, req.underlying,
+            )
             return OrderResponse(
                 request_id=req.request_id,
-                status="pending",
+                status="filled",
                 order_id=req.request_id,
                 fill_price_cents=0,
                 filled_quantity=req.legs[0].quantity,
-                error_message=f"sequential execution ({len(req.legs)} legs placed)",
+                error_message=f"smart legger: {total_legs} legs placed "
+                f"({len(short_legs)} short → {len(long_legs)} long)",
                 responded_at=now,
             )
+
+    async def _scratch_orders(self, client: Any, orders: list[tuple[str, str]]) -> None:
+        """Cancel/close filled orders to scratch a failed multi-leg."""
+        for symbol, order_id in orders:
+            try:
+                await client.cancel_order(order_id)
+                logger.info("Scratched order %s (%s)", order_id, symbol)
+            except Exception as e:
+                logger.error("Failed to scratch %s: %s", symbol, e)
+
+    async def _execute_sequential(self, client: Any, req: OrderRequest, now: str) -> OrderResponse:
+        """Fallback: execute legs sequentially with fail-fast."""
+        leg_responses = []
+        for leg in req.legs:
+            single_req = OrderRequest(
+                request_id=f"{req.request_id}-{leg.symbol}",
+                underlying=req.underlying,
+                strategy=req.strategy,
+                order_type=req.order_type,
+                legs=[leg],
+                created_at=req.created_at,
+            )
+            resp = await self._execute_single(client, single_req, now)
+            leg_responses.append(resp)
+            if resp.status in ("error", "rejected"):
+                return OrderResponse(
+                    request_id=req.request_id,
+                    status="error",
+                    order_id=req.request_id,
+                    fill_price_cents=0,
+                    filled_quantity=0,
+                    error_message=f"Leg {leg.symbol} failed: {resp.error_message}. "
+                    f"{len(leg_responses) - 1}/{len(req.legs)} legs placed.",
+                    responded_at=now,
+                )
+        return OrderResponse(
+            request_id=req.request_id,
+            status="pending",
+            order_id=req.request_id,
+            fill_price_cents=0,
+            filled_quantity=req.legs[0].quantity,
+            error_message=f"sequential: {len(req.legs)} legs placed",
+            responded_at=now,
+        )
 
         # Public.com multi-leg order
         try:

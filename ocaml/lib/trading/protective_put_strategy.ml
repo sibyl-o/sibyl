@@ -49,26 +49,17 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
     let n_active = Hashtbl.length active in
     if n_active >= config.max_positions then []
     else begin
-      let signals =
-        match Sibyl_ipc.Bridge.read_signals bridge with
-        | Ok (Some sq) -> sq.signals | _ -> []
+      (* Read all market data — scan for hedge candidates *)
+      let all_market_data =
+        match Sibyl_ipc.Bridge.read_options_market_data bridge with
+        | Ok (Some queue) -> queue.tickers | _ -> []
       in
 
-      (* Read real UW/FMP data from IPC *)
-      let market_data : (string, Sibyl_ipc.Message.options_market_data) Hashtbl.t =
-        let tbl = Hashtbl.create (module String) ~size:32 in
-        (match Sibyl_ipc.Bridge.read_options_market_data bridge with
-         | Ok (Some queue) ->
-           List.iter queue.tickers ~f:(fun omd ->
-             Hashtbl.set tbl ~key:omd.ticker ~data:omd)
-         | _ -> ());
-        tbl
-      in
-
-      List.filter_map signals ~f:(fun (sig_ : Sibyl_ipc.Message.ml_signal) ->
-        if Hashtbl.mem active sig_.instrument then None
+      List.filter_map all_market_data ~f:(fun (omd : Sibyl_ipc.Message.options_market_data) ->
+        let ticker = omd.ticker in
+        if Hashtbl.mem active ticker then None
         else begin
-          let omd_opt = Hashtbl.find market_data sig_.instrument in
+          let omd_opt = Some omd in
           (* Gate on GEX sign from real data (not HMM direction) *)
           let gex_negative = match omd_opt with
             | Some omd -> omd.gex_sign = -1  (* dealer short gamma *)
@@ -108,7 +99,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                 ~dte_days:config.target_dte_days in
               Some Strategy_intf.{
                 instrument = Option {
-                  underlying = sig_.instrument;
+                  underlying = ticker;
                   strike_cents = int_of_float (strike *. 100.0); expiry = expiry_date;
                   option_type = Put; style = American; multiplier = 100;
                   exchange = Alpaca;
@@ -117,7 +108,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                 price_cents = premium_cents;
                 quantity = 1;
                 reason = sprintf "PROTECT: %s 1@%.0f prem=%dc regime=bear"
-                  sig_.instrument strike premium_cents;
+                  ticker strike premium_cents;
               }
             end
           end end end
