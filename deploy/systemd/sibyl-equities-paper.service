@@ -7,11 +7,9 @@ Before=sibyl-dx-live.service sibyl-dx-paper.service
 [Service]
 Type=notify
 NotifyAccess=main
-User=sibyl
-Group=sibyl
 EnvironmentFile=/etc/sibyl/env
-WorkingDirectory=/opt/sibyl/current
-ExecStart=/opt/sibyl/current/.venv/bin/sibyl run \
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run \
     --paper \
     --config /etc/sibyl/paper-equities-alpaca.toml \
     --domain equities \
@@ -29,8 +27,8 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/opt/sibyl/shared/logs /opt/sibyl/shared/data /opt/sibyl/shared/models
-ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data /home/sibyl/sibyl/models
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-equities-paper

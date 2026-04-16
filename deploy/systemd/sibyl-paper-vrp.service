@@ -5,11 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=sibyl
-Group=sibyl
 EnvironmentFile=/etc/sibyl/env
-WorkingDirectory=/opt/sibyl/current
-ExecStart=/opt/sibyl/current/.venv/bin/python \
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python \
     scripts/paper_vrp.py \
     --config /etc/sibyl/paper_vrp.toml
 TimeoutStopSec=15
@@ -24,8 +22,8 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/opt/sibyl/shared/logs /opt/sibyl/shared/data
-ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-paper-vrp

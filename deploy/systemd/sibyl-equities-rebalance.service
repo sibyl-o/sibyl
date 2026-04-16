@@ -5,12 +5,10 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=sibyl
-Group=sibyl
 EnvironmentFile=/etc/sibyl/env
-WorkingDirectory=/opt/sibyl/current
-ExecStart=/opt/sibyl/current/.venv/bin/python scripts/paper_equities.py \
-    --model /opt/sibyl/shared/models/equities_v7 \
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/paper_equities.py \
+    --model /home/sibyl/sibyl/models/equities_v7 \
     --top 20
 TimeoutStartSec=1800
 MemoryMax=4G
@@ -18,8 +16,8 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/opt/sibyl/shared/logs /opt/sibyl/shared/data /opt/sibyl/current/data
-ReadOnlyPaths=/etc/sibyl /opt/sibyl/current /opt/sibyl/shared/models
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data /home/sibyl/sibyl/data
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl /home/sibyl/sibyl/models
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-equities-rebalance

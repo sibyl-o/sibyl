@@ -7,19 +7,17 @@ Conflicts=sibyl-ingest-bulk.service
 
 [Service]
 Type=oneshot
-User=sibyl
-Group=sibyl
 EnvironmentFile=/etc/sibyl/env
-WorkingDirectory=/opt/sibyl/current
-ExecStart=/opt/sibyl/current/.venv/bin/sibyl ingest nfl news --backfill
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl ingest nfl news --backfill
 TimeoutStartSec=300
 MemoryMax=512M
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/opt/sibyl/shared/logs
-ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+ReadWritePaths=/home/sibyl/sibyl/logs
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-ingest-news

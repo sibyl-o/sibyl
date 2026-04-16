@@ -5,13 +5,11 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=sibyl
-Group=sibyl
 EnvironmentFile=/etc/sibyl/env
-WorkingDirectory=/opt/sibyl/current/ocaml
+WorkingDirectory=/home/sibyl/sibyl/ocaml
 ExecStartPre=/usr/bin/mkdir -p /tmp/sibyl-dx
-ExecStartPre=/usr/bin/mkdir -p /opt/sibyl/shared/ocaml/data
-ExecStart=/opt/sibyl/current/ocaml/_build/default/bin/main.exe \
+ExecStartPre=/usr/bin/mkdir -p /home/sibyl/sibyl/ocaml/data
+ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
     live \
     -config /etc/sibyl/dx-live.toml \
     -preflight
@@ -27,8 +25,8 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=no
-ReadWritePaths=/tmp/sibyl-dx /opt/sibyl/shared/ocaml/data /opt/sibyl/shared/ocaml/models
-ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+ReadWritePaths=/tmp/sibyl-dx /home/sibyl/sibyl/ocaml/data /home/sibyl/sibyl/ocaml/models
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-dx-live

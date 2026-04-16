@@ -5,12 +5,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=sibyl
-Group=sibyl
 EnvironmentFile=/etc/sibyl/env
-WorkingDirectory=/opt/sibyl/current
+WorkingDirectory=/home/sibyl/sibyl
 ExecStartPre=/usr/bin/mkdir -p /tmp/sibyl-dx
-ExecStart=/opt/sibyl/current/.venv/bin/sibyl copy run \
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl copy run \
     --config /etc/sibyl/paper_copy_trader.toml \
     --ipc-dir /tmp/sibyl-dx
 TimeoutStopSec=30
@@ -25,8 +23,8 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=no
-ReadWritePaths=/tmp/sibyl-dx /opt/sibyl/shared/data
-ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+ReadWritePaths=/tmp/sibyl-dx /home/sibyl/sibyl/data
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-copy-trader

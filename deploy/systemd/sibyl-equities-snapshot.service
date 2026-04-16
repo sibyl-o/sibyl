@@ -4,19 +4,11 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-User=sibyl
-Group=sibyl
+WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
-WorkingDirectory=/opt/sibyl/current
-ExecStart=/opt/sibyl/current/.venv/bin/python scripts/paper_equities.py --snapshot
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/paper_equities.py --snapshot
 TimeoutStartSec=60
 MemoryMax=512M
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-ReadWritePaths=/opt/sibyl/current/data
-ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-equities-snapshot

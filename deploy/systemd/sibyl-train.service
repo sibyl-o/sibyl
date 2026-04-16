@@ -5,11 +5,9 @@ Requires=postgresql.service
 
 [Service]
 Type=oneshot
-User=sibyl
-Group=sibyl
 EnvironmentFile=/etc/sibyl/env
-WorkingDirectory=/opt/sibyl/current
-ExecStart=/opt/sibyl/current/.venv/bin/sibyl train nfl --output /opt/sibyl/shared/models/game_outcome_v2
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl train nfl --output /home/sibyl/sibyl/models/game_outcome_v2
 Nice=10
 IOSchedulingClass=idle
 CPUWeight=50
@@ -19,8 +17,8 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/opt/sibyl/shared/models /opt/sibyl/shared/logs
-ReadOnlyPaths=/etc/sibyl /opt/sibyl/current
+ReadWritePaths=/home/sibyl/sibyl/models /home/sibyl/sibyl/logs
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-train
