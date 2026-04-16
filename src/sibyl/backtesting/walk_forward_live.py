@@ -248,7 +248,8 @@ def _load_crypto_data(data_dir: str, start_date: str, end_date: str) -> list[dic
         logger.warning("No date column found in parquet data")
         return []
 
-    df[date_col] = pd.to_datetime(df[date_col], utc=True)
+    df[date_col] = pd.to_datetime(df[date_col], utc=True, errors="coerce")
+    df = df.dropna(subset=[date_col])
     df = df.sort_values(date_col)
 
     # Filter date range
@@ -386,7 +387,11 @@ def _load_equities_data(data_dir: str, start_date: str, end_date: str) -> list[d
             ticker_col = candidate
             break
 
-    df[date_col] = pd.to_datetime(df[date_col], utc=True)
+    df[date_col] = pd.to_datetime(df[date_col], utc=True, errors="coerce")
+    # Drop rows with NaT dates or NaN prices
+    df = df.dropna(subset=[date_col])
+    if price_col:
+        df = df[pd.to_numeric(df[price_col], errors="coerce").notna()]
     df = df.sort_values(date_col)
     start_dt = pd.Timestamp(start_date, tz="UTC")
     end_dt = pd.Timestamp(end_date, tz="UTC")
@@ -405,7 +410,10 @@ def _load_equities_data(data_dir: str, start_date: str, end_date: str) -> list[d
 
         for _, row in group.iterrows():
             ticker = str(row[ticker_col]) if ticker_col else "SPY"
-            price = float(row[price_col])
+            try:
+                price = float(row[price_col])
+            except (ValueError, TypeError):
+                continue
 
             outcome_yes: bool | None = None
             if i + 1 < len(dates_sorted):
