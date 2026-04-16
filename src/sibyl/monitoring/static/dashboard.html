@@ -385,7 +385,9 @@ async function loadEquityCurve() {
 // Render model performance panels
 async function refreshModelPerf() {
   try {
-    const eq = await (await fetch('/api/equities/performance')).json();
+    const r1 = await fetch('/api/equities/performance');
+    if (!r1.ok) throw new Error('equities perf ' + r1.status);
+    const eq = await r1.json();
     const m = eq.metrics || {};
     document.getElementById('eq-perf').innerHTML = `
       <div class="grid grid-cols-2 gap-2 text-xs">
@@ -396,9 +398,11 @@ async function refreshModelPerf() {
         <div><span class="text-gruvbox-dim">Features:</span> <b>${eq.n_features||'?'}</b></div>
         <div><span class="text-gruvbox-dim">Horizon:</span> <b>${eq.horizon||252}d</b></div>
       </div>`;
-  } catch(e) {}
+  } catch(e) { console.error('Equities perf:', e); }
   try {
-    const cr = await (await fetch('/api/crypto/performance')).json();
+    const r2 = await fetch('/api/crypto/performance');
+    if (!r2.ok) throw new Error('crypto perf ' + r2.status);
+    const cr = await r2.json();
     const cm = cr.metrics || {};
     const ks = cr.kill_switch ? '<span class="text-gruvbox-red pulse">● ACTIVE</span>' : '<span class="text-gruvbox-green">● OFF</span>';
     document.getElementById('crypto-perf').innerHTML = `

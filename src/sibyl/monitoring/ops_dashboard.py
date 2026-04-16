@@ -1407,7 +1407,7 @@ def create_app(project_root: Path | None = None) -> Any:
                     for h in s.get("pnl_history", []):
                         ts = h.get("timestamp") or h.get("ts") or ""
                         eq = h.get("equity_cents")
-                        if ts and eq:
+                        if ts and eq is not None:
                             day = ts[:10]
                             by_day[day] = eq / 100
                     result["equity_curve"] = [

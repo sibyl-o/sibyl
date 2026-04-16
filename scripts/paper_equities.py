@@ -472,6 +472,10 @@ async def rebalance(
     target_tickers = set(portfolio.holdings.keys())
     target_weights = portfolio.holdings
 
+    if not target_tickers:
+        logger.error("ValuePortfolioBuilder returned 0 holdings — aborting to protect positions.")
+        return
+
     logger.info("Portfolio: %d holdings (%d excluded quality, %d excluded sector)",
                 len(target_tickers), len(portfolio.excluded_quality),
                 len(portfolio.excluded_sector))
