@@ -603,6 +603,34 @@ let build_trading_context
           ~config:Sibyl_trading.Protective_put_strategy.default_config ~bridge ()
       in
       (strat, Time_float.Span.of_sec 60.0)
+    | "earnings_straddle" ->
+      let bridge = Sibyl_ipc.Bridge.create () in
+      let strat =
+        Sibyl_trading.Earnings_straddle_strategy.create_strategy
+          ~config:Sibyl_trading.Earnings_straddle_strategy.default_config ~bridge ()
+      in
+      (strat, Time_float.Span.of_sec 300.0)  (* 5 min — earnings are slow *)
+    | "calendar_spread" | "calendar" ->
+      let bridge = Sibyl_ipc.Bridge.create () in
+      let strat =
+        Sibyl_trading.Calendar_spread_strategy.create_strategy
+          ~config:Sibyl_trading.Calendar_spread_strategy.default_config ~bridge ()
+      in
+      (strat, Time_float.Span.of_sec 60.0)
+    | "butterfly" ->
+      let bridge = Sibyl_ipc.Bridge.create () in
+      let strat =
+        Sibyl_trading.Butterfly_strategy.create_strategy
+          ~config:Sibyl_trading.Butterfly_strategy.default_config ~bridge ()
+      in
+      (strat, Time_float.Span.of_sec 60.0)
+    | "dispersion" ->
+      let bridge = Sibyl_ipc.Bridge.create () in
+      let strat =
+        Sibyl_trading.Dispersion_strategy.create_strategy
+          ~config:Sibyl_trading.Dispersion_strategy.default_config ~bridge ()
+      in
+      (strat, Time_float.Span.of_sec 300.0)  (* 5 min — rebalance is slow *)
     | "gamma_scalp" ->
       let bridge = Sibyl_ipc.Bridge.create () in
       let strat =
