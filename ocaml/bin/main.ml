@@ -631,6 +631,20 @@ let build_trading_context
           ~config:Sibyl_trading.Dispersion_strategy.default_config ~bridge ()
       in
       (strat, Time_float.Span.of_sec 300.0)  (* 5 min — rebalance is slow *)
+    | "ratio_spread" | "ratio" ->
+      let bridge = Sibyl_ipc.Bridge.create () in
+      let strat =
+        Sibyl_trading.Ratio_spread_strategy.create_strategy
+          ~config:Sibyl_trading.Ratio_spread_strategy.default_config ~bridge ()
+      in
+      (strat, Time_float.Span.of_sec 60.0)
+    | "collar" ->
+      let bridge = Sibyl_ipc.Bridge.create () in
+      let strat =
+        Sibyl_trading.Collar_strategy.create_strategy
+          ~config:Sibyl_trading.Collar_strategy.default_config ~bridge ()
+      in
+      (strat, Time_float.Span.of_sec 60.0)
     | "gamma_scalp" ->
       let bridge = Sibyl_ipc.Bridge.create () in
       let strat =
