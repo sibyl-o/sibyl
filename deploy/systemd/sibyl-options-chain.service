@@ -1,0 +1,21 @@
+[Unit]
+Description=Sibyl options chain fetcher (Alpaca → IPC for OCaml DX)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/home/sibyl/sibyl/.env
+ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
+ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/options_chain_service.py \
+    --interval 300
+Restart=on-failure
+RestartSec=60
+MemoryMax=512M
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-options-chain
+
+[Install]
+WantedBy=default.target

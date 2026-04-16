@@ -245,6 +245,10 @@ class AlpacaOptionsSnapshot:
     volume: int
     open_interest: int
     implied_volatility: float
+    delta: float = 0.0
+    gamma: float = 0.0
+    theta: float = 0.0
+    vega: float = 0.0
 
     @classmethod
     def from_api(cls, symbol: str, data: dict) -> AlpacaOptionsSnapshot:
@@ -265,4 +269,8 @@ class AlpacaOptionsSnapshot:
             volume=int(data.get("dailyBar", {}).get("v", 0)),
             open_interest=int(data.get("openInterest", 0)),
             implied_volatility=float(greeks.get("impliedVolatility", 0)),
+            delta=float(greeks.get("delta", 0)),
+            gamma=float(greeks.get("gamma", 0)),
+            theta=float(greeks.get("theta", 0)),
+            vega=float(greeks.get("vega", 0)),
         )
