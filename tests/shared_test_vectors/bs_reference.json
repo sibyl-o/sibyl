@@ -1,0 +1,73 @@
+{
+  "description": "Shared BS reference vectors validated by both Python (src/sibyl/pricing/bs.py) and OCaml (ocaml/lib/pricing/black_scholes.ml). Both sides must produce outputs within the declared tolerances of these values. When the BS formula is updated, regenerate via tests/shared_test_vectors/generate.py and update both implementations.",
+  "tolerances": {
+    "price": 0.0001,
+    "delta": 0.00001,
+    "gamma": 0.00001,
+    "theta": 0.001,
+    "vega": 0.00001,
+    "rho": 0.001
+  },
+  "vectors": [
+    {
+      "id": "atm_call_30d",
+      "comment": "ATM call, 30 days to expiry, 30% vol, 5% rate",
+      "inputs": {"spot": 100.0, "strike": 100.0, "tte": 0.0821355236139631, "vol": 0.30, "rate": 0.05, "option_type": "call"},
+      "expected": {"price": 3.630757, "delta": 0.536156, "gamma": 0.046210, "theta": -0.063775, "vega": 0.113864, "rho": 0.041055}
+    },
+    {
+      "id": "atm_put_30d",
+      "comment": "ATM put, 30 days",
+      "inputs": {"spot": 100.0, "strike": 100.0, "tte": 0.0821355236139631, "vol": 0.30, "rate": 0.05, "option_type": "put"},
+      "expected": {"price": 3.220921, "delta": -0.463844, "gamma": 0.046210, "theta": -0.050141, "vega": 0.113864, "rho": -0.040744}
+    },
+    {
+      "id": "otm_call_90d",
+      "comment": "10% OTM call, 90 days",
+      "inputs": {"spot": 100.0, "strike": 110.0, "tte": 0.2464065708418892, "vol": 0.30, "rate": 0.05, "option_type": "call"},
+      "expected": {"price": 2.800775, "delta": 0.314610, "gamma": 0.023842, "theta": -0.033297, "vega": 0.176244, "rho": 0.070621}
+    },
+    {
+      "id": "itm_put_60d",
+      "comment": "10% ITM put, 60 days",
+      "inputs": {"spot": 90.0, "strike": 100.0, "tte": 0.1642710472279262, "vol": 0.40, "rate": 0.05, "option_type": "put"},
+      "expected": {"price": 11.764290, "delta": -0.697828, "gamma": 0.023907, "theta": -0.032206, "vega": 0.127242, "rho": -0.122495}
+    },
+    {
+      "id": "deep_itm_call",
+      "comment": "Deep ITM call — delta near 1",
+      "inputs": {"spot": 150.0, "strike": 100.0, "tte": 0.25, "vol": 0.25, "rate": 0.05, "option_type": "call"},
+      "expected": {"price": 51.243856, "delta": 0.999671, "gamma": 0.000064, "theta": -0.013636, "vega": 0.000905, "rho": 0.246767}
+    },
+    {
+      "id": "deep_otm_put",
+      "comment": "Deep OTM put — delta near 0",
+      "inputs": {"spot": 150.0, "strike": 100.0, "tte": 0.25, "vol": 0.25, "rate": 0.05, "option_type": "put"},
+      "expected": {"price": 0.001636, "delta": -0.000329, "gamma": 0.000064, "theta": -0.000117, "vega": 0.000905, "rho": -0.000128}
+    },
+    {
+      "id": "short_tenor_atm",
+      "comment": "1 week ATM — gamma near peak",
+      "inputs": {"spot": 100.0, "strike": 100.0, "tte": 0.01916495550992471, "vol": 0.50, "rate": 0.05, "option_type": "call"},
+      "expected": {"price": 2.807710, "delta": 0.519322, "gamma": 0.057567, "theta": -0.203738, "vega": 0.055164, "rho": 0.009415}
+    },
+    {
+      "id": "long_tenor_atm",
+      "comment": "1 year ATM — textbook",
+      "inputs": {"spot": 100.0, "strike": 100.0, "tte": 1.0, "vol": 0.20, "rate": 0.05, "option_type": "call"},
+      "expected": {"price": 10.450584, "delta": 0.636831, "gamma": 0.018762, "theta": -0.017561, "vega": 0.375240, "rho": 0.532325}
+    },
+    {
+      "id": "zero_rate",
+      "comment": "0% rate — simplified",
+      "inputs": {"spot": 100.0, "strike": 100.0, "tte": 0.25, "vol": 0.30, "rate": 0.0, "option_type": "call"},
+      "expected": {"price": 5.978529, "delta": 0.529893, "gamma": 0.026521, "theta": -0.032675, "vega": 0.198911, "rho": 0.117527}
+    },
+    {
+      "id": "high_vol",
+      "comment": "100% vol — extreme case",
+      "inputs": {"spot": 100.0, "strike": 100.0, "tte": 0.0821355236139631, "vol": 1.00, "rate": 0.05, "option_type": "call"},
+      "expected": {"price": 11.577124, "delta": 0.562624, "gamma": 0.013748, "theta": -0.194321, "vega": 0.112922, "rho": 0.036703}
+    }
+  ]
+}

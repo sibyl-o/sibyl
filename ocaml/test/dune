@@ -80,7 +80,8 @@
   test_exotic
   test_effects_handler
   test_copy_trader
-  test_greeks_coordinator)
+  test_greeks_coordinator
+  test_bs_vectors)
  (libraries
   alcotest
   core

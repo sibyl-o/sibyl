@@ -88,7 +88,7 @@ let price_and_greeks params : (result, error) Result.t =
       | Call -> common -. (rate *. strike *. df *. nd2)
       | Put -> common +. (rate *. strike *. df *. nnd2)
     in
-    let theta = theta_annual /. 365.0 in
+    let theta = theta_annual /. 365.25 in  (* calendar year, matches Python *)
     let vega = spot *. pdf_d1 *. sqrt_t in
     let rho =
       match option_type with
