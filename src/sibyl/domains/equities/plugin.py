@@ -271,6 +271,15 @@ class EquitiesDomainPlugin(DomainPlugin):
                     "interest_coverage": latest.get("interest_coverage"),
                 }
 
+            # Always seed as_of BEFORE attempting FRED load — so if FRED
+            # fails, downstream PIT filter still has a valid as_of to work with.
+            # For live trading now() is correct; for backtesting the
+            # caller must override via metadata.extra["as_of"].
+            from datetime import UTC
+            from datetime import datetime as _dt
+
+            ctx.setdefault("as_of", _dt.now(UTC))
+
             # FRED DataFrames for XGBoost extractor (dict[str, pd.DataFrame])
             try:
                 from sibyl.domains.shared.macro_provider import MacroDataProvider
@@ -279,13 +288,6 @@ class EquitiesDomainPlugin(DomainPlugin):
                 fred = provider.load()
                 if fred:
                     ctx["macro"] = fred
-                    from datetime import UTC
-                    from datetime import datetime as _dt
-
-                    # C15: as_of should come from caller, not hardcoded to now().
-                    # For live trading now() is correct; for backtesting the
-                    # caller must override via metadata.extra["as_of"].
-                    ctx.setdefault("as_of", _dt.now(UTC))
             except Exception:
                 logger.debug("Failed to load FRED DataFrames", exc_info=True)
 

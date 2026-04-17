@@ -127,10 +127,10 @@ async def submit_order(
 
 
 def is_market_hours() -> bool:
-    """Check if US equity markets are likely open (9:30-16:00 ET, Mon-Fri).
+    """Rough local-clock check: 9:30-16:00 ET, Mon-Fri.
 
-    This is a rough check — doesn't account for holidays.
-    Alpaca will reject orders outside market hours for day orders anyway.
+    Does NOT account for holidays or half-days. For authoritative checks,
+    use `is_market_open_alpaca()` which queries Alpaca's /v2/clock endpoint.
     """
     from zoneinfo import ZoneInfo
 
@@ -140,6 +140,27 @@ def is_market_hours() -> bool:
     market_open = now.replace(hour=9, minute=30, second=0, microsecond=0)
     market_close = now.replace(hour=16, minute=0, second=0, microsecond=0)
     return market_open <= now <= market_close
+
+
+async def is_market_open_alpaca(client: "httpx.AsyncClient") -> bool:
+    """Authoritative market-open check via Alpaca's /v2/clock.
+
+    Accounts for holidays and half-days which the local-clock heuristic misses.
+    Returns True if the exchange is currently open.  Falls back to
+    is_market_hours() if the API is unreachable.
+    """
+    try:
+        resp = await client.get(
+            f"{PAPER_URL}/v2/clock",
+            headers=get_headers(),
+            timeout=10.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return bool(data.get("is_open", False))
+    except Exception as exc:
+        logger.warning("Alpaca /v2/clock unreachable (%s); falling back to local check", exc)
+        return is_market_hours()
 
 
 # ---------------------------------------------------------------------------
@@ -227,8 +248,12 @@ def score_universe(model_dir: str, top_n: int) -> tuple[
         # All signal sources (each returns None if no data)
         # Cache financial_scores to avoid double load (also used for quality data below)
         fs_df = store.load_financial_scores(ticker)
+        # Pass as_of explicitly so extractor's PIT filter engages even in the
+        # live-path. Previously omitted — any stale parquet row could leak in.
+        as_of_utc = datetime.now(UTC)
         try:
             features = extractor.extract(
+                as_of=as_of_utc,
                 prices=prices,
                 fundamentals=fund_dict,
                 fundamentals_history=fund_history,
@@ -435,14 +460,28 @@ async def rebalance(
         ValuePortfolioConfig,
     )
 
-    # Check market hours (unless forced)
-    if not force and not dry_run and not is_market_hours():
-        logger.warning("Market is closed. Use --force to override.")
-        return
+    # Check market hours via Alpaca's authoritative /v2/clock (handles
+    # holidays, half-days). Falls back to local heuristic if API down.
+    if not force and not dry_run:
+        async with httpx.AsyncClient(timeout=30.0) as _clk:
+            open_now = await is_market_open_alpaca(_clk)
+        if not open_now:
+            logger.warning("Market is closed (per Alpaca clock). Use --force to override.")
+            return
 
     # Check if we should rebalance (monthly, unless forced)
     existing_state = load_state()
     last_rebalance = existing_state.get("last_rebalance")
+    # FIRST-RUN GUARD: if no state at all, don't auto-rebalance. Require --force.
+    # Previously first run (last_rebalance=None) bypassed the cooldown and would
+    # execute a full rebalance on any scheduler trigger.
+    if not last_rebalance and not force and not dry_run:
+        logger.warning(
+            "No prior rebalance state found. Refusing to auto-rebalance on "
+            "first run — pass --force to confirm this is intentional and the "
+            "Alpaca paper account equity is properly reconciled."
+        )
+        return
     if last_rebalance and not force and not dry_run:
         last_dt = datetime.fromisoformat(last_rebalance)
         days_since = (datetime.now(UTC) - last_dt).days

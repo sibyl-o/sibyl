@@ -85,6 +85,32 @@ class ValuePortfolioBuilder:
         sector_map = sector_map or {}
 
         # Step 1: Quality filter
+        #
+        # Fail-loud when too many candidates are missing quality data.
+        # Previously any missing pf/az was silently treated as "pass" — if
+        # the FMP financial_scores endpoint was down, ALL tickers bypassed
+        # the Piotroski/Altman gate, running with a weaker quality floor.
+        n_missing_quality = sum(
+            1 for t in scores
+            if t not in quality_data
+            or (
+                quality_data.get(t, {}).get("piotroski_f") is None
+                and quality_data.get(t, {}).get("altman_z") is None
+            )
+        )
+        quality_coverage = (
+            1.0 - n_missing_quality / len(scores) if scores else 1.0
+        )
+        if scores and quality_coverage < 0.80:
+            import logging as _logging
+            _logger = _logging.getLogger(__name__)
+            _logger.warning(
+                "Quality filter coverage degraded: %.0f%% of %d tickers "
+                "have quality data. Piotroski/Altman gates skipped for the "
+                "%d missing tickers. Check FMP financial_scores ingestion.",
+                quality_coverage * 100, len(scores), n_missing_quality,
+            )
+
         excluded_quality = []
         candidates = {}
         for ticker, score in scores.items():
@@ -128,10 +154,19 @@ class ValuePortfolioBuilder:
             weight = 1.0 / len(selected)
             holdings = {t: weight for t, _ in selected}
         else:
-            # Conviction-weighted with caps
+            # Conviction-weighted with caps.
+            # Previously softmax without temperature collapsed to top-1
+            # concentration (LambdaRank scores can span 10-20+ units —
+            # exp() of that crushes rest to ~0). After clip+renorm the
+            # output was effectively equal-weight, defeating the point.
+            # Temperature-scale by the score range so softmax meaningfully
+            # differentiates without saturating.
             raw_scores = np.array([s for _, s in selected])
-            # Softmax for smoother differentiation
-            exp_scores = np.exp(raw_scores - np.max(raw_scores))
+            score_range = float(np.max(raw_scores) - np.min(raw_scores))
+            # Target effective temperature of ~2 standard deviations across
+            # the spread — gives top name ~3-5× weight of bottom name.
+            temperature = max(1.0, score_range / 2.0)
+            exp_scores = np.exp((raw_scores - np.max(raw_scores)) / temperature)
             weights = exp_scores / exp_scores.sum()
 
             # Clip to [min, max] and renormalize

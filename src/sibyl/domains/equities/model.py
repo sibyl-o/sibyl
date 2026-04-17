@@ -403,7 +403,18 @@ class EquitiesPredictionModel(PredictionModel):
             import pandas as pd
             X_df = pd.DataFrame(X, columns=feature_cols)
             raw_score = float(self._classifier.predict(X_df)[0])
-            raw_prob = float(np.clip(raw_score, 0.01, 0.99))
+            # Detect LambdaRank — its scores are unbounded rank values. Clipping
+            # to [0.01, 0.99] collapses rank distribution and destroys cross-
+            # sectional discrimination. Pass raw score through; downstream
+            # consumers (ValuePortfolioBuilder) rank, they don't interpret as
+            # probability. For XGBRegressor which outputs something probability-
+            # like, keep the clip as a safety net.
+            is_lambdarank = "lgb" in type(self._classifier).__module__.lower() \
+                or "lightgbm" in type(self._classifier).__module__.lower()
+            if is_lambdarank:
+                raw_prob = raw_score  # unclipped rank score
+            else:
+                raw_prob = float(np.clip(raw_score, 0.01, 0.99))
 
         # Apply calibration.
         # H12 FIX: For regressors, BetaCalibrator (designed for probabilities)
