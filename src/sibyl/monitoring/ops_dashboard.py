@@ -1464,19 +1464,34 @@ def create_app(project_root: Path | None = None) -> Any:
     async def api_portfolio_greeks(
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
-        """Portfolio-level Greeks from OCaml DX."""
+        """Portfolio-level Greeks from OCaml DX.
+
+        Returns explicit staleness status instead of zero-filling on error —
+        previously a zero-fill looked identical to a genuine flat book.
+        """
+        import time as _time
         greeks_path = reader.ipc_dir / "portfolio_greeks.json"
-        if greeks_path.is_file():
-            try:
-                data = json.loads(greeks_path.read_text())
-                return data
-            except Exception:
-                pass
-        return {
-            "net_delta": 0.0, "net_gamma": 0.0, "net_vega": 0.0,
-            "net_theta": 0.0, "n_options_positions": 0,
-            "n_equity_positions": 0, "updated_at": None,
-        }
+        if not greeks_path.is_file():
+            return {
+                "status": "missing",
+                "net_delta": 0.0, "net_gamma": 0.0, "net_vega": 0.0,
+                "net_theta": 0.0, "n_options_positions": 0,
+                "n_equity_positions": 0, "updated_at": None,
+            }
+        age_s = _time.time() - greeks_path.stat().st_mtime
+        try:
+            data = json.loads(greeks_path.read_text())
+            data["status"] = "stale" if age_s > 120 else "fresh"
+            data["age_s"] = age_s
+            return data
+        except Exception as exc:
+            return {
+                "status": "corrupt",
+                "error": str(exc)[:200],
+                "net_delta": 0.0, "net_gamma": 0.0, "net_vega": 0.0,
+                "net_theta": 0.0, "n_options_positions": 0,
+                "n_equity_positions": 0, "updated_at": None,
+            }
 
     @app.get("/api/options/status")
     async def api_options_status(

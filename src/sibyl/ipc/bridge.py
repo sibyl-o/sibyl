@@ -431,3 +431,76 @@ class DXBridge:
         """Write per-ticker options context for OCaml strategies."""
         self._atomic_write("options_market_data.json", to_json(queue) + "\n")
         logger.debug("wrote options market data for %d tickers", len(queue.tickers))
+
+    # ── Portfolio Greeks (OCaml writes, Python reads) ────────
+
+    def read_portfolio_greeks(self):
+        """Typed reader for portfolio_greeks.json written by OCaml coordinator.
+        Returns None if the file is missing or corrupt."""
+        from sibyl.ipc.message import portfolio_greeks_from_json
+
+        data = self._safe_read_json("portfolio_greeks.json")
+        if data is None:
+            return None
+        try:
+            return portfolio_greeks_from_json(data)
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.warning("portfolio_greeks parse failed: %s", exc)
+            return None
+
+    # ── Earnings calendar (Python writes, OCaml reads) ───────
+
+    def read_earnings_calendar(self):
+        from sibyl.ipc.message import earnings_calendar_from_json
+
+        data = self._safe_read_json("earnings_calendar.json")
+        if data is None:
+            return None
+        try:
+            return earnings_calendar_from_json(data)
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.warning("earnings_calendar parse failed: %s", exc)
+            return None
+
+    # ── Options chain (Python writes, OCaml reads) ───────────
+
+    def read_options_chain(self):
+        from sibyl.ipc.message import options_chain_from_json
+
+        data = self._safe_read_json("options_chain.json")
+        if data is None:
+            return None
+        try:
+            return options_chain_from_json(data)
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.warning("options_chain parse failed: %s", exc)
+            return None
+
+    # ── Leader signals (Python writes, OCaml reads) ──────────
+
+    def read_leader_signals(self):
+        from sibyl.ipc.message import leader_signals_from_json
+
+        data = self._safe_read_json("leader_signals.json")
+        if data is None:
+            return None
+        try:
+            return leader_signals_from_json(data)
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.warning("leader_signals parse failed: %s", exc)
+            return None
+
+    # ── Helper ───────────────────────────────────────────────
+
+    def _safe_read_json(self, filename: str):
+        """Read a JSON file, returning None on missing/corrupt."""
+        import json
+
+        path = self.base_dir / filename
+        if not path.exists():
+            return None
+        try:
+            return json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.debug("IPC read failed for %s: %s", filename, exc)
+            return None

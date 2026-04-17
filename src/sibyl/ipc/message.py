@@ -280,6 +280,100 @@ class OptionsMarketDataQueue:
     updated_at: str
 
 
+# ── Portfolio Greeks (OCaml writes, Python dashboard reads) ──
+
+
+@dataclass(frozen=True, slots=True)
+class PortfolioGreeksIPC:
+    """Book-level Greeks snapshot published by the OCaml coordinator."""
+
+    net_delta: float
+    net_gamma: float
+    net_vega: float
+    net_theta: float
+    n_options_positions: int
+    n_equity_positions: int
+    updated_at: str
+
+
+# ── Earnings calendar (Python writes, OCaml reads) ──────────────
+
+
+@dataclass(frozen=True, slots=True)
+class EarningsEntry:
+    ticker: str
+    date: str            # "2026-04-28"
+    time: str            # "bmo" | "amc"
+    eps_estimate: float | None = None
+    revenue_estimate: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EarningsCalendarIPC:
+    earnings: list[EarningsEntry]
+    n_upcoming: int
+    updated_at: str
+
+
+# ── Options chain (Python writes, OCaml reads) ──────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class OptionsChainContract:
+    """Single option contract snapshot."""
+
+    occ_symbol: str
+    underlying: str
+    strike: float
+    expiry: str          # ISO date "2026-05-08"
+    contract_type: str   # "call" | "put" — JSON key is "type" in OCaml
+    bid: float
+    ask: float
+    last: float
+    volume: int
+    oi: int
+    iv: float
+    delta: float
+    gamma: float
+    theta: float
+    vega: float
+
+
+@dataclass(frozen=True, slots=True)
+class OptionsChainTicker:
+    underlying: str
+    contracts: list[OptionsChainContract]
+
+
+@dataclass(frozen=True, slots=True)
+class OptionsChainQueue:
+    tickers: list[OptionsChainTicker]
+    total_contracts: int
+    updated_at: str
+
+
+# ── Leader signals (Python writes, OCaml reads for copy trader) ──
+
+
+@dataclass(frozen=True, slots=True)
+class LeaderSignal:
+    """Signal from a leader wallet to the copy-trade executor."""
+
+    contract_id: str
+    action: str          # "enter" | "exit"
+    side: str            # "YES" | "NO"
+    leader_id: str
+    leader_score: float
+    conviction: float
+    timestamp: str
+
+
+@dataclass(frozen=True, slots=True)
+class LeaderSignalQueue:
+    signals: list[LeaderSignal]
+    updated_at: str
+
+
 # ── Serialization helpers ─────────────────────────────────────
 
 
@@ -416,3 +510,76 @@ def greeks_response_from_json(data: dict) -> GreeksResponse:
         svi_params=data.get("svi_params"),
         responded_at=data["responded_at"],
     )
+
+
+def portfolio_greeks_from_json(data: dict) -> PortfolioGreeksIPC:
+    """Parse portfolio_greeks_ipc JSON dict written by OCaml coordinator."""
+    return PortfolioGreeksIPC(
+        net_delta=float(data.get("net_delta", 0.0)),
+        net_gamma=float(data.get("net_gamma", 0.0)),
+        net_vega=float(data.get("net_vega", 0.0)),
+        net_theta=float(data.get("net_theta", 0.0)),
+        n_options_positions=int(data.get("n_options_positions", 0)),
+        n_equity_positions=int(data.get("n_equity_positions", 0)),
+        updated_at=data.get("updated_at", ""),
+    )
+
+
+def earnings_calendar_from_json(data: dict) -> EarningsCalendarIPC:
+    """Parse earnings_calendar_ipc JSON dict."""
+    entries = [
+        EarningsEntry(
+            ticker=e["ticker"],
+            date=e["date"],
+            time=e.get("time", ""),
+            eps_estimate=e.get("eps_estimate"),
+            revenue_estimate=e.get("revenue_estimate"),
+        )
+        for e in data.get("earnings", [])
+    ]
+    return EarningsCalendarIPC(
+        earnings=entries,
+        n_upcoming=int(data.get("n_upcoming", len(entries))),
+        updated_at=data.get("updated_at", ""),
+    )
+
+
+def options_chain_from_json(data: dict) -> OptionsChainQueue:
+    """Parse options_chain_queue JSON dict.
+
+    OCaml uses the JSON field 'type' for contract_type — preserve that mapping.
+    """
+    tickers = []
+    for td in data.get("tickers", []):
+        contracts = [
+            OptionsChainContract(
+                occ_symbol=c["occ_symbol"],
+                underlying=c["underlying"],
+                strike=float(c["strike"]),
+                expiry=c["expiry"],
+                contract_type=c.get("type") or c.get("contract_type", ""),
+                bid=float(c.get("bid", 0.0)),
+                ask=float(c.get("ask", 0.0)),
+                last=float(c.get("last", 0.0)),
+                volume=int(c.get("volume", 0)),
+                oi=int(c.get("oi", 0)),
+                iv=float(c.get("iv", 0.0)),
+                delta=float(c.get("delta", 0.0)),
+                gamma=float(c.get("gamma", 0.0)),
+                theta=float(c.get("theta", 0.0)),
+                vega=float(c.get("vega", 0.0)),
+            )
+            for c in td.get("contracts", [])
+        ]
+        tickers.append(OptionsChainTicker(underlying=td["underlying"], contracts=contracts))
+    return OptionsChainQueue(
+        tickers=tickers,
+        total_contracts=int(data.get("total_contracts", sum(len(t.contracts) for t in tickers))),
+        updated_at=data.get("updated_at", ""),
+    )
+
+
+def leader_signals_from_json(data: dict) -> LeaderSignalQueue:
+    """Parse leader_signal_queue JSON dict."""
+    signals = [LeaderSignal(**s) for s in data.get("signals", [])]
+    return LeaderSignalQueue(signals=signals, updated_at=data.get("updated_at", ""))

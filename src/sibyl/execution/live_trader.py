@@ -295,6 +295,14 @@ class LiveTrader:
         """Activate the strategy and wire executor callbacks."""
         await self._strategy.on_start()
 
+        # Verify IPC schema compatibility with OCaml DX (if running).
+        # Best-effort — logs warnings on mismatch but doesn't block trading.
+        try:
+            from sibyl.ipc.schema_versions import check_compatibility
+            check_compatibility()
+        except Exception:
+            logger.debug("IPC schema compat check failed", exc_info=True)
+
         # Wire fill callback
         self._executor.on_fill = self._on_fill_callback
 
