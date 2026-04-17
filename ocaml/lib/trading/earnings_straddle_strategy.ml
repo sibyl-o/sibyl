@@ -174,15 +174,22 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let on_fill (fill : fill) =
+    (* Earnings straddle: opens by BUYING (debit), closes by SELLING.
+       Side-aware: Buy on !mem = open; Sell = close, remove. *)
     let ticker = match fill.instrument with
       | Option { underlying; _ } -> underlying | _ -> "" in
-    if String.length ticker > 0 && not (Hashtbl.mem active ticker) then
-      Hashtbl.set active ~key:ticker ~data:{
-        underlying = ticker; entry_iv = 0.0;
-        straddle_cost_cents = fill.price_cents * 100;
-        implied_move_pct = 0.0; earnings_date = "";
-        opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
-      }
+    if String.length ticker > 0 then
+      match fill.side with
+      | Buy ->
+        if not (Hashtbl.mem active ticker) then
+          Hashtbl.set active ~key:ticker ~data:{
+            underlying = ticker; entry_iv = 0.0;
+            straddle_cost_cents = fill.price_cents * 100;
+            implied_move_pct = 0.0; earnings_date = "";
+            opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
+          }
+      | Sell ->
+        Hashtbl.remove active ticker
   in
 
   let portfolio_greeks () =

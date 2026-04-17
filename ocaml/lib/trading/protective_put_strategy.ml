@@ -118,16 +118,24 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let on_fill (fill : fill) =
+    (* Protective put: opens by BUYING a put, closes by SELLING it.
+       Previously unguarded — close fills overwrote entry with wrong data
+       AND left ticker locked. *)
     let ticker = match fill.instrument with
       | Option { underlying; _ } -> underlying | _ -> "" in
     if String.length ticker > 0 then
-      Hashtbl.set active ~key:ticker ~data:{
-        underlying = ticker;
-        strike = (match fill.instrument with Option { strike_cents; _ } -> Float.of_int strike_cents /. 100.0 | _ -> 0.0);
-        contracts = fill.quantity;
-        premium_paid_cents = fill.price_cents * fill.quantity * 100;
-        opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
-      }
+      match fill.side with
+      | Buy ->
+        if not (Hashtbl.mem active ticker) then
+          Hashtbl.set active ~key:ticker ~data:{
+            underlying = ticker;
+            strike = (match fill.instrument with Option { strike_cents; _ } -> Float.of_int strike_cents /. 100.0 | _ -> 0.0);
+            contracts = fill.quantity;
+            premium_paid_cents = fill.price_cents * fill.quantity * 100;
+            opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
+          }
+      | Sell ->
+        Hashtbl.remove active ticker
   in
 
   let portfolio_greeks () =

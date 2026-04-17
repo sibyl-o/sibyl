@@ -71,6 +71,12 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   let pending_credit : (string, int) Hashtbl.t =
     Hashtbl.create (module String) ~size:8
   in
+  (* IC: 4 legs per trade; roundtrip = 8 fills. Counter removes ticker after
+     close completes so re-entry is possible. *)
+  let legs_per_trade = 4 in
+  let fills_counter : (string, int) Hashtbl.t =
+    Hashtbl.create (module String) ~size:8
+  in
 
   let on_tick _orderbooks regime =
     (* VIX proxy: annualized decimal × 100 = VIX-equivalent percent *)
@@ -180,23 +186,34 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   let on_fill (fill : fill) =
     let ticker = match fill.instrument with
       | Option { underlying; _ } -> underlying | _ -> "" in
-    (* Only record on first fill per ticker — IC has 4 legs *)
-    if String.length ticker > 0 && not (Hashtbl.mem active ticker) then begin
-      (* Use captured net_credit from on_tick, fall back to first leg if absent *)
-      let net_credit_cents =
-        match Hashtbl.find pending_credit ticker with
-        | Some c -> c * fill.quantity * 100
-        | None -> fill.price_cents * fill.quantity * 100
-      in
-      Hashtbl.set active ~key:ticker ~data:{
-        underlying = ticker;
-        short_put_strike = 0.0; short_call_strike = 0.0;
-        long_put_strike = 0.0; long_call_strike = 0.0;
-        net_credit_cents;
-        contracts = fill.quantity;
-        opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
-      };
-      Hashtbl.remove pending_credit ticker
+    if String.length ticker > 0 then begin
+      let count = Hashtbl.find fills_counter ticker |> Option.value ~default:0 in
+      let new_count = count + 1 in
+      if new_count >= 2 * legs_per_trade then begin
+        (* Full roundtrip complete — clear tracking *)
+        Hashtbl.remove active ticker;
+        Hashtbl.remove fills_counter ticker;
+        Hashtbl.remove pending_credit ticker
+      end else begin
+        Hashtbl.set fills_counter ~key:ticker ~data:new_count;
+        (* Only record on first opening fill per ticker — IC has 4 legs *)
+        if not (Hashtbl.mem active ticker) then begin
+          let net_credit_cents =
+            match Hashtbl.find pending_credit ticker with
+            | Some c -> c * fill.quantity * 100
+            | None -> fill.price_cents * fill.quantity * 100
+          in
+          Hashtbl.set active ~key:ticker ~data:{
+            underlying = ticker;
+            short_put_strike = 0.0; short_call_strike = 0.0;
+            long_put_strike = 0.0; long_call_strike = 0.0;
+            net_credit_cents;
+            contracts = fill.quantity;
+            opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
+          };
+          Hashtbl.remove pending_credit ticker
+        end
+      end
     end
   in
 

@@ -159,15 +159,23 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let on_fill (fill : fill) =
+    (* VRP harvests vol risk premium by SELLING premium (puts/spreads), so
+       Sell = open, Buy = close. Previously unguarded — close fills would
+       overwrite entry with close-price garbage AND lock ticker forever. *)
     let ticker = match fill.instrument with
       | Option { underlying; _ } -> underlying | _ -> "" in
     if String.length ticker > 0 then
-      Hashtbl.set active ~key:ticker ~data:{
-        underlying = ticker; structure = "put";
-        premium_received_cents = fill.price_cents * fill.quantity * 100;
-        contracts = fill.quantity;
-        opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
-      }
+      match fill.side with
+      | Sell ->
+        if not (Hashtbl.mem active ticker) then
+          Hashtbl.set active ~key:ticker ~data:{
+            underlying = ticker; structure = "put";
+            premium_received_cents = fill.price_cents * fill.quantity * 100;
+            contracts = fill.quantity;
+            opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
+          }
+      | Buy ->
+        Hashtbl.remove active ticker
   in
 
   let portfolio_greeks () =

@@ -33,6 +33,9 @@ let default_config =
 
 let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strategy_intf.strategy =
   let active : (string, string) Hashtbl.t = Hashtbl.create (module String) ~size:8 in
+  (* Buy put + Sell call = 2 legs per trade; roundtrip = 4 fills *)
+  let legs_per_trade = 2 in
+  let fills_counter : (string, int) Hashtbl.t = Hashtbl.create (module String) ~size:8 in
 
   let on_tick _orderbooks _regime =
     let n_active = Hashtbl.length active in
@@ -100,8 +103,19 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
 
   let on_fill (fill : fill) =
     let t = match fill.instrument with Option { underlying; _ } -> underlying | _ -> "" in
-    if String.length t > 0 && not (Hashtbl.mem active t) then
-      Hashtbl.set active ~key:t ~data:(Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc)) in
+    if String.length t > 0 then begin
+      let count = Hashtbl.find fills_counter t |> Option.value ~default:0 in
+      let new_count = count + 1 in
+      if new_count >= 2 * legs_per_trade then begin
+        Hashtbl.remove active t;
+        Hashtbl.remove fills_counter t
+      end else begin
+        Hashtbl.set fills_counter ~key:t ~data:new_count;
+        if not (Hashtbl.mem active t) then
+          Hashtbl.set active ~key:t
+            ~data:(Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc))
+      end
+    end in
 
   let portfolio_greeks () =
     let n = Float.of_int (Hashtbl.length active) in

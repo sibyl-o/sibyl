@@ -37,6 +37,12 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   let active : (string, string) Hashtbl.t =
     Hashtbl.create (module String) ~size:8
   in
+  (* Fill counter — remove ticker after roundtrip (3 open + 3 close = 6 fills).
+     Prevents "ticker locked forever" bug where close fills didn't clear state. *)
+  let legs_per_trade = 3 in
+  let fills_counter : (string, int) Hashtbl.t =
+    Hashtbl.create (module String) ~size:8
+  in
 
   let on_tick _orderbooks _regime =
     let n_active = Hashtbl.length active in
@@ -142,11 +148,23 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let on_fill (fill : fill) =
+    (* Butterfly has 3 legs per trade. Roundtrip = 6 fills (3 open + 3 close).
+       On first fill: OPEN, record. On fill count == 2×legs: CLOSE complete, remove. *)
     let ticker = match fill.instrument with
       | Option { underlying; _ } -> underlying | _ -> "" in
-    if String.length ticker > 0 && not (Hashtbl.mem active ticker) then
-      Hashtbl.set active ~key:ticker
-        ~data:(Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc))
+    if String.length ticker > 0 then begin
+      let count = Hashtbl.find fills_counter ticker |> Option.value ~default:0 in
+      let new_count = count + 1 in
+      if new_count >= 2 * legs_per_trade then begin
+        Hashtbl.remove active ticker;
+        Hashtbl.remove fills_counter ticker
+      end else begin
+        Hashtbl.set fills_counter ~key:ticker ~data:new_count;
+        if not (Hashtbl.mem active ticker) then
+          Hashtbl.set active ~key:ticker
+            ~data:(Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc))
+      end
+    end
   in
 
   let portfolio_greeks () =

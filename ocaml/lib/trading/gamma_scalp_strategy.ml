@@ -164,18 +164,25 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let on_fill (fill : fill) =
+    (* Gamma scalp opens by BUYING a straddle (call + put). Closes by SELLING.
+       Side-aware tracking: first Buy opens, Sell on active = close. *)
     let ticker = match fill.instrument with
       | Option { underlying; _ } -> underlying | _ -> "" in
-    if String.length ticker > 0 && not (Hashtbl.mem active ticker) then
-      Hashtbl.set active ~key:ticker ~data:{
-        underlying = ticker;
-        entry_iv = 0.0; entry_rv = 0.0;
-        straddle_premium_cents = fill.price_cents * fill.quantity * 100;
-        contracts = fill.quantity;
-        last_hedge_time = Time_float.(to_span_since_epoch (now ()) |> Time_float.Span.to_sec);
-        cumulative_scalp_pnl_cents = 0;
-        opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
-      }
+    if String.length ticker > 0 then
+      match fill.side with
+      | Buy ->
+        if not (Hashtbl.mem active ticker) then
+          Hashtbl.set active ~key:ticker ~data:{
+            underlying = ticker;
+            entry_iv = 0.0; entry_rv = 0.0;
+            straddle_premium_cents = fill.price_cents * fill.quantity * 100;
+            contracts = fill.quantity;
+            last_hedge_time = Time_float.(to_span_since_epoch (now ()) |> Time_float.Span.to_sec);
+            cumulative_scalp_pnl_cents = 0;
+            opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
+          }
+      | Sell ->
+        Hashtbl.remove active ticker
   in
 
   let portfolio_greeks () =
