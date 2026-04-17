@@ -121,10 +121,7 @@ class OnChainLLMAnalyzer:
         if len(self._cache) > 1000:
             now = time.monotonic()
             ttl = self._config.cache_ttl_seconds
-            self._cache = {
-                k: v for k, v in self._cache.items()
-                if now - v[0] < ttl
-            }
+            self._cache = {k: v for k, v in self._cache.items() if now - v[0] < ttl}
         return signal
 
     # -- Analysis methods ----------------------------------------------------

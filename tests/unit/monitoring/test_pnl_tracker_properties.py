@@ -35,13 +35,17 @@ equity_prices = st.integers(min_value=1, max_value=1_000_000)
 qtys = st.integers(min_value=1, max_value=1000)
 
 # Contract IDs — arbitrary strings that don't collide
-contract_ids = st.text(min_size=3, max_size=20, alphabet=st.characters(
-    whitelist_categories=("Lu", "Ll", "Nd"), whitelist_characters="-_"))
+contract_ids = st.text(
+    min_size=3,
+    max_size=20,
+    alphabet=st.characters(whitelist_categories=("Lu", "Ll", "Nd"), whitelist_characters="-_"),
+)
 
 
 # ─────────────────────────────────────────────────────────────
 # Invariant 1: equity BUY→SELL roundtrip PnL = (sell - buy) × qty
 # ─────────────────────────────────────────────────────────────
+
 
 class TestEquityRoundtrip:
     """Regression guard for FC-1/FC-2: equity positions must use direct price,
@@ -81,6 +85,7 @@ class TestEquityRoundtrip:
 # Invariant 2: prediction-market YES hedged with NO = 100c at settlement
 # ─────────────────────────────────────────────────────────────
 
+
 class TestPredictionMarketComplement:
     """For prediction markets, YES + NO always sums to 100c. Buying YES then
     closing by buying NO at matching price gives the formula (100 - NO_price) - YES_entry."""
@@ -109,6 +114,7 @@ class TestPredictionMarketComplement:
 # Invariant 3: record_fill is not idempotent, but two separate fills always add
 # ─────────────────────────────────────────────────────────────
 
+
 class TestFillAdditivity:
     """Fills compose: record_fill(qty=a) + record_fill(qty=b) = record_fill(qty=a+b)
     in terms of resulting position quantity."""
@@ -128,6 +134,7 @@ class TestFillAdditivity:
 # ─────────────────────────────────────────────────────────────
 # Invariant 4: unrealized PnL for equity uses direct price, not complement
 # ─────────────────────────────────────────────────────────────
+
 
 class TestEquityMarkToMarket:
     """Regression guard for pnl_tracker.py:251 bug (the sibling of FC-1/FC-2).
@@ -163,6 +170,7 @@ class TestEquityMarkToMarket:
 # Invariant 5: settlement conservation — payoff total matches winning side
 # ─────────────────────────────────────────────────────────────
 
+
 class TestSettlementConservation:
     """When a prediction-market contract settles, the total payoff across
     all holders must equal 100c × (winning side quantity)."""
@@ -174,8 +182,7 @@ class TestSettlementConservation:
         tracker = PnLTracker(initial_equity_cents=100_000_000)
         tracker.record_fill(cid, Side.YES, entry_price, qty)
         realized_before = tracker.realized_pnl_cents
-        tracker.record_settlement(cid, outcome_yes=True,
-                                   quantity=qty, avg_entry_cents=entry_price)
+        tracker.record_settlement(cid, outcome_yes=True, quantity=qty, avg_entry_cents=entry_price)
         expected_pnl = (100 - entry_price) * qty
         assert tracker.realized_pnl_cents - realized_before == expected_pnl
 
@@ -186,8 +193,7 @@ class TestSettlementConservation:
         tracker = PnLTracker(initial_equity_cents=100_000_000)
         tracker.record_fill(cid, Side.YES, entry_price, qty)
         realized_before = tracker.realized_pnl_cents
-        tracker.record_settlement(cid, outcome_yes=False,
-                                   quantity=qty, avg_entry_cents=entry_price)
+        tracker.record_settlement(cid, outcome_yes=False, quantity=qty, avg_entry_cents=entry_price)
         expected_pnl = -entry_price * qty
         assert tracker.realized_pnl_cents - realized_before == expected_pnl
 
@@ -200,8 +206,7 @@ class TestSettlementConservation:
         tracker.record_fill(cid, Side.BUY, entry_price, qty)
         realized_before = tracker.realized_pnl_cents
         # Attempt invalid settlement on equity — should be a no-op
-        tracker.record_settlement(cid, outcome_yes=True,
-                                   quantity=qty, avg_entry_cents=entry_price)
+        tracker.record_settlement(cid, outcome_yes=True, quantity=qty, avg_entry_cents=entry_price)
         # No PnL should have been recorded
         assert tracker.realized_pnl_cents == realized_before
 
@@ -209,6 +214,7 @@ class TestSettlementConservation:
 # ─────────────────────────────────────────────────────────────
 # Invariant 6: partial fills compose into whole
 # ─────────────────────────────────────────────────────────────
+
 
 class TestPartialFillComposition:
     """Breaking a trade into N smaller fills at the same price must produce

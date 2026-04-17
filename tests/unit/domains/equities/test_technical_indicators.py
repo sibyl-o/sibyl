@@ -19,13 +19,15 @@ from sibyl.domains.equities import technical_indicators as ti
 # Random close-price arrays with realistic scale
 price_arrays = st.lists(
     st.floats(min_value=10.0, max_value=500.0, allow_nan=False, allow_infinity=False),
-    min_size=50, max_size=200,
+    min_size=50,
+    max_size=200,
 ).map(np.array)
 
 # Volume arrays
 volume_arrays = st.lists(
     st.integers(min_value=1000, max_value=10_000_000),
-    min_size=50, max_size=200,
+    min_size=50,
+    max_size=200,
 ).map(lambda v: np.array(v, dtype=float))
 
 

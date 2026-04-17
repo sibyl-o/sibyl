@@ -164,30 +164,38 @@ class OptionsPositionTracker:
             # For short positions: pnl_pct is negative when profitable
             # (option decayed → current < avg). Check: pnl_pct <= -target
             if pos.is_short and pos.pnl_pct <= -profit_target_pct:
-                candidates.append(RollCandidate(
-                    position=pos,
-                    action="close_profit",
-                    urgency="automated",
-                    reason=f"Profit target reached: {pos.pnl_pct:.0%} >= {profit_target_pct:.0%}",
-                ))
+                candidates.append(
+                    RollCandidate(
+                        position=pos,
+                        action="close_profit",
+                        urgency="automated",
+                        reason=(
+                            f"Profit target reached: {pos.pnl_pct:.0%} >= {profit_target_pct:.0%}"
+                        ),
+                    )
+                )
 
             # Roll at DTE threshold
             elif dte <= roll_dte and dte > exit_dte:
-                candidates.append(RollCandidate(
-                    position=pos,
-                    action="roll_forward",
-                    urgency="advisory",
-                    reason=f"DTE={dte} <= {roll_dte}, consider rolling forward",
-                ))
+                candidates.append(
+                    RollCandidate(
+                        position=pos,
+                        action="roll_forward",
+                        urgency="advisory",
+                        reason=f"DTE={dte} <= {roll_dte}, consider rolling forward",
+                    )
+                )
 
             # Force close near expiry
             elif dte <= exit_dte:
-                candidates.append(RollCandidate(
-                    position=pos,
-                    action="close_expiry",
-                    urgency="automated",
-                    reason=f"DTE={dte} <= {exit_dte}, close to avoid assignment risk",
-                ))
+                candidates.append(
+                    RollCandidate(
+                        position=pos,
+                        action="close_expiry",
+                        urgency="automated",
+                        reason=f"DTE={dte} <= {exit_dte}, close to avoid assignment risk",
+                    )
+                )
 
         return candidates
 

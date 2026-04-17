@@ -451,7 +451,7 @@ class CryptoModelTrainer:
 
             # Store cost-aware weights to apply during training
             # Will be combined with exponential decay weights below
-            _cost_aware_weights = train_net_edge ** 2 + 1e-6  # Sharpe proxy
+            _cost_aware_weights = train_net_edge**2 + 1e-6  # Sharpe proxy
             _cost_aware_weights = _cost_aware_weights / _cost_aware_weights.mean()
 
             logger.info(

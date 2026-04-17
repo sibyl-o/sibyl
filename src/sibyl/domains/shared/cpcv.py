@@ -585,5 +585,9 @@ def deflated_sharpe_ratio(
     Importable as ``from sibyl.domains.shared.cpcv import deflated_sharpe_ratio``.
     """
     return CPCVSplitter.deflated_sharpe_ratio(
-        sharpe, n_trials, variance, skewness, kurtosis,
+        sharpe,
+        n_trials,
+        variance,
+        skewness,
+        kurtosis,
     )

@@ -20,6 +20,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from sibyl.ipc.bridge import DXBridge
 from sibyl.ipc.message import OrderRequest, OrderResponse
@@ -63,15 +64,20 @@ class OptionsOrderProxy:
     def _log_trade(self, req: OrderRequest, resp: OrderResponse) -> None:
         """Log completed trade with full context for P&L attribution."""
         import json
+
         entry = {
             "timestamp": datetime.now(UTC).isoformat(),
             "request_id": req.request_id,
             "strategy": req.strategy,
             "underlying": req.underlying,
             "legs": [
-                {"symbol": l.symbol, "side": l.side, "qty": l.quantity,
-                 "limit_price_cents": l.limit_price_cents}
-                for l in req.legs
+                {
+                    "symbol": leg.symbol,
+                    "side": leg.side,
+                    "qty": leg.quantity,
+                    "limit_price_cents": leg.limit_price_cents,
+                }
+                for leg in req.legs
             ],
             "status": resp.status,
             "fill_price_cents": resp.fill_price_cents,
@@ -128,6 +134,7 @@ class OptionsOrderProxy:
         # Verify IPC schema compatibility with OCaml DX
         try:
             from sibyl.ipc.schema_versions import check_compatibility
+
             check_compatibility(ipc_base_dir=str(self._bridge.base_dir))
         except Exception:
             logger.debug("IPC schema compat check failed", exc_info=True)
@@ -142,9 +149,7 @@ class OptionsOrderProxy:
             if entry.get("recorded_at", "").startswith(today_str)
         )
         if self._daily_order_count > 0:
-            logger.info(
-                "Restored daily order count: %d (from ledger)", self._daily_order_count
-            )
+            logger.info("Restored daily order count: %d (from ledger)", self._daily_order_count)
 
         # Startup: verify exchange connectivity before accepting orders
         if not self._dry_run:
@@ -158,10 +163,13 @@ class OptionsOrderProxy:
         # finding: _track_pending created the tracker lazily but never ran it.
         if self._fill_tracker is None:
             from sibyl.execution.fill_tracker import FillTracker
+
             # Client may not exist yet in dry_run; create lazily-friendly.
             client = None if self._dry_run else await self._ensure_client()
             self._fill_tracker = FillTracker(
-                client=client, bridge=self._bridge, ledger=self._ledger,
+                client=client,
+                bridge=self._bridge,
+                ledger=self._ledger,
             )
         self._fill_tracker_task = asyncio.create_task(self._fill_tracker.run())
         logger.info("Fill tracker poll loop launched")
@@ -557,12 +565,15 @@ class OptionsOrderProxy:
         if self._exchange_name != "public":
             logger.info(
                 "Smart legger: %d-leg %s on %s for %s",
-                len(req.legs), req.strategy, self._exchange_name, req.underlying,
+                len(req.legs),
+                req.strategy,
+                self._exchange_name,
+                req.underlying,
             )
 
             # Separate short (sell) legs from long (buy) legs
-            short_legs = [l for l in req.legs if l.side.upper() == "SELL"]
-            long_legs = [l for l in req.legs if l.side.upper() == "BUY"]
+            short_legs = [leg for leg in req.legs if leg.side.upper() == "SELL"]
+            long_legs = [leg for leg in req.legs if leg.side.upper() == "BUY"]
 
             # If no clear short/long split, fall back to sequential
             if not short_legs or not long_legs:
@@ -590,7 +601,8 @@ class OptionsOrderProxy:
                     if filled_orders:
                         logger.warning(
                             "Short leg %s failed, scratching %d placed legs",
-                            leg.symbol, len(filled_orders),
+                            leg.symbol,
+                            len(filled_orders),
                         )
                         await self._scratch_orders(client, filled_orders)
                     return OrderResponse(
@@ -623,7 +635,9 @@ class OptionsOrderProxy:
                 if resp.status in ("error", "rejected"):
                     logger.error(
                         "Long wing %s failed — shorts are exposed! %d/%d legs placed",
-                        leg.symbol, len(filled_orders), total_legs,
+                        leg.symbol,
+                        len(filled_orders),
+                        total_legs,
                     )
                     # Don't scratch shorts — they're generating premium.
                     # Log the exposure for manual intervention.
@@ -645,7 +659,9 @@ class OptionsOrderProxy:
 
             logger.info(
                 "Smart legger: all %d legs placed for %s %s",
-                total_legs, req.strategy, req.underlying,
+                total_legs,
+                req.strategy,
+                req.underlying,
             )
             # Enroll each leg with the fill tracker — fills are async on
             # Alpaca limit orders, so the smart legger returning "pending"
@@ -727,9 +743,7 @@ class OptionsOrderProxy:
                     responded_at=now,
                 )
 
-    async def _scratch_orders(
-        self, client, orders: list[tuple[str, str, str, int]]
-    ) -> None:
+    async def _scratch_orders(self, client, orders: list[tuple[str, str, str, int]]) -> None:
         """Cancel pending or close filled orders to scratch a failed multi-leg.
 
         orders: list of (symbol, client_order_id, original_side, quantity).
@@ -759,7 +773,8 @@ class OptionsOrderProxy:
             except Exception:
                 logger.warning(
                     "Cancel failed for %s — placing closing order for %s",
-                    order_id, symbol,
+                    order_id,
+                    symbol,
                 )
 
             # Reverse side for close
@@ -798,13 +813,17 @@ class OptionsOrderProxy:
                 )
                 logger.info(
                     "Scratch close placed for %s: %s %d @%dc",
-                    symbol, close_side.name, quantity, close_limit_cents,
+                    symbol,
+                    close_side.name,
+                    quantity,
+                    close_limit_cents,
                 )
             except Exception as close_err:
                 logger.error(
                     "CRITICAL: Failed to scratch %s — position is EXPOSED: %s",
-                    symbol, close_err,
-                    )
+                    symbol,
+                    close_err,
+                )
 
     async def _execute_sequential(self, client: Any, req: OrderRequest, now: str) -> OrderResponse:
         """Fallback: execute legs sequentially with fail-fast."""

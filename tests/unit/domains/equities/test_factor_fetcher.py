@@ -127,7 +127,11 @@ class TestLabelingResidual:
         }
 
         result = tg.residualize_with_betas(
-            fwd_df, daily_prices, factors, horizon=126, window=252,
+            fwd_df,
+            daily_prices,
+            factors,
+            horizon=126,
+            window=252,
         )
 
         assert len(result) == 3

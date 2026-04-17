@@ -82,10 +82,7 @@ class OrderLedger:
 
     def get_pending(self) -> list[dict]:
         """Get all entries with status='pending' (need reconciliation on startup)."""
-        return [
-            entry for entry in self._cache.values()
-            if entry.get("status") == "pending"
-        ]
+        return [entry for entry in self._cache.values() if entry.get("status") == "pending"]
 
     def update_status(self, request_id: str, new_status: str, **extra) -> None:
         """Update the status of an existing entry (e.g., pending → filled)."""
@@ -93,9 +90,7 @@ class OrderLedger:
             return
 
         self._cache[request_id]["status"] = new_status
-        self._cache[request_id]["updated_at"] = datetime.now(UTC).strftime(
-            "%Y-%m-%dT%H:%M:%S.%fZ"
-        )
+        self._cache[request_id]["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         for k, v in extra.items():
             self._cache[request_id][k] = v
 

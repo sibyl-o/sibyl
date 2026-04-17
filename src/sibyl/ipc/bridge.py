@@ -207,12 +207,13 @@ class DXBridge:
                         src = data.get("source") if isinstance(data, dict) else None
                         if src == my_source:
                             confirmed_self = True
-                    except Exception:
+                    except Exception:  # noqa: BLE001 — any read/parse failure = preserve (conservative)
                         pass
                     if not confirmed_self:
                         logger.debug(
                             "IPC cleanup: preserving %s (ownership unclear, age %.0fs)",
-                            entry.name, age,
+                            entry.name,
+                            age,
                         )
                         continue
                     entry.unlink()

@@ -35,10 +35,10 @@ logger = logging.getLogger(__name__)
 class RebalanceResult:
     """Output of cost-aware rebalancing."""
 
-    weights: dict[str, float]          # ticker -> new weight
-    turnover: float                    # sum of |w_new - w_old| / 2
-    trades_dampened: int               # number of positions dampened
-    kappa: float                       # effective dampening coefficient
+    weights: dict[str, float]  # ticker -> new weight
+    turnover: float  # sum of |w_new - w_old| / 2
+    trades_dampened: int  # number of positions dampened
+    kappa: float  # effective dampening coefficient
 
 
 class CostAwareRebalancer:
@@ -122,9 +122,7 @@ class CostAwareRebalancer:
             new_weights = {t: w / total for t, w in new_weights.items()}
 
         # Remove dust positions
-        new_weights = {
-            t: w for t, w in new_weights.items() if abs(w) >= self.min_trade_weight
-        }
+        new_weights = {t: w for t, w in new_weights.items() if abs(w) >= self.min_trade_weight}
 
         # Compute turnover
         turnover = 0.0

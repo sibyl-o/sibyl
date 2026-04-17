@@ -30,6 +30,7 @@ class UWNetPremiumFetcher:
     def _ensure_client(self):
         if self._client is None:
             from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+
             self._client = UnusualWhalesClient()
         return self._client
 
@@ -108,6 +109,7 @@ class UWMaxPainFetcher:
     def _ensure_client(self):
         if self._client is None:
             from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+
             self._client = UnusualWhalesClient()
         return self._client
 
@@ -154,6 +156,7 @@ class UWOIChangeFetcher:
     def _ensure_client(self):
         if self._client is None:
             from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+
             self._client = UnusualWhalesClient()
         return self._client
 
@@ -210,6 +213,7 @@ class UWOptionsVolumeFetcher:
     def _ensure_client(self):
         if self._client is None:
             from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+
             self._client = UnusualWhalesClient()
         return self._client
 
@@ -238,8 +242,7 @@ class UWOptionsVolumeFetcher:
         put_vol = _sf(latest.get("put_volume"))
         call_prem = _sf(latest.get("call_premium"))
         put_prem = _sf(latest.get("put_premium"))
-        avg_30d = _sf(latest.get("avg_30_day_call_volume",
-                       latest.get("avg_30_day_total_volume")))
+        avg_30d = _sf(latest.get("avg_30_day_call_volume", latest.get("avg_30_day_total_volume")))
 
         if _v(call_vol) and _v(put_vol) and call_vol > 0:
             out["uw_pc_ratio"] = put_vol / call_vol
@@ -268,6 +271,7 @@ class UWGammaWallFetcher:
     def _ensure_client(self):
         if self._client is None:
             from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+
             self._client = UnusualWhalesClient()
         return self._client
 
@@ -335,6 +339,7 @@ class UWInstitutionalOwnershipFetcher:
     def _ensure_client(self):
         if self._client is None:
             from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+
             self._client = UnusualWhalesClient()
         return self._client
 
@@ -401,6 +406,7 @@ class UWAnalystFetcher:
     def _ensure_client(self):
         if self._client is None:
             from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+
             self._client = UnusualWhalesClient()
         return self._client
 
@@ -432,15 +438,19 @@ class UWAnalystFetcher:
             return out
 
         # Consensus: map buy=1, hold=0, sell=-1
-        rec_map = {"buy": 1.0, "strong_buy": 1.0, "hold": 0.0,
-                    "sell": -1.0, "strong_sell": -1.0}
+        rec_map = {"buy": 1.0, "strong_buy": 1.0, "hold": 0.0, "sell": -1.0, "strong_sell": -1.0}
         scores = [rec_map.get(r.get("recommendation", ""), 0.0) for r in records]
         if scores:
             out["uw_analyst_consensus"] = sum(scores) / len(scores)
 
         # Upgrade count
-        action_map = {"upgraded": 1, "downgraded": -1, "initiated": 0,
-                       "maintained": 0, "reiterated": 0}
+        action_map = {
+            "upgraded": 1,
+            "downgraded": -1,
+            "initiated": 0,
+            "maintained": 0,
+            "reiterated": 0,
+        }
         actions = [action_map.get(r.get("action", ""), 0) for r in records]
         out["uw_upgrade_count_30d"] = float(sum(1 for a in actions if a > 0))
 
@@ -466,6 +476,7 @@ class UWSeasonalityFetcher:
     def _ensure_client(self):
         if self._client is None:
             from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+
             self._client = UnusualWhalesClient()
         return self._client
 
@@ -478,6 +489,7 @@ class UWSeasonalityFetcher:
     def compute_signals(records: list[dict], current_month: int = 0) -> dict[str, float]:
         """2 features from monthly seasonality."""
         from datetime import datetime
+
         out = {"uw_seasonal_return": NAN, "uw_seasonal_win_rate": NAN}
         if not records:
             return out

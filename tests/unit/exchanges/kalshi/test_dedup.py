@@ -23,10 +23,7 @@ class _Signal:
 
 class TestEventTickerOf:
     def test_nhl_game_contract(self) -> None:
-        assert (
-            event_ticker_of("KXNHLGAME-26APR16STLUTA-STL")
-            == "KXNHLGAME-26APR16STLUTA"
-        )
+        assert event_ticker_of("KXNHLGAME-26APR16STLUTA-STL") == "KXNHLGAME-26APR16STLUTA"
 
     def test_nhl_opposite_side_same_event(self) -> None:
         a = event_ticker_of("KXNHLGAME-26APR16STLUTA-STL")
@@ -34,10 +31,7 @@ class TestEventTickerOf:
         assert a == b  # same event, different outcomes
 
     def test_nfl_contract(self) -> None:
-        assert (
-            event_ticker_of("KXNFLGAME-26SEP08KCBAL-KC")
-            == "KXNFLGAME-26SEP08KCBAL"
-        )
+        assert event_ticker_of("KXNFLGAME-26SEP08KCBAL-KC") == "KXNFLGAME-26SEP08KCBAL"
 
     def test_no_hyphens_returns_unchanged(self) -> None:
         assert event_ticker_of("ABC123") == "ABC123"

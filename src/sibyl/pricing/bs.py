@@ -38,9 +38,7 @@ def norm_pdf(x: float) -> float:
     return math.exp(-0.5 * x * x) / math.sqrt(2.0 * math.pi)
 
 
-def d1_d2(
-    spot: float, strike: float, tte: float, vol: float, rate: float
-) -> tuple[float, float]:
+def d1_d2(spot: float, strike: float, tte: float, vol: float, rate: float) -> tuple[float, float]:
     """Compute the d1, d2 values used throughout BS formulas.
 
     Raises:
@@ -131,21 +129,22 @@ def bs_greeks(
     if option_type == "call":
         price = spot * norm_cdf(d1) - strike * discount * norm_cdf(d2)
         delta = norm_cdf(d1)
-        theta_ann = -spot * pdf_d1 * vol / (2.0 * math.sqrt(tte)) \
-            - rate * strike * discount * norm_cdf(d2)
+        theta_ann = -spot * pdf_d1 * vol / (
+            2.0 * math.sqrt(tte)
+        ) - rate * strike * discount * norm_cdf(d2)
         rho = strike * tte * discount * norm_cdf(d2) / 100.0
     elif option_type == "put":
         price = strike * discount * norm_cdf(-d2) - spot * norm_cdf(-d1)
         delta = norm_cdf(d1) - 1.0
-        theta_ann = -spot * pdf_d1 * vol / (2.0 * math.sqrt(tte)) \
-            + rate * strike * discount * norm_cdf(-d2)
+        theta_ann = -spot * pdf_d1 * vol / (
+            2.0 * math.sqrt(tte)
+        ) + rate * strike * discount * norm_cdf(-d2)
         rho = -strike * tte * discount * norm_cdf(-d2) / 100.0
     else:
         raise ValueError(f"option_type must be 'call' or 'put', got {option_type!r}")
 
     theta_per_day = theta_ann / 365.25
-    return Greeks(price=price, delta=delta, gamma=gamma, theta=theta_per_day,
-                  vega=vega, rho=rho)
+    return Greeks(price=price, delta=delta, gamma=gamma, theta=theta_per_day, vega=vega, rho=rho)
 
 
 def prob_itm(

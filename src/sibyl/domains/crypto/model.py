@@ -368,9 +368,7 @@ class CryptoPredictionModel(PredictionModel):
                         else:
                             # Importance file also doesn't match — block predictions (audit C-2)
                             imp_count = (
-                                len(self._xgb_feature_names)
-                                if self._xgb_feature_names
-                                else 0
+                                len(self._xgb_feature_names) if self._xgb_feature_names else 0
                             )
                             self._xgb_feature_names = None
                             self._feature_mismatch_fatal = True

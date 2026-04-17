@@ -121,7 +121,4 @@ def is_correlated_pair(contract_a: str, contract_b: str) -> bool:
         ... )
         False
     """
-    return (
-        contract_a != contract_b
-        and event_ticker_of(contract_a) == event_ticker_of(contract_b)
-    )
+    return contract_a != contract_b and event_ticker_of(contract_a) == event_ticker_of(contract_b)

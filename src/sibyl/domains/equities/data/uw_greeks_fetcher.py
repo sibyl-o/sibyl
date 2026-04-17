@@ -33,6 +33,7 @@ class UWGreeksFetcher:
     def _ensure_client(self):
         if self._client is None:
             from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+
             self._client = UnusualWhalesClient()
         return self._client
 
@@ -53,17 +54,19 @@ class UWGreeksFetcher:
 
         results = []
         for entry in raw:
-            results.append({
-                "date": entry.get("date", ""),
-                "call_delta": _safe_float(entry.get("call_delta")),
-                "put_delta": _safe_float(entry.get("put_delta")),
-                "call_gamma": _safe_float(entry.get("call_gamma")),
-                "put_gamma": _safe_float(entry.get("put_gamma")),
-                "call_vanna": _safe_float(entry.get("call_vanna")),
-                "put_vanna": _safe_float(entry.get("put_vanna")),
-                "call_charm": _safe_float(entry.get("call_charm")),
-                "put_charm": _safe_float(entry.get("put_charm")),
-            })
+            results.append(
+                {
+                    "date": entry.get("date", ""),
+                    "call_delta": _safe_float(entry.get("call_delta")),
+                    "put_delta": _safe_float(entry.get("put_delta")),
+                    "call_gamma": _safe_float(entry.get("call_gamma")),
+                    "put_gamma": _safe_float(entry.get("put_gamma")),
+                    "call_vanna": _safe_float(entry.get("call_vanna")),
+                    "put_vanna": _safe_float(entry.get("put_vanna")),
+                    "call_charm": _safe_float(entry.get("call_charm")),
+                    "put_charm": _safe_float(entry.get("put_charm")),
+                }
+            )
         return results
 
     @staticmethod
@@ -141,6 +144,7 @@ class UWGreeksFetcher:
 
             if len(gex_history) >= 5 and _valid(out["uw_net_gex"]):
                 import numpy as np
+
                 arr = np.array(gex_history)
                 std = arr.std()
                 if std > 0:

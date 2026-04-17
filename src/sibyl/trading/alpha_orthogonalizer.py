@@ -33,9 +33,9 @@ logger = logging.getLogger(__name__)
 class OrthogonalizedAlpha:
     """Result of alpha orthogonalization."""
 
-    scores: dict[str, float]           # ticker -> pure alpha score
+    scores: dict[str, float]  # ticker -> pure alpha score
     factor_exposure_removed: dict[str, float]  # factor -> exposure stripped
-    r_squared: float                   # fraction of variance explained by factors
+    r_squared: float  # fraction of variance explained by factors
 
 
 class AlphaOrthogonalizer:

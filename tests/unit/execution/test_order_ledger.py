@@ -41,8 +41,7 @@ class TestInit:
         """Existing JSONL is loaded on init."""
         path = tmp_path / "existing.json"
         path.write_text(
-            '{"request_id":"req-1","status":"filled"}\n'
-            '{"request_id":"req-2","status":"pending"}\n'
+            '{"request_id":"req-1","status":"filled"}\n{"request_id":"req-2","status":"pending"}\n'
         )
         ledger = OrderLedger(str(path))
         assert ledger.total_entries == 2
@@ -125,8 +124,7 @@ class TestCorruption:
         """Entries missing request_id are silently skipped."""
         path = tmp_path / "partial.json"
         path.write_text(
-            '{"request_id":"req-1","status":"filled"}\n'
-            '{"status":"orphan"}\n'  # no request_id
+            '{"request_id":"req-1","status":"filled"}\n{"status":"orphan"}\n'  # no request_id
         )
         ledger = OrderLedger(str(path))
         assert ledger.total_entries == 1

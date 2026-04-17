@@ -99,9 +99,7 @@ def macd(
     return float(macd_line[-1]), float(signal_ema[-1])
 
 
-def bollinger(
-    close: np.ndarray, period: int, num_std: float
-) -> tuple[float, float, float] | None:
+def bollinger(close: np.ndarray, period: int, num_std: float) -> tuple[float, float, float] | None:
     """Bollinger Bands: (upper, middle, lower).
     Uses ddof=0 (population std, standard Bollinger convention)."""
     if len(close) < period:

@@ -174,9 +174,7 @@ class TestRequireRole:
 
     @pytest.fixture()
     def _no_keys(self):
-        with patch.dict(
-            os.environ, {"SIBYL_AUTH_DISABLED": "1"}, clear=True
-        ):
+        with patch.dict(os.environ, {"SIBYL_AUTH_DISABLED": "1"}, clear=True):
             reload_keys()
             yield
         reload_keys()

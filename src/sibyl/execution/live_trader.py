@@ -299,6 +299,7 @@ class LiveTrader:
         # Best-effort — logs warnings on mismatch but doesn't block trading.
         try:
             from sibyl.ipc.schema_versions import check_compatibility
+
             check_compatibility()
         except Exception:
             logger.debug("IPC schema compat check failed", exc_info=True)

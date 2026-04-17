@@ -73,14 +73,17 @@ def check_compatibility(
             logger.warning(
                 "IPC schema missing for %s (Python expects v%d). "
                 "OCaml's schema_versions.ml may be out of date.",
-                msg_type, expected,
+                msg_type,
+                expected,
             )
         elif actual != expected:
             results[msg_type] = "mismatch"
             logger.warning(
                 "IPC schema mismatch for %s: OCaml published v%d, Python expects v%d. "
                 "Update one side to match. Fields may be added/missing/renamed.",
-                msg_type, actual, expected,
+                msg_type,
+                actual,
+                expected,
             )
         else:
             results[msg_type] = "ok"

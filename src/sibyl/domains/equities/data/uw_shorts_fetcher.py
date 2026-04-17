@@ -36,6 +36,7 @@ class UWShortsFetcher:
     def _ensure_client(self):
         if self._client is None:
             from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+
             self._client = UnusualWhalesClient()
         return self._client
 
@@ -123,6 +124,7 @@ class UWShortsFetcher:
                 # Z-score vs recent history
                 if len(volume) >= 5:
                     import numpy as np
+
                     ratios = []
                     for v in volume[:20]:
                         sv = _safe_float(v.get("short_volume"))
@@ -139,9 +141,9 @@ class UWShortsFetcher:
         ftds = data.get("ftds", [])
         if isinstance(ftds, list) and ftds:
             latest_ftd = ftds[0]
-            ftd_count = _safe_float(latest_ftd.get("ftd_count",
-                                    latest_ftd.get("quantity",
-                                    latest_ftd.get("ftds"))))
+            ftd_count = _safe_float(
+                latest_ftd.get("ftd_count", latest_ftd.get("quantity", latest_ftd.get("ftds")))
+            )
             if _valid(ftd_count):
                 out["uw_ftd_level"] = ftd_count
 

@@ -168,9 +168,7 @@ class TestBuildState:
             "kill_switch",
             "last_rebalance",
         }
-        assert required.issubset(set(state.keys())), (
-            f"Missing keys: {required - set(state.keys())}"
-        )
+        assert required.issubset(set(state.keys())), f"Missing keys: {required - set(state.keys())}"
 
     def test_equity_cents_matches_portfolio_value(self):
         acct = _fake_account(portfolio_value=25320.50)
@@ -188,7 +186,10 @@ class TestBuildState:
 
     def test_positions_dict_format(self):
         state = pe.build_state(
-            _fake_account(), _fake_positions(), _fake_orders(), INITIAL_EQUITY,
+            _fake_account(),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
         positions = state["positions"]
@@ -206,7 +207,10 @@ class TestBuildState:
 
     def test_trade_count_from_filled_orders(self):
         state = pe.build_state(
-            _fake_account(), _fake_positions(), _fake_orders(), INITIAL_EQUITY,
+            _fake_account(),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
         # 4 filled orders in _fake_orders()
@@ -216,14 +220,20 @@ class TestBuildState:
         """winning_trades is 0 — can't determine from order data alone.
         (filled_avg_price > 0 is always true; real tracking uses trade log)."""
         state = pe.build_state(
-            _fake_account(), _fake_positions(), _fake_orders(), INITIAL_EQUITY,
+            _fake_account(),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
         assert state["winning_trades"] == 0
 
     def test_pnl_history_is_list_of_dicts(self):
         state = pe.build_state(
-            _fake_account(), _fake_positions(), _fake_orders(), INITIAL_EQUITY,
+            _fake_account(),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
         assert isinstance(state["pnl_history"], list)
@@ -236,7 +246,10 @@ class TestBuildState:
 
     def test_kill_switch_format(self):
         state = pe.build_state(
-            _fake_account(), _fake_positions(), _fake_orders(), INITIAL_EQUITY,
+            _fake_account(),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
         ks = state["kill_switch"]
@@ -245,7 +258,10 @@ class TestBuildState:
 
     def test_unrealized_pnl_sums_positions(self):
         state = pe.build_state(
-            _fake_account(), _fake_positions(), _fake_orders(), INITIAL_EQUITY,
+            _fake_account(),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
         expected = int((84.00 + 61.75 + 87.50) * 100)
@@ -278,7 +294,10 @@ class TestStatePersistence:
         monkeypatch.setattr(pe, "STATE_FILE", state_file)
 
         state = pe.build_state(
-            _fake_account(), _fake_positions(), _fake_orders(), INITIAL_EQUITY,
+            _fake_account(),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
         pe.save_state(state)
@@ -318,7 +337,10 @@ class TestStatePersistence:
         for i in range(3):
             acct = _fake_account(portfolio_value=25000 + i * 100)
             state = pe.build_state(
-                acct, _fake_positions(), _fake_orders(), INITIAL_EQUITY,
+                acct,
+                _fake_positions(),
+                _fake_orders(),
+                INITIAL_EQUITY,
                 "2026-04-01T00:00:00+00:00",
             )
             pe.save_state(state)
@@ -333,13 +355,18 @@ class TestStatePersistence:
 
         # Seed with 365 entries
         seed_state = {
-            "pnl_history": [{"timestamp": f"2025-{i:04d}", "equity_cents": 100} for i in range(365)],
+            "pnl_history": [
+                {"timestamp": f"2025-{i:04d}", "equity_cents": 100} for i in range(365)
+            ],
         }
         pe.save_state(seed_state)
 
         # Build one more
         state = pe.build_state(
-            _fake_account(), _fake_positions(), _fake_orders(), INITIAL_EQUITY,
+            _fake_account(),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
         assert len(state["pnl_history"]) == 365  # not 366
@@ -373,7 +400,10 @@ class TestDashboardReadsState:
         data_dir = tmp_path / "data"
         data_dir.mkdir()
         state = pe.build_state(
-            _fake_account(), _fake_positions(), _fake_orders(), INITIAL_EQUITY,
+            _fake_account(),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
         (data_dir / "paper_equities_state.json").write_text(json.dumps(state))
@@ -404,8 +434,11 @@ class TestDashboardReadsState:
         data_dir = tmp_path / "data"
         data_dir.mkdir()
         state = pe.build_state(
-            _fake_account(portfolio_value=26100.00), _fake_positions(),
-            _fake_orders(), INITIAL_EQUITY, "2026-04-01T00:00:00+00:00",
+            _fake_account(portfolio_value=26100.00),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
+            "2026-04-01T00:00:00+00:00",
         )
         (data_dir / "paper_equities_state.json").write_text(json.dumps(state))
 
@@ -421,8 +454,11 @@ class TestDashboardReadsState:
         data_dir = tmp_path / "data"
         data_dir.mkdir()
         state = pe.build_state(
-            _fake_account(portfolio_value=26000.00), _fake_positions(),
-            _fake_orders(), INITIAL_EQUITY, "2026-04-01T00:00:00+00:00",
+            _fake_account(portfolio_value=26000.00),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
+            "2026-04-01T00:00:00+00:00",
         )
         (data_dir / "paper_equities_state.json").write_text(json.dumps(state))
 
@@ -439,7 +475,10 @@ class TestDashboardReadsState:
         data_dir = tmp_path / "data"
         data_dir.mkdir()
         state = pe.build_state(
-            _fake_account(), _fake_positions(), _fake_orders(), INITIAL_EQUITY,
+            _fake_account(),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
         (data_dir / "paper_equities_state.json").write_text(json.dumps(state))
@@ -458,7 +497,10 @@ class TestDashboardReadsState:
         data_dir = tmp_path / "data"
         data_dir.mkdir()
         state = pe.build_state(
-            _fake_account(), _fake_positions(), _fake_orders(), INITIAL_EQUITY,
+            _fake_account(),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
         (data_dir / "paper_equities_state.json").write_text(json.dumps(state))
@@ -485,7 +527,10 @@ class TestDashboardAPISchemas:
         data_dir = tmp_path / "data"
         data_dir.mkdir()
         state = pe.build_state(
-            _fake_account(), _fake_positions(), _fake_orders(), INITIAL_EQUITY,
+            _fake_account(),
+            _fake_positions(),
+            _fake_orders(),
+            INITIAL_EQUITY,
             "2026-04-01T00:00:00+00:00",
         )
         (data_dir / "paper_equities_state.json").write_text(json.dumps(state))
@@ -493,14 +538,18 @@ class TestDashboardAPISchemas:
         # Create a minimal model registry (dict format: {model_id: entry})
         models_dir = tmp_path / "models"
         models_dir.mkdir()
-        (models_dir / "registry.json").write_text(json.dumps({
-            "equities_v7": {
-                "domain": "equities",
-                "status": "production",
-                "n_features": 97,
-                "metrics": {"rank_ic": 0.139, "rank_ic_ir": 1.056},
-            },
-        }))
+        (models_dir / "registry.json").write_text(
+            json.dumps(
+                {
+                    "equities_v7": {
+                        "domain": "equities",
+                        "status": "production",
+                        "n_features": 97,
+                        "metrics": {"rank_ic": 0.139, "rank_ic_ir": 1.056},
+                    },
+                }
+            )
+        )
 
         from sibyl.monitoring.ops_dashboard import create_app
 
@@ -618,11 +667,17 @@ class TestValuePortfolioIntegration:
         # Different sectors to avoid sector cap interference
         sector_map = {"GOOD": "Tech", "BAD": "Health", "OK": "Finance"}
 
-        builder = ValuePortfolioBuilder(ValuePortfolioConfig(
-            n_positions=3, min_piotroski_f=5, min_altman_z=2.0,
-        ))
+        builder = ValuePortfolioBuilder(
+            ValuePortfolioConfig(
+                n_positions=3,
+                min_piotroski_f=5,
+                min_altman_z=2.0,
+            )
+        )
         portfolio = builder.build(
-            scores=scores, quality_data=quality_data, sector_map=sector_map,
+            scores=scores,
+            quality_data=quality_data,
+            sector_map=sector_map,
         )
 
         assert "BAD" not in portfolio.holdings
@@ -642,9 +697,13 @@ class TestValuePortfolioIntegration:
             "B": {"piotroski_f": 6, "altman_z": 3.0},
         }
 
-        builder = ValuePortfolioBuilder(ValuePortfolioConfig(
-            n_positions=2, min_piotroski_f=5, min_altman_z=2.0,
-        ))
+        builder = ValuePortfolioBuilder(
+            ValuePortfolioConfig(
+                n_positions=2,
+                min_piotroski_f=5,
+                min_altman_z=2.0,
+            )
+        )
         portfolio = builder.build(scores=scores, quality_data=quality_data)
 
         assert "A" in portfolio.excluded_quality
@@ -660,11 +719,15 @@ class TestValuePortfolioIntegration:
         scores = {f"TECH{i}": 0.9 - i * 0.01 for i in range(5)}
         sector_map = {f"TECH{i}": "Technology" for i in range(5)}
 
-        builder = ValuePortfolioBuilder(ValuePortfolioConfig(
-            n_positions=4, max_sector_pct=0.25,
-        ))
+        builder = ValuePortfolioBuilder(
+            ValuePortfolioConfig(
+                n_positions=4,
+                max_sector_pct=0.25,
+            )
+        )
         portfolio = builder.build(
-            scores=scores, sector_map=sector_map,
+            scores=scores,
+            sector_map=sector_map,
         )
 
         # Should only include 1 tech stock (25% of 4 = 1)
@@ -694,22 +757,33 @@ class TestValuePortfolioIntegration:
 
         # Simulate score_universe output
         scores = {
-            "AAPL": 0.85, "MSFT": 0.92, "NVDA": 0.88,
-            "GOOG": 0.76, "AMZN": 0.81, "META": 0.79,
+            "AAPL": 0.85,
+            "MSFT": 0.92,
+            "NVDA": 0.88,
+            "GOOG": 0.76,
+            "AMZN": 0.81,
+            "META": 0.79,
         }
-        quality_data = {
-            t: {"piotroski_f": 7, "altman_z": 3.5} for t in scores
-        }
+        quality_data = {t: {"piotroski_f": 7, "altman_z": 3.5} for t in scores}
         sector_map = {
-            "AAPL": "Technology", "MSFT": "Technology", "NVDA": "Technology",
-            "GOOG": "Communication", "AMZN": "Consumer", "META": "Communication",
+            "AAPL": "Technology",
+            "MSFT": "Technology",
+            "NVDA": "Technology",
+            "GOOG": "Communication",
+            "AMZN": "Consumer",
+            "META": "Communication",
         }
 
-        builder = ValuePortfolioBuilder(ValuePortfolioConfig(
-            n_positions=5, max_sector_pct=0.50,
-        ))
+        builder = ValuePortfolioBuilder(
+            ValuePortfolioConfig(
+                n_positions=5,
+                max_sector_pct=0.50,
+            )
+        )
         portfolio = builder.build(
-            scores=scores, quality_data=quality_data, sector_map=sector_map,
+            scores=scores,
+            quality_data=quality_data,
+            sector_map=sector_map,
         )
 
         # Now compute the rebalance plan like paper_equities does
@@ -755,7 +829,8 @@ class TestRebalanceEndToEnd:
         mock_quality = {t: {"piotroski_f": 7, "altman_z": 3.5} for t in mock_scores}
         mock_sectors = {"AAPL": "Tech", "MSFT": "Comm", "NVDA": "Finance"}
         monkeypatch.setattr(
-            pe, "score_universe",
+            pe,
+            "score_universe",
             lambda model_dir, top_n: (mock_scores, mock_quality, mock_sectors),
         )
         monkeypatch.setattr(pe, "is_market_hours", lambda: True)
@@ -780,14 +855,17 @@ class TestRebalanceEndToEnd:
         mock_quality = {t: {"piotroski_f": 7, "altman_z": 3.5} for t in mock_scores}
         mock_sectors = {"AAPL": "Tech", "MSFT": "Finance", "GOOG": "Comm"}
         monkeypatch.setattr(
-            pe, "score_universe",
+            pe,
+            "score_universe",
             lambda model_dir, top_n: (mock_scores, mock_quality, mock_sectors),
         )
         monkeypatch.setattr(pe, "is_market_hours", lambda: True)
 
         # Mock all Alpaca API calls
         monkeypatch.setattr(pe, "get_account", AsyncMock(return_value=_fake_account()))
-        monkeypatch.setattr(pe, "get_positions", AsyncMock(return_value=[]))  # No existing positions
+        monkeypatch.setattr(
+            pe, "get_positions", AsyncMock(return_value=[])
+        )  # No existing positions
         monkeypatch.setattr(pe, "get_orders", AsyncMock(return_value=[]))
         monkeypatch.setattr(pe, "submit_order", AsyncMock(return_value={"id": "test-ord"}))
         monkeypatch.setattr(pe, "close_position", AsyncMock(return_value={"id": "test-close"}))
@@ -807,18 +885,34 @@ class TestRebalanceEndToEnd:
         mock_quality = {t: {"piotroski_f": 7, "altman_z": 3.5} for t in mock_scores}
         mock_sectors = {"AAPL": "Tech", "MSFT": "Finance"}
         monkeypatch.setattr(
-            pe, "score_universe",
+            pe,
+            "score_universe",
             lambda model_dir, top_n: (mock_scores, mock_quality, mock_sectors),
         )
         monkeypatch.setattr(pe, "is_market_hours", lambda: True)
 
         # Current positions include GOOG (not in target)
         monkeypatch.setattr(pe, "get_account", AsyncMock(return_value=_fake_account()))
-        monkeypatch.setattr(pe, "get_positions", AsyncMock(side_effect=[
-            [{"symbol": "GOOG", "qty": "5", "avg_entry_price": "155",
-              "market_value": "780", "unrealized_pl": "5", "cost_basis": "775", "side": "long"}],
-            [],  # After rebalance
-        ]))
+        monkeypatch.setattr(
+            pe,
+            "get_positions",
+            AsyncMock(
+                side_effect=[
+                    [
+                        {
+                            "symbol": "GOOG",
+                            "qty": "5",
+                            "avg_entry_price": "155",
+                            "market_value": "780",
+                            "unrealized_pl": "5",
+                            "cost_basis": "775",
+                            "side": "long",
+                        }
+                    ],
+                    [],  # After rebalance
+                ]
+            ),
+        )
         monkeypatch.setattr(pe, "get_orders", AsyncMock(return_value=[]))
 
         close_mock = AsyncMock(return_value={"id": "close-goog"})
@@ -839,7 +933,8 @@ class TestRebalanceEndToEnd:
         mock_quality = {t: {"piotroski_f": 7, "altman_z": 3.5} for t in mock_scores}
         mock_sectors = {"AAPL": "Tech", "NVDA": "Semis"}  # Different sectors
         monkeypatch.setattr(
-            pe, "score_universe",
+            pe,
+            "score_universe",
             lambda model_dir, top_n: (mock_scores, mock_quality, mock_sectors),
         )
         monkeypatch.setattr(pe, "is_market_hours", lambda: True)
@@ -949,7 +1044,9 @@ class TestRetryLogic:
         client = MagicMock()
         client.get = mock_get
 
-        resp = await pe._request_with_retry(client, "get", "http://test.com/v2/account", max_retries=3)
+        resp = await pe._request_with_retry(
+            client, "get", "http://test.com/v2/account", max_retries=3
+        )
         assert resp.status_code == 200
         assert call_count == 3
 
@@ -1001,6 +1098,7 @@ class TestFeaturePipelineAlignment:
 
         # Parse rank_impl source
         from sibyl.cli import equities_cli
+
         rank_source = inspect.getsource(equities_cli.rank_impl)
         rank_tree = ast.parse(rank_source)
 
@@ -1044,9 +1142,7 @@ class TestFeaturePipelineAlignment:
                             pe_kwargs.add(kw.arg)
 
         invalid = pe_kwargs - valid_params
-        assert not invalid, (
-            f"paper_equities.py passes invalid kwargs to extract(): {invalid}"
-        )
+        assert not invalid, f"paper_equities.py passes invalid kwargs to extract(): {invalid}"
 
 
 # ---------------------------------------------------------------------------
@@ -1102,7 +1198,9 @@ class TestDeployConfigs:
             assert "MemoryMax" in content
 
     def test_paper_equities_toml_has_equities_domain(self):
-        toml_path = Path(__file__).resolve().parent.parent.parent / "deploy" / "config.paper-equities.toml"
+        toml_path = (
+            Path(__file__).resolve().parent.parent.parent / "deploy" / "config.paper-equities.toml"
+        )
         if toml_path.exists():
             content = toml_path.read_text()
             assert "equities" in content
@@ -1119,6 +1217,7 @@ class TestMarketHours:
 
     def test_weekday_during_hours(self):
         from zoneinfo import ZoneInfo
+
         # Monday 10:00 AM ET — should be market hours
         fake_now = datetime(2026, 4, 13, 10, 0, tzinfo=ZoneInfo("America/New_York"))
         assert fake_now.weekday() < 5  # Weekday
@@ -1128,11 +1227,13 @@ class TestMarketHours:
 
     def test_weekend_closed(self):
         from zoneinfo import ZoneInfo
+
         sat = datetime(2026, 4, 18, 12, 0, tzinfo=ZoneInfo("America/New_York"))
         assert sat.weekday() >= 5  # Saturday
 
     def test_premarket_closed(self):
         from zoneinfo import ZoneInfo
+
         pre = datetime(2026, 4, 13, 8, 0, tzinfo=ZoneInfo("America/New_York"))
         assert pre.weekday() < 5
         market_open = pre.replace(hour=9, minute=30)
@@ -1140,6 +1241,7 @@ class TestMarketHours:
 
     def test_after_hours_closed(self):
         from zoneinfo import ZoneInfo
+
         after = datetime(2026, 4, 13, 17, 0, tzinfo=ZoneInfo("America/New_York"))
         assert after.weekday() < 5
         market_close = after.replace(hour=16, minute=0)
@@ -1147,6 +1249,7 @@ class TestMarketHours:
 
     def test_market_open_boundary(self):
         from zoneinfo import ZoneInfo
+
         open_time = datetime(2026, 4, 13, 9, 30, tzinfo=ZoneInfo("America/New_York"))
         market_open = open_time.replace(hour=9, minute=30)
         market_close = open_time.replace(hour=16, minute=0)
@@ -1154,6 +1257,7 @@ class TestMarketHours:
 
     def test_market_close_boundary(self):
         from zoneinfo import ZoneInfo
+
         close_time = datetime(2026, 4, 13, 16, 0, tzinfo=ZoneInfo("America/New_York"))
         market_open = close_time.replace(hour=9, minute=30)
         market_close = close_time.replace(hour=16, minute=0)

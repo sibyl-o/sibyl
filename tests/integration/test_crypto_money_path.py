@@ -51,25 +51,29 @@ pytestmark = [pytest.mark.anyio, pytest.mark.integration]
 # Synthetic data generators
 # ---------------------------------------------------------------------------
 
+
 def _make_btc_prices(n_bars: int = 100, base_price: float = 60000.0) -> pd.DataFrame:
     """Create synthetic BTC OHLCV data with realistic price dynamics."""
     rng = np.random.RandomState(42)
     dates = pd.date_range("2025-12-01", periods=n_bars, freq="1D", tz="UTC")
     close = base_price + np.cumsum(rng.normal(0, 500, n_bars))
     close = np.maximum(close, 1000)  # Floor at $1K
-    return pd.DataFrame({
-        "timestamp": dates,
-        "open": close * (1 + rng.uniform(-0.01, 0.01, n_bars)),
-        "high": close * (1 + rng.uniform(0.0, 0.03, n_bars)),
-        "low": close * (1 - rng.uniform(0.0, 0.03, n_bars)),
-        "close": close,
-        "volume": rng.uniform(5e5, 2e6, n_bars),
-    })
+    return pd.DataFrame(
+        {
+            "timestamp": dates,
+            "open": close * (1 + rng.uniform(-0.01, 0.01, n_bars)),
+            "high": close * (1 + rng.uniform(0.0, 0.03, n_bars)),
+            "low": close * (1 - rng.uniform(0.0, 0.03, n_bars)),
+            "close": close,
+            "volume": rng.uniform(5e5, 2e6, n_bars),
+        }
+    )
 
 
 # ---------------------------------------------------------------------------
 # Crypto-aware domain plugin (real parser + model, no trained artifacts)
 # ---------------------------------------------------------------------------
+
 
 class CryptoTestPlugin(DomainPlugin):
     """Crypto plugin using real parser + real model in BS-baseline mode."""
@@ -117,6 +121,7 @@ class SettlementCollector:
 # ---------------------------------------------------------------------------
 # Test stack builder
 # ---------------------------------------------------------------------------
+
 
 def _build_crypto_stack(
     *,
@@ -212,6 +217,7 @@ def _build_crypto_stack(
 # ---------------------------------------------------------------------------
 # Tests: Crypto-specific money path
 # ---------------------------------------------------------------------------
+
 
 class TestCryptoMoneyPath:
     """The mother of all crypto integration tests.

@@ -29,11 +29,21 @@ def spec() -> dict:
     return load_vectors()
 
 
-@pytest.mark.parametrize("vector_id", [
-    "atm_call_30d", "atm_put_30d", "otm_call_90d", "itm_put_60d",
-    "deep_itm_call", "deep_otm_put", "short_tenor_atm", "long_tenor_atm",
-    "zero_rate", "high_vol",
-])
+@pytest.mark.parametrize(
+    "vector_id",
+    [
+        "atm_call_30d",
+        "atm_put_30d",
+        "otm_call_90d",
+        "itm_put_60d",
+        "deep_itm_call",
+        "deep_otm_put",
+        "short_tenor_atm",
+        "long_tenor_atm",
+        "zero_rate",
+        "high_vol",
+    ],
+)
 def test_reference_vector(spec: dict, vector_id: str) -> None:
     """Each reference vector must produce the expected outputs within tolerance."""
     vec = next(v for v in spec["vectors"] if v["id"] == vector_id)

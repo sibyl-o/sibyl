@@ -69,8 +69,12 @@ class TestAlphaOrthogonalizer:
     def test_tickers_not_in_betas_kept(self) -> None:
         orth = AlphaOrthogonalizer()
         raw = {
-            "AAPL": 0.72, "MSFT": 0.65, "GOOG": 0.58,
-            "TSLA": 0.80, "JNJ": 0.52, "UNKNOWN": 0.50,
+            "AAPL": 0.72,
+            "MSFT": 0.65,
+            "GOOG": 0.58,
+            "TSLA": 0.80,
+            "JNJ": 0.52,
+            "UNKNOWN": 0.50,
         }
         betas = self._make_betas()
 
@@ -89,7 +93,8 @@ class TestCombineOrthogonalized:
         alpha1 = {"AAPL": 0.10, "MSFT": 0.05}
         alpha2 = {"AAPL": 0.20, "MSFT": -0.05}
         combined = AlphaOrthogonalizer.combine_orthogonalized(
-            [alpha1, alpha2], weights=[1.0, 1.0],
+            [alpha1, alpha2],
+            weights=[1.0, 1.0],
         )
         assert combined["AAPL"] == pytest.approx(0.15)
         assert combined["MSFT"] == pytest.approx(0.0)
@@ -105,6 +110,7 @@ class TestEarningsSeasonIntensity:
         )
 
         from datetime import datetime
+
         intensity = compute_earnings_season_intensity(datetime(2024, 1, 25))
         assert intensity > 0.4  # Peak Q4 earnings season
 
@@ -114,6 +120,7 @@ class TestEarningsSeasonIntensity:
         )
 
         from datetime import datetime
+
         intensity = compute_earnings_season_intensity(datetime(2024, 4, 22))
         assert intensity > 0.4
 
@@ -123,6 +130,7 @@ class TestEarningsSeasonIntensity:
         )
 
         from datetime import datetime
+
         intensity = compute_earnings_season_intensity(datetime(2024, 3, 15))
         assert intensity == 0.0  # March is off-season
 
@@ -132,5 +140,6 @@ class TestEarningsSeasonIntensity:
         )
 
         from datetime import datetime
+
         intensity = compute_earnings_season_intensity(datetime(2024, 1, 10))
         assert intensity == pytest.approx(0.2)  # Ramp-up before peak

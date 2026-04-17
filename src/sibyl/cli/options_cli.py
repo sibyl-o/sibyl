@@ -48,9 +48,28 @@ def scan(
 
         # Load UW vol data for IV rank
         candidates_found = 0
-        tickers = ["BR", "SMCI", "AXON", "FDS", "SYK", "CHD", "CMG", "CDW",
-                    "NVR", "POOL", "TYL", "CPRT", "MSFT", "NOW", "HD", "STE",
-                    "BRO", "PCAR", "TTWO", "AON"]  # v5b top 20
+        tickers = [
+            "BR",
+            "SMCI",
+            "AXON",
+            "FDS",
+            "SYK",
+            "CHD",
+            "CMG",
+            "CDW",
+            "NVR",
+            "POOL",
+            "TYL",
+            "CPRT",
+            "MSFT",
+            "NOW",
+            "HD",
+            "STE",
+            "BRO",
+            "PCAR",
+            "TTWO",
+            "AON",
+        ]  # v5b top 20
 
         for ticker in tickers[:top]:
             try:

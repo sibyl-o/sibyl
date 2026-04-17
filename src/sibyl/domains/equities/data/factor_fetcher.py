@@ -31,8 +31,7 @@ FF5_DAILY_URL = (
     "ftp/F-F_Research_Data_5_Factors_2x3_daily_CSV.zip"
 )
 MOM_DAILY_URL = (
-    "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/"
-    "ftp/F-F_Momentum_Factor_daily_CSV.zip"
+    "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/F-F_Momentum_Factor_daily_CSV.zip"
 )
 
 # Standard factor column names after parsing.
@@ -254,8 +253,10 @@ def construct_factors_from_etfs(
 
     # HML proxy: value vs growth spread (XLF + XLE vs XLK)
     if "XLF" in etf_rets and "XLE" in etf_rets and "XLK" in etf_rets:
-        value = (etf_rets["XLF"].reindex(ret_matrix.index).fillna(0) +
-                 etf_rets["XLE"].reindex(ret_matrix.index).fillna(0)) / 2
+        value = (
+            etf_rets["XLF"].reindex(ret_matrix.index).fillna(0)
+            + etf_rets["XLE"].reindex(ret_matrix.index).fillna(0)
+        ) / 2
         growth = etf_rets["XLK"].reindex(ret_matrix.index).fillna(0)
         factors["HML"] = value - growth
     else:

@@ -1974,7 +1974,8 @@ def create_live_trader(
                         price_feed = CompositePriceFeed(price_feed, kalshi_feed)
                 except Exception:
                     logger.warning(
-                        "Could not create Kalshi price feed — non-crypto domains will use 50¢ prices",
+                        "Could not create Kalshi price feed — "
+                        "non-crypto domains will use 50¢ prices",
                         exc_info=True,
                     )
 

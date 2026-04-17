@@ -41,14 +41,14 @@ class PEADConfig:
     """Configuration for PEAD + Options strategy."""
 
     # Pre-earnings IV crush
-    pre_earnings_window_days: int = 5       # Enter N days before earnings
-    iv_percentile_threshold: float = 0.80   # Min IV percentile to sell premium
-    min_iv_realized_spread: float = 0.05    # Min IV - RV spread
+    pre_earnings_window_days: int = 5  # Enter N days before earnings
+    iv_percentile_threshold: float = 0.80  # Min IV percentile to sell premium
+    min_iv_realized_spread: float = 0.05  # Min IV - RV spread
 
     # Post-earnings drift
-    sue_threshold: float = 1.5              # Min |SUE| to enter drift trade
-    drift_hold_days: int = 60               # Hold drift position N days
-    drift_entry_delay_days: int = 1         # Enter 1 day after announcement
+    sue_threshold: float = 1.5  # Min |SUE| to enter drift trade
+    drift_hold_days: int = 60  # Hold drift position N days
+    drift_entry_delay_days: int = 1  # Enter 1 day after announcement
 
     # Sizing
     base_kelly: float = 0.10
@@ -56,8 +56,8 @@ class PEADConfig:
     max_positions: int = 5
 
     # Risk
-    stop_loss_pct: float = 0.08             # 8% stop loss
-    profit_take_pct: float = 0.15           # 15% profit take
+    stop_loss_pct: float = 0.08  # 8% stop loss
+    profit_take_pct: float = 0.15  # 15% profit take
 
 
 @dataclass
@@ -65,14 +65,14 @@ class PEADSignal:
     """A PEAD strategy signal."""
 
     ticker: str
-    signal_type: str           # "iv_crush" | "drift_long" | "drift_short"
-    sue_score: float | None    # SUE at earnings
+    signal_type: str  # "iv_crush" | "drift_long" | "drift_short"
+    sue_score: float | None  # SUE at earnings
     iv_percentile: float | None  # Current IV percentile
-    edge_estimate: float       # Estimated edge in decimal
-    kelly_fraction: float      # Recommended position size
+    edge_estimate: float  # Estimated edge in decimal
+    kelly_fraction: float  # Recommended position size
     earnings_date: date | None  # Upcoming/recent earnings date
     days_to_earnings: int | None  # Negative = days after earnings
-    confidence: float          # 0-1 signal confidence
+    confidence: float  # 0-1 signal confidence
 
 
 @dataclass
@@ -141,26 +141,26 @@ class PEADOptionsStrategy:
                     edge = min(iv_rv_spread * 0.5, 0.15)  # Cap at 15%
                     confidence = min(iv_pct, 0.95)
 
-                    signals.append(PEADSignal(
-                        ticker=ticker,
-                        signal_type="iv_crush",
-                        sue_score=sue,
-                        iv_percentile=iv_pct,
-                        edge_estimate=round(edge, 4),
-                        kelly_fraction=round(
-                            min(self.config.base_kelly * confidence, self.config.max_kelly),
-                            4,
-                        ),
-                        earnings_date=earnings_dt,
-                        days_to_earnings=days_to_earn,
-                        confidence=round(confidence, 4),
-                    ))
+                    signals.append(
+                        PEADSignal(
+                            ticker=ticker,
+                            signal_type="iv_crush",
+                            sue_score=sue,
+                            iv_percentile=iv_pct,
+                            edge_estimate=round(edge, 4),
+                            kelly_fraction=round(
+                                min(self.config.base_kelly * confidence, self.config.max_kelly),
+                                4,
+                            ),
+                            earnings_date=earnings_dt,
+                            days_to_earnings=days_to_earn,
+                            confidence=round(confidence, 4),
+                        )
+                    )
 
             # Post-earnings drift opportunity
             if (
-                -self.config.drift_hold_days
-                <= days_to_earn
-                <= -self.config.drift_entry_delay_days
+                -self.config.drift_hold_days <= days_to_earn <= -self.config.drift_entry_delay_days
                 and sue is not None
             ):
                 abs_sue = abs(sue)
@@ -174,20 +174,22 @@ class PEADOptionsStrategy:
                     edge = min(abs_sue * 0.02 * time_decay, 0.12)
                     confidence = min(0.5 + abs_sue * 0.1, 0.90) * time_decay
 
-                    signals.append(PEADSignal(
-                        ticker=ticker,
-                        signal_type=drift_dir,
-                        sue_score=sue,
-                        iv_percentile=iv_info.get("iv_percentile"),
-                        edge_estimate=round(edge, 4),
-                        kelly_fraction=round(
-                            min(self.config.base_kelly * confidence, self.config.max_kelly),
-                            4,
-                        ),
-                        earnings_date=earnings_dt,
-                        days_to_earnings=days_to_earn,
-                        confidence=round(confidence, 4),
-                    ))
+                    signals.append(
+                        PEADSignal(
+                            ticker=ticker,
+                            signal_type=drift_dir,
+                            sue_score=sue,
+                            iv_percentile=iv_info.get("iv_percentile"),
+                            edge_estimate=round(edge, 4),
+                            kelly_fraction=round(
+                                min(self.config.base_kelly * confidence, self.config.max_kelly),
+                                4,
+                            ),
+                            earnings_date=earnings_dt,
+                            days_to_earnings=days_to_earn,
+                            confidence=round(confidence, 4),
+                        )
+                    )
 
         # Sort by edge, take top max_positions
         signals.sort(key=lambda s: s.edge_estimate, reverse=True)
@@ -195,8 +197,7 @@ class PEADOptionsStrategy:
 
         self._state.signals_generated += len(signals)
         logger.info(
-            "PEAD scan: %d signals from %d tickers "
-            "(iv_crush=%d, drift_long=%d, drift_short=%d)",
+            "PEAD scan: %d signals from %d tickers (iv_crush=%d, drift_long=%d, drift_short=%d)",
             len(signals),
             len(tickers),
             sum(1 for s in signals if s.signal_type == "iv_crush"),

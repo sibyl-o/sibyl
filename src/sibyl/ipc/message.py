@@ -302,8 +302,8 @@ class PortfolioGreeksIPC:
 @dataclass(frozen=True, slots=True)
 class EarningsEntry:
     ticker: str
-    date: str            # "2026-04-28"
-    time: str            # "bmo" | "amc"
+    date: str  # "2026-04-28"
+    time: str  # "bmo" | "amc"
     eps_estimate: float | None = None
     revenue_estimate: float | None = None
 
@@ -325,8 +325,8 @@ class OptionsChainContract:
     occ_symbol: str
     underlying: str
     strike: float
-    expiry: str          # ISO date "2026-05-08"
-    contract_type: str   # "call" | "put" — JSON key is "type" in OCaml
+    expiry: str  # ISO date "2026-05-08"
+    contract_type: str  # "call" | "put" — JSON key is "type" in OCaml
     bid: float
     ask: float
     last: float
@@ -360,8 +360,8 @@ class LeaderSignal:
     """Signal from a leader wallet to the copy-trade executor."""
 
     contract_id: str
-    action: str          # "enter" | "exit"
-    side: str            # "YES" | "NO"
+    action: str  # "enter" | "exit"
+    side: str  # "YES" | "NO"
     leader_id: str
     leader_score: float
     conviction: float

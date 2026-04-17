@@ -85,13 +85,15 @@ class TestRecessionProbDetector:
         from sibyl.learning.recession_detector import RecessionProbDetector
 
         # Very bearish coefficients
-        det = RecessionProbDetector(coefficients={
-            "intercept": 0.0,
-            "yield_10y_2y": -10.0,
-            "yield_10y_3m": 0.0,
-            "hy_oas_z": 0.0,
-            "ism_pmi_below_50": 0.0,
-        })
+        det = RecessionProbDetector(
+            coefficients={
+                "intercept": 0.0,
+                "yield_10y_2y": -10.0,
+                "yield_10y_3m": 0.0,
+                "hy_oas_z": 0.0,
+                "ism_pmi_below_50": 0.0,
+            }
+        )
         signal = det.predict(yield_10y_2y=-0.3)
         assert signal.prob > 0.90
 

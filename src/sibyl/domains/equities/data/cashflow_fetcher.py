@@ -79,12 +79,15 @@ class CashFlowFetcher:
                 {
                     "date": entry.get("date", ""),
                     "operating_cash_flow": _safe_float(
-                        entry.get("operatingCashFlow",
-                                  entry.get("netCashProvidedByOperatingActivities"))
+                        entry.get(
+                            "operatingCashFlow", entry.get("netCashProvidedByOperatingActivities")
+                        )
                     ),
                     "capital_expenditure": _safe_float(
-                        entry.get("capitalExpenditure",
-                                  entry.get("investmentsInPropertyPlantAndEquipment"))
+                        entry.get(
+                            "capitalExpenditure",
+                            entry.get("investmentsInPropertyPlantAndEquipment"),
+                        )
                     ),
                     "free_cash_flow": _safe_float(entry.get("freeCashFlow")),
                     "net_income": _safe_float(entry.get("netIncome")),
@@ -92,13 +95,11 @@ class CashFlowFetcher:
                     "stock_compensation": _safe_float(entry.get("stockBasedCompensation")),
                     "change_working_capital": _safe_float(entry.get("changeInWorkingCapital")),
                     "dividends_paid": _safe_float(
-                        entry.get("commonDividendsPaid",
-                                  entry.get("netDividendsPaid"))
+                        entry.get("commonDividendsPaid", entry.get("netDividendsPaid"))
                     ),
                     "share_repurchase": _safe_float(entry.get("commonStockRepurchased")),
                     "debt_repayment": _safe_float(
-                        entry.get("netDebtIssuance",
-                                  entry.get("debtRepayment"))
+                        entry.get("netDebtIssuance", entry.get("debtRepayment"))
                     ),
                 }
             )

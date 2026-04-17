@@ -32,6 +32,7 @@ class UWInsiderFetcher:
     def _ensure_client(self):
         if self._client is None:
             from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+
             self._client = UnusualWhalesClient()
         return self._client
 
@@ -56,17 +57,19 @@ class UWInsiderFetcher:
 
         results = []
         for entry in raw:
-            results.append({
-                "transaction_date": entry.get("transaction_date", ""),
-                "amount": _safe_float(entry.get("amount")),
-                "price": _safe_float(entry.get("price")),
-                "is_director": bool(entry.get("is_director")),
-                "is_officer": bool(entry.get("is_officer")),
-                "is_ten_percent_owner": bool(entry.get("is_ten_percent_owner")),
-                "filing_date": entry.get("filing_date", ""),
-                "owner_name": entry.get("owner_name", ""),
-                "sector": entry.get("sector", ""),
-            })
+            results.append(
+                {
+                    "transaction_date": entry.get("transaction_date", ""),
+                    "amount": _safe_float(entry.get("amount")),
+                    "price": _safe_float(entry.get("price")),
+                    "is_director": bool(entry.get("is_director")),
+                    "is_officer": bool(entry.get("is_officer")),
+                    "is_ten_percent_owner": bool(entry.get("is_ten_percent_owner")),
+                    "filing_date": entry.get("filing_date", ""),
+                    "owner_name": entry.get("owner_name", ""),
+                    "sector": entry.get("sector", ""),
+                }
+            )
         return results
 
     @staticmethod
@@ -110,20 +113,20 @@ class UWInsiderFetcher:
 
         out["uw_insider_net_buys"] = float(len(buys) - len(sells))
         out["uw_insider_buy_value"] = sum(
-            t["amount"] * t["price"] for t in buys
+            t["amount"] * t["price"]
+            for t in buys
             if not math.isnan(t["amount"]) and not math.isnan(t["price"])
         )
         out["uw_insider_sell_value"] = sum(
-            abs(t["amount"]) * t["price"] for t in sells
+            abs(t["amount"]) * t["price"]
+            for t in sells
             if not math.isnan(t["amount"]) and not math.isnan(t["price"])
         )
 
         total = len(buys) + len(sells)
         out["uw_insider_buy_ratio"] = len(buys) / total if total > 0 else NAN
 
-        out["uw_insider_officer_buys"] = float(
-            sum(1 for t in buys if t.get("is_officer"))
-        )
+        out["uw_insider_officer_buys"] = float(sum(1 for t in buys if t.get("is_officer")))
 
         # Cluster: 3+ distinct insiders buying in same lookback window
         buyer_names = set(t.get("owner_name", "") for t in buys if t.get("owner_name"))

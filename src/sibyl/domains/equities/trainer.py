@@ -136,11 +136,11 @@ class EquitiesTrainerConfig:
             "mode": "cross_sectional",
             "target_horizon_days": 252,  # Match v7 production horizon
             "model_type": "lambdarank",
-            "sample_frequency_days": 5,   # Match v7 (daily-ish sampling)
+            "sample_frequency_days": 5,  # Match v7 (daily-ish sampling)
             "sample_weight_halflife_days": 365,
             "sector_neutral": True,
             "vol_adjust": True,
-            "train_years": 2,   # Match v7
+            "train_years": 2,  # Match v7
             "val_years": 1,
             "test_months": 12,
             "n_estimators": 500,  # Match v7
@@ -155,12 +155,12 @@ class EquitiesTrainerConfig:
             "use_boruta": True,
             "use_causal": False,
             "xgb_params": {
-                "max_depth": 6,          # Match v7
-                "learning_rate": 0.05,   # Match v7
-                "subsample": 0.8,        # Match v7
-                "colsample_bytree": 0.8, # Match v7
-                "reg_alpha": 0.1,        # Match v7
-                "reg_lambda": 1.5,       # Match v7
+                "max_depth": 6,  # Match v7
+                "learning_rate": 0.05,  # Match v7
+                "subsample": 0.8,  # Match v7
+                "colsample_bytree": 0.8,  # Match v7
+                "reg_alpha": 0.1,  # Match v7
+                "reg_lambda": 1.5,  # Match v7
             },
         }
         defaults.update(overrides)
@@ -328,7 +328,10 @@ class EquitiesModelTrainer:
                 cfg.meta_feature_top_n,
             )
             X_train, X_val_es, X_val_cal, X_test = self._add_meta_features(
-                X_train, X_val_es, X_val_cal, X_test,
+                X_train,
+                X_val_es,
+                X_val_cal,
+                X_test,
                 top_n=cfg.meta_feature_top_n,
             )
 
@@ -369,8 +372,15 @@ class EquitiesModelTrainer:
         # Options/IV features use a separate, more permissive threshold
         # since many stocks lack liquid options data.
         OPTIONS_FEATURE_PREFIXES = (
-            "iv_", "options_", "uw_premium", "uw_max_pain", "uw_oi_",
-            "uw_options_", "uw_gamma", "uw_seasonality", "pc_ratio",
+            "iv_",
+            "options_",
+            "uw_premium",
+            "uw_max_pain",
+            "uw_oi_",
+            "uw_options_",
+            "uw_gamma",
+            "uw_seasonality",
+            "pc_ratio",
         )
         feature_names = list(X_train.columns)
         nan_frac = X_train.isna().mean()
@@ -567,7 +577,11 @@ class EquitiesModelTrainer:
         if cfg.compute_pbo:
             logger.info("Computing PBO (Probability of Backtest Overfitting)...")
             pbo_result = self._compute_pbo(
-                model, X_train, y_train, list(feature_names), sample_weights,
+                model,
+                X_train,
+                y_train,
+                list(feature_names),
+                sample_weights,
             )
             pbo_val = pbo_result.get("pbo")
             metrics["pbo"] = pbo_val
@@ -648,7 +662,7 @@ class EquitiesModelTrainer:
 
         # Define sibling horizons based on primary
         if primary_h >= 252:
-            siblings = [63]   # Value backbone + earnings catalyst
+            siblings = [63]  # Value backbone + earnings catalyst
         elif primary_h >= 126:
             siblings = [21, 252]
         else:
@@ -687,9 +701,7 @@ class EquitiesModelTrainer:
                     sibling_metrics.get("rank_ic", 0.0),
                 )
             except Exception:
-                logger.warning(
-                    "Multi-horizon %dd training failed", horizon, exc_info=True
-                )
+                logger.warning("Multi-horizon %dd training failed", horizon, exc_info=True)
 
     def _build_feature_matrix(
         self,
@@ -1787,7 +1799,10 @@ class EquitiesModelTrainer:
         # v8: Regime-conditional IC — how does model perform in each regime?
         if "regime_state" in X_test.columns:
             regime_ic = self._compute_regime_conditional_ic(
-                model, X_test, y_test, dates,
+                model,
+                X_test,
+                y_test,
+                dates,
             )
             if regime_ic:
                 metrics["regime_ic"] = regime_ic
@@ -2179,12 +2194,8 @@ class EquitiesModelTrainer:
 
             # Z-score: (value - rolling_mean) / rolling_std
             if hasattr(grouped, "transform"):
-                roll_mean = grouped.transform(
-                    lambda s: s.rolling(252, min_periods=20).mean()
-                )
-                roll_std = grouped.transform(
-                    lambda s: s.rolling(252, min_periods=20).std()
-                )
+                roll_mean = grouped.transform(lambda s: s.rolling(252, min_periods=20).mean())
+                roll_std = grouped.transform(lambda s: s.rolling(252, min_periods=20).std())
             else:
                 roll_mean = grouped.rolling(252, min_periods=20).mean()
                 roll_std = grouped.rolling(252, min_periods=20).std()
@@ -2261,6 +2272,7 @@ class EquitiesModelTrainer:
             if is_cross_sectional:
                 pred = m.predict(X)
                 from scipy.stats import spearmanr
+
                 corr, _ = spearmanr(pred, y)
                 return float(corr) if np.isfinite(corr) else 0.0
             else:

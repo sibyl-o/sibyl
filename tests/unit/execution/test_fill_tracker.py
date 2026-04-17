@@ -209,15 +209,11 @@ class TestPollPending:
 
 class TestStaleExpiry:
     @pytest.mark.asyncio
-    async def test_stale_order_expired(
-        self, tracker: FillTracker, mock_client: AsyncMock
-    ) -> None:
+    async def test_stale_order_expired(self, tracker: FillTracker, mock_client: AsyncMock) -> None:
         """Orders older than max_age are dropped even if still pending."""
         tracker.track_order("req-001", "order-123")
         # Manually age the order past max_pending_age_seconds (60s)
-        tracker._pending["order-123"]["submitted_at"] = datetime.now(UTC) - timedelta(
-            seconds=120
-        )
+        tracker._pending["order-123"]["submitted_at"] = datetime.now(UTC) - timedelta(seconds=120)
         mock_client.get_order.return_value = _make_order("order-123", "PENDING")
 
         await tracker._poll_pending()

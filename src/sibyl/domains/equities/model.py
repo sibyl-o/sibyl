@@ -114,14 +114,13 @@ class EquitiesPredictionModel(PredictionModel):
             # Determine model framework from metadata
             mode = self._metadata.get("mode", "binary") if self._metadata else "binary"
             model_type = (
-                self._metadata.get("model_type", "xgboost")
-                if self._metadata
-                else "xgboost"
+                self._metadata.get("model_type", "xgboost") if self._metadata else "xgboost"
             )
 
             if model_type == "lambdarank":
                 # LightGBM LambdaRank model
                 import lightgbm as lgb
+
                 self._classifier = lgb.Booster(model_file=str(model_path / "model.json"))
                 logger.info("Loaded LightGBM LambdaRank model from %s", model_path)
             else:
@@ -401,6 +400,7 @@ class EquitiesPredictionModel(PredictionModel):
             # LightGBM Booster or XGBRegressor: pass DataFrame with column names
             # to ensure feature order matches training (prevents silent mismatch)
             import pandas as pd
+
             X_df = pd.DataFrame(X, columns=feature_cols)
             raw_score = float(self._classifier.predict(X_df)[0])
             # Detect LambdaRank — its scores are unbounded rank values. Clipping
@@ -409,8 +409,10 @@ class EquitiesPredictionModel(PredictionModel):
             # consumers (ValuePortfolioBuilder) rank, they don't interpret as
             # probability. For XGBRegressor which outputs something probability-
             # like, keep the clip as a safety net.
-            is_lambdarank = "lgb" in type(self._classifier).__module__.lower() \
+            is_lambdarank = (
+                "lgb" in type(self._classifier).__module__.lower()
                 or "lightgbm" in type(self._classifier).__module__.lower()
+            )
             if is_lambdarank:
                 raw_prob = raw_score  # unclipped rank score
             else:

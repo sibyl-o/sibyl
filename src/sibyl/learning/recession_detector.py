@@ -38,14 +38,14 @@ logger = logging.getLogger(__name__)
 # Logistic: P(recession) = sigmoid(intercept + sum(coef_i * x_i))
 _DEFAULT_COEFFICIENTS = {
     "intercept": -2.5,
-    "yield_10y_2y": -3.2,     # Negative slope = higher recession prob
-    "yield_10y_3m": -2.8,     # Near-term inversion even stronger
-    "hy_oas_z": 1.5,          # HY spread widening = stress
+    "yield_10y_2y": -3.2,  # Negative slope = higher recession prob
+    "yield_10y_3m": -2.8,  # Near-term inversion even stronger
+    "hy_oas_z": 1.5,  # HY spread widening = stress
     "ism_pmi_below_50": 1.8,  # ISM below 50 = contraction
 }
 
 # Thresholds for simple classification
-RECESSION_PROB_HIGH = 0.40    # Defensive posture
+RECESSION_PROB_HIGH = 0.40  # Defensive posture
 RECESSION_PROB_ELEVATED = 0.25  # Cautious
 
 
@@ -53,11 +53,11 @@ RECESSION_PROB_ELEVATED = 0.25  # Cautious
 class RecessionSignal:
     """Output of recession probability estimation."""
 
-    prob: float              # P(recession in 12m), 0-1
+    prob: float  # P(recession in 12m), 0-1
     yield_10y_2y: float | None  # Yield curve spread
-    hy_oas_z: float | None   # HY OAS z-score vs 252d
-    is_elevated: bool        # prob >= RECESSION_PROB_ELEVATED
-    is_high: bool            # prob >= RECESSION_PROB_HIGH
+    hy_oas_z: float | None  # HY OAS z-score vs 252d
+    is_elevated: bool  # prob >= RECESSION_PROB_ELEVATED
+    is_high: bool  # prob >= RECESSION_PROB_HIGH
 
 
 class RecessionProbDetector:

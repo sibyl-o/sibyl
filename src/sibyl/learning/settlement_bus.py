@@ -59,9 +59,7 @@ class SettlementBus:
         )
         self._lock = threading.Lock()
         # Persistence: write unresolved events to this file, replay on restart
-        self._persistence_path: Path | None = (
-            Path(persistence_path) if persistence_path else None
-        )
+        self._persistence_path: Path | None = Path(persistence_path) if persistence_path else None
         if self._persistence_path is not None:
             self._persistence_path.parent.mkdir(parents=True, exist_ok=True)
             self._replay_persisted()
@@ -212,8 +210,7 @@ class SettlementBus:
                 items = [
                     {
                         "event": {
-                            **{k: v for k, v in asdict(event).items()
-                               if k != "settled_at"},
+                            **{k: v for k, v in asdict(event).items() if k != "settled_at"},
                             "settled_at": event.settled_at.isoformat(),
                         },
                         "subscriber_type": type(sub).__name__,
@@ -221,8 +218,7 @@ class SettlementBus:
                     }
                     for event, sub, attempt in self._retry_queue
                 ]
-            tmp_path = self._persistence_path.with_suffix(
-                self._persistence_path.suffix + ".tmp")
+            tmp_path = self._persistence_path.with_suffix(self._persistence_path.suffix + ".tmp")
             with open(tmp_path, "w") as f:
                 for item in items:
                     f.write(json.dumps(item) + "\n")
@@ -250,7 +246,8 @@ class SettlementBus:
                 logger.warning(
                     "settlement_bus: %d events pending from previous session "
                     "at %s. Call replay_events() after subscribing.",
-                    count, self._persistence_path,
+                    count,
+                    self._persistence_path,
                 )
         except Exception:
             logger.warning("settlement_bus replay scan failed", exc_info=True)
@@ -274,15 +271,17 @@ class SettlementBus:
                         continue
                     item = json.loads(line)
                     ev = item["event"]
-                    events.append(SettlementEvent(
-                        contract_id=ev["contract_id"],
-                        predicted_prob=ev["predicted_prob"],
-                        outcome=ev["outcome"],
-                        realized_pnl_cents=ev["realized_pnl_cents"],
-                        side=ev["side"],
-                        domain=ev["domain"],
-                        settled_at=datetime.fromisoformat(ev["settled_at"]),
-                    ))
+                    events.append(
+                        SettlementEvent(
+                            contract_id=ev["contract_id"],
+                            predicted_prob=ev["predicted_prob"],
+                            outcome=ev["outcome"],
+                            realized_pnl_cents=ev["realized_pnl_cents"],
+                            side=ev["side"],
+                            domain=ev["domain"],
+                            settled_at=datetime.fromisoformat(ev["settled_at"]),
+                        )
+                    )
             # Clear the file after successful read
             self._persistence_path.unlink()
         except Exception:

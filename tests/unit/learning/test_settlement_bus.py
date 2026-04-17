@@ -100,6 +100,7 @@ class _ExplodingSubscriber:
 
 # ── Persistence + overflow tests (audit H-I5 regression guards) ──
 
+
 class TestPersistence:
     def test_overflow_drops_increment_counter(self, tmp_path):
         """Audit H-I5: retry queue silently dropped events at maxlen.

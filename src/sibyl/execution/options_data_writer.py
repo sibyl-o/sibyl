@@ -18,6 +18,7 @@ import asyncio
 import logging
 import math
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pandas as pd
 
@@ -48,8 +49,9 @@ class OptionsDataWriter:
     async def run(self, tickers: list[str]) -> None:
         """Periodic loop: write options market data every interval."""
         self._running = True
-        logger.info("Options data writer started (%d tickers, %.0fs interval)",
-                     len(tickers), self._interval)
+        logger.info(
+            "Options data writer started (%d tickers, %.0fs interval)", len(tickers), self._interval
+        )
         while self._running:
             try:
                 await self.write_once(tickers)
@@ -66,6 +68,7 @@ class OptionsDataWriter:
         Returns number of tickers written.
         """
         from sibyl.domains.equities.data.store import EquityDataStore
+
         store = EquityDataStore(self._data_dir)
 
         entries: list[OptionsMarketData] = []
@@ -80,8 +83,7 @@ class OptionsDataWriter:
             now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             queue = OptionsMarketDataQueue(tickers=entries, updated_at=now)
             self._bridge.write_options_market_data(queue)
-            logger.info("Wrote options market data for %d/%d tickers",
-                        len(entries), len(tickers))
+            logger.info("Wrote options market data for %d/%d tickers", len(entries), len(tickers))
 
         return len(entries)
 
@@ -216,11 +218,10 @@ class OptionsDataWriter:
         conviction = 0.5
         scores_missing = False
         try:
-            scores_path = (
-                Path(self._data_dir).parent / "equities_scores_latest.json"
-            )
+            scores_path = Path(self._data_dir).parent / "equities_scores_latest.json"
             if scores_path.exists():
                 import json as _json
+
                 scores_data = _json.loads(scores_path.read_text())
                 raw = scores_data.get("scores", {}).get(ticker.upper())
                 if raw is not None:
@@ -252,6 +253,7 @@ class OptionsDataWriter:
             state_path = Path(self._data_dir).parent / "paper_equities_state.json"
             if state_path.exists():
                 import json as _json
+
                 state = _json.loads(state_path.read_text())
                 pos = state.get("positions", {}).get(ticker.upper(), {})
                 qty_str = pos.get("qty", "0")

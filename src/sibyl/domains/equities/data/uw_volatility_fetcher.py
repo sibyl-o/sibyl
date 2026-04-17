@@ -35,6 +35,7 @@ class UWVolatilityFetcher:
     def _ensure_client(self):
         if self._client is None:
             from sibyl.domains.equities.data.uw_client import UnusualWhalesClient
+
             self._client = UnusualWhalesClient()
         return self._client
 

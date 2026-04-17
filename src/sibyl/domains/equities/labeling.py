@@ -163,8 +163,7 @@ class TargetGenerator:
                 n_residualized += 1
 
         logger.info(
-            "Residualized %d / %d forward returns against %d factors "
-            "(market-adjusted)",
+            "Residualized %d / %d forward returns against %d factors (market-adjusted)",
             n_residualized,
             len(result),
             len(factor_cols),

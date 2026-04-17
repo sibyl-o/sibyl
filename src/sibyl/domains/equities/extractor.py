@@ -400,14 +400,31 @@ class EquitiesFeatureExtractor:
 
         # FMP value signals (25)
         _FMP_VALUE_KEYS = (
-            "fmp_dcf_value", "fmp_dcf_upside", "fmp_dcf_margin_of_safety",
-            "fmp_ev_current", "fmp_ev_change_1y", "fmp_ev_to_mcap",
-            "fmp_div_yield", "fmp_div_growth_3y", "fmp_div_payout_consistency", "fmp_div_years",
-            "fmp_gross_margin_ttm", "fmp_net_margin_ttm", "fmp_roe_ttm", "fmp_roa_ttm",
-            "fmp_fcf_yield_ttm", "fmp_ev_to_ebitda_ttm", "fmp_net_debt_to_ebitda_ttm",
-            "fmp_owner_earnings", "fmp_maintenance_capex_ratio",
-            "fmp_overall_score", "fmp_dcf_score", "fmp_roe_score", "fmp_roa_score",
-            "fmp_de_score", "fmp_pe_score",
+            "fmp_dcf_value",
+            "fmp_dcf_upside",
+            "fmp_dcf_margin_of_safety",
+            "fmp_ev_current",
+            "fmp_ev_change_1y",
+            "fmp_ev_to_mcap",
+            "fmp_div_yield",
+            "fmp_div_growth_3y",
+            "fmp_div_payout_consistency",
+            "fmp_div_years",
+            "fmp_gross_margin_ttm",
+            "fmp_net_margin_ttm",
+            "fmp_roe_ttm",
+            "fmp_roa_ttm",
+            "fmp_fcf_yield_ttm",
+            "fmp_ev_to_ebitda_ttm",
+            "fmp_net_debt_to_ebitda_ttm",
+            "fmp_owner_earnings",
+            "fmp_maintenance_capex_ratio",
+            "fmp_overall_score",
+            "fmp_dcf_score",
+            "fmp_roe_score",
+            "fmp_roa_score",
+            "fmp_de_score",
+            "fmp_pe_score",
         )
         if fmp_value_signals is not None:
             for key in _FMP_VALUE_KEYS:
@@ -418,9 +435,13 @@ class EquitiesFeatureExtractor:
 
         # UW insider signals (7)
         _UW_INSIDER_KEYS = (
-            "uw_insider_net_buys", "uw_insider_buy_value", "uw_insider_sell_value",
-            "uw_insider_buy_ratio", "uw_insider_officer_buys",
-            "uw_insider_cluster_flag", "uw_insider_conviction",
+            "uw_insider_net_buys",
+            "uw_insider_buy_value",
+            "uw_insider_sell_value",
+            "uw_insider_buy_ratio",
+            "uw_insider_officer_buys",
+            "uw_insider_cluster_flag",
+            "uw_insider_conviction",
         )
         if uw_insider_signals is not None:
             for key in _UW_INSIDER_KEYS:
@@ -431,9 +452,13 @@ class EquitiesFeatureExtractor:
 
         # UW greeks/GEX signals (7)
         _UW_GREEKS_KEYS = (
-            "uw_net_gex", "uw_net_delta", "uw_gex_zscore",
-            "uw_vanna_exposure", "uw_charm_exposure",
-            "uw_gex_sign", "uw_delta_skew",
+            "uw_net_gex",
+            "uw_net_delta",
+            "uw_gex_zscore",
+            "uw_vanna_exposure",
+            "uw_charm_exposure",
+            "uw_gex_sign",
+            "uw_delta_skew",
         )
         if uw_greeks_signals is not None:
             for key in _UW_GREEKS_KEYS:
@@ -444,9 +469,14 @@ class EquitiesFeatureExtractor:
 
         # UW volatility signals (8)
         _UW_VOL_KEYS = (
-            "uw_iv_current", "uw_rv_current", "uw_iv_rv_spread",
-            "uw_iv_rank", "uw_iv_percentile", "uw_iv_term_slope",
-            "uw_implied_move_30d", "uw_vol_regime",
+            "uw_iv_current",
+            "uw_rv_current",
+            "uw_iv_rv_spread",
+            "uw_iv_rank",
+            "uw_iv_percentile",
+            "uw_iv_term_slope",
+            "uw_implied_move_30d",
+            "uw_vol_regime",
         )
         if uw_volatility_signals is not None:
             for key in _UW_VOL_KEYS:
@@ -457,9 +487,14 @@ class EquitiesFeatureExtractor:
 
         # UW shorts signals (8)
         _UW_SHORTS_KEYS = (
-            "uw_si_float_pct", "uw_days_to_cover", "uw_si_change",
-            "uw_short_vol_ratio", "uw_short_vol_zscore",
-            "uw_ftd_level", "uw_borrow_rate", "uw_squeeze_score",
+            "uw_si_float_pct",
+            "uw_days_to_cover",
+            "uw_si_change",
+            "uw_short_vol_ratio",
+            "uw_short_vol_zscore",
+            "uw_ftd_level",
+            "uw_borrow_rate",
+            "uw_squeeze_score",
         )
         if uw_shorts_signals is not None:
             for key in _UW_SHORTS_KEYS:
@@ -469,70 +504,140 @@ class EquitiesFeatureExtractor:
                 features[key] = float("nan")
 
         # UW net premium ticks (5)
-        self._inject_signals(features, uw_net_premium_signals, (
-            "uw_net_premium_ratio", "uw_delta_flow_direction",
-            "uw_premium_velocity", "uw_call_premium_zscore", "uw_premium_skew",
-        ))
+        self._inject_signals(
+            features,
+            uw_net_premium_signals,
+            (
+                "uw_net_premium_ratio",
+                "uw_delta_flow_direction",
+                "uw_premium_velocity",
+                "uw_call_premium_zscore",
+                "uw_premium_skew",
+            ),
+        )
 
         # UW max pain (2)
-        self._inject_signals(features, uw_max_pain_signals, (
-            "uw_max_pain_distance", "uw_max_pain_convergence",
-        ))
+        self._inject_signals(
+            features,
+            uw_max_pain_signals,
+            (
+                "uw_max_pain_distance",
+                "uw_max_pain_convergence",
+            ),
+        )
 
         # UW OI change (3)
-        self._inject_signals(features, uw_oi_change_signals, (
-            "uw_net_oi_change", "uw_oi_put_call_flow", "uw_max_oi_spike",
-        ))
+        self._inject_signals(
+            features,
+            uw_oi_change_signals,
+            (
+                "uw_net_oi_change",
+                "uw_oi_put_call_flow",
+                "uw_max_oi_spike",
+            ),
+        )
 
         # UW options volume (4)
-        self._inject_signals(features, uw_options_volume_signals, (
-            "uw_pc_ratio", "uw_pc_premium_ratio",
-            "uw_options_vol_vs_avg", "uw_premium_concentration",
-        ))
+        self._inject_signals(
+            features,
+            uw_options_volume_signals,
+            (
+                "uw_pc_ratio",
+                "uw_pc_premium_ratio",
+                "uw_options_vol_vs_avg",
+                "uw_premium_concentration",
+            ),
+        )
 
         # UW gamma walls (4)
-        self._inject_signals(features, uw_gamma_wall_signals, (
-            "uw_gamma_wall_distance", "uw_negative_gamma_pct",
-            "uw_put_gamma_concentration", "uw_strike_gex_skew",
-        ))
+        self._inject_signals(
+            features,
+            uw_gamma_wall_signals,
+            (
+                "uw_gamma_wall_distance",
+                "uw_negative_gamma_pct",
+                "uw_put_gamma_concentration",
+                "uw_strike_gex_skew",
+            ),
+        )
 
         # UW institutional ownership (5)
-        self._inject_signals(features, uw_inst_ownership_signals, (
-            "uw_inst_ownership_pct", "uw_inst_net_buying",
-            "uw_activist_flag", "uw_value_investor_pct", "uw_inst_units_trend",
-        ))
+        self._inject_signals(
+            features,
+            uw_inst_ownership_signals,
+            (
+                "uw_inst_ownership_pct",
+                "uw_inst_net_buying",
+                "uw_activist_flag",
+                "uw_value_investor_pct",
+                "uw_inst_units_trend",
+            ),
+        )
 
         # UW analyst ratings (4)
-        self._inject_signals(features, uw_analyst_signals, (
-            "uw_analyst_consensus", "uw_upgrade_count_30d",
-            "uw_mean_target_vs_price", "uw_analyst_action_momentum",
-        ))
+        self._inject_signals(
+            features,
+            uw_analyst_signals,
+            (
+                "uw_analyst_consensus",
+                "uw_upgrade_count_30d",
+                "uw_mean_target_vs_price",
+                "uw_analyst_action_momentum",
+            ),
+        )
 
         # UW seasonality (2)
-        self._inject_signals(features, uw_seasonality_signals, (
-            "uw_seasonal_return", "uw_seasonal_win_rate",
-        ))
+        self._inject_signals(
+            features,
+            uw_seasonality_signals,
+            (
+                "uw_seasonal_return",
+                "uw_seasonal_win_rate",
+            ),
+        )
 
         # UW market-wide (7)
-        self._inject_signals(features, uw_market_wide_signals, (
-            "uw_market_oi_breadth", "uw_market_pc_ratio", "uw_market_total_volume",
-            "uw_smart_money_ratio", "uw_market_insider_ratio",
-            "uw_market_insider_breadth", "uw_fda_catalyst_count",
-        ))
+        self._inject_signals(
+            features,
+            uw_market_wide_signals,
+            (
+                "uw_market_oi_breadth",
+                "uw_market_pc_ratio",
+                "uw_market_total_volume",
+                "uw_smart_money_ratio",
+                "uw_market_insider_ratio",
+                "uw_market_insider_breadth",
+                "uw_fda_catalyst_count",
+            ),
+        )
 
         # UW earnings reactions (3)
-        self._inject_signals(features, uw_earnings_signals, (
-            "uw_avg_earnings_reaction", "uw_earnings_beat_rate",
-            "uw_expected_move_accuracy",
-        ))
+        self._inject_signals(
+            features,
+            uw_earnings_signals,
+            (
+                "uw_avg_earnings_reaction",
+                "uw_earnings_beat_rate",
+                "uw_expected_move_accuracy",
+            ),
+        )
 
         # FMP extended (8)
-        self._inject_signals(features, fmp_extended_signals, (
-            "fmp_market_cap", "fmp_mcap_momentum_1y", "fmp_accrual_ratio",
-            "fmp_receivables_to_revenue", "fmp_capex_to_depreciation",
-            "fmp_sector_pe", "fmp_insider_buy_ratio", "fmp_insider_net_value",
-            "fmp_insider_count",
-        ))
+        self._inject_signals(
+            features,
+            fmp_extended_signals,
+            (
+                "fmp_market_cap",
+                "fmp_mcap_momentum_1y",
+                "fmp_accrual_ratio",
+                "fmp_receivables_to_revenue",
+                "fmp_capex_to_depreciation",
+                "fmp_sector_pe",
+                "fmp_insider_buy_ratio",
+                "fmp_insider_net_value",
+                "fmp_insider_count",
+            ),
+        )
 
         # ── Composite factor z-scores (AQR methodology) ──────────
         # Aggregate raw features into 4 factor composites + interactions.
@@ -3528,41 +3633,41 @@ class EquitiesFeatureExtractor:
         # ── Value composite ──────────────────────────────────
         # Higher = cheaper (all inverted so higher = more value)
         value_composite = _mean_valid(
-            _get("intangible_adjusted_bm"),       # Eisfeldt (2022)
-            _get("fcf_yield"),                     # Free cash flow yield
-            _get("ev_to_revenue_inv"),             # Inverse EV/Revenue
-            _get("earnings_yield"),                # E/P
-            _get("book_to_market"),                # Classic BM
+            _get("intangible_adjusted_bm"),  # Eisfeldt (2022)
+            _get("fcf_yield"),  # Free cash flow yield
+            _get("ev_to_revenue_inv"),  # Inverse EV/Revenue
+            _get("earnings_yield"),  # E/P
+            _get("book_to_market"),  # Classic BM
         )
 
         # ── Quality composite (QMJ decomposition) ────────────
         # Profitability + growth + safety + payout
         quality_composite = _mean_valid(
-            _get("roic_wacc_spread"),              # Economic profit
-            _get("gross_margin"),                  # Profitability
-            _get("accrual_quality"),               # Earnings quality
-            _get("debt_to_equity"),                # Safety (inverted below)
-            _get("revenue_growth_yoy"),            # Growth
-            _get("piotroski_f_score"),             # Composite accounting
+            _get("roic_wacc_spread"),  # Economic profit
+            _get("gross_margin"),  # Profitability
+            _get("accrual_quality"),  # Earnings quality
+            _get("debt_to_equity"),  # Safety (inverted below)
+            _get("revenue_growth_yoy"),  # Growth
+            _get("piotroski_f_score"),  # Composite accounting
         )
         # Invert debt_to_equity: lower debt = higher quality
         # Done by the fact that debt/equity is negative for quality
 
         # ── Momentum composite ───────────────────────────────
         momentum_composite = _mean_valid(
-            _get("momentum_12m_skip_1m"),          # Classic Jegadeesh-Titman
-            _get("momentum_6m"),                   # Medium-term
-            _get("momentum_blend_3m_12m"),         # Regime-adjusted blend
-            _get("sector_relative_momentum"),      # Industry-relative
+            _get("momentum_12m_skip_1m"),  # Classic Jegadeesh-Titman
+            _get("momentum_6m"),  # Medium-term
+            _get("momentum_blend_3m_12m"),  # Regime-adjusted blend
+            _get("sector_relative_momentum"),  # Industry-relative
         )
 
         # ── Earnings composite ───────────────────────────────
         earnings_composite = _mean_valid(
-            _get("revision_breadth"),              # Mill Street (IC=0.23)
-            _get("sue_score"),                     # Standardized surprise
-            _get("revision_magnitude"),            # Revision intensity
-            _get("eps_revision_trend"),            # Revision acceleration
-            _get("dispersion_change"),             # Analyst convergence
+            _get("revision_breadth"),  # Mill Street (IC=0.23)
+            _get("sue_score"),  # Standardized surprise
+            _get("revision_magnitude"),  # Revision intensity
+            _get("eps_revision_trend"),  # Revision acceleration
+            _get("dispersion_change"),  # Analyst convergence
         )
 
         # ── Pairwise interactions ────────────────────────────

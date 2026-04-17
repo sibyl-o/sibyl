@@ -312,6 +312,7 @@ class PolymarketWalletMonitor:
         # order is unspecified in CPython set semantics, so dedup became
         # unreliable at the cap.
         from collections import OrderedDict as _OD
+
         self._seen_trade_ids: _OD[str, None] = _OD()
         self._MAX_SEEN_IDS = 50_000  # Bound to prevent memory leak in 24/7 service
         self._semaphore = asyncio.Semaphore(self.config.max_concurrent_requests)

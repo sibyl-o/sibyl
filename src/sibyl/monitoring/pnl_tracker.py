@@ -278,7 +278,8 @@ class PnLTracker:
             logger.error(
                 "record_settlement called on equity position %s (side=%s) — "
                 "equities do not settle; close via record_fill instead",
-                contract_id, pos.side.value,
+                contract_id,
+                pos.side.value,
             )
             return
 

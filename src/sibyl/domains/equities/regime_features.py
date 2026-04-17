@@ -359,10 +359,14 @@ def compute_earnings_season_intensity(as_of: datetime | pd.Timestamp) -> float:
 
     # Peak windows: (month, start_day, end_day)
     peak_windows = [
-        (1, 15, 31), (2, 1, 7),   # Q4 earnings
-        (4, 15, 30), (5, 1, 7),   # Q1 earnings
-        (7, 15, 31), (8, 1, 7),   # Q2 earnings
-        (10, 15, 31), (11, 1, 7), # Q3 earnings
+        (1, 15, 31),
+        (2, 1, 7),  # Q4 earnings
+        (4, 15, 30),
+        (5, 1, 7),  # Q1 earnings
+        (7, 15, 31),
+        (8, 1, 7),  # Q2 earnings
+        (10, 15, 31),
+        (11, 1, 7),  # Q3 earnings
     ]
 
     for m, d_start, d_end in peak_windows:
@@ -375,10 +379,14 @@ def compute_earnings_season_intensity(as_of: datetime | pd.Timestamp) -> float:
 
     # Check ramp-up (1 week before peak) and ramp-down (1 week after)
     ramp_windows = [
-        (1, 8, 14),  (2, 8, 14),  # Ramp up/down around Q4
-        (4, 8, 14),  (5, 8, 14),  # Ramp up/down around Q1
-        (7, 8, 14),  (8, 8, 14),  # Ramp up/down around Q2
-        (10, 8, 14), (11, 8, 14), # Ramp up/down around Q3
+        (1, 8, 14),
+        (2, 8, 14),  # Ramp up/down around Q4
+        (4, 8, 14),
+        (5, 8, 14),  # Ramp up/down around Q1
+        (7, 8, 14),
+        (8, 8, 14),  # Ramp up/down around Q2
+        (10, 8, 14),
+        (11, 8, 14),  # Ramp up/down around Q3
     ]
 
     for m, d_start, d_end in ramp_windows:

@@ -271,12 +271,23 @@ feed = "sip"
     def test_all_exchanges_from_toml(self, tmp_path, monkeypatch):
         # Clear all exchange env vars so TOML values aren't overridden
         for var in (
-            "KALSHI_API_KEY", "KALSHI_USER_ID", "KALSHI_PRIVATE_KEY_PATH",
-            "POLYMARKET_API_KEY", "POLYMARKET_API_SECRET", "POLYMARKET_PASSPHRASE", "POLYMARKET_ADDRESS",
-            "KRAKEN_API_KEY", "KRAKEN_API_SECRET",
-            "IBKR_HOST", "IBKR_PORT", "IBKR_CLIENT_ID", "IBKR_PAPER",
-            "ALPACA_API_KEY", "ALPACA_API_SECRET",
-            "PUBLIC_API_SECRET", "PUBLIC_ACCOUNT_ID",
+            "KALSHI_API_KEY",
+            "KALSHI_USER_ID",
+            "KALSHI_PRIVATE_KEY_PATH",
+            "POLYMARKET_API_KEY",
+            "POLYMARKET_API_SECRET",
+            "POLYMARKET_PASSPHRASE",
+            "POLYMARKET_ADDRESS",
+            "KRAKEN_API_KEY",
+            "KRAKEN_API_SECRET",
+            "IBKR_HOST",
+            "IBKR_PORT",
+            "IBKR_CLIENT_ID",
+            "IBKR_PAPER",
+            "ALPACA_API_KEY",
+            "ALPACA_API_SECRET",
+            "PUBLIC_API_SECRET",
+            "PUBLIC_ACCOUNT_ID",
         ):
             monkeypatch.delenv(var, raising=False)
         toml_content = b"""

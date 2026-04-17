@@ -91,24 +91,26 @@ class ValuePortfolioBuilder:
         # the FMP financial_scores endpoint was down, ALL tickers bypassed
         # the Piotroski/Altman gate, running with a weaker quality floor.
         n_missing_quality = sum(
-            1 for t in scores
+            1
+            for t in scores
             if t not in quality_data
             or (
                 quality_data.get(t, {}).get("piotroski_f") is None
                 and quality_data.get(t, {}).get("altman_z") is None
             )
         )
-        quality_coverage = (
-            1.0 - n_missing_quality / len(scores) if scores else 1.0
-        )
+        quality_coverage = 1.0 - n_missing_quality / len(scores) if scores else 1.0
         if scores and quality_coverage < 0.80:
             import logging as _logging
+
             _logger = _logging.getLogger(__name__)
             _logger.warning(
                 "Quality filter coverage degraded: %.0f%% of %d tickers "
                 "have quality data. Piotroski/Altman gates skipped for the "
                 "%d missing tickers. Check FMP financial_scores ingestion.",
-                quality_coverage * 100, len(scores), n_missing_quality,
+                quality_coverage * 100,
+                len(scores),
+                n_missing_quality,
             )
 
         excluded_quality = []

@@ -18,18 +18,21 @@ class TestV5bModelLoading:
 
     def test_model_loads(self):
         from sibyl.domains.equities.model import EquitiesPredictionModel
+
         m = EquitiesPredictionModel("models/equities_v5b")
         m.load()
         assert m._loaded is True
 
     def test_model_is_lightgbm(self):
         from sibyl.domains.equities.model import EquitiesPredictionModel
+
         m = EquitiesPredictionModel("models/equities_v5b")
         m.load()
         assert type(m._classifier).__name__ == "Booster"
 
     def test_feature_names_count(self):
         from sibyl.domains.equities.model import EquitiesPredictionModel
+
         m = EquitiesPredictionModel("models/equities_v5b")
         m.load()
         assert len(m._feature_names) == 97
@@ -46,6 +49,7 @@ class TestV5bModelLoading:
 
     def test_model_predicts(self):
         import lightgbm as lgb
+
         model = lgb.Booster(model_file="models/equities_v5b/model.json")
         with open("models/equities_v5b/feature_names.json") as f:
             feature_names = json.load(f)
@@ -57,6 +61,7 @@ class TestV5bModelLoading:
 
     def test_feature_importance_works(self):
         import lightgbm as lgb
+
         model = lgb.Booster(model_file="models/equities_v5b/model.json")
         importances = model.feature_importance(importance_type="gain")
         assert len(importances) == 97
@@ -86,12 +91,17 @@ class TestCompositeFeatures:
     def test_new_uw_feature_keys_present(self):
         """Verify all new UW feature keys exist in extractor output."""
         from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+
         ext = EquitiesFeatureExtractor()
         features = ext.extract()
 
         # UW insider (7)
-        for key in ["uw_insider_net_buys", "uw_insider_buy_ratio",
-                     "uw_insider_officer_buys", "uw_insider_conviction"]:
+        for key in [
+            "uw_insider_net_buys",
+            "uw_insider_buy_ratio",
+            "uw_insider_officer_buys",
+            "uw_insider_conviction",
+        ]:
             assert key in features, f"Missing: {key}"
 
         # UW greeks (7)
@@ -99,8 +109,7 @@ class TestCompositeFeatures:
             assert key in features, f"Missing: {key}"
 
         # UW volatility (8)
-        for key in ["uw_iv_current", "uw_iv_rv_spread", "uw_iv_rank",
-                     "uw_vol_regime"]:
+        for key in ["uw_iv_current", "uw_iv_rv_spread", "uw_iv_rank", "uw_vol_regime"]:
             assert key in features, f"Missing: {key}"
 
         # UW shorts (8)
@@ -108,13 +117,13 @@ class TestCompositeFeatures:
             assert key in features, f"Missing: {key}"
 
         # FMP value (25)
-        for key in ["fmp_dcf_upside", "fmp_div_yield", "fmp_owner_earnings",
-                     "fmp_overall_score"]:
+        for key in ["fmp_dcf_upside", "fmp_div_yield", "fmp_owner_earnings", "fmp_overall_score"]:
             assert key in features, f"Missing: {key}"
 
     def test_dispersion_change_key_present(self):
         """Verify dispersion_change is a declared feature."""
         from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+
         ext = EquitiesFeatureExtractor()
         features = ext.extract()
         assert "dispersion_change" in features
@@ -130,15 +139,23 @@ class TestEstimatesFieldMapping:
 
         # Simulate FMP /stable/ response format
         raw_entry = {
-            "symbol": "AAPL", "date": "2026-09-27",
-            "epsAvg": 8.50, "epsHigh": 9.00, "epsLow": 8.00,
-            "revenueAvg": 400e9, "revenueLow": 380e9, "revenueHigh": 420e9,
-            "numAnalystsEps": 30, "numAnalystsRevenue": 25,
+            "symbol": "AAPL",
+            "date": "2026-09-27",
+            "epsAvg": 8.50,
+            "epsHigh": 9.00,
+            "epsLow": 8.00,
+            "revenueAvg": 400e9,
+            "revenueLow": 380e9,
+            "revenueHigh": 420e9,
+            "numAnalystsEps": 30,
+            "numAnalystsRevenue": 25,
         }
         # The fetcher normalizes these in fetch_estimates
         result = {
             "estimated_eps_avg": raw_entry.get("epsAvg", raw_entry.get("estimatedEpsAvg")),
-            "number_of_analysts": raw_entry.get("numAnalystsEps", raw_entry.get("numberAnalystEstimatedEps")),
+            "number_of_analysts": raw_entry.get(
+                "numAnalystsEps", raw_entry.get("numberAnalystEstimatedEps")
+            ),
         }
         assert result["estimated_eps_avg"] == 8.50
         assert result["number_of_analysts"] == 30

@@ -23,12 +23,14 @@ class TestIPCMessageRoundTrips:
         from sibyl.ipc.message import OrderRequest, OrderLeg, to_json
 
         bridge = DXBridge(str(tmp_path))
-        leg = OrderLeg(symbol="AAPL260620C00200000", side="SELL",
-                       quantity=1, limit_price_cents=350)
+        leg = OrderLeg(symbol="AAPL260620C00200000", side="SELL", quantity=1, limit_price_cents=350)
         req = OrderRequest(
-            request_id="test-001", underlying="AAPL",
-            strategy="covered_call", order_type="limit",
-            legs=[leg], created_at="2026-04-11T22:00:00Z",
+            request_id="test-001",
+            underlying="AAPL",
+            strategy="covered_call",
+            order_type="limit",
+            legs=[leg],
+            created_at="2026-04-11T22:00:00Z",
         )
         # Write as OCaml would
         bridge._atomic_write("order_request.json", to_json(req) + "\n")
@@ -47,8 +49,12 @@ class TestIPCMessageRoundTrips:
 
         bridge = DXBridge(str(tmp_path))
         resp = OrderResponse(
-            request_id="test-001", status="filled", order_id="ord-abc",
-            fill_price_cents=348, filled_quantity=1, error_message="",
+            request_id="test-001",
+            status="filled",
+            order_id="ord-abc",
+            fill_price_cents=348,
+            filled_quantity=1,
+            error_message="",
             responded_at="2026-04-11T22:00:01Z",
         )
         bridge.write_order_response(resp)
@@ -65,8 +71,12 @@ class TestIPCMessageRoundTrips:
         bridge = DXBridge(str(tmp_path))
         leg = OrderLeg(symbol="X", side="BUY", quantity=1, limit_price_cents=100)
         req = OrderRequest(
-            request_id="r1", underlying="X", strategy="test",
-            order_type="limit", legs=[leg], created_at="",
+            request_id="r1",
+            underlying="X",
+            strategy="test",
+            order_type="limit",
+            legs=[leg],
+            created_at="",
         )
         bridge._atomic_write("order_request.json", to_json(req) + "\n")
         assert bridge.read_order_request() is not None
@@ -81,9 +91,17 @@ class TestIPCMessageRoundTrips:
 
         # Python writes request
         req = GreeksRequest(
-            request_id="g1", underlying="AAPL", spot_price_cents=26000,
-            contracts=[{"symbol": "AAPL260620C00200000", "strike": 200.0,
-                        "expiry": "2026-06-20", "option_type": "call"}],
+            request_id="g1",
+            underlying="AAPL",
+            spot_price_cents=26000,
+            contracts=[
+                {
+                    "symbol": "AAPL260620C00200000",
+                    "strike": 200.0,
+                    "expiry": "2026-06-20",
+                    "option_type": "call",
+                }
+            ],
             created_at="2026-04-11T22:00:00Z",
         )
         bridge.write_greeks_request(req)
@@ -91,9 +109,17 @@ class TestIPCMessageRoundTrips:
         # OCaml would write response
         resp = GreeksResponse(
             request_id="g1",
-            greeks=[{"symbol": "AAPL260620C00200000", "delta": 0.35,
-                     "gamma": 0.02, "vega": 0.15, "theta": -0.05,
-                     "rho": 0.01, "iv": 0.28}],
+            greeks=[
+                {
+                    "symbol": "AAPL260620C00200000",
+                    "delta": 0.35,
+                    "gamma": 0.02,
+                    "vega": 0.15,
+                    "theta": -0.05,
+                    "rho": 0.01,
+                    "iv": 0.28,
+                }
+            ],
             svi_params={"a": 0.04, "b": 0.15, "rho": -0.3, "m": 0.0, "sigma": 0.3},
             responded_at="2026-04-11T22:00:01Z",
         )
@@ -116,8 +142,12 @@ class TestIPCMessageRoundTrips:
             OrderLeg(symbol="SPY260620C00460000", side="BUY", quantity=1, limit_price_cents=80),
         ]
         req = OrderRequest(
-            request_id="ic-001", underlying="SPY", strategy="iron_condor",
-            order_type="limit", legs=legs, created_at="",
+            request_id="ic-001",
+            underlying="SPY",
+            strategy="iron_condor",
+            order_type="limit",
+            legs=legs,
+            created_at="",
         )
         bridge._atomic_write("order_request.json", to_json(req) + "\n")
         result = bridge.read_order_request()
@@ -135,17 +165,20 @@ class TestOptionsProxy:
         from sibyl.ipc.message import OrderRequest, OrderLeg, to_json
 
         proxy = OptionsOrderProxy(
-            exchange="alpaca", dry_run=True,
+            exchange="alpaca",
+            dry_run=True,
             ipc_base_dir=str(tmp_path),
         )
 
         # Write a request
-        leg = OrderLeg(symbol="AAPL260620C00200000", side="SELL",
-                       quantity=1, limit_price_cents=350)
+        leg = OrderLeg(symbol="AAPL260620C00200000", side="SELL", quantity=1, limit_price_cents=350)
         req = OrderRequest(
-            request_id="dry-001", underlying="AAPL",
-            strategy="covered_call", order_type="limit",
-            legs=[leg], created_at="2026-04-11T22:00:00Z",
+            request_id="dry-001",
+            underlying="AAPL",
+            strategy="covered_call",
+            order_type="limit",
+            legs=[leg],
+            created_at="2026-04-11T22:00:00Z",
         )
         proxy._bridge._atomic_write("order_request.json", to_json(req) + "\n")
 
@@ -160,7 +193,8 @@ class TestOptionsProxy:
         from sibyl.execution.options_proxy import OptionsOrderProxy
 
         proxy = OptionsOrderProxy(
-            exchange="alpaca", dry_run=True,
+            exchange="alpaca",
+            dry_run=True,
             ipc_base_dir=str(tmp_path),
         )
         # No request file → read returns None
@@ -173,14 +207,18 @@ class TestOptionsProxy:
         from sibyl.ipc.message import OrderRequest, to_json
 
         proxy = OptionsOrderProxy(
-            exchange="alpaca", dry_run=False,
+            exchange="alpaca",
+            dry_run=False,
             ipc_base_dir=str(tmp_path),
         )
         # Request with no legs → error
         req = OrderRequest(
-            request_id="err-001", underlying="AAPL",
-            strategy="test", order_type="limit",
-            legs=[], created_at="",
+            request_id="err-001",
+            underlying="AAPL",
+            strategy="test",
+            order_type="limit",
+            legs=[],
+            created_at="",
         )
         result = await proxy._execute(req)
         assert result.status == "rejected"
@@ -193,25 +231,47 @@ class TestOptionsPositionTracker:
 
     def test_tracker_summary(self):
         from sibyl.monitoring.options_position_tracker import (
-            OptionsPositionTracker, OptionsPosition,
+            OptionsPositionTracker,
+            OptionsPosition,
         )
+
         tracker = OptionsPositionTracker(bridge=None)
 
         # Add a short covered call
-        tracker.add_position(OptionsPosition(
-            symbol="AAPL260620C00200000", underlying="AAPL",
-            option_type="call", strike=200.0, expiry="2026-06-20",
-            quantity=-1, avg_price_cents=350, strategy="covered_call",
-            opened_at="2026-04-11", delta=-0.10, theta=2.5, vega=-0.15,
-        ))
+        tracker.add_position(
+            OptionsPosition(
+                symbol="AAPL260620C00200000",
+                underlying="AAPL",
+                option_type="call",
+                strike=200.0,
+                expiry="2026-06-20",
+                quantity=-1,
+                avg_price_cents=350,
+                strategy="covered_call",
+                opened_at="2026-04-11",
+                delta=-0.10,
+                theta=2.5,
+                vega=-0.15,
+            )
+        )
 
         # Add a short CSP
-        tracker.add_position(OptionsPosition(
-            symbol="MSFT260620P00300000", underlying="MSFT",
-            option_type="put", strike=300.0, expiry="2026-06-20",
-            quantity=-1, avg_price_cents=500, strategy="csp",
-            opened_at="2026-04-11", delta=-0.25, theta=3.0, vega=-0.20,
-        ))
+        tracker.add_position(
+            OptionsPosition(
+                symbol="MSFT260620P00300000",
+                underlying="MSFT",
+                option_type="put",
+                strike=300.0,
+                expiry="2026-06-20",
+                quantity=-1,
+                avg_price_cents=500,
+                strategy="csp",
+                opened_at="2026-04-11",
+                delta=-0.25,
+                theta=3.0,
+                vega=-0.20,
+            )
+        )
 
         summary = tracker.summary()
         assert summary["n_positions"] == 2
@@ -220,8 +280,10 @@ class TestOptionsPositionTracker:
 
     def test_tracker_profit_target(self):
         from sibyl.monitoring.options_position_tracker import (
-            OptionsPositionTracker, OptionsPosition,
+            OptionsPositionTracker,
+            OptionsPosition,
         )
+
         tracker = OptionsPositionTracker(bridge=None)
         # For short positions: pnl_pct = (current - entry) / abs(entry)
         # Short @ 400, now worth 200: pnl_pct = (200-400)/400 = -0.5
@@ -234,10 +296,16 @@ class TestOptionsPositionTracker:
         # But roll_candidates checks pnl_pct >= 0.50 which is wrong for shorts
         # This is a real bug to document — for now verify behavior
         pos = OptionsPosition(
-            symbol="TEST", underlying="TEST", option_type="call",
-            strike=100.0, expiry="2026-12-20", quantity=-1,
-            avg_price_cents=400, strategy="covered_call",
-            opened_at="2026-04-11", current_price_cents=200,
+            symbol="TEST",
+            underlying="TEST",
+            option_type="call",
+            strike=100.0,
+            expiry="2026-12-20",
+            quantity=-1,
+            avg_price_cents=400,
+            strategy="covered_call",
+            opened_at="2026-04-11",
+            current_price_cents=200,
         )
         # pnl_pct = (200-400)/400 = -0.5 (50% decay = profit for seller)
         assert pos.pnl_pct == -0.5  # verify the formula

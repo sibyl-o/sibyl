@@ -1395,6 +1395,7 @@ def create_app(project_root: Path | None = None) -> Any:
         result: dict[str, Any] = {"model": eq_model}
         try:
             import json
+
             meta_path = reader.project_root / "models" / eq_model / "metadata.json"
             if meta_path.exists():
                 meta = json.loads(meta_path.read_text())
@@ -1421,8 +1422,7 @@ def create_app(project_root: Path | None = None) -> Any:
                             day = ts[:10]
                             by_day[day] = eq / 100
                     result["equity_curve"] = [
-                        {"time": day, "value": val}
-                        for day, val in sorted(by_day.items())
+                        {"time": day, "value": val} for day, val in sorted(by_day.items())
                     ]
                     break
         except Exception:
@@ -1444,6 +1444,7 @@ def create_app(project_root: Path | None = None) -> Any:
         result: dict[str, Any] = {"model": cr_model}
         try:
             import json
+
             meta_path = reader.project_root / "models" / cr_model / "metrics.json"
             if meta_path.exists():
                 result["metrics"] = json.loads(meta_path.read_text())
@@ -1470,13 +1471,18 @@ def create_app(project_root: Path | None = None) -> Any:
         previously a zero-fill looked identical to a genuine flat book.
         """
         import time as _time
+
         greeks_path = reader.ipc_dir / "portfolio_greeks.json"
         if not greeks_path.is_file():
             return {
                 "status": "missing",
-                "net_delta": 0.0, "net_gamma": 0.0, "net_vega": 0.0,
-                "net_theta": 0.0, "n_options_positions": 0,
-                "n_equity_positions": 0, "updated_at": None,
+                "net_delta": 0.0,
+                "net_gamma": 0.0,
+                "net_vega": 0.0,
+                "net_theta": 0.0,
+                "n_options_positions": 0,
+                "n_equity_positions": 0,
+                "updated_at": None,
             }
         age_s = _time.time() - greeks_path.stat().st_mtime
         try:
@@ -1488,9 +1494,13 @@ def create_app(project_root: Path | None = None) -> Any:
             return {
                 "status": "corrupt",
                 "error": str(exc)[:200],
-                "net_delta": 0.0, "net_gamma": 0.0, "net_vega": 0.0,
-                "net_theta": 0.0, "n_options_positions": 0,
-                "n_equity_positions": 0, "updated_at": None,
+                "net_delta": 0.0,
+                "net_gamma": 0.0,
+                "net_vega": 0.0,
+                "net_theta": 0.0,
+                "n_options_positions": 0,
+                "n_equity_positions": 0,
+                "updated_at": None,
             }
 
     @app.get("/api/options/status")
@@ -1505,7 +1515,7 @@ def create_app(project_root: Path | None = None) -> Any:
             if ledger_path.exists():
                 lines = ledger_path.read_text().strip().split("\n")
                 result["total_orders"] = len(lines)
-                pending = sum(1 for l in lines if '"pending"' in l)
+                pending = sum(1 for line in lines if '"pending"' in line)
                 result["pending_orders"] = pending
             else:
                 result["total_orders"] = 0
@@ -1529,9 +1539,14 @@ def create_app(project_root: Path | None = None) -> Any:
         result: dict[str, Any] = {}
         try:
             import asyncio as _aio
+
             proc = await _aio.create_subprocess_exec(
-                "systemctl", "--user", "status", "sibyl-ingest-equities.timer",
-                stdout=_aio.subprocess.PIPE, stderr=_aio.subprocess.PIPE,
+                "systemctl",
+                "--user",
+                "status",
+                "sibyl-ingest-equities.timer",
+                stdout=_aio.subprocess.PIPE,
+                stderr=_aio.subprocess.PIPE,
             )
             stdout, _ = await _aio.wait_for(proc.communicate(), timeout=5)
             for line in stdout.decode().split("\n"):
@@ -1547,6 +1562,7 @@ def create_app(project_root: Path | None = None) -> Any:
     async def api_stream(_role: Role = require_role(Role.PUBLIC)):
         """SSE endpoint for real-time P&L + kill switch updates."""
         import asyncio
+
         from starlette.responses import StreamingResponse
 
         async def event_generator():
@@ -1562,12 +1578,12 @@ def create_app(project_root: Path | None = None) -> Any:
                         ks = s.get("kill_switch_active", False)
                         if ks:
                             any_kill = True
-                        traders.append(f"{label}:${eq/100:.0f}")
+                        traders.append(f"{label}:${eq / 100:.0f}")
                     data = "|".join(traders)
                     kill_str = "ACTIVE" if any_kill else "OFF"
                     yield f"event: status\ndata: {data}|kill:{kill_str}\n\n"
                 except Exception:
-                    yield f"event: error\ndata: read_failed\n\n"
+                    yield "event: error\ndata: read_failed\n\n"
                 await asyncio.sleep(5)
 
         return StreamingResponse(

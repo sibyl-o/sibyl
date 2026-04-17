@@ -16,6 +16,7 @@ class TestPaperEquitiesConfig:
 
     def test_toml_loads(self):
         import tomllib
+
         path = Path("configs/paper_equities.toml")
         assert path.exists(), f"Config not found: {path}"
         with open(path, "rb") as f:
@@ -24,6 +25,7 @@ class TestPaperEquitiesConfig:
 
     def test_model_dir_exists(self):
         import tomllib
+
         with open("configs/paper_equities.toml", "rb") as f:
             config = tomllib.load(f)
         model_dir = config["domains"]["equities"]["model_dir"]
@@ -32,6 +34,7 @@ class TestPaperEquitiesConfig:
 
     def test_model_has_artifacts(self):
         import tomllib
+
         with open("configs/paper_equities.toml", "rb") as f:
             config = tomllib.load(f)
         model_dir = Path(config["domains"]["equities"]["model_dir"])
@@ -41,6 +44,7 @@ class TestPaperEquitiesConfig:
 
     def test_contract_ids_valid(self):
         import tomllib
+
         with open("configs/paper_equities.toml", "rb") as f:
             config = tomllib.load(f)
         tickers = config["trader"]["contract_ids"]
@@ -51,6 +55,7 @@ class TestPaperEquitiesConfig:
 
     def test_risk_config(self):
         import tomllib
+
         with open("configs/paper_equities.toml", "rb") as f:
             config = tomllib.load(f)
         risk = config["risk"]
@@ -66,6 +71,7 @@ class TestPaperEquitiesAlpacaConfig:
 
     def test_toml_loads(self):
         import tomllib
+
         path = Path("configs/paper_equities_alpaca.toml")
         assert path.exists()
         with open(path, "rb") as f:
@@ -74,6 +80,7 @@ class TestPaperEquitiesAlpacaConfig:
 
     def test_model_dir_set(self):
         import tomllib
+
         with open("configs/paper_equities_alpaca.toml", "rb") as f:
             config = tomllib.load(f)
         model_dir = config["domains"]["equities"]["model_dir"]
@@ -112,6 +119,7 @@ class TestDeployConfig:
 
     def test_deploy_toml_loads(self):
         import tomllib
+
         path = Path("deploy/config.paper-equities.toml")
         assert path.exists()
         with open(path, "rb") as f:
@@ -120,6 +128,7 @@ class TestDeployConfig:
 
     def test_deploy_has_contract_ids(self):
         import tomllib
+
         with open("deploy/config.paper-equities.toml", "rb") as f:
             config = tomllib.load(f)
         tickers = config["trader"]["contract_ids"]
