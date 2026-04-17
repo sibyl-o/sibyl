@@ -148,7 +148,7 @@ let sweep_stale t =
     match data.state with
     | Submitted { at = submitted_at; _ } ->
       let age = Time_ns.Span.to_sec (Time_ns.diff now submitted_at) in
-      if Float.(age > t.config.stale_threshold_s) then begin
+      if Float.(age >= t.config.stale_threshold_s) then begin
         data.state <- Stale { submitted_at; detected_at = now };
         t.total_stale <- t.total_stale + 1;
         { order_id = data.order_id

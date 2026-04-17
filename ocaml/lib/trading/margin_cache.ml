@@ -36,7 +36,7 @@ let age_s t =
 
 (** [true] when the cache has not been refreshed within [ttl_s] seconds. *)
 let is_stale t =
-  Float.( > ) (age_s t) t.ttl_s
+  Float.( >= ) (age_s t) t.ttl_s
 
 (** Produce a JSON snapshot of the cached state. *)
 let snapshot t : Yojson.Safe.t =

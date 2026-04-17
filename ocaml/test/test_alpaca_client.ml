@@ -73,8 +73,7 @@ let test_order_body_option () =
     (body |> member "symbol" |> to_string);
   Alcotest.(check string) "side" "buy"
     (body |> member "side" |> to_string);
-  Alcotest.(check string) "asset_class" "us_option"
-    (body |> member "asset_class" |> to_string);
+  (* asset_class removed — Alpaca rejects it for options orders *)
   Alcotest.(check string) "qty" "1"
     (body |> member "qty" |> to_string)
 
@@ -103,9 +102,7 @@ let test_order_body_equity () =
   Alcotest.(check string) "symbol" "AAPL"
     (body |> member "symbol" |> to_string);
   Alcotest.(check string) "side" "sell"
-    (body |> member "side" |> to_string);
-  Alcotest.(check string) "asset_class" "us_equity"
-    (body |> member "asset_class" |> to_string)
+    (body |> member "side" |> to_string)
 
 let test_order_body_limit_price () =
   let inst = Future

@@ -203,30 +203,9 @@ let fallback_on_tick (state : state) (ob : orderbook) tolerance
 (* ── NN-based hedging ─────────────────────────── *)
 
 let nn_on_tick (state : state) (ob : orderbook) (net : Sibyl_nn.Nn_inference.t)
-    (regime : Regime.regime_state option) : Strategy_intf.signal list * state =
-  let vol = Option.value state.config.vol_override ~default:0.50 in
-  let tte_fraction = match state.initial_tte with
-    | None -> 1.0
-    | Some tte0 ->
-      (* Approximate TTE decay from elapsed time *)
-      let elapsed = Time_ns.diff (Time_ns.now ()) state.position_entry_time in
-      let elapsed_yrs = Time_ns.Span.to_sec elapsed /. (365.25 *. 86400.0) in
-      Float.max 0.01 (1.0 -. elapsed_yrs /. Float.max tte0 0.001)
-  in
-  let features = compute_features
-    ~spot_price:state.spot_price
-    ~initial_spot:state.initial_spot
-    ~vol ~tte_fraction
-    ~net_delta:state.portfolio.net_delta
-    ~max_lots:state.config.max_hedge_lots
-    ~gamma:state.portfolio.aggregate.gamma
-    ~vega:state.portfolio.aggregate.vega
-    ~regime ~ob
-  in
-  (* Update window *)
-  let window = features :: state.feature_window in
-  let window = List.take window state.config.window_size in
-  state.feature_window <- window;
+    (_regime : Regime.regime_state option) : Strategy_intf.signal list * state =
+  (* Feature window already updated in on_tick *)
+  let window = state.feature_window in
   (* Flatten and normalize *)
   let input = flatten_window window state.config.window_size in
   let input = match state.normalizer with
@@ -241,7 +220,7 @@ let nn_on_tick (state : state) (ob : orderbook) (net : Sibyl_nn.Nn_inference.t)
   let delta_lots = target_lots -. current_delta in
   (* Generate signal only if change >= 1 lot *)
   if Float.(Float.abs delta_lots < 1.0)
-  then ([], { state with feature_window = window })
+  then ([], state)
   else
     let side = if Float.(delta_lots > 0.0) then Buy else Sell in
     let quantity = Int.min
@@ -267,7 +246,7 @@ let nn_on_tick (state : state) (ob : orderbook) (net : Sibyl_nn.Nn_inference.t)
       ; side; price_cents; quantity; reason }
     in
     state.last_hedge_time <- Time_ns.now ();
-    ([ signal ], { state with feature_window = window })
+    ([ signal ], state)
 
 (* ── Main on_tick dispatch ────────────────────── *)
 
@@ -283,6 +262,27 @@ let on_tick (state : state) (ob : orderbook) (regime : Regime.regime_state optio
       else update_spot state ~spot_price:spot
     | None -> state
   in
+  (* Update feature window on every tick (used by both NN and fallback paths) *)
+  let vol = Option.value state.config.vol_override ~default:0.50 in
+  let tte_fraction = match state.initial_tte with
+    | None -> 1.0
+    | Some tte0 ->
+      let elapsed = Time_ns.diff (Time_ns.now ()) state.position_entry_time in
+      let elapsed_yrs = Time_ns.Span.to_sec elapsed /. (365.25 *. 86400.0) in
+      Float.max 0.01 (1.0 -. elapsed_yrs /. Float.max tte0 0.001)
+  in
+  let features = compute_features
+    ~spot_price:state.spot_price ~initial_spot:state.initial_spot
+    ~vol ~tte_fraction
+    ~net_delta:state.portfolio.net_delta
+    ~max_lots:state.config.max_hedge_lots
+    ~gamma:state.portfolio.aggregate.gamma
+    ~vega:state.portfolio.aggregate.vega
+    ~regime ~ob
+  in
+  let window = features :: state.feature_window in
+  let window = List.take window state.config.window_size in
+  state.feature_window <- window;
   (* Rebalance cooldown only applies to NN path (prevents unbounded signal frequency).
      Analytical fallback always fires when delta exceeds tolerance — safety hedge. *)
   let now = Time_ns.now () in
