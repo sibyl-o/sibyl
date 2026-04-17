@@ -114,21 +114,27 @@ let delta_hedge_signal ~(book : book) ~(limits : limits)
   | Some threshold ->
     let delta_dollars = book.total.delta in
     if Float.(Float.abs delta_dollars <= threshold) then None
+    else if hedge_price_cents <= 0 then None  (* no valid hedge price *)
     else begin
       (* Signed delta: positive means long book, need to SELL to flatten *)
       let side : Sibyl_contract.Instrument.side =
         if Float.(delta_dollars > 0.0) then Sell else Buy
       in
-      (* Hedge size: round up to whole shares that cover the delta *)
+      (* Hedge size in SHARES, not dollars.
+         delta_dollars / hedge_price_dollars = shares needed to flatten. *)
       let abs_delta = Float.abs delta_dollars in
-      let qty = Int.max 1 (Float.to_int (Float.round_up abs_delta)) in
+      let hedge_price_dollars = Float.of_int hedge_price_cents /. 100.0 in
+      let shares_needed = abs_delta /. hedge_price_dollars in
+      let qty = Int.max 1 (Float.to_int (Float.round_up shares_needed)) in
       Some Strategy_intf.{
         instrument = hedge_instrument;
         side;
         price_cents = hedge_price_cents;
         quantity = qty;
-        reason = sprintf "AUTO-HEDGE: net_delta=$%.0f exceeds $%.0f threshold"
-          delta_dollars threshold;
+        reason = sprintf "AUTO-HEDGE: net_delta=$%.0f (threshold $%.0f): %s %d @%dc"
+          delta_dollars threshold
+          (match side with Buy -> "BUY" | Sell -> "SELL")
+          qty hedge_price_cents;
       }
     end
 

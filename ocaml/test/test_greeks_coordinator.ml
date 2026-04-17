@@ -147,6 +147,71 @@ let test_filter_signals_fails_open_on_estimation_failure () =
   Alcotest.(check int) "binary passes coordinator (fail-open)" 1 (List.length approved);
   Alcotest.(check int) "no block" 0 blocked
 
+(* ── Auto-hedge tests ─────────────────────────────────── *)
+
+let test_hedge_signal_none_when_no_threshold () =
+  let limits = { Coord.no_limits with auto_hedge_delta_threshold = None } in
+  let book = { empty_book with
+    total = { delta = 50_000.0; gamma = 0.0; theta = 0.0; vega = 0.0; rho = 0.0 } } in
+  let spy = Future { underlying = "SPY"; expiry = Perpetual; multiplier = 1;
+                     tick_size_cents = 1; exchange = Alpaca } in
+  match Coord.delta_hedge_signal ~book ~limits ~hedge_instrument:spy
+          ~hedge_price_cents:50000 with
+  | None -> ()
+  | Some _ -> Alcotest.fail "Expected None when threshold unset"
+
+let test_hedge_signal_none_when_delta_below_threshold () =
+  let limits = { Coord.no_limits with auto_hedge_delta_threshold = Some 1000.0 } in
+  let book = { empty_book with
+    total = { delta = 500.0; gamma = 0.0; theta = 0.0; vega = 0.0; rho = 0.0 } } in
+  let spy = Future { underlying = "SPY"; expiry = Perpetual; multiplier = 1;
+                     tick_size_cents = 1; exchange = Alpaca } in
+  match Coord.delta_hedge_signal ~book ~limits ~hedge_instrument:spy
+          ~hedge_price_cents:50000 with
+  | None -> ()
+  | Some _ -> Alcotest.fail "Expected None below threshold"
+
+let test_hedge_qty_uses_shares_not_dollars () =
+  (* Book has $2000 net long delta; SPY at $500 → need to sell 4 shares *)
+  let limits = { Coord.no_limits with auto_hedge_delta_threshold = Some 1000.0 } in
+  let book = { empty_book with
+    total = { delta = 2000.0; gamma = 0.0; theta = 0.0; vega = 0.0; rho = 0.0 } } in
+  let spy = Future { underlying = "SPY"; expiry = Perpetual; multiplier = 1;
+                     tick_size_cents = 1; exchange = Alpaca } in
+  match Coord.delta_hedge_signal ~book ~limits ~hedge_instrument:spy
+          ~hedge_price_cents:50000 with
+  | None -> Alcotest.fail "Expected hedge signal"
+  | Some sig_ ->
+    Alcotest.(check int) "qty=4 shares (not 2000)" 4 sig_.quantity;
+    (match sig_.side with
+     | Sell -> ()
+     | Buy -> Alcotest.fail "Long-delta book should SELL to flatten")
+
+let test_hedge_side_flips_on_short_delta () =
+  let limits = { Coord.no_limits with auto_hedge_delta_threshold = Some 1000.0 } in
+  let book = { empty_book with
+    total = { delta = -2000.0; gamma = 0.0; theta = 0.0; vega = 0.0; rho = 0.0 } } in
+  let spy = Future { underlying = "SPY"; expiry = Perpetual; multiplier = 1;
+                     tick_size_cents = 1; exchange = Alpaca } in
+  match Coord.delta_hedge_signal ~book ~limits ~hedge_instrument:spy
+          ~hedge_price_cents:50000 with
+  | Some sig_ ->
+    (match sig_.side with
+     | Buy -> ()
+     | Sell -> Alcotest.fail "Short-delta book should BUY to flatten")
+  | None -> Alcotest.fail "Expected hedge signal"
+
+let test_hedge_returns_none_on_zero_price () =
+  let limits = { Coord.no_limits with auto_hedge_delta_threshold = Some 1000.0 } in
+  let book = { empty_book with
+    total = { delta = 5000.0; gamma = 0.0; theta = 0.0; vega = 0.0; rho = 0.0 } } in
+  let spy = Future { underlying = "SPY"; expiry = Perpetual; multiplier = 1;
+                     tick_size_cents = 1; exchange = Alpaca } in
+  match Coord.delta_hedge_signal ~book ~limits ~hedge_instrument:spy
+          ~hedge_price_cents:0 with
+  | None -> ()  (* correct: can't size without valid price *)
+  | Some _ -> Alcotest.fail "Should return None when hedge_price_cents=0"
+
 (* ── Runner ─────────────────────────────────────────────── *)
 
 let () =
@@ -174,5 +239,17 @@ let () =
             test_filter_signals_blocks_when_cumulative_exceeds
         ; Alcotest.test_case "fails_open_on_estimation_failure" `Quick
             test_filter_signals_fails_open_on_estimation_failure
+        ] )
+    ; ( "auto_hedge"
+      , [ Alcotest.test_case "none_when_no_threshold" `Quick
+            test_hedge_signal_none_when_no_threshold
+        ; Alcotest.test_case "none_when_below_threshold" `Quick
+            test_hedge_signal_none_when_delta_below_threshold
+        ; Alcotest.test_case "qty_uses_shares_not_dollars" `Quick
+            test_hedge_qty_uses_shares_not_dollars
+        ; Alcotest.test_case "side_flips_on_short_delta" `Quick
+            test_hedge_side_flips_on_short_delta
+        ; Alcotest.test_case "none_on_zero_price" `Quick
+            test_hedge_returns_none_on_zero_price
         ] )
     ]

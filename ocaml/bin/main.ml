@@ -554,9 +554,13 @@ let build_trading_context
           ~config:{ Sibyl_trading.Gamma_scalp_strategy.default_config with max_positions = 2 } ~bridge ();
       ] in
       let coord_limits = Sibyl_trading.Portfolio_greeks_coordinator.default_limits in
+      (* Track cycle-of-last-hedge to avoid ping-pong if hedge hasn't filled yet *)
+      let last_hedge_cycle = ref 0 in
+      let tick_counter = ref 0 in
       let strat : Sibyl_trading.Strategy_intf.strategy =
         { name = "options_composite"
         ; on_tick = (fun orderbooks regime ->
+            incr tick_counter;
             let raw_signals =
               List.concat_map strategies ~f:(fun s -> s.on_tick orderbooks regime)
             in
@@ -583,7 +587,32 @@ let build_trading_context
             if blocked_n > 0 then
               eprintf "[greeks_gate] blocked %d signals: %s\n%!"
                 blocked_n (String.concat ~sep:"; " (List.take reasons 3));
-            approved)
+            (* Auto-hedge: emit a delta-flattening order when book delta exceeds
+               threshold. Use SPY as the hedge instrument. Dedup by 5-tick
+               cooldown (hedges take a cycle or two to fill). *)
+            let hedge_sigs =
+              if !tick_counter - !last_hedge_cycle < 5 then []
+              else begin
+                let spy_inst = Sibyl_contract.Instrument.Future {
+                  underlying = "SPY";
+                  expiry = Perpetual;
+                  multiplier = 1;
+                  tick_size_cents = 1;
+                  exchange = Alpaca;
+                } in
+                let spy_price_cents = Float.to_int (spot *. 100.0) in
+                match Sibyl_trading.Portfolio_greeks_coordinator.delta_hedge_signal
+                        ~book ~limits:coord_limits
+                        ~hedge_instrument:spy_inst
+                        ~hedge_price_cents:spy_price_cents with
+                | None -> []
+                | Some sig_ ->
+                  last_hedge_cycle := !tick_counter;
+                  eprintf "[auto_hedge] %s\n%!" sig_.reason;
+                  [sig_]
+              end
+            in
+            approved @ hedge_sigs)
         ; on_fill = (fun fill ->
             List.iter strategies ~f:(fun s -> s.on_fill fill))
         ; portfolio_greeks = (fun () ->
