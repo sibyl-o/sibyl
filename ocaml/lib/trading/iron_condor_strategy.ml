@@ -73,8 +73,9 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let on_tick _orderbooks regime =
+    (* VIX proxy: annualized decimal × 100 = VIX-equivalent percent *)
     let _vix = match regime with
-      | Some rs -> rs.Regime.realized_vol *. 400.0 | None -> 20.0 in
+      | Some rs -> rs.Regime.realized_vol *. 100.0 | None -> 20.0 in
     let n_active = Hashtbl.length active in
     if n_active >= config.max_positions then []
     else begin

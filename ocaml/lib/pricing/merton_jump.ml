@@ -47,6 +47,18 @@ let default_n_terms = 20
 let price (p : params) : (float, string) result =
   if Float.(p.spot <= 0.0 || p.strike <= 0.0 || p.tte <= 0.0 || p.vol <= 0.0) then
     Error "Invalid params"
+  else if Float.(p.jump_intensity < 0.0) then
+    Error "Invalid jump_intensity (must be >= 0)"
+  else if Float.(p.jump_intensity = 0.0) then
+    (* No jumps → degenerate to pure Black-Scholes. Avoids log(0) NaN
+       from the Poisson weight formula when lambda_prime = 0. *)
+    let bs_params = Black_scholes.{
+      spot = p.spot; strike = p.strike; tte = p.tte;
+      vol = p.vol; rate = p.rate; option_type = p.option_type;
+    } in
+    (match Black_scholes.price bs_params with
+     | Ok px -> Ok px
+     | Error _ -> Error "BS pricing failed for zero-jump case")
   else begin
     let lambda = p.jump_intensity in
     let mu_j = p.jump_mean in
@@ -68,8 +80,14 @@ let price (p : params) : (float, string) result =
       let sigma_n_sq = p.vol *. p.vol +. n_f *. sigma_j *. sigma_j /. p.tte in
       let sigma_n = Float.sqrt (Float.max 0.001 sigma_n_sq) in
 
-      (* Poisson weight: e^{-λ'T} (λ'T)^n / n! *)
-      let log_weight = (-. lambda_prime *. p.tte) +. n_f *. Float.log (lambda_prime *. p.tte) -. !log_fact in
+      (* Poisson weight: e^{-λ'T} (λ'T)^n / n!
+         For n=0: weight = e^{-λ'T} directly (avoids 0 * log(…) = NaN). *)
+      let log_weight =
+        if n = 0 then (-. lambda_prime *. p.tte)
+        else (-. lambda_prime *. p.tte)
+             +. n_f *. Float.log (lambda_prime *. p.tte)
+             -. !log_fact
+      in
       let weight = Float.exp log_weight in
 
       (* BS price with adjusted params *)

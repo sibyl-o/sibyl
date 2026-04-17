@@ -59,8 +59,9 @@ let test_confidence_above_1_blocks () =
 let test_empty_orderbook_scales () =
   let t = fresh () in
   let r = Data_quality_gate.check t ~orderbook:(empty_ob ()) ~signal_age_s:5.0 ~confidence:0.85 in
-  Alcotest.(check bool) "approved" true r.approved;
-  Alcotest.(check (float 0.01)) "scale 0.5" 0.5 r.scale;
+  (* Post-audit: empty orderbook now BLOCKS (was scale-down fail-open) *)
+  Alcotest.(check bool) "blocked" false r.approved;
+  Alcotest.(check (float 0.01)) "scale 0.0" 0.0 r.scale;
   Alcotest.(check string) "reason" "empty_orderbook" r.reason
 
 let test_price_jump_scales () =
@@ -137,8 +138,9 @@ let test_zero_mid_scales () =
   let t = fresh () in
   let ob = mk_ob ~bid_p:0 ~ask_p:0 () in
   let r = Data_quality_gate.check t ~orderbook:ob ~signal_age_s:5.0 ~confidence:0.85 in
-  Alcotest.(check bool) "approved" true r.approved;
-  Alcotest.(check (float 0.01)) "scale" 0.5 r.scale
+  (* Post-audit: zero-mid now BLOCKS (was scale-down) *)
+  Alcotest.(check bool) "blocked" false r.approved;
+  Alcotest.(check (float 0.01)) "scale" 0.0 r.scale
 
 let test_custom_config () =
   let cfg : Data_quality_gate.config = { max_signal_age_s = 10.0; max_orderbook_age_s = 5.0

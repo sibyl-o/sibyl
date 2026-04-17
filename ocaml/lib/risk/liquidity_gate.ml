@@ -43,8 +43,13 @@ let check (config : config) (ob : orderbook) : check_result =
   else
     match ob.bids, ob.asks with
     | [], _ | _, [] ->
-      (* Pre-market or empty book — pass through *)
-      pass "no_quotes"
+      (* Empty book — BLOCK, not pass. An empty orderbook is not liquid;
+         during flash crashes bids evaporate and we would otherwise keep
+         submitting orders into a void. If pre-market pass-through is
+         desired, it must be an explicit config flag, not the default. *)
+      { approved = false; scale = 0.0; spread_pct = 0.0
+      ; bid_depth = 0; ask_depth = 0
+      ; reason = "empty_book" }
     | bid :: _, ask :: _ ->
       let mid = (bid.price_cents + ask.price_cents) / 2 in
       if mid <= 0 then

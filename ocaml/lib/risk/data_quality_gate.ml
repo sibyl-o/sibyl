@@ -67,9 +67,11 @@ let check t ~(orderbook : orderbook) ~(signal_age_s : float) ~(confidence : floa
         let mid_cents = mid_price_cents orderbook in
         match mid_cents with
         | None ->
-          { approved = true; scale = 0.5; reason = "empty_orderbook" }
+          (* Empty book — BLOCK. Scaling down (0.5) was fail-open for
+             a condition that means "no prices to trade against". *)
+          { approved = false; scale = 0.0; reason = "empty_orderbook" }
         | Some mid when mid <= 0 ->
-          { approved = true; scale = 0.5; reason = "zero_mid_price" }
+          { approved = false; scale = 0.0; reason = "zero_mid_price" }
         | Some mid ->
           (* 5. Price jump detection *)
           let key = instrument_to_string orderbook.instrument in

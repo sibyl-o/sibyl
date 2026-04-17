@@ -25,8 +25,11 @@ type config =
 [@@deriving sexp]
 
 let default_config =
-  { cusum_threshold = 8.0
-  ; cusum_drift = 0.5
+  (* CUSUM operates on log returns (dimensionless). Typical daily log return
+     ~0.01, flash-crash log return at -0.05 to -0.10. Threshold 0.5 = ~50%
+     cumulative deviation from mean — triggers on sustained multi-% moves. *)
+  { cusum_threshold = 0.5
+  ; cusum_drift = 0.005
   ; vpin_threshold = 0.8
   ; spread_multiplier = 3.0
   ; cooldown_s = 600.0
@@ -168,10 +171,14 @@ let update t ~price ~spread_bps ~vpin =
   end
   else begin
     let signals = ref [] in
-    (* 1. CUSUM on price changes *)
-    if not (Float.is_nan t.last_price) then begin
-      let delta = price -. t.last_price in
-      if Cusum.update t.cusum ~value:delta then
+    (* 1. CUSUM on LOG returns (not raw $ deltas).
+       Raw deltas are dollar-scale-dependent: $100 move on BTC at $50k (0.2%)
+       looks identical to $100 on SPY at $500 (20%). Log returns normalize
+       across instruments so CUSUM thresholds translate. *)
+    if not (Float.is_nan t.last_price) && Float.(t.last_price > 0.0)
+       && Float.(price > 0.0) then begin
+      let log_return = Float.log (price /. t.last_price) in
+      if Cusum.update t.cusum ~value:log_return then
         signals := "cusum" :: !signals
     end;
     t.last_price <- price;

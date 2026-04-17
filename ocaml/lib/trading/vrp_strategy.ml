@@ -70,8 +70,12 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
 
   let on_tick _orderbooks regime =
     (* Extract vol regime data *)
+    (* VIX proxy: regime.realized_vol is annualized decimal (e.g. 0.20 = 20%).
+       VIX is annualized vol × 100 (already in % units).
+       Previous code was realized_vol × 400 = 4x too large, always tripping
+       the panic gate.  Correct conversion: × 100. *)
     let vix_level = match regime with
-      | Some rs -> rs.Regime.realized_vol *. 100.0 *. 4.0  (* rough VIX proxy *)
+      | Some rs -> rs.Regime.realized_vol *. 100.0
       | None -> 20.0
     in
 

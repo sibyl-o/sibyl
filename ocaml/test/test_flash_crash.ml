@@ -49,15 +49,16 @@ let test_normal_updates_ok () =
 (* ── Test 3: large price drop triggers CUSUM ─── *)
 
 let test_cusum_trigger () =
+  (* Test thresholds recalibrated for log-return CUSUM (post-audit fix):
+     baseline tiny moves, then a -50% drop = log_return ≈ -0.69 which
+     easily exceeds threshold 0.3 at drift 0.01. *)
   let t = Flash_crash.create
-    { cfg with cusum_threshold = 2.0; cusum_drift = 0.1; cooldown_s = 0.1 }
+    { cfg with cusum_threshold = 0.3; cusum_drift = 0.01; cooldown_s = 0.1 }
   in
-  (* Establish a baseline with small moves *)
   for i = 1 to 10 do
     let price = 100.0 +. (Float.of_int i *. 0.01) in
     ignore (Flash_crash.update t ~price ~spread_bps:5.0 ~vpin:0.3 : Flash_crash.status)
   done;
-  (* Sudden large drop — should trigger CUSUM *)
   let s = Flash_crash.update t ~price:50.0 ~spread_bps:5.0 ~vpin:0.3 in
   Alcotest.(check bool) "cusum in signals" true
     (List.mem s.active_signals "cusum" ~equal:String.equal)
@@ -117,7 +118,7 @@ let test_two_signals_critical () =
 
 let test_three_signals_critical () =
   let t = Flash_crash.create
-    { cfg with cusum_threshold = 2.0; cusum_drift = 0.1
+    { cfg with cusum_threshold = 0.3; cusum_drift = 0.01
     ; spread_baseline_window = 5; cooldown_s = 0.1 }
   in
   (* Build baseline with stable prices and spreads *)
@@ -181,8 +182,9 @@ let test_reset_clears_cooldown () =
 (* ── Test 12: CUSUM resets after trigger ─────── *)
 
 let test_cusum_resets_after_trigger () =
+  (* Thresholds retuned for log-return CUSUM *)
   let t = Flash_crash.create
-    { cfg with cusum_threshold = 2.0; cusum_drift = 0.1; cooldown_s = 0.0 }
+    { cfg with cusum_threshold = 0.3; cusum_drift = 0.01; cooldown_s = 0.0 }
   in
   (* Baseline *)
   for i = 1 to 10 do

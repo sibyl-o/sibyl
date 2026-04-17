@@ -63,15 +63,17 @@ let test_scale_floor () =
   Alcotest.(check bool) "near floor" true Float.(r.scale >= 0.5)
 
 let test_empty_bids_passes () =
+  (* Post-audit: empty bids BLOCK (was fail-open with "no_quotes") *)
   let ob = { empty_ob with asks = [{ price_cents = 10000; quantity = 50 }] } in
   let r = Liquidity_gate.check cfg ob in
-  Alcotest.(check bool) "approved" true r.approved;
-  Alcotest.(check string) "reason" "no_quotes" r.reason
+  Alcotest.(check bool) "blocked" false r.approved;
+  Alcotest.(check string) "reason" "empty_book" r.reason
 
 let test_empty_asks_passes () =
+  (* Post-audit: empty asks BLOCK *)
   let ob = { empty_ob with bids = [{ price_cents = 10000; quantity = 50 }] } in
   let r = Liquidity_gate.check cfg ob in
-  Alcotest.(check bool) "approved" true r.approved
+  Alcotest.(check bool) "blocked" false r.approved
 
 let test_zero_mid_blocks () =
   let r = Liquidity_gate.check cfg (ob ~bid_p:0 ~bid_q:50 ~ask_p:0 ~ask_q:50) in
