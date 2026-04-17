@@ -185,7 +185,12 @@ class SibylDatabase:
                 self._return_connection(conn)
                 return result
             except _TRANSIENT_ERRORS as exc:
-                self._return_connection(conn, close=True)
+                # Close the physical connection so partial state is discarded,
+                # and swallow any pool errors to avoid masking the original.
+                try:
+                    self._return_connection(conn, close=True)
+                except Exception:
+                    logger.warning("pool putconn failed on transient path", exc_info=True)
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(
@@ -219,7 +224,12 @@ class SibylDatabase:
                 self._return_connection(conn)
                 return result
             except _TRANSIENT_ERRORS as exc:
-                self._return_connection(conn, close=True)
+                # Close the physical connection so partial state is discarded,
+                # and swallow any pool errors to avoid masking the original.
+                try:
+                    self._return_connection(conn, close=True)
+                except Exception:
+                    logger.warning("pool putconn failed on transient path", exc_info=True)
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(
@@ -252,7 +262,12 @@ class SibylDatabase:
                 self._return_connection(conn)
                 return tuple(result) if result is not None else None
             except _TRANSIENT_ERRORS as exc:
-                self._return_connection(conn, close=True)
+                # Close the physical connection so partial state is discarded,
+                # and swallow any pool errors to avoid masking the original.
+                try:
+                    self._return_connection(conn, close=True)
+                except Exception:
+                    logger.warning("pool putconn failed on transient path", exc_info=True)
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(
@@ -286,7 +301,12 @@ class SibylDatabase:
                 self._return_connection(conn)
                 return dict(result) if result is not None else None
             except _TRANSIENT_ERRORS as exc:
-                self._return_connection(conn, close=True)
+                # Close the physical connection so partial state is discarded,
+                # and swallow any pool errors to avoid masking the original.
+                try:
+                    self._return_connection(conn, close=True)
+                except Exception:
+                    logger.warning("pool putconn failed on transient path", exc_info=True)
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(
@@ -319,7 +339,12 @@ class SibylDatabase:
                 self._return_connection(conn)
                 return
             except _TRANSIENT_ERRORS as exc:
-                self._return_connection(conn, close=True)
+                # Close the physical connection so partial state is discarded,
+                # and swallow any pool errors to avoid masking the original.
+                try:
+                    self._return_connection(conn, close=True)
+                except Exception:
+                    logger.warning("pool putconn failed on transient path", exc_info=True)
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(
@@ -353,7 +378,12 @@ class SibylDatabase:
                 self._return_connection(conn)
                 return tuple(result) if result is not None else None
             except _TRANSIENT_ERRORS as exc:
-                self._return_connection(conn, close=True)
+                # Close the physical connection so partial state is discarded,
+                # and swallow any pool errors to avoid masking the original.
+                try:
+                    self._return_connection(conn, close=True)
+                except Exception:
+                    logger.warning("pool putconn failed on transient path", exc_info=True)
                 if attempt < _MAX_RETRIES - 1:
                     delay = _BACKOFF_DELAYS[attempt]
                     logger.warning(

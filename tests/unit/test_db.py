@@ -265,3 +265,118 @@ class TestSingleton:
         mock_from_env.return_value = mock_db2
         db2 = get_db()
         assert db2 is not db1
+
+
+# ── Rollback discipline — regression guard for audit TS-3/TS-4 ─────
+#
+# These tests fix the bug class where an exception in fetch_all/fetch_one/
+# execute/execute_returning returned a connection to the pool without first
+# rolling back, leaving dirty transactions to leak to the next borrower.
+
+
+class TestRollbackDiscipline:
+    def _setup(self, mock_pool_cls):
+        mock_pool = MagicMock()
+        mock_conn = MagicMock()
+        mock_pool.getconn.return_value = mock_conn
+        mock_pool_cls.return_value = mock_pool
+        db = SibylDatabase(config=SibylDatabaseConfig())
+        return db, mock_pool, mock_conn
+
+    @patch("sibyl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_fetch_all_rollback_on_programming_error(self, mock_pool_cls):
+        db, mock_pool, mock_conn = self._setup(mock_pool_cls)
+
+        # Non-transient exception raised by cur.execute
+        cursor_ctx = MagicMock()
+        cursor = MagicMock()
+        cursor.execute.side_effect = psycopg2.errors.SyntaxError("bad sql")
+        cursor_ctx.__enter__.return_value = cursor
+        cursor_ctx.__exit__.return_value = False
+        mock_conn.cursor.return_value = cursor_ctx
+
+        with pytest.raises(psycopg2.errors.SyntaxError):
+            db.fetch_all("SELECT bogus")
+
+        # After exception: rollback called, connection returned to pool
+        mock_conn.rollback.assert_called_once()
+        mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
+
+    @patch("sibyl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_execute_rollback_on_integrity_error(self, mock_pool_cls):
+        db, mock_pool, mock_conn = self._setup(mock_pool_cls)
+
+        cursor_ctx = MagicMock()
+        cursor = MagicMock()
+        cursor.execute.side_effect = psycopg2.errors.UniqueViolation("dup key")
+        cursor_ctx.__enter__.return_value = cursor
+        cursor_ctx.__exit__.return_value = False
+        mock_conn.cursor.return_value = cursor_ctx
+
+        with pytest.raises(psycopg2.errors.UniqueViolation):
+            db.execute("INSERT INTO x VALUES (1)")
+
+        mock_conn.rollback.assert_called_once()
+        mock_conn.commit.assert_not_called()  # commit NOT called on error
+        mock_pool.putconn.assert_called_once_with(mock_conn, close=False)
+
+    @patch("sibyl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_execute_returning_rollback_on_error(self, mock_pool_cls):
+        db, mock_pool, mock_conn = self._setup(mock_pool_cls)
+
+        cursor_ctx = MagicMock()
+        cursor = MagicMock()
+        cursor.execute.side_effect = psycopg2.errors.CheckViolation("constraint")
+        cursor_ctx.__enter__.return_value = cursor
+        cursor_ctx.__exit__.return_value = False
+        mock_conn.cursor.return_value = cursor_ctx
+
+        with pytest.raises(psycopg2.errors.CheckViolation):
+            db.execute_returning("INSERT INTO x VALUES (1) RETURNING id")
+
+        mock_conn.rollback.assert_called_once()
+        mock_conn.commit.assert_not_called()
+
+    @patch("sibyl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_fetch_one_rollback_on_error(self, mock_pool_cls):
+        db, mock_pool, mock_conn = self._setup(mock_pool_cls)
+
+        cursor_ctx = MagicMock()
+        cursor = MagicMock()
+        cursor.execute.side_effect = psycopg2.errors.InsufficientPrivilege("denied")
+        cursor_ctx.__enter__.return_value = cursor
+        cursor_ctx.__exit__.return_value = False
+        mock_conn.cursor.return_value = cursor_ctx
+
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+            db.fetch_one("SELECT 1")
+
+        mock_conn.rollback.assert_called_once()
+
+    @patch("sibyl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_success_path_does_not_rollback(self, mock_pool_cls):
+        """Regression guard: rollback on success would defeat commit."""
+        db, mock_pool, mock_conn = self._setup(mock_pool_cls)
+
+        cursor_ctx = MagicMock()
+        cursor = MagicMock()
+        cursor.fetchall.return_value = [(1,)]
+        cursor_ctx.__enter__.return_value = cursor
+        cursor_ctx.__exit__.return_value = False
+        mock_conn.cursor.return_value = cursor_ctx
+
+        db.fetch_all("SELECT 1")
+        mock_conn.rollback.assert_not_called()
+
+    @patch("sibyl.db.psycopg2.pool.ThreadedConnectionPool")
+    def test_get_connection_rolls_back_in_finally(self, mock_pool_cls):
+        """get_connection() context manager must rollback on scope exit."""
+        db, mock_pool, mock_conn = self._setup(mock_pool_cls)
+
+        with db.get_connection() as conn:
+            pass  # normal exit
+
+        # Even on success, get_connection rolls back to clean any pending state
+        # left by the caller (discipline: callers should commit explicitly via
+        # transaction())
+        mock_conn.rollback.assert_called_once()
