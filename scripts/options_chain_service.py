@@ -86,8 +86,13 @@ async def fetch_chain_for_ticker(
             batch_snaps = await client.get_options_snapshot(batch)
             snapshots.update(batch_snaps)
         except Exception as e:
-            logger.warning("Snapshot batch failed for %s: %s", ticker, e)
-        await asyncio.sleep(0.2)  # Rate limit
+            msg = str(e).lower()
+            if "429" in msg or "rate" in msg:
+                logger.warning("Rate limited on %s, backing off 5s", ticker)
+                await asyncio.sleep(5.0)
+            else:
+                logger.warning("Snapshot batch failed for %s: %s", ticker, e)
+        await asyncio.sleep(0.3)  # Rate limit
 
     # Combine contracts + snapshots
     result_contracts = []

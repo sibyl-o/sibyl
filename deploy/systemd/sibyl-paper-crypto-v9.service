@@ -2,7 +2,6 @@
 Description=Sibyl crypto paper trader (v9: CUSUM + sample uniqueness + denoise)
 After=network-online.target sibyl-dx-paper.service
 Wants=network-online.target sibyl-dx-paper.service
-Before=sibyl-dx-live.service sibyl-dx-paper.service
 
 [Service]
 Type=notify
