@@ -1,0 +1,108 @@
+"""IPC schema version compatibility checker.
+
+OCaml publishes `/tmp/sibyl-dx/schema_versions.json` at startup with the
+canonical version of each message type. Python readers should call
+[check_compatibility] at startup to detect mismatches and log warnings.
+
+When OCaml adds/removes/renames a field in `message.ml`, the corresponding
+version in `schema_versions.ml` (OCaml) must be bumped AND the expected
+version below (Python) must match. Version mismatch = Python is out of date.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+# Python's expected version for each IPC message type.
+# Must match OCaml's `Schema_versions.current` in ocaml/lib/ipc/schema_versions.ml.
+# When OCaml bumps a version, bump this AND update the Python reader to handle the new fields.
+EXPECTED_VERSIONS: dict[str, int] = {
+    "options_chain": 1,
+    "options_market_data": 1,
+    "portfolio_greeks": 1,
+    "earnings_calendar": 1,
+    "positions": 1,
+    "halt": 1,
+    "heartbeat": 1,
+    "contract_edges": 1,
+    "leader_signals": 1,
+    "copy_fills": 1,
+    "order_request": 1,
+    "order_response": 1,
+}
+
+
+def check_compatibility(
+    ipc_base_dir: str = "/tmp/sibyl-dx",
+    *,
+    fail_on_mismatch: bool = False,
+) -> dict[str, str]:
+    """Verify OCaml's IPC schema versions match Python's expectations.
+
+    Args:
+        ipc_base_dir: where `schema_versions.json` lives
+        fail_on_mismatch: if True, raises RuntimeError on any mismatch
+
+    Returns:
+        Dict mapping message_type → status: "ok", "mismatch", "missing", "unknown".
+        Logs a warning for each non-ok status.
+
+    Never raises unless fail_on_mismatch=True. Callers should treat this as
+    best-effort validation (missing file is normal during startup).
+    """
+    path = Path(ipc_base_dir) / "schema_versions.json"
+    results: dict[str, str] = {}
+
+    if not path.exists():
+        logger.debug("IPC schema_versions.json not found at %s (OCaml may not be running)", path)
+        return {k: "missing" for k in EXPECTED_VERSIONS}
+
+    try:
+        published = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("IPC schema_versions.json unreadable: %s", exc)
+        return {k: "missing" for k in EXPECTED_VERSIONS}
+
+    for msg_type, expected in EXPECTED_VERSIONS.items():
+        actual = published.get(msg_type)
+        if actual is None:
+            results[msg_type] = "missing"
+            logger.warning(
+                "IPC schema missing for %s (Python expects v%d). "
+                "OCaml's schema_versions.ml may be out of date.",
+                msg_type, expected,
+            )
+        elif actual != expected:
+            results[msg_type] = "mismatch"
+            logger.warning(
+                "IPC schema mismatch for %s: OCaml published v%d, Python expects v%d. "
+                "Update one side to match. Fields may be added/missing/renamed.",
+                msg_type, actual, expected,
+            )
+        else:
+            results[msg_type] = "ok"
+
+    # Also flag versions OCaml publishes that Python doesn't know about
+    for ocaml_key in published:
+        if ocaml_key == "written_at":
+            continue
+        if ocaml_key not in EXPECTED_VERSIONS:
+            results[ocaml_key] = "unknown"
+            logger.info(
+                "IPC has unknown message type '%s' from OCaml — Python reader not defined yet",
+                ocaml_key,
+            )
+
+    mismatches = [k for k, v in results.items() if v == "mismatch"]
+    if fail_on_mismatch and mismatches:
+        raise RuntimeError(
+            f"IPC schema version mismatch on {mismatches}. "
+            f"Python and OCaml out of sync — review src/sibyl/ipc/schema_versions.py "
+            f"and ocaml/lib/ipc/schema_versions.ml."
+        )
+
+    return results

@@ -44,7 +44,17 @@ let rec create ?(base_dir = default_base_dir) () =
   end;
   (* Clean up stale IPC files before use *)
   cleanup_stale ~base_dir ~max_age_s:300.0;
-  { base_dir; source = "dx" }
+  let t = { base_dir; source = "dx" } in
+  (* Publish schema versions so Python readers can detect mismatches *)
+  (try
+     let content = Schema_versions.to_json_string () in
+     let tmp_path = base_dir ^/ "schema_versions.json.tmp" in
+     Out_channel.write_all tmp_path ~data:content;
+     Core_unix.rename ~src:tmp_path ~dst:(base_dir ^/ "schema_versions.json")
+   with exn ->
+     eprintf "IPC init: failed to write schema_versions.json: %s\n%!"
+       (Exn.to_string exn));
+  t
 
 (* ── Stale file cleanup ──────────────────────── *)
 
@@ -328,6 +338,12 @@ let write_portfolio_greeks t (msg : Message.portfolio_greeks_ipc) =
   let json = Message.yojson_of_portfolio_greeks_ipc msg in
   let content = Yojson.Safe.pretty_to_string json ^ "\n" in
   atomic_write ~path:(path_of t "portfolio_greeks.json") ~content
+
+(** Publish the canonical IPC schema version registry. Called once at startup
+    so Python readers can detect version mismatches. *)
+let write_schema_versions t =
+  let content = Schema_versions.to_json_string () in
+  atomic_write ~path:(path_of t "schema_versions.json") ~content
 
 let write_metrics t (msg : Message.metrics_ipc) =
   let json = Message.yojson_of_metrics_ipc msg in

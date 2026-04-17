@@ -124,6 +124,13 @@ class OptionsOrderProxy:
             self._ledger.total_entries,
         )
 
+        # Verify IPC schema compatibility with OCaml DX
+        try:
+            from sibyl.ipc.schema_versions import check_compatibility
+            check_compatibility(ipc_base_dir=str(self._bridge.base_dir))
+        except Exception:
+            logger.debug("IPC schema compat check failed", exc_info=True)
+
         # Restore daily order count from ledger (survive restart)
         from datetime import UTC, datetime
 
