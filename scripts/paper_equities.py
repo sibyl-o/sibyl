@@ -653,10 +653,20 @@ async def rebalance(
             amount = abs(diff)
             try:
                 if side == "sell":
-                    # For sells, use close and re-buy at target
-                    # (simpler than trying notional sell on fractional)
-                    logger.info("REBALANCE %s: drift too large, skipping (would need $%.2f %s)",
-                               ticker, amount, side)
+                    # Previously skipped sells — asymmetric rebalance let
+                    # winners compound positive drift indefinitely. Now use
+                    # notional sell order (Alpaca supports it for fractional
+                    # shares via POST /v2/orders with side=sell + notional).
+                    order = await submit_order(client, ticker, amount, side="sell")
+                    logger.info("REBALANCE SELL %s: -$%.2f order %s",
+                               ticker, amount, order.get("id", "?"))
+                    log_trade({
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "action": "rebalance_sell",
+                        "symbol": ticker,
+                        "notional": amount,
+                        "order_id": order.get("id"),
+                    })
                 else:
                     order = await submit_order(client, ticker, amount, side="buy")
                     logger.info("REBALANCE BUY %s: +$%.2f order %s",

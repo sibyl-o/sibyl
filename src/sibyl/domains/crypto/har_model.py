@@ -62,11 +62,15 @@ class HARModel:
         except np.linalg.LinAlgError:
             params0 = np.array([0.01, 0.3, 0.3, 0.3])
 
+        # Constrain ONLY the intercept to be non-negative (vol can't be
+        # negative). Beta coefficients are free — forcing them positive
+        # prevents the model from capturing mean-reversion dynamics in
+        # realized vol components (audit finding H-C6).
         result = minimize(
             qlike_loss,
             params0,
             method="L-BFGS-B",
-            bounds=[(1e-6, None)] * 4,
+            bounds=[(1e-6, None), (None, None), (None, None), (None, None)],
         )
         self._params = result.x
         logger.info("HAR fit: params=%s, loss=%.6f", self._params, result.fun)

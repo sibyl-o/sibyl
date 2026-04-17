@@ -307,7 +307,12 @@ class PolymarketWalletMonitor:
         self._last_leaderboard_refresh = 0.0
         self._last_bulk_scan = 0.0
         self._last_seen_trade: dict[str, int] = {}  # wallet -> last trade epoch
-        self._seen_trade_ids: set[str] = set()
+        # Use OrderedDict for insertion-order eviction. Previously a plain
+        # set was converted to list(set)[-N/2:] for eviction — set iteration
+        # order is unspecified in CPython set semantics, so dedup became
+        # unreliable at the cap.
+        from collections import OrderedDict as _OD
+        self._seen_trade_ids: _OD[str, None] = _OD()
         self._MAX_SEEN_IDS = 50_000  # Bound to prevent memory leak in 24/7 service
         self._semaphore = asyncio.Semaphore(self.config.max_concurrent_requests)
         self._classifier = PolymarketDomainClassifier()
@@ -637,7 +642,7 @@ class PolymarketWalletMonitor:
             if usd_value < self.config.min_trade_size_usd:
                 continue
 
-            self._seen_trade_ids.add(trade_id)
+            self._seen_trade_ids[trade_id] = None
             event = TradeEvent(
                 trade_id=trade_id,
                 wallet=wallet,
@@ -665,11 +670,10 @@ class PolymarketWalletMonitor:
             newest = max(events, key=lambda e: _parse_epoch(e.timestamp))
             self._last_seen_trade[wallet] = _parse_epoch(newest.timestamp)
 
-        # Evict oldest entries if dedup set is too large (memory leak prevention)
-        if len(self._seen_trade_ids) > self._MAX_SEEN_IDS:
-            # Keep roughly half — simple but effective
-            to_keep = list(self._seen_trade_ids)[-self._MAX_SEEN_IDS // 2 :]
-            self._seen_trade_ids = set(to_keep)
+        # Evict oldest entries deterministically (FIFO via OrderedDict).
+        # Keeps newest half — prevents memory growth in 24/7 service.
+        while len(self._seen_trade_ids) > self._MAX_SEEN_IDS:
+            self._seen_trade_ids.popitem(last=False)
 
         return signals, events
 

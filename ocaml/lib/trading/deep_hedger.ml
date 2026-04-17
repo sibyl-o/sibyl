@@ -304,12 +304,27 @@ let on_tick (state : state) (ob : orderbook) (regime : Regime.regime_state optio
     in
     fallback_on_tick state ob tolerance
 
-(** Process a fill — update portfolio with the new position. *)
+(** Process a fill — update portfolio with the new position.
+
+    Also seeds [initial_tte] from the first option fill's time-to-expiry,
+    so the NN hedger's tte_fraction feature actually decays from 1.0 as
+    the position ages. Previously initial_tte stayed None forever and
+    tte_fraction was frozen at 1.0, effectively removing time-decay
+    information from the NN input. *)
 let on_fill (state : state) (fill : fill) : state =
   let portfolio =
     Portfolio.apply_fill state.portfolio fill
       ~spot_price:state.spot_price ~rate:state.config.rate
   in
+  (* Seed initial_tte from this fill if not already set and the fill is an option. *)
+  (match state.initial_tte, fill.instrument with
+   | None, Option opt ->
+     let today = Date.today ~zone:Time_float.Zone.utc in
+     let days_to_expiry = Date.diff opt.expiry today in
+     let tte = Float.max 0.001 (Float.of_int days_to_expiry /. 365.25) in
+     state.initial_tte <- Some tte;
+     state.position_entry_time <- Time_ns.now ()
+   | _ -> ());
   { state with portfolio }
 
 (** Create a strategy record with encapsulated state.

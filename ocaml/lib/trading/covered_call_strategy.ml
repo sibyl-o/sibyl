@@ -250,14 +250,24 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let portfolio_greeks () =
-    (* Aggregate Greeks from active CC positions *)
+    (* Aggregate Greeks from active CC positions.
+       Note: theta approximation divides total premium by 30 days — this is a
+       rough linear estimate, not true BS theta. It directionally represents
+       positive decay accrual (short call seller benefits from time). A more
+       accurate formulation would use BS theta from black_scholes.ml with
+       current spot/vol, but requires data beyond what active_ccs tracks.
+       For now, the approximation is informational (not used for trading). *)
     let total = ref { delta = 0.0; gamma = 0.0; theta = 0.0; vega = 0.0; rho = 0.0 } in
     Hashtbl.iter active_ccs ~f:(fun cc ->
       (* Short call reduces delta, adds negative gamma *)
       let delta_per = -0.10 *. Float.of_int cc.contracts *. 100.0 in
+      let approx_theta_per_day =
+        Float.of_int cc.premium_received_cents /. 30.0 in
       total := { !total with
         delta = !total.delta +. delta_per;
-        theta = !total.theta +. Float.of_int cc.premium_received_cents /. 30.0;
+        gamma = !total.gamma -. (0.005 *. Float.of_int cc.contracts *. 100.0);
+        theta = !total.theta +. approx_theta_per_day;
+        vega = !total.vega -. (0.50 *. Float.of_int cc.contracts);
       }
     );
     !total

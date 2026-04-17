@@ -83,6 +83,9 @@ class CryptoRAGAssistant:
         self._chunk_sources: list[str] = []
         self._cache: dict[str, tuple[float, RAGResponse]] = {}  # key -> (ts, response)
         self._embedder: Any = None  # Lazy-loaded sentence-transformer
+        # Anthropic client — created lazily, reused. Previously created a new
+        # client on every _llm_qa call, wasting resources on a 24/7 service.
+        self._anthropic_client: Any = None
 
     @property
     def config(self) -> RAGConfig:
@@ -247,7 +250,9 @@ class CryptoRAGAssistant:
             return RAGResponse(answer="LLM unavailable")
 
         try:
-            client = anthropic.Anthropic()
+            if self._anthropic_client is None:
+                self._anthropic_client = anthropic.Anthropic()
+            client = self._anthropic_client
             prompt = (
                 "Analyze the following crypto protocol documentation to "
                 "answer the question.\n"
