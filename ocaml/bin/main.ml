@@ -1235,8 +1235,18 @@ let live_command =
              ~strategy:ctx.config.strategy.name
              ~paper_mode:false;
            Core.printf "  Live trading active. Press Ctrl-C to exit.\n\n";
+           let coord_bridge_live = Sibyl_ipc.Bridge.create () in
            let on_cycle (result : Sibyl_trading.Trader.cycle_result) =
              let greeks = ctx.strategy.portfolio_greeks () in
+             let book : Sibyl_trading.Portfolio_greeks_coordinator.book =
+               { total = greeks
+               ; per_strategy = [ { name = ctx.strategy.name; greeks } ]
+               ; n_options_positions = 0
+               ; n_equity_positions = 0
+               }
+             in
+             Sibyl_trading.Portfolio_greeks_coordinator.write_ipc
+               ~bridge:coord_bridge_live ~book;
              Sibyl_trading.Log.log_cycle ctx.logger
                ~cycle:trader_state.cycle_count
                ~signals:result.signals_generated
@@ -1430,8 +1440,18 @@ let paper_alpaca_command =
              ~strategy:ctx.config.strategy.name
              ~paper_mode:true;
            Core.printf "  Alpaca paper trading active. Press Ctrl-C to exit.\n\n";
+           let coord_bridge_alpaca = Sibyl_ipc.Bridge.create () in
            let on_cycle (result : Sibyl_trading.Trader.cycle_result) =
              let greeks = ctx.strategy.portfolio_greeks () in
+             let book : Sibyl_trading.Portfolio_greeks_coordinator.book =
+               { total = greeks
+               ; per_strategy = [ { name = ctx.strategy.name; greeks } ]
+               ; n_options_positions = 0
+               ; n_equity_positions = 0
+               }
+             in
+             Sibyl_trading.Portfolio_greeks_coordinator.write_ipc
+               ~bridge:coord_bridge_alpaca ~book;
              Sibyl_trading.Log.log_cycle ctx.logger
                ~cycle:trader_state.cycle_count
                ~signals:result.signals_generated
