@@ -110,11 +110,11 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
           let conviction = omd.conviction in
           let pc_ratio = omd.pc_ratio in
           (* Gate: IV rank > 50, neutral conviction, positive GEX, P/C not extreme *)
-          if Float.(iv_rank < Float.of_int (config.iv_rank_min |> Float.to_int)) then []
-          else if Float.(Float.abs (conviction -. 0.5) > 0.15) then []
-          else if gex_sign = -1 then []  (* don't sell IC in trending regime *)
-          else if Float.(pc_ratio > 2.0) then []  (* extreme put buying = crash risk *)
-          else if Float.(spot <= 0.0) then []
+          if Float.(iv_rank < config.iv_rank_min) then acc
+          else if Float.(Float.abs (conviction -. 0.5) > 0.15) then acc
+          else if gex_sign = -1 then acc  (* don't sell IC in trending regime *)
+          else if Float.(pc_ratio > 2.0) then acc  (* extreme put buying = crash risk *)
+          else if Float.(spot <= 0.0) then acc
           else begin
           let tau = Float.of_int config.target_dte_days /. 365.0 in
           let (sp, sc, lp, lc) = compute_ic_strikes ~spot ~sigma ~tau ~config in
@@ -139,8 +139,9 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
           else begin
             let (_expiry_str, expiry_date) = Covered_call_strategy.target_expiry_date
               ~dte_days:config.target_dte_days in
-            (* Emit all 4 legs as separate signals tagged with IC group *)
-            let mk_leg opt_type strike_f side reason_prefix =
+            (* Emit all 4 legs as separate signals tagged with IC group.
+               Each leg carries its own premium (not the net credit). *)
+            let mk_leg opt_type strike_f side prem_cents reason_prefix =
               Strategy_intf.{
                 instrument = Option {
                   underlying = ticker;
@@ -149,16 +150,16 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                   exchange = Alpaca;
                 };
                 side;
-                price_cents = net_credit_cents;
+                price_cents = prem_cents;
                 quantity = 1;
-                reason = sprintf "IC-%s: %s @%.0f (credit=%dc)"
-                  reason_prefix ticker strike_f net_credit_cents;
+                reason = sprintf "IC-%s: %s @%.0f prem=%dc (net credit=%dc)"
+                  reason_prefix ticker strike_f prem_cents net_credit_cents;
               }
             in
-            mk_leg Put sp Sell "SP"
-            :: mk_leg Put lp Buy "LP"
-            :: mk_leg Call sc Sell "SC"
-            :: mk_leg Call lc Buy "LC"
+            mk_leg Put sp Sell (Float.to_int short_put_prem) "SP"
+            :: mk_leg Put lp Buy (Float.to_int long_put_prem) "LP"
+            :: mk_leg Call sc Sell (Float.to_int short_call_prem) "SC"
+            :: mk_leg Call lc Buy (Float.to_int long_call_prem) "LC"
             :: acc
           end
           end
@@ -171,12 +172,13 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   let on_fill (fill : fill) =
     let ticker = match fill.instrument with
       | Option { underlying; _ } -> underlying | _ -> "" in
-    if String.length ticker > 0 then
+    (* Only record on first fill per ticker — IC has 4 legs *)
+    if String.length ticker > 0 && not (Hashtbl.mem active ticker) then
       Hashtbl.set active ~key:ticker ~data:{
         underlying = ticker;
         short_put_strike = 0.0; short_call_strike = 0.0;
         long_put_strike = 0.0; long_call_strike = 0.0;
-        net_credit_cents = fill.price_cents * fill.quantity;
+        net_credit_cents = fill.price_cents * fill.quantity * 100;
         contracts = fill.quantity;
         opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
       }

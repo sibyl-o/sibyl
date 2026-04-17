@@ -55,6 +55,25 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
     let n_active = Hashtbl.length active in
     if n_active >= config.max_positions then []
     else begin
+      (* Read earnings calendar from IPC — only trade near confirmed earnings *)
+      let earnings_dates : (string, int) Hashtbl.t =
+        let tbl = Hashtbl.create (module String) ~size:32 in
+        (match Sibyl_ipc.Bridge.read_earnings_calendar bridge with
+         | Ok (Some cal) ->
+           let today = Date.today ~zone:Time_float.Zone.utc in
+           List.iter cal.earnings ~f:(fun e ->
+             try
+               let edate = Date.of_string e.date in
+               let days = Date.diff edate today in
+               if days > 0 then  (* only future earnings *)
+                 Hashtbl.set tbl ~key:e.ticker ~data:days
+             with _ -> ())
+         | _ -> ());
+        tbl
+      in
+      if Hashtbl.is_empty earnings_dates then []  (* no earnings data = no trades *)
+      else begin
+
       (* Read market data for IV rank + earnings info *)
       let all_market_data =
         match Sibyl_ipc.Bridge.read_options_market_data bridge with
@@ -72,10 +91,15 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
         tbl
       in
 
-      (* Find earnings candidates: IV rank < max, have chain data *)
+      (* Find earnings candidates: upcoming earnings, IV rank < max, have chain data *)
       List.concat_map all_market_data ~f:(fun (omd : Sibyl_ipc.Message.options_market_data) ->
         let ticker = omd.ticker in
         if Hashtbl.mem active ticker then []
+        (* Gate: must have upcoming earnings within entry window *)
+        else match Hashtbl.find earnings_dates ticker with
+        | None -> []  (* no earnings = skip *)
+        | Some days_to_earnings ->
+        if days_to_earnings > config.entry_days_before then []  (* too far out *)
         else if Float.(omd.iv_rank > config.iv_rank_max) then []
         else begin
           let spot = Float.of_int omd.spot_price_cents /. 100.0 in
@@ -145,7 +169,8 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
         end
       )
       |> fun sigs -> List.take sigs ((config.max_positions - n_active) * 2)
-    end
+      end  (* earnings_dates not empty *)
+    end  (* n_active < max_positions *)
   in
 
   let on_fill (fill : fill) =

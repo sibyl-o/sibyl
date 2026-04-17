@@ -22,7 +22,7 @@ type config =
   ; iv_rank_min : float        (** Min IV rank, default 30 *)
   ; max_positions : int        (** Max concurrent calendars, default 3 *)
   ; profit_target_pct : float  (** Close at this % profit, default 0.25 *)
-  ; min_credit_cents : int     (** Min net debit (calendars are debit spreads), default 50 *)
+  ; max_debit_cents : int     (** Max net debit — reject if spread costs more, default 200 *)
   }
 
 let default_config =
@@ -31,7 +31,7 @@ let default_config =
   ; iv_rank_min = 30.0
   ; max_positions = 3
   ; profit_target_pct = 0.25
-  ; min_credit_cents = 50
+  ; max_debit_cents = 200
   }
 
 let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strategy_intf.strategy =
@@ -106,7 +106,7 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                 | None -> []
                 | Some far ->
                   let net_debit = Float.to_int ((far.ask -. near.bid) *. 100.0) in
-                  if net_debit < config.min_credit_cents then []
+                  if net_debit > config.max_debit_cents then []
                   else begin
                     let near_exp = (try Date.of_string near.expiry
                       with _ -> today) in

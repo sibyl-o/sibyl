@@ -80,16 +80,41 @@ let generate_roll_signals
             ~current_price_cents:current ~days_to_expiry:dte ~is_short with
     | No_action -> None
     | Close_profit reason | Close_expiry reason | Roll_forward reason ->
-      (* Emit close signal — use Option instrument type with parsed OCC data *)
-      let underlying = String.prefix occ_sym (Int.max 0 (String.length occ_sym - 15)) in
+      (* Emit close signal — parse OCC symbol for strike/expiry/type.
+         OCC format: UNDERLYING + YYMMDD + C/P + STRIKE*1000 (21 chars total)
+         e.g. "SPY   260417C00550000" = SPY 2026-04-17 Call $550 *)
+      let sym_len = String.length occ_sym in
+      let underlying = String.rstrip (String.prefix occ_sym (Int.max 0 (sym_len - 15))) in
       let side = if is_short then Buy else Sell in  (* close = opposite side *)
-      let today = Date.today ~zone:Time_float.Zone.utc in
+      (* Parse strike from last 8 chars: SSSSSSSS / 1000.0 *)
+      let strike_cents =
+        if sym_len >= 15 then
+          try Float.to_int (Float.of_string (String.suffix occ_sym 8) /. 10.0)
+          with _ -> current  (* fallback to current if parse fails *)
+        else current in
+      (* Parse option type from position 6-from-end after date *)
+      let option_type =
+        if sym_len >= 15 then
+          let cp_char = String.get occ_sym (sym_len - 9) in
+          if Char.equal cp_char 'P' then Put else Call
+        else Call in
+      (* Parse expiry date from 6 chars after underlying *)
+      let expiry =
+        if sym_len >= 15 then
+          let date_str = String.sub occ_sym ~pos:(sym_len - 15) ~len:6 in
+          try
+            let y = 2000 + Int.of_string (String.prefix date_str 2) in
+            let m = Int.of_string (String.sub date_str ~pos:2 ~len:2) in
+            let d = Int.of_string (String.suffix date_str 2) in
+            Date.create_exn ~y ~m:(Month.of_int_exn m) ~d
+          with _ -> Date.today ~zone:Time_float.Zone.utc
+        else Date.today ~zone:Time_float.Zone.utc in
       Some Strategy_intf.{
         instrument = Option {
           underlying;
-          strike_cents = current;  (* approximate *)
-          expiry = today;
-          option_type = Call;  (* placeholder — proxy will use OCC symbol *)
+          strike_cents;
+          expiry;
+          option_type;
           style = American;
           multiplier = 100;
           exchange = Alpaca;

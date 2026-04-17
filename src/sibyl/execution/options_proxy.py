@@ -571,7 +571,8 @@ class OptionsOrderProxy:
                         error_message=f"Short leg {leg.symbol} failed: {resp.error_message}",
                         responded_at=now,
                     )
-                filled_orders.append((leg.symbol, resp.order_id))
+                # Store client_order_id (not exchange UUID) for scratch
+                filled_orders.append((leg.symbol, f"{req.request_id}-{leg.symbol}"))
                 await asyncio.sleep(0.2)
 
             # Step 2: Place long legs (hedges/wings)
@@ -621,14 +622,98 @@ class OptionsOrderProxy:
                 responded_at=now,
             )
 
-    async def _scratch_orders(self, client: Any, orders: list[tuple[str, str]]) -> None:
-        """Cancel/close filled orders to scratch a failed multi-leg."""
+        else:
+            # Public.com: native multi-leg order support
+            try:
+                from public_api_sdk.models import MultilegOrderRequest
+                from public_api_sdk.models.order import OrderLeg as PubLeg
+
+                pub_legs = []
+                for leg in req.legs:
+                    pub_legs.append(
+                        PubLeg(
+                            symbol=leg.symbol,
+                            side="buy" if leg.side == "BUY" else "sell",
+                            quantity=leg.quantity,
+                        )
+                    )
+
+                net_price = sum(
+                    (leg.limit_price_cents if leg.side == "BUY" else -leg.limit_price_cents)
+                    for leg in req.legs
+                )
+
+                ml_request = MultilegOrderRequest(
+                    legs=pub_legs,
+                    order_type="limit",
+                    limit_price=abs(net_price) / 100.0,
+                    time_in_force="day",
+                )
+
+                result = await client.place_multileg_order(ml_request)
+                return OrderResponse(
+                    request_id=req.request_id,
+                    status="pending",
+                    order_id=str(result) if result else req.request_id,
+                    fill_price_cents=abs(net_price),
+                    filled_quantity=0,
+                    error_message="",
+                    responded_at=now,
+                )
+            except ImportError:
+                return OrderResponse(
+                    request_id=req.request_id,
+                    status="error",
+                    order_id="",
+                    fill_price_cents=0,
+                    filled_quantity=0,
+                    error_message="publicdotcom SDK not installed",
+                    responded_at=now,
+                )
+            except Exception as exc:
+                return OrderResponse(
+                    request_id=req.request_id,
+                    status="error",
+                    order_id="",
+                    fill_price_cents=0,
+                    filled_quantity=0,
+                    error_message=str(exc)[:200],
+                    responded_at=now,
+                )
+
+    async def _scratch_orders(self, client, orders: list[tuple[str, str]]) -> None:
+        """Cancel pending or close filled orders to scratch a failed multi-leg.
+
+        For options that are already filled, a cancel will 422 — so we place
+        a closing buy-to-cover order at market instead.
+        """
+        from sibyl.markets.base import Side
+
         for symbol, order_id in orders:
             try:
+                # Try cancel first (works for pending/new orders)
                 await client.cancel_order(order_id)
-                logger.info("Scratched order %s (%s)", order_id, symbol)
-            except Exception as e:
-                logger.error("Failed to scratch %s: %s", symbol, e)
+                logger.info("Scratched pending order %s (%s)", order_id, symbol)
+            except Exception:
+                # Cancel failed (likely already filled) — close with market buy
+                logger.warning(
+                    "Cancel failed for %s — placing closing buy order for %s",
+                    order_id, symbol,
+                )
+                try:
+                    await client.place_options_order(
+                        symbol=symbol,
+                        side=Side.BUY,
+                        qty=1,
+                        limit_price_cents=0,  # market order (0 = market)
+                        order_id=f"scratch-{order_id}",
+                    )
+                    logger.info("Scratch close placed for %s", symbol)
+                except Exception as close_err:
+                    logger.error(
+                        "CRITICAL: Failed to scratch %s — position is EXPOSED: %s",
+                        symbol, close_err,
+                    )
 
     async def _execute_sequential(self, client: Any, req: OrderRequest, now: str) -> OrderResponse:
         """Fallback: execute legs sequentially with fail-fast."""
@@ -664,62 +749,3 @@ class OptionsOrderProxy:
             error_message=f"sequential: {len(req.legs)} legs placed",
             responded_at=now,
         )
-
-        # Public.com multi-leg order
-        try:
-            from public_api_sdk.models import MultilegOrderRequest
-            from public_api_sdk.models.order import OrderLeg as PubLeg
-
-            pub_legs = []
-            for leg in req.legs:
-                pub_legs.append(
-                    PubLeg(
-                        symbol=leg.symbol,
-                        side="buy" if leg.side == "BUY" else "sell",
-                        quantity=leg.quantity,
-                    )
-                )
-
-            # Net debit/credit from leg prices
-            net_price = sum(
-                (leg.limit_price_cents if leg.side == "BUY" else -leg.limit_price_cents)
-                for leg in req.legs
-            )
-
-            ml_request = MultilegOrderRequest(
-                legs=pub_legs,
-                order_type="limit",
-                limit_price=abs(net_price) / 100.0,
-                time_in_force="day",
-            )
-
-            result = await client.place_multileg_order(ml_request)
-            return OrderResponse(
-                request_id=req.request_id,
-                status="pending",  # Public.com is async — not filled yet
-                order_id=str(result) if result else req.request_id,
-                fill_price_cents=abs(net_price),
-                filled_quantity=0,  # unknown until fill confirmed
-                error_message="",
-                responded_at=now,
-            )
-        except ImportError:
-            return OrderResponse(
-                request_id=req.request_id,
-                status="error",
-                order_id="",
-                fill_price_cents=0,
-                filled_quantity=0,
-                error_message="publicdotcom SDK not installed",
-                responded_at=now,
-            )
-        except Exception as exc:
-            return OrderResponse(
-                request_id=req.request_id,
-                status="error",
-                order_id="",
-                fill_price_cents=0,
-                filled_quantity=0,
-                error_message=str(exc)[:200],
-                responded_at=now,
-            )

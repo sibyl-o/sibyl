@@ -70,6 +70,9 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
               |> List.hd in
             match long_put, short_put with
             | Some lp, Some sp ->
+              (* Both legs must share the same expiry *)
+              if not (String.equal lp.expiry sp.expiry) then []
+              else
               let net_credit = (2.0 *. sp.bid) -. lp.ask in
               if Float.(net_credit *. 100.0 < Float.of_int config.min_credit_cents) then []
               else begin

@@ -115,11 +115,13 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                   |> List.hd in
                 match atm_call, atm_put with
                 | Some call, Some put ->
-                  let straddle_cost = Float.to_int ((call.bid +. put.bid) *. 100.0) in
+                  let straddle_cost = Float.to_int ((call.ask +. put.ask) *. 100.0) in
                   if straddle_cost < config.min_premium_cents then None
                   else begin
-                    let call_expiry = Date.of_string call.expiry in
-                    let put_expiry = Date.of_string put.expiry in
+                    let call_expiry = (try Date.of_string call.expiry
+                      with _ -> Date.today ~zone:Time_float.Zone.utc) in
+                    let put_expiry = (try Date.of_string put.expiry
+                      with _ -> Date.today ~zone:Time_float.Zone.utc) in
                     (* Emit buy straddle: long call + long put *)
                     Some [
                       Strategy_intf.{
