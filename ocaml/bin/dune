@@ -1,3 +1,13 @@
+; Generate platform-specific link flags. On macOS ld 17+ warns on transitive
+; duplicate libraries (async_ssl + mirage-crypto both pull -lcrypto/-lssl).
+; On Linux, those flags are rejected. This rule emits an empty flags file
+; on Linux and a suppressor flag on macOS.
+(rule
+ (target link-flags.sexp)
+ (action
+  (with-stdout-to %{target}
+   (bash "if [ \"$(uname)\" = Darwin ]; then echo '(-cclib \"-Wl,-no_warn_duplicate_libraries\")'; else echo '()'; fi"))))
+
 (executable
  (name main)
  (public_name sibyl-dx)
@@ -15,8 +25,6 @@
   sibyl_ipc
   sibyl_config
   sibyl_backtesting)
- ; macOS ld 17+ warns on duplicate libraries from transitive crypto deps
- ; (async_ssl + mirage-crypto-pk both pull -lcrypto/-lssl). Suppress noise.
- (link_flags (:standard -cclib "-Wl,-no_warn_duplicate_libraries"))
+ (link_flags (:standard (:include link-flags.sexp)))
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))

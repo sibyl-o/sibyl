@@ -1,3 +1,9 @@
+(rule
+ (target link-flags.sexp)
+ (action
+  (with-stdout-to %{target}
+   (bash "if [ \"$(uname)\" = Darwin ]; then echo '(-cclib \"-Wl,-no_warn_duplicate_libraries\")'; else echo '()'; fi"))))
+
 (tests
  (names
   test_contract
@@ -107,6 +113,6 @@
   sibyl_monitoring
   sibyl_nn
   sibyl_effects)
- (link_flags (:standard -cclib "-Wl,-no_warn_duplicate_libraries"))
+ (link_flags (:standard (:include link-flags.sexp)))
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))
