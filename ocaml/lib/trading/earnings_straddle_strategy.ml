@@ -125,6 +125,12 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                 |> List.hd in
               match atm_call, atm_put with
               | Some call, Some put ->
+                (* Enforce SAME strike + SAME expiry. Otherwise it's a
+                   strangle masquerading as a straddle with different
+                   break-even dynamics. *)
+                if not (Float.(Float.abs (call.strike -. put.strike) < 0.01))
+                   || not (String.equal call.expiry put.expiry) then []
+                else
                 let straddle_cost = call.ask +. put.ask in
                 let implied_move = straddle_cost /. spot in
                 if Float.(implied_move < config.min_implied_move_pct) then []

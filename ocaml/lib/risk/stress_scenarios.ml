@@ -54,8 +54,12 @@ let standard_scenarios =
       rate_shock_bps = 0.0; tte_shift_days = 0.0 }
   ; { name = "Rally +5%"; spot_shock_pct = 0.05; vol_shock_pct = -0.10;
       rate_shock_bps = 0.0; tte_shift_days = 0.0 }
+  ; { name = "Rally +10%"; spot_shock_pct = 0.10; vol_shock_pct = -0.20;
+      rate_shock_bps = 0.0; tte_shift_days = 0.0 }
   ; { name = "Rate +100bp"; spot_shock_pct = 0.0; vol_shock_pct = 0.0;
       rate_shock_bps = 100.0; tte_shift_days = 0.0 }
+  ; { name = "Rate -100bp"; spot_shock_pct = 0.0; vol_shock_pct = 0.0;
+      rate_shock_bps = -100.0; tte_shift_days = 0.0 }
   ; { name = "1-Day Theta"; spot_shock_pct = 0.0; vol_shock_pct = 0.0;
       rate_shock_bps = 0.0; tte_shift_days = -1.0 }
   ]

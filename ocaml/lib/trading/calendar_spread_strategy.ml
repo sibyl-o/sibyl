@@ -102,13 +102,14 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
               match List.hd near_puts with
               | None -> []
               | Some near ->
-                (* Find far-term at same or closest strike *)
-                let far_opt = List.min_elt far_puts ~compare:(fun a b ->
-                  Float.compare
-                    (Float.abs (a.strike -. near.strike))
-                    (Float.abs (b.strike -. near.strike))) in
+                (* Find far-term at SAME strike. Calendar spreads are
+                   same-strike by definition; a near-strike-but-not-equal
+                   match is actually a diagonal with different risk. *)
+                let far_same_strike = List.filter far_puts ~f:(fun c ->
+                  Float.(Float.abs (c.strike -. near.strike) < 0.01)) in
+                let far_opt = List.hd far_same_strike in
                 match far_opt with
-                | None -> []
+                | None -> []  (* no same-strike far leg available — skip *)
                 | Some far ->
                   let net_debit = Float.to_int ((far.ask -. near.bid) *. 100.0) in
                   if net_debit > config.max_debit_cents then []

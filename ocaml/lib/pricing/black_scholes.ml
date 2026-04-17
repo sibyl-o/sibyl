@@ -161,7 +161,10 @@ let implied_vol
   ?(tol = 1e-8)
   ()
   =
-  let rec newton vol iter =
+  (* No-progress detection: if vol isn't meaningfully changing between iters,
+     the solver is oscillating at a clamp boundary and will never converge.
+     Track 2 prior vols and bail when |new - prior| < tol * vol for 2 iters. *)
+  let rec newton vol iter ~prev_vol ~stalled_count =
     if iter >= max_iter
     then None
     else (
@@ -177,6 +180,11 @@ let implied_vol
         else (
           let new_vol = vol -. (diff /. result.greeks.vega) in
           let new_vol = Float.max 0.001 (Float.min 10.0 new_vol) in
-          newton new_vol (iter + 1)))
+          let stalled =
+            Float.(Float.abs (new_vol -. prev_vol) < tol *. Float.max vol 1e-6)
+          in
+          let new_stalled = if stalled then stalled_count + 1 else 0 in
+          if new_stalled >= 2 then None  (* no-progress *)
+          else newton new_vol (iter + 1) ~prev_vol:vol ~stalled_count:new_stalled))
   in
-  newton 0.5 0
+  newton 0.5 0 ~prev_vol:Float.nan ~stalled_count:0

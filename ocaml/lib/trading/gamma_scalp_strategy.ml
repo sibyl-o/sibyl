@@ -115,6 +115,10 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                   |> List.hd in
                 match atm_call, atm_put with
                 | Some call, Some put ->
+                  (* Same strike + same expiry required for true straddle *)
+                  if not (Float.(Float.abs (call.strike -. put.strike) < 0.01))
+                     || not (String.equal call.expiry put.expiry) then None
+                  else
                   let straddle_cost = Float.to_int ((call.ask +. put.ask) *. 100.0) in
                   if straddle_cost < config.min_premium_cents then None
                   else begin
