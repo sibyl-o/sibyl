@@ -553,10 +553,37 @@ let build_trading_context
         Sibyl_trading.Gamma_scalp_strategy.create_strategy
           ~config:{ Sibyl_trading.Gamma_scalp_strategy.default_config with max_positions = 2 } ~bridge ();
       ] in
+      let coord_limits = Sibyl_trading.Portfolio_greeks_coordinator.default_limits in
       let strat : Sibyl_trading.Strategy_intf.strategy =
         { name = "options_composite"
         ; on_tick = (fun orderbooks regime ->
-            List.concat_map strategies ~f:(fun s -> s.on_tick orderbooks regime))
+            let raw_signals =
+              List.concat_map strategies ~f:(fun s -> s.on_tick orderbooks regime)
+            in
+            (* Aggregate current book for gate testing *)
+            let book =
+              Sibyl_trading.Portfolio_greeks_coordinator.aggregate strategies
+            in
+            (* Use first orderbook's mid as spot estimate; fallback to $100 *)
+            let spot = match orderbooks with
+              | ob :: _ ->
+                (match ob.bids, ob.asks with
+                 | b :: _, a :: _ -> Float.of_int (b.price_cents + a.price_cents) /. 200.0
+                 | _ -> 100.0)
+              | [] -> 100.0
+            in
+            let vol = match regime with
+              | Some rs -> Float.max 0.10 rs.Sibyl_trading.Regime.realized_vol
+              | None -> 0.30
+            in
+            let approved, blocked_n, reasons =
+              Sibyl_trading.Portfolio_greeks_coordinator.filter_signals
+                ~book ~limits:coord_limits ~spot ~vol ~rate:0.05 raw_signals
+            in
+            if blocked_n > 0 then
+              eprintf "[greeks_gate] blocked %d signals: %s\n%!"
+                blocked_n (String.concat ~sep:"; " (List.take reasons 3));
+            approved)
         ; on_fill = (fun fill ->
             List.iter strategies ~f:(fun s -> s.on_fill fill))
         ; portfolio_greeks = (fun () ->

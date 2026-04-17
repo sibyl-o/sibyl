@@ -79,7 +79,8 @@
   test_combinator
   test_exotic
   test_effects_handler
-  test_copy_trader)
+  test_copy_trader
+  test_greeks_coordinator)
  (libraries
   alcotest
   core

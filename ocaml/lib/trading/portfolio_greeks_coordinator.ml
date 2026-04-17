@@ -154,3 +154,87 @@ let to_string (book : book) : string =
   sprintf "Book Greeks: Δ=%.0f Γ=%.2f Θ=%.0f ν=%.0f (options=%d equity=%d, strategies=%d)"
     book.total.delta book.total.gamma book.total.theta book.total.vega
     book.n_options_positions book.n_equity_positions (List.length book.per_strategy)
+
+(** Estimate per-signal Greeks in dollar terms for gate testing.
+
+    For options: uses Black-Scholes with the instrument's strike and an
+    assumed tte. Returns (delta, gamma, vega) in dollars per 1-unit move.
+
+    For equities: delta=±100 per share (options multiplier convention),
+    gamma=0, vega=0.
+
+    Returns None if estimation fails (e.g. BS params invalid) — callers
+    should interpret None as "let through, coordinator not confident". *)
+let estimate_signal_greeks (sig_ : Strategy_intf.signal)
+    ~(spot : float) ~(vol : float) ~(rate : float)
+  : (float * float * float) option =
+  let open Sibyl_contract.Instrument in
+  match sig_.instrument with
+  | Option opt ->
+    let tte = Float.max 0.001
+      (Float.of_int (Date.diff opt.expiry (Date.today ~zone:Time_float.Zone.utc))
+       /. 365.0) in
+    let strike = Float.of_int opt.strike_cents /. 100.0 in
+    let option_type = opt.option_type in
+    let params : Sibyl_pricing.Black_scholes.params =
+      { spot; strike; tte; vol; rate; option_type } in
+    (match Sibyl_pricing.Black_scholes.price_and_greeks params with
+     | Ok { greeks; _ } ->
+       (* Signed by side: selling reverses the delta/vega exposure *)
+       let sign = match sig_.side with Buy -> 1.0 | Sell -> -1.0 in
+       let qty = Float.of_int sig_.quantity in
+       let multiplier = Float.of_int opt.multiplier in
+       let d = sign *. greeks.delta *. qty *. multiplier *. spot in
+       let g = sign *. greeks.gamma *. qty *. multiplier *. spot *. spot in
+       let v = sign *. greeks.vega *. qty *. multiplier in
+       Some (d, g, v)
+     | Error _ -> None)
+  | Future _ ->
+    (* Equity/future: pure delta exposure *)
+    let sign = match sig_.side with Buy -> 1.0 | Sell -> -1.0 in
+    let qty = Float.of_int sig_.quantity in
+    let delta_dollars = sign *. qty *. spot in
+    Some (delta_dollars, 0.0, 0.0)
+  | Binary _ ->
+    (* Prediction market contracts: binary payoff, no traditional Greeks *)
+    None
+
+(** Filter a list of signals, dropping any that would breach book-level Greeks
+    limits. Assumes signals are considered independently (sequential addition
+    to the book). Returns (approved_signals, blocked_count, block_reasons). *)
+let filter_signals ~(book : book) ~(limits : limits)
+    ~(spot : float) ~(vol : float) ~(rate : float)
+    (signals : Strategy_intf.signal list)
+  : Strategy_intf.signal list * int * string list =
+  let running_book = ref book in
+  let blocked_reasons = ref [] in
+  let approved =
+    List.filter signals ~f:(fun sig_ ->
+      match estimate_signal_greeks sig_ ~spot ~vol ~rate with
+      | None ->
+        (* Fail-open on estimation failure — coordinator is defense-in-depth,
+           not primary risk layer. *)
+        true
+      | Some (d, g, v) ->
+        match would_breach ~book:!running_book ~limits
+                ~signal_delta_dollars:d
+                ~signal_vega_dollars:v
+                ~signal_gamma_dollars:g with
+        | Ok_approved ->
+          (* Update running book to account for this signal *)
+          let new_greeks : Sibyl_contract.Greeks.t =
+            { delta = !running_book.total.delta +. d
+            ; gamma = !running_book.total.gamma +. g
+            ; theta = !running_book.total.theta
+            ; vega = !running_book.total.vega +. v
+            ; rho = !running_book.total.rho
+            }
+          in
+          running_book := { !running_book with total = new_greeks };
+          true
+        | Blocked reason ->
+          blocked_reasons :=
+            (sprintf "%s: %s" sig_.reason reason) :: !blocked_reasons;
+          false)
+  in
+  approved, List.length signals - List.length approved, !blocked_reasons
