@@ -69,7 +69,15 @@ let check_concentration
     let by_underlying = Hashtbl.create (module String) in
     List.iter positions ~f:(fun p ->
       let key = Instrument.underlying_of p.instrument in
-      let notional = Int.abs (p.quantity * p.avg_price_cents) in
+      (* Apply per-instrument multiplier so option notional = price × qty × 100,
+         not price × qty. Previously option concentration was reported at 1/100th
+         of true exposure, letting large options positions pass the check. *)
+      let mult = match p.instrument with
+        | Instrument.Option opt -> opt.multiplier
+        | Instrument.Future f -> f.multiplier
+        | Instrument.Binary _ -> 1
+      in
+      let notional = Int.abs (p.quantity * p.avg_price_cents * mult) in
       Hashtbl.update by_underlying key ~f:(fun existing ->
         (Option.value existing ~default:0) + notional));
     Hashtbl.fold by_underlying ~init:[] ~f:(fun ~key ~data acc ->

@@ -30,7 +30,6 @@ EXPECTED_VERSIONS: dict[str, int] = {
     "heartbeat": 1,
     "contract_edges": 1,
     "leader_signals": 1,
-    "copy_fills": 1,
     "order_request": 1,
     "order_response": 1,
 }

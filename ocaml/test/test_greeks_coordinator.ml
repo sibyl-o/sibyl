@@ -52,7 +52,7 @@ let test_would_breach_passes_when_empty_book_and_no_limits () =
   let result = Coord.would_breach ~book:empty_book ~limits:Coord.no_limits
     ~signal_delta_dollars:1_000_000.0
     ~signal_vega_dollars:1_000_000.0
-    ~signal_gamma_dollars:1_000_000.0
+    ~signal_gamma_dollars:1_000_000.0 ()
   in
   match result with
   | Ok_approved -> ()
@@ -63,7 +63,7 @@ let test_would_breach_blocks_delta_over_limit () =
   let result = Coord.would_breach ~book:empty_book ~limits
     ~signal_delta_dollars:2000.0
     ~signal_vega_dollars:0.0
-    ~signal_gamma_dollars:0.0
+    ~signal_gamma_dollars:0.0 ()
   in
   match result with
   | Ok_approved -> Alcotest.fail "Expected block, got approval"
@@ -76,7 +76,7 @@ let test_would_breach_blocks_vega_over_limit () =
   let result = Coord.would_breach ~book:empty_book ~limits
     ~signal_delta_dollars:0.0
     ~signal_vega_dollars:1000.0
-    ~signal_gamma_dollars:0.0
+    ~signal_gamma_dollars:0.0 ()
   in
   match result with
   | Ok_approved -> Alcotest.fail "Expected block"

@@ -36,17 +36,20 @@ class PredictionQualityConfig:
     # Critical source names — prediction blocked if any are stale
     critical_sources: tuple[str, ...] = ("ohlcv", "implied_vol")
     # Maximum NaN ratio for features.
-    # 75% allows XGBoost to predict with sparse DL expert features on nucbox.
-    max_nan_ratio: float = 0.75
+    # Production default: 30% — prevents predicting off garbage feature vectors.
+    # Nucbox/dev can override via config if DL experts unavailable (set to 0.75).
+    # Historical note: pre-audit default was 0.75 which made the gate a no-op
+    # (most pipelines have <75% NaN in normal operation).
+    max_nan_ratio: float = 0.30
     # Probability dead zone — predictions too close to 0.5 have no edge
     dead_zone_lower: float = 0.45
     dead_zone_upper: float = 0.55
     # Enable dead zone filtering
     enforce_dead_zone: bool = False
-    # Maximum acceptable expert failure ratio before reducing confidence.
-    # H8: Default 0.8 means block when >80% of experts fail (was 1.0 = disabled).
-    # 1.0 = disabled. Nucbox lacks DL experts; XGBoost alone is sufficient.
-    max_expert_failure_ratio: float = 1.0
+    # Maximum acceptable expert failure ratio before blocking.
+    # Production default: 50% — block if majority of experts failed.
+    # 1.0 = disabled. Override in config for domains without DL experts.
+    max_expert_failure_ratio: float = 0.50
     # Block if model returned should_trade=False
     enforce_should_trade: bool = True
 

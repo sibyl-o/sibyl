@@ -215,27 +215,38 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let on_fill (fill : fill) =
-    (* Track new covered call position *)
+    (* Side-aware on_fill:
+       - CC opens by SELLING a call. First sell fill on a ticker = new CC.
+       - CC closes by BUYING back the call. Buy fill = remove tracking.
+       Without side branching, close fills overwrite premium_received_cents
+       with the close-price and never let the ticker re-enter. *)
     let ticker = match fill.instrument with
       | Option { underlying; _ } -> underlying
       | _ -> ""
     in
-    if String.length ticker > 0 then begin
-      let cc = {
-        underlying = ticker;
-        option_symbol = instrument_to_string fill.instrument;
-        strike = (match fill.instrument with
-          | Option { strike_cents; _ } -> Float.of_int strike_cents /. 100.0
-          | _ -> 0.0);
-        expiry_date = (match fill.instrument with
-          | Option { expiry; _ } -> Date.to_string expiry
-          | _ -> "");
-        premium_received_cents = fill.price_cents * fill.quantity * 100;  (* 100x options multiplier *)
-        contracts = fill.quantity;
-        opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
-      } in
-      Hashtbl.set active_ccs ~key:ticker ~data:cc
-    end
+    if String.length ticker > 0 then
+      match fill.side with
+      | Sell ->
+        (* Opening fill — only record if we don't already have one *)
+        if not (Hashtbl.mem active_ccs ticker) then begin
+          let cc = {
+            underlying = ticker;
+            option_symbol = instrument_to_string fill.instrument;
+            strike = (match fill.instrument with
+              | Option { strike_cents; _ } -> Float.of_int strike_cents /. 100.0
+              | _ -> 0.0);
+            expiry_date = (match fill.instrument with
+              | Option { expiry; _ } -> Date.to_string expiry
+              | _ -> "");
+            premium_received_cents = fill.price_cents * fill.quantity * 100;  (* 100x options multiplier *)
+            contracts = fill.quantity;
+            opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
+          } in
+          Hashtbl.set active_ccs ~key:ticker ~data:cc
+        end
+      | Buy ->
+        (* Closing fill — remove tracking so ticker is available for re-entry *)
+        Hashtbl.remove active_ccs ticker
   in
 
   let portfolio_greeks () =

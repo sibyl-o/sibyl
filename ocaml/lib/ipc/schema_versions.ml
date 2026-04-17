@@ -27,7 +27,6 @@ type registry =
   ; heartbeat : int                (** heartbeat *)
   ; contract_edges : int           (** contract_edges list *)
   ; leader_signals : int           (** leader_signals *)
-  ; copy_fills : int               (** copy_fills *)
   ; order_request : int            (** order_request *)
   ; order_response : int           (** order_response *)
   ; written_at : string
@@ -45,7 +44,6 @@ let current : registry =
   ; heartbeat = 1
   ; contract_edges = 1
   ; leader_signals = 1
-  ; copy_fills = 1
   ; order_request = 1
   ; order_response = 1
   ; written_at = ""  (* filled at write time *)

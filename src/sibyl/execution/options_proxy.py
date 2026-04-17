@@ -52,7 +52,8 @@ class OptionsOrderProxy:
         self._orders_executed = 0
         self._daily_order_count = 0
         self._daily_order_date = datetime.now(UTC).date()
-        self._fill_tracker = None  # initialized lazily
+        self._fill_tracker = None  # initialized in run() (eager)
+        self._fill_tracker_task = None  # asyncio.Task handle, set in run()
         # Persistent order ledger for idempotency + crash recovery
         from sibyl.execution.order_ledger import OrderLedger
 
@@ -152,6 +153,17 @@ class OptionsOrderProxy:
         # Startup: reconcile any pending orders from previous run
         await self._startup_reconcile()
 
+        # Eagerly initialize fill tracker and launch its poll loop so async/
+        # Public.com fills are actually confirmed back to OCaml. Pre-audit
+        # finding: _track_pending created the tracker lazily but never ran it.
+        if self._fill_tracker is None:
+            from sibyl.execution.fill_tracker import FillTracker
+            # Client may not exist yet in dry_run; create lazily-friendly.
+            client = None if self._dry_run else await self._ensure_client()
+            self._fill_tracker = FillTracker(client=client, bridge=self._bridge)
+        self._fill_tracker_task = asyncio.create_task(self._fill_tracker.run())
+        logger.info("Fill tracker poll loop launched")
+
         if _sd_notify:
             _sd_notify("READY=1")
 
@@ -210,7 +222,9 @@ class OptionsOrderProxy:
                 _sd_notify("WATCHDOG=1")
 
     def stop(self) -> None:
-        """Signal the proxy to stop."""
+        """Signal the proxy (and the fill tracker) to stop."""
+        if self._fill_tracker is not None:
+            self._fill_tracker.stop()
         self._running = False
 
     async def _verify_connectivity(self) -> None:
@@ -271,7 +285,12 @@ class OptionsOrderProxy:
                 logger.warning("Failed to reconcile order %s: %s", order_id, exc)
 
     def _track_pending(self, request_id: str, order_id: str, strategy: str = "") -> None:
-        """Register a pending order for fill tracking (async exchanges)."""
+        """Register a pending order for fill tracking (async exchanges).
+
+        The tracker's poll loop is launched eagerly in run(); here we just
+        enroll. If run() hasn't been called (e.g. from a unit test that calls
+        _execute directly), create lazily but do NOT run — caller must start.
+        """
         if self._fill_tracker is None:
             from sibyl.execution.fill_tracker import FillTracker
 
@@ -547,7 +566,10 @@ class OptionsOrderProxy:
             if not short_legs or not long_legs:
                 return await self._execute_sequential(client, req, now)
 
-            filled_orders: list[tuple[str, str]] = []  # (symbol, order_id)
+            # (symbol, client_order_id, original_side, quantity)
+            # Tracks original side+qty so scratch can REVERSE the direction
+            # and re-submit with the correct size, not hardcoded qty=1 BUY.
+            filled_orders: list[tuple[str, str, str, int]] = []
             total_legs = len(req.legs)
 
             # Step 1: Place short legs first (premium income)
@@ -578,8 +600,11 @@ class OptionsOrderProxy:
                         error_message=f"Short leg {leg.symbol} failed: {resp.error_message}",
                         responded_at=now,
                     )
-                # Store client_order_id (not exchange UUID) for scratch
-                filled_orders.append((leg.symbol, f"{req.request_id}-{leg.symbol}"))
+                # Store client_order_id (not exchange UUID) for scratch,
+                # along with original side/qty so scratch can reverse correctly
+                filled_orders.append(
+                    (leg.symbol, f"{req.request_id}-{leg.symbol}", leg.side, leg.quantity)
+                )
                 await asyncio.sleep(0.2)
 
             # Step 2: Place long legs (hedges/wings)
@@ -611,19 +636,31 @@ class OptionsOrderProxy:
                         f"Short legs active without hedge.",
                         responded_at=now,
                     )
-                filled_orders.append((leg.symbol, resp.order_id))
+                filled_orders.append(
+                    (leg.symbol, f"{req.request_id}-{leg.symbol}", leg.side, leg.quantity)
+                )
                 await asyncio.sleep(0.2)
 
             logger.info(
                 "Smart legger: all %d legs placed for %s %s",
                 total_legs, req.strategy, req.underlying,
             )
+            # Enroll each leg with the fill tracker — fills are async on
+            # Alpaca limit orders, so the smart legger returning "pending"
+            # (not "filled") is critical to avoid OCaml prematurely marking
+            # the strategy complete.
+            for leg_symbol, leg_order_id, _side, _qty in filled_orders:
+                self._track_pending(
+                    request_id=f"{req.request_id}-{leg_symbol}",
+                    order_id=leg_order_id,
+                    strategy=req.strategy,
+                )
             return OrderResponse(
                 request_id=req.request_id,
-                status="filled",
+                status="pending",  # NOT "filled" — legs are placed, not filled
                 order_id=req.request_id,
                 fill_price_cents=0,
-                filled_quantity=req.legs[0].quantity,
+                filled_quantity=0,  # unknown until confirmations arrive
                 error_message=f"smart legger: {total_legs} legs placed "
                 f"({len(short_legs)} short → {len(long_legs)} long)",
                 responded_at=now,
@@ -688,38 +725,83 @@ class OptionsOrderProxy:
                     responded_at=now,
                 )
 
-    async def _scratch_orders(self, client, orders: list[tuple[str, str]]) -> None:
+    async def _scratch_orders(
+        self, client, orders: list[tuple[str, str, str, int]]
+    ) -> None:
         """Cancel pending or close filled orders to scratch a failed multi-leg.
 
+        orders: list of (symbol, client_order_id, original_side, quantity).
+
         For options that are already filled, a cancel will 422 — so we place
-        a closing buy-to-cover order at market instead.
+        a closing order (REVERSE side, SAME quantity) at a wide limit to get
+        close-to-market fill. Previously the function hardcoded qty=1 side=BUY
+        limit=0 which (a) under-scratched multi-contract shorts, (b) could
+        only cover shorts (never scratch a long), (c) was rejected by Alpaca
+        because "type":"limit" + limit_price=0 is invalid.
         """
         from sibyl.markets.base import Side
 
-        for symbol, order_id in orders:
+        for entry in orders:
+            # Support both old (2-tuple) and new (4-tuple) shapes for safety
+            if len(entry) == 2:
+                symbol, order_id = entry
+                original_side = "SELL"  # assume (pre-fix behavior)
+                quantity = 1
+            else:
+                symbol, order_id, original_side, quantity = entry
+
             try:
-                # Try cancel first (works for pending/new orders)
                 await client.cancel_order(order_id)
                 logger.info("Scratched pending order %s (%s)", order_id, symbol)
+                continue
             except Exception:
-                # Cancel failed (likely already filled) — close with market buy
                 logger.warning(
-                    "Cancel failed for %s — placing closing buy order for %s",
+                    "Cancel failed for %s — placing closing order for %s",
                     order_id, symbol,
                 )
-                try:
-                    await client.place_options_order(
-                        symbol=symbol,
-                        side=Side.BUY,
-                        qty=1,
-                        limit_price_cents=0,  # market order (0 = market)
-                        order_id=f"scratch-{order_id}",
+
+            # Reverse side for close
+            close_side = Side.BUY if original_side.upper() == "SELL" else Side.SELL
+
+            # Get current bid/ask to place a wide limit that acts like market
+            try:
+                snap_map = await client.get_options_snapshot([symbol])
+                snap = snap_map.get(symbol)
+                if snap is not None and snap.ask_price > 0 and snap.bid_price > 0:
+                    if close_side == Side.BUY:
+                        # Buying to close: pay up to 5% above ask
+                        close_limit_cents = int(snap.ask_price * 105)
+                    else:
+                        # Selling to close: accept 5% below bid
+                        close_limit_cents = max(1, int(snap.bid_price * 95))
+                else:
+                    # No snapshot — fallback: mark-to-entry * 1.10 for BUY close
+                    # (conservative; logs a warning)
+                    logger.warning(
+                        "No snapshot for %s during scratch — using fallback limit",
+                        symbol,
                     )
-                    logger.info("Scratch close placed for %s", symbol)
-                except Exception as close_err:
-                    logger.error(
-                        "CRITICAL: Failed to scratch %s — position is EXPOSED: %s",
-                        symbol, close_err,
+                    close_limit_cents = 100  # $1.00 — will likely fill if deep OTM
+            except Exception:
+                logger.exception("Snapshot lookup failed for scratch of %s", symbol)
+                close_limit_cents = 100
+
+            try:
+                await client.place_options_order(
+                    symbol=symbol,
+                    side=close_side,
+                    qty=quantity,
+                    limit_price_cents=close_limit_cents,
+                    order_id=f"scratch-{order_id}",
+                )
+                logger.info(
+                    "Scratch close placed for %s: %s %d @%dc",
+                    symbol, close_side.name, quantity, close_limit_cents,
+                )
+            except Exception as close_err:
+                logger.error(
+                    "CRITICAL: Failed to scratch %s — position is EXPOSED: %s",
+                    symbol, close_err,
                     )
 
     async def _execute_sequential(self, client: Any, req: OrderRequest, now: str) -> OrderResponse:

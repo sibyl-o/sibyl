@@ -288,6 +288,21 @@ def score_universe(model_dir: str, top_n: int) -> tuple[
         quality_data[ticker] = qd
 
     logger.info("Scored %d / %d tickers", len(scores), len(tickers))
+
+    # Persist latest scores for options_data_writer conviction consumer.
+    # Without this, all options strategies receive neutral conviction 0.5.
+    try:
+        scores_path = Path("data") / "equities_scores_latest.json"
+        scores_path.parent.mkdir(parents=True, exist_ok=True)
+        scores_path.write_text(json.dumps({
+            "updated_at": datetime.now(UTC).isoformat(),
+            "model_dir": model_dir,
+            "n_scored": len(scores),
+            "scores": scores,
+        }, indent=2))
+    except Exception:
+        logger.warning("Failed to write equities_scores_latest.json", exc_info=True)
+
     return scores, quality_data, universe.sector_map
 
 

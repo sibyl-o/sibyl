@@ -34,9 +34,24 @@ type check_result =
   ; allowed_quantity : int
   }
 
-(** Notional value of a position in cents. *)
-let notional_cents ~price_cents ~quantity =
-  Int.abs (price_cents * quantity)
+(** Per-instrument contract multiplier. For options, this is the
+    share-equivalent multiplier (typically 100 — 1 option contract =
+    100 shares). For equities and prediction-market binaries it's 1.
+    Pulling it from the Instrument type ensures notional reflects the
+    true dollar exposure, not the per-share price. *)
+let multiplier_of_instrument = function
+  | Option opt -> opt.multiplier
+  | Future f -> f.multiplier
+  | Binary _ -> 1
+
+(** Notional value of a position in cents, applying the instrument
+    multiplier. For options: premium × qty × 100. For equities: price × qty.
+    Previously this function ignored the multiplier — option positions
+    were reported at 1/100th of their real dollar exposure, letting trades
+    pass limits that should have blocked them. *)
+let notional_cents ~instrument ~price_cents ~quantity =
+  let mult = multiplier_of_instrument instrument in
+  Int.abs (price_cents * quantity * mult)
 
 (** Check a proposed order against single-position limit.
     Sums existing notional for same instrument + proposed order.
@@ -58,11 +73,13 @@ let check_single_position
     let existing_notional =
       List.fold positions ~init:0 ~f:(fun acc p ->
         if equal_instrument p.instrument order.instrument
-        then acc + notional_cents ~price_cents:p.avg_price_cents ~quantity:p.quantity
+        then acc + notional_cents ~instrument:p.instrument
+          ~price_cents:p.avg_price_cents ~quantity:p.quantity
         else acc)
     in
     let proposed_notional =
-      notional_cents ~price_cents:order.price_cents ~quantity:order.quantity
+      notional_cents ~instrument:order.instrument
+        ~price_cents:order.price_cents ~quantity:order.quantity
     in
     let total = existing_notional + proposed_notional in
     if total <= max_notional then
@@ -72,9 +89,11 @@ let check_single_position
       ; allowed_quantity = order.quantity }
     else
       let headroom = max_notional - existing_notional in
+      let mult = multiplier_of_instrument order.instrument in
+      let per_contract_cents = Int.abs order.price_cents * mult in
       let allowed_qty =
-        if headroom <= 0 || order.price_cents = 0 then 0
-        else headroom / Int.abs order.price_cents
+        if headroom <= 0 || per_contract_cents = 0 then 0
+        else headroom / per_contract_cents
       in
       { approved = allowed_qty > 0
       ; reason = sprintf "position notional %d/%d cents (%.1f%% of equity)"
@@ -100,10 +119,12 @@ let check_total_exposure
     in
     let existing_total =
       List.fold positions ~init:0 ~f:(fun acc p ->
-        acc + notional_cents ~price_cents:p.avg_price_cents ~quantity:p.quantity)
+        acc + notional_cents ~instrument:p.instrument
+          ~price_cents:p.avg_price_cents ~quantity:p.quantity)
     in
     let proposed_notional =
-      notional_cents ~price_cents:order.price_cents ~quantity:order.quantity
+      notional_cents ~instrument:order.instrument
+        ~price_cents:order.price_cents ~quantity:order.quantity
     in
     let total = existing_total + proposed_notional in
     if total <= max_notional then
@@ -113,9 +134,11 @@ let check_total_exposure
       ; allowed_quantity = order.quantity }
     else
       let headroom = max_notional - existing_total in
+      let mult = multiplier_of_instrument order.instrument in
+      let per_contract_cents = Int.abs order.price_cents * mult in
       let allowed_qty =
-        if headroom <= 0 || order.price_cents = 0 then 0
-        else headroom / Int.abs order.price_cents
+        if headroom <= 0 || per_contract_cents = 0 then 0
+        else headroom / per_contract_cents
       in
       { approved = allowed_qty > 0
       ; reason = sprintf "total exposure %d/%d cents (%.1f%% of equity)"
@@ -144,11 +167,13 @@ let check_underlying_concentration
     let existing_underlying =
       List.fold positions ~init:0 ~f:(fun acc p ->
         if String.equal (underlying_of p.instrument) order_underlying
-        then acc + notional_cents ~price_cents:p.avg_price_cents ~quantity:p.quantity
+        then acc + notional_cents ~instrument:p.instrument
+          ~price_cents:p.avg_price_cents ~quantity:p.quantity
         else acc)
     in
     let proposed_notional =
-      notional_cents ~price_cents:order.price_cents ~quantity:order.quantity
+      notional_cents ~instrument:order.instrument
+        ~price_cents:order.price_cents ~quantity:order.quantity
     in
     let total = existing_underlying + proposed_notional in
     if total <= max_notional then
@@ -158,9 +183,11 @@ let check_underlying_concentration
       ; allowed_quantity = order.quantity }
     else
       let headroom = max_notional - existing_underlying in
+      let mult = multiplier_of_instrument order.instrument in
+      let per_contract_cents = Int.abs order.price_cents * mult in
       let allowed_qty =
-        if headroom <= 0 || order.price_cents = 0 then 0
-        else headroom / Int.abs order.price_cents
+        if headroom <= 0 || per_contract_cents = 0 then 0
+        else headroom / per_contract_cents
       in
       { approved = allowed_qty > 0
       ; reason = sprintf "%s concentration %d/%d cents (%.1f%% of equity)"
@@ -195,7 +222,8 @@ let check_margin_reserve
     in
     let margin_rate = margin_rate_of_instrument order.instrument in
     let order_margin =
-      Float.to_int (Float.of_int (notional_cents ~price_cents:order.price_cents
+      Float.to_int (Float.of_int (notional_cents ~instrument:order.instrument
+                                    ~price_cents:order.price_cents
                                     ~quantity:order.quantity) *. margin_rate)
     in
     let remaining = available_margin_cents - order_margin in

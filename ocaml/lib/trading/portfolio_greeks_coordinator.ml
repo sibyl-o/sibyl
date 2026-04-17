@@ -75,10 +75,13 @@ type check_result =
 let would_breach ~(book : book) ~(limits : limits)
     ~(signal_delta_dollars : float)
     ~(signal_vega_dollars : float)
-    ~(signal_gamma_dollars : float) : check_result =
+    ~(signal_gamma_dollars : float)
+    ?(signal_theta_dollars : float = 0.0)
+    () : check_result =
   let new_delta = book.total.delta +. signal_delta_dollars in
   let new_vega = book.total.vega +. signal_vega_dollars in
   let new_gamma = book.total.gamma +. signal_gamma_dollars in
+  let new_theta = book.total.theta +. signal_theta_dollars in
   let check_limit name current limit =
     match limit with
     | None -> None
@@ -95,7 +98,7 @@ let would_breach ~(book : book) ~(limits : limits)
       match check_limit "net_gamma" new_gamma limits.max_net_gamma_dollars with
       | Some r -> Blocked r
       | None ->
-        match check_limit "net_theta" (book.total.theta +. 0.0)
+        match check_limit "net_theta" new_theta
                 limits.max_absolute_theta_dollars with
         | Some r -> Blocked r
         | None -> Ok_approved
@@ -186,13 +189,23 @@ let estimate_signal_greeks (sig_ : Strategy_intf.signal)
       { spot; strike; tte; vol; rate; option_type } in
     (match Sibyl_pricing.Black_scholes.price_and_greeks params with
      | Ok { greeks; _ } ->
-       (* Signed by side: selling reverses the delta/vega exposure *)
+       (* Convention — "dollar Greeks" all expressed per-1%-move.
+          - Delta$: Δ × qty × mult × spot — dollar exposure to $1 underlying move
+          - Gamma$: 0.5 × Γ × (0.01×spot)² × qty × mult — dollar P&L from a 1%
+            squared underlying move (the standard "cash gamma" definition).
+          - Vega$: OCaml BS returns vega per 1.0 vol unit; divide by 100 to get
+            per-1%-vol-shift which is the limit convention.
+          Previously gamma was over-stated by 1/(0.5×0.0001) = 20,000x and
+          vega by 100x, blocking legitimate small positions. *)
        let sign = match sig_.side with Buy -> 1.0 | Sell -> -1.0 in
        let qty = Float.of_int sig_.quantity in
        let multiplier = Float.of_int opt.multiplier in
        let d = sign *. greeks.delta *. qty *. multiplier *. spot in
-       let g = sign *. greeks.gamma *. qty *. multiplier *. spot *. spot in
-       let v = sign *. greeks.vega *. qty *. multiplier in
+       let g =
+         sign *. 0.5 *. greeks.gamma *. qty *. multiplier
+         *. (0.01 *. spot) *. (0.01 *. spot)
+       in
+       let v = sign *. greeks.vega *. qty *. multiplier /. 100.0 in
        Some (d, g, v)
      | Error _ -> None)
   | Future _ ->
@@ -225,7 +238,7 @@ let filter_signals ~(book : book) ~(limits : limits)
         match would_breach ~book:!running_book ~limits
                 ~signal_delta_dollars:d
                 ~signal_vega_dollars:v
-                ~signal_gamma_dollars:g with
+                ~signal_gamma_dollars:g () with
         | Ok_approved ->
           (* Update running book to account for this signal *)
           let new_greeks : Sibyl_contract.Greeks.t =

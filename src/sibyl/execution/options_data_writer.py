@@ -43,6 +43,7 @@ class OptionsDataWriter:
         self._data_dir = data_dir
         self._interval = interval_seconds
         self._running = False
+        self._warned_scores_missing = False
 
     async def run(self, tickers: list[str]) -> None:
         """Periodic loop: write options market data every interval."""
@@ -209,8 +210,41 @@ class OptionsDataWriter:
         except Exception:
             pass
 
-        # Model conviction (from latest equities rank output)
-        conviction = 0.5  # default neutral
+        # Model conviction — read from latest scores file written by
+        # paper_equities.score_universe(). Falls back to neutral 0.5 only
+        # when no scores file is available (fresh install or crashed rebalance).
+        conviction = 0.5
+        scores_missing = False
+        try:
+            scores_path = (
+                Path(self._data_dir).parent / "equities_scores_latest.json"
+            )
+            if scores_path.exists():
+                import json as _json
+                scores_data = _json.loads(scores_path.read_text())
+                raw = scores_data.get("scores", {}).get(ticker.upper())
+                if raw is not None:
+                    # LambdaRank scores are unbounded ranks. Normalize to [0,1]
+                    # conviction via min/max scaling of the full score vector.
+                    vec = list(scores_data.get("scores", {}).values())
+                    if vec:
+                        lo, hi = min(vec), max(vec)
+                        if hi > lo:
+                            conviction = (float(raw) - lo) / (hi - lo)
+                        else:
+                            conviction = 0.5
+            else:
+                scores_missing = True
+        except Exception:
+            logger.debug("conviction lookup failed for %s", ticker, exc_info=True)
+
+        if scores_missing and not self._warned_scores_missing:
+            logger.warning(
+                "equities_scores_latest.json not found — "
+                "all options strategies receive neutral conviction 0.5. "
+                "Run paper_equities rebalance first."
+            )
+            self._warned_scores_missing = True
 
         # Portfolio shares held — read from equities paper state
         shares_held = 0
