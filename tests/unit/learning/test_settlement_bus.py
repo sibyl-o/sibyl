@@ -96,3 +96,62 @@ class _ExplodingSubscriber:
 
     def on_settlement(self, event: SettlementEvent) -> None:
         raise RuntimeError("boom")
+
+
+# ── Persistence + overflow tests (audit H-I5 regression guards) ──
+
+class TestPersistence:
+    def test_overflow_drops_increment_counter(self, tmp_path):
+        """Audit H-I5: retry queue silently dropped events at maxlen.
+        Now we count drops and log CRITICAL."""
+        bus = SettlementBus(persistence_path=tmp_path / "retry.jsonl")
+        bus.subscribe(_ExplodingSubscriber())
+        # Bypass retry logic and use _enqueue_retry directly to test overflow
+        # behavior (publishing 1001 real events would be slow).
+        for i in range(bus._MAX_RETRY_QUEUE + 5):
+            with bus._lock:
+                bus._enqueue_retry(_event(), _ExplodingSubscriber(), 1)
+        assert bus.total_overflow_drops == 5, (
+            f"Expected 5 overflow drops, got {bus.total_overflow_drops}"
+        )
+        assert bus.retry_queue_depth == bus._MAX_RETRY_QUEUE
+
+    def test_persistence_round_trip(self, tmp_path):
+        """Events surviving a bus restart should be recoverable via replay."""
+        persist_file = tmp_path / "retry.jsonl"
+        # First bus instance: subscribe + publish to exploding subscriber
+        bus1 = SettlementBus(persistence_path=persist_file)
+        bus1.subscribe(_ExplodingSubscriber())
+        event = _event(predicted_prob=0.77)
+        bus1.publish(event)
+        assert bus1.retry_queue_depth == 1
+        # File should exist with the pending event
+        assert persist_file.exists()
+
+        # Simulate restart: new bus instance reads the file
+        bus2 = SettlementBus(persistence_path=persist_file)
+        recovered = bus2.replay_events()
+        assert len(recovered) == 1
+        assert recovered[0].contract_id == "TEST-01"
+        assert recovered[0].predicted_prob == 0.77
+        # File is cleared after successful read
+        assert not persist_file.exists()
+
+    def test_stats_includes_all_metrics(self, tmp_path):
+        bus = SettlementBus(persistence_path=tmp_path / "retry.jsonl")
+        bus.subscribe(_ExplodingSubscriber())
+        bus.publish(_event())
+        stats = bus.stats()
+        assert stats["subscriber_count"] == 1
+        assert stats["total_failures"] == 1
+        assert stats["retry_queue_depth"] == 1
+        assert stats["retry_queue_capacity"] == 1000
+        assert stats["total_overflow_drops"] == 0
+
+    def test_no_persistence_when_path_not_configured(self):
+        """Default bus (no persistence_path) should work as before."""
+        bus = SettlementBus()
+        bus.subscribe(_ExplodingSubscriber())
+        bus.publish(_event())
+        # No file created, but retry queue still works
+        assert bus.retry_queue_depth == 1
