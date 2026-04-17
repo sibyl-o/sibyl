@@ -95,7 +95,32 @@ target-version = "py311"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "W", "UP"]
+# BLE001 = bare `except Exception:` — 693 existing occurrences grandfathered
+# via per-file-ignores below. New code must use typed exceptions or explicit
+# noqa with justification. Shrink the grandfather list over time; do not grow it.
+select = ["E", "F", "I", "W", "UP", "BLE"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test files may catch broadly in teardown / fixtures
+"tests/**/*.py" = ["BLE001"]
+# CLI and service layers: legitimate broad catches around subprocess / network
+"src/sibyl/cli/**/*.py" = ["BLE001"]
+"src/sibyl/execution/**/*.py" = ["BLE001"]
+"src/sibyl/monitoring/**/*.py" = ["BLE001"]
+"src/sibyl/risk/**/*.py" = ["BLE001"]
+"src/sibyl/trading/**/*.py" = ["BLE001"]
+"src/sibyl/learning/**/*.py" = ["BLE001"]
+"src/sibyl/integrations/**/*.py" = ["BLE001"]
+"src/sibyl/exchanges/**/*.py" = ["BLE001"]
+"src/sibyl/architect/**/*.py" = ["BLE001"]
+"src/sibyl/serving/**/*.py" = ["BLE001"]
+"src/sibyl/agents/**/*.py" = ["BLE001"]
+"src/sibyl/supervisor/**/*.py" = ["BLE001"]
+"src/sibyl/domains/**/*.py" = ["BLE001"]
+"src/sibyl/backtesting/**/*.py" = ["BLE001"]
+"src/sibyl/db.py" = ["BLE001"]
+"src/sibyl/cache.py" = ["BLE001"]
+"src/sibyl/log_config.py" = ["BLE001"]
 
 [tool.mypy]
 python_version = "3.11"
