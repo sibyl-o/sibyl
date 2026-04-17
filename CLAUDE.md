@@ -154,6 +154,12 @@ Seven domains implemented (NFL, crypto, economics, MLB, NHL, weather, equities).
 
 Reference implementations: crypto (ML model), economics (rule-based), MLB/NHL (full sports pipeline with DB + features + trainer).
 
+## Kalshi Betting — Correlated-Bet Trap
+
+**CRITICAL:** Kalshi binary markets (NFL, NHL, MLB, NBA, NCAA) list each contest as TWO contracts, one per team. `NO on Team A` is mathematically identical to `YES on Team B` — they always settle the same. Taking both doubles exposure, doesn't diversify.
+
+Before recommending Kalshi bets, dedupe by event_ticker (strip the trailing `-TEAM` suffix). See `.claude/rules/kalshi-betting.md` for detection pattern. Paper trader market scanners currently emit both sides — a known bug in `src/sibyl/domains/{nhl,mlb,nfl}/market_scanner.py`.
+
 ## Git Commit Style
 
 Simple commit messages. NEVER add Co-Authored-By or AI attribution headers.
