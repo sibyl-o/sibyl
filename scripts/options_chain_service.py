@@ -129,6 +129,16 @@ async def fetch_chain_for_ticker(
 
         result_contracts.append(entry)
 
+    # Coverage check — alert when most contracts are filtered out (e.g.
+    # snapshots empty because free-tier Greeks unavailable, API issue).
+    n_total = len(contracts)
+    coverage = len(result_contracts) / n_total if n_total > 0 else 0.0
+    if n_total > 0 and coverage < 0.10:
+        logger.warning(
+            "%s: chain coverage degraded — %d/%d contracts have snapshots (%.0f%%). "
+            "Check Alpaca snapshot feed and indicative-data subscription.",
+            ticker, len(result_contracts), n_total, coverage * 100,
+        )
     logger.info("%s: %d contracts (from %d available)", ticker, len(result_contracts), len(contracts))
     return {"underlying": ticker, "contracts": result_contracts}
 

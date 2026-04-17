@@ -662,14 +662,26 @@ class AlpacaClient(MarketClient):
         if strike_price_lte is not None:
             params["strike_price_lte"] = str(strike_price_lte)
 
-        data = await self._request(
-            "GET",
-            "/v2/options/contracts",
-            params=params,
-        )
-
-        contracts_list = data.get("option_contracts", []) if isinstance(data, dict) else []
-        return [AlpacaOptionsContract.from_api(c) for c in contracts_list]
+        # Follow page_token until exhausted. Alpaca returns up to `limit` per
+        # page — for SPY/QQQ with 100+ strikes, single-page limit silently
+        # truncated the tail. Max 10 pages (1000 contracts) as safety.
+        all_contracts: list[AlpacaOptionsContract] = []
+        max_pages = 10
+        for _ in range(max_pages):
+            data = await self._request(
+                "GET",
+                "/v2/options/contracts",
+                params=params,
+            )
+            if not isinstance(data, dict):
+                break
+            page = data.get("option_contracts", [])
+            all_contracts.extend(AlpacaOptionsContract.from_api(c) for c in page)
+            next_token = data.get("next_page_token")
+            if not next_token:
+                break
+            params["page_token"] = next_token
+        return all_contracts
 
     async def get_options_snapshot(
         self,

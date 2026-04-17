@@ -160,7 +160,9 @@ class OptionsOrderProxy:
             from sibyl.execution.fill_tracker import FillTracker
             # Client may not exist yet in dry_run; create lazily-friendly.
             client = None if self._dry_run else await self._ensure_client()
-            self._fill_tracker = FillTracker(client=client, bridge=self._bridge)
+            self._fill_tracker = FillTracker(
+                client=client, bridge=self._bridge, ledger=self._ledger,
+            )
         self._fill_tracker_task = asyncio.create_task(self._fill_tracker.run())
         logger.info("Fill tracker poll loop launched")
 

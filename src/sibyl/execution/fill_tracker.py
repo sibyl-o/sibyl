@@ -37,6 +37,7 @@ class FillTracker:
         *,
         poll_interval: float = 5.0,
         max_pending_age_seconds: float = 86400.0,  # 24 hours
+        ledger: Any = None,
     ) -> None:
         self._client = client
         self._bridge = bridge or DXBridge()
@@ -45,6 +46,9 @@ class FillTracker:
         self._pending: dict[str, dict] = {}  # order_id → {request_id, submitted_at, ...}
         self._running = False
         self._fills_confirmed = 0
+        # Optional OrderLedger — when provided, fills update the ledger so
+        # startup reconciliation doesn't re-fetch already-confirmed orders.
+        self._ledger = ledger
 
     def track_order(self, request_id: str, order_id: str, strategy: str = "") -> None:
         """Register a pending order for fill tracking."""
@@ -107,6 +111,17 @@ class FillTracker:
                             responded_at=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
                         )
                         self._bridge.write_order_response(resp)
+                        # Update ledger so startup reconciliation doesn't
+                        # re-fetch this filled order every restart.
+                        if self._ledger is not None:
+                            try:
+                                self._ledger.update_status(info["request_id"], "filled")
+                            except Exception:
+                                logger.debug(
+                                    "ledger update failed for %s",
+                                    info["request_id"],
+                                    exc_info=True,
+                                )
                     else:
                         logger.warning(
                             "Order %s terminal: %s (request=%s)",
