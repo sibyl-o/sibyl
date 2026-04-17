@@ -1037,13 +1037,18 @@ let paper_command =
            let coord_bridge = Sibyl_ipc.Bridge.create () in
            let on_cycle (result : Sibyl_trading.Trader.cycle_result) =
              let greeks = ctx.strategy.portfolio_greeks () in
-             (* Publish book-level Greeks to IPC every cycle for dashboard.
-                Position counts inferred from last known paper positions. *)
+             (* Publish book-level Greeks to IPC every cycle for dashboard. *)
+             let%bind paper_pos_result = Sibyl_exchange.Paper.get_positions paper_conn in
+             let paper_positions =
+               match paper_pos_result with Ok p -> p | Error _ -> [] in
+             let n_opts_p = List.count paper_positions ~f:(fun p ->
+               match p.instrument with Option _ -> true | _ -> false) in
+             let n_eq_p = List.length paper_positions - n_opts_p in
              let book : Sibyl_trading.Portfolio_greeks_coordinator.book =
                { total = greeks
                ; per_strategy = [ { name = ctx.strategy.name; greeks } ]
-               ; n_options_positions = 0  (* updated in on_checkpoint *)
-               ; n_equity_positions = 0
+               ; n_options_positions = n_opts_p
+               ; n_equity_positions = n_eq_p
                }
              in
              Sibyl_trading.Portfolio_greeks_coordinator.write_ipc
@@ -1470,11 +1475,18 @@ let paper_alpaca_command =
            let coord_bridge_alpaca = Sibyl_ipc.Bridge.create () in
            let on_cycle (result : Sibyl_trading.Trader.cycle_result) =
              let greeks = ctx.strategy.portfolio_greeks () in
+             (* Query positions once, use for both coordinator book + MTM *)
+             let%bind pre_pos_result =
+               Sibyl_exchange.Alpaca_client.get_positions alpaca_conn in
+             let positions = match pre_pos_result with Ok p -> p | Error _ -> [] in
+             let n_opts = List.count positions ~f:(fun p ->
+               match p.instrument with Option _ -> true | _ -> false) in
+             let n_eq = List.length positions - n_opts in
              let book : Sibyl_trading.Portfolio_greeks_coordinator.book =
                { total = greeks
                ; per_strategy = [ { name = ctx.strategy.name; greeks } ]
-               ; n_options_positions = 0
-               ; n_equity_positions = 0
+               ; n_options_positions = n_opts
+               ; n_equity_positions = n_eq
                }
              in
              Sibyl_trading.Portfolio_greeks_coordinator.write_ipc
@@ -1491,10 +1503,9 @@ let paper_alpaca_command =
                | Some Sibyl_exchange.Exchange_error.Auth_failed ->
                  Sibyl_risk.Kill_switch.trip ctx.kill_switch ~reason:e
                | _ -> ());
-             (* P&L mark-to-market *)
-             let%bind pos_result = Sibyl_exchange.Alpaca_client.get_positions alpaca_conn in
-             let unrealized = match pos_result with
-               | Ok positions ->
+             (* P&L mark-to-market — reuse positions fetched above *)
+             let unrealized = match pre_pos_result with
+               | Ok _ ->
                  List.fold positions ~init:0 ~f:(fun acc p -> acc + p.unrealized_pnl_cents)
                | Error _ -> ctx.pnl_tracker.session_unrealized_cents
              in
