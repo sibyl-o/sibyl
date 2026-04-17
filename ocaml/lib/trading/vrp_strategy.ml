@@ -69,6 +69,9 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let on_tick _orderbooks regime =
+    let _stale = Stale_position_sweeper.purge_by_field
+      ~active ~get_opened_at:(fun p -> p.opened_at)
+      ~max_age_days:Stale_position_sweeper.default_max_age_days () in
     (* Extract vol regime data *)
     (* VIX proxy: regime.realized_vol is annualized decimal (e.g. 0.20 = 20%).
        VIX is annualized vol × 100 (already in % units).

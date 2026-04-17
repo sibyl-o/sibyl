@@ -296,6 +296,14 @@ class ChartPatternVLM:
         png = self.render_chart(ohlcv_df)
         analysis = self.analyze_chart(png)
         self._cache[cache_key] = (time.monotonic(), analysis)
+        # Bounded cache — evict TTL-expired entries when > 500 keys.
+        if len(self._cache) > 500:
+            now = time.monotonic()
+            ttl = self._config.cache_ttl_seconds
+            self._cache = {
+                k: v for k, v in self._cache.items()
+                if now - v[0] < ttl
+            }
 
         return {
             "chart_pattern_encoded": float(analysis.pattern_encoded),

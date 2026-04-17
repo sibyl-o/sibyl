@@ -177,10 +177,16 @@ class DXBridge:
     def cleanup_stale(self, max_age_s: float = 300.0) -> int:
         """Remove .json files in base_dir older than *max_age_s* seconds.
 
+        Producer-id guard: if the file's JSON has a "source" field not equal
+        to "sibyl" (e.g. "dx" means written by OCaml), PRESERVE it — otherwise
+        a Python restart would wipe a freshly-written OCaml order_response.json
+        that Python hasn't consumed yet.  Files without a "source" field fall
+        through to mtime-only cleanup.
+
         Returns the number of files removed.  Called automatically on init
         to prevent stale IPC state from previous runs.
         """
-        time.monotonic()
+        my_source = "sibyl"
         removed = 0
         try:
             for entry in self.base_dir.iterdir():
@@ -188,15 +194,31 @@ class DXBridge:
                     continue
                 try:
                     age = time.time() - entry.stat().st_mtime
-                    if age > max_age_s:
-                        entry.unlink()
-                        logger.info(
-                            "IPC cleanup: removed stale file %s (age %.0fs > %.0fs)",
-                            entry.name,
-                            age,
-                            max_age_s,
+                    if age <= max_age_s:
+                        continue
+                    # Check ownership before deleting
+                    owned_by_peer = False
+                    try:
+                        data = json.loads(entry.read_text())
+                        src = data.get("source") if isinstance(data, dict) else None
+                        if src is not None and src != my_source:
+                            owned_by_peer = True
+                    except Exception:
+                        pass
+                    if owned_by_peer:
+                        logger.debug(
+                            "IPC cleanup: preserving peer-owned %s (age %.0fs)",
+                            entry.name, age,
                         )
-                        removed += 1
+                        continue
+                    entry.unlink()
+                    logger.info(
+                        "IPC cleanup: removed stale file %s (age %.0fs > %.0fs)",
+                        entry.name,
+                        age,
+                        max_age_s,
+                    )
+                    removed += 1
                 except FileNotFoundError:
                     pass
                 except OSError as exc:

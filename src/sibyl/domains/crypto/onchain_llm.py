@@ -116,6 +116,15 @@ class OnChainLLMAnalyzer:
             signal = OnChainSignal(reasoning="analysis failed")
 
         self._cache[cache_key] = (time.monotonic(), signal)
+        # Bounded cache — evict oldest TTL-expired entries when > 1000 keys.
+        # Previously unbounded; 24/7 service slowly leaked memory on cache misses.
+        if len(self._cache) > 1000:
+            now = time.monotonic()
+            ttl = self._config.cache_ttl_seconds
+            self._cache = {
+                k: v for k, v in self._cache.items()
+                if now - v[0] < ttl
+            }
         return signal
 
     # -- Analysis methods ----------------------------------------------------

@@ -38,6 +38,11 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   let fills_counter : (string, int) Hashtbl.t = Hashtbl.create (module String) ~size:8 in
 
   let on_tick _orderbooks _regime =
+    let stale = Stale_position_sweeper.purge_by_opened_at_string
+      ~active
+      ~max_age_days:Stale_position_sweeper.default_max_age_days
+      () in
+    List.iter stale ~f:(fun k -> Hashtbl.remove fills_counter k);
     let n_active = Hashtbl.length active in
     if n_active >= config.max_positions then []
     else begin

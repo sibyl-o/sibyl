@@ -239,6 +239,14 @@ class CryptoRAGAssistant:
         response = self._llm_qa(question, context)
         response.sources = sources
         self._cache[cache_key] = (time.monotonic(), response)
+        # Bounded cache — evict TTL-expired entries when > 500 keys.
+        if len(self._cache) > 500:
+            now = time.monotonic()
+            ttl = self._config.cache_ttl_seconds
+            self._cache = {
+                k: v for k, v in self._cache.items()
+                if now - v[0] < ttl
+            }
         return response
 
     def _llm_qa(self, question: str, context: str) -> RAGResponse:

@@ -60,6 +60,9 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let on_tick _orderbooks _regime =
+    let _stale = Stale_position_sweeper.purge_by_field
+      ~active:active_csps ~get_opened_at:(fun p -> p.opened_at)
+      ~max_age_days:Stale_position_sweeper.default_max_age_days () in
     (* Read options market data (UW/FMP signals per ticker) *)
     let market_data : (string, Sibyl_ipc.Message.options_market_data) Hashtbl.t =
       let tbl = Hashtbl.create (module String) ~size:32 in

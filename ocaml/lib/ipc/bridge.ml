@@ -59,8 +59,18 @@ let rec create ?(base_dir = default_base_dir) () =
 (* ── Stale file cleanup ──────────────────────── *)
 
 (** Remove .json files in base_dir older than max_age_s seconds.
-    Called from [create] to prevent stale IPC state from previous runs. *)
+    Called from [create] to prevent stale IPC state from previous runs.
+
+    Producer-id guard: when the JSON contains a "source" field, only delete
+    if source matches self ("dx"). This prevents a restart of one side from
+    wiping files freshly written by the peer — the previous behavior could
+    delete an `order_request.json` that OCaml had just written but Python
+    hadn't processed, causing silent order loss.
+
+    Files without a "source" field fall through to mtime-only cleanup
+    (safe default — bounds memory). *)
 and cleanup_stale ~base_dir ~max_age_s =
+  let my_source = "dx" in
   try
     let now = Time_float.now () in
     let entries = Sys_unix.ls_dir base_dir in
@@ -73,9 +83,24 @@ and cleanup_stale ~base_dir ~max_age_s =
             (Time_float.Span.of_sec st.st_mtime) in
           let age_s = Time_float.Span.to_sec (Time_float.diff now mtime) in
           if Float.(age_s > max_age_s) then begin
-            Core_unix.unlink path;
-            eprintf "IPC cleanup: removed stale file %s (age %.0fs > %.0fs)\n%!"
-              name age_s max_age_s
+            (* Try to read source field to check ownership *)
+            let owned_by_peer =
+              try
+                let content = In_channel.read_all path in
+                let json = Yojson.Safe.from_string content in
+                match Yojson.Safe.Util.(json |> member "source" |> to_string_option) with
+                | Some src when not (String.equal src my_source) -> true
+                | _ -> false
+              with _ -> false  (* can't determine — treat as owned-by-self *)
+            in
+            if owned_by_peer then
+              eprintf "IPC cleanup: preserving peer-owned %s (age %.0fs)\n%!"
+                name age_s
+            else begin
+              Core_unix.unlink path;
+              eprintf "IPC cleanup: removed stale file %s (age %.0fs > %.0fs)\n%!"
+                name age_s max_age_s
+            end
           end
         with
         | Core_unix.Unix_error (Core_unix.ENOENT, _, _) -> ()

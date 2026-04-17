@@ -79,6 +79,15 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let on_tick _orderbooks regime =
+    (* Purge stale IC positions held past 60 days (DTE + buffer) *)
+    let stale = Stale_position_sweeper.purge_by_field
+      ~active
+      ~get_opened_at:(fun ic -> ic.opened_at)
+      ~max_age_days:Stale_position_sweeper.default_max_age_days
+      () in
+    List.iter stale ~f:(fun k ->
+      Hashtbl.remove fills_counter k;
+      Hashtbl.remove pending_credit k);
     (* VIX proxy: annualized decimal × 100 = VIX-equivalent percent *)
     let _vix = match regime with
       | Some rs -> rs.Regime.realized_vol *. 100.0 | None -> 20.0 in

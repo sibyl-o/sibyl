@@ -153,6 +153,9 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let on_tick _orderbooks _regime =
+    let _stale = Stale_position_sweeper.purge_by_field
+      ~active:active_ccs ~get_opened_at:(fun cc -> cc.opened_at)
+      ~max_age_days:Stale_position_sweeper.default_max_age_days () in
     (* Read ML signals from Python for conviction scores *)
     let signals =
       match Sibyl_ipc.Bridge.read_signals bridge with

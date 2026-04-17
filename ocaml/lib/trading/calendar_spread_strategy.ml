@@ -45,6 +45,12 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   in
 
   let on_tick _orderbooks _regime =
+    (* Purge stale positions — fills-counter won't clear held-to-expiration *)
+    let stale = Stale_position_sweeper.purge_by_opened_at_string
+      ~active
+      ~max_age_days:Stale_position_sweeper.default_max_age_days
+      () in
+    List.iter stale ~f:(fun k -> Hashtbl.remove fills_counter k);
     let n_active = Hashtbl.length active in
     if n_active >= config.max_positions then []
     else begin
