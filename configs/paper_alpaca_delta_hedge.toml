@@ -16,10 +16,13 @@ ipc_dir = "/tmp/sibyl-dx"
 instruments = ["SPY", "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA"]
 
 [strategy]
-name = "covered_call"
-# NOTE: covered_call requires >= 100 shares per position.
-# Current portfolio has max 43 shares (F). No positions eligible.
-# Strategy will evaluate but generate 0 signals until portfolio is concentrated.
+name = "csp"
+# Switched from covered_call 2026-04-17: equities portfolio is fractional
+# (max 19 shares per name), so covered_call could never write a call. CSP
+# sells OTM puts on the same ticker list — uses cash collateral, not shares.
+# Gates: IV rank >= 50, conviction >= 0.60, delta ~0.25, DTE 21-60.
+# Conviction comes from data/equities_scores_latest.json (written by
+# paper_equities rebalance).
 
 [risk]
 initial_balance_cents = 500000
