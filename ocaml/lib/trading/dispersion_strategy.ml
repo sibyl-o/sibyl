@@ -40,6 +40,8 @@ let default_config =
 
 let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strategy_intf.strategy =
   let active = ref false in
+  let expected_legs = ref 0 in
+  let filled_legs = ref 0 in
 
   let on_tick _orderbooks _regime =
     if !active then []
@@ -179,12 +181,20 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
                | _ -> ())
           );
 
-          !signals
+          let sigs = !signals in
+          expected_legs := List.length sigs;
+          filled_legs := 0;
+          sigs
         end
     end
   in
 
-  let on_fill (_fill : fill) = active := true in
+  let on_fill (_fill : fill) =
+    filled_legs := !filled_legs + 1;
+    (* Only mark active when all legs have filled *)
+    if !filled_legs >= !expected_legs && !expected_legs > 0 then
+      active := true
+  in
 
   let portfolio_greeks () =
     if !active then

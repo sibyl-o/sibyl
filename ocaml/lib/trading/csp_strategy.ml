@@ -156,13 +156,20 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
     let ticker = match fill.instrument with
       | Option { underlying; _ } -> underlying | _ -> "" in
     if String.length ticker > 0 then
-      Hashtbl.set active_csps ~key:ticker ~data:{
-        underlying = ticker;
-        strike = (match fill.instrument with Option { strike_cents; _ } -> Float.of_int strike_cents /. 100.0 | _ -> 0.0);
-        premium_received_cents = fill.price_cents * fill.quantity * 100;
-        contracts = fill.quantity;
-        opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
-      }
+      match fill.side with
+      | Sell ->
+        (* Opening fill — track new CSP position *)
+        if not (Hashtbl.mem active_csps ticker) then
+          Hashtbl.set active_csps ~key:ticker ~data:{
+            underlying = ticker;
+            strike = (match fill.instrument with Option { strike_cents; _ } -> Float.of_int strike_cents /. 100.0 | _ -> 0.0);
+            premium_received_cents = fill.price_cents * fill.quantity * 100;
+            contracts = fill.quantity;
+            opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
+          }
+      | Buy ->
+        (* Closing fill — remove position so ticker is available again *)
+        Hashtbl.remove active_csps ticker
   in
 
   let portfolio_greeks () =

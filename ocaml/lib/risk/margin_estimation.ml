@@ -38,13 +38,13 @@ let margin_per_position
   match pos_type with
   | Naked_short_put ->
     (* 20% of underlying + premium received - OTM amount, min 10% *)
-    let otm_amount = Float.max 0.0 (strike -. spot) in  (* for puts: OTM when strike < spot *)
+    let otm_amount = Float.max 0.0 (spot -. strike) in  (* put is OTM when strike < spot *)
     let std_margin = (0.20 *. spot +. premium -. otm_amount) *. q in
     let min_margin = 0.10 *. spot *. q in
     Float.max std_margin min_margin
 
   | Naked_short_call ->
-    let otm_amount = Float.max 0.0 (spot -. strike) in  (* for calls: OTM when strike > spot *)
+    let otm_amount = Float.max 0.0 (strike -. spot) in  (* call is OTM when strike > spot *)
     let std_margin = (0.20 *. spot +. premium -. otm_amount) *. q in
     let min_margin = 0.10 *. spot *. q in
     Float.max std_margin min_margin

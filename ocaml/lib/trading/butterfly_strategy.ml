@@ -83,6 +83,10 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
 
               match find_put lower_strike, find_put center_strike, find_put upper_strike with
               | Some lower, Some center, Some upper ->
+                (* All 3 legs must share the same expiry *)
+                if not (String.equal lower.expiry center.expiry
+                        && String.equal center.expiry upper.expiry) then []
+                else
                 (* Butterfly debit = lower.ask + upper.ask - 2 * center.bid *)
                 let debit = lower.ask +. upper.ask -. (2.0 *. center.bid) in
                 let debit_cents = Float.to_int (debit *. 100.0) in
