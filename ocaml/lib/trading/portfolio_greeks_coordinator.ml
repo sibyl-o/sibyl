@@ -1,0 +1,156 @@
+(** Portfolio Greeks Coordinator — book-level Greeks aggregation and gating.
+
+    Each strategy tracks its own Greeks in isolation. This module aggregates
+    across ALL strategies, writes them to IPC for Python/dashboard consumption,
+    and exposes a gate function that rejects new signals that would push book
+    Greeks outside configured limits.
+
+    Design:
+    - [aggregate] sums per-strategy Greeks into a book-level view
+    - [would_breach] tests a candidate signal against limits WITHOUT committing
+    - [write_ipc] publishes the current book to [/tmp/sibyl-dx/portfolio_greeks.json]
+    - [delta_hedge_signal] produces a flattening order if |net_delta| > tolerance
+
+    Limits are config-driven (not hard-coded). Set any limit to None to disable. *)
+
+open! Core
+
+type limits =
+  { max_net_delta_dollars : float option   (** Net directional exposure cap *)
+  ; max_net_vega_dollars : float option    (** Total vega exposure cap *)
+  ; max_net_gamma_dollars : float option   (** Total gamma exposure cap *)
+  ; max_absolute_theta_dollars : float option  (** Daily decay cap *)
+  ; auto_hedge_delta_threshold : float option  (** Auto-flatten when |delta| > this *)
+  }
+
+let default_limits =
+  { max_net_delta_dollars = Some 2000.0        (* $2k max directional *)
+  ; max_net_vega_dollars = Some 1000.0         (* $1k max vega *)
+  ; max_net_gamma_dollars = Some 500.0         (* $500 max gamma *)
+  ; max_absolute_theta_dollars = Some 200.0    (* $200/day max decay *)
+  ; auto_hedge_delta_threshold = Some 500.0    (* hedge when > $500 delta *)
+  }
+
+let no_limits =
+  { max_net_delta_dollars = None
+  ; max_net_vega_dollars = None
+  ; max_net_gamma_dollars = None
+  ; max_absolute_theta_dollars = None
+  ; auto_hedge_delta_threshold = None
+  }
+
+(** Per-strategy Greeks broken out by name. Useful for dashboard attribution. *)
+type strategy_greeks =
+  { name : string
+  ; greeks : Sibyl_contract.Greeks.t
+  }
+
+(** Aggregated book view. *)
+type book =
+  { total : Sibyl_contract.Greeks.t
+  ; per_strategy : strategy_greeks list
+  ; n_options_positions : int
+  ; n_equity_positions : int
+  }
+
+(** Sum per-strategy Greeks into a book. *)
+let aggregate ?(n_options_positions = 0) ?(n_equity_positions = 0)
+    (strategies : Strategy_intf.strategy list) : book =
+  let per_strategy = List.map strategies ~f:(fun s ->
+    { name = s.name; greeks = s.portfolio_greeks () })
+  in
+  let total =
+    List.fold per_strategy ~init:Sibyl_contract.Greeks.zero ~f:(fun acc sg ->
+      Sibyl_contract.Greeks.add acc sg.greeks)
+  in
+  { total; per_strategy; n_options_positions; n_equity_positions }
+
+(** Result of a limit check. *)
+type check_result =
+  | Ok_approved
+  | Blocked of string  (** human-readable reason *)
+
+(** Would adding [signal_delta_dollars] etc. to the book breach any limit?
+    Does NOT commit — pure check. *)
+let would_breach ~(book : book) ~(limits : limits)
+    ~(signal_delta_dollars : float)
+    ~(signal_vega_dollars : float)
+    ~(signal_gamma_dollars : float) : check_result =
+  let new_delta = book.total.delta +. signal_delta_dollars in
+  let new_vega = book.total.vega +. signal_vega_dollars in
+  let new_gamma = book.total.gamma +. signal_gamma_dollars in
+  let check_limit name current limit =
+    match limit with
+    | None -> None
+    | Some max_abs when Float.(Float.abs current > max_abs) ->
+      Some (sprintf "%s: |%.0f| > $%.0f limit" name current max_abs)
+    | Some _ -> None
+  in
+  match check_limit "net_delta" new_delta limits.max_net_delta_dollars with
+  | Some r -> Blocked r
+  | None ->
+    match check_limit "net_vega" new_vega limits.max_net_vega_dollars with
+    | Some r -> Blocked r
+    | None ->
+      match check_limit "net_gamma" new_gamma limits.max_net_gamma_dollars with
+      | Some r -> Blocked r
+      | None ->
+        match check_limit "net_theta" (book.total.theta +. 0.0)
+                limits.max_absolute_theta_dollars with
+        | Some r -> Blocked r
+        | None -> Ok_approved
+
+(** Generate an auto-hedge signal if net delta exceeds threshold.
+    Returns None if within tolerance or hedging disabled.
+
+    The hedge is issued on [hedge_instrument] (typically SPY for equity books,
+    BTC-PERP for crypto books). *)
+let delta_hedge_signal ~(book : book) ~(limits : limits)
+    ~(hedge_instrument : Sibyl_contract.Instrument.instrument)
+    ~(hedge_price_cents : int)
+  : Strategy_intf.signal option =
+  match limits.auto_hedge_delta_threshold with
+  | None -> None
+  | Some threshold ->
+    let delta_dollars = book.total.delta in
+    if Float.(Float.abs delta_dollars <= threshold) then None
+    else begin
+      (* Signed delta: positive means long book, need to SELL to flatten *)
+      let side : Sibyl_contract.Instrument.side =
+        if Float.(delta_dollars > 0.0) then Sell else Buy
+      in
+      (* Hedge size: round up to whole shares that cover the delta *)
+      let abs_delta = Float.abs delta_dollars in
+      let qty = Int.max 1 (Float.to_int (Float.round_up abs_delta)) in
+      Some Strategy_intf.{
+        instrument = hedge_instrument;
+        side;
+        price_cents = hedge_price_cents;
+        quantity = qty;
+        reason = sprintf "AUTO-HEDGE: net_delta=$%.0f exceeds $%.0f threshold"
+          delta_dollars threshold;
+      }
+    end
+
+(** Write current book to IPC for Python dashboard. *)
+let write_ipc ~(bridge : Sibyl_ipc.Bridge.t) ~(book : book) : unit =
+  let msg : Sibyl_ipc.Message.portfolio_greeks_ipc =
+    { net_delta = book.total.delta
+    ; net_gamma = book.total.gamma
+    ; net_vega = book.total.vega
+    ; net_theta = book.total.theta
+    ; n_options_positions = book.n_options_positions
+    ; n_equity_positions = book.n_equity_positions
+    ; updated_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc)
+    }
+  in
+  match Sibyl_ipc.Bridge.write_portfolio_greeks bridge msg with
+  | Ok () -> ()
+  | Error e ->
+    eprintf "[portfolio_greeks_coordinator] IPC write failed: %s\n" e
+
+(** Render book summary for logging. *)
+let to_string (book : book) : string =
+  sprintf "Book Greeks: Δ=%.0f Γ=%.2f Θ=%.0f ν=%.0f (options=%d equity=%d, strategies=%d)"
+    book.total.delta book.total.gamma book.total.theta book.total.vega
+    book.n_options_positions book.n_equity_positions (List.length book.per_strategy)

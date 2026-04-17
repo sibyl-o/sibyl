@@ -226,6 +226,8 @@ class PnLTracker:
         without requiring external Position objects.  Suitable for use
         in the trading loop where we already have market data.
 
+        For equities (BUY/SELL): unrealized = (mark - entry) * qty for BUY,
+                                               (entry - mark) * qty for SELL (short)
         For YES positions: unrealized = (yes_price - entry) * qty per lot
         For NO positions: unrealized = ((100 - yes_price) - entry) * qty per lot
         (market_prices contains YES prices; NO value = 100 - YES)
@@ -243,10 +245,16 @@ class PnLTracker:
                     pos.quantity,
                 )
                 continue
+            is_equity = pos.side in (Side.BUY, Side.SELL)
             for entry_price, lot_qty in pos.fills_fifo:
-                if pos.side == Side.YES:
+                if is_equity:
+                    if pos.side == Side.BUY:
+                        total += (price - entry_price) * lot_qty
+                    else:  # Side.SELL (short)
+                        total += (entry_price - price) * lot_qty
+                elif pos.side == Side.YES:
                     total += (price - entry_price) * lot_qty
-                else:
+                else:  # Side.NO
                     # market_prices has YES prices; convert to NO price
                     total += ((100 - price) - entry_price) * lot_qty
         self._unrealized_pnl_cents = total
@@ -262,7 +270,18 @@ class PnLTracker:
 
         YES outcome on YES position: pnl = (100 - entry) × qty
         NO outcome on YES position: pnl = -entry × qty
+
+        Prediction-market only — equities don't settle this way, they close via SELL.
         """
+        pos = self._positions.get(contract_id)
+        if pos is not None and pos.side in (Side.BUY, Side.SELL):
+            logger.error(
+                "record_settlement called on equity position %s (side=%s) — "
+                "equities do not settle; close via record_fill instead",
+                contract_id, pos.side.value,
+            )
+            return
+
         if outcome_yes:
             pnl = (100 - avg_entry_cents) * quantity
         else:

@@ -66,6 +66,11 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
   let active : (string, ic_position) Hashtbl.t =
     Hashtbl.create (module String) ~size:8
   in
+  (* Captures the target net_credit at signal-generation time so on_fill
+     records the true credit, not just the first leg's premium. *)
+  let pending_credit : (string, int) Hashtbl.t =
+    Hashtbl.create (module String) ~size:8
+  in
 
   let on_tick _orderbooks regime =
     let _vix = match regime with
@@ -137,6 +142,8 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
 
           if net_credit_cents < config.min_credit_cents then acc
           else begin
+            (* Record target credit for on_fill to copy into tracking *)
+            Hashtbl.set pending_credit ~key:ticker ~data:net_credit_cents;
             let (_expiry_str, expiry_date) = Covered_call_strategy.target_expiry_date
               ~dte_days:config.target_dte_days in
             (* Emit all 4 legs as separate signals tagged with IC group.
@@ -173,15 +180,23 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
     let ticker = match fill.instrument with
       | Option { underlying; _ } -> underlying | _ -> "" in
     (* Only record on first fill per ticker — IC has 4 legs *)
-    if String.length ticker > 0 && not (Hashtbl.mem active ticker) then
+    if String.length ticker > 0 && not (Hashtbl.mem active ticker) then begin
+      (* Use captured net_credit from on_tick, fall back to first leg if absent *)
+      let net_credit_cents =
+        match Hashtbl.find pending_credit ticker with
+        | Some c -> c * fill.quantity * 100
+        | None -> fill.price_cents * fill.quantity * 100
+      in
       Hashtbl.set active ~key:ticker ~data:{
         underlying = ticker;
         short_put_strike = 0.0; short_call_strike = 0.0;
         long_put_strike = 0.0; long_call_strike = 0.0;
-        net_credit_cents = fill.price_cents * fill.quantity * 100;
+        net_credit_cents;
         contracts = fill.quantity;
         opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
-      }
+      };
+      Hashtbl.remove pending_credit ticker
+    end
   in
 
   let portfolio_greeks () =

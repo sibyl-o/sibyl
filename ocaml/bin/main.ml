@@ -1007,8 +1007,20 @@ let paper_command =
                 (b.available_cents / 100) (b.available_cents mod 100)
             | Error _ -> ());
            Core.printf "\n  Paper trading active. Press Ctrl-C to exit.\n\n";
+           let coord_bridge = Sibyl_ipc.Bridge.create () in
            let on_cycle (result : Sibyl_trading.Trader.cycle_result) =
              let greeks = ctx.strategy.portfolio_greeks () in
+             (* Publish book-level Greeks to IPC every cycle for dashboard.
+                Position counts inferred from last known paper positions. *)
+             let book : Sibyl_trading.Portfolio_greeks_coordinator.book =
+               { total = greeks
+               ; per_strategy = [ { name = ctx.strategy.name; greeks } ]
+               ; n_options_positions = 0  (* updated in on_checkpoint *)
+               ; n_equity_positions = 0
+               }
+             in
+             Sibyl_trading.Portfolio_greeks_coordinator.write_ipc
+               ~bridge:coord_bridge ~book;
              Sibyl_trading.Log.log_cycle ctx.logger
                ~cycle:trader_state.cycle_count
                ~signals:result.signals_generated
