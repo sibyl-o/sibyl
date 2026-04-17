@@ -83,18 +83,22 @@ and cleanup_stale ~base_dir ~max_age_s =
             (Time_float.Span.of_sec st.st_mtime) in
           let age_s = Time_float.Span.to_sec (Time_float.diff now mtime) in
           if Float.(age_s > max_age_s) then begin
-            (* Try to read source field to check ownership *)
-            let owned_by_peer =
+            (* Conservative: only delete when we're CONFIRMED owner.
+               If source missing/unparseable, preserve. Gemini review flagged
+               the prior "peer vs self" logic as risking data loss when JSON
+               was malformed — safer to leak a stale file than wipe a fresh
+               peer write. *)
+            let confirmed_self =
               try
                 let content = In_channel.read_all path in
                 let json = Yojson.Safe.from_string content in
                 match Yojson.Safe.Util.(json |> member "source" |> to_string_option) with
-                | Some src when not (String.equal src my_source) -> true
-                | _ -> false
-              with _ -> false  (* can't determine — treat as owned-by-self *)
+                | Some src -> String.equal src my_source
+                | None -> false
+              with _ -> false
             in
-            if owned_by_peer then
-              eprintf "IPC cleanup: preserving peer-owned %s (age %.0fs)\n%!"
+            if not confirmed_self then
+              eprintf "IPC cleanup: preserving %s (ownership unclear, age %.0fs)\n%!"
                 name age_s
             else begin
               Core_unix.unlink path;

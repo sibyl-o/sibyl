@@ -196,18 +196,22 @@ class DXBridge:
                     age = time.time() - entry.stat().st_mtime
                     if age <= max_age_s:
                         continue
-                    # Check ownership before deleting
-                    owned_by_peer = False
+                    # Ownership check. Conservative default: if we can't read
+                    # the JSON or the source field is missing, PRESERVE the
+                    # file rather than delete (Gemini review: malformed JSON
+                    # falling through to unlink is a data-loss risk).
+                    # We only delete when we're CONFIRMED owner (source == self).
+                    confirmed_self = False
                     try:
                         data = json.loads(entry.read_text())
                         src = data.get("source") if isinstance(data, dict) else None
-                        if src is not None and src != my_source:
-                            owned_by_peer = True
+                        if src == my_source:
+                            confirmed_self = True
                     except Exception:
                         pass
-                    if owned_by_peer:
+                    if not confirmed_self:
                         logger.debug(
-                            "IPC cleanup: preserving peer-owned %s (age %.0fs)",
+                            "IPC cleanup: preserving %s (ownership unclear, age %.0fs)",
                             entry.name, age,
                         )
                         continue

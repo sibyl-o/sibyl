@@ -26,9 +26,14 @@ initial_balance_cents = 500000
 max_abs_delta = 0.50
 max_abs_gamma = 0.10
 max_abs_vega = 500.0
-max_concentration = 0.30
+# Post-multiplier-fix (2026-04-17):
+# Notional for options is underlying exposure (price × qty × 100), not cash-
+# at-risk. Cash-at-risk is bounded separately by margin_gate. Limits raised
+# to accommodate covered-options workflows where 1 contract = $50k underlying
+# exposure on SPY (previously under-reported 100× as $500).
+max_concentration = 15.0
 max_daily_loss_pct = 0.05
 max_drawdown_pct = 0.10
 max_consecutive_errors = 10
-max_position_pct = 0.15
-max_exposure_pct = 0.50
+max_position_pct = 10.0
+max_exposure_pct = 50.0

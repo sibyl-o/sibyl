@@ -23,11 +23,20 @@ type limits =
   ; auto_hedge_delta_threshold : float option  (** Auto-flatten when |delta| > this *)
   }
 
+(* Unit conventions (post-audit):
+   - delta_dollars:  Δ × qty × mult × spot  —  dollar P&L per $1 underlying move
+   - vega_dollars:   Vega × qty × mult / 100  —  dollar P&L per 1% vol shift
+   - gamma_dollars:  0.5 × Γ × (0.01·S)² × qty × mult  —  cash gamma per 1% move
+
+   Pre-audit, gamma was Γ × S² × qty × mult (per unit² move) — ~20,000× larger
+   numerically than the per-1% convention. The old `max_net_gamma_dollars=500`
+   meant "$500 cash gamma per unit² move" ≈ $0.05 per 1% move — unusably tight.
+   The corrected limit reflects a realistic per-1%-move tolerance. *)
 let default_limits =
-  { max_net_delta_dollars = Some 2000.0        (* $2k max directional *)
-  ; max_net_vega_dollars = Some 1000.0         (* $1k max vega *)
-  ; max_net_gamma_dollars = Some 500.0         (* $500 max gamma *)
-  ; max_absolute_theta_dollars = Some 200.0    (* $200/day max decay *)
+  { max_net_delta_dollars = Some 2000.0        (* $2k per $1 underlying move *)
+  ; max_net_vega_dollars = Some 500.0          (* $500 per 1% vol shift *)
+  ; max_net_gamma_dollars = Some 50.0          (* $50 cash gamma per 1% move *)
+  ; max_absolute_theta_dollars = Some 100.0    (* $100/day max decay *)
   ; auto_hedge_delta_threshold = Some 500.0    (* hedge when > $500 delta *)
   }
 
