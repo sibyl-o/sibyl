@@ -107,5 +107,6 @@
   sibyl_monitoring
   sibyl_nn
   sibyl_effects)
+ (link_flags (:standard -cclib "-Wl,-no_warn_duplicate_libraries"))
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))

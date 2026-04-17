@@ -15,5 +15,8 @@
   sibyl_ipc
   sibyl_config
   sibyl_backtesting)
+ ; macOS ld 17+ warns on duplicate libraries from transitive crypto deps
+ ; (async_ssl + mirage-crypto-pk both pull -lcrypto/-lssl). Suppress noise.
+ (link_flags (:standard -cclib "-Wl,-no_warn_duplicate_libraries"))
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))

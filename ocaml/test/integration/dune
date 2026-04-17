@@ -12,5 +12,6 @@
   sibyl_risk
   sibyl_trading
   sibyl_config)
+ (link_flags (:standard -cclib "-Wl,-no_warn_duplicate_libraries"))
  (preprocess
   (pps ppx_jane ppx_yojson_conv)))
