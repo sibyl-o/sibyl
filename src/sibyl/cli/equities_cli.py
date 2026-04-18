@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from rich.console import Console
 from rich.table import Table
 
 console = Console()
+logger = logging.getLogger(__name__)
 
 
 def rank_impl(
@@ -486,7 +488,11 @@ def score_equities_v7_impl(
         raise typer.Exit(code=2) from exc
 
     feature_names = getattr(model, "feature_names", None)
-    if not feature_names:
+    # `not feature_names` would raise ValueError on a numpy array / pandas Index
+    # ("truth value ambiguous"); use an explicit None + len(0) guard so the
+    # function is agnostic to whether the model stores names as list, tuple,
+    # Index, or array.
+    if feature_names is None or len(feature_names) == 0:
         console.print("[red]Model has no feature_names; retrain or check model dir[/]")
         raise typer.Exit(code=2)
 
@@ -502,8 +508,17 @@ def score_equities_v7_impl(
     feature_errors: list[str] = []
     predict_errors: list[str] = []
 
+    # Pass 1: per-ticker feature extraction. Accumulate into a list of
+    # (ticker, feature_vec) tuples rather than calling model.predict per
+    # ticker. XGBoost / LightGBM `predict()` has ~1-5ms of fixed overhead
+    # per call (DMatrix alloc, tree setup); at N=500 that's 0.5-2.5s of
+    # pure overhead, dwarfing actual inference. Batching into one call
+    # takes the scoring step from seconds to ~100ms.
+    batch_rows: list[dict[str, float]] = []
+    batch_tickers: list[str] = []
+
     with Progress(console=console) as progress:
-        task = progress.add_task("Scoring...", total=len(tickers))
+        task = progress.add_task("Extracting features...", total=len(tickers))
         for ticker in tickers:
             progress.advance(task)
             prices = store.load_prices(ticker)
@@ -526,20 +541,36 @@ def score_equities_v7_impl(
                     fundamentals=fund_dict,
                     fundamentals_history=fund_history,
                 )
-            except (KeyError, ValueError, RuntimeError):
+            except (KeyError, ValueError, RuntimeError) as exc:
+                logger.debug("Feature extraction failed for %s: %s", ticker, exc, exc_info=True)
                 feature_errors.append(ticker)
                 continue
 
-            try:
-                feature_vec = pd.DataFrame(
-                    [{fn: features.get(fn, float("nan")) for fn in feature_names}]
-                )
-                raw = float(model.predict(feature_vec)[0])
-            except (KeyError, ValueError, RuntimeError):
-                predict_errors.append(ticker)
-                continue
+            batch_rows.append({fn: features.get(fn, float("nan")) for fn in feature_names})
+            batch_tickers.append(ticker)
 
-            scores[ticker] = raw
+    # Pass 2: single batch predict. Falls back to per-ticker on failure so
+    # a model incompatible with batch calls degrades rather than losing
+    # the full universe.
+    if batch_rows:
+        try:
+            stacked = pd.DataFrame(batch_rows, columns=list(feature_names))
+            predictions = model.predict(stacked)
+            for ticker, raw in zip(batch_tickers, predictions, strict=True):
+                scores[ticker] = float(raw)
+        except (KeyError, ValueError, RuntimeError, TypeError) as exc:
+            logger.warning(
+                "Batch predict failed (%s); falling back to per-ticker loop", exc
+            )
+            for ticker, row in zip(batch_tickers, batch_rows, strict=True):
+                try:
+                    feature_vec = pd.DataFrame([row], columns=list(feature_names))
+                    scores[ticker] = float(model.predict(feature_vec)[0])
+                except (KeyError, ValueError, RuntimeError) as inner_exc:
+                    logger.debug(
+                        "Predict failed for %s: %s", ticker, inner_exc, exc_info=True
+                    )
+                    predict_errors.append(ticker)
 
     if not scores:
         console.print("[red]No tickers scored successfully.[/]")
