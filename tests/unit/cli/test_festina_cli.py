@@ -596,3 +596,119 @@ class TestBacktestCompositeCommand:
         assert result.exit_code == 0, result.output
         fake_repo.upsert_composite_stats.assert_called_once()
         assert "Persisted" in result.output
+
+
+class TestAllocateCommand:
+    def test_no_run_found_exits_1(self):
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = None
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
+            result = runner.invoke(festina_app, ["allocate", "--run-id", "LATEST"])
+        assert result.exit_code == 1
+        assert "No run found" in result.output
+
+    def test_invalid_run_id_exits_2(self):
+        runner = CliRunner()
+        result = runner.invoke(festina_app, ["allocate", "--run-id", "garbage"])
+        assert result.exit_code == 2
+        assert "must be an int or 'LATEST'" in result.output
+
+    def test_repo_failure_exits_1(self):
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.side_effect = RuntimeError("pg down")
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
+            result = runner.invoke(festina_app, ["allocate"])
+        assert result.exit_code == 1
+        assert "festina_runs query failed" in result.output
+
+    def test_empty_scores_exits_1(self):
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 5,
+            "run_at": NOW,
+            "scores": {},
+        }
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
+            result = runner.invoke(festina_app, ["allocate"])
+        assert result.exit_code == 1
+        assert "empty scores" in result.output
+
+    def test_end_to_end_allocates_and_prints_table(self):
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": {
+                # Reconstructed-from-JSONB shape: composite + by_source.
+                "AAPL": {
+                    "composite": 0.8,
+                    "by_source": {"equities_v7": 0.5},
+                    "raw_magnitudes": {},
+                    "acceleration": 0.0,
+                    "missing_sources": [],
+                    "n_sources": 1,
+                },
+                "XOM": {  # negative — long-only excludes
+                    "composite": -0.2,
+                    "by_source": {"equities_v7": -0.2},
+                    "raw_magnitudes": {},
+                    "acceleration": 0.0,
+                    "missing_sources": [],
+                    "n_sources": 1,
+                },
+            },
+        }
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "allocate",
+                    "--capital",
+                    "100000",
+                    "--max-position",
+                    "0.5",
+                    "--max-positions",
+                    "10",
+                ],
+            )
+        assert result.exit_code == 0, result.output
+        assert "AAPL" in result.output
+        assert "Total invested" in result.output
+        # XOM is excluded as long-only / non_positive_score.
+        assert "excluded: 1" in result.output
+
+    def test_specific_run_id_lookup(self):
+        # When --run-id is numeric, the CLI uses iter_runs_in_window with
+        # a wide window and filters by id. Verify that path works.
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.iter_runs_in_window.return_value = [
+            {"run_id": 1, "run_at": NOW, "scores": {}},
+            {
+                "run_id": 7,
+                "run_at": NOW,
+                "scores": {
+                    "AAPL": {
+                        "composite": 0.5,
+                        "by_source": {"equities_v7": 0.5},
+                        "raw_magnitudes": {},
+                        "acceleration": 0.0,
+                        "missing_sources": [],
+                        "n_sources": 1,
+                    }
+                },
+            },
+        ]
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
+            result = runner.invoke(
+                festina_app,
+                ["allocate", "--run-id", "7", "--max-position", "0.5"],
+            )
+        assert result.exit_code == 0, result.output
+        assert "run_id=7" in result.output
+        # get_latest must NOT be called when a specific id is requested.
+        fake_repo.get_latest.assert_not_called()

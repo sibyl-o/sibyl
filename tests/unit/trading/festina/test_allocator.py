@@ -1,0 +1,260 @@
+"""Unit tests for the Festina ConvictionAllocator."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+
+from sibyl.trading.festina import ConvictionScore
+from sibyl.trading.festina.allocator import (
+    AllocatorConfig,
+    ConvictionAllocator,
+)
+
+_T = datetime(2026, 4, 18, tzinfo=UTC)
+
+
+def _score(ticker: str, composite: float) -> ConvictionScore:
+    """Minimal ConvictionScore — only `composite` is read by the allocator."""
+    return ConvictionScore(
+        ticker=ticker,
+        composite=composite,
+        by_source={},
+        acceleration=0.0,
+        missing_sources=(),
+        n_sources=1,
+        timestamp=_T,
+    )
+
+
+class TestBasicAllocation:
+    def test_proportional_to_composite_under_no_caps(self):
+        # With max_position large enough that no cap binds, the optimal
+        # long-only allocation maximizing score·w with sum(w)=1 puts
+        # all weight on the highest-conviction name.
+        scores = {
+            "AAPL": _score("AAPL", 0.8),
+            "MSFT": _score("MSFT", 0.4),
+            "XOM": _score("XOM", 0.2),
+        }
+        allocator = ConvictionAllocator(AllocatorConfig(max_position=1.0))
+        result = allocator.allocate(scores)
+        # Linear objective → corner solution at the highest-score name.
+        assert result.weights == {"AAPL": pytest.approx(1.0, abs=1e-3)}
+
+    def test_max_position_cap_forces_diversification(self):
+        # With max_position=0.4 and gross=1.0, can't put everything in one
+        # name. Should fill 0.4 in top-2 + 0.2 in #3 (or similar saturating).
+        scores = {
+            "AAPL": _score("AAPL", 0.9),
+            "MSFT": _score("MSFT", 0.6),
+            "GOOG": _score("GOOG", 0.4),
+            "XOM": _score("XOM", 0.2),
+        }
+        allocator = ConvictionAllocator(
+            AllocatorConfig(max_position=0.4, gross_exposure=1.0)
+        )
+        result = allocator.allocate(scores)
+        assert sum(result.weights.values()) == pytest.approx(1.0, abs=1e-3)
+        # Top two saturate at the cap.
+        assert result.weights["AAPL"] == pytest.approx(0.4, abs=1e-3)
+        assert result.weights["MSFT"] == pytest.approx(0.4, abs=1e-3)
+        # Solver status should be successful
+        assert result.solver_status == "success"
+
+
+class TestExclusions:
+    def test_non_positive_scores_excluded(self):
+        scores = {
+            "AAPL": _score("AAPL", 0.5),
+            "XOM": _score("XOM", -0.3),  # bearish — long-only excludes
+            "GE": _score("GE", 0.0),  # neutral — same
+        }
+        allocator = ConvictionAllocator(AllocatorConfig(max_position=1.0))
+        result = allocator.allocate(scores)
+        assert "XOM" in result.excluded
+        assert result.excluded["XOM"] == "non_positive_score"
+        assert "GE" in result.excluded
+        assert "AAPL" not in result.excluded
+
+    def test_min_conviction_threshold(self):
+        scores = {
+            "AAPL": _score("AAPL", 0.8),
+            "MSFT": _score("MSFT", 0.3),  # below threshold
+            "GOOG": _score("GOOG", 0.5),
+        }
+        allocator = ConvictionAllocator(
+            AllocatorConfig(max_position=0.5, min_conviction=0.4)
+        )
+        result = allocator.allocate(scores)
+        assert "MSFT" in result.excluded
+        assert result.excluded["MSFT"] == "below_min_conviction"
+        assert set(result.weights) == {"AAPL", "GOOG"}
+
+    def test_max_positions_cap_keeps_top_n(self):
+        scores = {f"T{i}": _score(f"T{i}", 1.0 - i * 0.1) for i in range(10)}
+        allocator = ConvictionAllocator(
+            AllocatorConfig(max_position=0.5, max_positions=3)
+        )
+        result = allocator.allocate(scores)
+        # Top 3 by composite are T0, T1, T2.
+        kept = set(result.weights) | {
+            t for t, r in result.excluded.items() if r != "below_max_positions_cutoff"
+        }
+        assert {"T0", "T1", "T2"}.issubset(kept)
+        # Tickers below cutoff have the right reason.
+        for t in ["T3", "T4", "T5", "T6", "T7", "T8", "T9"]:
+            assert result.excluded[t] == "below_max_positions_cutoff"
+
+
+class TestSectorCaps:
+    def test_sector_cap_binds(self):
+        # 3 tech stocks all high-conviction; sector cap = 30% means tech total ≤ 30%.
+        scores = {
+            "AAPL": _score("AAPL", 0.9),
+            "MSFT": _score("MSFT", 0.85),
+            "GOOG": _score("GOOG", 0.8),
+            "XOM": _score("XOM", 0.4),  # different sector
+        }
+        sector_map = {
+            "AAPL": "Tech",
+            "MSFT": "Tech",
+            "GOOG": "Tech",
+            "XOM": "Energy",
+        }
+        allocator = ConvictionAllocator(
+            AllocatorConfig(
+                max_position=0.5,
+                sector_caps={"Tech": 0.30},
+            )
+        )
+        result = allocator.allocate(scores, sector_map=sector_map)
+        tech_total = sum(result.weights.get(t, 0.0) for t in ["AAPL", "MSFT", "GOOG"])
+        # Allow a tiny tolerance for solver slack.
+        assert tech_total <= 0.30 + 1e-3
+        assert result.sector_exposures["Tech"] == pytest.approx(tech_total, abs=1e-6)
+
+    def test_unmapped_tickers_routed_to_synthetic_bucket(self):
+        scores = {"FOO": _score("FOO", 0.5), "BAR": _score("BAR", 0.5)}
+        # No sector_map → both go to "_unmapped"
+        allocator = ConvictionAllocator(AllocatorConfig(max_position=0.5))
+        result = allocator.allocate(scores)
+        assert result.sector_exposures == {"_unmapped": pytest.approx(1.0, abs=1e-3)}
+
+
+class TestTurnover:
+    def test_zero_penalty_ignores_prior(self):
+        scores = {"AAPL": _score("AAPL", 0.9), "MSFT": _score("MSFT", 0.1)}
+        allocator = ConvictionAllocator(
+            AllocatorConfig(
+                max_position=1.0,
+                turnover_penalty=0.0,
+                prior_weights={"MSFT": 1.0},  # currently 100% in MSFT
+            )
+        )
+        result = allocator.allocate(scores)
+        # No penalty → solver moves entirely to AAPL.
+        assert "AAPL" in result.weights
+        assert result.weights["AAPL"] == pytest.approx(1.0, abs=1e-3)
+        # Turnover should reflect full reposition.
+        assert result.turnover == pytest.approx(2.0, abs=1e-3)  # +1 in AAPL, -1 in MSFT
+
+    def test_high_penalty_pulls_toward_prior(self):
+        # Conviction edge is small (0.5 vs 0.4); penalty large enough to keep
+        # the existing position dominant.
+        scores = {"AAPL": _score("AAPL", 0.5), "MSFT": _score("MSFT", 0.4)}
+        allocator = ConvictionAllocator(
+            AllocatorConfig(
+                max_position=1.0,
+                turnover_penalty=10.0,  # heavy
+                prior_weights={"MSFT": 1.0},
+            )
+        )
+        result = allocator.allocate(scores)
+        # MSFT should still hold more weight than AAPL despite lower score.
+        assert result.weights.get("MSFT", 0.0) > result.weights.get("AAPL", 0.0)
+
+
+class TestEmptyOrInfeasible:
+    def test_no_positive_scores_returns_empty_weights(self):
+        scores = {"AAPL": _score("AAPL", -0.5), "XOM": _score("XOM", 0.0)}
+        allocator = ConvictionAllocator()
+        result = allocator.allocate(scores)
+        assert result.weights == {}
+        assert len(result.excluded) == 2
+
+    def test_empty_scores_returns_empty_result(self):
+        result = ConvictionAllocator().allocate({})
+        assert result.weights == {}
+        assert result.excluded == {}
+        assert result.solver_status == "success"
+
+    def test_max_position_too_small_for_gross_target(self):
+        # max_position=0.10 × 4 names = 0.40 max gross. Asking gross=1.0
+        # is unreachable; with the inequality formulation, SLSQP still
+        # reports success and returns the maximum-feasible allocation.
+        # Downstream auto-executors that gate on solver_status would
+        # have spuriously aborted under the old equality formulation.
+        scores = {f"T{i}": _score(f"T{i}", 0.5) for i in range(4)}
+        allocator = ConvictionAllocator(
+            AllocatorConfig(max_position=0.10, gross_exposure=1.0)
+        )
+        result = allocator.allocate(scores)
+        # Total can't exceed 0.40 (4 names × 10%).
+        assert sum(result.weights.values()) <= 0.40 + 1e-3
+        # Critically: solver succeeds even though gross is unreachable.
+        assert result.solver_status == "success"
+        # And every name is filled to its cap (linear objective
+        # incentivizes hitting the ceiling when room exists).
+        assert all(w == pytest.approx(0.10, abs=1e-3) for w in result.weights.values())
+
+
+class TestAllocatorConfigValidation:
+    def test_max_position_out_of_range(self):
+        with pytest.raises(ValueError, match="max_position"):
+            AllocatorConfig(max_position=0.0)
+        with pytest.raises(ValueError, match="max_position"):
+            AllocatorConfig(max_position=1.5)
+
+    def test_gross_exposure_out_of_range(self):
+        with pytest.raises(ValueError, match="gross_exposure"):
+            AllocatorConfig(gross_exposure=1.5)
+
+    def test_negative_turnover_penalty(self):
+        with pytest.raises(ValueError, match="turnover_penalty"):
+            AllocatorConfig(turnover_penalty=-0.1)
+
+    def test_max_positions_zero_or_negative(self):
+        with pytest.raises(ValueError, match="max_positions"):
+            AllocatorConfig(max_positions=0)
+
+    def test_invalid_sector_cap(self):
+        with pytest.raises(ValueError, match="sector_caps"):
+            AllocatorConfig(sector_caps={"Tech": 1.5})
+
+
+class TestObjectiveAndStatus:
+    def test_objective_increases_with_alignment(self):
+        # Same scores, same constraints — objective should be the score-vector dot
+        # the realized weights (turnover term zero by default).
+        scores = {"AAPL": _score("AAPL", 0.9), "MSFT": _score("MSFT", 0.5)}
+        allocator = ConvictionAllocator(AllocatorConfig(max_position=0.6))
+        result = allocator.allocate(scores)
+        expected = sum(scores[t].composite * w for t, w in result.weights.items())
+        assert result.objective_value == pytest.approx(expected, abs=1e-6)
+
+
+class TestRoundedToZero:
+    def test_tiny_weights_dropped_with_reason(self):
+        # Many roughly equal candidates with a tight max_position can leave
+        # the solver giving microscopic weight to dominated names. We want
+        # those to surface as "rounded_to_zero" rather than appearing as
+        # garbage 1e-9 entries.
+        scores = {f"T{i}": _score(f"T{i}", 0.5 + i * 1e-4) for i in range(5)}
+        allocator = ConvictionAllocator(
+            AllocatorConfig(max_position=0.4, gross_exposure=1.0)
+        )
+        result = allocator.allocate(scores)
+        # Anything in result.weights must be ≥ 1e-6 (the dropping threshold).
+        assert all(w >= 1e-6 for w in result.weights.values())

@@ -372,6 +372,167 @@ def backtest_composite(
         console.print(f"[green]Persisted {n} rows into festina_composite_stats[/]")
 
 
+@festina_app.command("allocate")
+def allocate(
+    run_id: str = typer.Option(
+        "LATEST",
+        "--run-id",
+        help="festina_runs row id, or 'LATEST' for the most recent run.",
+    ),
+    capital: float = typer.Option(
+        100_000.0, "--capital", help="Total capital to allocate (dollars)."
+    ),
+    max_position: float = typer.Option(
+        0.05, "--max-position", help="Per-name weight cap (fraction)."
+    ),
+    max_positions: int = typer.Option(
+        20, "--max-positions", help="Cardinality cap. 0 = no cap."
+    ),
+    min_conviction: float = typer.Option(
+        0.0, "--min-conviction", help="Drop tickers with composite below this."
+    ),
+    gross_exposure: float = typer.Option(
+        1.0, "--gross", help="Sum of weights (1.0 = fully invested)."
+    ),
+    turnover_penalty: float = typer.Option(
+        0.0, "--turnover-penalty", help="L1 penalty on rebalancing churn."
+    ),
+    sector_cap: float = typer.Option(
+        0.0,
+        "--sector-cap",
+        help="Per-sector max fraction (applied uniformly). 0 = no caps.",
+    ),
+) -> None:
+    """Optimize target weights from a Festina run's conviction scores.
+
+    Reads the run's `scores` JSONB, runs the long-only convex QP
+    allocator with the operator-chosen constraints, and prints target
+    weights + sector exposures. Does not place orders — that's the
+    executor's job (next commit). Use this to see "what the run says
+    we should hold" before committing capital.
+    """
+    from datetime import UTC, datetime
+
+    from sibyl.domains.equities.data.universe import _SECTOR_MAP
+    from sibyl.trading.festina import ConvictionScore
+    from sibyl.trading.festina.allocator import AllocatorConfig, ConvictionAllocator
+    from sibyl.trading.festina.repo import FestinaRunRepository
+
+    # Parse run_id outside the DB try so a bad CLI argument exits 2,
+    # not 1 — typer.Exit inherits from RuntimeError and would be
+    # swallowed by the broad `except Exception` below.
+    target_id: int | None = None
+    if run_id.upper() != "LATEST":
+        try:
+            target_id = int(run_id)
+        except ValueError as exc:
+            console.print(f"[red]--run-id must be an int or 'LATEST', got {run_id!r}[/]")
+            raise typer.Exit(code=2) from exc
+
+    repo = FestinaRunRepository()
+    try:
+        if target_id is None:
+            row = repo.get_latest()
+        else:
+            # TODO: add FestinaRunRepository.get_by_id(run_id) — this
+            # full-table scan loads every run's `scores` JSONB to find one
+            # row. Fine at <1k rows, will hurt past that.
+            rows = repo.iter_runs_in_window(
+                datetime(1970, 1, 1, tzinfo=UTC),
+                datetime(2100, 1, 1, tzinfo=UTC),
+            )
+            row = next((r for r in rows if r["run_id"] == target_id), None)
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
+        console.print(f"[red]festina_runs query failed:[/] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if row is None:
+        console.print(f"[yellow]No run found for run_id={run_id}[/]")
+        raise typer.Exit(code=1)
+
+    scores_payload = row.get("scores") or {}
+    if not scores_payload:
+        console.print(f"[yellow]Run {row['run_id']} has empty scores[/]")
+        raise typer.Exit(code=1)
+
+    # Reconstruct ConvictionScore objects from the JSONB payload. Only
+    # composite is needed by the allocator; defaults fill the rest.
+    scores: dict[str, ConvictionScore] = {}
+    run_at = row.get("run_at")
+    timestamp = run_at if isinstance(run_at, datetime) else datetime.now(UTC)
+    for ticker, payload in scores_payload.items():
+        composite = payload.get("composite")
+        if composite is None:
+            continue
+        scores[ticker] = ConvictionScore(
+            ticker=ticker,
+            composite=float(composite),
+            by_source=payload.get("by_source") or {},
+            acceleration=float(payload.get("acceleration", 0.0)),
+            missing_sources=tuple(payload.get("missing_sources") or ()),
+            n_sources=int(payload.get("n_sources", len(payload.get("by_source") or {}))),
+            timestamp=timestamp,
+            raw_magnitudes=payload.get("raw_magnitudes") or {},
+        )
+
+    config = AllocatorConfig(
+        max_position=max_position,
+        max_positions=max_positions or None,
+        min_conviction=min_conviction,
+        gross_exposure=gross_exposure,
+        turnover_penalty=turnover_penalty,
+        sector_caps=(
+            {sector: sector_cap for sector in set(_SECTOR_MAP.values())}
+            if sector_cap > 0
+            else {}
+        ),
+    )
+    allocator = ConvictionAllocator(config)
+    result = allocator.allocate(scores, sector_map=_SECTOR_MAP)
+
+    console.print(
+        f"[bold]Festina allocation[/] — run_id={row['run_id']}  "
+        f"as_of={timestamp.date() if isinstance(timestamp, datetime) else '—'}  "
+        f"capital=${capital:,.0f}  status={result.solver_status}"
+    )
+
+    table = Table(title="Target weights")
+    table.add_column("ticker", style="cyan")
+    table.add_column("composite", justify="right")
+    table.add_column("weight", justify="right")
+    table.add_column("dollars", justify="right")
+    table.add_column("sector")
+    for ticker, weight in sorted(result.weights.items(), key=lambda kv: -kv[1]):
+        composite = scores[ticker].composite
+        sector = _SECTOR_MAP.get(ticker, "_unmapped")
+        table.add_row(
+            ticker,
+            f"{composite:+.3f}",
+            f"{weight:.4f}",
+            f"${weight * capital:,.0f}",
+            sector,
+        )
+    console.print(table)
+
+    if result.sector_exposures:
+        sec_table = Table(title="Sector exposure")
+        sec_table.add_column("sector")
+        sec_table.add_column("exposure", justify="right")
+        for sector, exposure in sorted(
+            result.sector_exposures.items(), key=lambda kv: -kv[1]
+        ):
+            sec_table.add_row(sector, f"{exposure:.2%}")
+        console.print(sec_table)
+
+    invested = sum(result.weights.values())
+    console.print(
+        f"[green]Total invested: {invested:.2%} (${invested * capital:,.0f})  "
+        f"cash: ${(1 - invested) * capital:,.0f}  "
+        f"positions: {len(result.weights)}  "
+        f"excluded: {len(result.excluded)}[/]"
+    )
+
+
 @festina_app.command()
 def demo(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show per-source contributions"),

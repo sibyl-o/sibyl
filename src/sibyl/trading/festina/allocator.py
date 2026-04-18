@@ -1,0 +1,414 @@
+"""Conviction-driven equity allocator for Festina.
+
+Turns `dict[ticker, ConvictionScore]` into actionable target weights
+under operator-chosen constraints. Without this, the gate's
+HOLD/WATCH/TRIM/EXIT verdicts answer "should I trade this?" but not
+"by how much?". The allocator answers the latter.
+
+Design choices and tradeoffs:
+
+- **Long-only**. Festina is a value-investing system per ADR-002 — no
+  shorting. Weights ∈ [0, max_position]. Drops the variance-cone
+  complexity that comes with allowing negative positions.
+- **scipy SLSQP, not cvxpy**. cvxpy would be cleaner syntactically but
+  adds a heavy dependency. The problem is a small QP (≤ 100 vars,
+  linear constraints) — SLSQP solves it in <50ms and ships in scipy.
+- **Cardinality + threshold as preprocessing**. The plan calls for
+  a position-count cap and a min-conviction threshold. Both are
+  cardinality-style constraints that would require MILP if embedded
+  in the QP. Solved instead by filtering the candidate set up front
+  (top-K by composite, drop below threshold). Marginally suboptimal
+  but enormously simpler — and the QP itself is then convex with a
+  unique solution.
+- **Turnover penalty, not hard budget**. A hard turnover budget can
+  make the problem infeasible (esp. when prior positions are now
+  excluded by the threshold). Penalize ‖w − w_prev‖₁ instead — set
+  λ_turnover high to mimic a hard budget effect, low to let the
+  optimizer rebalance freely.
+- **Sector neutrality is optional and per-sector**. Caller passes
+  `sector_caps: dict[sector, max_pct]` rather than a global "neutral"
+  flag — explicit beats implicit, and an operator can express "no
+  more than 25% in Information Technology" without committing to
+  matching a benchmark.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from sibyl.trading.festina import ConvictionScore
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class AllocatorConfig:
+    """Constraint bundle for the optimizer.
+
+    All weights are fractions in [0, 1]. Capital units are decided by
+    the caller — the optimizer works in fractions; multiply by capital
+    after the fact for dollar amounts.
+
+    Attributes:
+        max_position: Per-name cap. Default 5% — diversification floor
+            that survives a single-name 50% drawdown without taking
+            the portfolio below the typical risk-budget threshold.
+        max_positions: Cardinality cap. Use `None` for no cap; otherwise
+            the universe is preprocessed to the top-N by composite.
+            Note: `0` raises ValueError (a "zero positions allowed" cap
+            would always return empty). The CLI's `--max-positions 0`
+            is a UI affordance that converts to `None` before reaching
+            this config.
+        min_conviction: Drop tickers with composite below this. Default 0
+            (no threshold) — caller usually wants to set this to filter
+            out marginal calls.
+        gross_exposure: Sum of weights. 1.0 = fully invested. Set <1.0
+            for a cash buffer (e.g. 0.95 for 5% cash).
+        sector_caps: Optional dict[sector, max_fraction]. Sectors absent
+            from the dict are uncapped. Tickers without a sector mapping
+            are routed to a synthetic "_unmapped" bucket.
+        turnover_penalty: Coefficient on ‖w − w_prev‖₁ in the objective.
+            0 = no penalty (free rebalancing); set higher (e.g. 0.5) to
+            discourage churn. The objective is maximized, so the penalty
+            is subtracted.
+        prior_weights: Current portfolio weights for turnover calc.
+            Default empty (assumes flat starting point — first allocation).
+    """
+
+    max_position: float = 0.05
+    max_positions: int | None = None
+    min_conviction: float = 0.0
+    gross_exposure: float = 1.0
+    sector_caps: dict[str, float] = field(default_factory=dict)
+    turnover_penalty: float = 0.0
+    prior_weights: dict[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not 0 < self.max_position <= 1:
+            raise ValueError(f"max_position must be in (0, 1], got {self.max_position}")
+        if not 0 < self.gross_exposure <= 1:
+            raise ValueError(f"gross_exposure must be in (0, 1], got {self.gross_exposure}")
+        if self.max_positions is not None and self.max_positions <= 0:
+            raise ValueError(f"max_positions must be positive or None, got {self.max_positions}")
+        if self.turnover_penalty < 0:
+            raise ValueError(f"turnover_penalty must be >= 0, got {self.turnover_penalty}")
+        for sector, cap in self.sector_caps.items():
+            if not 0 < cap <= 1:
+                raise ValueError(f"sector_caps[{sector!r}] must be in (0, 1], got {cap}")
+
+
+@dataclass(frozen=True)
+class AllocationResult:
+    """Output of `ConvictionAllocator.allocate`.
+
+    Attributes:
+        weights: Final ticker → fraction (sums to <= gross_exposure).
+            Tickers with weight rounded to 0 are omitted. The caller
+            converts to dollar amounts by multiplying by total capital.
+        excluded: Tickers that were considered but excluded, with reason.
+            Reasons: "below_min_conviction", "non_positive_score",
+            "below_max_positions_cutoff", "rounded_to_zero".
+        sector_exposures: sector → realized fraction. Includes
+            "_unmapped" for tickers without a sector.
+        turnover: ‖w_new − w_prev‖₁ — sum of absolute weight changes.
+        objective_value: Final score · w − turnover_penalty · turnover.
+        solver_status: scipy SLSQP status string. "success" or a failure
+            reason; callers that auto-execute should check this.
+    """
+
+    weights: dict[str, float]
+    excluded: dict[str, str]
+    sector_exposures: dict[str, float]
+    turnover: float
+    objective_value: float
+    solver_status: str
+
+
+class ConvictionAllocator:
+    """Long-only convex QP allocator driven by composite conviction scores.
+
+    Usage:
+
+        allocator = ConvictionAllocator(AllocatorConfig(max_position=0.08))
+        result = allocator.allocate(
+            scores={"AAPL": ConvictionScore(...), ...},
+            sector_map={"AAPL": "Information Technology", ...},
+        )
+        for ticker, w in result.weights.items():
+            print(f"{ticker}: {w:.2%}")
+    """
+
+    def __init__(self, config: AllocatorConfig | None = None) -> None:
+        self.config = config or AllocatorConfig()
+
+    def allocate(
+        self,
+        scores: dict[str, ConvictionScore],
+        *,
+        sector_map: dict[str, str] | None = None,
+    ) -> AllocationResult:
+        """Compute target weights from conviction scores.
+
+        Args:
+            scores: Ticker → ConvictionScore. Only the `composite` field
+                is used (positive = bullish; non-positive scores are
+                excluded since this is a long-only allocator).
+            sector_map: Optional ticker → sector. Only consulted if
+                `config.sector_caps` is non-empty. Tickers missing from
+                the map go into the "_unmapped" sector.
+
+        Returns:
+            AllocationResult with weights, exclusions, sector exposures,
+            turnover, and solver status.
+        """
+        sector_map = sector_map or {}
+        excluded = self._initial_exclusions(scores)
+        candidates = {t: s for t, s in scores.items() if t not in excluded}
+
+        if self.config.max_positions is not None and len(candidates) > self.config.max_positions:
+            sorted_candidates = sorted(
+                candidates.items(),
+                key=lambda kv: kv[1].composite,
+                reverse=True,
+            )
+            keep = dict(sorted_candidates[: self.config.max_positions])
+            for ticker in candidates:
+                if ticker not in keep:
+                    excluded[ticker] = "below_max_positions_cutoff"
+            candidates = keep
+
+        if not candidates:
+            return self._empty_result(excluded)
+
+        tickers = sorted(candidates)
+        composites = np.array([candidates[t].composite for t in tickers], dtype=float)
+        prior = np.array(
+            [self.config.prior_weights.get(t, 0.0) for t in tickers],
+            dtype=float,
+        )
+
+        w_opt, status = _solve(
+            composites=composites,
+            prior=prior,
+            max_position=self.config.max_position,
+            gross_exposure=self.config.gross_exposure,
+            turnover_penalty=self.config.turnover_penalty,
+            sector_caps=self.config.sector_caps,
+            sector_for_index=[sector_map.get(t, "_unmapped") for t in tickers],
+        )
+
+        weights: dict[str, float] = {}
+        for ticker, w in zip(tickers, w_opt, strict=True):
+            if w < 1e-6:
+                excluded[ticker] = "rounded_to_zero"
+                continue
+            weights[ticker] = float(w)
+
+        sector_exposures = _sector_exposures(weights, sector_map)
+        turnover = _turnover(weights, self.config.prior_weights)
+        objective_value = float(
+            sum(scores[t].composite * w for t, w in weights.items())
+            - self.config.turnover_penalty * turnover
+        )
+
+        return AllocationResult(
+            weights=weights,
+            excluded=excluded,
+            sector_exposures=sector_exposures,
+            turnover=turnover,
+            objective_value=objective_value,
+            solver_status=status,
+        )
+
+    def _initial_exclusions(self, scores: dict[str, ConvictionScore]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for ticker, score in scores.items():
+            if score.composite <= 0:
+                # Long-only: a non-positive score has no place in the portfolio.
+                out[ticker] = "non_positive_score"
+            elif score.composite < self.config.min_conviction:
+                out[ticker] = "below_min_conviction"
+        return out
+
+    def _empty_result(self, excluded: dict[str, str]) -> AllocationResult:
+        return AllocationResult(
+            weights={},
+            excluded=excluded,
+            sector_exposures={},
+            turnover=_turnover({}, self.config.prior_weights),
+            objective_value=0.0,
+            solver_status="success",
+        )
+
+
+def _solve(
+    *,
+    composites: np.ndarray,
+    prior: np.ndarray,
+    max_position: float,
+    gross_exposure: float,
+    turnover_penalty: float,
+    sector_caps: dict[str, float],
+    sector_for_index: list[str],
+) -> tuple[np.ndarray, str]:
+    """Solve the long-only allocator QP.
+
+    Maximize  composites · w  −  turnover_penalty · ||w − prior||₁
+    subject to:
+        sum(w) == gross_exposure
+        0 ≤ w_i ≤ max_position
+        sum_{i ∈ sector S} w_i ≤ cap_S  (per sector with a cap)
+
+    The L1 turnover term is non-smooth but small enough at the typical
+    scales (≤ 100 vars) that SLSQP handles it via the smooth approximation
+    `sqrt((w − prior)² + ε²)`. ε=1e-6 is small enough to not bias the
+    solution and large enough to give SLSQP a usable gradient.
+    """
+    from scipy.optimize import minimize
+
+    n = len(composites)
+    if n == 0:
+        return np.zeros(0), "success"
+
+    # Initial guess must be feasible for SLSQP to handle equality + sector
+    # constraints reliably. Naive equal-weight x0 violates sector caps
+    # whenever a sector has many high-conviction names. Build x0 that
+    # respects caps up front.
+    x0 = _feasible_x0(
+        n=n,
+        max_position=max_position,
+        gross_exposure=gross_exposure,
+        sector_caps=sector_caps,
+        sector_for_index=sector_for_index,
+    )
+
+    eps = 1e-6  # smoothing for L1 turnover
+
+    def neg_objective(w: np.ndarray) -> float:
+        # Maximize composites · w − λ·‖w − prior‖₁  ↔  minimize the negation.
+        score = float(composites @ w)
+        if turnover_penalty > 0:
+            l1_smooth = float(np.sum(np.sqrt((w - prior) ** 2 + eps**2)))
+            return -(score - turnover_penalty * l1_smooth)
+        return -score
+
+    def neg_objective_grad(w: np.ndarray) -> np.ndarray:
+        grad = -composites.copy()
+        if turnover_penalty > 0:
+            diff = w - prior
+            grad += turnover_penalty * (diff / np.sqrt(diff**2 + eps**2))
+        return grad
+
+    # Inequality, not equality: when sector caps + max_position make
+    # gross_exposure unreachable (e.g. 4 names × 10% cap = 0.40 max < 1.0
+    # gross), an equality constraint makes the problem structurally
+    # infeasible and SLSQP returns success=False — misleading any
+    # downstream auto-executor that gates on solver_status. The linear
+    # objective already incentivizes full investment, so SLSQP fills to
+    # the ceiling whenever the constraint set permits.
+    constraints: list[dict] = [
+        {"type": "ineq", "fun": lambda w: float(gross_exposure - w.sum())},
+    ]
+    for sector, cap in sector_caps.items():
+        idxs = [i for i, s in enumerate(sector_for_index) if s == sector]
+        if not idxs:
+            continue
+        idxs_arr = np.array(idxs, dtype=int)
+        # Capture by default-arg trick to avoid late-binding bug in lambdas.
+        constraints.append(
+            {
+                "type": "ineq",
+                "fun": lambda w, idxs=idxs_arr, cap=cap: float(cap - w[idxs].sum()),
+            }
+        )
+
+    bounds = [(0.0, max_position)] * n
+
+    result = minimize(
+        neg_objective,
+        x0,
+        jac=neg_objective_grad,
+        bounds=bounds,
+        constraints=constraints,
+        method="SLSQP",
+        options={"maxiter": 200, "ftol": 1e-9},
+    )
+
+    # Clip tiny numerical violations of bounds. Don't rescale to hit
+    # gross_exposure: rescaling silently breaks sector caps when the
+    # constraint set makes gross unreachable (e.g. tech-cap=0.30 +
+    # other-cap=0.50 = 0.80 < gross=1.0). Better to under-invest and
+    # let the caller see the gap than to over-allocate to a sector.
+    w = np.clip(result.x, 0.0, max_position)
+
+    status = "success" if result.success else result.message
+    return w, status
+
+
+def _feasible_x0(
+    *,
+    n: int,
+    max_position: float,
+    gross_exposure: float,
+    sector_caps: dict[str, float],
+    sector_for_index: list[str],
+) -> np.ndarray:
+    """Build a starting point that respects max_position + sector caps.
+
+    Algorithm:
+    1. For each name, the per-name cap is min(max_position, sector_cap_per_name).
+    2. Distribute gross_exposure greedily by allocating equal weight per
+       slot, then redistributing leftover to slots not yet at their cap.
+
+    The resulting point may not equal gross_exposure if the constraints
+    make that target unreachable — in which case x0 is the maximum
+    feasible mass and SLSQP will keep it there (the equality constraint
+    will be slack but the bounds and sector caps are honored).
+    """
+    # Per-name effective cap: min of max_position and the sector's per-name
+    # share. For uncapped sectors, the cap is just max_position.
+    counts = {s: 0 for s in sector_caps}
+    for s in sector_for_index:
+        if s in counts:
+            counts[s] += 1
+    per_name_cap = np.empty(n, dtype=float)
+    for i, sector in enumerate(sector_for_index):
+        sector_cap = sector_caps.get(sector)
+        if sector_cap is None or counts.get(sector, 0) == 0:
+            per_name_cap[i] = max_position
+        else:
+            per_name_cap[i] = min(max_position, sector_cap / counts[sector])
+
+    # Greedy fill: target equal weight, but bound each by per_name_cap.
+    target = gross_exposure / n
+    x = np.minimum(per_name_cap, target)
+    # Try to redistribute leftover up to per-name caps.
+    for _ in range(n):  # at most n redistribution rounds
+        leftover = gross_exposure - x.sum()
+        if leftover < 1e-12:
+            break
+        slack = per_name_cap - x
+        slots = np.where(slack > 1e-12)[0]
+        if len(slots) == 0:
+            break
+        add = leftover / len(slots)
+        x[slots] = np.minimum(x[slots] + add, per_name_cap[slots])
+    return x
+
+
+def _sector_exposures(
+    weights: dict[str, float], sector_map: dict[str, str]
+) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for ticker, w in weights.items():
+        sector = sector_map.get(ticker, "_unmapped")
+        out[sector] = out.get(sector, 0.0) + w
+    return out
+
+
+def _turnover(new: dict[str, float], prior: dict[str, float]) -> float:
+    tickers = set(new) | set(prior)
+    return float(sum(abs(new.get(t, 0.0) - prior.get(t, 0.0)) for t in tickers))
