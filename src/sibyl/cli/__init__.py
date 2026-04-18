@@ -625,6 +625,72 @@ def rank(
     rank_impl(model_dir, top, min_piotroski, min_altman_z, max_sector_pct, theme, include_adrs)
 
 
+_UW_STUB_HELP = (
+    "Write synthetic scores instead of hitting the UW API — for offline "
+    "development / wiring tests. Deterministic per-ticker."
+)
+_UW_CONCURRENCY_HELP = (
+    "Max concurrent UW API requests (live mode only). Keep modest to respect UW rate limits."
+)
+
+
+@app.command(name="score-uw-insider")
+def score_uw_insider(
+    universe_file: str = typer.Option(..., "--universe", "-u", help="Ticker universe file."),
+    out: str = typer.Option(..., "--out", "-o", help="Output JSON artifact path."),
+    stub: bool = typer.Option(True, "--stub/--live", help=_UW_STUB_HELP),
+    concurrency: int = typer.Option(5, "--concurrency", help=_UW_CONCURRENCY_HELP),
+    min_interval_ms: int = typer.Option(
+        500,
+        "--min-interval-ms",
+        help="Min delay per UW request inside a concurrency slot (ms). "
+        "At default, steady rate = concurrency/0.5s. Raise for free tiers.",
+    ),
+) -> None:
+    """Score universe with UW insider net-buy-value for Festina artifact."""
+    from sibyl.cli.score_uw_cli import score_uw_insider_impl
+
+    score_uw_insider_impl(universe_file, out, stub, concurrency, min_interval_ms)
+
+
+@app.command(name="score-uw-dark-pool")
+def score_uw_dark_pool(
+    universe_file: str = typer.Option(..., "--universe", "-u", help="Ticker universe file."),
+    out: str = typer.Option(..., "--out", "-o", help="Output JSON artifact path."),
+    stub: bool = typer.Option(True, "--stub/--live", help=_UW_STUB_HELP),
+    concurrency: int = typer.Option(5, "--concurrency", help=_UW_CONCURRENCY_HELP),
+    min_interval_ms: int = typer.Option(
+        500,
+        "--min-interval-ms",
+        help="Min delay per UW request inside a concurrency slot (ms). "
+        "At default, steady rate = concurrency/0.5s. Raise for free tiers.",
+    ),
+) -> None:
+    """Score universe with UW dark-pool buy-pressure for Festina artifact."""
+    from sibyl.cli.score_uw_cli import score_uw_dark_pool_impl
+
+    score_uw_dark_pool_impl(universe_file, out, stub, concurrency, min_interval_ms)
+
+
+@app.command(name="score-uw-options-flow")
+def score_uw_options_flow(
+    universe_file: str = typer.Option(..., "--universe", "-u", help="Ticker universe file."),
+    out: str = typer.Option(..., "--out", "-o", help="Output JSON artifact path."),
+    stub: bool = typer.Option(True, "--stub/--live", help=_UW_STUB_HELP),
+    concurrency: int = typer.Option(5, "--concurrency", help=_UW_CONCURRENCY_HELP),
+    min_interval_ms: int = typer.Option(
+        500,
+        "--min-interval-ms",
+        help="Min delay per UW request inside a concurrency slot (ms). "
+        "At default, steady rate = concurrency/0.5s. Raise for free tiers.",
+    ),
+) -> None:
+    """Score universe with UW options-flow premium skew for Festina artifact."""
+    from sibyl.cli.score_uw_cli import score_uw_options_flow_impl
+
+    score_uw_options_flow_impl(universe_file, out, stub, concurrency, min_interval_ms)
+
+
 @app.command(name="score-equities-v7")
 def score_equities_v7(
     universe_file: str = typer.Option(
