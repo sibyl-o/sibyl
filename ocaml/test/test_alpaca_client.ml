@@ -167,6 +167,60 @@ let test_parse_equity_position () =
     Alcotest.(check int) "multiplier" 1 f.multiplier
   | _ -> Alcotest.fail "Expected Future from us_equity position"
 
+(* Regression: Alpaca paper accounts return fractional share qty like
+   "19.123456". Int.of_string would raise, dropping the whole position list
+   and silently zeroing n_equity_positions downstream. *)
+let test_parse_position_fractional_qty () =
+  let json = Yojson.Safe.from_string {|{
+    "symbol": "AAPL",
+    "asset_class": "us_equity",
+    "qty": "19.123456",
+    "avg_entry_price": "150.25",
+    "unrealized_pl": "12.34"
+  }|} in
+  match Sibyl_exchange.Alpaca_client.parse_position json with
+  | Some pos ->
+    Alcotest.(check int) "rounds fractional qty" 19 pos.quantity;
+    Alcotest.(check int) "avg_price_cents" 15025 pos.avg_price_cents;
+    Alcotest.(check int) "unrealized_pnl_cents" 1234 pos.unrealized_pnl_cents
+  | None -> Alcotest.fail "Expected Some position for us_equity"
+
+let test_parse_position_rounds_up_half () =
+  let json = Yojson.Safe.from_string {|{
+    "symbol": "MSFT",
+    "asset_class": "us_equity",
+    "qty": "5.6",
+    "avg_entry_price": "300.00",
+    "unrealized_pl": "0.00"
+  }|} in
+  match Sibyl_exchange.Alpaca_client.parse_position json with
+  | Some pos -> Alcotest.(check int) "5.6 rounds to 6" 6 pos.quantity
+  | None -> Alcotest.fail "Expected Some position"
+
+let test_parse_position_negative_fractional () =
+  let json = Yojson.Safe.from_string {|{
+    "symbol": "TSLA",
+    "asset_class": "us_equity",
+    "qty": "-3.4",
+    "avg_entry_price": "200.00",
+    "unrealized_pl": "0.00"
+  }|} in
+  match Sibyl_exchange.Alpaca_client.parse_position json with
+  | Some pos -> Alcotest.(check int) "short fractional" (-3) pos.quantity
+  | None -> Alcotest.fail "Expected Some position"
+
+let test_parse_position_whole_option_qty () =
+  let json = Yojson.Safe.from_string {|{
+    "symbol": "AAPL250620C00150000",
+    "asset_class": "us_option",
+    "qty": "5",
+    "avg_entry_price": "3.50",
+    "unrealized_pl": "125.00"
+  }|} in
+  match Sibyl_exchange.Alpaca_client.parse_position json with
+  | Some pos -> Alcotest.(check int) "option whole qty" 5 pos.quantity
+  | None -> Alcotest.fail "Expected Some position for us_option"
+
 (* ── Exchange ID ───────────────────────────── *)
 
 let test_exchange_id () =
@@ -194,6 +248,14 @@ let () =
     ; ( "positions"
       , [ Alcotest.test_case "option_pos" `Quick test_parse_option_position
         ; Alcotest.test_case "equity_pos" `Quick test_parse_equity_position
+        ; Alcotest.test_case "fractional_qty" `Quick
+            test_parse_position_fractional_qty
+        ; Alcotest.test_case "rounds_half_up" `Quick
+            test_parse_position_rounds_up_half
+        ; Alcotest.test_case "negative_fractional" `Quick
+            test_parse_position_negative_fractional
+        ; Alcotest.test_case "option_whole_qty" `Quick
+            test_parse_position_whole_option_qty
         ] )
     ; ( "misc"
       , [ Alcotest.test_case "exchange_id" `Quick test_exchange_id

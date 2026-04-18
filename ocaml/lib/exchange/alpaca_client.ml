@@ -123,6 +123,30 @@ let parse_position_instrument (json : Yojson.Safe.t) : instrument option =
   | Some "us_option" -> Alpaca.parse_occ_symbol symbol
   | _ -> Some (Alpaca.parse_equity_ticker symbol)
 
+(** Parse a single position JSON. Returns None if the instrument doesn't
+    dispatch (unsupported asset class); raises on malformed numeric fields.
+    Exposed as a top-level for unit testing. *)
+let parse_position (pos_json : Yojson.Safe.t) : position option =
+  let open Yojson.Safe.Util in
+  match parse_position_instrument pos_json with
+  | None -> None
+  | Some inst ->
+    let qty_str = pos_json |> member "qty" |> to_string in
+    (* Alpaca returns qty as a string that can be fractional for equities
+       ("19.123456"). Int.of_string would raise, causing the whole position
+       list to be dropped. Mirror the filled_qty pattern used elsewhere and
+       round to nearest whole quantity. *)
+    let quantity = Float.iround_nearest_exn (Float.of_string qty_str) in
+    let avg_price_str = pos_json |> member "avg_entry_price" |> to_string in
+    let avg_price_cents =
+      Float.iround_nearest_exn (Float.of_string avg_price_str *. 100.0)
+    in
+    let pnl_str = pos_json |> member "unrealized_pl" |> to_string in
+    let unrealized_pnl_cents =
+      Float.iround_nearest_exn (Float.of_string pnl_str *. 100.0)
+    in
+    Some { instrument = inst; quantity; avg_price_cents; unrealized_pnl_cents }
+
 (** Get current positions. *)
 let get_positions conn =
   if not conn.connected then
@@ -136,26 +160,7 @@ let get_positions conn =
        try
          let positions =
            Yojson.Safe.Util.to_list json
-           |> List.filter_map ~f:(fun pos_json ->
-             let open Yojson.Safe.Util in
-             match parse_position_instrument pos_json with
-             | None -> None
-             | Some inst ->
-               let qty_str = pos_json |> member "qty" |> to_string in
-               let quantity = Int.of_string qty_str in
-               let avg_price_str =
-                 pos_json |> member "avg_entry_price" |> to_string
-               in
-               let avg_price_cents =
-                 Float.iround_nearest_exn (Float.of_string avg_price_str *. 100.0)
-               in
-               let pnl_str =
-                 pos_json |> member "unrealized_pl" |> to_string
-               in
-               let unrealized_pnl_cents =
-                 Float.iround_nearest_exn (Float.of_string pnl_str *. 100.0)
-               in
-               Some { instrument = inst; quantity; avg_price_cents; unrealized_pnl_cents })
+           |> List.filter_map ~f:parse_position
          in
          return (Ok positions)
        with
