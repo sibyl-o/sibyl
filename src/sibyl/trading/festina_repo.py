@@ -26,14 +26,32 @@ from typing import Any
 from sibyl.db import SibylDatabase, get_db
 from sibyl.trading.festina_runner import FestinaRunResult
 
+# Type-hint only; avoid import-time cycle and PG-driver side effects.
+# The event bus argument is duck-typed (object with publish_cross_domain).
+
+try:
+    from typing import Any
+except ImportError:  # pragma: no cover
+    Any = object  # type: ignore[misc, assignment]
+
 logger = logging.getLogger(__name__)
 
 
 class FestinaRunRepository:
     """Read/write access to `festina_runs`."""
 
-    def __init__(self, db: SibylDatabase | None = None) -> None:
+    # Cross-domain event topic for downstream consumers (dashboard, supervisor,
+    # copy trader). Publishing happens after the INSERT commits, so subscribers
+    # can safely read `festina_runs` without racing the writer.
+    RUN_COMPLETED_EVENT: str = "festina.run_completed"
+
+    def __init__(self, db: SibylDatabase | None = None, event_bus: Any | None = None) -> None:
         self._db = db
+        # event_bus can be a PgEventBus or any object with publish_cross_domain
+        # (signature: event_type: str, domain: str, payload: dict). None is
+        # acceptable — insert_run will persist without publishing and log a
+        # debug line so the silence is visible.
+        self._event_bus = event_bus
 
     @property
     def db(self) -> SibylDatabase:
@@ -46,7 +64,9 @@ class FestinaRunRepository:
 
         Scores are stored as a single JSONB blob keyed by ticker;
         operator_override starts empty and is populated later by the
-        decision-gate CLI.
+        decision-gate CLI. After the INSERT commits, a
+        `festina.run_completed` event is published on the event bus (if
+        one was injected) so downstream consumers don't have to poll.
         """
         payload = result.to_dict()
         scores_json = json.dumps(payload["scores"])
@@ -72,7 +92,28 @@ class FestinaRunRepository:
                 )
                 run_id = cur.fetchone()[0]
         logger.info("Persisted Festina run %d (%d tickers)", run_id, result.n_tickers_scored)
+        self._publish_run_completed(run_id, result)
         return run_id
+
+    def _publish_run_completed(self, run_id: int, result: FestinaRunResult) -> None:
+        """Emit a cross-domain `festina.run_completed` event. Best-effort —
+        a failed publish must not poison the run itself."""
+        if self._event_bus is None:
+            logger.debug("No event bus configured; skipping festina.run_completed publish")
+            return
+        event_payload = {
+            "run_id": run_id,
+            "config_hash": result.config_hash,
+            "as_of": result.as_of.isoformat(),
+            "n_tickers": result.n_tickers_scored,
+            "sources_fired": list(result.sources_fired),
+        }
+        try:
+            self._event_bus.publish_cross_domain(
+                self.RUN_COMPLETED_EVENT, "equities", event_payload
+            )
+        except (AttributeError, ValueError, RuntimeError, ConnectionError) as exc:
+            logger.warning("festina.run_completed publish failed (run_id=%d): %s", run_id, exc)
 
     def get_latest(self) -> dict[str, Any] | None:
         """Return the most recent row as a dict, or None if empty."""

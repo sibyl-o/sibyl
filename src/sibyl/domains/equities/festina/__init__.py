@@ -19,6 +19,17 @@ once their scoring jobs exist.
 from __future__ import annotations
 
 from sibyl.domains.equities.festina.accumulation_source import AccumulationSource
+from sibyl.domains.equities.festina.uw_sources import (
+    UWDarkPoolSource,
+    UWInsiderSource,
+    UWOptionsFlowSource,
+)
 from sibyl.domains.equities.festina.v7_source import EquitiesV7Source
 
-__all__ = ["AccumulationSource", "EquitiesV7Source"]
+__all__ = [
+    "AccumulationSource",
+    "EquitiesV7Source",
+    "UWDarkPoolSource",
+    "UWInsiderSource",
+    "UWOptionsFlowSource",
+]

@@ -23,6 +23,13 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from sibyl.domains.equities.festina import (
+    AccumulationSource,
+    EquitiesV7Source,
+    UWDarkPoolSource,
+    UWInsiderSource,
+    UWOptionsFlowSource,
+)
 from sibyl.trading.festina import (
     ConvictionComposite,
     FestinaConfig,
@@ -31,8 +38,6 @@ from sibyl.trading.festina import (
 )
 from sibyl.trading.festina_runner import run_pipeline
 from sibyl.trading.festina_sources import SignalSource
-from sibyl.trading.festina_sources.accumulation_source import AccumulationSource
-from sibyl.trading.festina_sources.equities_v7_source import EquitiesV7Source
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -154,6 +159,24 @@ def run(
     accumulation_previous: Path | None = typer.Option(
         None, "--accumulation-previous", help="Previous-run accumulation artifact."
     ),
+    insider_predictions: Path | None = typer.Option(
+        None, "--insider-predictions", help="UW insider-flow artifact."
+    ),
+    insider_previous: Path | None = typer.Option(
+        None, "--insider-previous", help="Previous-run insider artifact."
+    ),
+    dark_pool_predictions: Path | None = typer.Option(
+        None, "--dark-pool-predictions", help="UW dark-pool-flow artifact."
+    ),
+    dark_pool_previous: Path | None = typer.Option(
+        None, "--dark-pool-previous", help="Previous-run dark-pool artifact."
+    ),
+    options_flow_predictions: Path | None = typer.Option(
+        None, "--options-flow-predictions", help="UW options-flow artifact."
+    ),
+    options_flow_previous: Path | None = typer.Option(
+        None, "--options-flow-previous", help="Previous-run options-flow artifact."
+    ),
     min_sources: int | None = typer.Option(
         None,
         "--min-sources",
@@ -200,6 +223,21 @@ def run(
             AccumulationSource(
                 accumulation_predictions,
                 previous_predictions_path=accumulation_previous,
+            )
+        )
+    if insider_predictions:
+        sources.append(
+            UWInsiderSource(insider_predictions, previous_predictions_path=insider_previous)
+        )
+    if dark_pool_predictions:
+        sources.append(
+            UWDarkPoolSource(dark_pool_predictions, previous_predictions_path=dark_pool_previous)
+        )
+    if options_flow_predictions:
+        sources.append(
+            UWOptionsFlowSource(
+                options_flow_predictions,
+                previous_predictions_path=options_flow_previous,
             )
         )
     if not sources:

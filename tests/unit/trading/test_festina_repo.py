@@ -64,6 +64,42 @@ class TestInsertRun:
         run_id = repo.insert_run(_sample_result(), notes="test")
         assert run_id == 42
 
+    def test_publishes_run_completed_event(self):
+        cur = MagicMock()
+        cur.fetchone.return_value = (42,)
+        event_bus = MagicMock()
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur), event_bus=event_bus)
+        repo.insert_run(_sample_result(), notes="test")
+        event_bus.publish_cross_domain.assert_called_once()
+        call = event_bus.publish_cross_domain.call_args
+        assert call[0][0] == "festina.run_completed"
+        assert call[0][1] == "equities"
+        payload = call[0][2]
+        assert payload["run_id"] == 42
+        assert "config_hash" in payload
+        assert "sources_fired" in payload
+
+    def test_publish_failure_does_not_poison_run(self, caplog):
+        import logging
+
+        cur = MagicMock()
+        cur.fetchone.return_value = (42,)
+        bad_bus = MagicMock()
+        bad_bus.publish_cross_domain.side_effect = ConnectionError("pg down")
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur), event_bus=bad_bus)
+        with caplog.at_level(logging.WARNING):
+            run_id = repo.insert_run(_sample_result())
+        assert run_id == 42  # still returns the inserted run_id
+        assert any("publish failed" in rec.message for rec in caplog.records)
+
+    def test_no_event_bus_skips_publish_cleanly(self):
+        # Most test / dev flows don't have a bus configured. No-bus is valid.
+        cur = MagicMock()
+        cur.fetchone.return_value = (42,)
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur), event_bus=None)
+        # Should not raise.
+        assert repo.insert_run(_sample_result()) == 42
+
     def test_sql_parameters_include_required_fields(self):
         cur = MagicMock()
         cur.fetchone.return_value = (1,)
