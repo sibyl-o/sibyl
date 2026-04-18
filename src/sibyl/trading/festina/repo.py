@@ -21,12 +21,31 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from typing import Any
 
 from psycopg2.extras import execute_values
 
 from sibyl.db import SibylDatabase, get_db
 from sibyl.trading.festina.runner import FestinaRunResult
+
+
+def _row_to_dict(row: tuple) -> dict[str, object]:
+    """Convert a festina_runs SELECT row (9 cols) to the dict shape
+    both get_latest() and iter_runs_in_window() return. Factored to
+    avoid drift between the two paths."""
+    return {
+        "run_id": row[0],
+        "run_at": row[1],
+        "config_hash": row[2],
+        "n_tickers": row[3],
+        "n_sources": row[4],
+        "scores": row[5],
+        "briefing_md": row[6],
+        "operator_override": row[7],
+        "notes": row[8],
+    }
+
 
 # event_bus is duck-typed (object with publish_cross_domain); `Any` is imported
 # above alongside the rest of typing. No import-cycle risk.
@@ -131,9 +150,7 @@ class FestinaRunRepository:
         return run_id
 
     @staticmethod
-    def _insert_run_row(
-        cur: object, result: FestinaRunResult, scores_json: str, notes: str
-    ) -> int:
+    def _insert_run_row(cur: object, result: FestinaRunResult, scores_json: str, notes: str) -> int:
         """Shared INSERT statement for festina_runs; returns the generated run_id."""
         cur.execute(  # type: ignore[attr-defined]
             """
@@ -191,17 +208,31 @@ class FestinaRunRepository:
                 row = cur.fetchone()
         if row is None:
             return None
-        return {
-            "run_id": row[0],
-            "run_at": row[1],
-            "config_hash": row[2],
-            "n_tickers": row[3],
-            "n_sources": row[4],
-            "scores": row[5],
-            "briefing_md": row[6],
-            "operator_override": row[7],
-            "notes": row[8],
-        }
+        return _row_to_dict(row)
+
+    def iter_runs_in_window(self, start: datetime, end: datetime) -> list[dict[str, Any]]:
+        """Return rows with start <= run_at <= end, oldest first.
+
+        Used by the autofit backfill (`sibyl festina backfill-autofit`).
+        Returns a list (not a generator) so the DB connection closes
+        before the caller iterates — otherwise a long backfill would
+        hold a connection for the whole walk, starving other callers
+        of the 5-connection pool.
+        """
+        with self.db.get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT run_id, run_at, config_hash, n_tickers, n_sources,
+                           scores, briefing_md, operator_override, notes
+                    FROM festina_runs
+                    WHERE run_at >= %s AND run_at <= %s
+                    ORDER BY run_at ASC
+                    """,
+                    (start, end),
+                )
+                rows = cur.fetchall()
+        return [_row_to_dict(r) for r in rows]
 
     def set_operator_override(self, run_id: int, overrides: dict[str, str]) -> None:
         """Attach operator HOLD/WATCH/TRIM/EXIT overrides to a run.

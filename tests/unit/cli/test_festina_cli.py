@@ -302,3 +302,137 @@ class TestWeightsCommand:
         assert result.exit_code == 0, result.output
         assert "Loaded" in result.output
         assert "autofit" in result.output
+
+
+class TestBackfillAutofitCommand:
+    def test_no_runs_in_window_exits_1(self, tmp_path):
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.iter_runs_in_window.return_value = []
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "backfill-autofit",
+                    "--start",
+                    "2026-01-01",
+                    "--end",
+                    "2026-04-18",
+                    "--output",
+                    str(tmp_path / "obs.jsonl"),
+                ],
+            )
+        assert result.exit_code == 1
+        assert "No festina_runs rows" in result.output
+
+    def test_repo_failure_exits_1(self, tmp_path):
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.iter_runs_in_window.side_effect = RuntimeError("pg down")
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "backfill-autofit",
+                    "--start",
+                    "2026-01-01",
+                    "--end",
+                    "2026-04-18",
+                    "--output",
+                    str(tmp_path / "obs.jsonl"),
+                ],
+            )
+        assert result.exit_code == 1
+        assert "festina_runs query failed" in result.output
+
+    def test_invalid_date_range_exits_2(self, tmp_path):
+        runner = CliRunner()
+        result = runner.invoke(
+            festina_app,
+            [
+                "backfill-autofit",
+                "--start",
+                "2026-04-18",
+                "--end",
+                "2026-01-01",  # before start
+                "--output",
+                str(tmp_path / "obs.jsonl"),
+            ],
+        )
+        assert result.exit_code == 2
+        assert "end must be > start" in result.output
+
+    def test_invalid_mode_exits_2(self, tmp_path):
+        runner = CliRunner()
+        result = runner.invoke(
+            festina_app,
+            [
+                "backfill-autofit",
+                "--start",
+                "2026-01-01",
+                "--end",
+                "2026-04-18",
+                "--output",
+                str(tmp_path / "obs.jsonl"),
+                "--mode",
+                "garbage",
+            ],
+        )
+        assert result.exit_code == 2
+        assert "auto|raw|proxy" in result.output
+
+    def test_dry_run_doesnt_write_file(self, tmp_path):
+        # Mock both repo and EquityDataStore so the command runs end-to-end
+        # without DB or parquet files. dry_run path forces the generator to
+        # exhaust but skips the file write.
+        from datetime import UTC, datetime, timedelta
+
+        import pandas as pd
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        run_at = datetime(2026, 2, 1, tzinfo=UTC)
+        fake_repo.iter_runs_in_window.return_value = [
+            {
+                "run_id": 1,
+                "run_at": run_at,
+                "scores": {
+                    "AAPL": {
+                        "by_source": {"equities_v7": 0.5},
+                        "raw_magnitudes": {"equities_v7": 0.8},
+                    }
+                },
+                "config_hash": "abc",
+            }
+        ]
+
+        fake_store = MagicMock()
+        n_days = 200
+        dates = [run_at + timedelta(days=i) for i in range(n_days)]
+        fake_store.load_prices.side_effect = lambda t: pd.DataFrame(
+            {"date": dates, "close": [100.0 + i * 0.05 for i in range(n_days)]}
+        )
+
+        out_path = tmp_path / "obs.jsonl"
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", return_value=fake_store),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "backfill-autofit",
+                    "--start",
+                    "2026-01-01",
+                    "--end",
+                    "2026-04-18",
+                    "--output",
+                    str(out_path),
+                    "--dry-run",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        assert "runs_read=1" in result.output
+        # Dry-run must not write the output file.
+        assert not out_path.exists()

@@ -135,6 +135,134 @@ def weights(
     )
 
 
+@festina_app.command("backfill-autofit")
+def backfill_autofit(
+    start: str = typer.Option(..., "--start", help="Window start (ISO date or datetime)."),
+    end: str = typer.Option(..., "--end", help="Window end (ISO date or datetime)."),
+    output: Path = typer.Option(
+        ..., "--output", "-o", help="Output JSONL path (SourceObservation records)."
+    ),
+    horizon_days: int = typer.Option(
+        90,
+        "--horizon-days",
+        help="Forward-return horizon. 90d matches the methodology doc.",
+    ),
+    benchmark: str = typer.Option("SPY", "--benchmark", help="Excess-return reference ticker."),
+    mode: str = typer.Option(
+        "auto",
+        "--mode",
+        help="auto (raw if present, else proxy), raw (strict), proxy (always).",
+    ),
+    max_slippage_days: int = typer.Option(
+        5,
+        "--max-slippage-days",
+        help="Max trading-day snap-forward for forward-return price lookup.",
+    ),
+    data_dir: str = typer.Option(
+        "data/equities",
+        "--data",
+        help="EquityDataStore base directory.",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Print stats summary; do not write the output file.",
+    ),
+) -> None:
+    """Join historical festina_runs to forward returns, emit JSONL for autofit.
+
+    Produces the exact JSONL format `sibyl festina weights --autofit` expects:
+    one SourceObservation record per line (source, ticker, observed_at,
+    magnitude, realized_target). Each record contributes to the
+    cross-sectional IC estimate per (source, observed_at) cohort.
+    """
+    start_dt = _parse_iso(start, "start")
+    end_dt = _parse_iso(end, "end")
+    if end_dt <= start_dt:
+        console.print(f"[red]end must be > start, got {start_dt} .. {end_dt}[/]")
+        raise typer.Exit(code=2)
+    if mode not in ("auto", "raw", "proxy"):
+        console.print(f"[red]--mode must be auto|raw|proxy, got {mode!r}[/]")
+        raise typer.Exit(code=2)
+
+    import json
+
+    from sibyl.domains.equities.data.store import EquityDataStore
+    from sibyl.trading.festina.backfill import BackfillStats, iter_observations
+    from sibyl.trading.festina.repo import FestinaRunRepository
+
+    console.print(
+        f"[bold]Festina autofit backfill[/] — {start_dt.date()} .. {end_dt.date()}  "
+        f"(mode={mode}, horizon={horizon_days}d, benchmark={benchmark})"
+    )
+
+    repo = FestinaRunRepository()
+    try:
+        runs = repo.iter_runs_in_window(start_dt, end_dt)
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
+        console.print(f"[red]festina_runs query failed:[/] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if not runs:
+        console.print(f"[yellow]No festina_runs rows in window[/]  ({len(runs)} rows)")
+        raise typer.Exit(code=1)
+
+    store = EquityDataStore(base_dir=data_dir)
+    stats = BackfillStats()
+    observations = iter_observations(
+        runs,
+        store,
+        horizon_days=horizon_days,
+        benchmark=benchmark,
+        mode=mode,  # type: ignore[arg-type]
+        max_slippage_days=max_slippage_days,
+        stats=stats,
+    )
+
+    if dry_run:
+        # Force evaluation to populate stats; discard the data.
+        for _ in observations:
+            pass
+    else:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("w") as f:
+            for obs in observations:
+                f.write(
+                    json.dumps(
+                        {
+                            "source": obs.source,
+                            "ticker": obs.ticker,
+                            "observed_at": obs.observed_at.isoformat(),
+                            "magnitude": obs.magnitude,
+                            "realized_target": obs.realized_target,
+                        }
+                    )
+                    + "\n"
+                )
+
+    console.print(
+        f"[green]runs_read={stats.runs_read}  "
+        f"observations_emitted={stats.observations_emitted}  "
+        f"skipped_no_forward_return={stats.skipped_no_forward_return}  "
+        f"skipped_no_raw_magnitudes={stats.skipped_no_raw_magnitudes}  "
+        f"skipped_wrong_mode={stats.skipped_wrong_mode}[/]"
+    )
+    if not dry_run:
+        console.print(f"[green]Wrote {stats.observations_emitted} observations to {output}[/]")
+
+
+def _parse_iso(value: str, flag: str) -> datetime:
+    """Accept ISO date (YYYY-MM-DD) or full ISO datetime. Returns tz-aware UTC."""
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError as exc:
+        console.print(f"[red]--{flag} not a valid ISO date/datetime: {value!r}[/]")
+        raise typer.Exit(code=2) from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt
+
+
 @festina_app.command()
 def demo(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show per-source contributions"),
@@ -509,6 +637,7 @@ def gate() -> None:
         f"[bold]Festina gate[/] — run_id={run_id}  run_at={run['run_at']}\n"
         f"Reviewing {len(positions)} positions. Empty response = accept engine."
     )
+
     # typer.prompt rejects empty input by default; wrap to allow "" as
     # "accept engine verdict" — that's the documented gate semantic.
     def _prompt_allow_empty(text: str) -> str:

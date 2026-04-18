@@ -165,6 +165,12 @@ class ConvictionScore:
             dark_pool contribute to this score") divide `by_source[s] / composite`;
             the fraction reflects combined weight-and-staleness influence, not
             raw configured weight.
+        raw_magnitudes: Per-source raw magnitudes (the pre-weight, pre-decay
+            signal value from each SignalValue). Persisted alongside by_source
+            so downstream consumers (autofit backfill, per-source IC studies)
+            can recover the original signal without un-winding the weight ×
+            decay × redistribution transform. Empty dict when the ticker had
+            zero contributing sources.
         acceleration: Weighted blend of source-level accelerations. Used for
             rate-of-change gating (e.g. only act on composites whose
             acceleration agrees in sign with the composite).
@@ -181,18 +187,20 @@ class ConvictionScore:
     missing_sources: tuple[str, ...]
     n_sources: int
     timestamp: datetime
+    raw_magnitudes: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, object]:
         """Serializable dict for the run-stored pattern (ADR-002 section 3).
 
         Converts datetime fields to ISO 8601 strings and tuple fields to lists
-        so the payload round-trips through JSON. `by_source` is copied so the
-        result is independent of the underlying ConvictionScore.
+        so the payload round-trips through JSON. `by_source` and `raw_magnitudes`
+        are copied so the result is independent of the underlying ConvictionScore.
         """
         return {
             "ticker": self.ticker,
             "composite": self.composite,
             "by_source": dict(self.by_source),
+            "raw_magnitudes": dict(self.raw_magnitudes),
             "acceleration": self.acceleration,
             "missing_sources": list(self.missing_sources),
             "n_sources": self.n_sources,
@@ -351,6 +359,11 @@ class ConvictionComposite:
     ) -> ConvictionScore | None:
         contributions: dict[str, float] = {}
         accel_contributions: dict[str, float] = {}
+        # Raw magnitudes preserved alongside weighted contributions so
+        # downstream per-source analysis (autofit backfill, IC studies)
+        # can recover the original signal without un-winding
+        # weight × decay × redistribution.
+        raw_magnitudes: dict[str, float] = {}
         missing: list[str] = []
 
         for source, weight in self._weights.items():
@@ -360,6 +373,7 @@ class ConvictionComposite:
                 continue
             contributions[source] = weight * reading.magnitude * reading.decay
             accel_contributions[source] = weight * reading.acceleration
+            raw_magnitudes[source] = reading.magnitude
 
         if len(contributions) < self._config.min_sources:
             return None
@@ -384,6 +398,7 @@ class ConvictionComposite:
             missing_sources=tuple(sorted(missing)),
             n_sources=len(contributions),
             timestamp=now,
+            raw_magnitudes=dict(raw_magnitudes),
         )
 
 
