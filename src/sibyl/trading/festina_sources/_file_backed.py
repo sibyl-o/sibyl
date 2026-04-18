@@ -60,18 +60,12 @@ class FileBackedSource:
         # AttributeError during fetch(), which is much harder to diagnose.
         super().__init_subclass__(**kwargs)
         if not isinstance(getattr(cls, "name", None), str):
-            raise TypeError(
-                f"{cls.__name__} must declare class attribute 'name: str'"
-            )
+            raise TypeError(f"{cls.__name__} must declare class attribute 'name: str'")
         halflife = getattr(cls, "halflife_days", None)
         if not isinstance(halflife, (int, float)) or isinstance(halflife, bool):
-            raise TypeError(
-                f"{cls.__name__} must declare class attribute 'halflife_days: float'"
-            )
+            raise TypeError(f"{cls.__name__} must declare class attribute 'halflife_days: float'")
         if halflife <= 0:
-            raise ValueError(
-                f"{cls.__name__}.halflife_days must be positive, got {halflife}"
-            )
+            raise ValueError(f"{cls.__name__}.halflife_days must be positive, got {halflife}")
 
     def __init__(
         self,

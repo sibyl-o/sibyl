@@ -35,6 +35,17 @@ from typing import Literal
 logger = logging.getLogger(__name__)
 
 
+# Canonical tier taxonomy, ordered best → worst. Exported so downstream
+# renderers and gates don't re-encode it (review flagged duplication).
+VERDICT_TIERS: tuple[str, ...] = ("HOLD", "WATCH", "TRIM", "EXIT")
+
+
+def _require_tz_aware(dt: datetime, name: str) -> None:
+    """Helper: fail-fast on naive datetimes at boundaries."""
+    if dt.tzinfo is None:
+        raise ValueError(f"{name} must be timezone-aware, got naive datetime {dt!r}")
+
+
 # Default signal weights for the Festina composite.
 #
 # Reweighted from Festina-Lente's six-source defaults (accumulation 0.37,
@@ -104,10 +115,7 @@ class SignalValue:
             raise ValueError(f"decay must be in [0, 1], got {self.decay!r}")
         if not math.isfinite(self.acceleration):
             raise ValueError(f"acceleration must be finite, got {self.acceleration!r}")
-        if self.observed_at.tzinfo is None:
-            raise ValueError(
-                f"observed_at must be timezone-aware, got naive datetime {self.observed_at!r}"
-            )
+        _require_tz_aware(self.observed_at, "observed_at")
 
     @property
     def effective(self) -> float:
@@ -127,13 +135,9 @@ class SignalValue:
         """
         if half_life_days <= 0:
             raise ValueError(f"half_life_days must be positive, got {half_life_days}")
-        if observed_at.tzinfo is None:
-            raise ValueError(
-                f"observed_at must be timezone-aware, got naive datetime {observed_at!r}"
-            )
+        _require_tz_aware(observed_at, "observed_at")
         now = now or datetime.now(UTC)
-        if now.tzinfo is None:
-            raise ValueError(f"now must be timezone-aware, got naive datetime {now!r}")
+        _require_tz_aware(now, "now")
         if observed_at > now:
             return 1.0  # future timestamps treated as fresh (clock skew tolerance)
         age_days = (now - observed_at).total_seconds() / 86400.0
@@ -402,7 +406,9 @@ def verdict_from_score(
     TRIM -> WATCH, EXIT -> TRIM). This implements the ADR-002 principle that
     rate of change is itself a signal, not just a gating input.
     """
-    tiers = ["EXIT", "TRIM", "WATCH", "HOLD"]
+    # VERDICT_TIERS is best→worst; verdict_from_score returns that as an
+    # index into a reversed list so higher composite → higher index → HOLD.
+    tiers_worst_first = tuple(reversed(VERDICT_TIERS))  # ("EXIT","TRIM","WATCH","HOLD")
     if score.composite >= hold_threshold:
         base = 3
     elif score.composite >= watch_threshold:
@@ -417,4 +423,4 @@ def verdict_from_score(
     elif score.acceleration > 1.0:
         base = min(3, base + 1)
 
-    return tiers[base]
+    return tiers_worst_first[base]

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 
 import typer
 from rich.console import Console
@@ -24,9 +25,14 @@ from rich.table import Table
 
 from sibyl.trading.festina import (
     ConvictionComposite,
+    FestinaConfig,
     SignalValue,
     verdict_from_score,
 )
+from sibyl.trading.festina_runner import run_pipeline
+from sibyl.trading.festina_sources import SignalSource
+from sibyl.trading.festina_sources.accumulation_source import AccumulationSource
+from sibyl.trading.festina_sources.equities_v7_source import EquitiesV7Source
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -129,15 +135,142 @@ def demo(
 
 
 @festina_app.command()
-def briefing() -> None:
-    """Print the most recent weekly briefing.
+def run(
+    tickers_file: Path = typer.Option(
+        ...,
+        "--tickers-file",
+        "-t",
+        help="File with one ticker per line (the universe to score).",
+    ),
+    equities_v7_predictions: Path | None = typer.Option(
+        None, "--equities-v7-predictions", help="Equities v7 predictions artifact."
+    ),
+    equities_v7_previous: Path | None = typer.Option(
+        None, "--equities-v7-previous", help="Previous-run v7 artifact for acceleration."
+    ),
+    accumulation_predictions: Path | None = typer.Option(
+        None, "--accumulation-predictions", help="Accumulation (A/D) artifact."
+    ),
+    accumulation_previous: Path | None = typer.Option(
+        None, "--accumulation-previous", help="Previous-run accumulation artifact."
+    ),
+    min_sources: int = typer.Option(
+        1,
+        "--min-sources",
+        help="Override composite.min_sources (default 1 so the MVP runs with partial coverage).",
+    ),
+    persist: bool = typer.Option(
+        True,
+        "--persist/--no-persist",
+        help="Insert the run into festina_runs. Use --no-persist for smoke tests.",
+    ),
+    notes: str = typer.Option("", "--notes", help="Free-form notes attached to the persisted run."),
+) -> None:
+    """Run the Festina weekly pipeline end-to-end.
 
-    Placeholder — once `festina run` persists to `festina_runs`, this reads
-    the latest row and renders it.
+    Wires whichever sources you pass paths for (only file-based sources are
+    supported today — equities_v7 and accumulation). Renders the briefing to
+    the terminal and, unless --no-persist is given, writes the run to the
+    festina_runs table.
     """
-    console.print(
-        "[yellow]Not implemented yet.[/] "
-        "The run-stored pattern (ADR-002 section 3, bullet 5) lands in a "
-        "subsequent session along with the source fetchers."
+    # Assemble the SignalSource list from the provided artifact paths.
+    sources: list[SignalSource] = []
+    if equities_v7_predictions:
+        sources.append(
+            EquitiesV7Source(
+                equities_v7_predictions,
+                previous_predictions_path=equities_v7_previous,
+            )
+        )
+    if accumulation_predictions:
+        sources.append(
+            AccumulationSource(
+                accumulation_predictions,
+                previous_predictions_path=accumulation_previous,
+            )
+        )
+    if not sources:
+        console.print(
+            "[red]No sources provided.[/] Pass at least one of "
+            "--equities-v7-predictions or --accumulation-predictions."
+        )
+        raise typer.Exit(code=2)
+
+    # Load universe.
+    tickers = [
+        line.strip()
+        for line in tickers_file.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    if not tickers:
+        console.print(f"[red]Empty ticker universe in {tickers_file}.[/]")
+        raise typer.Exit(code=2)
+
+    # Configure composite. min_sources override keeps the MVP usable with
+    # thin coverage (e.g. just Equities v7 until more adapters land).
+    base_config = FestinaConfig()
+    config = FestinaConfig(
+        weights=dict(base_config.weights),
+        missing_source_policy=base_config.missing_source_policy,
+        min_sources=min_sources,
+        decay_halflife_days=base_config.decay_halflife_days,
     )
-    raise typer.Exit(code=1)
+    composite = ConvictionComposite(config)
+
+    as_of = datetime.now(UTC)
+    result = run_pipeline(sources=sources, composite=composite, tickers=tickers, as_of=as_of)
+
+    console.print(result.briefing_md)
+    console.print(
+        f"\n[dim]n_sources_fired={len(result.sources_fired)}  "
+        f"n_tickers_scored={result.n_tickers_scored}  "
+        f"config_hash={result.config_hash}[/]"
+    )
+
+    if persist:
+        # Import locally so `sibyl festina run --no-persist` works without PG.
+        try:
+            from sibyl.trading.festina_repo import FestinaRunRepository
+
+            repo = FestinaRunRepository()
+            run_id = repo.insert_run(result, notes=notes)
+            console.print(f"[green]Persisted as festina_runs.run_id={run_id}[/]")
+        except Exception as exc:  # noqa: BLE001 — CLI boundary, report and continue
+            logger.exception("Failed to persist Festina run")
+            console.print(
+                f"[red]Persistence failed:[/] {exc}\n"
+                "Briefing above is still valid; pass --no-persist to suppress this error."
+            )
+            raise typer.Exit(code=1) from exc
+
+
+@festina_app.command()
+def briefing() -> None:
+    """Print the most recent weekly briefing from festina_runs."""
+    try:
+        from sibyl.trading.festina_repo import FestinaRunRepository
+    except ImportError as exc:
+        console.print(f"[red]Cannot import repo: {exc}[/]")
+        raise typer.Exit(code=1) from exc
+
+    repo = FestinaRunRepository()
+    try:
+        row = repo.get_latest()
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
+        logger.exception("Failed to read festina_runs")
+        console.print(f"[red]Read failed:[/] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if row is None:
+        console.print("[yellow]No runs in festina_runs yet.[/] Try `sibyl festina run ...` first.")
+        raise typer.Exit(code=1)
+
+    console.print(
+        f"[bold]run_id:[/] {row['run_id']}   "
+        f"[bold]run_at:[/] {row['run_at']}   "
+        f"[bold]config:[/] {row['config_hash']}"
+    )
+    console.print(row["briefing_md"])
+    override = row.get("operator_override") or {}
+    if override:
+        console.print(f"\n[dim]Operator overrides: {override}[/]")

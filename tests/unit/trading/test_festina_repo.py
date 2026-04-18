@@ -1,0 +1,139 @@
+"""Unit tests for FestinaRunRepository (mocked DB).
+
+Integration tests that hit a real PG would live under tests/integration/
+once devdb01 fixtures are wired up for festina_runs; these tests verify
+the SQL/parameter shape and error paths with psycopg2-style mocks.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from unittest.mock import MagicMock
+
+import pytest
+
+from sibyl.trading.festina import ConvictionComposite, ConvictionScore, FestinaConfig
+from sibyl.trading.festina_repo import FestinaRunRepository
+from sibyl.trading.festina_runner import FestinaRunResult, _hash_composite_config
+
+NOW = datetime(2026, 4, 18, 12, 0, 0, tzinfo=UTC)
+
+
+def _mock_db_with_cursor(cursor_mock: MagicMock) -> MagicMock:
+    """Build a db mock whose transaction() / get_connection() yield a conn
+    whose cursor() yields `cursor_mock`."""
+    db = MagicMock()
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor_mock
+    conn.cursor.return_value.__exit__.return_value = False
+    db.transaction.return_value.__enter__.return_value = conn
+    db.transaction.return_value.__exit__.return_value = False
+    db.get_connection.return_value.__enter__.return_value = conn
+    db.get_connection.return_value.__exit__.return_value = False
+    return db
+
+
+def _sample_result() -> FestinaRunResult:
+    comp = ConvictionComposite(FestinaConfig(weights={"equities_v7": 1.0}, min_sources=1))
+    score = ConvictionScore(
+        ticker="AAPL",
+        composite=0.5,
+        by_source={"equities_v7": 0.5},
+        acceleration=0.0,
+        missing_sources=(),
+        n_sources=1,
+        timestamp=NOW,
+    )
+    return FestinaRunResult(
+        as_of=NOW,
+        scores={"AAPL": score},
+        verdicts={"AAPL": "HOLD"},
+        sources_fired=("equities_v7",),
+        n_tickers_scored=1,
+        briefing_md="# demo",
+        config_hash=_hash_composite_config(comp),
+    )
+
+
+class TestInsertRun:
+    def test_returns_generated_run_id(self):
+        cur = MagicMock()
+        cur.fetchone.return_value = (42,)
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
+        run_id = repo.insert_run(_sample_result(), notes="test")
+        assert run_id == 42
+
+    def test_sql_parameters_include_required_fields(self):
+        cur = MagicMock()
+        cur.fetchone.return_value = (1,)
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
+        repo.insert_run(_sample_result(), notes="test")
+
+        # Inspect the parameterized call: args[1] is the params tuple.
+        call_args = cur.execute.call_args
+        sql, params = call_args[0]
+        assert "INSERT INTO festina_runs" in sql
+        assert "%s::jsonb" in sql  # scores cast
+        # Params order: run_at, config_hash, n_tickers, n_sources, scores, briefing_md, notes
+        assert params[0] == NOW
+        assert isinstance(params[1], str)  # config_hash
+        assert params[2] == 1  # n_tickers
+        assert params[3] == 1  # n_sources (one fired)
+        # Scores are JSON-encoded and can round-trip.
+        scores_payload = json.loads(params[4])
+        assert "AAPL" in scores_payload
+        assert params[5] == "# demo"  # briefing
+        assert params[6] == "test"  # notes
+
+
+class TestGetLatest:
+    def test_returns_none_when_table_empty(self):
+        cur = MagicMock()
+        cur.fetchone.return_value = None
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
+        assert repo.get_latest() is None
+
+    def test_returns_dict_with_all_columns(self):
+        cur = MagicMock()
+        cur.fetchone.return_value = (
+            7,  # run_id
+            NOW,  # run_at
+            "abc123",  # config_hash
+            10,  # n_tickers
+            3,  # n_sources
+            {"AAPL": {"composite": 0.5}},  # scores JSONB
+            "# brief",  # briefing_md
+            {},  # operator_override JSONB
+            "weekly run",  # notes
+        )
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
+        row = repo.get_latest()
+        assert row is not None
+        assert row["run_id"] == 7
+        assert row["config_hash"] == "abc123"
+        assert row["briefing_md"] == "# brief"
+        assert row["scores"]["AAPL"]["composite"] == 0.5
+
+
+class TestSetOperatorOverride:
+    def test_updates_existing_row(self):
+        cur = MagicMock()
+        cur.fetchone.return_value = (5,)  # row existed
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
+        repo.set_operator_override(5, {"AAPL": "HOLD", "XOM": "EXIT"})
+        # Confirm RETURNING was used so rowcount issues don't matter.
+        call_args = cur.execute.call_args
+        sql, params = call_args[0]
+        assert "UPDATE festina_runs" in sql
+        assert "RETURNING run_id" in sql
+        override_payload = json.loads(params[0])
+        assert override_payload == {"AAPL": "HOLD", "XOM": "EXIT"}
+        assert params[1] == 5
+
+    def test_missing_row_raises_lookup_error(self):
+        cur = MagicMock()
+        cur.fetchone.return_value = None
+        repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
+        with pytest.raises(LookupError, match="999 not found"):
+            repo.set_operator_override(999, {"AAPL": "HOLD"})
