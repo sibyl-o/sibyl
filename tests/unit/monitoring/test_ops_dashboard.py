@@ -1179,3 +1179,84 @@ class TestBearerAuth:
         for path in ["/api/trading", "/api/models", "/api/risk"]:
             r = noauth_client.get(path)
             assert r.status_code == 200, f"{path} should work without token in dev mode"
+
+
+class TestReadFestina:
+    """ADR-002 dashboard widget: latest run + staleness + override rate."""
+
+    def test_repo_read_failure_degrades_to_enabled_false(
+        self, reader: DashboardDataReader
+    ):
+        bad_repo = MagicMock()
+        bad_repo.get_latest.side_effect = RuntimeError("pg down")
+        with patch("sibyl.trading.festina_repo.FestinaRunRepository", return_value=bad_repo):
+            out = reader.read_festina()
+        assert out["enabled"] is False
+        assert "pg down" in out["message"]
+
+    def test_no_runs_returns_stale_with_null_override_rate(
+        self, reader: DashboardDataReader
+    ):
+        repo = MagicMock()
+        repo.get_latest.return_value = None
+        with patch("sibyl.trading.festina_repo.FestinaRunRepository", return_value=repo):
+            out = reader.read_festina()
+        assert out["enabled"] is True
+        assert out["latest"] is None
+        assert out["staleness"]["is_stale"] is True
+        assert out["override_rate_30d"] is None
+
+    def test_fresh_run_emits_full_widget(self, reader: DashboardDataReader):
+        from datetime import UTC, datetime, timedelta
+
+        now = datetime.now(UTC)
+        recent = now - timedelta(days=2)
+        repo = MagicMock()
+        repo.get_latest.return_value = {
+            "run_id": 42,
+            "run_at": recent,
+            "config_hash": "abc123",
+            "n_tickers": 100,
+            "n_sources": 5,
+            "operator_override": {"AAPL": "TRIM"},
+            "notes": "weekly",
+        }
+        # Override-rate query: 3 rows, 2 with overrides, 1 without.
+        conn = MagicMock()
+        cur = MagicMock()
+        cur.fetchall.return_value = [
+            ({"AAPL": "TRIM"},),
+            ({"XOM": "EXIT"},),
+            ({},),
+        ]
+        conn.cursor.return_value.__enter__.return_value = cur
+        conn.cursor.return_value.__exit__.return_value = False
+        db = MagicMock()
+        db.get_connection.return_value.__enter__.return_value = conn
+        db.get_connection.return_value.__exit__.return_value = False
+        repo.db = db
+
+        probe = MagicMock()
+        probe.check.return_value = MagicMock(
+            is_stale=False,
+            probe_error=False,
+            message="fresh",
+            age=timedelta(days=2),
+        )
+        with (
+            patch(
+                "sibyl.trading.festina_repo.FestinaRunRepository", return_value=repo
+            ),
+            patch(
+                "sibyl.supervisor.festina_check.FestinaStalenessCheck",
+                return_value=probe,
+            ),
+        ):
+            out = reader.read_festina()
+        assert out["enabled"] is True
+        assert out["latest"]["run_id"] == 42
+        assert out["latest"]["has_override"] is True
+        assert out["latest"]["override_count"] == 1
+        assert out["staleness"]["is_stale"] is False
+        assert out["staleness"]["age_days"] == 2.0
+        assert out["override_rate_30d"] == pytest.approx(round(2 / 3, 3))

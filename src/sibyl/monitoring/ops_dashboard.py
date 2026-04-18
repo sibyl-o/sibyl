@@ -944,6 +944,108 @@ class DashboardDataReader:
 
     # -- data freshness ------------------------------------------------------
 
+    def read_festina(self) -> dict[str, Any]:
+        """Latest Festina run + staleness probe status (ADR-002).
+
+        Returns a dashboard-friendly dict with:
+          - enabled: bool (True if festina_runs table is reachable)
+          - latest: dict or None (run_id, run_at, config_hash, n_tickers,
+            n_sources, has_override, notes)
+          - staleness: {is_stale, probe_error, message, age_days}
+          - override_rate_30d: fraction of recent runs with non-empty
+            operator_override (diagnostic — too-low = operator rubber-
+            stamps; too-high = engine consistently wrong)
+
+        Failures degrade to enabled=False with a `message` rather than
+        raising — dashboard must never crash on a read.
+        """
+        result: dict[str, Any] = {"enabled": False}
+        try:
+            from sibyl.supervisor.festina_check import FestinaStalenessCheck
+            from sibyl.trading.festina_repo import FestinaRunRepository
+        except ImportError as exc:
+            result["message"] = f"festina modules unavailable: {exc}"
+            return result
+
+        try:
+            repo = FestinaRunRepository()
+            latest = repo.get_latest()
+        except Exception as exc:  # noqa: BLE001 — dashboard read must not crash
+            result["message"] = f"festina_runs read failed: {exc}"
+            return result
+
+        result["enabled"] = True
+        if latest is None:
+            result["latest"] = None
+            result["staleness"] = {
+                "is_stale": True,
+                "probe_error": False,
+                "message": "no festina_runs rows yet",
+            }
+            result["override_rate_30d"] = None
+            return result
+
+        override = latest.get("operator_override") or {}
+        result["latest"] = {
+            "run_id": latest["run_id"],
+            "run_at": latest["run_at"].isoformat()
+            if hasattr(latest["run_at"], "isoformat")
+            else str(latest["run_at"]),
+            "config_hash": latest["config_hash"],
+            "n_tickers": latest["n_tickers"],
+            "n_sources": latest["n_sources"],
+            "has_override": bool(override),
+            "override_count": len(override),
+            "notes": latest.get("notes", ""),
+        }
+
+        # Staleness via the probe.
+        try:
+            probe = FestinaStalenessCheck()
+            report = probe.check()
+            result["staleness"] = {
+                "is_stale": report.is_stale,
+                "probe_error": report.probe_error,
+                "message": report.message,
+                "age_days": round(report.age.total_seconds() / 86400, 2)
+                if report.age is not None
+                else None,
+            }
+        except Exception as exc:  # noqa: BLE001
+            result["staleness"] = {
+                "is_stale": False,
+                "probe_error": True,
+                "message": f"probe failed: {exc}",
+                "age_days": None,
+            }
+
+        # Override rate across last 30 runs (proxy for "30 days" given weekly
+        # cadence → ~4 runs/month; 30 runs covers ~7 months).
+        try:
+            with repo.db.get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT operator_override
+                        FROM festina_runs
+                        ORDER BY run_at DESC
+                        LIMIT 30
+                        """
+                    )
+                    rows = cur.fetchall()
+            if rows:
+                non_empty = sum(1 for (ov,) in rows if ov and len(ov) > 0)
+                result["override_rate_30d"] = round(non_empty / len(rows), 3)
+            else:
+                result["override_rate_30d"] = None
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger("sibyl.dashboard").warning(
+                "override_rate_30d query failed: %s", exc
+            )
+            result["override_rate_30d"] = None
+
+        return result
+
     def read_data_freshness(self) -> dict[str, Any]:
         """Check mtime of key data files for staleness."""
         sources: list[dict[str, Any]] = []
@@ -1208,6 +1310,11 @@ def create_app(project_root: Path | None = None) -> Any:
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
         return reader.read_data_freshness()
+
+    @app.get("/api/festina")
+    async def api_festina(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
+        """Festina weekly run: latest, staleness probe, override rate."""
+        return reader.read_festina()
 
     @app.get("/api/settlements")
     async def api_settlements(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
