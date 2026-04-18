@@ -60,40 +60,100 @@ class FestinaRunRepository:
         return self._db
 
     def insert_run(self, result: FestinaRunResult, notes: str = "") -> int:
-        """Persist a run and return its run_id.
+        """Persist a run (run row only, no shadow) and return its run_id.
 
-        Scores are stored as a single JSONB blob keyed by ticker;
-        operator_override starts empty and is populated later by the
-        decision-gate CLI. After the INSERT commits, a
-        `festina.run_completed` event is published on the event bus (if
-        one was injected) so downstream consumers don't have to poll.
+        For production flow, prefer `insert_run_and_shadow()` — writing
+        the run without its shadow positions leaves an orphaned row that
+        blocks the gate CLI's "latest run" lookup. This method exists for
+        callers that explicitly do not need shadow rows (tests, one-off
+        scripts).
         """
         payload = result.to_dict()
         scores_json = json.dumps(payload["scores"])
         with self.db.transaction() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO festina_runs
-                        (run_at, config_hash, n_tickers, n_sources,
-                         scores, briefing_md, operator_override, notes)
-                    VALUES (%s, %s, %s, %s, %s::jsonb, %s, '{}'::jsonb, %s)
-                    RETURNING run_id
-                    """,
-                    (
-                        result.as_of,
-                        result.config_hash,
-                        result.n_tickers_scored,
-                        len(result.sources_fired),
-                        scores_json,
-                        result.briefing_md,
-                        notes,
-                    ),
-                )
-                run_id = cur.fetchone()[0]
+                run_id = self._insert_run_row(cur, result, scores_json, notes)
         logger.info("Persisted Festina run %d (%d tickers)", run_id, result.n_tickers_scored)
         self._publish_run_completed(run_id, result)
         return run_id
+
+    def insert_run_and_shadow(self, result: FestinaRunResult, notes: str = "") -> int:
+        """Persist run + shadow rows atomically in a single transaction.
+
+        Required over the two-call pattern (`insert_run` + separate
+        `FestinaShadowPortfolio.record_run`) because a crash between
+        the two writes leaves an orphaned `festina_runs` row with no
+        shadow positions. That orphan becomes the permanent "latest"
+        row, blocking all future `sibyl festina gate` invocations.
+
+        The shadow-rows INSERT uses `ON CONFLICT (run_id, ticker) DO
+        NOTHING` so a retry after a partial success is safe.
+
+        Returns the generated run_id. Publishes `festina.run_completed`
+        on the event bus (if injected) only after the transaction
+        commits — subscribers that read `festina_runs` won't race the
+        writer.
+        """
+        payload = result.to_dict()
+        scores_json = json.dumps(payload["scores"])
+        shadow_rows = [
+            (
+                None,  # run_id placeholder, filled in once we have it
+                ticker,
+                result.verdicts[ticker],
+                score.composite,
+                score.acceleration,
+            )
+            for ticker, score in result.scores.items()
+        ]
+        with self.db.transaction() as conn:
+            with conn.cursor() as cur:
+                run_id = self._insert_run_row(cur, result, scores_json, notes)
+                if shadow_rows:
+                    # Rebind run_id now that we have it.
+                    bound = [(run_id, *row[1:]) for row in shadow_rows]
+                    cur.executemany(
+                        """
+                        INSERT INTO festina_shadow_positions
+                            (run_id, ticker, verdict, composite, acceleration)
+                        VALUES (%s, %s, %s, %s, %s)
+                        ON CONFLICT (run_id, ticker) DO NOTHING
+                        """,
+                        bound,
+                    )
+        logger.info(
+            "Persisted Festina run %d (%d tickers, %d shadow rows)",
+            run_id,
+            result.n_tickers_scored,
+            len(shadow_rows),
+        )
+        self._publish_run_completed(run_id, result)
+        return run_id
+
+    @staticmethod
+    def _insert_run_row(
+        cur: object, result: FestinaRunResult, scores_json: str, notes: str
+    ) -> int:
+        """Shared INSERT statement for festina_runs; returns the generated run_id."""
+        cur.execute(  # type: ignore[attr-defined]
+            """
+            INSERT INTO festina_runs
+                (run_at, config_hash, n_tickers, n_sources,
+                 scores, briefing_md, operator_override, notes)
+            VALUES (%s, %s, %s, %s, %s::jsonb, %s, '{}'::jsonb, %s)
+            RETURNING run_id
+            """,
+            (
+                result.as_of,
+                result.config_hash,
+                result.n_tickers_scored,
+                len(result.sources_fired),
+                scores_json,
+                result.briefing_md,
+                notes,
+            ),
+        )
+        return cur.fetchone()[0]  # type: ignore[attr-defined]
 
     def _publish_run_completed(self, run_id: int, result: FestinaRunResult) -> None:
         """Emit a cross-domain `festina.run_completed` event. Best-effort —

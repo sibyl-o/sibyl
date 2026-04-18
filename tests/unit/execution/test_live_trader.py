@@ -1162,3 +1162,58 @@ class TestADR002VenuePolicy:
     def test_live_venues_empty_in_paper_mode(self):
         trader = _make_bare_trader("AlpacaClient", mode="paper")
         assert trader.live_venues == frozenset()
+
+    def test_wrapper_around_kalshi_client_is_caught_via_mro(self):
+        # Regression for I3: a wrapper class that inherits from KalshiClient
+        # used to bypass the substring-only check (wrapper's own __class__.__name__
+        # doesn't contain "kalshi"). Now policy walks type.__mro__.
+        BaseKalshi = type("KalshiClient", (), {})
+        WrapperCls = type("ExchangeProxy", (BaseKalshi,), {})
+
+        client = WrapperCls()
+        config = LiveTraderConfig(mode="live", contract_ids=["TEST"], poll_interval_seconds=0.01)
+        strategy = AsyncMock(spec=TradingStrategy)
+        risk_manager = MagicMock(spec=RiskManager)
+        risk_manager.kill_switch = MagicMock(spec=KillSwitch)
+        executor = AsyncMock(spec=TradeExecutor)
+        pnl_tracker = MagicMock(spec=PnLTracker)
+        with pytest.raises(RuntimeError, match="ADR-002"):
+            LiveTrader(
+                config=config,
+                client=client,
+                strategy=strategy,
+                risk_manager=risk_manager,
+                executor=executor,
+                pnl_tracker=pnl_tracker,
+            )
+
+    def test_mro_walk_accepts_inaccuracy_as_a_safety_tradeoff(self):
+        # Documents the false-positive tradeoff in the MRO walk: a legit
+        # client whose MRO contains any class whose name includes
+        # "kalshi"/"polymarket"/"deribit" as a substring is rejected.
+        # Rejecting too broadly is safer than admitting a wrapper that
+        # routes to a forbidden venue. If a future class like
+        # `KalshiContractNaming` is introduced, rename the mixin or
+        # extend the policy, don't weaken the match.
+        NamingMixin = type("KalshiContractNaming", (), {})
+        InnocentClient = type("PaperEquityClient", (NamingMixin,), {})
+        with pytest.raises(RuntimeError, match="ADR-002"):
+            _make_bare_trader_with_client(InnocentClient(), mode="live")
+
+
+def _make_bare_trader_with_client(client, mode: str) -> LiveTrader:
+    """Variant of _make_bare_trader that accepts a pre-built client instance."""
+    config = LiveTraderConfig(mode=mode, contract_ids=["TEST"], poll_interval_seconds=0.01)
+    strategy = AsyncMock(spec=TradingStrategy)
+    risk_manager = MagicMock(spec=RiskManager)
+    risk_manager.kill_switch = MagicMock(spec=KillSwitch)
+    executor = AsyncMock(spec=TradeExecutor)
+    pnl_tracker = MagicMock(spec=PnLTracker)
+    return LiveTrader(
+        config=config,
+        client=client,
+        strategy=strategy,
+        risk_manager=risk_manager,
+        executor=executor,
+        pnl_tracker=pnl_tracker,
+    )

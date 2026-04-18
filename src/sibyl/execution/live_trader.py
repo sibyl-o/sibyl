@@ -239,16 +239,24 @@ class LiveTrader:
         Called from __init__ when mode='live'. No-op in paper mode —
         research substrate is explicitly allowed to exercise these
         clients against paper/sandbox endpoints.
+
+        Policy check walks the full MRO so a wrapper like
+        `ExchangeProxy(KalshiClient)` is still caught. Checking only
+        the concrete class name would let any wrapper silently bypass
+        the policy.
         """
-        venue = self._client.__class__.__name__.lower()
-        for forbidden in self._PRODUCTION_FORBIDDEN_VENUES:
-            if forbidden in venue:
-                raise RuntimeError(
-                    f"ADR-002: {self._client.__class__.__name__} cannot be used "
-                    f"with mode='live'. Retail options / prediction-market trading "
-                    f"is deprecated (see docs/adr/002-festina-operating-discipline.md). "
-                    f"Use mode='paper' if you need this client for research."
-                )
+        for cls in type(self._client).__mro__:
+            lowered = cls.__name__.lower()
+            for forbidden in self._PRODUCTION_FORBIDDEN_VENUES:
+                if forbidden in lowered:
+                    raise RuntimeError(
+                        f"ADR-002: {self._client.__class__.__name__} "
+                        f"(matched via {cls.__name__}) cannot be used with "
+                        f"mode='live'. Retail options / prediction-market "
+                        f"trading is deprecated (see "
+                        f"docs/adr/002-festina-operating-discipline.md). "
+                        f"Use mode='paper' if you need this client for research."
+                    )
 
     @property
     def live_venues(self) -> frozenset[str]:

@@ -356,12 +356,10 @@ def run(
         # Import locally so `sibyl festina run --no-persist` works without PG.
         try:
             from sibyl.trading.festina_repo import FestinaRunRepository
-            from sibyl.trading.festina_shadow import FestinaShadowPortfolio
 
-            repo = FestinaRunRepository()
-            shadow = FestinaShadowPortfolio()
-            run_id = repo.insert_run(result, notes=notes)
-            shadow.record_run(run_id, result)
+            event_bus = _try_construct_event_bus()
+            repo = FestinaRunRepository(event_bus=event_bus)
+            run_id = repo.insert_run_and_shadow(result, notes=notes)
             console.print(
                 f"[green]Persisted as festina_runs.run_id={run_id}  "
                 f"({result.n_tickers_scored} shadow positions)[/]"
@@ -373,6 +371,41 @@ def run(
                 "Briefing above is still valid; pass --no-persist to suppress this error."
             )
             raise typer.Exit(code=1) from exc
+
+
+def _try_construct_event_bus() -> object | None:
+    """Best-effort event bus construction. Returns None on any failure.
+
+    FestinaRunRepository treats a None event_bus as "skip publishing",
+    so this helper makes run_completed events opportunistic — if the
+    PgEventBus module imports AND its PG backend is reachable,
+    downstream consumers get notified; otherwise the run persists
+    normally.
+
+    Note: PgEventBus's own constructor swallows connection failures and
+    leaves `_pg_available=False` — it never raises. We probe that flag
+    after construction so the contract ("None on failure") actually
+    holds, rather than returning a live-but-PG-degraded bus that
+    silently no-ops every publish call.
+    """
+    try:
+        from sibyl.learning.pg_event_bus import PgEventBus
+
+        bus = PgEventBus()
+    except Exception:  # noqa: BLE001 — opportunistic; log + fall through
+        logger.debug(
+            "Event bus unavailable (import or construct failed); "
+            "festina.run_completed events suppressed",
+            exc_info=True,
+        )
+        return None
+    if not getattr(bus, "_pg_available", False):
+        logger.debug(
+            "Event bus constructed but PG backend unavailable; "
+            "festina.run_completed events suppressed"
+        )
+        return None
+    return bus
 
 
 @festina_app.command()
@@ -434,7 +467,14 @@ def gate() -> None:
     try:
         repo.set_operator_override(run_id, overrides)
     except LookupError as exc:
-        console.print(f"[red]Persist failed:[/] {exc}")
+        console.print(f"[red]Run vanished:[/] {exc}")
+        raise typer.Exit(code=1) from exc
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
+        logger.exception("set_operator_override failed mid-gate-session")
+        console.print(
+            f"[red]Persist failed:[/] {exc}\n"
+            "Your overrides were not saved. Re-run `sibyl festina gate` to retry."
+        )
         raise typer.Exit(code=1) from exc
 
     console.print(f"[green]Persisted {len(overrides)} operator override(s).[/]")
