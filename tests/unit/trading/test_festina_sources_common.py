@@ -148,6 +148,56 @@ class TestBaseClassEdges:
         # so operators can tell which source is missing in a multi-source run.
         assert any("accumulation" in rec.message for rec in caplog.records)
 
+    def test_malformed_json_returns_empty_and_warns(self, tmp_path, caplog):
+        # Regression for C4: an invalid JSON artifact used to raise
+        # JSONDecodeError uncaught into run_pipeline, tearing down the
+        # weekly run. Now logs a warning and returns {} — the composite's
+        # min_sources guard handles the gap.
+        import logging
+
+        path = tmp_path / "bad.json"
+        path.write_text("{ this is not valid json")
+        adapter = AccumulationSource(path)
+        with caplog.at_level(logging.WARNING):
+            result = adapter.fetch(["A"], as_of=NOW)
+        assert result == {}
+        assert any("malformed" in rec.message.lower() for rec in caplog.records)
+
+    def test_missing_scores_key_returns_empty_and_warns(self, tmp_path, caplog):
+        # Regression for C4: an artifact without a "scores" key would raise
+        # KeyError uncaught. Now handled as a malformed artifact.
+        import logging
+
+        path = tmp_path / "no_scores.json"
+        path.write_text('{"as_of": "2026-04-18T12:00:00+00:00"}')
+        adapter = AccumulationSource(path)
+        with caplog.at_level(logging.WARNING):
+            result = adapter.fetch(["A"], as_of=NOW)
+        assert result == {}
+        assert any("malformed" in rec.message.lower() for rec in caplog.records)
+
+    def test_missing_as_of_key_returns_empty_and_warns(self, tmp_path, caplog):
+        import logging
+
+        path = tmp_path / "no_as_of.json"
+        path.write_text('{"scores": {"A": 1.0}}')
+        adapter = AccumulationSource(path)
+        with caplog.at_level(logging.WARNING):
+            result = adapter.fetch(["A"], as_of=NOW)
+        assert result == {}
+        assert any("malformed" in rec.message.lower() for rec in caplog.records)
+
+    def test_invalid_as_of_format_returns_empty_and_warns(self, tmp_path, caplog):
+        import logging
+
+        path = tmp_path / "bad_date.json"
+        path.write_text('{"as_of": "not-a-date", "scores": {"A": 1.0}}')
+        adapter = AccumulationSource(path)
+        with caplog.at_level(logging.WARNING):
+            result = adapter.fetch(["A"], as_of=NOW)
+        assert result == {}
+        assert any("malformed" in rec.message.lower() for rec in caplog.records)
+
     def test_acceleration_uses_same_previous_path_semantics(self, tmp_path):
         # Confirm accumulation acceleration behaves like v7 (shared impl).
         curr = tmp_path / "curr.json"

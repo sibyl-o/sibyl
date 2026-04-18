@@ -95,9 +95,22 @@ class FileBackedSource:
             )
             return {}
 
-        payload = json.loads(self._predictions_path.read_text())
-        scores_by_ticker: dict[str, float] = payload["scores"]
-        observed_at = datetime.fromisoformat(payload["as_of"])
+        # Any artifact-parsing failure is logged and returns {} so the
+        # weekly run stays alive — a single corrupt source file should
+        # not tear down a multi-source briefing. The composite's
+        # min_sources guard handles the gap.
+        try:
+            payload = json.loads(self._predictions_path.read_text())
+            scores_by_ticker: dict[str, float] = payload["scores"]
+            observed_at = datetime.fromisoformat(payload["as_of"])
+        except (OSError, json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
+            logger.warning(
+                "%s artifact at %s is malformed (%s); source produces no readings",
+                self.name,
+                self._predictions_path,
+                exc,
+            )
+            return {}
 
         if not scores_by_ticker:
             return {}

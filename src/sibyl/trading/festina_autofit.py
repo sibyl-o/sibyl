@@ -125,18 +125,27 @@ class FestinaSourcePerformanceTracker:
             if not period_ics:
                 continue
             mean_ic = statistics.fmean(period_ics)
-            std_ic = statistics.pstdev(period_ics) if len(period_ics) >= 2 else 0.0
-            # IR is mean / std; both floating-point noise (std ~ 1e-16) and
-            # genuinely-zero-variance sources need to map to a bounded value.
-            # Use an epsilon threshold relative to |mean| so IR caps at 100
-            # in the noise-only case, rather than exploding to 1e16.
+            # Sample std (Bessel-corrected: divides by N-1). Population std
+            # `pstdev` biases IR up ~1.41x at N=2 and ~5% at N=10, which would
+            # over-weight low-observation sources in autofit. `stdev` needs
+            # n>=2; fall back to 0 at n=1 (handled by the epsilon branch below).
+            std_ic = statistics.stdev(period_ics) if len(period_ics) >= 2 else 0.0
+            # IR is mean / std. Near-zero variance (either floating-point noise
+            # at ~1e-16 or a genuinely constant IC across periods) used to map
+            # to a hard-coded ir=1.0, which treated a 0.3-IC source and a
+            # 0.001-IC source identically. Fall back to `mean_ic` itself so
+            # relative ranking survives: constant-IC sources rank in proportion
+            # to their mean, clipped to 0 for persistently-wrong sources.
             std_threshold = max(1e-9, abs(mean_ic) * 1e-6)
             if std_ic > std_threshold:
                 ir = mean_ic / std_ic
             else:
-                ir = 0.0 if mean_ic < 0 else 1.0
-            # Cap IR at 0 for negative-mean sources (handled below in autofit,
-            # but also here so callers inspecting stats see the clipped value).
+                # Near-zero variance: IR would divide by ~0. Use mean_ic
+                # as the signal proxy so ordering survives (0.3 beats 0.03).
+                ir = mean_ic
+            # Cap negative IR to 0. Applies to both branches: a
+            # persistently-wrong source should get zero weight, not a
+            # negative weight that flips the signal into a contrarian bet.
             if mean_ic < 0:
                 ir = 0.0
             result[src] = SourceStats(

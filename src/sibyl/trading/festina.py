@@ -41,7 +41,13 @@ VERDICT_TIERS: tuple[str, ...] = ("HOLD", "WATCH", "TRIM", "EXIT")
 
 
 def _require_tz_aware(dt: datetime, name: str) -> None:
-    """Helper: fail-fast on naive datetimes at boundaries."""
+    """Helper: fail-fast on naive datetimes at boundaries.
+
+    Exported at module level (not underscore-prefixed in intent) so the
+    runner and future entry points can reuse it. Keep the underscore
+    as a convention marker that this is a validation guard, not a
+    public API method.
+    """
     if dt.tzinfo is None:
         raise ValueError(f"{name} must be timezone-aware, got naive datetime {dt!r}")
 

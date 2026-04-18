@@ -71,6 +71,17 @@ class TestRecordRun:
             assert row[1] in {"AAPL", "XOM", "MSFT"}
             assert row[2] in {"HOLD", "WATCH", "TRIM", "EXIT"}
 
+    def test_on_conflict_do_nothing_in_sql(self):
+        # Regression for C3: retry on same (run_id, ticker) previously aborted
+        # the executemany batch mid-flight, silently dropping remaining rows.
+        # ON CONFLICT DO NOTHING makes retries fully idempotent.
+        cur = MagicMock()
+        repo = FestinaShadowPortfolio(db=_mock_db_with_cursor(cur))
+        result = _result({"AAPL": (0.5, 0.8, "HOLD")})
+        repo.record_run(run_id=1, result=result)
+        sql = cur.executemany.call_args[0][0]
+        assert "ON CONFLICT (run_id, ticker) DO NOTHING" in sql
+
     def test_empty_scores_returns_zero_no_execute(self):
         cur = MagicMock()
         repo = FestinaShadowPortfolio(db=_mock_db_with_cursor(cur))

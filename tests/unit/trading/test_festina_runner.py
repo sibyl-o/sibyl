@@ -6,6 +6,8 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from sibyl.trading.festina import ConvictionComposite, FestinaConfig
 from sibyl.trading.festina_runner import (
     FestinaRunResult,
@@ -21,6 +23,20 @@ NOW = datetime(2026, 4, 18, 12, 0, 0, tzinfo=UTC)
 
 def _write_artifact(path: Path, scores: dict[str, float]) -> None:
     path.write_text(json.dumps({"as_of": NOW.isoformat(), "scores": scores}))
+
+
+class TestRunPipelineInvariants:
+    def test_naive_as_of_rejected(self):
+        # Regression for I2: a naive as_of used to flow through to
+        # FestinaRunResult.as_of and compare-fail downstream. Validated
+        # fail-fast at run_pipeline entry.
+        with pytest.raises(ValueError, match="as_of.*timezone-aware"):
+            run_pipeline(
+                sources=[],
+                composite=ConvictionComposite(FestinaConfig(min_sources=1)),
+                tickers=["AAPL"],
+                as_of=datetime(2026, 4, 18, 12, 0, 0),  # naive
+            )
 
 
 class TestRunPipeline:

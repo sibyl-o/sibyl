@@ -23,6 +23,7 @@ from sibyl.trading.festina import (
     ConvictionComposite,
     ConvictionScore,
     SignalValue,
+    _require_tz_aware,
     verdict_from_score,
 )
 from sibyl.trading.festina_sources import SignalSource
@@ -72,6 +73,10 @@ def run_pipeline(
     Returns:
         FestinaRunResult with scores, verdicts, and a markdown briefing.
     """
+    # Fail-fast on naive as_of. Without this, a naive datetime would flow
+    # through to FestinaRunResult.as_of and compare-fail against any tz-aware
+    # downstream consumer (repo write, briefing render, UI code).
+    _require_tz_aware(as_of, "as_of")
     signals_by_source: dict[str, dict[str, SignalValue]] = {}
     for source in sources:
         readings = source.fetch(tickers, as_of)

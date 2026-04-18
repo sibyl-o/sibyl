@@ -66,19 +66,70 @@ class TestRankCorrelation:
 
 
 class TestNumericalStability:
-    def test_near_constant_ic_does_not_explode_ir(self):
-        # Regression: with many periods producing exactly the same per-period
-        # IC, floating-point noise in pstdev (~1e-16) used to produce IR ~1e16.
-        # The epsilon threshold keeps IR bounded at the fallback value (1.0).
+    def test_fallback_branch_uses_mean_as_ir(self):
+        # Forces the near-zero-std branch via n_periods=1 (single-period
+        # data -> std_ic=0). Validates that ir == mean_ic in this branch,
+        # not the old hard-coded 1.0. Two sources with different means
+        # should have different IRs, not tie.
+        t = FestinaSourcePerformanceTracker()
+        # Source "strong": single perfect period, mean_ic = 1.0
+        t.add(_obs("strong", "A", 1.0, 10.0, day_offset=0))
+        t.add(_obs("strong", "B", -1.0, -10.0, day_offset=0))
+        # Source "middling": single period with tied magnitudes,
+        # mean_ic ~= 0.7 (imperfect due to rank ties).
+        t.add(_obs("middling", "A", 0.5, 10.0, day_offset=0))
+        t.add(_obs("middling", "B", 0.5, 5.0, day_offset=0))
+        t.add(_obs("middling", "C", -0.5, -10.0, day_offset=0))
+        stats = t.stats()
+        # Both hit the fallback (n_periods == 1 -> std_ic is 0 from line 131).
+        assert stats["strong"].std_ic == 0.0
+        assert stats["middling"].std_ic == 0.0
+        # With fallback = mean_ic, IRs differ and preserve order.
+        assert stats["strong"].ic_ir > stats["middling"].ic_ir
+        # Old behavior (hard-coded ir=1.0) would have tied them at 1.0 each.
+        assert stats["strong"].ic_ir != stats["middling"].ic_ir
+
+    def test_near_constant_ic_preserves_relative_ordering(self):
+        # Regression for C2: near-constant IC used to hard-code ir=1.0, so a
+        # 0.3-mean source and a 0.03-mean source tied in weight. After the
+        # fallback change, ir == max(0, mean_ic), preserving the 10:1 ratio.
         t = FestinaSourcePerformanceTracker()
         for day in range(30):
-            # Three-ticker perfect-aligned period, replicated 30x.
-            t.add(_obs("s", "A", 1.0, 0.10, day_offset=day))
-            t.add(_obs("s", "B", 0.0, 0.0, day_offset=day))
-            t.add(_obs("s", "C", -1.0, -0.10, day_offset=day))
+            # Source "strong": perfect-aligned, mean_ic = 1.0
+            t.add(_obs("strong", "A", 1.0, 0.10, day_offset=day))
+            t.add(_obs("strong", "B", 0.0, 0.0, day_offset=day))
+            t.add(_obs("strong", "C", -1.0, -0.10, day_offset=day))
+            # Source "weak": same alignment but smaller absolute IC via ties.
+            # Using two ticker groups with same value in each group produces
+            # partial-rank correlation < 1.
+            t.add(_obs("weak", "A", 0.5, 0.10, day_offset=day))
+            t.add(_obs("weak", "B", 0.5, 0.0, day_offset=day))
+            t.add(_obs("weak", "C", -0.5, -0.10, day_offset=day))
         stats = t.stats()
-        assert stats["s"].ic_ir == pytest.approx(1.0)
-        assert stats["s"].n_periods == 30
+        assert stats["strong"].mean_ic > stats["weak"].mean_ic
+        # IR now reflects the mean (both near-constant std), preserving order.
+        assert stats["strong"].ic_ir > stats["weak"].ic_ir
+
+    def test_sample_std_vs_population_std(self):
+        # Regression for C1: at small N, sample std (N-1) is the standard
+        # choice for IC IR; using pstdev (N) inflated IR by ~1.41x at N=2.
+        # Check that a two-period source's std is not divided by 2 (population)
+        # but by 1 (sample).
+        t = FestinaSourcePerformanceTracker()
+        # Period 1: IC = 1.0 (perfect)
+        t.add(_obs("s", "A", 1.0, 10.0, day_offset=0))
+        t.add(_obs("s", "B", -1.0, -10.0, day_offset=0))
+        # Period 2: IC = -1.0 (anti-perfect)
+        t.add(_obs("s", "A", 1.0, -10.0, day_offset=7))
+        t.add(_obs("s", "B", -1.0, 10.0, day_offset=7))
+        stats = t.stats()
+        # Sample std of [1.0, -1.0] with mean 0 is sqrt((1 - 0)^2 + (-1 - 0)^2) / (2-1) = sqrt(2)
+        # Population std would be sqrt(2/2) = 1.0 (smaller by sqrt(2)).
+        # Mean is 0, so ir hits the epsilon branch -> max(0, 0) = 0.
+        assert stats["s"].mean_ic == pytest.approx(0.0, abs=1e-9)
+        # With sample std: std_ic = sqrt(2). Verify via direct attribute.
+        import math
+        assert stats["s"].std_ic == pytest.approx(math.sqrt(2), abs=1e-9)
 
 
 class TestTrackerBasics:

@@ -35,11 +35,14 @@ class FestinaShadowPortfolio:
         return self._db
 
     def record_run(self, run_id: int, result: FestinaRunResult) -> int:
-        """Insert one position row per scored ticker. Returns row count.
+        """Insert one position row per scored ticker. Returns attempted row count.
 
-        Idempotent per (run_id, ticker) via the primary key — callers
-        that retry the same run_id get a clear integrity error instead
-        of silently doubled rows.
+        Truly idempotent per (run_id, ticker): a retry after a partial
+        success inserts only the missing rows thanks to
+        `ON CONFLICT DO NOTHING`. Without this, executemany's first
+        conflicting row aborts the batch and drops everything after it.
+        Return value is the number of rows *attempted* (len(result.scores));
+        use `get_positions(run_id)` to observe the authoritative count.
         """
         if not result.scores:
             return 0
@@ -60,6 +63,7 @@ class FestinaShadowPortfolio:
                     INSERT INTO festina_shadow_positions
                         (run_id, ticker, verdict, composite, acceleration)
                     VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (run_id, ticker) DO NOTHING
                     """,
                     rows,
                 )
