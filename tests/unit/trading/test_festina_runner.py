@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from sibyl.domains.equities.festina import AccumulationSource, EquitiesV7Source
 from sibyl.trading.festina import ConvictionComposite, FestinaConfig
 from sibyl.trading.festina_runner import (
     FestinaRunResult,
@@ -15,8 +16,6 @@ from sibyl.trading.festina_runner import (
     render_briefing_md,
     run_pipeline,
 )
-from sibyl.trading.festina_sources.accumulation_source import AccumulationSource
-from sibyl.trading.festina_sources.equities_v7_source import EquitiesV7Source
 
 NOW = datetime(2026, 4, 18, 12, 0, 0, tzinfo=UTC)
 

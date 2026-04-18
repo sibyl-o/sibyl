@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from sibyl.domains.equities.festina import EquitiesV7Source
 from sibyl.trading.festina_sources import SignalSource
-from sibyl.trading.festina_sources.equities_v7_source import EquitiesV7Source
 
 NOW = datetime(2026, 4, 18, 12, 0, 0, tzinfo=UTC)
 
