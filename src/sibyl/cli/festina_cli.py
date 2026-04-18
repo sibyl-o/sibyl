@@ -52,14 +52,81 @@ festina_app = typer.Typer(
 
 
 @festina_app.command()
-def weights() -> None:
-    """Show the configured Festina signal weights (post-normalization)."""
+def weights(
+    autofit_observations: Path | None = typer.Option(
+        None,
+        "--autofit",
+        help=(
+            "JSONL file of historical observations (source, ticker, observed_at, "
+            "magnitude, realized_target). Computes empirical-IC-weighted refit "
+            "alongside the configured priors for side-by-side comparison."
+        ),
+    ),
+    min_periods: int = typer.Option(
+        52,
+        "--min-periods",
+        help="Observation-period count at which measured IR fully replaces prior.",
+    ),
+) -> None:
+    """Show the configured Festina signal weights (post-normalization).
+
+    With --autofit, also prints the empirical-IC-weighted refit so you can
+    compare priors vs what the data supports. See
+    docs/festina/weight-tuning-methodology.md for the methodology.
+    """
     composite = ConvictionComposite()
     table = Table(title="Festina signal weights")
     table.add_column("source", style="cyan")
-    table.add_column("weight", justify="right")
+    table.add_column("prior", justify="right")
+    if autofit_observations:
+        table.add_column("autofit", justify="right")
+        table.add_column("n_periods", justify="right")
+
+    autofit: dict[str, float] = {}
+    stats_by_source: dict = {}
+    if autofit_observations:
+        import json
+
+        from sibyl.trading.festina import DEFAULT_WEIGHTS
+        from sibyl.trading.festina_autofit import (
+            FestinaSourcePerformanceTracker,
+            SourceObservation,
+        )
+        from sibyl.trading.festina_autofit import (
+            autofit_weights as _autofit_weights,
+        )
+
+        tracker = FestinaSourcePerformanceTracker()
+        n_loaded = 0
+        for line in autofit_observations.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            row = json.loads(line)
+            tracker.add(
+                SourceObservation(
+                    source=row["source"],
+                    ticker=row["ticker"],
+                    observed_at=datetime.fromisoformat(row["observed_at"]),
+                    magnitude=float(row["magnitude"]),
+                    realized_target=float(row["realized_target"]),
+                )
+            )
+            n_loaded += 1
+        stats_by_source = tracker.stats()
+        autofit = _autofit_weights(stats_by_source, prior=DEFAULT_WEIGHTS, min_periods=min_periods)
+        console.print(
+            f"[dim]Loaded {n_loaded} observations across {len(stats_by_source)} sources[/]"
+        )
+
     for source, weight in sorted(composite.weights.items(), key=lambda kv: -kv[1]):
-        table.add_row(source, f"{weight:.4f}")
+        if autofit_observations:
+            s = stats_by_source.get(source)
+            n_periods = str(s.n_periods) if s else "0"
+            refit = f"{autofit.get(source, 0.0):.4f}" if autofit else "-"
+            table.add_row(source, f"{weight:.4f}", refit, n_periods)
+        else:
+            table.add_row(source, f"{weight:.4f}")
     console.print(table)
     console.print(
         f"[dim]min_sources={composite.config.min_sources}  "
