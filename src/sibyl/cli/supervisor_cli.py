@@ -45,7 +45,14 @@ def watch_impl(dry_run: bool) -> None:
     config = _load_supervisor_config()
     if dry_run:
         config.dry_run = True
-    watcher = SupervisorWatcher(config=config)
+
+    # Opportunistic Festina staleness probe: construct one if the
+    # supervisor package imports cleanly. Absence (dry runs, test envs,
+    # pre-migration deployments) surfaces as festina.enabled=False in
+    # the summary rather than a hard failure.
+    festina_probe = _try_construct_festina_probe()
+
+    watcher = SupervisorWatcher(config=config, festina_probe=festina_probe)
     summary = watcher.run_cycle()
 
     console.print(f"\n[bold]Supervisor Watch[/] @ {summary['timestamp']}")
@@ -55,6 +62,15 @@ def watch_impl(dry_run: bool) -> None:
     if summary["emergencies"]:
         console.print(f"  [red]Emergencies: {', '.join(summary['emergencies'])}[/]")
     console.print(f"  Pending refits: {summary['pending_refits']}")
+
+    festina = summary.get("festina", {})
+    if festina.get("enabled"):
+        if festina.get("probe_error"):
+            console.print(f"  [yellow]Festina probe error:[/] {festina['message']}")
+        elif festina.get("is_stale"):
+            console.print(f"  [red]Festina staleness:[/] {festina['message']}")
+        else:
+            console.print(f"  [green]Festina:[/] {festina['message']}")
 
     metrics = summary.get("domain_metrics", {})
     if metrics:
@@ -73,6 +89,21 @@ def watch_impl(dry_run: bool) -> None:
                 f"{m['win_rate']:.1%}" if m["trade_count"] > 0 else "N/A",
             )
         console.print(table)
+
+
+def _try_construct_festina_probe():
+    """Best-effort FestinaStalenessCheck construction.
+
+    Mirrors the festina_cli._try_construct_event_bus pattern: return None
+    if construction fails so the watcher surfaces `festina.enabled=False`
+    rather than crashing on deployments without the festina_runs table.
+    """
+    try:
+        from sibyl.supervisor.festina_check import FestinaStalenessCheck
+
+        return FestinaStalenessCheck()
+    except Exception:  # noqa: BLE001 — opportunistic; silent fall-through
+        return None
 
 
 def supervisor_status_impl() -> None:

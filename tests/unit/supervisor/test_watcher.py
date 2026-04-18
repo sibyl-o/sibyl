@@ -221,3 +221,73 @@ class TestSupervisorWatcher:
         assert trigger_file.exists()
         data = json.loads(trigger_file.read_text())
         assert data["domain"] == "nhl"
+
+
+class TestFestinaStalenessIntegration:
+    def _make_watcher(self, tmp_path, probe=None):
+        state_path = tmp_path / "state.json"
+        log_path = tmp_path / "log.jsonl"
+        config = SupervisorConfig(
+            state_path=str(state_path), log_path=str(log_path), dry_run=True
+        )
+        return SupervisorWatcher(
+            config=config, data_dir=str(tmp_path), festina_probe=probe
+        )
+
+    def test_no_probe_means_enabled_false_in_summary(self, tmp_path):
+        watcher = self._make_watcher(tmp_path)
+        summary = watcher.run_cycle()
+        assert "festina" in summary
+        assert summary["festina"] == {"enabled": False}
+
+    def test_fresh_probe_surfaces_is_stale_false(self, tmp_path):
+        from unittest.mock import MagicMock
+
+        probe = MagicMock()
+        probe.check.return_value = MagicMock(
+            is_stale=False, probe_error=False, message="fresh"
+        )
+        watcher = self._make_watcher(tmp_path, probe=probe)
+        summary = watcher.run_cycle()
+        assert summary["festina"]["enabled"] is True
+        assert summary["festina"]["is_stale"] is False
+        assert summary["festina"]["probe_error"] is False
+
+    def test_stale_probe_surfaces_in_summary(self, tmp_path, caplog):
+        import logging
+        from unittest.mock import MagicMock
+
+        probe = MagicMock()
+        probe.check.return_value = MagicMock(
+            is_stale=True, probe_error=False, message="weekly cadence broken"
+        )
+        watcher = self._make_watcher(tmp_path, probe=probe)
+        with caplog.at_level(logging.WARNING, logger="sibyl.supervisor.watcher"):
+            summary = watcher.run_cycle()
+        assert summary["festina"]["is_stale"] is True
+        assert any("stale" in rec.message.lower() for rec in caplog.records)
+
+    def test_probe_error_prevails_over_is_stale(self, tmp_path):
+        from unittest.mock import MagicMock
+
+        probe = MagicMock()
+        probe.check.return_value = MagicMock(
+            is_stale=True, probe_error=True, message="probe failed: pg down"
+        )
+        watcher = self._make_watcher(tmp_path, probe=probe)
+        summary = watcher.run_cycle()
+        # probe_error wins — staleness is UNKNOWN under DB error.
+        assert summary["festina"]["probe_error"] is True
+        assert summary["festina"]["is_stale"] is False
+
+    def test_probe_raising_does_not_break_watcher(self, tmp_path):
+        from unittest.mock import MagicMock
+
+        probe = MagicMock()
+        probe.check.side_effect = RuntimeError("probe internals broken")
+        watcher = self._make_watcher(tmp_path, probe=probe)
+        summary = watcher.run_cycle()
+        # Watcher still succeeds; Festina section records the probe error.
+        assert summary["festina"]["probe_error"] is True
+        assert "probe internals broken" in summary["festina"]["message"]
+        assert "domains_scanned" in summary

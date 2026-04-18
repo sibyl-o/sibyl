@@ -203,12 +203,19 @@ class SupervisorWatcher:
         self,
         config: SupervisorConfig | None = None,
         data_dir: str | Path = "data",
+        festina_probe: Any | None = None,
     ) -> None:
         self._config = config or SupervisorConfig()
         self._data_dir = Path(data_dir)
         self._triggers_dir = self._data_dir / "refit_triggers"
         self._intervention_tracker = InterventionTracker()
         self._last_replayed_offset: int = self._load_replay_offset()
+        # festina_probe is duck-typed (any object with .check() -> report).
+        # Default None means "skip" — matches WatcherRunner's contract so
+        # tests and non-Festina supervisor deployments don't have to mock
+        # the DB-dependent probe. ADR-002 discipline pattern #1 surfaces
+        # via the `festina` keys in the run_cycle() summary when injected.
+        self._festina_probe = festina_probe
 
     def run_cycle(self) -> dict[str, Any]:
         """Execute one watcher scan cycle.
@@ -302,6 +309,8 @@ class SupervisorWatcher:
         for domain, trigger in triggers.items():
             trigger.save(self._triggers_dir / f"{domain}.json")
 
+        festina_report = self._probe_festina_staleness()
+
         # Append to log
         summary = {
             "timestamp": datetime.now(UTC).isoformat(),
@@ -319,10 +328,49 @@ class SupervisorWatcher:
                 }
                 for d, m in domain_metrics.items()
             },
+            "festina": festina_report,
         }
         self._append_log(summary)
 
         return summary
+
+    def _probe_festina_staleness(self) -> dict[str, Any]:
+        """Call the injected FestinaStalenessCheck and return a summary dict.
+
+        Returns an empty-enabled=False dict when no probe is injected, so
+        downstream log readers can distinguish "Festina monitoring is off"
+        from "Festina is fresh" without scanning for missing keys.
+        """
+        if self._festina_probe is None:
+            return {"enabled": False}
+        try:
+            report = self._festina_probe.check()
+        except Exception as exc:  # noqa: BLE001 — probe must not poison watcher
+            logger.warning("Festina staleness probe raised: %s", exc)
+            return {
+                "enabled": True,
+                "is_stale": False,
+                "probe_error": True,
+                "message": f"probe raised: {exc}",
+            }
+        # probe_error takes precedence (staleness unknown under DB error);
+        # matches the mutual-exclusion semantic from the WatcherRunner wire.
+        if report.probe_error:
+            logger.warning("Festina probe error: %s", report.message)
+            return {
+                "enabled": True,
+                "is_stale": False,
+                "probe_error": True,
+                "message": report.message,
+            }
+        if report.is_stale:
+            logger.warning("Festina weekly cadence stale: %s", report.message)
+        return {
+            "enabled": True,
+            "is_stale": report.is_stale,
+            "probe_error": False,
+            "message": report.message,
+        }
 
     def _handle_emergency(
         self,
