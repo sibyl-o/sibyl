@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from sibyl.architect.config import ArchitectConfig
 from sibyl.constants import IPC_BASE_DIR
 from sibyl.llm_budget import LLMBudgetConfig
+from sibyl.trading.festina import FestinaConfig
 
 logger = logging.getLogger(__name__)
 
@@ -741,6 +742,7 @@ class SibylConfig:
     supervisor: dict = field(default_factory=dict)  # Loaded via configs/supervisor.toml
     architect: ArchitectConfig = field(default_factory=ArchitectConfig)
     event_bus: EventBusConfig = field(default_factory=EventBusConfig)
+    festina: FestinaConfig = field(default_factory=FestinaConfig)
     paper_mode: bool = True  # Default to paper trading (safe)
 
     # Hot-reload tracking (not part of TOML — runtime-only)

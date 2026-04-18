@@ -70,6 +70,7 @@ from sibyl.config.schema import (
     TraderConfig,
 )
 from sibyl.llm_budget import LLMBudgetConfig
+from sibyl.trading.festina import FestinaConfig
 
 logger = logging.getLogger(__name__)
 
@@ -308,6 +309,7 @@ def _build_config(raw: dict[str, Any], *, strict: bool = False) -> SibylConfig:
     character_regime = _build_dataclass(
         CharacterRegimeConfig, raw.get("character_regime", {}), strict=strict
     )
+    festina = _build_dataclass(FestinaConfig, raw.get("festina", {}), strict=strict)
 
     # Strategies
     strat_raw = raw.get("strategy", {})
@@ -383,6 +385,7 @@ def _build_config(raw: dict[str, Any], *, strict: bool = False) -> SibylConfig:
         serving=serving,
         device=device,
         character_regime=character_regime,
+        festina=festina,
         paper_mode=raw.get("paper_mode", True),
     )
 

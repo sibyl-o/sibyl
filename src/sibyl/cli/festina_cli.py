@@ -154,10 +154,16 @@ def run(
     accumulation_previous: Path | None = typer.Option(
         None, "--accumulation-previous", help="Previous-run accumulation artifact."
     ),
-    min_sources: int = typer.Option(
-        1,
+    min_sources: int | None = typer.Option(
+        None,
         "--min-sources",
-        help="Override composite.min_sources (default 1 so the MVP runs with partial coverage).",
+        help="Override composite.min_sources (defaults to config value, or 1 for MVP).",
+    ),
+    config_path: str | None = typer.Option(
+        None,
+        "--config",
+        "-c",
+        help="Sibyl TOML config file (reads [festina] section for weights + halflife).",
     ),
     persist: bool = typer.Option(
         True,
@@ -172,6 +178,13 @@ def run(
     supported today — equities_v7 and accumulation). Renders the briefing to
     the terminal and, unless --no-persist is given, writes the run to the
     festina_runs table.
+
+    Composite configuration:
+        - --config reads [festina] from the Sibyl TOML config (weights,
+          missing_source_policy, decay_halflife_days, min_sources).
+        - --min-sources overrides config.min_sources.
+        - Without --config, defaults to DEFAULT_WEIGHTS with min_sources=1
+          so the MVP runs with partial source coverage.
     """
     # Assemble the SignalSource list from the provided artifact paths.
     sources: list[SignalSource] = []
@@ -206,14 +219,21 @@ def run(
         console.print(f"[red]Empty ticker universe in {tickers_file}.[/]")
         raise typer.Exit(code=2)
 
-    # Configure composite. min_sources override keeps the MVP usable with
-    # thin coverage (e.g. just Equities v7 until more adapters land).
-    base_config = FestinaConfig()
+    # Configure composite. TOML --config seeds the FestinaConfig; --min-sources
+    # overrides on top of whatever the config (or defaults) provide.
+    if config_path:
+        from sibyl.config.loader import load_config
+
+        sibyl_cfg = load_config(config_path)
+        base = sibyl_cfg.festina
+    else:
+        base = FestinaConfig()
+    effective_min = min_sources if min_sources is not None else max(1, base.min_sources)
     config = FestinaConfig(
-        weights=dict(base_config.weights),
-        missing_source_policy=base_config.missing_source_policy,
-        min_sources=min_sources,
-        decay_halflife_days=base_config.decay_halflife_days,
+        weights=dict(base.weights),
+        missing_source_policy=base.missing_source_policy,
+        min_sources=effective_min,
+        decay_halflife_days=base.decay_halflife_days,
     )
     composite = ConvictionComposite(config)
 
