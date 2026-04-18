@@ -1,0 +1,20 @@
+[Unit]
+Description=Sibyl Festina weekly cadence (Tuesdays, ADR-002)
+
+[Timer]
+# OnCalendar resolves in the system's configured timezone
+# (/etc/localtime). Default Linux is UTC. To fire at 09:00 local
+# Central Time regardless of DST, set the server timezone explicitly:
+#     sudo timedatectl set-timezone America/Chicago
+# The `TZ` line below is a systemd timer option (v242+) that overrides
+# the system TZ for this timer only, avoiding the need to retune the
+# whole server.
+OnCalendar=Tue 09:00
+Timezone=America/Chicago
+Persistent=true
+# Small randomized delay (0-5 min) so parallel Sibyl-instance deploys
+# don't all hit the DB at exactly 09:00.
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

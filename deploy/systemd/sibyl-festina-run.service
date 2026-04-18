@@ -1,0 +1,39 @@
+[Unit]
+Description=Sibyl Festina weekly conviction-composite run (ADR-002)
+After=network-online.target
+Wants=network-online.target
+# Festina consumes artifacts written by upstream scoring jobs; if any
+# of those ship with their own systemd services (e.g., sibyl-score-equities-v7),
+# add them to After= so this unit fires after the latest artifacts land.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+
+# Canonical paths for the weekly run. Artifacts are expected to be
+# pre-staged by upstream scoring jobs; Festina does not block on their
+# freshness — the decay scalar in each adapter handles staleness.
+#
+# Add --insider-predictions, --dark-pool-predictions,
+# --options-flow-predictions paths once those scoring jobs ship.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl festina run \
+    --tickers-file /home/sibyl/sibyl/configs/festina_universe.txt \
+    --equities-v7-predictions /home/sibyl/sibyl/data/festina/equities_v7.json \
+    --equities-v7-previous /home/sibyl/sibyl/data/festina/equities_v7.prev.json \
+    --accumulation-predictions /home/sibyl/sibyl/data/festina/accumulation.json \
+    --accumulation-previous /home/sibyl/sibyl/data/festina/accumulation.prev.json \
+    --config /etc/sibyl/sibyl.toml \
+    --notes "weekly-systemd"
+
+TimeoutStartSec=600
+MemoryMax=2G
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl /home/sibyl/sibyl/models
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-run
