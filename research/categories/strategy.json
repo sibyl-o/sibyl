@@ -354,5 +354,58 @@
     "implemented_at": "2026-03-14T22:20:50.188119+00:00",
     "implemented_in_session": "Wave9",
     "benchmark": null
+  },
+  "festina-operating-mode-adr-002": {
+    "title": "Festina Operating Mode \u2014 Disciplined Weekly Equity Workflow (ADR-002)",
+    "category": "strategy",
+    "status": "implemented",
+    "priority": "P1",
+    "effort": "high",
+    "ev_impact": "high",
+    "papers": [
+      "Festina-Lente (github.com/jixo434/Festina-Lente) \u2014 sibling system, cleanroom patterns adopted",
+      "ADR-002 (docs/adr/002-festina-operating-discipline.md)"
+    ],
+    "code_targets": [
+      "trading/festina.py",
+      "trading/festina_runner.py",
+      "trading/festina_repo.py",
+      "trading/festina_shadow.py",
+      "trading/festina_gate.py",
+      "trading/festina_autofit.py",
+      "trading/festina_sources/_file_backed.py",
+      "domains/equities/festina/",
+      "cli/festina_cli.py",
+      "supervisor/festina_check.py",
+      "execution/live_trader.py (ADR-002 venue policy)",
+      "migrations/versions/004_festina_runs.py",
+      "migrations/versions/005_festina_shadow.py",
+      "deploy/systemd/sibyl-festina-run.service",
+      "deploy/systemd/sibyl-festina-run.timer"
+    ],
+    "depends_on": [],
+    "blocks": [],
+    "new_deps": [],
+    "domains": [
+      "equities"
+    ],
+    "notes_file": "docs/festina/weight-tuning-methodology.md",
+    "proposed_at": "2026-04-18T22:13:09.170333+00:00",
+    "evaluated_at": "2026-04-18T22:13:09.170333+00:00",
+    "implemented_at": "2026-04-18T22:13:09.170333+00:00",
+    "implemented_in_session": "2026-04-18",
+    "benchmark": {
+      "summary": "ADR-002 pivots Sibyl from a domain-agnostic prediction-market system to Equities v7 + Festina-Lente-discipline workflow. Retires production options + prediction-market trading (retail microstructure 50-300bp round-trip dominates any pricing edge). Adopts seven discipline patterns cleanroom: weekly Tuesday cadence, conviction composite over 7 weighted signal sources each carrying magnitude+decay+acceleration, mechanical shadow portfolio, interactive HOLD/WATCH/TRIM/EXIT gate, run-stored pattern, formal ADR log, rate-of-change as first-class thesis. Multi-model consultation (Gemini 2.5 Pro + GPT-5-mini + local Qwen3-Thinking) confirmed the pivot unanimously. Revisit trigger: Equities v7 rolling Rank IC < 0.08 for two consecutive quarters, or retail options microstructure changes materially.",
+      "key_metrics": {
+        "equities_v7_rank_ic": 0.139,
+        "equities_v7_ic_ir": 1.056,
+        "equities_v7_hit_rate": 0.899,
+        "universe_size": 460,
+        "horizon_days": 252,
+        "n_signal_sources": 7,
+        "weekly_cadence": "Tuesdays",
+        "staleness_alert_threshold_days": 10
+      }
+    }
   }
 }
