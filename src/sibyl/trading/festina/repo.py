@@ -234,6 +234,55 @@ class FestinaRunRepository:
                 rows = cur.fetchall()
         return [_row_to_dict(r) for r in rows]
 
+    def upsert_composite_stats(self, rows: list[dict[str, Any]]) -> int:
+        """Insert (run_id, horizon_days, benchmark) → IC stats rows.
+
+        Idempotent on the composite-PK via ON CONFLICT DO UPDATE so a
+        rerun under the same parameters refreshes the stats instead of
+        failing. Returns the number of rows persisted.
+
+        Each input dict must carry: run_id, run_at, horizon_days,
+        benchmark, n_tickers, rank_ic (or None), mean_composite,
+        mean_excess, hit_rate (or None).
+        """
+        if not rows:
+            return 0
+        bound = [
+            (
+                r["run_id"],
+                r["run_at"],
+                r["horizon_days"],
+                r["benchmark"],
+                r["n_tickers"],
+                r["rank_ic"],
+                r["mean_composite"],
+                r["mean_excess"],
+                r["hit_rate"],
+            )
+            for r in rows
+        ]
+        with self.db.transaction() as conn:
+            with conn.cursor() as cur:
+                execute_values(
+                    cur,
+                    """
+                    INSERT INTO festina_composite_stats
+                        (run_id, run_at, horizon_days, benchmark, n_tickers,
+                         rank_ic, mean_composite, mean_excess, hit_rate)
+                    VALUES %s
+                    ON CONFLICT (run_id, horizon_days, benchmark) DO UPDATE SET
+                        run_at = EXCLUDED.run_at,
+                        n_tickers = EXCLUDED.n_tickers,
+                        rank_ic = EXCLUDED.rank_ic,
+                        mean_composite = EXCLUDED.mean_composite,
+                        mean_excess = EXCLUDED.mean_excess,
+                        hit_rate = EXCLUDED.hit_rate,
+                        recorded_at = now()
+                    """,
+                    bound,
+                )
+        return len(bound)
+
     def set_operator_override(self, run_id: int, overrides: dict[str, str]) -> None:
         """Attach operator HOLD/WATCH/TRIM/EXIT overrides to a run.
 

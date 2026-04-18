@@ -263,6 +263,115 @@ def _parse_iso(value: str, flag: str) -> datetime:
     return dt
 
 
+@festina_app.command("backtest-composite")
+def backtest_composite(
+    start: str = typer.Option(..., "--start", help="Window start (ISO date or datetime)."),
+    end: str = typer.Option(..., "--end", help="Window end (ISO date or datetime)."),
+    horizon_days: int = typer.Option(90, "--horizon-days", help="Forward-return horizon in days."),
+    benchmark: str = typer.Option("SPY", "--benchmark", help="Excess-return reference ticker."),
+    max_slippage_days: int = typer.Option(
+        5, "--max-slippage-days", help="Trading-day snap tolerance for forward-return lookup."
+    ),
+    data_dir: str = typer.Option("data/equities", "--data", help="EquityDataStore base directory."),
+    persist: bool = typer.Option(
+        False, "--persist", help="Upsert per-run rows into festina_composite_stats."
+    ),
+) -> None:
+    """Composite-level Rank IC backtest over historical festina_runs.
+
+    For each run in the window, joins composite scores to T+horizon
+    excess returns vs the benchmark and reports per-run cohort metrics
+    plus an aggregate summary (mean IC, IC IR, hit rate). With
+    --persist, also upserts per-run rows into festina_composite_stats.
+    """
+    start_dt = _parse_iso(start, "start")
+    end_dt = _parse_iso(end, "end")
+    if end_dt <= start_dt:
+        console.print(f"[red]end must be > start, got {start_dt} .. {end_dt}[/]")
+        raise typer.Exit(code=2)
+
+    from sibyl.backtesting.festina_ic_backtest import aggregate, composite_rank_ic
+    from sibyl.domains.equities.data.store import EquityDataStore
+    from sibyl.trading.festina.repo import FestinaRunRepository
+
+    console.print(
+        f"[bold]Festina composite IC backtest[/] — {start_dt.date()} .. {end_dt.date()}  "
+        f"(horizon={horizon_days}d, benchmark={benchmark})"
+    )
+
+    repo = FestinaRunRepository()
+    try:
+        runs = repo.iter_runs_in_window(start_dt, end_dt)
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
+        console.print(f"[red]festina_runs query failed:[/] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if not runs:
+        console.print("[yellow]No festina_runs rows in window[/]")
+        raise typer.Exit(code=1)
+
+    store = EquityDataStore(base_dir=data_dir)
+    rows = list(
+        composite_rank_ic(
+            runs,
+            store,
+            horizon_days=horizon_days,
+            benchmark=benchmark,
+            max_slippage_days=max_slippage_days,
+        )
+    )
+
+    table = Table(title="Per-run composite Rank IC")
+    table.add_column("run_id", justify="right")
+    table.add_column("run_at")
+    table.add_column("n", justify="right")
+    table.add_column("rank_ic", justify="right")
+    table.add_column("hit_rate", justify="right")
+    for row in rows:
+        ic = "—" if row.rank_ic is None else f"{row.rank_ic:+.3f}"
+        hit = "—" if row.hit_rate is None else f"{row.hit_rate:.2f}"
+        table.add_row(
+            str(row.run_id),
+            row.run_at.date().isoformat(),
+            str(row.n_tickers),
+            ic,
+            hit,
+        )
+    console.print(table)
+
+    summary = aggregate(rows)
+    mean_ic = "—" if summary.mean_ic is None else f"{summary.mean_ic:+.4f}"
+    ic_ir = "—" if summary.ic_ir is None else f"{summary.ic_ir:+.3f}"
+    hit = "—" if summary.mean_hit_rate is None else f"{summary.mean_hit_rate:.2f}"
+    console.print(
+        f"[bold green]Summary[/]  n_runs={summary.n_runs}  "
+        f"mean_ic={mean_ic}  ic_ir={ic_ir}  mean_hit={hit}  "
+        f"total_obs={summary.total_observations}"
+    )
+
+    if persist:
+        payload = [
+            {
+                "run_id": r.run_id,
+                "run_at": r.run_at,
+                "horizon_days": r.horizon_days,
+                "benchmark": r.benchmark,
+                "n_tickers": r.n_tickers,
+                "rank_ic": r.rank_ic,
+                "mean_composite": r.mean_composite,
+                "mean_excess": r.mean_excess,
+                "hit_rate": r.hit_rate,
+            }
+            for r in rows
+        ]
+        try:
+            n = repo.upsert_composite_stats(payload)
+        except Exception as exc:  # noqa: BLE001 — CLI boundary
+            console.print(f"[red]festina_composite_stats upsert failed:[/] {exc}")
+            raise typer.Exit(code=1) from exc
+        console.print(f"[green]Persisted {n} rows into festina_composite_stats[/]")
+
+
 @festina_app.command()
 def demo(
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show per-source contributions"),

@@ -436,3 +436,163 @@ class TestBackfillAutofitCommand:
         assert "runs_read=1" in result.output
         # Dry-run must not write the output file.
         assert not out_path.exists()
+
+
+class TestBacktestCompositeCommand:
+    def test_no_runs_in_window_exits_1(self):
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.iter_runs_in_window.return_value = []
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "backtest-composite",
+                    "--start",
+                    "2026-01-01",
+                    "--end",
+                    "2026-04-18",
+                ],
+            )
+        assert result.exit_code == 1
+        assert "No festina_runs rows" in result.output
+
+    def test_invalid_date_range_exits_2(self):
+        runner = CliRunner()
+        result = runner.invoke(
+            festina_app,
+            [
+                "backtest-composite",
+                "--start",
+                "2026-04-18",
+                "--end",
+                "2026-01-01",  # before start
+            ],
+        )
+        assert result.exit_code == 2
+        assert "end must be > start" in result.output
+
+    def test_repo_failure_exits_1(self):
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.iter_runs_in_window.side_effect = RuntimeError("pg down")
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "backtest-composite",
+                    "--start",
+                    "2026-01-01",
+                    "--end",
+                    "2026-04-18",
+                ],
+            )
+        assert result.exit_code == 1
+        assert "festina_runs query failed" in result.output
+
+    def test_end_to_end_with_synthetic_store(self):
+        # Two-ticker run with aligned signal/return → IC should be +1, hit 1.0.
+        from datetime import UTC, datetime, timedelta
+
+        import pandas as pd
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        run_at = datetime(2026, 2, 1, tzinfo=UTC)
+        fake_repo.iter_runs_in_window.return_value = [
+            {
+                "run_id": 7,
+                "run_at": run_at,
+                "scores": {
+                    "AAPL": {"composite": 0.8, "by_source": {}},
+                    "XOM": {"composite": -0.5, "by_source": {}},
+                },
+                "config_hash": "abc",
+            }
+        ]
+
+        n_days = 200
+        dates = [run_at + timedelta(days=i) for i in range(n_days)]
+
+        def _load(ticker: str):
+            if ticker == "AAPL":
+                # Rising path: aligned with positive signal
+                closes = [100.0 + i * 0.10 for i in range(n_days)]
+            elif ticker == "XOM":
+                # Falling path: aligned with negative signal
+                closes = [100.0 - i * 0.10 for i in range(n_days)]
+            else:  # SPY benchmark
+                closes = [400.0] * n_days
+            return pd.DataFrame({"date": dates, "close": closes})
+
+        fake_store = MagicMock()
+        fake_store.load_prices.side_effect = _load
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", return_value=fake_store),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "backtest-composite",
+                    "--start",
+                    "2026-01-01",
+                    "--end",
+                    "2026-04-18",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        assert "+1.000" in result.output  # rank_ic
+        assert "n_runs=1" in result.output
+        # Persistence not requested → no upsert mention
+        assert "Persisted" not in result.output
+
+    def test_persist_flag_calls_upsert(self):
+        from datetime import UTC, datetime, timedelta
+
+        import pandas as pd
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        run_at = datetime(2026, 2, 1, tzinfo=UTC)
+        fake_repo.iter_runs_in_window.return_value = [
+            {
+                "run_id": 7,
+                "run_at": run_at,
+                "scores": {
+                    "AAPL": {"composite": 0.8, "by_source": {}},
+                    "XOM": {"composite": -0.5, "by_source": {}},
+                },
+                "config_hash": "abc",
+            }
+        ]
+        fake_repo.upsert_composite_stats.return_value = 1
+
+        n_days = 200
+        dates = [run_at + timedelta(days=i) for i in range(n_days)]
+        fake_store = MagicMock()
+        fake_store.load_prices.side_effect = lambda t: pd.DataFrame(
+            {"date": dates, "close": [100.0] * n_days}
+        )
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", return_value=fake_store),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "backtest-composite",
+                    "--start",
+                    "2026-01-01",
+                    "--end",
+                    "2026-04-18",
+                    "--persist",
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        fake_repo.upsert_composite_stats.assert_called_once()
+        assert "Persisted" in result.output

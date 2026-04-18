@@ -6,12 +6,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from sibyl.trading.festina._stats import (
+    average_ranks as _average_ranks,
+    rank_correlation as _rank_correlation,
+)
 from sibyl.trading.festina.autofit import (
     FestinaSourcePerformanceTracker,
     SourceObservation,
     SourceStats,
-    _average_ranks,
-    _rank_correlation,
     autofit_weights,
 )
 
