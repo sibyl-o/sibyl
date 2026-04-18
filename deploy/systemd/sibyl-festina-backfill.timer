@@ -1,0 +1,20 @@
+[Unit]
+Description=Sibyl Festina autofit backfill (Tuesdays 02:00 ET, ahead of festina-run)
+
+[Timer]
+# Tue 02:00 Central — 7 hours before sibyl-festina-run.timer fires at
+# 09:00. The backfill walks every prior festina_runs row, joins to
+# forward-90d returns, persists per-source autofit stats. The main
+# weekly run at 09:00 then has fresh data to consult.
+#
+# 18-month window × ~250 trading days × ~30 tickers × ~7 sources ≈
+# 2.6M observations. Walks complete in <5 minutes on a warm parquet
+# cache; 30 minutes is the worst-case cold-start budget (TimeoutStartSec
+# in the .service is 1800s).
+OnCalendar=Tue 02:00
+Timezone=America/Chicago
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

@@ -78,7 +78,7 @@ All bootstraps:
 
 ## Systemd Units
 
-37 units (27 services + 10 timers) across 7 categories:
+45 units (33 services + 12 timers) across 8 categories:
 
 | Unit | Type | Schedule | Purpose |
 |------|------|----------|---------|
@@ -128,6 +128,11 @@ All bootstraps:
 | `sibyl-equities-rebalance.timer` | timer | monthly | Rebalance trigger |
 | `sibyl-equities-snapshot.service` | oneshot | timer-triggered | Equities portfolio snapshot |
 | `sibyl-equities-snapshot.timer` | timer | periodic | Snapshot schedule |
+| **Festina (ADR-002)** | | | |
+| `sibyl-festina-run.service` | oneshot | timer-triggered | Weekly conviction-composite run + shadow portfolio |
+| `sibyl-festina-run.timer` | timer | `Tue 09:00 ET` | Weekly Festina cadence |
+| `sibyl-festina-backfill.service` | oneshot | timer-triggered | 18-month autofit backfill + persist source-stats |
+| `sibyl-festina-backfill.timer` | timer | `Tue 02:00 ET` | Fires 7h ahead of festina-run so source-stats are fresh |
 
 ### Trader Service Hardening
 

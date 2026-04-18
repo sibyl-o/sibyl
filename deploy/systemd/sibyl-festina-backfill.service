@@ -1,0 +1,45 @@
+[Unit]
+Description=Sibyl Festina autofit backfill — historical observations + persist tracker stats
+After=network-online.target postgresql.service
+Wants=network-online.target
+# Runs ahead of sibyl-festina-run.timer (Tue 09:00) so the JSONL +
+# persisted source-stats are fresh by the time the conviction
+# composite fires. Backfill walks every prior festina_runs row in the
+# window, joins to forward-90d returns, and produces a SourceObservation
+# JSONL — then weights --autofit --persist-stats snapshots
+# FestinaSourcePerformanceTracker into festina_source_stats so the
+# quarterly refit cron has accumulated history without re-walking.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+
+# Window: rolling 18 months. Covers ~78 weekly festina_runs at full
+# coverage — enough for stable IC IR estimates per source even if a
+# new source has only fired for a few months. Adjust by editing
+# the OnCalendar field upstream if a longer/shorter window is needed.
+ExecStart=/bin/bash -c '\
+  END=$(date -u +%%Y-%%m-%%d); \
+  START=$(date -u -d "18 months ago" +%%Y-%%m-%%d); \
+  /home/sibyl/sibyl/.venv/bin/sibyl festina backfill-autofit \
+    --start "$START" --end "$END" \
+    --output /home/sibyl/sibyl/data/festina/autofit_observations.jsonl \
+    --mode auto && \
+  /home/sibyl/sibyl/.venv/bin/sibyl festina weights \
+    --autofit /home/sibyl/sibyl/data/festina/autofit_observations.jsonl \
+    --min-periods 26 \
+    --persist-stats \
+'
+
+TimeoutStartSec=1800
+MemoryMax=2G
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl /home/sibyl/sibyl/models
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-backfill

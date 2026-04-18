@@ -67,12 +67,25 @@ def weights(
         "--min-periods",
         help="Observation-period count at which measured IR fully replaces prior.",
     ),
+    persist_stats: bool = typer.Option(
+        False,
+        "--persist-stats",
+        help=(
+            "Snapshot per-source tracker stats into festina_source_stats. "
+            "Used by the quarterly refit cron. No-op without --autofit."
+        ),
+    ),
 ) -> None:
     """Show the configured Festina signal weights (post-normalization).
 
     With --autofit, also prints the empirical-IC-weighted refit so you can
     compare priors vs what the data supports. See
     docs/festina/weight-tuning-methodology.md for the methodology.
+
+    With --persist-stats (requires --autofit), snapshots the
+    FestinaSourcePerformanceTracker output into the
+    `festina_source_stats` table so a future refit can read accumulated
+    history without re-walking every prior festina_runs row.
     """
     composite = ConvictionComposite()
     table = Table(title="Festina signal weights")
@@ -133,6 +146,35 @@ def weights(
         f"policy={composite.config.missing_source_policy}  "
         f"halflife_days={composite.config.decay_halflife_days}[/]"
     )
+
+    if persist_stats:
+        if not autofit_observations:
+            console.print(
+                "[yellow]--persist-stats requires --autofit to load observations first.[/]"
+            )
+            raise typer.Exit(code=2)
+        from sibyl.trading.festina.repo import FestinaRunRepository
+
+        rows = [
+            {
+                "source": s.source,
+                "n_observations": s.n_observations,
+                "n_periods": s.n_periods,
+                # SourceStats stores 0.0 for std when n_periods<2 — preserve
+                # that as NULL in the snapshot since "no measurement"
+                # differs from "measured at zero variance".
+                "mean_ic": s.mean_ic if s.n_periods >= 2 else None,
+                "std_ic": s.std_ic if s.n_periods >= 2 else None,
+                "ic_ir": s.ic_ir,
+            }
+            for s in stats_by_source.values()
+        ]
+        try:
+            n = FestinaRunRepository().upsert_source_stats(rows)
+        except Exception as exc:  # noqa: BLE001 — CLI boundary
+            console.print(f"[red]festina_source_stats upsert failed:[/] {exc}")
+            raise typer.Exit(code=1) from exc
+        console.print(f"[green]Persisted {n} source-stat rows.[/]")
 
 
 @festina_app.command("backfill-autofit")

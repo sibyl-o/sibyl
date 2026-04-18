@@ -283,6 +283,92 @@ class FestinaRunRepository:
                 )
         return len(bound)
 
+    def upsert_source_stats(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        refit_run_id: int | None = None,
+    ) -> int:
+        """Snapshot per-source autofit stats into festina_source_stats.
+
+        Used by the quarterly refit cron to persist
+        `FestinaSourcePerformanceTracker.stats()` output so future cron
+        invocations can read accumulated history instead of re-walking
+        every prior festina_runs row.
+
+        Each input dict carries: source, n_observations, n_periods,
+        mean_ic (or None), std_ic (or None), ic_ir.
+
+        Snapshot semantics — last writer per `source` wins. For
+        per-refit history, query `festina_runs` (autofit weights are
+        recorded in the run notes).
+        """
+        if not rows:
+            return 0
+        bound = [
+            (
+                r["source"],
+                r["n_observations"],
+                r["n_periods"],
+                r.get("mean_ic"),
+                r.get("std_ic"),
+                r["ic_ir"],
+                refit_run_id,
+            )
+            for r in rows
+        ]
+        with self.db.transaction() as conn:
+            with conn.cursor() as cur:
+                execute_values(
+                    cur,
+                    """
+                    INSERT INTO festina_source_stats
+                        (source, n_observations, n_periods,
+                         mean_ic, std_ic, ic_ir, refit_run_id)
+                    VALUES %s
+                    ON CONFLICT (source) DO UPDATE SET
+                        n_observations = EXCLUDED.n_observations,
+                        n_periods = EXCLUDED.n_periods,
+                        mean_ic = EXCLUDED.mean_ic,
+                        std_ic = EXCLUDED.std_ic,
+                        ic_ir = EXCLUDED.ic_ir,
+                        refit_at = now(),
+                        refit_run_id = EXCLUDED.refit_run_id
+                    """,
+                    bound,
+                )
+        return len(bound)
+
+    def get_source_stats(self) -> dict[str, dict[str, Any]]:
+        """Return the latest snapshot for every source as source → row dict.
+
+        Matches the keys produced by `upsert_source_stats` so a future
+        warm-start path can rebuild the tracker's posterior directly.
+        """
+        with self.db.get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT source, n_observations, n_periods,
+                           mean_ic, std_ic, ic_ir, refit_at, refit_run_id
+                    FROM festina_source_stats
+                    """
+                )
+                rows = cur.fetchall()
+        return {
+            row[0]: {
+                "source": row[0],
+                "n_observations": row[1],
+                "n_periods": row[2],
+                "mean_ic": row[3],
+                "std_ic": row[4],
+                "ic_ir": row[5],
+                "refit_at": row[6],
+                "refit_run_id": row[7],
+            }
+            for row in rows
+        }
+
     def set_operator_override(self, run_id: int, overrides: dict[str, str]) -> None:
         """Attach operator HOLD/WATCH/TRIM/EXIT overrides to a run.
 
