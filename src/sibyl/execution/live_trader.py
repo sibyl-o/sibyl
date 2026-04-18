@@ -116,6 +116,14 @@ class LiveTrader:
     and stop() for graceful shutdown.
     """
 
+    # ADR-002: venues deprecated for production (live-mode) order routing.
+    # Retail options and prediction-market trading cannot beat microstructure
+    # costs (50-300bp round-trip). These clients remain available in
+    # mode='paper' as research substrate / risk-library callers.
+    _PRODUCTION_FORBIDDEN_VENUES: frozenset[str] = frozenset(
+        {"kalshi", "polymarket", "deribit"}
+    )
+
     def __init__(
         self,
         config: LiveTraderConfig,
@@ -136,6 +144,10 @@ class LiveTrader:
     ):
         self._config = config
         self._client = client
+        # ADR-002: enforce production-mode venue policy before any other state
+        # is set, so a forbidden client never reaches the event loop.
+        if self._config.mode == "live":
+            self._enforce_production_venue_policy()
         self._strategy = strategy
         self._risk_manager = risk_manager
         self._executor = executor
@@ -216,6 +228,41 @@ class LiveTrader:
         self._signals_approved = 0
         self._signals_blocked = 0
         self._api_errors = 0
+
+    # ------------------------------------------------------------------
+    # ADR-002: production venue policy
+    # ------------------------------------------------------------------
+
+    def _enforce_production_venue_policy(self) -> None:
+        """Refuse to run live with a venue forbidden by ADR-002.
+
+        Called from __init__ when mode='live'. No-op in paper mode —
+        research substrate is explicitly allowed to exercise these
+        clients against paper/sandbox endpoints.
+        """
+        venue = self._client.__class__.__name__.lower()
+        for forbidden in self._PRODUCTION_FORBIDDEN_VENUES:
+            if forbidden in venue:
+                raise RuntimeError(
+                    f"ADR-002: {self._client.__class__.__name__} cannot be used "
+                    f"with mode='live'. Retail options / prediction-market trading "
+                    f"is deprecated (see docs/adr/002-festina-operating-discipline.md). "
+                    f"Use mode='paper' if you need this client for research."
+                )
+
+    @property
+    def live_venues(self) -> frozenset[str]:
+        """Venue names this trader will route live orders to.
+
+        Empty in paper mode (no live routing). In live mode, returns a
+        single-element frozenset holding the client class name lowercased
+        (the policy above guarantees it is not one of
+        _PRODUCTION_FORBIDDEN_VENUES).
+        """
+        if self._config.mode != "live":
+            return frozenset()
+        venue = self._client.__class__.__name__.lower().replace("client", "")
+        return frozenset({venue})
 
     # ------------------------------------------------------------------
     # Checkpoint helper

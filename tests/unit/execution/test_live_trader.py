@@ -1099,3 +1099,66 @@ class TestConfigHotReload:
 
         trader._apply_config_reload()
         assert trader._sibyl_config._reload_count == 2
+
+
+def _make_bare_trader(client_class_name: str, mode: str) -> LiveTrader:
+    """Minimal LiveTrader factory for venue-policy tests.
+
+    Builds a client instance whose `__class__.__name__` matches the
+    policy check (MagicMock(spec=MarketClient) keeps the MagicMock
+    class name, which bypasses the policy). The stub intentionally
+    does not inherit from MarketClient — we only need the class-name
+    match for the venue policy; MarketClient methods are never called
+    during these __init__-only tests.
+    """
+    client_cls = type(client_class_name, (), {})
+    client = client_cls()
+    config = LiveTraderConfig(mode=mode, contract_ids=["TEST"], poll_interval_seconds=0.01)
+    strategy = AsyncMock(spec=TradingStrategy)
+    risk_manager = MagicMock(spec=RiskManager)
+    risk_manager.kill_switch = MagicMock(spec=KillSwitch)
+    executor = AsyncMock(spec=TradeExecutor)
+    pnl_tracker = MagicMock(spec=PnLTracker)
+    return LiveTrader(
+        config=config,
+        client=client,
+        strategy=strategy,
+        risk_manager=risk_manager,
+        executor=executor,
+        pnl_tracker=pnl_tracker,
+    )
+
+
+class TestADR002VenuePolicy:
+    """ADR-002: LiveTrader production-mode venue restriction."""
+
+    def test_forbidden_venues_declared(self):
+        forbidden = LiveTrader._PRODUCTION_FORBIDDEN_VENUES
+        assert "kalshi" in forbidden
+        assert "polymarket" in forbidden
+        assert "deribit" in forbidden
+
+    def test_live_mode_with_kalshi_client_raises(self):
+        with pytest.raises(RuntimeError, match="ADR-002"):
+            _make_bare_trader("KalshiClient", mode="live")
+
+    def test_live_mode_with_polymarket_client_raises(self):
+        with pytest.raises(RuntimeError, match="ADR-002"):
+            _make_bare_trader("PolymarketClient", mode="live")
+
+    def test_live_mode_with_deribit_client_raises(self):
+        with pytest.raises(RuntimeError, match="ADR-002"):
+            _make_bare_trader("DeribitClient", mode="live")
+
+    def test_paper_mode_with_kalshi_client_succeeds(self):
+        # Paper mode keeps Kalshi available as research substrate.
+        trader = _make_bare_trader("KalshiClient", mode="paper")
+        assert trader.live_venues == frozenset()
+
+    def test_live_mode_with_allowed_client_succeeds(self):
+        trader = _make_bare_trader("AlpacaClient", mode="live")
+        assert trader.live_venues == frozenset({"alpaca"})
+
+    def test_live_venues_empty_in_paper_mode(self):
+        trader = _make_bare_trader("AlpacaClient", mode="paper")
+        assert trader.live_venues == frozenset()

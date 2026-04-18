@@ -929,6 +929,11 @@ from sibyl.cli.options_cli import options_app  # noqa: E402
 
 app.add_typer(options_app, name="options")
 
+# Festina operating mode (ADR-002): weekly equity workflow.
+from sibyl.cli.festina_cli import festina_app  # noqa: E402
+
+app.add_typer(festina_app, name="festina")
+
 
 def _create_monitor_engine(config: str | None) -> Any:
     """Build a PaperMonitorEngine from config."""

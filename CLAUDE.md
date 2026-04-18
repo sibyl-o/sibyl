@@ -10,7 +10,15 @@ Use Serena's symbolic tools (`find_symbol`, `get_symbols_overview`, `find_refere
 
 ## Overview
 
-Sibyl is a domain-agnostic prediction market trading system. It started as a fork of the Kalshi trading modules from nfl-analytics, redesigned to support any binary contract market (NFL, crypto, politics, weather).
+Sibyl started as a domain-agnostic prediction-market trading system — a fork of the Kalshi trading modules from nfl-analytics, redesigned to support any binary contract market. As of **ADR-002 (2026-04-18)**, its production thrust has pivoted: **Equities v7** (LightGBM LambdaRank cross-sectional ranker, Rank IC=0.139) is the canonical production strategy, with UW API data as a confirmation layer and an explicit **Festina operating mode** for weekly, disciplined rebalancing. Options and prediction-market trading infrastructure remain in-tree as research substrate and risk libraries, but no longer route live orders in production mode.
+
+## Strategic Direction (see `docs/adr/002-festina-operating-discipline.md`)
+
+- **Production**: Equities v7 factor model + Festina operating mode (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate, rate-of-change signals)
+- **Research-only**: Crypto / NFL / MLB / NHL / Weather / Economics prediction markets. Code remains but `LiveTrader(mode='production')` will not route to Kalshi or Polymarket.
+- **Risk library**: OCaml DX (BS/SVI/SABR/Heston/Rough Heston, deep hedger, Greeks) kept as a Greeks library for equity option overlays (covered calls, cash-secured puts on conviction names). No standalone options trading.
+- **Rationale**: retail options trading cannot produce legitimate risk-adjusted returns after 50-300 bp round-trip microstructure costs. Sophistication does not defeat microstructure. Pivot unanimously confirmed by Gemini 2.5 Pro + GPT-5-mini + local Qwen3-Thinking consultation.
+- **Revisit trigger**: Equities v7 rolling Rank IC < 0.08 for 2 quarters, or new retail venue with inside-quote fills.
 
 ## Architecture
 
