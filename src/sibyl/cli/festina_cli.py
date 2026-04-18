@@ -231,10 +231,16 @@ def run(
         # Import locally so `sibyl festina run --no-persist` works without PG.
         try:
             from sibyl.trading.festina_repo import FestinaRunRepository
+            from sibyl.trading.festina_shadow import FestinaShadowPortfolio
 
             repo = FestinaRunRepository()
+            shadow = FestinaShadowPortfolio()
             run_id = repo.insert_run(result, notes=notes)
-            console.print(f"[green]Persisted as festina_runs.run_id={run_id}[/]")
+            shadow.record_run(run_id, result)
+            console.print(
+                f"[green]Persisted as festina_runs.run_id={run_id}  "
+                f"({result.n_tickers_scored} shadow positions)[/]"
+            )
         except Exception as exc:  # noqa: BLE001 — CLI boundary, report and continue
             logger.exception("Failed to persist Festina run")
             console.print(
@@ -242,6 +248,74 @@ def run(
                 "Briefing above is still valid; pass --no-persist to suppress this error."
             )
             raise typer.Exit(code=1) from exc
+
+
+@festina_app.command()
+def gate() -> None:
+    """Interactive HOLD/WATCH/TRIM/EXIT review of the latest Festina run.
+
+    For each recommended ticker, asks the operator to accept the engine's
+    verdict or override it. Overrides are persisted to
+    festina_runs.operator_override so execution-alpha analysis knows
+    what the operator diverged from.
+    """
+    try:
+        from sibyl.trading.festina_gate import prompt_overrides
+        from sibyl.trading.festina_repo import FestinaRunRepository
+        from sibyl.trading.festina_shadow import FestinaShadowPortfolio
+    except ImportError as exc:
+        console.print(f"[red]Cannot import gate modules: {exc}[/]")
+        raise typer.Exit(code=1) from exc
+
+    repo = FestinaRunRepository()
+    shadow = FestinaShadowPortfolio()
+
+    try:
+        run = repo.get_latest()
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
+        logger.exception("Failed to read festina_runs")
+        console.print(f"[red]Read failed:[/] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if run is None:
+        console.print("[yellow]No runs in festina_runs.[/] Run `sibyl festina run ...` first.")
+        raise typer.Exit(code=1)
+
+    run_id = run["run_id"]
+    try:
+        positions = shadow.get_positions(run_id)
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
+        logger.exception("Failed to read festina_shadow_positions")
+        console.print(f"[red]Read shadow failed:[/] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if not positions:
+        console.print(
+            f"[yellow]No shadow positions for run_id={run_id}.[/] "
+            f"The scoring run may pre-date the shadow-portfolio rollout."
+        )
+        raise typer.Exit(code=1)
+
+    console.print(
+        f"[bold]Festina gate[/] — run_id={run_id}  run_at={run['run_at']}\n"
+        f"Reviewing {len(positions)} positions. Empty response = accept engine."
+    )
+    overrides = prompt_overrides(positions, prompt_fn=typer.prompt)
+
+    if not overrides:
+        console.print("[green]No overrides — engine verdict accepted in full.[/]")
+        return
+
+    try:
+        repo.set_operator_override(run_id, overrides)
+    except LookupError as exc:
+        console.print(f"[red]Persist failed:[/] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    console.print(f"[green]Persisted {len(overrides)} operator override(s).[/]")
+    for ticker, override in overrides.items():
+        engine = next(p["verdict"] for p in positions if p["ticker"] == ticker)
+        console.print(f"  [cyan]{ticker}[/]: {engine} -> [bold]{override}[/]")
 
 
 @festina_app.command()
