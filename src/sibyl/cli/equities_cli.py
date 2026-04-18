@@ -438,3 +438,129 @@ def freshness_impl() -> None:
     if macro_dir.exists():
         macro_files = list(macro_dir.glob("*.parquet"))
         console.print(f"\n[dim]Macro series: {len(macro_files)} FRED series ingested[/]")
+
+
+def score_equities_v7_impl(
+    universe_file: str,
+    out: str,
+    model_dir: str,
+    data_dir: str,
+    min_price_history: int,
+) -> None:
+    """Score a universe with Equities v7, write {ticker: raw_score} JSON.
+
+    This is the scoring job that produces the predictions artifact the
+    Festina EquitiesV7Source adapter consumes (ADR-002 Milestone 2).
+    Reads point-in-time data from parquet (EquityDataStore) so no live
+    API keys are required at inference time.
+    """
+    import json
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    import pandas as pd
+    from rich.progress import Progress
+
+    from sibyl.domains.equities.data.store import EquityDataStore
+    from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
+    from sibyl.domains.equities.model import EquitiesPredictionModel
+
+    universe_path = Path(universe_file)
+    if not universe_path.exists():
+        console.print(f"[red]Universe file not found:[/] {universe_path}")
+        raise typer.Exit(code=2)
+    tickers = [
+        line.strip()
+        for line in universe_path.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    if not tickers:
+        console.print(f"[red]Empty universe in {universe_path}[/]")
+        raise typer.Exit(code=2)
+
+    model = EquitiesPredictionModel(model_dir=model_dir)
+    try:
+        model.load()
+    except FileNotFoundError as exc:
+        console.print(f"[red]Model not found at {model_dir}:[/] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    feature_names = getattr(model, "feature_names", None)
+    if not feature_names:
+        console.print("[red]Model has no feature_names; retrain or check model dir[/]")
+        raise typer.Exit(code=2)
+
+    store = EquityDataStore(base_dir=data_dir)
+    extractor = EquitiesFeatureExtractor()
+
+    console.print(
+        f"[bold green]sibyl score-equities-v7[/] -- scoring {len(tickers)} tickers with {model_dir}"
+    )
+
+    scores: dict[str, float] = {}
+    thin_history: list[str] = []
+    feature_errors: list[str] = []
+    predict_errors: list[str] = []
+
+    with Progress(console=console) as progress:
+        task = progress.add_task("Scoring...", total=len(tickers))
+        for ticker in tickers:
+            progress.advance(task)
+            prices = store.load_prices(ticker)
+            if prices.empty or len(prices) < min_price_history:
+                thin_history.append(ticker)
+                continue
+
+            fundamentals = store.load_fundamentals(ticker)
+            fund_dict: dict[str, Any] | None = None
+            fund_history: list[dict[str, Any]] | None = None
+            if not fundamentals.empty:
+                fund_sorted = fundamentals.sort_values("date")
+                fund_dict = fund_sorted.iloc[-1].to_dict()
+                if len(fund_sorted) >= 2:
+                    fund_history = fund_sorted.to_dict("records")
+
+            try:
+                features = extractor.extract(
+                    prices=prices,
+                    fundamentals=fund_dict,
+                    fundamentals_history=fund_history,
+                )
+            except (KeyError, ValueError, RuntimeError):
+                feature_errors.append(ticker)
+                continue
+
+            try:
+                feature_vec = pd.DataFrame(
+                    [{fn: features.get(fn, float("nan")) for fn in feature_names}]
+                )
+                raw = float(model.predict(feature_vec)[0])
+            except (KeyError, ValueError, RuntimeError):
+                predict_errors.append(ticker)
+                continue
+
+            scores[ticker] = raw
+
+    if not scores:
+        console.print("[red]No tickers scored successfully.[/]")
+        raise typer.Exit(code=1)
+
+    as_of = datetime.now(UTC)
+    artifact = {
+        "as_of": as_of.isoformat(),
+        "source": "equities_v7",
+        "model_version": Path(model_dir).name,
+        "scores": scores,
+    }
+    out_path = Path(out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(artifact, indent=2))
+
+    console.print(
+        f"\n[green]Wrote {len(scores)} scores to {out_path}[/]  "
+        f"(thin_history={len(thin_history)}  "
+        f"feature_errors={len(feature_errors)}  "
+        f"predict_errors={len(predict_errors)})"
+    )
+    if thin_history and len(thin_history) <= 10:
+        console.print(f"[dim]Thin-history tickers: {', '.join(thin_history)}[/]")

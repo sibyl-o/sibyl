@@ -625,6 +625,27 @@ def rank(
     rank_impl(model_dir, top, min_piotroski, min_altman_z, max_sector_pct, theme, include_adrs)
 
 
+@app.command(name="score-equities-v7")
+def score_equities_v7(
+    universe_file: str = typer.Option(
+        ..., "--universe", "-u", help="Ticker universe file (one symbol per line)."
+    ),
+    out: str = typer.Option(..., "--out", "-o", help="Output JSON artifact path."),
+    model_dir: str = typer.Option("models/equities_v7", "--model", help="Model directory."),
+    data_dir: str = typer.Option("data/equities", "--data", help="EquityDataStore base dir."),
+    min_price_history: int = typer.Option(
+        30, "--min-history", help="Minimum OHLCV rows required to score a ticker."
+    ),
+) -> None:
+    """Score a universe with Equities v7 and write the Festina artifact.
+
+    Produces the JSON file consumed by `sibyl festina run --equities-v7-predictions`.
+    """
+    from sibyl.cli.equities_cli import score_equities_v7_impl
+
+    score_equities_v7_impl(universe_file, out, model_dir, data_dir, min_price_history)
+
+
 @app.command(name="report-equities")
 def report_equities(
     model_dir: str = typer.Option("models/equities_v1", "--model", help="Model directory"),
