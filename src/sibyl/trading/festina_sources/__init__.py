@@ -43,22 +43,20 @@ class SignalSource(Protocol):
     `(tickers, as_of)` twice must return equivalent SignalValues (fetched
     from the same point-in-time data). This is required for `festina_runs`
     reproducibility — a run should be replayable from stored inputs.
+
+    Attributes (satisfied by either ClassVar or @property in implementations —
+    Protocol attributes are structural and accept both):
+
+        name: Source name matching a key in FestinaConfig.weights.
+        halflife_days: Staleness-decay half-life applicable to this source's
+            readings. Different signals have different informational decay
+            rates — insider buys stay informative for weeks, options flow
+            decays in days. Each adapter picks its own half-life based on
+            signal physics.
     """
 
-    @property
-    def name(self) -> str:
-        """Source name matching a key in FestinaConfig.weights."""
-        ...
-
-    @property
-    def halflife_days(self) -> float:
-        """Half-life for the staleness decay applied to this source's readings.
-
-        Different signals have different informational decay rates — insider
-        buys stay informative for weeks, options flow decays in days. Each
-        adapter sets its own half-life based on signal physics.
-        """
-        ...
+    name: str
+    halflife_days: float
 
     def fetch(
         self,
