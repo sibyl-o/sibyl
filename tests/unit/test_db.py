@@ -373,7 +373,7 @@ class TestRollbackDiscipline:
         """get_connection() context manager must rollback on scope exit."""
         db, mock_pool, mock_conn = self._setup(mock_pool_cls)
 
-        with db.get_connection() as conn:
+        with db.get_connection():
             pass  # normal exit
 
         # Even on success, get_connection rolls back to clean any pending state

@@ -105,41 +105,41 @@ class TestCombineOrthogonalized:
 
 class TestEarningsSeasonIntensity:
     def test_peak_january(self) -> None:
+        from datetime import datetime
+
         from sibyl.domains.equities.regime_features import (
             compute_earnings_season_intensity,
         )
-
-        from datetime import datetime
 
         intensity = compute_earnings_season_intensity(datetime(2024, 1, 25))
         assert intensity > 0.4  # Peak Q4 earnings season
 
     def test_peak_april(self) -> None:
+        from datetime import datetime
+
         from sibyl.domains.equities.regime_features import (
             compute_earnings_season_intensity,
         )
-
-        from datetime import datetime
 
         intensity = compute_earnings_season_intensity(datetime(2024, 4, 22))
         assert intensity > 0.4
 
     def test_off_season(self) -> None:
+        from datetime import datetime
+
         from sibyl.domains.equities.regime_features import (
             compute_earnings_season_intensity,
         )
-
-        from datetime import datetime
 
         intensity = compute_earnings_season_intensity(datetime(2024, 3, 15))
         assert intensity == 0.0  # March is off-season
 
     def test_ramp_period(self) -> None:
+        from datetime import datetime
+
         from sibyl.domains.equities.regime_features import (
             compute_earnings_season_intensity,
         )
-
-        from datetime import datetime
 
         intensity = compute_earnings_season_intensity(datetime(2024, 1, 10))
         assert intensity == pytest.approx(0.2)  # Ramp-up before peak

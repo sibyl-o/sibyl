@@ -4,12 +4,7 @@ Tests IPC message flow, options proxy, position tracker, and CLI commands.
 Uses temporary IPC directories — no real exchange connections needed.
 """
 
-import asyncio
 import json
-import math
-import tempfile
-from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -20,7 +15,7 @@ class TestIPCMessageRoundTrips:
 
     def test_order_request_through_bridge(self, tmp_path):
         from sibyl.ipc.bridge import DXBridge
-        from sibyl.ipc.message import OrderRequest, OrderLeg, to_json
+        from sibyl.ipc.message import OrderLeg, OrderRequest, to_json
 
         bridge = DXBridge(str(tmp_path))
         leg = OrderLeg(symbol="AAPL260620C00200000", side="SELL", quantity=1, limit_price_cents=350)
@@ -66,7 +61,7 @@ class TestIPCMessageRoundTrips:
 
     def test_order_request_clear(self, tmp_path):
         from sibyl.ipc.bridge import DXBridge
-        from sibyl.ipc.message import OrderRequest, OrderLeg, to_json
+        from sibyl.ipc.message import OrderLeg, OrderRequest, to_json
 
         bridge = DXBridge(str(tmp_path))
         leg = OrderLeg(symbol="X", side="BUY", quantity=1, limit_price_cents=100)
@@ -132,7 +127,7 @@ class TestIPCMessageRoundTrips:
 
     def test_multileg_iron_condor(self, tmp_path):
         from sibyl.ipc.bridge import DXBridge
-        from sibyl.ipc.message import OrderRequest, OrderLeg, to_json
+        from sibyl.ipc.message import OrderLeg, OrderRequest, to_json
 
         bridge = DXBridge(str(tmp_path))
         legs = [
@@ -162,7 +157,7 @@ class TestOptionsProxy:
     @pytest.mark.anyio
     async def test_proxy_dry_run(self, tmp_path):
         from sibyl.execution.options_proxy import OptionsOrderProxy
-        from sibyl.ipc.message import OrderRequest, OrderLeg, to_json
+        from sibyl.ipc.message import OrderLeg, OrderRequest, to_json
 
         proxy = OptionsOrderProxy(
             exchange="alpaca",
@@ -204,7 +199,7 @@ class TestOptionsProxy:
     @pytest.mark.anyio
     async def test_proxy_error_handling(self, tmp_path):
         from sibyl.execution.options_proxy import OptionsOrderProxy
-        from sibyl.ipc.message import OrderRequest, to_json
+        from sibyl.ipc.message import OrderRequest
 
         proxy = OptionsOrderProxy(
             exchange="alpaca",
@@ -231,8 +226,8 @@ class TestOptionsPositionTracker:
 
     def test_tracker_summary(self):
         from sibyl.monitoring.options_position_tracker import (
-            OptionsPositionTracker,
             OptionsPosition,
+            OptionsPositionTracker,
         )
 
         tracker = OptionsPositionTracker(bridge=None)
@@ -280,8 +275,8 @@ class TestOptionsPositionTracker:
 
     def test_tracker_profit_target(self):
         from sibyl.monitoring.options_position_tracker import (
-            OptionsPositionTracker,
             OptionsPosition,
+            OptionsPositionTracker,
         )
 
         tracker = OptionsPositionTracker(bridge=None)
@@ -323,6 +318,7 @@ class TestOptionsCLI:
 
     def test_options_help(self):
         from typer.testing import CliRunner
+
         from sibyl.cli import app
 
         runner = CliRunner()
@@ -336,6 +332,7 @@ class TestOptionsCLI:
 
     def test_options_greeks_empty(self):
         from typer.testing import CliRunner
+
         from sibyl.cli import app
 
         runner = CliRunner()
@@ -345,6 +342,7 @@ class TestOptionsCLI:
 
     def test_options_roll_empty(self):
         from typer.testing import CliRunner
+
         from sibyl.cli import app
 
         runner = CliRunner()

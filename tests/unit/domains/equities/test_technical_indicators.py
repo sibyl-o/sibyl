@@ -10,11 +10,10 @@ import math
 
 import numpy as np
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from sibyl.domains.equities import technical_indicators as ti
-
 
 # Random close-price arrays with realistic scale
 price_arrays = st.lists(

@@ -15,18 +15,12 @@ Run:
 
 from __future__ import annotations
 
-import asyncio
 import importlib.util
 import json
-import sys
-import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
-import numpy as np
-import pandas as pd
 import pytest
 
 # ---------------------------------------------------------------------------
@@ -791,7 +785,6 @@ class TestValuePortfolioIntegration:
         portfolio_value = 25000.0
 
         current_positions = {"AAPL", "GOOG"}  # Already held
-        to_close = current_positions - target_tickers
         to_buy = target_tickers - current_positions
 
         # Holdings should be a subset of scored tickers

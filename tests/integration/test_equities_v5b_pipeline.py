@@ -5,8 +5,6 @@ and end-to-end scoring. Requires model artifacts at models/equities_v5b/.
 """
 
 import json
-import math
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -74,8 +72,8 @@ class TestCompositeFeatures:
 
     def test_composite_with_real_features(self):
         """Extract features for a real ticker and verify composites."""
+
         from sibyl.domains.equities.extractor import EquitiesFeatureExtractor
-        import pandas as pd
 
         ext = EquitiesFeatureExtractor()
         # Minimal valid input
@@ -135,7 +133,6 @@ class TestEstimatesFieldMapping:
 
     def test_new_field_names_map(self):
         """Verify epsAvg (new) maps to estimated_eps_avg."""
-        from sibyl.domains.equities.data.estimates_fetcher import EstimatesFetcher
 
         # Simulate FMP /stable/ response format
         raw_entry = {

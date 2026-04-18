@@ -5,8 +5,6 @@ No API calls, no database, no external deps. Pure logic tests.
 
 import math
 
-import pytest
-
 NAN = float("nan")
 
 
@@ -291,8 +289,8 @@ class TestOptionsPositionTracker:
 
     def test_single_position_greeks(self):
         from sibyl.monitoring.options_position_tracker import (
-            OptionsPositionTracker,
             OptionsPosition,
+            OptionsPositionTracker,
         )
 
         tracker = OptionsPositionTracker(bridge=None)
@@ -332,8 +330,8 @@ class TestOptionsPositionTracker:
 
     def test_assignment_risk(self):
         from sibyl.monitoring.options_position_tracker import (
-            OptionsPositionTracker,
             OptionsPosition,
+            OptionsPositionTracker,
         )
 
         tracker = OptionsPositionTracker(bridge=None)
@@ -357,8 +355,8 @@ class TestOptionsPositionTracker:
         from datetime import datetime, timedelta
 
         from sibyl.monitoring.options_position_tracker import (
-            OptionsPositionTracker,
             OptionsPosition,
+            OptionsPositionTracker,
         )
 
         tracker = OptionsPositionTracker(bridge=None)
@@ -415,7 +413,7 @@ class TestIPCMessages:
     """Tests for new IPC message types."""
 
     def test_order_request_serialize(self):
-        from sibyl.ipc.message import OrderRequest, OrderLeg, to_json
+        from sibyl.ipc.message import OrderLeg, OrderRequest, to_json
 
         leg = OrderLeg(symbol="AAPL260620C00200000", side="SELL", quantity=1, limit_price_cents=350)
         req = OrderRequest(
@@ -496,7 +494,7 @@ class TestIPCMessages:
         assert resp.greeks[0]["delta"] == 0.35
 
     def test_multileg_order_request(self):
-        from sibyl.ipc.message import OrderRequest, OrderLeg, to_json
+        from sibyl.ipc.message import OrderLeg, OrderRequest, to_json
 
         legs = [
             OrderLeg(symbol="SPY260620P00400000", side="SELL", quantity=1, limit_price_cents=200),
