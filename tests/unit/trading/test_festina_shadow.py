@@ -53,41 +53,53 @@ def _result(tickers: dict[str, tuple[float, float, str]]) -> FestinaRunResult:
 
 class TestRecordRun:
     def test_inserts_one_row_per_ticker(self):
+        # execute_values is patched as a module-level import; inspect its call
+        # args rather than cur.executemany (which is no longer the hot path
+        # after the P2 batch-insert refactor).
+        from unittest.mock import patch
+
         cur = MagicMock()
         repo = FestinaShadowPortfolio(db=_mock_db_with_cursor(cur))
         result = _result(
             {"AAPL": (0.5, 0.8, "HOLD"), "XOM": (-0.5, -0.8, "EXIT"), "MSFT": (0.0, 0.0, "WATCH")}
         )
-        count = repo.record_run(run_id=7, result=result)
+        with patch("sibyl.trading.festina_shadow.execute_values") as xv:
+            count = repo.record_run(run_id=7, result=result)
         assert count == 3
-        # executemany should have been called with 3 rows.
-        call_args = cur.executemany.call_args
-        sql, rows = call_args[0]
+        xv.assert_called_once()
+        # Signature: execute_values(cur, sql, rows)
+        _cur_arg, sql, rows = xv.call_args[0]
         assert "INSERT INTO festina_shadow_positions" in sql
+        assert "VALUES %s" in sql  # execute_values' single-%s template
         assert len(rows) == 3
-        # Each row: (run_id, ticker, verdict, composite, acceleration)
         for row in rows:
             assert row[0] == 7
             assert row[1] in {"AAPL", "XOM", "MSFT"}
             assert row[2] in {"HOLD", "WATCH", "TRIM", "EXIT"}
 
     def test_on_conflict_do_nothing_in_sql(self):
-        # Regression for C3: retry on same (run_id, ticker) previously aborted
-        # the executemany batch mid-flight, silently dropping remaining rows.
-        # ON CONFLICT DO NOTHING makes retries fully idempotent.
+        # Regression for C3: ON CONFLICT DO NOTHING preserved across P2 refactor.
+        from unittest.mock import patch
+
         cur = MagicMock()
         repo = FestinaShadowPortfolio(db=_mock_db_with_cursor(cur))
         result = _result({"AAPL": (0.5, 0.8, "HOLD")})
-        repo.record_run(run_id=1, result=result)
-        sql = cur.executemany.call_args[0][0]
+        with patch("sibyl.trading.festina_shadow.execute_values") as xv:
+            repo.record_run(run_id=1, result=result)
+        sql = xv.call_args[0][1]
         assert "ON CONFLICT (run_id, ticker) DO NOTHING" in sql
 
     def test_empty_scores_returns_zero_no_execute(self):
+        # After the P2 refactor, cur.executemany is unreachable; assert on
+        # execute_values instead so this doesn't pass vacuously.
+        from unittest.mock import patch
+
         cur = MagicMock()
         repo = FestinaShadowPortfolio(db=_mock_db_with_cursor(cur))
         result = _result({})
-        assert repo.record_run(run_id=7, result=result) == 0
-        cur.executemany.assert_not_called()
+        with patch("sibyl.trading.festina_shadow.execute_values") as xv:
+            assert repo.record_run(run_id=7, result=result) == 0
+        xv.assert_not_called()
 
 
 class TestGetPositions:

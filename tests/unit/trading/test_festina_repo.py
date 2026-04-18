@@ -61,37 +61,39 @@ class TestInsertRunAndShadow:
         # Regression for I6: insert_run + record_run as separate calls could
         # leave an orphan festina_runs row if the shadow insert fails. Now
         # both happen inside one db.transaction().
+        from unittest.mock import patch
+
         cur = MagicMock()
-        # Run-row INSERT returns run_id on the first fetchone.
         cur.fetchone.return_value = (99,)
         db = _mock_db_with_cursor(cur)
         repo = FestinaRunRepository(db=db)
-        run_id = repo.insert_run_and_shadow(_sample_result())
+        with patch("sibyl.trading.festina_repo.execute_values") as xv:
+            run_id = repo.insert_run_and_shadow(_sample_result())
 
         assert run_id == 99
-        # transaction() must be called exactly once (both writes share it).
         assert db.transaction.call_count == 1
-        # Should have called execute (for run INSERT + RETURNING) and
-        # executemany (for shadow rows) on the same cursor.
+        # Run-row INSERT via cur.execute, shadow INSERT via execute_values.
         assert cur.execute.call_count == 1
-        assert cur.executemany.call_count == 1
-        # Verify the shadow INSERT has the idempotency clause.
-        shadow_sql = cur.executemany.call_args[0][0]
+        assert xv.call_count == 1
+        shadow_sql = xv.call_args[0][1]
         assert "festina_shadow_positions" in shadow_sql
+        assert "VALUES %s" in shadow_sql
         assert "ON CONFLICT (run_id, ticker) DO NOTHING" in shadow_sql
 
     def test_shadow_rows_bound_to_returned_run_id(self):
+        from unittest.mock import patch
+
         cur = MagicMock()
         cur.fetchone.return_value = (42,)
         repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
-        repo.insert_run_and_shadow(_sample_result())
-
-        shadow_rows = cur.executemany.call_args[0][1]
-        # Every row should carry the run_id returned from the run INSERT.
+        with patch("sibyl.trading.festina_repo.execute_values") as xv:
+            repo.insert_run_and_shadow(_sample_result())
+        shadow_rows = xv.call_args[0][2]
         assert all(row[0] == 42 for row in shadow_rows)
 
-    def test_empty_scores_skips_shadow_executemany(self):
-        # A run with zero scored tickers inserts the run row but no shadow rows.
+    def test_empty_scores_skips_shadow_insert(self):
+        from unittest.mock import patch
+
         cur = MagicMock()
         cur.fetchone.return_value = (1,)
         repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
@@ -104,15 +106,19 @@ class TestInsertRunAndShadow:
             briefing_md="empty",
             config_hash="abc",
         )
-        repo.insert_run_and_shadow(empty_result)
-        cur.executemany.assert_not_called()
+        with patch("sibyl.trading.festina_repo.execute_values") as xv:
+            repo.insert_run_and_shadow(empty_result)
+        xv.assert_not_called()
 
     def test_publishes_run_completed_after_both_inserts(self):
+        from unittest.mock import patch
+
         cur = MagicMock()
         cur.fetchone.return_value = (42,)
         event_bus = MagicMock()
         repo = FestinaRunRepository(db=_mock_db_with_cursor(cur), event_bus=event_bus)
-        repo.insert_run_and_shadow(_sample_result())
+        with patch("sibyl.trading.festina_repo.execute_values"):
+            repo.insert_run_and_shadow(_sample_result())
         # Publish should happen exactly once, for the full run+shadow.
         event_bus.publish_cross_domain.assert_called_once()
         assert event_bus.publish_cross_domain.call_args[0][0] == "festina.run_completed"

@@ -23,16 +23,13 @@ import json
 import logging
 from typing import Any
 
+from psycopg2.extras import execute_values
+
 from sibyl.db import SibylDatabase, get_db
 from sibyl.trading.festina_runner import FestinaRunResult
 
-# Type-hint only; avoid import-time cycle and PG-driver side effects.
-# The event bus argument is duck-typed (object with publish_cross_domain).
-
-try:
-    from typing import Any
-except ImportError:  # pragma: no cover
-    Any = object  # type: ignore[misc, assignment]
+# event_bus is duck-typed (object with publish_cross_domain); `Any` is imported
+# above alongside the rest of typing. No import-cycle risk.
 
 logger = logging.getLogger(__name__)
 
@@ -112,11 +109,14 @@ class FestinaRunRepository:
                 if shadow_rows:
                     # Rebind run_id now that we have it.
                     bound = [(run_id, *row[1:]) for row in shadow_rows]
-                    cur.executemany(
+                    # execute_values: single INSERT with expanded VALUES clause
+                    # instead of N executemany round-trips.
+                    execute_values(
+                        cur,
                         """
                         INSERT INTO festina_shadow_positions
                             (run_id, ticker, verdict, composite, acceleration)
-                        VALUES (%s, %s, %s, %s, %s)
+                        VALUES %s
                         ON CONFLICT (run_id, ticker) DO NOTHING
                         """,
                         bound,
