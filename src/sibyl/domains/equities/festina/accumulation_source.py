@@ -15,7 +15,7 @@ realized IC.
 
 from __future__ import annotations
 
-from sibyl.trading.festina_sources._file_backed import FileBackedSource
+from sibyl.trading.festina.sources._file_backed import FileBackedSource
 
 
 class AccumulationSource(FileBackedSource):

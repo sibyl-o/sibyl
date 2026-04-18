@@ -962,7 +962,7 @@ class DashboardDataReader:
         result: dict[str, Any] = {"enabled": False}
         try:
             from sibyl.supervisor.festina_check import FestinaStalenessCheck
-            from sibyl.trading.festina_repo import FestinaRunRepository
+            from sibyl.trading.festina.repo import FestinaRunRepository
         except ImportError as exc:
             result["message"] = f"festina modules unavailable: {exc}"
             return result

@@ -26,7 +26,7 @@ from sibyl.trading.festina import (
     _require_tz_aware,
     verdict_from_score,
 )
-from sibyl.trading.festina_sources import SignalSource
+from sibyl.trading.festina.sources import SignalSource
 
 logger = logging.getLogger(__name__)
 

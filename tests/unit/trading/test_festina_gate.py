@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sibyl.trading.festina_gate import prompt_overrides
+from sibyl.trading.festina.gate import prompt_overrides
 
 NOW = datetime(2026, 4, 18, 12, 0, 0, tzinfo=UTC)
 

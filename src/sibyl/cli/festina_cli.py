@@ -36,8 +36,8 @@ from sibyl.trading.festina import (
     SignalValue,
     verdict_from_score,
 )
-from sibyl.trading.festina_runner import FestinaRunResult, run_pipeline
-from sibyl.trading.festina_sources import SignalSource
+from sibyl.trading.festina.runner import FestinaRunResult, run_pipeline
+from sibyl.trading.festina.sources import SignalSource
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -88,11 +88,11 @@ def weights(
         import json
 
         from sibyl.trading.festina import DEFAULT_WEIGHTS
-        from sibyl.trading.festina_autofit import (
+        from sibyl.trading.festina.autofit import (
             FestinaSourcePerformanceTracker,
             SourceObservation,
         )
-        from sibyl.trading.festina_autofit import (
+        from sibyl.trading.festina.autofit import (
             autofit_weights as _autofit_weights,
         )
 
@@ -406,7 +406,7 @@ def _persist_run(result: FestinaRunResult, notes: str) -> None:
     tracebacks — the briefing above is still valid even on persist failure.
     """
     try:
-        from sibyl.trading.festina_repo import FestinaRunRepository
+        from sibyl.trading.festina.repo import FestinaRunRepository
 
         event_bus = _try_construct_event_bus()
         repo = FestinaRunRepository(event_bus=event_bus)
@@ -469,9 +469,9 @@ def gate() -> None:
     what the operator diverged from.
     """
     try:
-        from sibyl.trading.festina_gate import prompt_overrides
-        from sibyl.trading.festina_repo import FestinaRunRepository
-        from sibyl.trading.festina_shadow import FestinaShadowPortfolio
+        from sibyl.trading.festina.gate import prompt_overrides
+        from sibyl.trading.festina.repo import FestinaRunRepository
+        from sibyl.trading.festina.shadow import FestinaShadowPortfolio
     except ImportError as exc:
         console.print(f"[red]Cannot import gate modules: {exc}[/]")
         raise typer.Exit(code=1) from exc
@@ -543,7 +543,7 @@ def gate() -> None:
 def briefing() -> None:
     """Print the most recent weekly briefing from festina_runs."""
     try:
-        from sibyl.trading.festina_repo import FestinaRunRepository
+        from sibyl.trading.festina.repo import FestinaRunRepository
     except ImportError as exc:
         console.print(f"[red]Cannot import repo: {exc}[/]")
         raise typer.Exit(code=1) from exc

@@ -13,7 +13,7 @@ that is already matched to the signal's natural update frequency.
 
 from __future__ import annotations
 
-from sibyl.trading.festina_sources._file_backed import FileBackedSource
+from sibyl.trading.festina.sources._file_backed import FileBackedSource
 
 
 class EquitiesV7Source(FileBackedSource):

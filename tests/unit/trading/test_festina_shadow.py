@@ -6,8 +6,8 @@ from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
 from sibyl.trading.festina import ConvictionComposite, ConvictionScore, FestinaConfig
-from sibyl.trading.festina_runner import FestinaRunResult, _hash_composite_config
-from sibyl.trading.festina_shadow import FestinaShadowPortfolio
+from sibyl.trading.festina.runner import FestinaRunResult, _hash_composite_config
+from sibyl.trading.festina.shadow import FestinaShadowPortfolio
 
 NOW = datetime(2026, 4, 18, 12, 0, 0, tzinfo=UTC)
 
@@ -63,7 +63,7 @@ class TestRecordRun:
         result = _result(
             {"AAPL": (0.5, 0.8, "HOLD"), "XOM": (-0.5, -0.8, "EXIT"), "MSFT": (0.0, 0.0, "WATCH")}
         )
-        with patch("sibyl.trading.festina_shadow.execute_values") as xv:
+        with patch("sibyl.trading.festina.shadow.execute_values") as xv:
             count = repo.record_run(run_id=7, result=result)
         assert count == 3
         xv.assert_called_once()
@@ -84,7 +84,7 @@ class TestRecordRun:
         cur = MagicMock()
         repo = FestinaShadowPortfolio(db=_mock_db_with_cursor(cur))
         result = _result({"AAPL": (0.5, 0.8, "HOLD")})
-        with patch("sibyl.trading.festina_shadow.execute_values") as xv:
+        with patch("sibyl.trading.festina.shadow.execute_values") as xv:
             repo.record_run(run_id=1, result=result)
         sql = xv.call_args[0][1]
         assert "ON CONFLICT (run_id, ticker) DO NOTHING" in sql
@@ -97,7 +97,7 @@ class TestRecordRun:
         cur = MagicMock()
         repo = FestinaShadowPortfolio(db=_mock_db_with_cursor(cur))
         result = _result({})
-        with patch("sibyl.trading.festina_shadow.execute_values") as xv:
+        with patch("sibyl.trading.festina.shadow.execute_values") as xv:
             assert repo.record_run(run_id=7, result=result) == 0
         xv.assert_not_called()
 

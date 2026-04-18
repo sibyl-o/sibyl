@@ -19,7 +19,7 @@ from sibyl.domains.equities.festina.uw_sources import (
     UWInsiderSource,
     UWOptionsFlowSource,
 )
-from sibyl.trading.festina_sources import SignalSource
+from sibyl.trading.festina.sources import SignalSource
 
 NOW = datetime(2026, 4, 18, 12, 0, 0, tzinfo=UTC)
 

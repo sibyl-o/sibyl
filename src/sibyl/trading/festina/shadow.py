@@ -19,7 +19,7 @@ from typing import Any
 from psycopg2.extras import execute_values
 
 from sibyl.db import SibylDatabase, get_db
-from sibyl.trading.festina_runner import FestinaRunResult
+from sibyl.trading.festina.runner import FestinaRunResult
 
 logger = logging.getLogger(__name__)
 

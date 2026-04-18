@@ -130,10 +130,10 @@ class TestRunCommand:
         # and exit 1 with a message, not a raw traceback.
         #
         # Mock target note: `_persist_run` uses a function-local
-        # `from sibyl.trading.festina_repo import FestinaRunRepository`.
+        # `from sibyl.trading.festina.repo import FestinaRunRepository`.
         # That re-executes the import each call, re-fetching the attribute
         # from the source module — so patching
-        # `sibyl.trading.festina_repo.FestinaRunRepository` (the source
+        # `sibyl.trading.festina.repo.FestinaRunRepository` (the source
         # module's attribute) correctly intercepts. Defensive mock-use
         # assertions confirm.
         fake_repo = MagicMock()
@@ -141,7 +141,7 @@ class TestRunCommand:
         fake_repo_cls = MagicMock(return_value=fake_repo)
 
         with (
-            patch("sibyl.trading.festina_repo.FestinaRunRepository", fake_repo_cls),
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", fake_repo_cls),
             patch("sibyl.cli.festina_cli._try_construct_event_bus", return_value=None),
         ):
             result = runner.invoke(
@@ -166,7 +166,7 @@ class TestGateCommand:
         runner = CliRunner()
         fake_repo = MagicMock()
         fake_repo.get_latest.return_value = None
-        with patch("sibyl.trading.festina_repo.FestinaRunRepository", return_value=fake_repo):
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
             result = runner.invoke(festina_app, ["gate"])
         assert result.exit_code == 1
         assert "No runs" in result.output
@@ -178,8 +178,8 @@ class TestGateCommand:
         fake_shadow = MagicMock()
         fake_shadow.get_positions.return_value = []
         with (
-            patch("sibyl.trading.festina_repo.FestinaRunRepository", return_value=fake_repo),
-            patch("sibyl.trading.festina_shadow.FestinaShadowPortfolio", return_value=fake_shadow),
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.trading.festina.shadow.FestinaShadowPortfolio", return_value=fake_shadow),
         ):
             result = runner.invoke(festina_app, ["gate"])
         assert result.exit_code == 1
@@ -197,8 +197,8 @@ class TestGateCommand:
             {"ticker": "XOM", "verdict": "EXIT", "composite": -0.5, "acceleration": -0.3},
         ]
         with (
-            patch("sibyl.trading.festina_repo.FestinaRunRepository", return_value=fake_repo),
-            patch("sibyl.trading.festina_shadow.FestinaShadowPortfolio", return_value=fake_shadow),
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.trading.festina.shadow.FestinaShadowPortfolio", return_value=fake_shadow),
         ):
             # Empty input per prompt → accept engine verdict for both.
             result = runner.invoke(festina_app, ["gate"], input="\n\n")
@@ -215,8 +215,8 @@ class TestGateCommand:
             {"ticker": "AAPL", "verdict": "HOLD", "composite": 0.5, "acceleration": 0.3},
         ]
         with (
-            patch("sibyl.trading.festina_repo.FestinaRunRepository", return_value=fake_repo),
-            patch("sibyl.trading.festina_shadow.FestinaShadowPortfolio", return_value=fake_shadow),
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.trading.festina.shadow.FestinaShadowPortfolio", return_value=fake_shadow),
         ):
             # Operator types "TRIM" to override HOLD.
             result = runner.invoke(festina_app, ["gate"], input="TRIM\n")
@@ -231,7 +231,7 @@ class TestBriefingCommand:
         runner = CliRunner()
         fake_repo = MagicMock()
         fake_repo.get_latest.return_value = None
-        with patch("sibyl.trading.festina_repo.FestinaRunRepository", return_value=fake_repo):
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
             result = runner.invoke(festina_app, ["briefing"])
         assert result.exit_code == 1
         assert "No runs" in result.output
@@ -246,7 +246,7 @@ class TestBriefingCommand:
             "briefing_md": "# Briefing stored in DB\n\n| AAPL | HOLD |",
             "operator_override": {},
         }
-        with patch("sibyl.trading.festina_repo.FestinaRunRepository", return_value=fake_repo):
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
             result = runner.invoke(festina_app, ["briefing"])
         assert result.exit_code == 0, result.output
         assert "42" in result.output
@@ -263,7 +263,7 @@ class TestBriefingCommand:
             "briefing_md": "# demo",
             "operator_override": {"AAPL": "TRIM", "XOM": "EXIT"},
         }
-        with patch("sibyl.trading.festina_repo.FestinaRunRepository", return_value=fake_repo):
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
             result = runner.invoke(festina_app, ["briefing"])
         assert result.exit_code == 0
         assert "Operator overrides" in result.output

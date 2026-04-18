@@ -14,8 +14,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from sibyl.trading.festina import ConvictionComposite, ConvictionScore, FestinaConfig
-from sibyl.trading.festina_repo import FestinaRunRepository
-from sibyl.trading.festina_runner import FestinaRunResult, _hash_composite_config
+from sibyl.trading.festina.repo import FestinaRunRepository
+from sibyl.trading.festina.runner import FestinaRunResult, _hash_composite_config
 
 NOW = datetime(2026, 4, 18, 12, 0, 0, tzinfo=UTC)
 
@@ -67,7 +67,7 @@ class TestInsertRunAndShadow:
         cur.fetchone.return_value = (99,)
         db = _mock_db_with_cursor(cur)
         repo = FestinaRunRepository(db=db)
-        with patch("sibyl.trading.festina_repo.execute_values") as xv:
+        with patch("sibyl.trading.festina.repo.execute_values") as xv:
             run_id = repo.insert_run_and_shadow(_sample_result())
 
         assert run_id == 99
@@ -86,7 +86,7 @@ class TestInsertRunAndShadow:
         cur = MagicMock()
         cur.fetchone.return_value = (42,)
         repo = FestinaRunRepository(db=_mock_db_with_cursor(cur))
-        with patch("sibyl.trading.festina_repo.execute_values") as xv:
+        with patch("sibyl.trading.festina.repo.execute_values") as xv:
             repo.insert_run_and_shadow(_sample_result())
         shadow_rows = xv.call_args[0][2]
         assert all(row[0] == 42 for row in shadow_rows)
@@ -106,7 +106,7 @@ class TestInsertRunAndShadow:
             briefing_md="empty",
             config_hash="abc",
         )
-        with patch("sibyl.trading.festina_repo.execute_values") as xv:
+        with patch("sibyl.trading.festina.repo.execute_values") as xv:
             repo.insert_run_and_shadow(empty_result)
         xv.assert_not_called()
 
@@ -117,7 +117,7 @@ class TestInsertRunAndShadow:
         cur.fetchone.return_value = (42,)
         event_bus = MagicMock()
         repo = FestinaRunRepository(db=_mock_db_with_cursor(cur), event_bus=event_bus)
-        with patch("sibyl.trading.festina_repo.execute_values"):
+        with patch("sibyl.trading.festina.repo.execute_values"):
             repo.insert_run_and_shadow(_sample_result())
         # Publish should happen exactly once, for the full run+shadow.
         event_bus.publish_cross_domain.assert_called_once()

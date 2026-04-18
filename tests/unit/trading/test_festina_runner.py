@@ -10,7 +10,7 @@ import pytest
 
 from sibyl.domains.equities.festina import AccumulationSource, EquitiesV7Source
 from sibyl.trading.festina import ConvictionComposite, FestinaConfig
-from sibyl.trading.festina_runner import (
+from sibyl.trading.festina.runner import (
     FestinaRunResult,
     _hash_composite_config,
     render_briefing_md,
@@ -183,7 +183,7 @@ class TestAccelerationPromotedSorting:
         assert verdicts["PROMOTED"] == "TRIM"
         assert verdicts["STATIC_EXIT"] == "EXIT"
 
-        from sibyl.trading.festina_runner import render_briefing_md
+        from sibyl.trading.festina.runner import render_briefing_md
 
         md = render_briefing_md(as_of=now, scores=scores, verdicts=verdicts, sources_fired=())
         # PROMOTED (TRIM tier) should appear before STATIC_EXIT (EXIT tier).
@@ -195,7 +195,7 @@ class TestAccelerationPromotedSorting:
 class TestUnknownTierFallback:
     def test_unknown_verdict_pushed_to_bottom_not_crashed(self):
         from sibyl.trading.festina import ConvictionScore
-        from sibyl.trading.festina_runner import render_briefing_md
+        from sibyl.trading.festina.runner import render_briefing_md
 
         score = ConvictionScore(
             ticker="X",

@@ -1189,7 +1189,7 @@ class TestReadFestina:
     ):
         bad_repo = MagicMock()
         bad_repo.get_latest.side_effect = RuntimeError("pg down")
-        with patch("sibyl.trading.festina_repo.FestinaRunRepository", return_value=bad_repo):
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=bad_repo):
             out = reader.read_festina()
         assert out["enabled"] is False
         assert "pg down" in out["message"]
@@ -1199,7 +1199,7 @@ class TestReadFestina:
     ):
         repo = MagicMock()
         repo.get_latest.return_value = None
-        with patch("sibyl.trading.festina_repo.FestinaRunRepository", return_value=repo):
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=repo):
             out = reader.read_festina()
         assert out["enabled"] is True
         assert out["latest"] is None
@@ -1245,7 +1245,7 @@ class TestReadFestina:
         )
         with (
             patch(
-                "sibyl.trading.festina_repo.FestinaRunRepository", return_value=repo
+                "sibyl.trading.festina.repo.FestinaRunRepository", return_value=repo
             ),
             patch(
                 "sibyl.supervisor.festina_check.FestinaStalenessCheck",

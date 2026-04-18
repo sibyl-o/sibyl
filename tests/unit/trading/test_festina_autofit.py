@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from sibyl.trading.festina_autofit import (
+from sibyl.trading.festina.autofit import (
     FestinaSourcePerformanceTracker,
     SourceObservation,
     SourceStats,

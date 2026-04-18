@@ -24,9 +24,9 @@ import pytest
 from sibyl.db import SibylDatabase, SibylDatabaseConfig
 from sibyl.domains.equities.festina.v7_source import EquitiesV7Source
 from sibyl.trading.festina import ConvictionComposite, FestinaConfig
-from sibyl.trading.festina_repo import FestinaRunRepository
-from sibyl.trading.festina_runner import run_pipeline
-from sibyl.trading.festina_shadow import FestinaShadowPortfolio
+from sibyl.trading.festina.repo import FestinaRunRepository
+from sibyl.trading.festina.runner import run_pipeline
+from sibyl.trading.festina.shadow import FestinaShadowPortfolio
 
 pytestmark = pytest.mark.integration
 

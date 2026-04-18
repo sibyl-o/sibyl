@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 
 from sibyl.domains.equities.festina import AccumulationSource, EquitiesV7Source
-from sibyl.trading.festina_sources import SignalSource
-from sibyl.trading.festina_sources._file_backed import (
+from sibyl.trading.festina.sources import SignalSource
+from sibyl.trading.festina.sources._file_backed import (
     FileBackedSource,
     _mean_and_sigma,
     _min_max_to_signed,
