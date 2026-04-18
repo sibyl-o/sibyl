@@ -712,3 +712,290 @@ class TestAllocateCommand:
         assert "run_id=7" in result.output
         # get_latest must NOT be called when a specific id is requested.
         fake_repo.get_latest.assert_not_called()
+
+
+class TestExecuteCommand:
+    """The execute command is async + multi-collaborator (repo, allocator,
+    Public.com client, ledger). These tests focus on the orchestration
+    layer; the planner and allocator are tested elsewhere."""
+
+    def _scores_payload(self, **tickers_and_composites):
+        return {
+            ticker: {
+                "composite": composite,
+                "by_source": {"equities_v7": composite},
+                "raw_magnitudes": {},
+                "acceleration": 0.0,
+                "missing_sources": [],
+                "n_sources": 1,
+            }
+            for ticker, composite in tickers_and_composites.items()
+        }
+
+    def test_invalid_run_id_exits_2(self):
+        runner = CliRunner()
+        result = runner.invoke(festina_app, ["execute", "--run-id", "garbage", "--dry-run"])
+        assert result.exit_code == 2
+        assert "must be int or 'LATEST'" in result.output
+
+    def test_no_run_found_exits_1(self):
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = None
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
+            result = runner.invoke(festina_app, ["execute", "--dry-run"])
+        assert result.exit_code == 1
+        assert "No run found" in result.output
+
+    def test_dry_run_prints_plan_and_skips_orders(self, tmp_path):
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8, MSFT=0.5),
+            "operator_override": {},
+        }
+
+        # Stub PublicClient with async methods.
+        from unittest.mock import AsyncMock
+
+        from sibyl.markets.base import MarketData
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+                "MSFT": MarketData(
+                    contract_id="MSFT",
+                    last_price_cents=30000,
+                    yes_bid_cents=29990,
+                    yes_ask_cents=30010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+        fake_client.place_order = AsyncMock()
+        fake_client.close = AsyncMock()
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
+            patch("sibyl.exchanges.public.auth.PublicAuth.from_env", return_value=MagicMock()),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--dry-run",
+                    "--capital",
+                    "100000",
+                    "--max-position",
+                    "0.5",
+                    "--ledger",
+                    str(tmp_path / "ledger.jsonl"),
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        assert "Order plan" in result.output
+        assert "Dry run" in result.output
+        # No orders placed in dry-run mode.
+        fake_client.place_order.assert_not_called()
+        # Ledger file should not exist (no records written).
+        assert not (tmp_path / "ledger.jsonl").exists()
+
+    def test_idempotent_replay_skips_already_placed(self, tmp_path):
+        # Pre-populate the ledger with one entry; the second invocation
+        # should skip that ticker entirely and only place the other.
+        from unittest.mock import AsyncMock
+
+        from sibyl.execution.order_ledger import OrderLedger
+        from sibyl.markets.base import MarketData
+
+        ledger_path = tmp_path / "ledger.jsonl"
+        pre_ledger = OrderLedger(str(ledger_path))
+        pre_ledger.record(
+            "festina:run=7:AAPL:BUY",
+            {"status": "placed", "order_id": "PRIOR-123"},
+        )
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8, MSFT=0.5),
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+                "MSFT": MarketData(
+                    contract_id="MSFT",
+                    last_price_cents=30000,
+                    yes_bid_cents=29990,
+                    yes_ask_cents=30010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+
+        from sibyl.markets.base import OrderStatus
+
+        async def _fake_place(order):
+            order.exchange_order_id = "NEW-456"
+            order.status = OrderStatus.PENDING
+            return order
+
+        fake_client.place_order = AsyncMock(side_effect=_fake_place)
+        fake_client.close = AsyncMock()
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
+            patch("sibyl.exchanges.public.auth.PublicAuth.from_env", return_value=MagicMock()),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--paper",
+                    "--capital",
+                    "100000",
+                    "--max-position",
+                    "0.5",
+                    "--ledger",
+                    str(ledger_path),
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        # AAPL was already in the ledger → skipped. Only MSFT placed.
+        assert fake_client.place_order.await_count == 1
+        placed_arg = fake_client.place_order.await_args.args[0]
+        assert placed_arg.contract_id == "MSFT"
+        assert "skipped_idempotent: 1" in result.output
+        assert "Placed: 1" in result.output
+
+    def test_live_mode_aborts_without_confirm(self):
+        runner = CliRunner()
+        # Provide "n" to the confirmation prompt.
+        result = runner.invoke(festina_app, ["execute", "--live"], input="n\n")
+        assert result.exit_code == 1
+        assert "Aborted" in result.output
+
+    def test_failed_order_not_recorded_so_retry_can_succeed(self, tmp_path):
+        """Per code review: previously, recording failures to the ledger
+        permanently skipped them on retry. Fix: NOT recording failures —
+        operator sees error and re-runs. Verify ledger only contains
+        successful entries after a failed order."""
+        from unittest.mock import AsyncMock
+
+        from sibyl.execution.order_ledger import OrderLedger
+        from sibyl.markets.base import MarketData
+
+        ledger_path = tmp_path / "ledger.jsonl"
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8),
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+        fake_client.place_order = AsyncMock(side_effect=RuntimeError("broker rejected"))
+        fake_client.close = AsyncMock()
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
+            patch("sibyl.exchanges.public.auth.PublicAuth.from_env", return_value=MagicMock()),
+        ):
+            result = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--paper",
+                    "--max-position",
+                    "1.0",
+                    "--ledger",
+                    str(ledger_path),
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        assert "failed: 1" in result.output
+
+        # Critical: the ledger must NOT contain the failed key — otherwise
+        # retrying would silently skip it as "already processed".
+        post_ledger = OrderLedger(str(ledger_path))
+        assert not post_ledger.has_request("festina:run=7:AAPL:BUY")
+
+    def test_close_called_even_on_query_failure(self, tmp_path):
+        """Per code review: client.close() must run on exception too —
+        wrapped in try/finally. Verifies the leak is plugged."""
+        from unittest.mock import AsyncMock
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8),
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(side_effect=RuntimeError("network down"))
+        fake_client.close = AsyncMock()
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
+            patch("sibyl.exchanges.public.auth.PublicAuth.from_env", return_value=MagicMock()),
+        ):
+            result = runner.invoke(
+                festina_app,
+                ["execute", "--max-position", "1.0", "--ledger", str(tmp_path / "ledger.jsonl")],
+            )
+
+        assert result.exit_code == 1
+        # close() must be awaited even when get_positions blew up.
+        fake_client.close.assert_awaited_once()

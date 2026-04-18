@@ -385,9 +385,7 @@ def allocate(
     max_position: float = typer.Option(
         0.05, "--max-position", help="Per-name weight cap (fraction)."
     ),
-    max_positions: int = typer.Option(
-        20, "--max-positions", help="Cardinality cap. 0 = no cap."
-    ),
+    max_positions: int = typer.Option(20, "--max-positions", help="Cardinality cap. 0 = no cap."),
     min_conviction: float = typer.Option(
         0.0, "--min-conviction", help="Drop tickers with composite below this."
     ),
@@ -482,9 +480,7 @@ def allocate(
         gross_exposure=gross_exposure,
         turnover_penalty=turnover_penalty,
         sector_caps=(
-            {sector: sector_cap for sector in set(_SECTOR_MAP.values())}
-            if sector_cap > 0
-            else {}
+            {sector: sector_cap for sector in set(_SECTOR_MAP.values())} if sector_cap > 0 else {}
         ),
     )
     allocator = ConvictionAllocator(config)
@@ -518,9 +514,7 @@ def allocate(
         sec_table = Table(title="Sector exposure")
         sec_table.add_column("sector")
         sec_table.add_column("exposure", justify="right")
-        for sector, exposure in sorted(
-            result.sector_exposures.items(), key=lambda kv: -kv[1]
-        ):
+        for sector, exposure in sorted(result.sector_exposures.items(), key=lambda kv: -kv[1]):
             sec_table.add_row(sector, f"{exposure:.2%}")
         console.print(sec_table)
 
@@ -531,6 +525,308 @@ def allocate(
         f"positions: {len(result.weights)}  "
         f"excluded: {len(result.excluded)}[/]"
     )
+
+
+@festina_app.command("execute")
+def execute(
+    run_id: str = typer.Option(
+        "LATEST",
+        "--run-id",
+        help="festina_runs row id, or 'LATEST'.",
+    ),
+    capital: float = typer.Option(
+        100_000.0, "--capital", help="Total capital to allocate (dollars)."
+    ),
+    max_position: float = typer.Option(
+        0.05, "--max-position", help="Per-name weight cap (fraction)."
+    ),
+    max_positions: int = typer.Option(20, "--max-positions"),
+    min_conviction: float = typer.Option(0.0, "--min-conviction"),
+    min_trade_dollars: float = typer.Option(
+        50.0, "--min-trade", help="Skip orders smaller than this notional."
+    ),
+    paper: bool = typer.Option(
+        True,
+        "--paper/--live",
+        help="Paper mode (default). --live places real orders.",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Print plan; do not preflight or place any orders.",
+    ),
+    ledger_path: str = typer.Option(
+        "data/festina_order_ledger.jsonl",
+        "--ledger",
+        help="Path to the idempotent order ledger.",
+    ),
+) -> None:
+    """Execute orders for a Festina run via Public.com.
+
+    Pipeline: read run + operator overrides → run allocator →
+    fetch current positions + quotes → diff → preflight → place.
+    Idempotent on (run_id, ticker, side): re-running after a partial
+    failure resumes safely.
+
+    --paper (default) issues paper orders. --live places real orders;
+    you'll be asked to confirm before any --live execution.
+    """
+    import asyncio
+
+    if not paper and not dry_run:
+        console.print(
+            "[bold red]LIVE EXECUTION REQUESTED[/]  "
+            "This will place real orders against your Public.com account."
+        )
+        if not typer.confirm("Continue?", default=False):
+            console.print("[yellow]Aborted.[/]")
+            raise typer.Exit(code=1)
+
+    asyncio.run(
+        _execute_async(
+            run_id=run_id,
+            capital=capital,
+            max_position=max_position,
+            max_positions=max_positions,
+            min_conviction=min_conviction,
+            min_trade_dollars=min_trade_dollars,
+            paper=paper,
+            dry_run=dry_run,
+            ledger_path=ledger_path,
+        )
+    )
+
+
+async def _execute_async(
+    *,
+    run_id: str,
+    capital: float,
+    max_position: float,
+    max_positions: int,
+    min_conviction: float,
+    min_trade_dollars: float,
+    paper: bool,
+    dry_run: bool,
+    ledger_path: str,
+) -> None:
+    from datetime import UTC, datetime
+
+    from sibyl.domains.equities.data.universe import _SECTOR_MAP
+    from sibyl.execution.order_ledger import OrderLedger
+    from sibyl.trading.festina import ConvictionScore
+    from sibyl.trading.festina.allocator import AllocatorConfig, ConvictionAllocator
+    from sibyl.trading.festina.executor import idempotency_key, plan_orders
+    from sibyl.trading.festina.repo import FestinaRunRepository
+
+    target_id: int | None = None
+    if run_id.upper() != "LATEST":
+        try:
+            target_id = int(run_id)
+        except ValueError as exc:
+            console.print(f"[red]--run-id must be int or 'LATEST', got {run_id!r}[/]")
+            raise typer.Exit(code=2) from exc
+
+    repo = FestinaRunRepository()
+    try:
+        if target_id is None:
+            row = repo.get_latest()
+        else:
+            rows = repo.iter_runs_in_window(
+                datetime(1970, 1, 1, tzinfo=UTC),
+                datetime(2100, 1, 1, tzinfo=UTC),
+            )
+            row = next((r for r in rows if r["run_id"] == target_id), None)
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
+        console.print(f"[red]festina_runs query failed:[/] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if row is None:
+        console.print(f"[yellow]No run found for run_id={run_id}[/]")
+        raise typer.Exit(code=1)
+
+    actual_run_id: int = row["run_id"]
+    scores_payload = row.get("scores") or {}
+    if not scores_payload:
+        console.print(f"[yellow]Run {actual_run_id} has empty scores[/]")
+        raise typer.Exit(code=1)
+
+    operator_override = row.get("operator_override") or {}
+    run_at = row.get("run_at")
+    timestamp = run_at if isinstance(run_at, datetime) else datetime.now(UTC)
+
+    scores: dict[str, ConvictionScore] = {}
+    for ticker, payload in scores_payload.items():
+        composite = payload.get("composite")
+        if composite is None:
+            continue
+        scores[ticker] = ConvictionScore(
+            ticker=ticker,
+            composite=float(composite),
+            by_source=payload.get("by_source") or {},
+            acceleration=float(payload.get("acceleration", 0.0)),
+            missing_sources=tuple(payload.get("missing_sources") or ()),
+            n_sources=int(payload.get("n_sources", len(payload.get("by_source") or {}))),
+            timestamp=timestamp,
+            raw_magnitudes=payload.get("raw_magnitudes") or {},
+        )
+
+    config = AllocatorConfig(
+        max_position=max_position,
+        max_positions=max_positions or None,
+        min_conviction=min_conviction,
+    )
+    allocation = ConvictionAllocator(config).allocate(scores, sector_map=_SECTOR_MAP)
+    if allocation.solver_status != "success":
+        console.print(f"[red]Allocator failed:[/] {allocation.solver_status}")
+        raise typer.Exit(code=1)
+
+    # Fetch current state from Public.com.
+    from sibyl.exchanges.public.auth import PublicAuth
+    from sibyl.exchanges.public.client import PublicClient
+
+    try:
+        auth = PublicAuth.from_env()
+    except Exception as exc:  # noqa: BLE001 — CLI boundary
+        console.print(f"[red]Public.com auth failed:[/] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    from sibyl.markets.base import Order, OrderType, Side
+
+    client = PublicClient(auth=auth)
+    try:
+        try:
+            positions = await client.get_positions()
+            # Universe to quote: tickers in the allocation OR currently held
+            # (we may need to sell something the allocator dropped).
+            quote_tickers = list(set(allocation.weights) | {p.contract_id for p in positions})
+            quotes = await client.get_batch_quotes(quote_tickers) if quote_tickers else {}
+        except Exception as exc:  # noqa: BLE001 — CLI boundary
+            console.print(f"[red]Public.com query failed:[/] {exc}")
+            raise typer.Exit(code=1) from exc
+
+        current_positions = {p.contract_id: p.quantity for p in positions}
+        prices_cents = {
+            t: md.last_price_cents for t, md in quotes.items() if md.last_price_cents > 0
+        }
+
+        plan = plan_orders(
+            target_weights=allocation.weights,
+            current_positions=current_positions,
+            prices_cents=prices_cents,
+            capital_dollars=capital,
+            verdicts=operator_override,
+            min_trade_dollars=min_trade_dollars,
+        )
+
+        console.print(
+            f"[bold]Festina execute[/] — run_id={actual_run_id}  "
+            f"mode={'PAPER' if paper else 'LIVE'}  "
+            f"orders={len(plan.orders)}  "
+            f"buys=${plan.total_buy_dollars:,.0f}  sells=${plan.total_sell_dollars:,.0f}"
+        )
+
+        if plan.orders:
+            table = Table(title="Order plan")
+            table.add_column("ticker", style="cyan")
+            table.add_column("side")
+            table.add_column("qty", justify="right")
+            table.add_column("price", justify="right")
+            table.add_column("notional", justify="right")
+            table.add_column("reason")
+            for o in plan.orders:
+                table.add_row(
+                    o.ticker,
+                    o.side,
+                    str(o.quantity),
+                    f"${o.limit_price_cents / 100:.2f}",
+                    f"${abs(o.notional_dollars):,.0f}",
+                    o.reason,
+                )
+            console.print(table)
+
+        if dry_run:
+            console.print("[yellow]Dry run — no orders placed.[/]")
+            return
+
+        ledger = OrderLedger(ledger_path)
+
+        # Warn if any prior placements exist for this run_id — the operator
+        # may have changed operator_override since the first execute, and
+        # the per-ticker idempotency key won't catch that drift. They
+        # should review the ledger before proceeding.
+        prior_keys = [
+            k
+            for k in ledger._cache  # noqa: SLF001 — read-only diagnostic
+            if k.startswith(f"festina:run={actual_run_id}:")
+        ]
+        if prior_keys:
+            console.print(
+                f"[yellow]Resuming run {actual_run_id} with {len(prior_keys)} prior "
+                f"ledger entries. If operator_override changed since first execute, "
+                f"orders for unchanged tickers will still be skipped.[/]"
+            )
+
+        placed = 0
+        skipped_idempotent = 0
+        failed = 0
+
+        for intent in plan.orders:
+            key = idempotency_key(actual_run_id, intent.ticker, intent.side)
+            if ledger.has_request(key):
+                skipped_idempotent += 1
+                continue
+            # Planner emits int quantities by default. Assert here so a
+            # future toggle of allow_fractional doesn't silently truncate.
+            assert isinstance(intent.quantity, int), (
+                f"CLI expects int quantities; got {type(intent.quantity).__name__} "
+                f"for {intent.ticker}. Wire --fractional through plan_orders or "
+                f"add a place_fractional_order branch before enabling."
+            )
+            qty_int = intent.quantity
+            if qty_int <= 0:
+                continue
+            order = Order(
+                order_id="",  # SDK assigns
+                contract_id=intent.ticker,
+                side=Side.BUY if intent.side == "BUY" else Side.SELL,
+                price_cents=intent.limit_price_cents,
+                quantity=qty_int,
+                order_type=OrderType.LIMIT,
+                strategy="festina",
+            )
+            try:
+                placed_order = await client.place_order(order)
+            except Exception as exc:  # noqa: BLE001 — CLI boundary
+                # Do NOT record failures to the ledger: the next retry
+                # would skip them as "already processed". The operator
+                # sees the failure on stderr and can re-run.
+                console.print(f"[red]Order failed for {intent.ticker} {intent.side}:[/] {exc}")
+                failed += 1
+                continue
+            ledger.record(
+                key,
+                {
+                    "status": "placed",
+                    "order_id": placed_order.exchange_order_id,
+                    "ticker": intent.ticker,
+                    "side": intent.side,
+                    "qty": qty_int,
+                    "limit_cents": intent.limit_price_cents,
+                    "run_id": actual_run_id,
+                    "paper": paper,
+                },
+            )
+            placed += 1
+
+        console.print(
+            f"[green]Placed: {placed}  "
+            f"skipped_idempotent: {skipped_idempotent}  "
+            f"failed: {failed}[/]"
+        )
+    finally:
+        # Always close the SDK session — covers exceptions, KeyboardInterrupt,
+        # and CancelledError. Without this an unclosed httpx pool leaks.
+        await client.close()
 
 
 @festina_app.command()
