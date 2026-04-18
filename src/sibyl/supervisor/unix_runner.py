@@ -81,10 +81,24 @@ class WatcherRunner:
     In production the watcher scans paper state files and queues refits.
     This runner provides a stub-compatible entry point so that watcher
     logic can participate in pipeline composition.
+
+    Festina integration (ADR-002 discipline pattern #1): if a
+    `festina_probe` is injected, its `check()` result is folded into
+    the alerts list so a stale weekly cadence surfaces alongside
+    domain-level drawdown alerts.
     """
 
-    def __init__(self, config: PipelineConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: PipelineConfig | None = None,
+        festina_probe: Any | None = None,
+    ) -> None:
         self._config = config or PipelineConfig()
+        # festina_probe is duck-typed: any object with `check() -> report`
+        # where `report` has `is_stale`, `probe_error`, `message`.
+        # Default None = skip the check (keeps the runner pure for tests
+        # and for supervisor configurations that don't enable Festina).
+        self._festina_probe = festina_probe
 
     def run(self, input: RunInput) -> RunResult:
         """Execute watcher step.
@@ -135,12 +149,33 @@ class WatcherRunner:
                 alerts.append(f"{domain}: drawdown {drawdown:.1%}")
                 refits.append(domain)
 
+        festina_stale = False
+        festina_probe_error = False
+        if self._festina_probe is not None:
+            try:
+                report = self._festina_probe.check()
+                # probe_error means "staleness unknown due to DB issue" — it's
+                # mutually exclusive with a real staleness finding. elif (not
+                # if/if) prevents double-alerts if a future probe implementation
+                # ever sets both flags.
+                if report.probe_error:
+                    alerts.append(f"festina-probe: {report.message}")
+                    festina_probe_error = True
+                elif report.is_stale:
+                    alerts.append(f"festina: {report.message}")
+                    festina_stale = True
+            except Exception as exc:  # noqa: BLE001 — probe must not poison watcher
+                alerts.append(f"festina-probe: unexpected error {exc}")
+                festina_probe_error = True
+
         return RunResult(
             success=True,
             output={
                 "domains_scanned": domains,
                 "alerts": alerts,
                 "refits_queued": refits,
+                "festina_stale": festina_stale,
+                "festina_probe_error": festina_probe_error,
             },
             duration_s=time.monotonic() - t0,
             step_name=step,

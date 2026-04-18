@@ -132,6 +132,93 @@ class TestWatcherRunner:
         assert result.success is False
         assert "dict" in result.error
 
+    def test_no_festina_probe_means_no_festina_signals(self):
+        runner = WatcherRunner()  # no festina_probe injected
+        result = runner.run(RunInput(data={"domains": []}))
+        assert result.output["festina_stale"] is False
+        assert result.output["festina_probe_error"] is False
+        assert result.output["alerts"] == []
+
+    def test_festina_stale_surfaces_as_alert(self):
+        from unittest.mock import MagicMock
+
+        probe = MagicMock()
+        probe.check.return_value = MagicMock(
+            is_stale=True,
+            probe_error=False,
+            message="latest Festina run was 15d 2h ago (threshold 10d); weekly cadence broken",
+        )
+        runner = WatcherRunner(festina_probe=probe)
+        result = runner.run(RunInput(data={"domains": []}))
+        assert result.output["festina_stale"] is True
+        assert result.output["festina_probe_error"] is False
+        assert any("festina: " in a and "cadence broken" in a for a in result.output["alerts"])
+
+    def test_festina_probe_error_surfaces_separately(self):
+        from unittest.mock import MagicMock
+
+        probe = MagicMock()
+        probe.check.return_value = MagicMock(
+            is_stale=False,
+            probe_error=True,
+            message="probe failed: pg down",
+        )
+        runner = WatcherRunner(festina_probe=probe)
+        result = runner.run(RunInput(data={"domains": []}))
+        assert result.output["festina_stale"] is False
+        assert result.output["festina_probe_error"] is True
+        assert any("festina-probe:" in a for a in result.output["alerts"])
+
+    def test_festina_probe_raising_does_not_break_watcher(self):
+        from unittest.mock import MagicMock
+
+        probe = MagicMock()
+        probe.check.side_effect = RuntimeError("probe internals broken")
+        runner = WatcherRunner(festina_probe=probe)
+        result = runner.run(RunInput(data={"domains": ["crypto"]}))
+        # Watcher still succeeds; festina-probe alert records the failure.
+        assert result.success is True
+        assert result.output["festina_probe_error"] is True
+        assert any("unexpected error" in a for a in result.output["alerts"])
+
+    def test_festina_stale_coexists_with_domain_alerts(self):
+        from unittest.mock import MagicMock
+
+        probe = MagicMock()
+        probe.check.return_value = MagicMock(
+            is_stale=True, probe_error=False, message="too old"
+        )
+        runner = WatcherRunner(festina_probe=probe)
+        result = runner.run(
+            RunInput(
+                data={
+                    "domains": ["crypto"],
+                    "crypto_metrics": {"drawdown_pct": 0.20},
+                }
+            )
+        )
+        alerts = result.output["alerts"]
+        assert any("crypto:" in a for a in alerts)
+        assert any("festina:" in a for a in alerts)
+
+    def test_probe_error_wins_over_is_stale_when_both_true(self):
+        # Defensive: if a future probe ever sets both flags, we surface the
+        # probe-error path (staleness is UNKNOWN, not definitely stale).
+        from unittest.mock import MagicMock
+
+        probe = MagicMock()
+        probe.check.return_value = MagicMock(
+            is_stale=True, probe_error=True, message="probe failed: bad state"
+        )
+        runner = WatcherRunner(festina_probe=probe)
+        result = runner.run(RunInput(data={"domains": []}))
+        assert result.output["festina_probe_error"] is True
+        assert result.output["festina_stale"] is False
+        festina_alerts = [a for a in result.output["alerts"] if "festina" in a]
+        # Exactly one festina-related alert (the probe-error), not two.
+        assert len(festina_alerts) == 1
+        assert festina_alerts[0].startswith("festina-probe:")
+
 
 # ── RetrainerRunner tests ────────────────────────────────────────────────────
 
