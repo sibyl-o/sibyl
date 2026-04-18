@@ -36,7 +36,7 @@ from sibyl.trading.festina import (
     SignalValue,
     verdict_from_score,
 )
-from sibyl.trading.festina_runner import run_pipeline
+from sibyl.trading.festina_runner import FestinaRunResult, run_pipeline
 from sibyl.trading.festina_sources import SignalSource
 
 logger = logging.getLogger(__name__)
@@ -264,32 +264,99 @@ def run(
 ) -> None:
     """Run the Festina weekly pipeline end-to-end.
 
-    Wires whichever sources you pass paths for (only file-based sources are
-    supported today — equities_v7 and accumulation). Renders the briefing to
-    the terminal and, unless --no-persist is given, writes the run to the
+    Wires whichever sources you pass paths for. Renders the briefing to the
+    terminal and, unless --no-persist is given, writes the run to the
     festina_runs table.
 
-    Composite configuration:
-        - --config reads [festina] from the Sibyl TOML config (weights,
-          missing_source_policy, decay_halflife_days, min_sources).
-        - --min-sources overrides config.min_sources.
-        - Without --config, defaults to DEFAULT_WEIGHTS with min_sources=1
-          so the MVP runs with partial source coverage.
+    Composite configuration: --config reads [festina] from TOML;
+    --min-sources overrides config.min_sources; no --config means defaults
+    with min_sources=1 so the MVP works with partial source coverage.
     """
-    # Assemble the SignalSource list from the provided artifact paths.
+    sources = _build_sources(
+        equities_v7_predictions=equities_v7_predictions,
+        equities_v7_previous=equities_v7_previous,
+        accumulation_predictions=accumulation_predictions,
+        accumulation_previous=accumulation_previous,
+        insider_predictions=insider_predictions,
+        insider_previous=insider_previous,
+        dark_pool_predictions=dark_pool_predictions,
+        dark_pool_previous=dark_pool_previous,
+        options_flow_predictions=options_flow_predictions,
+        options_flow_previous=options_flow_previous,
+    )
+    if not sources:
+        console.print(
+            "[red]No sources provided.[/] Pass at least one of "
+            "--equities-v7-predictions, --accumulation-predictions, "
+            "--insider-predictions, --dark-pool-predictions, "
+            "--options-flow-predictions."
+        )
+        raise typer.Exit(code=2)
+
+    tickers = _load_tickers(tickers_file)
+    composite = ConvictionComposite(_resolve_festina_config(config_path, min_sources))
+
+    as_of = datetime.now(UTC)
+    result = run_pipeline(sources=sources, composite=composite, tickers=tickers, as_of=as_of)
+
+    console.print(result.briefing_md)
+    console.print(
+        f"\n[dim]n_sources_fired={len(result.sources_fired)}  "
+        f"n_tickers_scored={result.n_tickers_scored}  "
+        f"config_hash={result.config_hash}[/]"
+    )
+
+    if persist:
+        _persist_run(result, notes)
+
+
+def _load_tickers(tickers_file: Path) -> list[str]:
+    """Parse a one-ticker-per-line file, skipping blanks and # comments.
+
+    Raises typer.Exit(code=2) with a clean CLI message on empty file.
+    Caller's CliRunner tests exercise this path.
+    """
+    tickers = [
+        line.strip()
+        for line in tickers_file.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    if not tickers:
+        console.print(f"[red]Empty ticker universe in {tickers_file}.[/]")
+        raise typer.Exit(code=2)
+    return tickers
+
+
+def _build_sources(
+    *,
+    equities_v7_predictions: Path | None = None,
+    equities_v7_previous: Path | None = None,
+    accumulation_predictions: Path | None = None,
+    accumulation_previous: Path | None = None,
+    insider_predictions: Path | None = None,
+    insider_previous: Path | None = None,
+    dark_pool_predictions: Path | None = None,
+    dark_pool_previous: Path | None = None,
+    options_flow_predictions: Path | None = None,
+    options_flow_previous: Path | None = None,
+) -> list[SignalSource]:
+    """Assemble the SignalSource list from CLI flag paths.
+
+    Each source's adapter constructor takes (current_path, previous_path)
+    — previous_path enables the acceleration signal. Omitting a
+    predictions path omits the entire source from the run.
+    """
     sources: list[SignalSource] = []
     if equities_v7_predictions:
         sources.append(
             EquitiesV7Source(
-                equities_v7_predictions,
-                previous_predictions_path=equities_v7_previous,
+                equities_v7_predictions, previous_predictions_path=equities_v7_previous
             )
         )
     if accumulation_predictions:
         sources.append(
             AccumulationSource(
-                accumulation_predictions,
-                previous_predictions_path=accumulation_previous,
+                accumulation_predictions, previous_predictions_path=accumulation_previous
             )
         )
     if insider_predictions:
@@ -303,74 +370,58 @@ def run(
     if options_flow_predictions:
         sources.append(
             UWOptionsFlowSource(
-                options_flow_predictions,
-                previous_predictions_path=options_flow_previous,
+                options_flow_predictions, previous_predictions_path=options_flow_previous
             )
         )
-    if not sources:
-        console.print(
-            "[red]No sources provided.[/] Pass at least one of "
-            "--equities-v7-predictions or --accumulation-predictions."
-        )
-        raise typer.Exit(code=2)
+    return sources
 
-    # Load universe.
-    tickers = [
-        line.strip()
-        for line in tickers_file.read_text().splitlines()
-        if line.strip() and not line.startswith("#")
-    ]
-    if not tickers:
-        console.print(f"[red]Empty ticker universe in {tickers_file}.[/]")
-        raise typer.Exit(code=2)
 
-    # Configure composite. TOML --config seeds the FestinaConfig; --min-sources
-    # overrides on top of whatever the config (or defaults) provide.
+def _resolve_festina_config(config_path: str | None, min_sources: int | None) -> FestinaConfig:
+    """Build a FestinaConfig from optional TOML + CLI --min-sources override.
+
+    No --config: defaults from FestinaConfig() with min_sources=1 so
+    single-source MVP runs work. --min-sources always wins over whatever
+    the config/default provided.
+    """
     if config_path:
         from sibyl.config.loader import load_config
 
-        sibyl_cfg = load_config(config_path)
-        base = sibyl_cfg.festina
+        base = load_config(config_path).festina
     else:
         base = FestinaConfig()
     effective_min = min_sources if min_sources is not None else max(1, base.min_sources)
-    config = FestinaConfig(
+    return FestinaConfig(
         weights=dict(base.weights),
         missing_source_policy=base.missing_source_policy,
         min_sources=effective_min,
         decay_halflife_days=base.decay_halflife_days,
     )
-    composite = ConvictionComposite(config)
 
-    as_of = datetime.now(UTC)
-    result = run_pipeline(sources=sources, composite=composite, tickers=tickers, as_of=as_of)
 
-    console.print(result.briefing_md)
-    console.print(
-        f"\n[dim]n_sources_fired={len(result.sources_fired)}  "
-        f"n_tickers_scored={result.n_tickers_scored}  "
-        f"config_hash={result.config_hash}[/]"
-    )
+def _persist_run(result: FestinaRunResult, notes: str) -> None:
+    """Persist a FestinaRunResult via FestinaRunRepository.insert_run_and_shadow.
 
-    if persist:
-        # Import locally so `sibyl festina run --no-persist` works without PG.
-        try:
-            from sibyl.trading.festina_repo import FestinaRunRepository
+    Imports locally so `sibyl festina run --no-persist` works without PG.
+    CLI-boundary exception catch reports errors cleanly instead of raw
+    tracebacks — the briefing above is still valid even on persist failure.
+    """
+    try:
+        from sibyl.trading.festina_repo import FestinaRunRepository
 
-            event_bus = _try_construct_event_bus()
-            repo = FestinaRunRepository(event_bus=event_bus)
-            run_id = repo.insert_run_and_shadow(result, notes=notes)
-            console.print(
-                f"[green]Persisted as festina_runs.run_id={run_id}  "
-                f"({result.n_tickers_scored} shadow positions)[/]"
-            )
-        except Exception as exc:  # noqa: BLE001 — CLI boundary, report and continue
-            logger.exception("Failed to persist Festina run")
-            console.print(
-                f"[red]Persistence failed:[/] {exc}\n"
-                "Briefing above is still valid; pass --no-persist to suppress this error."
-            )
-            raise typer.Exit(code=1) from exc
+        event_bus = _try_construct_event_bus()
+        repo = FestinaRunRepository(event_bus=event_bus)
+        run_id = repo.insert_run_and_shadow(result, notes=notes)
+        console.print(
+            f"[green]Persisted as festina_runs.run_id={run_id}  "
+            f"({result.n_tickers_scored} shadow positions)[/]"
+        )
+    except Exception as exc:  # noqa: BLE001 — CLI boundary, report and continue
+        logger.exception("Failed to persist Festina run")
+        console.print(
+            f"[red]Persistence failed:[/] {exc}\n"
+            "Briefing above is still valid; pass --no-persist to suppress this error."
+        )
+        raise typer.Exit(code=1) from exc
 
 
 def _try_construct_event_bus() -> object | None:
@@ -458,7 +509,12 @@ def gate() -> None:
         f"[bold]Festina gate[/] — run_id={run_id}  run_at={run['run_at']}\n"
         f"Reviewing {len(positions)} positions. Empty response = accept engine."
     )
-    overrides = prompt_overrides(positions, prompt_fn=typer.prompt)
+    # typer.prompt rejects empty input by default; wrap to allow "" as
+    # "accept engine verdict" — that's the documented gate semantic.
+    def _prompt_allow_empty(text: str) -> str:
+        return typer.prompt(text, default="", show_default=False)
+
+    overrides = prompt_overrides(positions, prompt_fn=_prompt_allow_empty)
 
     if not overrides:
         console.print("[green]No overrides — engine verdict accepted in full.[/]")
