@@ -340,11 +340,14 @@ def _ingest_mlb(
 def _ingest_nhl(seasons_str: str | None, console: Console) -> None:
     """Ingest NHL data."""
     # Module lives at data/ingestion.py (NFL is the one that lives at
-    # ingestion/). NHLIngestion is sync (psycopg2 + requests), not async.
+    # ingestion/). NHLIngestion is sync (psycopg2 + requests), not async,
+    # and requires an explicit NHLDatabase instance (no env auto-init).
     from sibyl.domains.nhl.data.ingestion import NHLIngestion
+    from sibyl.domains.nhl.db import NHLDatabase
 
     console.print("[bold green]Ingesting NHL data[/]")
-    ingestion = NHLIngestion()
+    db = NHLDatabase()
+    ingestion = NHLIngestion(db=db)
 
     if seasons_str:
         seasons = [int(s.strip()) for s in seasons_str.split(",")]
