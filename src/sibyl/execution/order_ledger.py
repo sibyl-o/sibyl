@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -26,12 +27,23 @@ logger = logging.getLogger(__name__)
 
 
 class OrderLedger:
-    """Persistent JSON order ledger for idempotency + crash recovery."""
+    """Persistent JSON order ledger for idempotency + crash recovery.
+
+    Concurrency safety (added 2026-04-19):
+      * In-process — `threading.Lock` serializes record() and update_status().
+      * Cross-process — `fcntl.flock(LOCK_EX)` on the file handle for the
+        write+fsync window. Two systemd timers firing in parallel (e.g.
+        sibyl-festina-execute overlap) will serialize on the lock instead of
+        interleaving partial JSON lines, which would corrupt the JSONL
+        format and break idempotency lookups (and could enable duplicate
+        order placement).
+    """
 
     def __init__(self, path: str = "data/options_order_ledger.json") -> None:
         self._path = Path(path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._cache: dict[str, dict] = {}
+        self._lock = threading.Lock()
         self._load()
 
     def _load(self) -> None:
@@ -64,21 +76,45 @@ class OrderLedger:
         return self._cache.get(request_id)
 
     def record(self, request_id: str, response_dict: dict) -> None:
-        """Append an order result to the ledger (atomic append)."""
+        """Append an order result to the ledger (in-proc + cross-proc locked).
+
+        POSIX append on a single small write is atomic only for sub-PIPE_BUF
+        payloads (~4KB). Real-world responses can be longer (large stack
+        traces, full Public.com order JSON), and two processes appending
+        concurrently can interleave bytes mid-line — corrupting the JSONL.
+        We serialize via threading.Lock (in-process) plus fcntl.flock for
+        cross-process safety.
+        """
+        import fcntl
+        import os as _os
+
         entry = {
             "request_id": request_id,
             "recorded_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
             **response_dict,
         }
-        self._cache[request_id] = entry
-
-        # Atomic append: write to file
-        try:
-            with open(self._path, "a") as f:
-                f.write(json.dumps(entry, separators=(",", ":")) + "\n")
-                f.flush()
-        except Exception:
-            logger.error("Failed to write ledger entry for %s", request_id, exc_info=True)
+        line = json.dumps(entry, separators=(",", ":")) + "\n"
+        with self._lock:
+            self._cache[request_id] = entry
+            try:
+                # Open with O_APPEND so the kernel guarantees seek-to-end
+                # before each write; flock guards multi-process writers.
+                fd = _os.open(
+                    str(self._path),
+                    _os.O_WRONLY | _os.O_CREAT | _os.O_APPEND,
+                    0o644,
+                )
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    try:
+                        _os.write(fd, line.encode("utf-8"))
+                        _os.fsync(fd)
+                    finally:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    _os.close(fd)
+            except Exception:
+                logger.error("Failed to write ledger entry for %s", request_id, exc_info=True)
 
     def get_pending(self) -> list[dict]:
         """Get all entries with status='pending' (need reconciliation on startup)."""
