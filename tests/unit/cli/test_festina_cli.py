@@ -837,6 +837,7 @@ class TestExecuteCommand:
             }
         )
         fake_client.place_order = AsyncMock()
+        fake_client.get_balance_cents = AsyncMock(return_value=10_000_000_00)
         fake_client.close = AsyncMock()
 
         with (
@@ -921,6 +922,7 @@ class TestExecuteCommand:
             return order
 
         fake_client.place_order = AsyncMock(side_effect=_fake_place)
+        fake_client.get_balance_cents = AsyncMock(return_value=10_000_000_00)
         fake_client.close = AsyncMock()
 
         with (
@@ -993,6 +995,7 @@ class TestExecuteCommand:
             }
         )
         fake_client.place_order = AsyncMock(side_effect=RuntimeError("broker rejected"))
+        fake_client.get_balance_cents = AsyncMock(return_value=10_000_000_00)
         fake_client.close = AsyncMock()
 
         with (
@@ -1098,6 +1101,7 @@ class TestExecuteCommand:
             }
         )
         fake_client.place_order = AsyncMock(side_effect=_fake_place)
+        fake_client.get_balance_cents = AsyncMock(return_value=10_000_000_00)
         fake_client.close = AsyncMock()
 
         with (

@@ -245,6 +245,22 @@ class DrawdownMonitor:
         """Maximum drawdown ever observed."""
         return self._max_drawdown_pct
 
+    def should_halt(self, threshold_pct: float) -> bool:
+        """Return True if current drawdown meets/exceeds the halt threshold.
+
+        Pure function over the existing ``current_drawdown_pct`` metric —
+        no new state. Used by the Festina risk gate to abort an execute
+        run when the portfolio is too far underwater. ``threshold_pct``
+        is a fraction in [0, 1]: 0.15 means "halt at 15% drawdown".
+
+        Returns False on a cold monitor (no equity recorded) — don't
+        halt on missing data. Operators see the drawdown of "0.0%" in
+        the gate output and can act if that's surprising.
+        """
+        if not self._snapshots or self._peak_equity_cents <= 0:
+            return False
+        return self.current_drawdown_pct >= threshold_pct
+
     @property
     def max_drawdown_event(self) -> DrawdownEvent | None:
         """The worst drawdown event."""

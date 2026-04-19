@@ -43,10 +43,12 @@ class FakePublicClient:
         *,
         positions: dict[str, int] | None = None,
         quotes_cents: dict[str, int] | None = None,
+        balance_cents: int = 100_000_00,  # $100k default — matches CLI default
         place_order_should_raise: Exception | None = None,
     ) -> None:
         self._positions: dict[str, int] = dict(positions or {})
         self._quotes: dict[str, int] = dict(quotes_cents or {})
+        self._balance_cents = balance_cents
         self._place_order_should_raise = place_order_should_raise
         self.placed_orders: list[Order] = []
         self.close_call_count = 0
@@ -98,14 +100,15 @@ class FakePublicClient:
     async def close(self) -> None:
         self.close_call_count += 1
 
+    async def get_balance_cents(self) -> int:
+        # Used by FestinaRiskGate for cash-floor check. Returns the
+        # configured seed balance; in real life buying_power changes
+        # with positions, but the gate snapshot semantics mean the
+        # caller queries this once before the order loop runs.
+        return self._balance_cents
+
     # Methods the executor doesn't call but that exist on the real client.
     # Raise to fail loudly if a future change starts depending on them.
-    async def get_balance_cents(self) -> int:
-        raise AttributeError(
-            "FakePublicClient.get_balance_cents not implemented — "
-            "add a stub if a Festina path needs it."
-        )
-
     async def cancel_order(self, order_id: str) -> Order:
         raise AttributeError("FakePublicClient.cancel_order not implemented")
 

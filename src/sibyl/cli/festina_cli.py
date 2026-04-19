@@ -602,6 +602,26 @@ def execute(
         "--ledger",
         help="Path to the idempotent order ledger.",
     ),
+    max_orders: int = typer.Option(
+        50,
+        "--max-orders",
+        help="Risk gate: max orders per run. Block if plan exceeds this.",
+    ),
+    halt_drawdown: float = typer.Option(
+        0.15,
+        "--halt-drawdown",
+        help="Risk gate: portfolio drawdown threshold to halt at (fraction).",
+    ),
+    slippage_buffer: float = typer.Option(
+        0.02,
+        "--slippage-buffer",
+        help="Risk gate: required cash headroom over total buys (fraction).",
+    ),
+    skip_gate: bool = typer.Option(
+        False,
+        "--skip-gate",
+        help="Bypass the FestinaRiskGate. Use only with explicit operator override.",
+    ),
 ) -> None:
     """Execute orders for a Festina run via Public.com.
 
@@ -635,6 +655,10 @@ def execute(
             paper=paper,
             dry_run=dry_run,
             ledger_path=ledger_path,
+            max_orders=max_orders,
+            halt_drawdown=halt_drawdown,
+            slippage_buffer=slippage_buffer,
+            skip_gate=skip_gate,
         )
     )
 
@@ -650,6 +674,10 @@ async def _execute_async(
     paper: bool,
     dry_run: bool,
     ledger_path: str,
+    max_orders: int = 50,
+    halt_drawdown: float = 0.15,
+    slippage_buffer: float = 0.02,
+    skip_gate: bool = False,
 ) -> None:
     from datetime import UTC, datetime
 
@@ -770,6 +798,56 @@ async def _execute_async(
             f"orders={len(plan.orders)}  "
             f"buys=${plan.total_buy_dollars:,.0f}  sells=${plan.total_sell_dollars:,.0f}"
         )
+
+        # Risk gate: pre-execution check on max-orders, drawdown halt,
+        # cash floor. Operator can bypass with --skip-gate (loud).
+        if not skip_gate:
+            from sibyl.risk.festina_gate import (
+                AccountState,
+                FestinaRiskGate,
+                FestinaRiskGateConfig,
+            )
+
+            try:
+                buying_power_cents = await client.get_balance_cents()
+            except Exception as exc:  # noqa: BLE001 — CLI boundary
+                console.print(f"[red]Could not fetch buying power for risk gate:[/] {exc}")
+                raise typer.Exit(code=1) from exc
+
+            gate = FestinaRiskGate(
+                FestinaRiskGateConfig(
+                    max_orders_per_run=max_orders,
+                    halt_threshold_pct=halt_drawdown,
+                    slippage_buffer=slippage_buffer,
+                )
+            )
+            account = AccountState(
+                buying_power_dollars=buying_power_cents / 100.0,
+                # No DrawdownMonitor injected here yet — pass 0.0 to skip
+                # the layer until equity-history wiring lands. The
+                # operator can still tune --halt-drawdown for when it does.
+                current_drawdown_pct=0.0,
+            )
+            decision = gate.check(plan, account)
+            if decision.blocked:
+                console.print("[bold red]Risk gate BLOCKED execution:[/]")
+                for reason in decision.reasons:
+                    console.print(f"  [red]• {reason}[/]")
+                console.print(
+                    "[yellow]Use --skip-gate to bypass "
+                    "(only with explicit operator authorization).[/]"
+                )
+                raise typer.Exit(code=1)
+            if dry_run:
+                # Show the gate verdict in dry-run so operators know it passed.
+                console.print(
+                    f"[green]Risk gate: PASS[/] "
+                    f"(buying_power=${account.buying_power_dollars:,.0f}, "
+                    f"orders={len(plan.orders)}/{max_orders}, "
+                    f"slippage_buffer={slippage_buffer:.0%})"
+                )
+        elif dry_run:
+            console.print("[yellow]Risk gate: SKIPPED (--skip-gate)[/]")
 
         if plan.orders:
             table = Table(title="Order plan")
