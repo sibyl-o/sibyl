@@ -48,7 +48,6 @@ _INFORMATION_TECHNOLOGY = [
     "MPWR",
     "IT",
     "KEYS",
-    "ANSS",
     "ON",
     "CDW",
     "FSLR",
@@ -130,8 +129,6 @@ _FINANCIALS = [
     "BRO",
     "RE",
     "EG",
-    "FRC",
-    "SIVB",
     "ZION",
     "CMA",
 ]
@@ -219,7 +216,7 @@ _CONSUMER_DISCRETIONARY = [
     "POOL",
     "YUM",
     "DPZ",
-    "DARDEN",
+    "DRI",
     "BBY",
     "ULTA",
     "LVS",
@@ -369,7 +366,6 @@ _CONSUMER_STAPLES = [
     "CLX",
     "EL",
     "KR",
-    "WBA",
     "DG",
     "DLTR",
 ]
@@ -457,7 +453,7 @@ _REAL_ESTATE = [
     "HST",
     "CPT",
     "BXP",
-    "PEAK",
+    "DOC",
     "INVH",
     "FRT",
     "CBRE",
@@ -489,7 +485,6 @@ _MATERIALS = [
     "SEE",
     "AVY",
     "BALL",
-    "WRK",
     "AMCR",
 ]
 
