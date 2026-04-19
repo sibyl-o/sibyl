@@ -125,18 +125,29 @@ default_modes:
 
 # initial prompt for the project. It will always be given to the LLM upon activating the project
 # (contrary to the memories, which are loaded on demand).
-initial_prompt: "Sibyl: prediction market trading system. 6 exchanges: Kalshi, Polymarket,
-  Alpaca, Kraken, IBKR, Public.com (primary brokerage, SDK-wrapped, commission-free).
-  7 domains: NFL (XGBoost, PostgreSQL), Crypto (XGBoost+BetaCal, parquet), Economics
-  (rule-based + Bayesian, FRED), MLB (XGBoost, 151 features, PostgreSQL), NHL (XGBoost,
-  PostgreSQL), Weather (bias-corrected GFS+XGBoost, Open-Meteo+NWS+GFS Ensemble),
-  Equities (LightGBM LambdaRank, Polygon/FMP/SEC EDGAR/UW). OCaml sibyl-dx derivatives
-  engine (174 .ml files, pricing/Greeks/vol arb/market making). Production models:
-  NFL v3 (418 features, 61.8% acc), Crypto v16b (53 features, 84.49% acc, 0.934 AUC),
-  Equities v7 (97 features, IC=0.139, IR=1.056), v8c candidate (102 features, IC=0.112,
-  IR=1.106, residualized target). Also: 5 SQL schemas, 5 Stan Bayesian models (no LSP).
-  Python 3.13 + OCaml, src layout, 713 source files, ~15732 unit tests + 292 integration,
-  ~227K src LOC. Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py."
+initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026-04-18)
+  to disciplined weekly equity value investing as the production thrust (Festina
+  operating mode). 6 exchanges: Kalshi, Polymarket, Alpaca, Kraken, IBKR, Public.com
+  (primary brokerage, SDK-wrapped, commission-free; Festina executor target). 7 domains:
+  NFL (XGBoost, PostgreSQL), Crypto (XGBoost+BetaCal, parquet), Economics (rule-based +
+  Bayesian, FRED), MLB (XGBoost, 151 features, PostgreSQL), NHL (XGBoost, PostgreSQL),
+  Weather (bias-corrected GFS+XGBoost, Open-Meteo+NWS+GFS Ensemble), Equities
+  (LightGBM LambdaRank, Polygon/FMP/SEC EDGAR/UW). OCaml sibyl-dx derivatives engine
+  (194 .ml files, pricing/Greeks/vol arb/market making) kept as Greeks library for
+  equity options overlays. Production models: NFL v3 (418 features, 61.8% acc), Crypto
+  v16b (53 features, 84.49% acc, 0.934 AUC), Equities v7 (97 features, IC=0.139,
+  IR=1.056), v8c candidate (102 features, IC=0.112, IR=1.106, residualized target).
+  Festina loop closed end-to-end on paper as of 2026-04-18: signals→ConvictionComposite
+  →operator gate (HOLD/WATCH/TRIM/EXIT)→ConvictionAllocator (long-only convex QP via
+  scipy SLSQP with sector caps + cardinality + turnover penalty)→paper executor (idempotent
+  ledger keyed on run_id+ticker+side, reduce-only sells, sells-before-buys). Also: 5
+  SQL schemas, 5 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout, 739
+  source files, ~16170 unit tests + 292 integration, ~234K src LOC, 45 deploy units
+  (33 svc + 12 timer). Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py.
+  Festina CLI: src/sibyl/cli/festina_cli.py with 9 subcommands (weights, backfill-autofit,
+  backtest-composite, allocate, execute, demo, run, gate, briefing). Festina core:
+  src/sibyl/trading/festina/. Migrations 004-007 add festina_runs, festina_shadow_positions,
+  festina_composite_stats, festina_source_stats."
 
 # time budget (seconds) per tool call for the retrieval of additional symbol information
 # such as docstrings or parameter information.

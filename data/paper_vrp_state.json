@@ -1,71 +1,10 @@
 {
   "initial_equity_cents": 500000,
-  "realized_pnl_cents": 63,
+  "realized_pnl_cents": 582,
   "unrealized_pnl_cents": -6,
   "trade_count": 4,
-  "winning_trades": 1,
-  "positions": {
-    "VRP-sell_spread-20260311-141949": {
-      "ticker": "VRP-sell_spread-20260311-141949",
-      "side": "no",
-      "quantity": 2,
-      "avg_price": 12,
-      "entry_time": "2026-03-11T14:19:49.454277+00:00",
-      "fills_fifo": [
-        [
-          12,
-          2
-        ]
-      ],
-      "model_prob_at_entry": 0.7064,
-      "vix_at_entry": 24.21,
-      "realized_vol_at_entry": 11.26,
-      "vrp_at_entry": 12.95,
-      "signal_type": "sell_spread",
-      "settlement_date": "2026-04-10T14:19:49.454287+00:00",
-      "fees_cents": 3.0
-    },
-    "VRP-sell_spread-20260311-142314": {
-      "ticker": "VRP-sell_spread-20260311-142314",
-      "side": "no",
-      "quantity": 2,
-      "avg_price": 12,
-      "entry_time": "2026-03-11T14:23:14.370012+00:00",
-      "fills_fifo": [
-        [
-          12,
-          2
-        ]
-      ],
-      "model_prob_at_entry": 0.7064,
-      "vix_at_entry": 24.43,
-      "realized_vol_at_entry": 11.24,
-      "vrp_at_entry": 13.19,
-      "signal_type": "sell_spread",
-      "settlement_date": "2026-04-10T14:23:14.370023+00:00",
-      "fees_cents": 3.0
-    },
-    "VRP-sell_spread-20260311-142353": {
-      "ticker": "VRP-sell_spread-20260311-142353",
-      "side": "no",
-      "quantity": 2,
-      "avg_price": 12,
-      "entry_time": "2026-03-11T14:23:53.379641+00:00",
-      "fills_fifo": [
-        [
-          12,
-          2
-        ]
-      ],
-      "model_prob_at_entry": 0.7064,
-      "vix_at_entry": 24.58,
-      "realized_vol_at_entry": 11.24,
-      "vrp_at_entry": 13.34,
-      "signal_type": "sell_spread",
-      "settlement_date": "2026-04-10T14:23:53.379652+00:00",
-      "fees_cents": 3.0
-    }
-  },
+  "winning_trades": 4,
+  "positions": {},
   "pnl_history": [
     {
       "ts": "2026-03-11T12:14:11.882010+00:00",
@@ -262,6 +201,10 @@
     {
       "ts": "2026-03-11T18:08:20.405186+00:00",
       "equity_cents": 500057
+    },
+    {
+      "ts": "2026-04-14T00:10:11.711454+00:00",
+      "equity_cents": 500576
     }
   ],
   "kill_switch": {
@@ -721,13 +664,25 @@
       "realized_vol": 11.26,
       "vrp_percentile": 0.59,
       "is_premium_fat": true
+    },
+    {
+      "ts": "2026-04-14T00:10:11.711454+00:00",
+      "vix": 19.12,
+      "vrp": -0.15,
+      "realized_vol": 19.27,
+      "vrp_percentile": 0.029,
+      "is_premium_fat": false,
+      "vix3m": 21.34,
+      "ivts": 0.896,
+      "term_carry": 0.02467,
+      "spy_turnover_ratio": 0.578
     }
   ],
   "signals_generated": 8,
-  "last_vrp": 13.81,
-  "last_vix": 25.07,
-  "last_realized_vol": 11.26,
-  "scan_count": 49,
+  "last_vrp": -0.15,
+  "last_vix": 19.12,
+  "last_realized_vol": 19.27,
+  "scan_count": 50,
   "errors": [],
   "settled_positions": [
     {
@@ -753,7 +708,79 @@
       "exit_price": 88,
       "exit_reason": "profit_take",
       "realized_pnl_cents": 63
+    },
+    {
+      "ticker": "VRP-sell_spread-20260311-141949",
+      "side": "no",
+      "quantity": 2,
+      "avg_price": 12,
+      "entry_time": "2026-03-11T14:19:49.454277+00:00",
+      "fills_fifo": [
+        [
+          12,
+          2
+        ]
+      ],
+      "model_prob_at_entry": 0.7064,
+      "vix_at_entry": 24.21,
+      "realized_vol_at_entry": 11.26,
+      "vrp_at_entry": 12.95,
+      "signal_type": "sell_spread",
+      "settlement_date": "2026-04-10T14:19:49.454287+00:00",
+      "fees_cents": 3.0,
+      "exit_time": "2026-04-14T00:10:11.944083+00:00",
+      "exit_price": 100,
+      "exit_reason": "settlement",
+      "realized_pnl_cents": 173
+    },
+    {
+      "ticker": "VRP-sell_spread-20260311-142314",
+      "side": "no",
+      "quantity": 2,
+      "avg_price": 12,
+      "entry_time": "2026-03-11T14:23:14.370012+00:00",
+      "fills_fifo": [
+        [
+          12,
+          2
+        ]
+      ],
+      "model_prob_at_entry": 0.7064,
+      "vix_at_entry": 24.43,
+      "realized_vol_at_entry": 11.24,
+      "vrp_at_entry": 13.19,
+      "signal_type": "sell_spread",
+      "settlement_date": "2026-04-10T14:23:14.370023+00:00",
+      "fees_cents": 3.0,
+      "exit_time": "2026-04-14T00:10:11.944164+00:00",
+      "exit_price": 100,
+      "exit_reason": "settlement",
+      "realized_pnl_cents": 173
+    },
+    {
+      "ticker": "VRP-sell_spread-20260311-142353",
+      "side": "no",
+      "quantity": 2,
+      "avg_price": 12,
+      "entry_time": "2026-03-11T14:23:53.379641+00:00",
+      "fills_fifo": [
+        [
+          12,
+          2
+        ]
+      ],
+      "model_prob_at_entry": 0.7064,
+      "vix_at_entry": 24.58,
+      "realized_vol_at_entry": 11.24,
+      "vrp_at_entry": 13.34,
+      "signal_type": "sell_spread",
+      "settlement_date": "2026-04-10T14:23:53.379652+00:00",
+      "fees_cents": 3.0,
+      "exit_time": "2026-04-14T00:10:11.944190+00:00",
+      "exit_price": 100,
+      "exit_reason": "settlement",
+      "realized_pnl_cents": 173
     }
   ],
-  "last_scan_time": "2026-03-11T18:08:20.405186+00:00"
+  "last_scan_time": "2026-04-14T00:10:11.711454+00:00"
 }

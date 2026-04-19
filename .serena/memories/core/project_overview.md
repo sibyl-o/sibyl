@@ -1,7 +1,7 @@
 # Sibyl — Project Overview
 
 ## Purpose
-Sibyl is a **domain-agnostic prediction market trading system**. It supports any binary contract market (NFL, crypto, politics, weather) through a domain plugin architecture. Currently targets Kalshi and Polymarket.
+Sibyl is a **domain-agnostic prediction market trading system** that pivoted in ADR-002 (2026-04-18) to disciplined weekly equity value investing as its production thrust. Domain-plugin architecture remains; prediction-market trading is now research-substrate, not live-routed.
 
 ## Architecture
 ```
@@ -12,44 +12,49 @@ Pipeline: MarketData → Strategy → RiskManager → TradeExecutor → Exchange
                                   TradeLogger + AlertManager
 ```
 
+### Festina Operating Mode (ADR-002, production thrust)
+Weekly Tuesday cadence, value-investing discipline:
+1. `sibyl festina backfill-autofit` (Tue 02:00 ET, systemd) — walks 18mo of `festina_runs`, joins to T+90d excess returns vs SPY, snapshots per-source IC stats into `festina_source_stats`
+2. `sibyl festina run` (Tue 09:00 ET, systemd) — fires sources (equities_v7 LambdaRank, accumulation, UW dark-pool/insider/options-flow), conviction composite blends them, persists `festina_runs` + shadow portfolio
+3. `sibyl festina gate` — interactive HOLD/WATCH/TRIM/EXIT operator review, writes `operator_override` JSONB
+4. `sibyl festina allocate --run-id LATEST` — long-only convex QP (scipy SLSQP) producing target weights with sector caps, cardinality, turnover penalty
+5. `sibyl festina execute --paper` — diff target weights vs `PublicClient.get_positions()`, idempotent ledger keyed on `(run_id, ticker, side)`, reduce-only sells, sells-before-buys
+
 ### Domain Plugin System
 - `DomainPlugin` ABC → `PredictionModel` + `ContractParser`
 - Contracts routed via `ContractParser.can_handle()`
-- Seven domains: NFL (`domains/nfl/`), Crypto (`domains/crypto/`), Economics (`domains/economics/`), MLB (`domains/mlb/`), NHL (`domains/nhl/`), Weather (`domains/weather/`), Equities (`domains/equities/`)
+- Seven domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 
 ### Exchange Abstraction
 - `markets/` — ABCs (MarketClient, Order, Position)
-- `exchanges/kalshi/` — Kalshi (RSA-PSS auth, REST client, schemas, websocket)
-- `exchanges/polymarket/` — Polymarket (HMAC-SHA256 auth, CLOB client, schemas, websocket)
-- `exchanges/alpaca/` — Alpaca (API key auth, fractional shares, paper/live mode, options chain/snapshot/order)
-- `exchanges/kraken/` — Kraken (HMAC-SHA512 nonce auth, REST client, public/private rate limiting)
-- `exchanges/ibkr/` — IBKR TWS (socket auth to IB Gateway, equities/CME futures/ForecastEx, BUY-only exit conversion)
-- `exchanges/public/` — Public.com (SDK-wrapped Bearer token auth, equities/options/crypto/ETF/bonds, commission-free, price streaming, strategy preflight)
+- `exchanges/kalshi/` — Kalshi (RSA-PSS auth)
+- `exchanges/polymarket/` — Polymarket (HMAC-SHA256, US access via polymarket.us)
+- `exchanges/alpaca/` — Alpaca (API key, fractional shares, paper/live, options)
+- `exchanges/kraken/` — Kraken (HMAC-SHA512 nonce)
+- `exchanges/ibkr/` — IBKR TWS (socket to IB Gateway, equities/CME futures/ForecastEx)
+- `exchanges/public/` — Public.com (SDK-wrapped, primary brokerage, commission-free, Festina executor target)
 - `markets/paper_client.py` — Paper trading (exchange-agnostic)
 
 ## Key Design Decisions
 - **Prices in cents**: 1-99¢ = 1-99% implied probability, all P&L in integer cents
-- **No scipy**: Uses `math.erfc` for normal CDF
+- **No scipy at the Festina layer**: pure-Python `_stats.rank_correlation`/`average_ranks` shared across autofit + composite-IC backtest. scipy.optimize used only for allocator SLSQP.
 - **PEP 517 src layout**: `src/sibyl/` prevents accidental local imports
-- **TOML config**: Cascade: `/etc/sibyl/config.toml` → `~/.config/sibyl/` → `./sibyl.toml` → explicit path → `SIBYL_CONFIG` env var
-- **systemd ready**: LiveTrader has sd_notify watchdog, SIGTERM/SIGUSR1 signal handlers
+- **Pure planner / impure CLI split** for multi-collaborator features (Festina-validated): planner is pure, returns data; CLI does I/O
+- **TOML config**: Cascade `/etc/sibyl/config.toml` → `~/.config/sibyl/` → `./sibyl.toml` → explicit path → `SIBYL_CONFIG` env
+- **systemd ready**: LiveTrader sd_notify watchdog, SIGTERM/SIGUSR1 handlers
 
-## Stats (as of 2026-04-15)
-- 713 Python source files + 39 R + 5 SQL + 5 Stan + 174 OCaml (lib+test) + 37 deploy units
-- ~227K LOC src, ~226K LOC tests
-- ~15,732 unit tests + 292 integration tests (all passing)
+## Stats (as of 2026-04-18, post-Festina-loop-closure)
+- 739 Python source files + 39 R + 5 SQL + 5 Stan + 194 OCaml (lib+test) + 45 deploy units (33 svc + 12 timer)
+- ~234K LOC src, ~233K LOC tests
+- ~16,170 unit tests + 292 integration tests (all passing)
 - 6 exchanges: Kalshi (live), Polymarket (waitlist), Alpaca (paper), Kraken, IBKR, Public.com (primary brokerage)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
-- Production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v16b (53 features, 84.49% acc, 0.934 AUC), Economics Bayesian v3 (15 features, Rhat 1.004)
-- Equities v7 PRODUCTION (97 features, IC=0.139, IR=1.056, LambdaRank 252d)
+- 7 production models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), Crypto v16b (53 features, 84.49% acc, 0.934 AUC), Economics Bayesian v3 (15 features, Rhat 1.004), Equities v7 (97 features, IC=0.139, IR=1.056, LambdaRank 252d), MLB v1, NHL v1, Weather v2 (bias-corrected GFS)
 - Equities v8c CANDIDATE (102 features, IC=0.112, IR=1.106, residualized target, PBO=0.0)
-- Equities paper trading live: 18 market orders via Alpaca ($500 each), full feature pipeline + ValuePortfolioBuilder
-- Research registry: 407 items across 22 categories (341 implemented, 65 proposed, 1 superseded)
-- Deploy: 37 systemd units (27 services + 10 timers), post-receive hook, 3 bootstraps
-- Full codebase audit (2026-04-05 to 2026-04-10): 410 bugs found and fixed across 46 commits
-- v8 alpha push (2026-04-12 to 2026-04-13): 17 alpha levers, 6 ablation experiments, recession detector, alpha orthogonalizer, GP rebalancer, PEAD strategy, cost-aware crypto training
-- MCP servers: public (brokerage, 16 tools), expert-panel (Gemini/OpenAI), firecrawl, finnhub, alphavantage, massive
-- OCaml sibyl-dx: pricing/Greeks/vol arb/market making, Deribit+Alpaca+Kalshi+Polymarket exchanges
+- Research registry: 408 items across 22 categories
+- Migrations 004-007 add Festina tables: `festina_runs`, `festina_shadow_positions`, `festina_composite_stats`, `festina_source_stats`
+- MCP servers: public (brokerage, ~19 tools), expert-panel (Gemini/OpenAI/Codex), firecrawl, finnhub, alphavantage, massive
+- OCaml sibyl-dx: pricing/Greeks/vol arb/market making, Deribit+Alpaca+Kalshi+Polymarket exchanges (kept as Greeks library for equity options overlays per ADR-002)
 - Non-indexed languages (no LSP — use `read_file` directly):
   - **SQL** (5 files): `docker/04-system.sql`, `domains/nfl/ingestion/schema.sql`, `domains/nhl/schema.sql`, `domains/mlb/schema.sql`, `domains/mlb/ingestion/schema_boxscores.sql`
   - **Stan** (5 files): `domains/economics/bayesian/regime_switching.stan`, `domains/economics/bayesian/single_regime_distributional.stan`, `domains/economics/bayesian/regime_switching_distributional.stan`, `domains/equities/bayesian/equities_sector_regime.stan`, `domains/mlb/bayesian/mlb_hierarchical.stan`

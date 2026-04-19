@@ -391,3 +391,23 @@
 - `LeaderBanditSelector` (`execution/leader_bandit.py`) — Thompson sampling for leader allocation: Beta-distributed arms, sample_weight() draws from posterior (stochastic Kelly multiplier), JSON persistence, explore/exploit tradeoff
 - `LeaderCorrelationTracker` (`execution/leader_correlation.py`) — pairwise leader outcome correlation + market-pair portfolio correlation: rolling correlation matrix, convergence_discount() for correlated leaders, portfolio_correlation_discount() for correlated markets (Kish ESS)
 - `AdversarialDetector` (`execution/adversarial_detector.py`) — adversarial pattern detection: pump-and-dump (rapid entry/exit pattern), herding velocity (multiple leaders same token), market impact cap
+
+### Festina Operating Mode (ADR-002, production)
+- `ConvictionComposite` (`trading/festina/__init__.py`) — weighted source blender with normalized weights, EWMA decay per source freshness, `missing_source_policy` (`redistribute`/`zero`/`drop`)
+- `ConvictionScore` (`trading/festina/__init__.py`) — frozen dataclass: composite, by_source (post-weight contributions), `raw_magnitudes` (pre-weight signal — added for autofit backfill), acceleration, missing_sources, n_sources, timestamp
+- `verdict_from_score()` (`trading/festina/__init__.py`) — composite + acceleration → HOLD/WATCH/TRIM/EXIT, with acceleration-driven tier shifts
+- `SignalSource` (ABC, `trading/festina/sources.py`) — fetch+score contract; concrete sources in `domains/equities/festina/`
+- `FestinaSourcePerformanceTracker` (`trading/festina/autofit.py`) — in-memory accumulator; `stats()` returns per-source IC IR
+- `autofit_weights()` (`trading/festina/autofit.py`) — Bayesian-shrinkage IR-weighted refit with min-periods linear ramp; clips negative IR to 0
+- `excess_forward_return()` (`trading/festina/forward_returns.py`) — pure helper: T+H excess vs benchmark, trading-day snap, slippage cap, delisting tolerance
+- `iter_observations()` (`trading/festina/backfill.py`) — generator over historical festina_runs → SourceObservation; per-row mode dispatch (raw/proxy/auto); `BackfillStats` mutable counter
+- `ConvictionAllocator` (`trading/festina/allocator.py`) — long-only convex QP via scipy SLSQP; `AllocatorConfig` carries max_position, max_positions, min_conviction, gross_exposure (inequality), sector_caps, turnover_penalty (L1-smoothed), prior_weights
+- `_feasible_x0()` (`trading/festina/allocator.py`) — sector-cap-aware initial point; greedy fill respecting per-name caps. Critical: all-equal x0 silently violates sector caps from infeasible start
+- `plan_orders()` (`trading/festina/executor.py`) — pure planner: target_weights + current_positions + prices + verdicts → OrderPlan. EXIT closes, TRIM actively reduces by `trim_reduction_factor=0.25`, HOLD/WATCH respects allocator. Reduce-only sells, sells-before-buys
+- `OrderIntent`, `OrderPlan` (`trading/festina/executor.py`) — output dataclasses with skipped_below_min_trade/no_price/zero_diff diagnostics
+- `idempotency_key()` (`trading/festina/executor.py`) — `f"festina:run={run_id}:{ticker}:{side}"`
+- `rank_correlation()`, `average_ranks()` (`trading/festina/_stats.py`) — pure-Python Spearman shared with autofit + composite-IC backtest
+- `FestinaRunRepository` (`trading/festina/repo.py`) — insert_run_and_shadow (atomic), get_latest, iter_runs_in_window, set_operator_override, upsert_composite_stats, upsert_source_stats, get_source_stats
+- `FestinaShadowPortfolio` (`trading/festina/shadow.py`) — run-recommendation ledger, get_positions, get_ticker_history
+- `FestinaStalenessCheck` (`trading/festina/staleness.py`) — source-freshness probe wired to SupervisorWatcher
+- `composite_rank_ic()`, `aggregate()`, `CompositeICRow`, `CompositeICSummary` (`backtesting/festina_ic_backtest.py`) — per-run cross-sectional Rank IC of the *composite* (autofit measures per-source); aggregates mean IC, IC IR, hit rate

@@ -700,3 +700,27 @@ Equities paper trading live on Alpaca, dashboard data flow fixed, test suite har
 **Key commits:** 241b1046 (Alpaca paper live), 3d416a85 (paper signals working), 8aad60b1 (E2E audit fixes), 4d79e888 (LightGBM fix)
 
 **Stats:** 713 src files, ~227K LOC src, ~226K LOC tests, 15,732 unit + 292 integration tests, 37 deploy units, CI green
+
+### Apr 18: Festina Loop Closure (signals→composite→gate→allocator→broker)
+
+ADR-002 Festina value-investing loop closed end-to-end on paper across 5 commits, ~3500 LOC, ~135 new tests. Pure-planner / impure-CLI split validated as the most-effective design pattern of the session — code reviewer found Critical or Important bugs in every commit because reviews could focus on logic instead of mock plumbing.
+
+**Five commits:**
+- `8145e2fa` Autofit backfill — `trading/festina/{backfill,forward_returns}.py`. Walks historical festina_runs, joins to T+90d excess vs SPY, emits SourceObservation JSONL. Per-row mode dispatch (raw/proxy/auto). Trading-day snap to UTC midnight.
+- `af25fc4f` Composite-IC backtest — `backtesting/festina_ic_backtest.py` + extracted `_stats.rank_correlation`. Per-run cross-sectional Rank IC of the *composite*. Migration 006 + repo upsert for festina_composite_stats.
+- `0fa844b4` ConvictionAllocator — `trading/festina/allocator.py`. Long-only convex QP via scipy SLSQP. Sector-cap-aware feasible x0 (all-equal x0 silently violates caps). Inequality on gross_exposure (not equality — equality made the problem structurally infeasible when sector caps tightened).
+- `8a83e909` Paper executor — `trading/festina/executor.py` (pure planner) + `cli/festina_cli.py` `execute` command (impure). Idempotent JSONL ledger keyed on `(run_id, ticker, side)`. Verdict-aware: EXIT closes, TRIM actively reduces by 25%, HOLD/WATCH respects allocator. Reduce-only sells, sells-before-buys.
+- `0d99fa89` Persistence + cadence — Migration 007 `festina_source_stats` + `repo.upsert_source_stats` + `weights --persist-stats`. Systemd `sibyl-festina-backfill.{service,timer}` fires Tue 02:00 ET (7h before sibyl-festina-run at 09:00).
+
+**Code-review bugs caught (one or more per commit):**
+- Backfill: frozen dataclass + object.__setattr__ hack; _hit_rate docstring lying about denominator; run_at not in upsert SET clause
+- Allocator: equality on gross_exposure made problem structurally infeasible (fix: ineq, not eq)
+- Executor: client.close() not in try/finally → HTTP pool leak; failed orders to ledger → permanent silent skip on retry; TRIM was a no-op when allocator was bullish
+
+**Loop test (against dev DB):** All 4 new commands failed cleanly with "relation festina_runs does not exist" — migrations 004-007 not applied locally. New code's CLI error path (red message + exit 1, no traceback) held up. Doc drift: `.env` says port 5433, CLAUDE.md says 5544.
+
+**Expert panel synthesis (gemini-2.5-pro + gpt-5):** Pure planner / impure CLI split is a major win. Highest-leverage next move: ship E2E smoke + auto-migrate in CI (OpenAI), then immediately fix the operator-override mutation gap that creates a *safety failure*, not a UX wart (Gemini). Underrated risk flagged: UTC-midnight `observed_at` snap may leak intra-day information — should anchor to market session boundary consistently.
+
+**Key commits:** 8145e2fa, af25fc4f, 0fa844b4, 8a83e909, 0d99fa89
+
+**Stats:** 739 src files, ~234K LOC src, ~233K LOC tests, ~16,170 unit + 292 integration tests, 45 deploy units, CI green
