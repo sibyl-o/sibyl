@@ -1,6 +1,6 @@
 # Deploy
 
-Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 37 systemd units (27 services + 10 timers), PostgreSQL tuning, and a git-based deploy pipeline with atomic symlink swaps and rollback.
+Production deployment infrastructure for Sibyl. 3 bootstrap strategies, 53 systemd units (37 services + 16 timers, including the full Festina stack), PostgreSQL tuning, and a git-based deploy pipeline with atomic symlink swaps and rollback.
 
 ## Deployment Architecture
 

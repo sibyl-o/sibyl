@@ -1,15 +1,15 @@
 # Model Registry
 
-Local model registry for Sibyl's prediction models. 72 registered models across 7 domains, backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
+Local model registry for Sibyl's prediction models. 74 registered models across 7 domains, backed by a JSON catalog (`registry.json`) with full metrics, features, and lineage tracking.
 
 ## Status at a Glance
 
 ```
-   3 Production     ███░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   4%
-  45 Experimental   █████████████████████████░░░░░░░░░░░░░░  63%
-  24 Deprecated     ████████████░░░░░░░░░░░░░░░░░░░░░░░░░░  33%
+   7 Production     ████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   9%
+  28 Experimental   ███████████████░░░░░░░░░░░░░░░░░░░░░░░  38%
+  39 Deprecated     █████████████████████░░░░░░░░░░░░░░░░░  53%
   ─────────────────────────────────────────────────────────
-  72 Total Models   7 domains
+  74 Total Models   7 domains
 ```
 
 ## Production Models

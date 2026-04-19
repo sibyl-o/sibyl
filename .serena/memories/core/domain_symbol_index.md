@@ -242,4 +242,4 @@ Quick-reference for navigating the Sibyl codebase. All paths relative to `src/si
 | Symbol | File |
 |--------|------|
 | `ModelRegistry`, `ModelEntry` | `models/registry.py` |
-| Registry data | `models/registry.json` (72 entries, 7 production) |
+| Registry data | `models/registry.json` (74 entries, 7 production) |

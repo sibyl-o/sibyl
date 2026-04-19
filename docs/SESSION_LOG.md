@@ -724,3 +724,29 @@ ADR-002 Festina value-investing loop closed end-to-end on paper across 5 commits
 **Key commits:** 8145e2fa, af25fc4f, 0fa844b4, 8a83e909, 0d99fa89
 
 **Stats:** 739 src files, ~234K LOC src, ~233K LOC tests, ~16,170 unit + 292 integration tests, 45 deploy units, CI green
+
+### Apr 19: Dashboard fix + GMK deploy + dx-paper diagnosis
+
+Two dashboard bugs fixed and deployed live; comprehensive root-cause analysis of the persistent "0 orders on Alpaca paper" mystery — turned out to be a stale halt.json, not config, not data, not gates.
+
+**Commits:**
+- `c00f34cc` Dashboard: `/api/options/status` reflects actual proxy_mode (was hardcoded "dry-run"; now inspects `systemctl show ExecStart` for `--no-dry-run`, exposes `service_active`)
+- `077bee2c` Dashboard HTML: surface `service_active` + color-code proxy_mode (green=live, yellow=dry-run)
+- `c39327a0` Sync: Festina loop closure docs + Serena memories + paper VRP state (~5 days accumulated)
+- `3402d7e1` Artifacts: equities v5/v8 training experiments + festina v7 bootstrap
+
+**Deployment:** GMK `git pull` blocked by accumulated untracked state on the host. Bypassed via `scp ops_dashboard.py dashboard.html gmk:.../monitoring/` + `systemctl --user restart sibyl-dashboard`. Dashboard live at https://sibyl.oldham.io shows new fields.
+
+**dx-paper diagnosis (sequential walk-back):**
+1. ❌ Initially blamed unpromoted config — but mega-cap config IS active on GMK
+2. ❌ Then blamed Python writer's `"type"` JSON key vs OCaml's `c.contract_type` field — but `message.ml:159` has `[@key "type"]` annotation that maps it correctly
+3. ❌ Then blamed IV-rank gate filtering everything — but 5 IPC tickers (AXON, BRO, CHD, FOXA, VRSK) pass the gate with 44 candidate puts in delta range
+4. ✅ **Actual cause**: `/tmp/sibyl-dx/halt.json` set `"halted": true` from prior `"shutdown: user shutdown"` (2026-04-19T15:42:40Z). Service inherits halt across restart, aborts every cycle. `total_cycles=0`, `total_orders=0`. Permission system correctly blocked Claude from clearing kill-switch state autonomously — operator-only fix.
+
+**Other quirks surfaced (non-blockers):** OCaml dx-paper appends `-PERP` suffix to equity tickers (crypto perp leftover); `options_data_service.py` reads tickers from `paper_equities_state.json` not dx-paper config (universe drift by design); `conviction_min` in `csp_strategy.ml:31` is documented but not actually checked in filter loop.
+
+**Carry-over:** GMK has accumulated untracked model artifacts/configs/scripts that block clean `git pull` — needs deliberate consolidation pass. 12 GitHub Dependabot vulns still open.
+
+**Key commits:** c00f34cc, 077bee2c, c39327a0, 3402d7e1
+
+**Stats:** 741 src files, ~235K LOC src, ~234K LOC tests, ~16,233 unit + 299 integration tests collected, 53 deploy units, CI green

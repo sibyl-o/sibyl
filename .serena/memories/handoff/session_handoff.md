@@ -1,59 +1,60 @@
-# Session Handoff — 2026-04-18 (Festina loop closure)
+# Session Handoff — 2026-04-19 (GMK deploy + Festina automation + dx-paper diagnosis)
 
-## What shipped this session (5 commits, ~3500 LOC, ~135 new tests)
+## What shipped this session (4 commits, dashboard live)
 
-The Festina operating mode (ADR-002) is now closed signals→composite→gate→allocator→broker on paper:
+### Commits on main
+- `c00f34cc` Dashboard: `/api/options/status` reflects actual proxy_mode (was hardcoded "dry-run", now inspects systemctl ExecStart for `--no-dry-run`; also exposes `service_active`)
+- `077bee2c` Dashboard HTML: surface `service_active` + color-code proxy_mode (green=live, yellow=dry-run, dim=unknown)
+- `c39327a0` Sync: Festina loop closure docs + Serena memories + paper VRP state
+- `3402d7e1` Artifacts: equities v5/v8 training experiments + festina v7 bootstrap
 
-| Commit   | Title                                              | Key files |
-|----------|----------------------------------------------------|-----------|
-| 8145e2fa | Festina: autofit backfill                          | `trading/festina/{backfill,forward_returns}.py`, migration via JSONB schemaless |
-| af25fc4f | Festina: composite-level IC backtest harness       | `backtesting/festina_ic_backtest.py`, `trading/festina/_stats.py`, migration 006 |
-| 0fa844b4 | Festina: ConvictionAllocator                       | `trading/festina/allocator.py` (scipy SLSQP, sector-cap-aware feasible x0) |
-| 8a83e909 | Festina: paper executor                            | `trading/festina/executor.py`, `cli/festina_cli.py` (`execute` async command) |
-| 0d99fa89 | Festina: source_stats persistence + weekly cadence | migration 007, `repo.upsert_source_stats`, `weights --persist-stats`, `deploy/systemd/sibyl-festina-backfill.{service,timer}` |
+### Deployed live
+- Dashboard (https://sibyl.oldham.io) restarted on GMK with new HTML — verified `service_active`, color-coded mode block render in browser-served markup. Bypassed git pull (GMK has accumulated untracked state) by `scp`'ing `ops_dashboard.py` + `dashboard.html` directly, then `systemctl --user restart sibyl-dashboard`.
 
-## Architectural patterns reinforced
+## Diagnosis findings (no code changes, but high signal)
 
-- **Pure planner / impure CLI split** is the single most-effective pattern across all 5 commits. Pure: `excess_forward_return`, `composite_rank_ic`, `ConvictionAllocator.allocate`, `plan_orders`. Impure: every CLI command. See memory `feedback_pure_planner_pattern.md` for details.
-- **Idempotent JSONL ledger** (`OrderLedger` reused) keyed on `f"festina:run={run_id}:{ticker}:{side}"`. Failed orders NOT recorded so retries actually retry; only successful placements record.
-- **Verdict-aware overrides**: EXIT closes regardless of allocator, TRIM actively reduces by 25% (`trim_reduction_factor=0.25`), HOLD/WATCH respects allocator. Reduce-only on sells.
-- **Inequality not equality** on gross_exposure constraint — when sector caps make gross unreachable, SLSQP returns success and produces an under-invested feasible plan instead of misleading success=False.
+### Why dx-paper shows 0 Alpaca orders (root cause)
+**`/tmp/sibyl-dx/halt.json` is stuck `"halted": true`** from a prior `"shutdown: user shutdown"` set 2026-04-19T15:42:40Z. Each new dx-paper process inherits the halt across restart and aborts every cycle — heartbeat is fresh but `total_cycles=0`, `total_orders=0`. Operator-only fix (permission system blocked Claude from clearing kill-switch state autonomously, correctly):
+```bash
+ssh gmk
+cat > /tmp/sibyl-dx/halt.json << 'EOF'
+{"halted": false, "reason": "", "source": "", "halted_at": null}
+EOF
+systemctl --user restart sibyl-dx-paper
+```
 
-## Code-review catch rate
+### Initial misdiagnoses I had to walk back
+1. Thought dx-paper config wasn't promoted to mega-cap on GMK — actually it IS (verified by reading file on GMK)
+2. Thought Python writer's `"type"` JSON key didn't match OCaml's `c.contract_type` — actually `message.ml:159` has `[@key "type"]` annotation that maps it correctly
+3. Thought IV-rank gate was filtering everything — actually 5 tickers (AXON, BRO, CHD, FOXA, VRSK) pass the gate with 44 candidate puts in delta range. Plenty of opportunities once halt is cleared.
 
-Code reviewer found Critical or Important bugs in **every commit**. Notable:
-- Backfill: frozen dataclass + `object.__setattr__` hack (real type confusion); `_hit_rate` docstring contradicted code
-- Backtest: `run_at` not in upsert SET clause → stale denormalized timestamps survive reruns
-- Allocator: equality on gross made problem structurally infeasible; reviewer also dismissed his own Critical wrongly (mock-target finding) but the fix-critical/dismiss-noise ratio was high
-- Executor: `client.close()` not in try/finally → HTTP pool leak; failed orders to ledger → permanent silent skip
+### Other quirks (not blockers)
+- OCaml dx-paper logs `"instruments": ["SPY-PERP","QQQ-PERP",...]` — appends `-PERP` suffix to equity tickers, leftover from crypto perp futures origin code. Doesn't affect filter logic since CSP strategy iterates IPC `market_data` not config.
+- `options_data_service.py` reads tickers from `paper_equities_state.json` (current value-portfolio holdings — AXON/BR/BRO/etc.) rather than dx-paper config. Universe drift by design — not a bug.
+- `conviction_min = 0.60` config field in `csp_strategy.ml:31` exists but isn't checked in the filter loop — misleading comment in config.
 
-## Loop-test findings (env, not code)
+## Persistent operational debt (carried from prior session)
 
-Ran all 4 new commands against the dev DB — all failed identically with "relation festina_runs does not exist". Migrations 004-007 not applied locally. Also: `.env` says port 5433, CLAUDE.md says 5544 (doc drift). New code's CLI error-handling path (red message + exit 1, no traceback) held up cleanly.
+- GMK `git pull` is blocked: many accumulated local files conflict with incoming commits (model artifacts in `models/{nhl_v2,mlb_v3,crypto_v15,equities_v11,...}/`, modified configs, scripts). Need a deliberate consolidation pass — either commit GMK state back, or audit + delete duplicates. Currently `scp` is the only safe deploy path for individual files.
+- `paper_alpaca_delta_hedge.toml` (M) and `paper_equities.toml` (M) on GMK have local changes from operator that aren't on main. Both stashed and restored during this session's deploy.
+- 12 GitHub Dependabot vulnerabilities (3 high, 6 moderate, 3 low) — never addressed.
 
-## Open structural risks (panel-flagged, NOT YET FIXED)
+## Open structural risks (carried from 2026-04-18 handoff, still NOT fixed)
 
-1. **Operator override mutation is a safety failure** (Gemini-flagged). Per-key idempotency can't catch override changes after partial execute → silently skipped EXIT/TRIM. Warning printed on resume; structural fix (versioned overrides) deferred.
-2. **UTC-midnight `observed_at` snap may leak intra-day info** (OpenAI-flagged sleeper risk). Should anchor to market session boundary (16:00 ET close or run timestamp) consistently across backfill + forward-return computation.
-3. **No risk safeguards beyond per-name max_position**. No max-orders/day, no drawdown circuit breaker, no cash-awareness recheck against actual broker P&L.
-4. **`--live` confirm-prompt path never exercised** against real Public.com. Only one test exists (rejecting the prompt).
-5. **No E2E smoke** in CI — first dry-run against real infra surfaced systemic failure (missing migrations) that should have been caught pre-merge.
+1. Operator override mutation safety failure (Gemini-flagged)
+2. UTC-midnight `observed_at` snap may leak intra-day info (OpenAI-flagged)
+3. Risk safeguards beyond per-name max_position (FestinaRiskGate planned but not landed)
+4. `--live` confirm-prompt path never exercised against real Public.com
+5. No E2E smoke in CI
 
-## Highest-leverage next move (panel split)
+## Highest-leverage next move
 
-- **OpenAI**: ship E2E smoke + auto-migrate in CI. Bootstrap codified. Can't safety-test without runnable loop.
-- **Gemini**: fix override mutation first. Safety integrity > infra polish.
-- **Synthesis**: do OpenAI's first (1-2 commits — bootstrap + E2E smoke), then immediately fix override gap with the new test infra in place to verify it.
-
-## Other deferred (lower priority)
-
-- v8c diagnostic — currently underperforms v7 (IC 0.111 vs 0.139). Pure research task.
-- `_SECTOR_MAP` is private (`_` prefix) but read by Festina CLI/allocator. Should promote to public name.
-- Migration runner / seed CLI — needed before E2E smoke can be deterministic.
+1. **Operator clears `halt.json` on GMK** — single command, unblocks the entire dx-paper experiment that's been the goal of last 3 sessions
+2. **Halt-clear-on-shutdown-source heuristic** — if the halt reason starts with `"shutdown: "`, treat it as expired and clear on next start. Prevents this exact deadlock pattern. ~5 LOC change in OCaml startup.
+3. **GMK state consolidation** — survey untracked files, decide commit-vs-delete per group, restore clean `git pull` flow
 
 ## Tests
 
-- All 5 commits clean (combined 24 new tests just for executor, +3 for persistence, etc.)
-- Same 7 pre-existing unit-test failures unrelated to Festina (equities ingestion env-dependent, HAR model numerical, polymarket wallet) — accumulated baseline, not regressions.
-- `uv run pytest tests/unit/cli/test_festina_cli.py tests/unit/trading/festina/ -q` → 107 passed
-- Full suite: ~16,170 passed, 7 pre-existing failed.
+- No new unit tests added this session
+- All 5 commits in 2026-04-18 batch still green
+- Test count: ~16,233 collected, 299 deselected (integration), 7 pre-existing baseline failures
