@@ -25,6 +25,44 @@ _REAL_MONEY_EXCHANGES = frozenset({"public", "alpaca", "kraken", "ibkr"})
 _ADR002_FORBIDDEN_LIVE = frozenset({"kalshi", "polymarket", "deribit"})
 
 
+def _enforce_live_gate(exchange: str, yes: bool, i_mean_it: bool) -> None:
+    """Refuse LIVE routing on dangerous exchanges without explicit two-flag intent.
+
+    Pure function — raises typer.Exit(1) on refusal, returns None on pass.
+    Extracted from run_impl() so it can be unit-tested without paying the
+    full subprocess + uv-bootstrap cost.
+    """
+    # ADR-002: prediction-market live routing is forbidden in production
+    # unless the operator explicitly overrides via env var.
+    if exchange in _ADR002_FORBIDDEN_LIVE and os.environ.get("SIBYL_ALLOW_PREDMKT_LIVE") != "1":
+        console.print(
+            f"[red]REFUSED:[/] LIVE routing to '{exchange}' is forbidden by ADR-002 "
+            "(prediction markets are research-only). Set SIBYL_ALLOW_PREDMKT_LIVE=1 "
+            "to override (and document why in the audit trail)."
+        )
+        raise typer.Exit(1)
+    # Two-flag gate: --yes alone is not enough for any real-money exchange.
+    if exchange in _REAL_MONEY_EXCHANGES:
+        if yes and not i_mean_it:
+            console.print(
+                f"[red]REFUSED:[/] LIVE on '{exchange}' with --yes requires "
+                "--i-mean-it as well (two-flag gate). This prevents stray --yes "
+                "from CI jobs or shell history routing real orders."
+            )
+            raise typer.Exit(1)
+        if not yes:
+            confirm = typer.confirm(
+                f"LIVE on {exchange.upper()}. You are about to trade REAL money. Continue?"
+            )
+            if not confirm:
+                raise typer.Abort()
+    elif not yes:
+        # Other LIVE exchanges (rare): keep the legacy single-flag prompt.
+        confirm = typer.confirm("You are about to trade with REAL money. Continue?")
+        if not confirm:
+            raise typer.Abort()
+
+
 def run_impl(
     strategy: str,
     domain: str,
@@ -94,38 +132,7 @@ def run_impl(
     console.print(f"  Exchange: [cyan]{exchange}[/]")
 
     if mode == "LIVE":
-        # ADR-002 forbids prediction-market live routing in production.
-        if exchange in _ADR002_FORBIDDEN_LIVE and os.environ.get("SIBYL_ALLOW_PREDMKT_LIVE") != "1":
-            console.print(
-                f"[red]REFUSED:[/] LIVE routing to '{exchange}' is forbidden by ADR-002 "
-                "(prediction markets are research-only). Set SIBYL_ALLOW_PREDMKT_LIVE=1 "
-                "to override (and document why in the audit trail)."
-            )
-            raise typer.Exit(1)
-        # Two-flag gate for any real-money venue. --yes alone is not enough.
-        if exchange in _REAL_MONEY_EXCHANGES:
-            if yes and not i_mean_it:
-                console.print(
-                    f"[red]REFUSED:[/] LIVE on '{exchange}' with --yes requires "
-                    "--i-mean-it as well (two-flag gate). This prevents stray --yes "
-                    "from CI jobs or shell history routing real orders."
-                )
-                raise typer.Exit(1)
-            if not yes:
-                # Interactive: still require typed confirmation.
-                confirm = typer.confirm(
-                    f"LIVE on {exchange.upper()}. You are about to trade REAL money. Continue?"
-                )
-                if not confirm:
-                    raise typer.Abort()
-        elif not yes:
-            # Other LIVE exchanges (rare): keep the legacy single-flag prompt.
-            confirm = typer.confirm("You are about to trade with REAL money. Continue?")
-            if not confirm:
-                raise typer.Abort()
-
-    # Validate exchange credentials before starting
-    if mode == "LIVE":
+        _enforce_live_gate(exchange, yes, i_mean_it)
         _validate_exchange_credentials(exchange)
 
     import asyncio

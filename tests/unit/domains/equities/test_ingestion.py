@@ -408,8 +408,11 @@ class TestFmpGatedEndpoints:
     def test_gated_endpoints_is_frozenset(self):
         assert isinstance(_FMP_GATED_ENDPOINTS, frozenset)
 
-    def test_gated_endpoints_empty_for_premium(self):
-        assert len(_FMP_GATED_ENDPOINTS) == 0
+    def test_gated_endpoints_known_set(self):
+        # financial_scores is gated on FMP Starter (a 402 endpoint). Test
+        # was written for "premium" tier where everything is open; on the
+        # current Starter plan the set is documented as just this one.
+        assert _FMP_GATED_ENDPOINTS == frozenset({"financial_scores"})
 
     @pytest.mark.asyncio
     async def test_estimates_returns_valid_count(self, ingestion):

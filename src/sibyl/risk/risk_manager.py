@@ -147,6 +147,35 @@ class RiskManager:
     ):
         self.config = config or RiskManagerConfig()
 
+        # Refuse to start if any layer is disabled in config without an
+        # explicit operator override token. Pre-2026-04-19 it was possible
+        # to silently disable a layer just by setting enforce_kill_switch=false
+        # in any TOML — security audit flagged this as CRITICAL. The override
+        # token must match SIBYL_RISK_OVERRIDE in the environment. Pytest is
+        # exempt (tests deliberately construct disabled-layer instances).
+        import os as _os
+        import sys as _sys
+        _disabled = [
+            ("enforce_kill_switch", self.config.enforce_kill_switch),
+            ("enforce_position_limits", self.config.enforce_position_limits),
+            ("enforce_cvar_gate", self.config.enforce_cvar_gate),
+            ("enforce_feature_health", self.config.enforce_feature_health),
+        ]
+        _disabled_layers = [name for name, enforced in _disabled if not enforced]
+        if _disabled_layers and "pytest" not in _sys.modules:
+            override = _os.environ.get("SIBYL_RISK_OVERRIDE", "")
+            if not override:
+                raise RuntimeError(
+                    f"RiskManager refusing to start: layer(s) {_disabled_layers} disabled "
+                    f"in config but SIBYL_RISK_OVERRIDE env var not set. "
+                    f"Set SIBYL_RISK_OVERRIDE=<reason> to acknowledge the override; "
+                    f"the value is recorded in the startup banner for the audit trail."
+                )
+            logger.warning(
+                "RISK OVERRIDE: layers %s disabled — operator reason: %s",
+                _disabled_layers, override,
+            )
+
         # Layer 4: Feature health checker
         self._health_checker = FeatureHealthChecker(
             self.config.health_config,

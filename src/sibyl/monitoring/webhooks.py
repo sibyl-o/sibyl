@@ -345,7 +345,12 @@ class WebhookNotifier:
         message: str,
         details: dict[str, Any],
     ) -> None:
-        """Write failed webhook payload to JSONL fallback file."""
+        """Write failed webhook payload to JSONL fallback file.
+
+        File is created with mode 0o600 (owner-only) — failed webhook
+        payloads include kill-switch reasons, equity numbers, and contract
+        IDs that should not be world-readable on multi-user hosts.
+        """
         try:
             path = Path(self.config.fallback_path)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -356,8 +361,24 @@ class WebhookNotifier:
                 "message": message,
                 "details": details,
             }
-            with path.open("a") as f:
-                f.write(json.dumps(entry, default=str) + "\n")
+            # Open with O_CREAT | O_APPEND and explicit 0o600 perms so the
+            # file is owner-only on first write. chmod existing file too in
+            # case umask was permissive when the file was first created.
+            import os as _os
+            fd = _os.open(
+                str(path),
+                _os.O_WRONLY | _os.O_CREAT | _os.O_APPEND,
+                0o600,
+            )
+            try:
+                with _os.fdopen(fd, "a") as f:
+                    f.write(json.dumps(entry, default=str) + "\n")
+            finally:
+                # Re-assert mode in case the file pre-existed with looser perms.
+                try:
+                    _os.chmod(str(path), 0o600)
+                except OSError:
+                    pass
         except OSError:
             logger.debug("Failed to write webhook fallback", exc_info=True)
 

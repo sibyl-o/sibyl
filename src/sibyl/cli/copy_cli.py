@@ -272,7 +272,49 @@ def copy_run_impl(
     mon_cfg = WalletMonitorConfig(**mon_kwargs)
 
     scorer = LeaderScorer(data_path=Path("data/leader_trades.parquet"))
-    executor = CopyTradeExecutor(config=exec_cfg, scorer=scorer)
+
+    # Wire the full risk pipeline (Layers 2-6) into the copy executor — the
+    # KillSwitch is checked separately at the top of execute_signal. Pre-fix
+    # the executor only consulted the kill switch and bypassed PositionLimits/
+    # LiquidityGate/FeatureHealth/CVaRGate/DriftGate. Adapter converts the
+    # dict-shaped signal-from-copy-executor into the Signal dataclass that
+    # RiskManager.check_signal() expects.
+    risk_check_fn = None
+    try:
+        from sibyl.config.loader import load_config
+        from sibyl.markets.base import Side
+        from sibyl.risk.risk_manager import RiskManager
+        from sibyl.trading.signal import Signal
+
+        risk_cfg = load_config(None).risk  # walks the standard cascade
+        risk_manager = RiskManager(config=risk_cfg)
+
+        def _adapt(d: dict) -> tuple[bool, str]:
+            s = Signal(
+                contract_id=d["contract_id"],
+                side=Side.YES if d["side"] == "BUY" else Side.SELL,
+                quantity=int(d["quantity"]),
+                price_cents=int(d["price_cents"]),
+                edge_cents=0,  # leader-driven, no model edge in cents
+                model_prob=float(d.get("model_prob", 0.5)),
+                confidence=float(d.get("model_prob", 0.5)),
+                strategy=str(d.get("strategy", "copy_trader")),
+                domain=str(d.get("domain", "general")),
+            )
+            r = risk_manager.check_signal(s)
+            return (r.approved, r.reason or "blocked")
+
+        risk_check_fn = _adapt
+        console.print("[dim]Risk pipeline wired (layers 2-6 enforced)[/]")
+    except Exception as e:
+        console.print(
+            f"[yellow]WARN: risk pipeline not wired ({type(e).__name__}: {e}); "
+            "copy executor will rely on KillSwitch only — NOT recommended for live[/]"
+        )
+
+    executor = CopyTradeExecutor(
+        config=exec_cfg, scorer=scorer, risk_check_fn=risk_check_fn,
+    )
     mon = PolymarketWalletMonitor(config=mon_cfg)
 
     mode_str = "[red]LIVE[/]" if live else "[green]DRY RUN[/]"
