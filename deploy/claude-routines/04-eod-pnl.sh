@@ -56,8 +56,13 @@ except Exception as e:
 " 2>/dev/null
 done)
 
-# Kill switch / circuit breaker trips today.
-KS_TRIPS=$(journalctl --user --since=today --no-pager 2>&1 | grep -iE "kill_switch|circuit_breaker|halt|drawdown_trip" | wc -l)
+# Kill-switch trips today. Match structured log events or explicit
+# KillSwitch class references — NOT bare "halt" (hits watchdog noise)
+# or "drawdown" (hits metrics logging). Narrower regex gives true
+# count of actual kill-switch activations.
+KS_TRIPS=$(journalctl --user --since=today --no-pager 2>&1 | grep -cE "kill_switch triggered|KillSwitch\.trigger|\"kill_switch_active\":true|circuit_breaker_tripped")
+# `grep -c` always outputs a single integer; no fallback needed.
+KS_TRIPS=${KS_TRIPS:-0}
 
 # Day-over-day equity delta (if yesterday's log exists).
 DOD=""
@@ -69,8 +74,9 @@ if [ -f "$LOGDIR/$ROUTINE-$YESTERDAY.log" ]; then
     fi
 fi
 
-# Festina last-24h runs + executes.
-FESTINA_24H=$(journalctl --user -u sibyl-festina-run -u sibyl-festina-execute --since="-24 hours" --no-pager 2>&1 | grep -cE "Persisted as festina_runs|Placed:" || echo 0)
+# Festina last-24h runs + executes. grep -c always prints one integer.
+FESTINA_24H=$(journalctl --user -u sibyl-festina-run -u sibyl-festina-execute --since="-24 hours" --no-pager 2>&1 | grep -cE "Persisted as festina_runs|Placed:")
+FESTINA_24H=${FESTINA_24H:-0}
 
 # Summary color.
 TOTAL_UPL=$(echo "$ALPACA" | grep -oE 'unrealized_pl=\$[+-]?[0-9,\.]+' | head -1 | tr -d '$+,' | cut -d= -f2 || echo "0")
