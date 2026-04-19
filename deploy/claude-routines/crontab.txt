@@ -32,6 +32,11 @@ MAILTO=""
 # 10:00 ET (14:00 UTC, EDT) — weekly meta-review (Saturdays only)
 0 15 * * 6  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/05-weekly-meta-review.sh
 
+# 17:00 ET (21:00 UTC, EDT) — daily online-learning eval (weekdays only)
+# Reads paper book P&L deltas, festina IC stats, surfaces retrain
+# candidates. Shell-only, no LLM cost.
+0 22 * * 1-5  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/06-online-learning-eval.sh
+
 # DST notes:
 # All times are in UTC for cron compatibility (cron doesn't honor TZ
 # changes well on Debian). The EDT offsets are +4 from CT/-4 from UTC.
