@@ -36,7 +36,7 @@ try:
     wins = d.get('winning_trades', 0)
     hr = (wins / tc * 100) if tc > 0 else 0
     pos = len(d.get('positions', {}))
-    print(f'  {\"$domain\":<14s}: realized=\${rp:+,.2f} unrealized=\${up:+,.2f} trades={tc} hit={hr:5.1f}%% pos={pos}')
+    print(f'  {\"$domain\":<14s}: realized=\${rp:+,.2f} unrealized=\${up:+,.2f} trades={tc} hit={hr:5.1f}% pos={pos}')
 except Exception as e:
     print(f'  {\"$domain\":<14s}: read failed ({type(e).__name__})')
 " 2>/dev/null
@@ -83,15 +83,19 @@ except Exception as e:
 # ─── Retrain candidates (by registry + recent failure) ────────────────────
 # Heuristic: any production model whose last performance check shows
 # Brier degradation > 0.05 vs registered baseline is a candidate.
-RETRAIN_CANDIDATES=$( {
-    grep -lE '"status":\s*"production"' models/*/metadata.json 2>/dev/null || true
-} | while read mf; do
-    model=$(basename "$(dirname "$mf")")
-    # Just list production models — full Brier check would need the
-    # ModelPerformanceMonitor JSONL which lives in data/logs/.
-    echo "  $model: production (review monitor logs for drift)"
-done)
-[ -z "$RETRAIN_CANDIDATES" ] && RETRAIN_CANDIDATES="  (no production models matched — grep returned no hits)"
+RETRAIN_CANDIDATES=$(python3 -c "
+import json
+try:
+    d = json.load(open('models/registry.json'))
+    prod = [(k, v) for k, v in d.items() if isinstance(v, dict) and v.get('status') == 'production']
+    if not prod:
+        print('  (no production models in registry.json)')
+    for k, v in sorted(prod):
+        ic = v.get('rank_ic') or v.get('accuracy') or '?'
+        print(f'  {k:<24s}: ic/acc={ic}  (review ModelPerformanceMonitor for live drift)')
+except Exception as e:
+    print(f'  registry probe failed: {type(e).__name__}: {e}')
+" 2>&1)
 
 # ─── Service-level health (24h) ───────────────────────────────────────────
 # Count failures + restarts; surface anything anomalous for the operator.
@@ -112,7 +116,7 @@ try:
         with c.cursor() as cur:
             cur.execute(\"SELECT count(*) FROM festina_runs WHERE run_at > now() - interval '7 days'\")
             n_runs = cur.fetchone()[0]
-            cur.execute(\"SELECT count(*) FROM festina_shadow_positions WHERE inserted_at > now() - interval '7 days'\")
+            cur.execute(\"SELECT count(*) FROM festina_shadow_positions WHERE recorded_at > now() - interval '7 days'\")
             n_shadow = cur.fetchone()[0]
             print(f'  festina_runs(7d)={n_runs}  shadow_positions(7d)={n_shadow}')
 except Exception as e:
