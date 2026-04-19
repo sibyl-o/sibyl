@@ -74,3 +74,36 @@ suggestions every Saturday:
 These are surfaced to the operator via Slack; the operator decides
 which to act on (and may prompt Claude Code interactively to implement
 them on the next dev session).
+
+## Auto-commit helper
+
+`auto_commit.sh` lets routines (or systemd services) commit + push
+artifacts to `origin/main` under a distinct `sibyl-bot` git identity.
+Safety rails built in:
+
+- Only commits explicitly-listed paths (no `git add -A`).
+- Refuses to commit if the staged diff contains what looks like an
+  API key (ALPACA/PUBLIC/POLYGON/etc. pattern).
+- Refuses to push if HEAD is >10 commits ahead of origin (runaway
+  loop detector).
+- `git pull --rebase --autostash` before push keeps history linear.
+
+Usage from a routine or systemd `ExecStartPost`:
+
+```bash
+/home/sibyl/sibyl/deploy/claude-routines/auto_commit.sh \
+    "Automated: refit festina source weights from this week's autofit" \
+    data/festina/source_weights.json
+```
+
+Intended callers (today, all manual — wire up as needed):
+
+| Caller | What it commits |
+|--------|-----------------|
+| Weekly meta-review (when actionable) | Updated source weights, universe trims |
+| Model retrain cron | New `models/<domain>_v<n>/` artifacts + registry.json |
+| Ingest drift detector | `data/equities/<ticker>/outliers.json` |
+
+Operator commits remain `dro <doldham@gmail.com>`; automation commits
+are `sibyl-bot <sibyl-bot@gmk.local>` with `[auto]` prefix in the
+subject. `git log --grep='\[auto\]'` filters them out of release notes.

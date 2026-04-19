@@ -60,3 +60,4 @@ tools/*/uv.lock
 
 # macOS
 .DS_Store
+.gmk-sync/
