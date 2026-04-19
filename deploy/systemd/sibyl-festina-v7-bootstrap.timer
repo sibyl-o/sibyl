@@ -1,0 +1,17 @@
+[Unit]
+Description=Sibyl Festina v7 scoring (Mondays 22:00 ET, ahead of Tue backfill+run)
+
+[Timer]
+# Mon 22:00 Central (23:00 ET) — 4 hours before sibyl-festina-backfill
+# (Tue 02:00 ET) and 11 hours before sibyl-festina-run (Tue 09:00 ET).
+# Gives the backfill job + composite run a fresh v7 artifact to consume.
+#
+# Scoring runs ~10-15 seconds for 307 tickers; 1200s TimeoutStartSec in
+# the .service is the cold-cache upper bound.
+OnCalendar=Mon 22:00
+Timezone=America/Chicago
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

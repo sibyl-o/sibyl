@@ -1,0 +1,30 @@
+[Unit]
+Description=Sibyl Festina — score equities v7 model, write data/festina/equities_v7.json
+After=network-online.target postgresql.service
+Wants=network-online.target
+# Must complete before sibyl-festina-backfill (Tue 02:00) and
+# sibyl-festina-run (Tue 09:00) so both read a fresh artifact. Schedule
+# this for Mon late-evening; it's a pure scoring job (no DB writes).
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# --keep-previous stashes the prior artifact at .prev.json so
+# EquitiesV7Source can compute per-ticker acceleration on the next run.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python \
+    scripts/festina_bootstrap_v7_artifact.py \
+    --universe /home/sibyl/sibyl/configs/festina_universe.txt \
+    --out /home/sibyl/sibyl/data/festina/equities_v7.json \
+    --model-dir /home/sibyl/sibyl/models/equities_v7 \
+    --keep-previous
+
+TimeoutStartSec=1200
+MemoryMax=4G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-v7-bootstrap
+
+[Install]
+WantedBy=default.target

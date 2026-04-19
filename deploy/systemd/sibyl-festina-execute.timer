@@ -1,0 +1,18 @@
+[Unit]
+Description=Sibyl Festina paper execution (Tuesdays 09:45 ET, after festina-run)
+
+[Timer]
+# Tue 09:45 Central (10:45 ET) — 45 min after sibyl-festina-run fires at
+# 09:00. Gives the run service time to persist + the market 15 min to
+# stabilize post-open (NYSE opens 09:30 ET), so quotes are reliable.
+#
+# Also: 45 min is enough slack that a slow-to-finish run doesn't race
+# the execute job, but short enough that the composite signal hasn't
+# decayed meaningfully yet.
+OnCalendar=Tue 09:45
+Timezone=America/Chicago
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target
