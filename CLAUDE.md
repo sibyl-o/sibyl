@@ -197,7 +197,7 @@ Dev: pytest, ruff, mypy
 
 ### Database Notes
 
-- PostgreSQL runs in Docker (start with `sudo systemctl start docker`). Connection settings live in `.env` (`DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD`); the canonical port is **5433** as set in `.env`. `sibyl db status` shows the configured connection + current alembic revision; `sibyl db migrate` applies migrations to head.
+- PostgreSQL runs as Docker container `sibyl-db-1` (TimescaleDB `latest-pg16`) on localhost:**5433**. Start with `docker compose up -d db` from repo root (Docker daemon must be running). Connection settings live in `.env` (`DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD`). `sibyl db status` shows the configured connection + current alembic revision; `sibyl db migrate` applies migrations to head.
 - `rosters_weekly` is the storage table; `rosters` is a VIEW aliasing `gsis_id` → `player_id`
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
