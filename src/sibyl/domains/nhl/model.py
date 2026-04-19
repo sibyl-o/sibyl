@@ -372,11 +372,13 @@ class NHLPredictionModel(PredictionModel):
         if df is None or df.empty:
             return None
 
+        # NHLGameResult dataclass fields: home_team, away_team, home_score,
+        # away_score, game_type='REG', overtime=False. season/game_date are
+        # not part of the rating signal — order is implicit (df is ORDER BY
+        # game_date ASC so .update() rolls Elo forward chronologically).
         for row in df.itertuples(index=False):
             try:
                 game = NHLGameResult(
-                    season=int(row.season),
-                    game_date=str(row.game_date),
                     home_team=str(row.home_team),
                     away_team=str(row.away_team),
                     home_score=int(row.home_score),
