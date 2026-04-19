@@ -1,89 +1,105 @@
 #!/usr/bin/env bash
-# Weekly meta-review (Saturdays 10:00 ET).
-# Burns 1 of 15 daily Claude routine runs.
+# Weekly meta-review (Saturdays 10:00 ET) — shell-only.
 #
-# Claude does the deep analysis work the daily routines don't have
-# budget for: IC realization vs expected, signal decay, calibration
-# trends, suggestions for next-week investigation.
+# The one routine where Claude analysis would be most valuable, but
+# we've deferred that to operator-interactive because the subscription
+# quota model bills API credits for tool-using prompts.
 #
-# This is the "online learning" feedback loop the operator asked for —
-# Claude reviews the week's data and suggests model/strategy changes.
+# This shell version gathers the evidence the operator would want to
+# feed into an interactive Claude session, and posts it to Slack so
+# they can 'claude' it in context when ready.
 
 set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
 
 ROUTINE=weekly-meta
 LOGDIR=/home/sibyl/claude-routines/logs
 DATE=$(date -u +%F)
+SINCE=$(date -u -d "7 days ago" +%F)
 mkdir -p "$LOGDIR"
-
 cd /home/sibyl/sibyl
 
-# This routine has a longer prompt + larger evidence set; allow more
-# tokens. Claude Code's daily routine slot is one slot regardless of
-# duration.
-claude --print --output-format text --dangerously-skip-permissions > "$LOGDIR/$ROUTINE-$DATE.log" 2>&1 <<'PROMPT'
-You are Claude doing the weekly Sibyl meta-review on Saturday morning.
-This is the longer-form analysis the daily routines defer to you. Goal:
-identify what's working, what's not, and what to investigate next week.
+# 1. Festina runs last 7 days.
+FESTINA_RUNS=$( {
+    set -a; source /etc/sibyl/env 2>/dev/null; set +a
+    uv run python -c "
+from sibyl.db import get_db
+with get_db().get_connection() as c:
+    with c.cursor() as cur:
+        cur.execute(\"SELECT run_id, run_at, n_tickers, n_sources, config_hash FROM festina_runs WHERE run_at > now() - interval '7 days' ORDER BY run_at DESC\")
+        rows = cur.fetchall()
+        print(f'{len(rows)} runs in last 7d')
+        for r in rows[:10]: print(f'  run_id={r[0]} at {r[1]} n_tickers={r[2]} n_sources={r[3]} hash={r[4][:8]}')
+" 2>&1
+} || echo "(probe failed)")
 
-Inspect:
+# 2. Composite IC for last 7 days.
+COMPOSITE_IC=$( {
+    set -a; source /etc/sibyl/env 2>/dev/null; set +a
+    uv run sibyl festina backtest-composite --start "$SINCE" --end "$DATE" 2>&1 | tail -10
+} || echo "(probe failed)")
 
-1. Last 7 days of festina_runs:
-   uv run python -c "
-   from sibyl.db import get_db; db=get_db()
-   with db.get_connection() as c:
-     with c.cursor() as cur:
-       cur.execute(\"SELECT run_id, run_at, n_tickers, n_sources, jsonb_object_keys(scores)::text[] FROM festina_runs WHERE run_at > now() - interval '7 days' ORDER BY run_at DESC LIMIT 5\")
-       for r in cur.fetchall(): print(r)"
+# 3. Per-source IC stats.
+SOURCE_STATS=$( {
+    set -a; source /etc/sibyl/env 2>/dev/null; set +a
+    uv run python -c "
+from sibyl.trading.festina.repo import FestinaRunRepository
+try:
+    stats = FestinaRunRepository().get_source_stats()
+    for src, row in stats.items():
+        m = row['mean_ic'] if row['mean_ic'] is not None else 0.0
+        print(f'  {src:20s} n_periods={row[\"n_periods\"]:3d} mean_ic={m:+.4f} ic_ir={row[\"ic_ir\"]:+.3f}')
+    if not stats: print('  (no source stats yet)')
+except Exception as e:
+    print(f'  probe failed: {type(e).__name__}')
+" 2>&1
+} || echo "(probe failed)")
 
-2. Composite IC backtest (if any rows exist for this week):
-   uv run sibyl festina backtest-composite --start "$(date -u -d '7 days ago' +%F)" --end "$(date -u +%F)" 2>&1 | tail -20
+# 4. Ledger activity last 7 days.
+LEDGER_WEEK=$(awk -v since=$(date -u -d "7 days ago" +%s) '
+    {
+        match($0, /"recorded_at":"([^"]+)"/, m);
+        if (m[1] != "") {
+            cmd = "date -u -d \"" m[1] "\" +%s"
+            cmd | getline ts
+            close(cmd)
+            if (ts > since) print
+        }
+    }' data/festina_order_ledger.jsonl 2>/dev/null | wc -l)
 
-3. Per-source IC stats (autofit tracker):
-   uv run python -c "
-   from sibyl.trading.festina.repo import FestinaRunRepository
-   stats = FestinaRunRepository().get_source_stats()
-   for src, row in stats.items():
-     print(f'{src:20s}  n_periods={row[\"n_periods\"]:3d}  mean_ic={row[\"mean_ic\"] or 0:+.4f}  ic_ir={row[\"ic_ir\"]:+.3f}')"
+# 5. Risk gate trips this week.
+GATE_TRIPS=$(journalctl --user -u sibyl-festina-execute --since="-7 days" --no-pager 2>&1 | grep -ciE "BLOCKED|REFUS|fail" || echo 0)
 
-4. Festina order ledger (what fired this week):
-   tail -100 /home/sibyl/sibyl/data/festina_order_ledger.jsonl 2>/dev/null | head -100
+# 6. Retrain activity.
+RETRAIN=$(journalctl --user -u sibyl-retrain-equities --since="-7 days" --no-pager 2>&1 | grep -oE "PROMOTION_DECISION=[A-Z]+|new_ic=[0-9.]+|FAIL" | tr '\n' ' ' || echo "(none)")
 
-5. Risk-gate trips this week:
-   journalctl --user -u sibyl-festina-execute --since="-7 days" --no-pager 2>&1 | grep -iE "BLOCKED|REFUS|fail" | head -20
+REPORT=$(cat <<EOF
+Sibyl weekly meta-review — $DATE (covering $SINCE → $DATE)
 
-6. Most recent paper-equities state for cross-reference:
-   tail -1 /home/sibyl/sibyl/data/paper_equities_state.json 2>/dev/null | python3 -m json.tool 2>/dev/null | head -30
+Festina runs (7d):
+$FESTINA_RUNS
 
-Produce a structured report:
+Composite IC backtest:
+$COMPOSITE_IC
 
-## What worked
-- (bullet points: top winners, signals with positive realized IC,
-  successful diff plans)
+Per-source IC stats:
+$SOURCE_STATS
 
-## What didn't
-- (bullet points: losers, sources with negative IC drift, gate trips,
-  failed orders)
+Ledger events (7d): $LEDGER_WEEK
+Risk gate trips/fails (7d): $GATE_TRIPS
+Retrain activity: $RETRAIN
 
-## Specific suggestions for next week
-- 1-3 concrete actions: ticker exclusions, threshold tweaks, source
-  weight overrides via 'sibyl festina weights --autofit', ingest
-  jobs to investigate, etc.
+---
+For deep analysis: ssh gmk, then pipe this log into claude:
+  cat /home/sibyl/claude-routines/logs/weekly-meta-$DATE.log | claude --print
+EOF
+)
 
-## Trust signal
-- One sentence: should we be more aggressive (raise --capital, lower
-  --max-position diversification), more conservative (reduce capital,
-  tighten risk-gate thresholds), or hold steady?
+echo "$REPORT" > "$LOGDIR/$ROUTINE-$DATE.log"
 
-Be honest. If the loop isn't producing an edge yet, say so. ~600 words max.
-PROMPT
-
-# Always Slack the weekly review.
 if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
-    SUMMARY=$(cat "$LOGDIR/$ROUTINE-$DATE.log")
-    curl -fsS -X POST -H 'Content-type: application/json' \
-        --data "{\"text\":\"Sibyl weekly review $(date -u +%F):\n\`\`\`\n$SUMMARY\n\`\`\`\"}" \
-        "$SLACK_WEBHOOK_URL" > /dev/null 2>&1 || true
+    PAYLOAD=$(python3 -c "import json,sys;print(json.dumps({'text':':bar_chart: Sibyl weekly review $DATE\n\`\`\`\n'+sys.stdin.read()[:2800]+'\n\`\`\`'}))" <<< "$REPORT")
+    curl -fsS -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" > /dev/null 2>&1 || true
 fi
 
-echo "[$ROUTINE] complete $(date -u +%FT%TZ) — log: $LOGDIR/$ROUTINE-$DATE.log"
+echo "[$ROUTINE] complete"

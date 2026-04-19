@@ -1,80 +1,75 @@
 #!/usr/bin/env bash
-# Post-execute review (Tuesdays 11:00 ET, 75 min after sibyl-festina-execute).
-# Burns 1 of 15 daily Claude routine runs.
+# Post-execute review (Tue 11:00 ET, 75 min after festina-execute) — shell-only.
 #
-# Claude analyzes what actually fired vs what was intended:
-#   - Did the risk gate block anything, and if so why?
-#   - Were fills at expected prices (slippage analysis)?
-#   - Any tickers skipped (no_price, zero_diff, below_min_trade)?
-#   - Current position vs target weights — drift worth flagging?
+# Summarizes what fired, slippage, any gate-blocks; Slack to operator.
 
 set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
 
 ROUTINE=post-execute
 LOGDIR=/home/sibyl/claude-routines/logs
 DATE=$(date -u +%F)
 mkdir -p "$LOGDIR"
-
 cd /home/sibyl/sibyl
 
-claude --print --output-format text --dangerously-skip-permissions > "$LOGDIR/$ROUTINE-$DATE.log" 2>&1 <<'PROMPT'
-You are Claude running the Tuesday post-execute review at 11:00 ET
-(75 min after sibyl-festina-execute.timer fires at 09:45). The paper
-orders should have been placed and — given NYSE opens 09:30 — most
-market orders should have filled.
+# Execute service output (last 4h).
+EXEC_LOG=$(journalctl --user -u sibyl-festina-execute --since="-4 hours" --no-pager 2>&1 | tail -50)
 
-Analyze what happened:
+# Key metrics from the log.
+ORDERS_PLACED=$(echo "$EXEC_LOG" | grep -oE "Placed: [0-9]+" | tail -1 || echo "Placed: ?")
+ORDERS_FAILED=$(echo "$EXEC_LOG" | grep -oE "failed: [0-9]+" | tail -1 || echo "failed: ?")
+GATE_VERDICT=$(echo "$EXEC_LOG" | grep -oE "Risk gate: (PASS|BLOCKED).*" | head -1 || echo "(no gate verdict found)")
+BROKER=$(echo "$EXEC_LOG" | grep -oE "broker=[a-z-]+" | head -1 || echo "broker=?")
 
-1. Execute service output:
-   journalctl --user -u sibyl-festina-execute --since="-4 hours" --no-pager | tail -60
-   (Look for: broker= line, order plan table, risk gate verdict,
-   Placed/skipped_idempotent/failed counts.)
+# Latest run.
+LATEST=$( {
+    set -a; source /etc/sibyl/env 2>/dev/null; set +a
+    uv run python -c "
+from sibyl.db import get_db
+with get_db().get_connection() as c:
+    with c.cursor() as cur:
+        cur.execute('SELECT run_id, run_at, n_tickers, n_sources FROM festina_runs ORDER BY run_at DESC LIMIT 1')
+        r = cur.fetchone()
+        if r: print(f'run_id={r[0]} at {r[1]} ({r[2]}t × {r[3]}src)')
+" 2>&1
+} || echo "(probe failed)")
 
-2. Latest festina_runs row:
-   cd /home/sibyl/sibyl && uv run python -c "
-   from sibyl.db import get_db; db=get_db()
-   with db.get_connection() as c:
-     with c.cursor() as cur:
-       cur.execute('SELECT run_id, run_at, n_tickers, n_sources, operator_override FROM festina_runs ORDER BY run_at DESC LIMIT 1')
-       print(cur.fetchone())"
+# Alpaca positions count.
+POS=$( {
+    set -a; source /etc/sibyl/env 2>/dev/null; set +a
+    uv run python -c "
+import asyncio, httpx, sys; sys.path.insert(0,'src')
+from sibyl.exchanges.alpaca.auth import AlpacaAuth
+a = AlpacaAuth.from_env()
+async def g():
+    async with httpx.AsyncClient(base_url=a.base_url, headers=a.headers()) as c:
+        r = await c.get('/v2/positions'); print(f'alpaca_positions={len(r.json())}')
+asyncio.run(g())
+" 2>&1
+} || echo "?")
 
-3. Ledger entries (what fired):
-   tail -30 /home/sibyl/sibyl/data/festina_order_ledger.jsonl 2>/dev/null | head -30
+# Ledger tail for context.
+LEDGER_RECENT=$(tail -15 data/festina_order_ledger.jsonl 2>/dev/null | grep -oE '"ticker":"[^"]+","side":"[^"]+","qty":[0-9]+' | tail -10 | sed 's/^/  /' || echo "  (empty ledger)")
 
-4. Current Alpaca paper positions + intended target weights:
-   cd /home/sibyl/sibyl && uv run python -c "
-   import asyncio, os
-   from sibyl.exchanges.alpaca.auth import AlpacaAuth
-   from sibyl.exchanges.alpaca.client import AlpacaClient
-   auth = AlpacaAuth(api_key=os.environ['ALPACA_API_KEY'],
-                     api_secret=os.environ['ALPACA_API_SECRET'], paper=True)
-   async def go():
-     c = AlpacaClient(auth)
-     try:
-       bal = await c.get_balance_cents()
-       positions = await c.get_positions()
-       print(f'Buying power: \${bal/100:,.0f}')
-       for p in positions: print(f'  {p.contract_id}: {p.quantity} shares @ \${p.avg_entry_cents/100:.2f}')
-     finally: await c.close()
-   asyncio.run(go())
-   "
+REPORT=$(cat <<EOF
+Sibyl post-execute review — $DATE
 
-Report:
-- Did the execute fire as expected? (orders placed, broker label, gate PASS)
-- Anything unexpected (failed orders, risk-gate block, weird skips)?
-- Fill-quality notes if Alpaca returned average-fill prices in the ledger.
-- Position drift from target weights — if any ticker diverges by >20%
-  from its intended weight, call it out.
+Latest run: $LATEST
+Broker: $BROKER
+Gate: $GATE_VERDICT
+$ORDERS_PLACED · $ORDERS_FAILED
+$POS
 
-Keep it under 300 words.
-PROMPT
+Recent ledger entries:
+$LEDGER_RECENT
+EOF
+)
 
-# Send to Slack if configured.
+echo "$REPORT" > "$LOGDIR/$ROUTINE-$DATE.log"
+
 if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
-    SUMMARY=$(cat "$LOGDIR/$ROUTINE-$DATE.log")
-    curl -fsS -X POST -H 'Content-type: application/json' \
-        --data "{\"text\":\"Sibyl Festina post-execute $(date -u +%F):\n\`\`\`\n$SUMMARY\n\`\`\`\"}" \
-        "$SLACK_WEBHOOK_URL" > /dev/null 2>&1 || true
+    PAYLOAD=$(python3 -c "import json,sys;print(json.dumps({'text':':mag: Sibyl post-execute review\n\`\`\`\n'+sys.stdin.read()[:2800]+'\n\`\`\`'}))" <<< "$REPORT")
+    curl -fsS -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" > /dev/null 2>&1 || true
 fi
 
-echo "[$ROUTINE] complete $(date -u +%FT%TZ) — log: $LOGDIR/$ROUTINE-$DATE.log"
+echo "[$ROUTINE] complete"

@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Daily morning health check (06:00 ET).
-# Burns 1 of 15 daily Claude routine runs.
+# Daily morning health check (06:00 ET) — SHELL-ONLY, NO LLM COST.
 #
-# Claude inspects overnight Sibyl system state and reports anomalies.
-# Output goes to /home/sibyl/claude-routines/logs/ for operator review
-# and — on anomaly — triggers a Slack/email notification via webhooks.
+# Gathers Sibyl system state and posts a structured summary to Slack.
+# Operator inspects Slack; if something looks worth investigating,
+# they open Claude interactively and ask about it.
+#
+# The prior pattern (claude --print with evidence piped in) was being
+# billed as API usage rather than consumed from the Anthropic subscription
+# quota. This shell-only version has zero LLM cost.
 
 set -euo pipefail
+
+export PATH="$HOME/.local/bin:$PATH"
 
 ROUTINE=morning-health
 LOGDIR=/home/sibyl/claude-routines/logs
@@ -15,43 +20,103 @@ mkdir -p "$LOGDIR"
 
 cd /home/sibyl/sibyl
 
-# One-shot Claude — non-interactive, audit-focused prompt.
-# --dangerously-skip-permissions lets Claude read logs + DB without
-# per-command approvals; this routine runs as sibyl user and can only
-# touch what sibyl already owns.
-claude --print --output-format text --dangerously-skip-permissions > "$LOGDIR/$ROUTINE-$DATE.log" 2>&1 <<'PROMPT'
-You are Claude running on the GMK production host for Sibyl. This is a
-morning health-check routine — 06:00 ET daily.
+# ─── Gather evidence ──────────────────────────────────────────────────────
+# Each probe has a short label + terse output. Slack renders them as a
+# bulleted block. The full log at $LOGDIR has the verbose version.
 
-Inspect the following and produce a single-paragraph status report
-flagging any anomalies. Be concise. If everything is green, say so in
-one sentence.
+# Service state: count active/failed/inactive of sibyl-*.
+SVC_STATES=$(systemctl --user list-units --all --type=service --no-pager 2>&1 | grep -E "sibyl-" | awk '{print $4}' | sort | uniq -c | tr '\n' ' ')
 
-1. journalctl --user -u sibyl-festina-run --since=yesterday --no-pager | tail -20
-2. journalctl --user -u sibyl-ingest-equities --since=yesterday --no-pager | tail -10
-3. journalctl --user -u sibyl-festina-uw-scoring --since=yesterday --no-pager | tail -10
-4. systemctl --user list-timers --all | grep -E "festina|ingest|supervisor" | head -10
-5. ls -lht /home/sibyl/sibyl/data/festina/ | head -5
-6. uv run sibyl db status 2>&1 | tail -3
-7. Most recent 3 festina_runs via:
-   uv run python -c "from sibyl.db import get_db; db=get_db()
-   with db.get_connection() as c:
-     with c.cursor() as cur:
-       cur.execute('SELECT run_id, run_at, n_tickers, n_sources FROM festina_runs ORDER BY run_at DESC LIMIT 3')
-       for row in cur.fetchall(): print(row)"
+# Timer fires + failures in last 24h.
+TIMER_FIRES=$(journalctl --user --since="-24 hours" --no-pager 2>&1 | grep -c "Started sibyl-" || echo 0)
+TIMER_FAILS=$(journalctl --user --since="-24 hours" --no-pager 2>&1 | grep -c "Failed to start sibyl-" || echo 0)
 
-If you see: service failures, stale artifacts (>24h old), DB at wrong
-revision, missing expected runs — call them out by name with the
-journalctl evidence. If timers were disabled or missed fires, flag it.
-Do NOT attempt fixes — this is read-only monitoring.
-PROMPT
+# Festina latest.
+FESTINA_LATEST=$( {
+    set -a; source /etc/sibyl/env 2>/dev/null; set +a
+    uv run python -c "
+from sibyl.db import get_db
+try:
+    db = get_db()
+    with db.get_connection() as c:
+        with c.cursor() as cur:
+            cur.execute('SELECT run_id, run_at, n_tickers, n_sources FROM festina_runs ORDER BY run_at DESC LIMIT 1')
+            row = cur.fetchone()
+            if row:
+                print(f'run {row[0]} at {row[1]} ({row[2]}t×{row[3]}src)')
+            else:
+                print('no festina_runs rows yet')
+except Exception as e:
+    print(f'DB error: {type(e).__name__}')
+" 2>&1
+} || echo "(probe failed)")
 
-# Send summary to Slack if webhook configured (best-effort).
+# Artifact freshness (hours since last touch).
+ART_AGE_H=$(find data/festina/ -type f -name "*.json" -printf '%T@\n' 2>/dev/null | sort -rn | head -1 | awk -v now=$(date +%s) 'NF {printf "%.1f", (now - $1) / 3600}' || echo "?")
+
+# DB revision.
+DB_REV=$( {
+    set -a; source /etc/sibyl/env 2>/dev/null; set +a
+    uv run sibyl db status 2>&1 | grep "Current revision:" | awk '{print $NF}'
+} || echo "?")
+
+# Alpaca paper.
+ALPACA=$( {
+    set -a; source /etc/sibyl/env 2>/dev/null; set +a
+    uv run python -c "
+import asyncio, httpx, sys
+sys.path.insert(0,'src')
+from sibyl.exchanges.alpaca.auth import AlpacaAuth
+a = AlpacaAuth.from_env()
+async def g():
+    async with httpx.AsyncClient(base_url=a.base_url, headers=a.headers()) as c:
+        r = await c.get('/v2/account')
+        d = r.json()
+        p = await c.get('/v2/positions')
+        print(f'equity=\${float(d[\"equity\"]):,.0f} bp=\${float(d[\"buying_power\"]):,.0f} opts=\${float(d[\"options_buying_power\"]):,.0f} pos={len(p.json())}')
+asyncio.run(g())
+" 2>&1
+} || echo "(probe failed)")
+
+# Recent failures by service.
+RECENT_FAILS=$(journalctl --user --since="-24 hours" --no-pager 2>&1 | grep -iE "error|exception|traceback|watchdog|oom" 2>/dev/null | grep -oE "sibyl-[a-z-]+" 2>/dev/null | sort | uniq -c | sort -rn | head -5 | sed 's/^/  /' || echo "  (none)")
+
+# ─── Compose report ───────────────────────────────────────────────────────
+REPORT=$(cat <<EOF
+Sibyl morning check — $DATE
+
+Services:      $SVC_STATES
+Timer fires:   $TIMER_FIRES started, $TIMER_FAILS failed (24h)
+Festina:       $FESTINA_LATEST
+Artifacts:     ${ART_AGE_H}h since last refresh
+DB:            revision $DB_REV (head=007)
+Alpaca paper:  $ALPACA
+Top 24h errors by service:
+$RECENT_FAILS
+EOF
+)
+
+echo "$REPORT" > "$LOGDIR/$ROUTINE-$DATE.log"
+
+# Post to Slack. Only on "interesting" days — if all looks normal,
+# reduce noise by only posting the one-line summary. Interesting =
+# failed timer fires, wrong DB revision, stale artifacts >30h.
+FLAGGED=$(
+    [ "$TIMER_FAILS" -gt 0 ] && echo "TIMER_FAILS"
+    [ "$DB_REV" != "007" ] && echo "DB_BEHIND"
+    awk -v a="$ART_AGE_H" 'BEGIN{if (a+0 > 30) print "STALE_ARTIFACTS"}'
+    echo ""
+)
+
 if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
-    SUMMARY=$(tail -40 "$LOGDIR/$ROUTINE-$DATE.log")
-    curl -fsS -X POST -H 'Content-type: application/json' \
-        --data "{\"text\":\"Sibyl morning check $(date -u +%F):\n\`\`\`\n$SUMMARY\n\`\`\`\"}" \
-        "$SLACK_WEBHOOK_URL" > /dev/null 2>&1 || true
+    PAYLOAD=$(python3 -c "
+import json, sys
+report = sys.stdin.read()
+flags = '$FLAGGED'.strip()
+text = (':red_circle: ' if flags else ':white_check_mark: ') + 'Sibyl morning check' + (' — flags: ' + flags if flags else '')
+print(json.dumps({'text': text + '\n\`\`\`\n' + report + '\n\`\`\`'}))
+" <<< "$REPORT")
+    curl -fsS -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" > /dev/null 2>&1 || true
 fi
 
 echo "[$ROUTINE] complete $(date -u +%FT%TZ) — log: $LOGDIR/$ROUTINE-$DATE.log"
