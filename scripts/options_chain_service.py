@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import sys
 from datetime import UTC, datetime, timedelta
@@ -28,6 +29,20 @@ from typing import Any
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
+
+
+# OCC option symbol format: up to 6 letters (underlying) + 6 digits
+# (YYMMDD expiration) + C|P + 8 digits (strike × 1000). E.g.
+# "CDW260515P00125000" = CDW 2026-05-15 $125 put. These can appear as
+# position keys in paper_equities_state.json; they are NOT equity
+# tickers and must not be passed to Alpaca's underlying-symbol APIs
+# (which return 422).
+_OCC_OPTION_PATTERN = re.compile(r"^[A-Z]{1,6}\d{6}[CP]\d{8}$")
+
+
+def _is_occ_option_symbol(symbol: str) -> bool:
+    """Return True if `symbol` matches the OCC option contract format."""
+    return bool(_OCC_OPTION_PATTERN.match(symbol))
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 IPC_DIR = Path("/tmp/sibyl-dx")
@@ -164,6 +179,13 @@ async def fetch_all_chains(
             state = json.loads(state_path.read_text())
             portfolio_tickers = list(state.get("positions", {}).keys())
             for t in portfolio_tickers:
+                # Skip OCC option contract symbols — the state file keys
+                # options positions by their OCC symbol (e.g.
+                # CDW260515P00125000). Feeding those to Alpaca's
+                # /v2/options/contracts?underlying_symbols= gives 422
+                # every time. Only pass plain equity tickers through.
+                if _is_occ_option_symbol(t):
+                    continue
                 if t not in tickers:
                     tickers.append(t)
         except Exception:
