@@ -87,6 +87,11 @@ class NHLPredictionModel(PredictionModel):
         self._feature_extractor: NHLFeatureExtractor | None = None
         self._bayesian_expert: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
+        # Futures model — lazy-loaded on first KXNHL-* contract. Built from
+        # Elo ratings sourced from the nhl_games table + 2026 playoff bracket.
+        # Pre-2026-04-19 futures returned a 0.5 uniform fallback.
+        self._futures_model: Any = None
+        self._futures_load_failed: bool = False
 
     def load(self) -> None:
         """Load XGBoost model artifacts from model_dir.
@@ -195,9 +200,17 @@ class NHLPredictionModel(PredictionModel):
         self, contract_id: str, metadata: ContractMetadata, **context: Any
     ) -> dict[str, Any]:
         """Produce full prediction including probability and confidence."""
-        # Futures — no trained model, return uniform prior.
+        # Futures — Elo + bracket Monte Carlo via NHLFuturesModel.
+        # Pre-2026-04-19 returned uniform 0.5 fallback.
         if metadata.contract_type in _FUTURES_CONTRACT_TYPES:
-            return {"probability": 0.5, "confidence": 0.0}
+            futures = self._get_futures_model()
+            if futures is None:
+                return {"probability": 0.5, "confidence": 0.0}
+            try:
+                return futures.predict_full(contract_id, metadata, **context)
+            except Exception as exc:
+                logger.warning("NHL futures prediction failed: %s", exc)
+                return {"probability": 0.5, "confidence": 0.0}
 
         if not self._loaded:
             return {"probability": 0.5, "confidence": 0.0}
@@ -293,6 +306,122 @@ class NHLPredictionModel(PredictionModel):
         if bayesian_prob is not None:
             result["bayesian_prob"] = round(bayesian_prob, 6)
         return result
+
+    def _get_futures_model(self) -> Any:
+        """Lazy-load the futures Monte Carlo model.
+
+        Returns None if Elo can't be sourced (DB missing or empty), in
+        which case the caller falls back to uniform 0.5. After one
+        failure we cache the negative result to avoid retrying every
+        prediction.
+        """
+        if self._futures_model is not None:
+            return self._futures_model
+        if self._futures_load_failed:
+            return None
+        try:
+            ratings = self._load_elo_from_db()
+            if ratings is None or len(ratings.ratings) < 16:
+                logger.info(
+                    "NHL futures: not enough rated teams (%d) — using uniform fallback",
+                    len(ratings.ratings) if ratings else 0,
+                )
+                self._futures_load_failed = True
+                return None
+            from sibyl.domains.nhl.futures import NHLFuturesModel, PlayoffSimulator
+
+            bracket = self._build_2026_playoff_bracket(ratings)
+            sim = PlayoffSimulator(ratings, bracket, n_sims=10_000, seed=42)
+            self._futures_model = NHLFuturesModel(simulator=sim)
+            self._futures_model.load()
+            return self._futures_model
+        except Exception as exc:
+            logger.warning("NHL futures model failed to initialize: %s", exc)
+            self._futures_load_failed = True
+            return None
+
+    def _load_elo_from_db(self) -> Any:
+        """Build NHLEloRatings by replaying historical games from the DB.
+
+        Returns the populated NHLEloRatings, or None if DB is unavailable.
+        """
+        if self._db is None:
+            return None
+        from sibyl.domains.nhl.ratings import NHLEloRatings, NHLGameResult
+
+        ratings = NHLEloRatings()
+        try:
+            df = self._db.fetch_dataframe(
+                "SELECT season, game_date, home_team, away_team, home_score, "
+                "away_score, COALESCE(game_type, 'REG') AS game_type, "
+                "COALESCE(overtime, false) AS overtime "
+                "FROM nhl_games "
+                "WHERE home_score IS NOT NULL AND away_score IS NOT NULL "
+                "ORDER BY game_date ASC",
+                (),
+            )
+        except Exception as exc:
+            logger.warning("NHL Elo DB query failed: %s", exc)
+            return None
+
+        if df is None or df.empty:
+            return None
+
+        for row in df.itertuples(index=False):
+            try:
+                game = NHLGameResult(
+                    season=int(row.season),
+                    game_date=str(row.game_date),
+                    home_team=str(row.home_team),
+                    away_team=str(row.away_team),
+                    home_score=int(row.home_score),
+                    away_score=int(row.away_score),
+                    game_type=str(row.game_type) if row.game_type else "REG",
+                    overtime=bool(row.overtime),
+                )
+                ratings.update(game)
+            except Exception:
+                continue  # skip malformed rows; logged via DataQualityMonitor elsewhere
+
+        logger.info("NHL Elo loaded from DB: %d teams rated", len(ratings.ratings))
+        return ratings
+
+    @staticmethod
+    def _build_2026_playoff_bracket(ratings: Any) -> Any:
+        """Construct the 2026 NHL playoff bracket.
+
+        Picks the top-4-by-Elo from each division. Falls back to a
+        canonical default bracket if the rating set doesn't cover
+        enough division members (rare — would mean ingestion gap).
+
+        Future improvement: source seeds from the standings table
+        (`nhl_standings`) for fidelity to actual playoff matchups.
+        """
+        from sibyl.domains.nhl.futures import PlayoffBracket
+
+        # NHL division membership (canonical 2025-26):
+        DIVISIONS = {
+            "ATL": ["TB", "TOR", "FLA", "BOS", "BUF", "OTT", "DET", "MTL"],
+            "MET": ["CAR", "NJ", "NYR", "WSH", "PIT", "PHI", "NYI", "CBJ"],
+            "CEN": ["COL", "DAL", "WPG", "MIN", "STL", "NSH", "UTA", "CHI"],
+            "PAC": ["EDM", "VGK", "LA", "VAN", "CGY", "SEA", "ANA", "SJ"],
+        }
+
+        def top4(div: str) -> tuple[str, str, str, str]:
+            members = DIVISIONS[div]
+            ranked = sorted(members, key=lambda t: -ratings.get_rating(t))
+            top = ranked[:4]
+            if len(top) < 4:
+                # Pad with placeholders if somehow short — should not happen.
+                top = (top + members)[:4]
+            return tuple(top)  # type: ignore[return-value]
+
+        return PlayoffBracket(
+            east_atlantic=top4("ATL"),
+            east_metropolitan=top4("MET"),
+            west_central=top4("CEN"),
+            west_pacific=top4("PAC"),
+        )
 
     def _extract_features(
         self, game: dict[str, Any], context: dict[str, Any]

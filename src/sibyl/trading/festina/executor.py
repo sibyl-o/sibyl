@@ -78,7 +78,14 @@ class OrderIntent:
 
 @dataclass(frozen=True)
 class OrderPlan:
-    """Output of `plan_orders`. Holds the orders + diagnostic counters."""
+    """Output of `plan_orders`. Holds the orders + diagnostic counters.
+
+    Money fields: prefer the cents fields. The dollar fields are kept
+    as back-compat shadows; if a caller constructs an OrderPlan with
+    only the dollar fields set, __post_init__ derives the cents
+    automatically (and vice-versa). Project convention is "all money
+    in cents"; the gate + executor read cents directly.
+    """
 
     orders: list[OrderIntent]
     skipped_below_min_trade: list[str] = field(default_factory=list)
@@ -90,6 +97,18 @@ class OrderPlan:
     # OrderIntent.notional_cents above.
     total_buy_cents: int = 0
     total_sell_cents: int = 0
+
+    def __post_init__(self) -> None:
+        # Mirror dollars↔cents in either direction so legacy callers
+        # (tests, FestinaRiskGate) and new callers both work.
+        if self.total_buy_cents == 0 and self.total_buy_dollars > 0:
+            object.__setattr__(self, "total_buy_cents", round(self.total_buy_dollars * 100))
+        elif self.total_buy_dollars == 0.0 and self.total_buy_cents > 0:
+            object.__setattr__(self, "total_buy_dollars", self.total_buy_cents / 100.0)
+        if self.total_sell_cents == 0 and self.total_sell_dollars > 0:
+            object.__setattr__(self, "total_sell_cents", round(self.total_sell_dollars * 100))
+        elif self.total_sell_dollars == 0.0 and self.total_sell_cents > 0:
+            object.__setattr__(self, "total_sell_dollars", self.total_sell_cents / 100.0)
 
 
 def plan_orders(

@@ -62,10 +62,24 @@ class AccountState:
     Caller queries this once and passes the same snapshot through every
     gate check so the layers see a consistent view (no race against a
     parallel deposit/withdrawal).
+
+    Money fields: prefer the cents field; the dollar field is kept as
+    a back-compat shadow (project convention: "all money in cents").
+    Constructing with only buying_power_dollars still works for callers
+    that haven't migrated.
     """
 
-    buying_power_dollars: float
+    buying_power_dollars: float = 0.0
     current_drawdown_pct: float = 0.0  # 0.0 = at peak; if no monitor, pass 0.0
+    buying_power_cents: int = 0
+
+    def __post_init__(self) -> None:
+        # Mirror dollar↔cents so either constructor form works. Frozen
+        # dataclass means we use object.__setattr__ to set the missing one.
+        if self.buying_power_cents == 0 and self.buying_power_dollars > 0:
+            object.__setattr__(self, "buying_power_cents", round(self.buying_power_dollars * 100))
+        elif self.buying_power_dollars == 0.0 and self.buying_power_cents > 0:
+            object.__setattr__(self, "buying_power_dollars", self.buying_power_cents / 100.0)
 
 
 @dataclass(frozen=True)
@@ -170,13 +184,17 @@ class FestinaRiskGate:
 
         # Layer 3: cash floor. Only check if there are buys; sells are
         # reduce-only (executor enforces) and free up buying power.
-        if plan.total_buy_dollars > 0:
-            required = plan.total_buy_dollars * (1.0 + self.config.slippage_buffer)
-            if account.buying_power_dollars < required:
+        # Use the cents fields where available — slippage_buffer is a
+        # float fraction so we still go through float for that one mul.
+        if plan.total_buy_cents > 0:
+            required_cents = round(
+                plan.total_buy_cents * (1.0 + self.config.slippage_buffer)
+            )
+            if account.buying_power_cents < required_cents:
                 reasons.append(
-                    f"cash_floor: buys total ${plan.total_buy_dollars:,.0f} + "
-                    f"{self.config.slippage_buffer:.0%} slippage = ${required:,.0f}, "
-                    f"but buying power is ${account.buying_power_dollars:,.0f}. "
+                    f"cash_floor: buys total ${plan.total_buy_cents/100:,.0f} + "
+                    f"{self.config.slippage_buffer:.0%} slippage = ${required_cents/100:,.0f}, "
+                    f"but buying power is ${account.buying_power_cents/100:,.0f}. "
                     f"Reduce position sizing or deposit funds."
                 )
 

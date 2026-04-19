@@ -902,7 +902,7 @@ async def _execute_async(
                 )
             )
             account = AccountState(
-                buying_power_dollars=buying_power_cents / 100.0,
+                buying_power_cents=int(buying_power_cents),
                 # No DrawdownMonitor injected here yet — pass 0.0 to skip
                 # the layer until equity-history wiring lands. The
                 # operator can still tune --halt-drawdown for when it does.
