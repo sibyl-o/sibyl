@@ -1475,31 +1475,21 @@ class EquityIngestion:
         from sibyl.domains.equities.data.dark_pool_fetcher import DarkPoolFetcher
 
         fetcher = DarkPoolFetcher(client=client)
-        total = 0
-        for i, ticker in enumerate(tickers):
+
+        async def _per_ticker(ticker: str) -> int:
             if self._is_fresh(ticker, "dark_pool"):
-                continue
-            try:
-                prints = await fetcher.fetch(ticker)
-                if prints:
-                    df = pd.DataFrame(prints)
-                    total += self._store.save_dark_pool(ticker, df)
+                return 0
+            prints = await fetcher.fetch(ticker)
+            if not prints:
+                return 0
+            df = pd.DataFrame(prints)
+            saved = self._store.save_dark_pool(ticker, df)
+            if self._alert_manager is not None:
+                signals = DarkPoolFetcher.compute_dark_pool_signals(prints)
+                self._check_dp_alerts(ticker, signals)
+            return saved
 
-                    # Alert check: compute signals and fire if significant
-                    if self._alert_manager is not None:
-                        signals = DarkPoolFetcher.compute_dark_pool_signals(prints)
-                        self._check_dp_alerts(ticker, signals)
-
-                logger.info(
-                    "dark_pool [%d/%d] %s: %d prints",
-                    i + 1,
-                    len(tickers),
-                    ticker,
-                    len(prints),
-                )
-            except Exception:
-                logger.warning("dark_pool %s failed", ticker, exc_info=True)
-            await asyncio.sleep(0.6)
+        total = await self._parallel_uw_loop("dark_pool", tickers, _per_ticker)
         return {"dark_pool": total}
 
     async def _ingest_uw_flow(
@@ -1519,31 +1509,21 @@ class EquityIngestion:
         from sibyl.domains.equities.data.uw_flow_fetcher import UWFlowFetcher
 
         fetcher = UWFlowFetcher(client=client)
-        total = 0
-        for i, ticker in enumerate(tickers):
+
+        async def _per_ticker(ticker: str) -> int:
             if self._is_fresh(ticker, "uw_flow"):
-                continue
-            try:
-                flow = await fetcher.fetch_ticker_flow(ticker)
-                if flow:
-                    df = pd.DataFrame(flow)
-                    total += self._store.save_uw_flow(ticker, df)
+                return 0
+            flow = await fetcher.fetch_ticker_flow(ticker)
+            if not flow:
+                return 0
+            df = pd.DataFrame(flow)
+            saved = self._store.save_uw_flow(ticker, df)
+            if self._alert_manager is not None:
+                flow_signals = UWFlowFetcher.compute_flow_signals(flow)
+                self._check_flow_alerts(ticker, flow_signals)
+            return saved
 
-                    # Alert check
-                    if self._alert_manager is not None:
-                        flow_signals = UWFlowFetcher.compute_flow_signals(flow)
-                        self._check_flow_alerts(ticker, flow_signals)
-
-                logger.info(
-                    "uw_flow [%d/%d] %s: %d records",
-                    i + 1,
-                    len(tickers),
-                    ticker,
-                    len(flow),
-                )
-            except Exception:
-                logger.warning("uw_flow %s failed", ticker, exc_info=True)
-            await asyncio.sleep(0.6)
+        total = await self._parallel_uw_loop("uw_flow", tickers, _per_ticker)
         return {"uw_flow": total}
 
     async def _ingest_uw_congressional(
@@ -1641,19 +1621,17 @@ class EquityIngestion:
         from sibyl.domains.equities.data.uw_insider_fetcher import UWInsiderFetcher
 
         fetcher = UWInsiderFetcher(client=client)
-        total = 0
-        for i, ticker in enumerate(tickers):
-            try:
-                txns = await fetcher.fetch(ticker, limit=100)
-                if txns:
-                    signals = UWInsiderFetcher.compute_signals(txns)
-                    today = pd.Timestamp.now().strftime("%Y-%m-%d")
-                    df = pd.DataFrame([{"date": today, **signals}])
-                    total += self._store.save_uw_insider(ticker, df)
-                if (i + 1) % 50 == 0:
-                    logger.info("uw_insider [%d/%d]", i + 1, len(tickers))
-            except Exception:
-                logger.debug("uw_insider failed for %s", ticker, exc_info=True)
+
+        async def _per_ticker(ticker: str) -> int:
+            txns = await fetcher.fetch(ticker, limit=100)
+            if not txns:
+                return 0
+            signals = UWInsiderFetcher.compute_signals(txns)
+            today = pd.Timestamp.now().strftime("%Y-%m-%d")
+            df = pd.DataFrame([{"date": today, **signals}])
+            return self._store.save_uw_insider(ticker, df)
+
+        total = await self._parallel_uw_loop("uw_insider", tickers, _per_ticker)
         return {"uw_insider": total}
 
     async def _ingest_uw_greeks(
@@ -1671,19 +1649,17 @@ class EquityIngestion:
         from sibyl.domains.equities.data.uw_greeks_fetcher import UWGreeksFetcher
 
         fetcher = UWGreeksFetcher(client=client)
-        total = 0
-        for i, ticker in enumerate(tickers):
-            try:
-                records = await fetcher.fetch(ticker)
-                if records:
-                    signals = UWGreeksFetcher.compute_signals(records)
-                    today = pd.Timestamp.now().strftime("%Y-%m-%d")
-                    df = pd.DataFrame([{"date": today, **signals}])
-                    total += self._store.save_uw_greeks(ticker, df)
-                if (i + 1) % 50 == 0:
-                    logger.info("uw_greeks [%d/%d]", i + 1, len(tickers))
-            except Exception:
-                logger.debug("uw_greeks failed for %s", ticker, exc_info=True)
+
+        async def _per_ticker(ticker: str) -> int:
+            records = await fetcher.fetch(ticker)
+            if not records:
+                return 0
+            signals = UWGreeksFetcher.compute_signals(records)
+            today = pd.Timestamp.now().strftime("%Y-%m-%d")
+            df = pd.DataFrame([{"date": today, **signals}])
+            return self._store.save_uw_greeks(ticker, df)
+
+        total = await self._parallel_uw_loop("uw_greeks", tickers, _per_ticker)
         return {"uw_greeks": total}
 
     async def _ingest_uw_volatility(
@@ -1701,19 +1677,17 @@ class EquityIngestion:
         from sibyl.domains.equities.data.uw_volatility_fetcher import UWVolatilityFetcher
 
         fetcher = UWVolatilityFetcher(client=client)
-        total = 0
-        for i, ticker in enumerate(tickers):
-            try:
-                data = await fetcher.fetch(ticker)
-                if data:
-                    signals = UWVolatilityFetcher.compute_signals(data)
-                    today = pd.Timestamp.now().strftime("%Y-%m-%d")
-                    df = pd.DataFrame([{"date": today, **signals}])
-                    total += self._store.save_uw_volatility(ticker, df)
-                if (i + 1) % 50 == 0:
-                    logger.info("uw_volatility [%d/%d]", i + 1, len(tickers))
-            except Exception:
-                logger.debug("uw_volatility failed for %s", ticker, exc_info=True)
+
+        async def _per_ticker(ticker: str) -> int:
+            data = await fetcher.fetch(ticker)
+            if not data:
+                return 0
+            signals = UWVolatilityFetcher.compute_signals(data)
+            today = pd.Timestamp.now().strftime("%Y-%m-%d")
+            df = pd.DataFrame([{"date": today, **signals}])
+            return self._store.save_uw_volatility(ticker, df)
+
+        total = await self._parallel_uw_loop("uw_volatility", tickers, _per_ticker)
         return {"uw_volatility": total}
 
     async def _ingest_uw_shorts(
@@ -1731,22 +1705,62 @@ class EquityIngestion:
         from sibyl.domains.equities.data.uw_shorts_fetcher import UWShortsFetcher
 
         fetcher = UWShortsFetcher(client=client)
-        total = 0
-        for i, ticker in enumerate(tickers):
-            try:
-                data = await fetcher.fetch(ticker)
-                if data:
-                    signals = UWShortsFetcher.compute_signals(data)
-                    today = pd.Timestamp.now().strftime("%Y-%m-%d")
-                    df = pd.DataFrame([{"date": today, **signals}])
-                    total += self._store.save_uw_shorts(ticker, df)
-                if (i + 1) % 50 == 0:
-                    logger.info("uw_shorts [%d/%d]", i + 1, len(tickers))
-            except Exception:
-                logger.debug("uw_shorts failed for %s", ticker, exc_info=True)
+
+        async def _per_ticker(ticker: str) -> int:
+            data = await fetcher.fetch(ticker)
+            if not data:
+                return 0
+            signals = UWShortsFetcher.compute_signals(data)
+            today = pd.Timestamp.now().strftime("%Y-%m-%d")
+            df = pd.DataFrame([{"date": today, **signals}])
+            return self._store.save_uw_shorts(ticker, df)
+
+        total = await self._parallel_uw_loop("uw_shorts", tickers, _per_ticker)
         return {"uw_shorts": total}
 
     # ── Remaining UW P1 + P2 + FMP Extended ────────────────
+
+    async def _parallel_uw_loop(
+        self,
+        name: str,
+        tickers: list[str],
+        per_ticker: Any,
+        max_concurrent: int = 8,
+    ) -> int:
+        """Run `per_ticker(ticker) -> int` concurrently across tickers.
+
+        Returns total of all per-ticker integer returns. Used by UW stages
+        that don't fit the generic fetcher_cls + signal_method shape
+        (dark_pool, uw_flow with alert hooks; uw_shorts/greeks/volatility/
+        insider with their own save_uw_* methods).
+
+        UW Premium permits ~120 req/min sustained; 8 concurrent at ~600ms
+        RTT ≈ 13 req/s = under cap. Pre-2026-04-19 these stages ran serial
+        with hardcoded 0.6s sleeps — single ticker took ~700ms wall-clock,
+        460 tickers ≈ 5.5 min per stage. With 8-way concurrency: ~40s/stage.
+        """
+        sem = asyncio.Semaphore(max_concurrent)
+        total = 0
+        completed = 0
+        progress_lock = asyncio.Lock()
+
+        async def _one(ticker: str) -> None:
+            nonlocal total, completed
+            async with sem:
+                try:
+                    n = await per_ticker(ticker)
+                    if n:
+                        async with progress_lock:
+                            total += int(n)
+                except Exception:
+                    logger.debug("%s failed for %s", name, ticker, exc_info=True)
+                async with progress_lock:
+                    completed += 1
+                    if completed % 50 == 0:
+                        logger.info("%s [%d/%d]", name, completed, len(tickers))
+
+        await asyncio.gather(*[_one(t) for t in tickers])
+        return total
 
     async def _ingest_generic_uw_ticker(
         self,

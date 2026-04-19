@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl NHL data ingestion (games, standings, rosters, goalie/skater stats)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Ingests current season + standings snapshot. The standings are the
+# critical input for NHLFuturesModel's playoff bracket — without daily
+# refresh during the season, the model's seeding can drift weeks behind
+# actual standings (model logs WARNING when latest as_of_date > 7 days).
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl ingest nhl current_season --seasons 2026
+TimeoutStartSec=1800
+MemoryMax=1G
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-ingest-nhl
+
+[Install]
+WantedBy=default.target

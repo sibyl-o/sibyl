@@ -376,11 +376,13 @@ class NHLPredictionModel(PredictionModel):
         # away_score, game_type='REG', overtime=False. season/game_date are
         # not part of the rating signal — order is implicit (df is ORDER BY
         # game_date ASC so .update() rolls Elo forward chronologically).
+        # Team codes normalized to Kalshi format here so all downstream
+        # lookups (simulator, bracket) use a single naming convention.
         for row in df.itertuples(index=False):
             try:
                 game = NHLGameResult(
-                    home_team=str(row.home_team),
-                    away_team=str(row.away_team),
+                    home_team=self._to_kalshi_code(str(row.home_team)),
+                    away_team=self._to_kalshi_code(str(row.away_team)),
                     home_score=int(row.home_score),
                     away_score=int(row.away_score),
                     game_type=str(row.game_type) if row.game_type else "REG",
@@ -393,6 +395,22 @@ class NHLPredictionModel(PredictionModel):
         logger.info("NHL Elo loaded from DB: %d teams rated", len(ratings.ratings))
         return ratings
 
+    # NHL team-code normalizer: DB tables use 3-letter NHL Stats API codes
+    # (TBL, LAK, NJD, SJS) but Kalshi contracts use 2-letter operator codes
+    # (TB, LA, NJ, SJ). Without normalization the futures model stores
+    # probabilities under "LAK" but the parser asks for "LA" → looks up
+    # missing key → returns 0%. Map to Kalshi codes everywhere downstream.
+    _DB_TO_KALSHI_CODE = {
+        "TBL": "TB",
+        "LAK": "LA",
+        "NJD": "NJ",
+        "SJS": "SJ",
+    }
+
+    @classmethod
+    def _to_kalshi_code(cls, db_code: str) -> str:
+        return cls._DB_TO_KALSHI_CODE.get(db_code, db_code)
+
     def _build_2026_playoff_bracket(self, ratings: Any) -> Any:
         """Construct the 2026 NHL playoff bracket.
 
@@ -400,6 +418,10 @@ class NHLPredictionModel(PredictionModel):
         actual NHL playoff seeding rules including tiebreakers via points).
         Fallback: top-4-by-Elo per canonical division membership when the
         standings table is unavailable or empty.
+
+        All team codes are normalized to Kalshi format (TB not TBL, LA
+        not LAK, NJ not NJD, SJ not SJS) so that contract IDs from the
+        parser line up with simulation output keys.
         """
         from sibyl.domains.nhl.futures import PlayoffBracket
 
@@ -420,7 +442,7 @@ class NHLPredictionModel(PredictionModel):
         if self._db is not None:
             try:
                 df = self._db.fetch_dataframe(
-                    "SELECT team, division, points, regulation_wins "
+                    "SELECT team, division, points, regulation_wins, as_of_date "
                     "FROM nhl_standings "
                     "WHERE (season, as_of_date) IN ("
                     "  SELECT season, MAX(as_of_date) FROM nhl_standings "
@@ -431,13 +453,37 @@ class NHLPredictionModel(PredictionModel):
                     (),
                 )
                 if df is not None and not df.empty:
+                    # Staleness check: warn if standings are >7 days old.
+                    # Playoff seeding is set at end of regular season so
+                    # late-season standings (e.g. last 2 weeks of season)
+                    # are the right snapshot. Older than that means
+                    # ingestion is broken and seeds may not reflect the
+                    # actual bracket.
+                    from datetime import date as _date
+                    latest_as_of = df["as_of_date"].max()
+                    if latest_as_of is not None:
+                        try:
+                            age_days = (_date.today() - latest_as_of).days
+                        except TypeError:
+                            age_days = -1
+                        if age_days > 7:
+                            logger.warning(
+                                "NHL standings are %d days stale (latest %s) — "
+                                "playoff bracket may not reflect actual seeding. "
+                                "Run `sibyl ingest nhl current_season` to refresh.",
+                                age_days, latest_as_of,
+                            )
                     for div_code, key in DIV_CODE_TO_KEY.items():
-                        div_teams = df[df["division"] == div_code]["team"].tolist()
+                        div_teams = [
+                            self._to_kalshi_code(t)
+                            for t in df[df["division"] == div_code]["team"].tolist()
+                        ]
                         if len(div_teams) >= 4:
                             seeds_by_div[key] = div_teams[:4]
                     if len(seeds_by_div) == 4:
                         logger.info(
-                            "NHL bracket seeded from standings (latest as_of_date)"
+                            "NHL bracket seeded from standings (as_of_date=%s)",
+                            latest_as_of,
                         )
             except Exception as exc:
                 logger.debug("standings-based seeding failed: %s", exc)

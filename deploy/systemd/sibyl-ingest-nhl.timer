@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl NHL daily ingestion timer (07:00 UTC = 02:00 EST)
+
+[Timer]
+# Daily at 07:00 UTC. Runs after most overnight game finals are recorded
+# in the NHL Stats API. Keeps standings + game results within 24h, so
+# NHLFuturesModel's bracket reflects current playoff seeding.
+OnCalendar=*-*-* 07:00:00
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target
