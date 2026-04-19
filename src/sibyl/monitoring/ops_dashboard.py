@@ -1614,8 +1614,42 @@ def create_app(project_root: Path | None = None) -> Any:
     async def api_options_status(
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
-        """Options proxy status, pending orders, portfolio Greeks."""
-        result: dict[str, Any] = {"proxy_mode": "dry-run"}
+        """Options proxy status, pending orders, portfolio Greeks.
+
+        proxy_mode reflects the ACTUAL running service state (inspects
+        the systemd unit's ExecStart for --no-dry-run vs --dry-run).
+        The prior default of 'dry-run' was misleading — it showed
+        'dry-run' even when the proxy was in live mode, because this
+        handler never updated the field.
+        """
+        import asyncio as _aio
+
+        result: dict[str, Any] = {"proxy_mode": "unknown"}
+        try:
+            # Inspect the running service's ExecStart for the --no-dry-run flag.
+            proc = await _aio.create_subprocess_exec(
+                "systemctl", "--user", "show", "-p", "ExecStart",
+                "sibyl-options-proxy.service",
+                stdout=_aio.subprocess.PIPE,
+                stderr=_aio.subprocess.DEVNULL,
+            )
+            stdout, _ = await proc.communicate()
+            exec_start = stdout.decode("utf-8", errors="ignore")
+            if "--no-dry-run" in exec_start:
+                result["proxy_mode"] = "live"
+            elif "--dry-run" in exec_start:
+                result["proxy_mode"] = "dry-run"
+            # Also expose whether the service is actually running.
+            proc2 = await _aio.create_subprocess_exec(
+                "systemctl", "--user", "is-active", "sibyl-options-proxy.service",
+                stdout=_aio.subprocess.PIPE,
+                stderr=_aio.subprocess.DEVNULL,
+            )
+            active_out, _ = await proc2.communicate()
+            result["service_active"] = active_out.decode().strip()
+        except Exception:
+            pass
+
         try:
             # Check order ledger
             ledger_path = reader.project_root / "data" / "options_order_ledger.json"
