@@ -1,0 +1,43 @@
+[Unit]
+Description=Sibyl Festina — score UW insider / dark-pool / options-flow daily
+After=network-online.target postgresql.service
+Wants=network-online.target
+# Daily UW scoring: produces the three FileBackedSource artifacts the
+# Festina composite consumes. Using --stub when UW_API_KEY is unset,
+# --live otherwise (live mode hits UW's rate-limited endpoints so each
+# scoring respects --concurrency and --min-interval-ms).
+#
+# Timer fires every evening 21:00 ET so data is fresh for the next
+# Festina cadence. The v7-bootstrap timer chains off this implicitly by
+# firing 60 min later (22:00 ET) — both are ready by the Tue 02:00
+# backfill.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Run three CLIs sequentially. Each completes before the next to
+# avoid concurrent UW quota pressure. --stub writes synthetic scores
+# when ${UW_API_KEY} is unset (defensive default); operator sets
+# FESTINA_UW_MODE=--live in /etc/sibyl/env once the live key is
+# active + quota-tested.
+ExecStart=/bin/bash -c '\
+  MODE="${FESTINA_UW_MODE:---stub}"; \
+  UV=/home/sibyl/sibyl/.venv/bin/sibyl; \
+  UNIVERSE=/home/sibyl/sibyl/configs/festina_universe.txt; \
+  DATA=/home/sibyl/sibyl/data/festina; \
+  mkdir -p "$DATA" && \
+  "$UV" score-uw-insider      --universe "$UNIVERSE" --out "$DATA/insider.json"      $MODE --concurrency 3 --min-interval-ms 750 && \
+  "$UV" score-uw-dark-pool    --universe "$UNIVERSE" --out "$DATA/dark_pool.json"    $MODE --concurrency 3 --min-interval-ms 750 && \
+  "$UV" score-uw-options-flow --universe "$UNIVERSE" --out "$DATA/options_flow.json" $MODE --concurrency 3 --min-interval-ms 750 \
+'
+
+TimeoutStartSec=3600
+MemoryMax=2G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-uw-scoring
+
+[Install]
+WantedBy=default.target

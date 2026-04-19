@@ -1,0 +1,17 @@
+[Unit]
+Description=Sibyl Festina UW daily scoring (21:00 ET, ahead of v7-bootstrap at 22:00)
+
+[Timer]
+# 21:00 Central (22:00 ET) daily — 1h before v7-bootstrap so that:
+#   - Monday pass populates UW insider/dark-pool/options-flow for Tuesday's cadence
+#   - Weekday passes keep the artifacts fresh for ad-hoc `sibyl festina run`
+#     invocations (e.g. operator re-runs mid-week after event)
+# Weekends still score because some signals (insider filings) land Friday
+# evening and shouldn't wait 3 days to appear in the Mon artifact.
+OnCalendar=*-*-* 21:00:00
+Timezone=America/Chicago
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

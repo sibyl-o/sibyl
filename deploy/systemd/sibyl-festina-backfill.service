@@ -35,11 +35,8 @@ ExecStart=/bin/bash -c '\
 TimeoutStartSec=1800
 MemoryMax=2G
 NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
+# See sibyl-festina-run.service for why ProtectHome is not set.
 PrivateTmp=yes
-ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
-ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl /home/sibyl/sibyl/models
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-festina-backfill
