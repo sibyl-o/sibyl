@@ -192,7 +192,11 @@ class TestFetch:
         assert prints == []
 
     @pytest.mark.asyncio
-    async def test_lazy_client_init_no_key_returns_empty(self):
+    async def test_lazy_client_init_no_key_returns_empty(self, monkeypatch):
+        # Clear env so the lazy-init client genuinely has no key. Without
+        # this, a developer .env with UNUSUAL_WHALES_API_KEY would cause
+        # the test to hit the real UW API and return live data.
+        monkeypatch.delenv("UNUSUAL_WHALES_API_KEY", raising=False)
         fetcher = DarkPoolFetcher(client=None)
         # Lazy init creates a client without a key; get() returns {}
         # gracefully, so fetch() returns []

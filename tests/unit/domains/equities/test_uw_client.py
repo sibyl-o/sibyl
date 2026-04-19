@@ -32,7 +32,12 @@ def client():
 
 
 @pytest.fixture
-def client_no_key():
+def client_no_key(monkeypatch):
+    # Clear env var so the constructor's `api_key or os.environ.get(...)`
+    # fallback genuinely sees no key. Without this, a developer .env with
+    # UNUSUAL_WHALES_API_KEY set leaks into the test and the assertions
+    # ('no key set' state) all flip false.
+    monkeypatch.delenv("UNUSUAL_WHALES_API_KEY", raising=False)
     return UnusualWhalesClient(api_key="", base_url="https://test.api")
 
 
