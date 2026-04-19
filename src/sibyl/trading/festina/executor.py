@@ -93,6 +93,7 @@ def plan_orders(
     min_trade_dollars: float = 50.0,
     allow_fractional: bool = False,
     trim_reduction_factor: float = 0.25,
+    closeout_outside_universe: bool = True,
 ) -> OrderPlan:
     """Compute the order plan to move from current positions to target weights.
 
@@ -112,13 +113,27 @@ def plan_orders(
             that even if the allocator wants more. Default 0.25 = sell
             25% of the position. Set to 0.0 for the prior "no-buy only"
             semantics.
+        closeout_outside_universe: when True (default), positions that
+            are NOT in target_weights are closed via EXIT — Festina
+            owns the entire portfolio. When False ("additive mode"),
+            positions outside the Festina universe are left untouched
+            and the planner only manages tickers that the allocator
+            sized. Use False when Festina is one of multiple strategies
+            sharing a brokerage account, or for a first paper run where
+            you want to validate placement without disturbing existing
+            positions.
 
     Returns:
         OrderPlan with sorted orders (sells first to free capital,
         then buys) and skip diagnostics.
     """
     verdicts = verdicts or {}
-    universe = sorted(set(target_weights) | set(current_positions))
+    if closeout_outside_universe:
+        universe = sorted(set(target_weights) | set(current_positions))
+    else:
+        # Additive mode: only manage tickers the allocator targeted.
+        # Existing positions outside this set are deliberately ignored.
+        universe = sorted(target_weights)
     orders: list[OrderIntent] = []
     skipped_below_min: list[str] = []
     skipped_no_price: list[str] = []

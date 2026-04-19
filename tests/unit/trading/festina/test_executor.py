@@ -291,6 +291,39 @@ class TestOrderIntentShape:
         assert order.current_weight == 0.10
 
 
+class TestAdditiveMode:
+    """closeout_outside_universe=False leaves non-Festina positions alone."""
+
+    def test_additive_mode_does_not_close_outside_positions(self):
+        # Allocator targets only AAPL; broker has AAPL + 3 unrelated positions.
+        # Default mode: 4 actions (3 EXITs + 1 BUY/INCREASE on AAPL).
+        # Additive: 1 action (manage AAPL only).
+        plan = plan_orders(
+            target_weights={"AAPL": 0.10},
+            current_positions={"AAPL": 30, "GOOG": 10, "MSFT": 5, "XOM": 20},
+            prices_cents={"AAPL": 20000, "GOOG": 30000, "MSFT": 30000, "XOM": 10000},
+            capital_dollars=100_000.0,
+            closeout_outside_universe=False,
+        )
+        # Only AAPL touched.
+        assert {o.ticker for o in plan.orders} <= {"AAPL"}
+        # GOOG/MSFT/XOM not even in skip lists — they're not in the universe.
+        assert "GOOG" not in plan.skipped_zero_diff
+        assert "MSFT" not in plan.skipped_zero_diff
+
+    def test_default_mode_closes_outside_positions(self):
+        # Same setup with the default closeout_outside_universe=True.
+        plan = plan_orders(
+            target_weights={"AAPL": 0.10},
+            current_positions={"AAPL": 30, "GOOG": 10, "MSFT": 5, "XOM": 20},
+            prices_cents={"AAPL": 20000, "GOOG": 30000, "MSFT": 30000, "XOM": 10000},
+            capital_dollars=100_000.0,
+        )
+        # AAPL increases, the other three EXIT.
+        sells = [o for o in plan.orders if o.side == "SELL" and o.reason == "EXIT"]
+        assert {o.ticker for o in sells} == {"GOOG", "MSFT", "XOM"}
+
+
 class TestMakeOverrideHash:
     def test_empty_or_none_returns_empty_string(self):
         # Sentinel for "no overrides" — preserves back-compat key shape.

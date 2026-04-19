@@ -636,6 +636,16 @@ def execute(
         "--skip-gate",
         help="Bypass the FestinaRiskGate. Use only with explicit operator override.",
     ),
+    closeout_outside: bool = typer.Option(
+        True,
+        "--closeout-outside/--additive",
+        help=(
+            "--closeout-outside (default): positions outside the Festina universe "
+            "are EXITed — Festina owns the whole portfolio. --additive: leaves "
+            "non-Festina positions untouched. Use --additive when sharing the "
+            "broker account with other strategies or for a first paper run."
+        ),
+    ),
 ) -> None:
     """Execute orders for a Festina run.
 
@@ -690,6 +700,7 @@ def execute(
             halt_drawdown=halt_drawdown,
             slippage_buffer=slippage_buffer,
             skip_gate=skip_gate,
+            closeout_outside=closeout_outside,
         )
     )
 
@@ -749,6 +760,7 @@ async def _execute_async(
     halt_drawdown: float = 0.15,
     slippage_buffer: float = 0.02,
     skip_gate: bool = False,
+    closeout_outside: bool = True,
 ) -> None:
     from datetime import UTC, datetime
 
@@ -857,6 +869,7 @@ async def _execute_async(
             capital_dollars=capital,
             verdicts=operator_override,
             min_trade_dollars=min_trade_dollars,
+            closeout_outside_universe=closeout_outside,
         )
 
         console.print(
