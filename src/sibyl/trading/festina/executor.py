@@ -68,47 +68,24 @@ class OrderIntent:
     reason: OrderReason
     target_weight: float
     current_weight: float
-    notional_dollars: float  # signed: + for BUY, − for SELL — DEPRECATED, prefer notional_cents
-    # Cents shadow of notional_dollars. Project convention is "all money in
-    # cents, no floats" (CLAUDE.md); the dollar field stays for back-compat
-    # with FestinaRiskGate cash_floor + CLI display formatting that already
-    # treats it as float dollars. New code should consume notional_cents.
-    notional_cents: int = 0
+    # Project convention: all money in cents, no floats (CLAUDE.md). The
+    # prior `notional_dollars: float` field was migrated to `notional_cents`
+    # in the 2026-04-19 audit cleanup; back-compat shadows + auto-mirror
+    # were maintained for one round to give downstream callers (tests,
+    # FestinaRiskGate, CLI display) a chance to migrate, then removed.
+    notional_cents: int = 0  # signed: + for BUY, − for SELL
 
 
 @dataclass(frozen=True)
 class OrderPlan:
-    """Output of `plan_orders`. Holds the orders + diagnostic counters.
-
-    Money fields: prefer the cents fields. The dollar fields are kept
-    as back-compat shadows; if a caller constructs an OrderPlan with
-    only the dollar fields set, __post_init__ derives the cents
-    automatically (and vice-versa). Project convention is "all money
-    in cents"; the gate + executor read cents directly.
-    """
+    """Output of `plan_orders`. Holds the orders + diagnostic counters."""
 
     orders: list[OrderIntent]
     skipped_below_min_trade: list[str] = field(default_factory=list)
     skipped_no_price: list[str] = field(default_factory=list)
     skipped_zero_diff: list[str] = field(default_factory=list)
-    total_buy_dollars: float = 0.0
-    total_sell_dollars: float = 0.0
-    # Cents shadows for the totals — same back-compat reason as
-    # OrderIntent.notional_cents above.
     total_buy_cents: int = 0
     total_sell_cents: int = 0
-
-    def __post_init__(self) -> None:
-        # Mirror dollars↔cents in either direction so legacy callers
-        # (tests, FestinaRiskGate) and new callers both work.
-        if self.total_buy_cents == 0 and self.total_buy_dollars > 0:
-            object.__setattr__(self, "total_buy_cents", round(self.total_buy_dollars * 100))
-        elif self.total_buy_dollars == 0.0 and self.total_buy_cents > 0:
-            object.__setattr__(self, "total_buy_dollars", self.total_buy_cents / 100.0)
-        if self.total_sell_cents == 0 and self.total_sell_dollars > 0:
-            object.__setattr__(self, "total_sell_cents", round(self.total_sell_dollars * 100))
-        elif self.total_sell_dollars == 0.0 and self.total_sell_cents > 0:
-            object.__setattr__(self, "total_sell_dollars", self.total_sell_cents / 100.0)
 
 
 def plan_orders(
@@ -232,9 +209,10 @@ def plan_orders(
             notional_cents_signed = int(diff) * price_cents
             reason = "NEW_POSITION" if current_q == 0 else "INCREASE"
 
-        notional = notional_cents_signed / 100.0  # dollar shadow
-
-        if abs(notional) < min_trade_dollars:
+        # min_trade_dollars is still a float param for back-compat with
+        # callers that pass it via CLI/config; convert to cents for the
+        # comparison. Keep param name on the function signature stable.
+        if abs(notional_cents_signed) < int(round(min_trade_dollars * 100)):
             skipped_below_min.append(ticker)
             continue
 
@@ -248,7 +226,6 @@ def plan_orders(
                 reason=reason,
                 target_weight=target_w,
                 current_weight=current_w,
-                notional_dollars=notional,
                 notional_cents=notional_cents_signed,
             )
         )
@@ -264,8 +241,6 @@ def plan_orders(
         skipped_below_min_trade=skipped_below_min,
         skipped_no_price=skipped_no_price,
         skipped_zero_diff=skipped_zero_diff,
-        total_buy_dollars=total_buy_cents / 100.0,
-        total_sell_dollars=total_sell_cents / 100.0,
         total_buy_cents=total_buy_cents,
         total_sell_cents=total_sell_cents,
     )

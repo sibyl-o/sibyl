@@ -922,7 +922,7 @@ async def _execute_async(
                 # Show the gate verdict in dry-run so operators know it passed.
                 console.print(
                     f"[green]Risk gate: PASS[/] "
-                    f"(buying_power=${account.buying_power_dollars:,.0f}, "
+                    f"(buying_power=${account.buying_power_cents/100:,.0f}, "
                     f"orders={len(plan.orders)}/{max_orders}, "
                     f"slippage_buffer={slippage_buffer:.0%})"
                 )

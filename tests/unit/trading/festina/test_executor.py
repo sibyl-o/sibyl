@@ -38,7 +38,7 @@ class TestNewPositions:
         assert order.side == "BUY"
         assert order.quantity == 50
         assert order.reason == "NEW_POSITION"
-        assert order.notional_dollars == 10_000.0
+        assert order.notional_cents == 10_000_00  # $10k = 1,000,000 cents
 
     def test_increase_position_marked_with_increase_reason(self):
         # Already hold 30 AAPL; target 50 → buy 20 more.
@@ -239,9 +239,9 @@ class TestTotals:
             current_positions={"OLD": 100},  # currently 20% — trim to 5%
             prices_cents={"NEW": 20000, "OLD": 20000},
         )
-        assert plan.total_buy_dollars == 10_000.0  # NEW: 50 shares × $200
+        assert plan.total_buy_cents == 10_000_00  # NEW: 50 shares × $200 = $10k
         # OLD: 25 target shares (5% × $100k / $200), sell 75. 75 × $200 = $15k.
-        assert plan.total_sell_dollars == 15_000.0
+        assert plan.total_sell_cents == 15_000_00
 
 
 class TestIdempotencyKey:

@@ -1727,40 +1727,18 @@ class EquityIngestion:
         per_ticker: Any,
         max_concurrent: int = 8,
     ) -> int:
-        """Run `per_ticker(ticker) -> int` concurrently across tickers.
+        """Thin wrapper around `data._concurrency.parallel_per_ticker`.
 
-        Returns total of all per-ticker integer returns. Used by UW stages
-        that don't fit the generic fetcher_cls + signal_method shape
-        (dark_pool, uw_flow with alert hooks; uw_shorts/greeks/volatility/
-        insider with their own save_uw_* methods).
-
-        UW Premium permits ~120 req/min sustained; 8 concurrent at ~600ms
-        RTT ≈ 13 req/s = under cap. Pre-2026-04-19 these stages ran serial
-        with hardcoded 0.6s sleeps — single ticker took ~700ms wall-clock,
-        460 tickers ≈ 5.5 min per stage. With 8-way concurrency: ~40s/stage.
+        Kept on the EquityIngestion class as a stable instance method
+        because the existing 6 UW stage callers reference `self._parallel_uw_loop`.
+        The actual concurrency primitive lives in the shared util so other
+        modules (e.g. crypto fetchers) can use the same pattern.
         """
-        sem = asyncio.Semaphore(max_concurrent)
-        total = 0
-        completed = 0
-        progress_lock = asyncio.Lock()
+        from sibyl.domains.equities.data._concurrency import parallel_per_ticker
 
-        async def _one(ticker: str) -> None:
-            nonlocal total, completed
-            async with sem:
-                try:
-                    n = await per_ticker(ticker)
-                    if n:
-                        async with progress_lock:
-                            total += int(n)
-                except Exception:
-                    logger.debug("%s failed for %s", name, ticker, exc_info=True)
-                async with progress_lock:
-                    completed += 1
-                    if completed % 50 == 0:
-                        logger.info("%s [%d/%d]", name, completed, len(tickers))
-
-        await asyncio.gather(*[_one(t) for t in tickers])
-        return total
+        return await parallel_per_ticker(
+            name, tickers, per_ticker, max_concurrent=max_concurrent
+        )
 
     async def _ingest_generic_uw_ticker(
         self,

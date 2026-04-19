@@ -63,23 +63,13 @@ class AccountState:
     gate check so the layers see a consistent view (no race against a
     parallel deposit/withdrawal).
 
-    Money fields: prefer the cents field; the dollar field is kept as
-    a back-compat shadow (project convention: "all money in cents").
-    Constructing with only buying_power_dollars still works for callers
-    that haven't migrated.
+    Money fields: cents only (project convention from CLAUDE.md). The
+    prior `buying_power_dollars: float` shadow + auto-mirror was removed
+    in the 2026-04-19 audit cleanup once all callers migrated.
     """
 
-    buying_power_dollars: float = 0.0
-    current_drawdown_pct: float = 0.0  # 0.0 = at peak; if no monitor, pass 0.0
     buying_power_cents: int = 0
-
-    def __post_init__(self) -> None:
-        # Mirror dollar↔cents so either constructor form works. Frozen
-        # dataclass means we use object.__setattr__ to set the missing one.
-        if self.buying_power_cents == 0 and self.buying_power_dollars > 0:
-            object.__setattr__(self, "buying_power_cents", round(self.buying_power_dollars * 100))
-        elif self.buying_power_dollars == 0.0 and self.buying_power_cents > 0:
-            object.__setattr__(self, "buying_power_dollars", self.buying_power_cents / 100.0)
+    current_drawdown_pct: float = 0.0  # 0.0 = at peak; if no monitor, pass 0.0
 
 
 @dataclass(frozen=True)
