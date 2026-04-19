@@ -57,8 +57,6 @@ class HorizonEnsemble:
         Returns:
             Loaded ensemble instance.
         """
-        import xgboost as xgb
-
         ens = cls()
         ic_vars: dict[int, float] = {}
 
@@ -77,9 +75,29 @@ class HorizonEnsemble:
                 continue
 
             try:
-                # Load model — try regressor first (cross_sectional), fallback to classifier
-                model = xgb.XGBRegressor()
-                model.load_model(str(model_path))
+                # Detect model format from file header.
+                # XGBoost JSON starts with '{', LightGBM text starts with 'tree' or 'version'.
+                # Equities v4a+ are LightGBM LambdaRank per ADR-002; crypto and early
+                # equities are XGBoost. Pre-fix this loader assumed XGBoost only and
+                # failed all v4a+ horizon ensembles with "Invalid model format".
+                with open(model_path, "rb") as _hdr:
+                    _head = _hdr.read(20)
+
+                if _head.startswith(b"{"):
+                    import xgboost as xgb
+
+                    model = xgb.XGBRegressor()
+                    model.load_model(str(model_path))
+                elif _head.startswith(b"tree") or _head.startswith(b"version"):
+                    import lightgbm as lgb
+
+                    model = lgb.Booster(model_file=str(model_path))
+                else:
+                    logger.warning(
+                        "Horizon %dd: unknown model format header %r in %s",
+                        horizon, _head[:20], model_path,
+                    )
+                    continue
 
                 with open(names_path) as f:
                     feature_names = json.load(f)

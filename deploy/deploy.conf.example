@@ -1,0 +1,30 @@
+# Sibyl deployment extras — install this file at /etc/sibyl/deploy.conf on
+# every production host before the first git-push deploy. Read by
+# deploy/post-receive on each push to pin which uv extras are installed.
+#
+# Without this file the post-receive hook installs base deps only — every
+# `uv sync` then silently strips dashboard/uvicorn, the ML stack, etc.
+# (Lesson learned 2026-04-19 when an in-place uv sync removed uvicorn
+# during a transformers bump and the dashboard service crashloop'd.)
+#
+# Match the extras set to what the host actually runs:
+#   dashboard  — uvicorn + fastapi for ops dashboard
+#   fomc-nlp   — transformers for FOMC RoBERTa analyzer
+#   crypto-ml  — xgboost / lightgbm / catboost for trainers + paper-equities
+#   deep       — torch (ROCm/CUDA) for DL experts
+#   db         — alembic / sqlalchemy for migrations + SibylDatabase
+#   public     — publicdotcom-py SDK for live brokerage
+#   ibkr       — ib_async for IBKR / ForecastEx
+#
+# The deploy hook source-includes this file as bash, so EXTRAS must be a
+# bash array. Each --extra N argument is passed verbatim to `uv sync --frozen`.
+
+EXTRAS=(
+    --extra dashboard
+    --extra fomc-nlp
+    --extra crypto-ml
+    --extra deep
+    --extra db
+    --extra public
+    --extra ibkr
+)

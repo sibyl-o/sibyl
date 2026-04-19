@@ -68,7 +68,12 @@ class OrderIntent:
     reason: OrderReason
     target_weight: float
     current_weight: float
-    notional_dollars: float  # signed: + for BUY, − for SELL
+    notional_dollars: float  # signed: + for BUY, − for SELL — DEPRECATED, prefer notional_cents
+    # Cents shadow of notional_dollars. Project convention is "all money in
+    # cents, no floats" (CLAUDE.md); the dollar field stays for back-compat
+    # with FestinaRiskGate cash_floor + CLI display formatting that already
+    # treats it as float dollars. New code should consume notional_cents.
+    notional_cents: int = 0
 
 
 @dataclass(frozen=True)
@@ -81,6 +86,10 @@ class OrderPlan:
     skipped_zero_diff: list[str] = field(default_factory=list)
     total_buy_dollars: float = 0.0
     total_sell_dollars: float = 0.0
+    # Cents shadows for the totals — same back-compat reason as
+    # OrderIntent.notional_cents above.
+    total_buy_cents: int = 0
+    total_sell_cents: int = 0
 
 
 def plan_orders(
@@ -187,6 +196,8 @@ def plan_orders(
             continue
 
         # Reduce-only on sells: never sell more than held.
+        # Compute notional in cents first (project convention) then derive
+        # the dollar shadow for back-compat consumers (FestinaRiskGate, CLI).
         if diff < 0:
             sell_qty = min(-diff, current_q)
             if sell_qty <= 0:
@@ -194,13 +205,15 @@ def plan_orders(
                 continue
             quantity: int | Decimal = sell_qty
             side: OrderSide = "SELL"
-            notional = -float(sell_qty) * (price_cents / 100.0)
+            notional_cents_signed = -int(sell_qty) * price_cents
             reason: OrderReason = "EXIT" if target_w == 0.0 else "TRIM"
         else:
             quantity = diff
             side = "BUY"
-            notional = float(diff) * (price_cents / 100.0)
+            notional_cents_signed = int(diff) * price_cents
             reason = "NEW_POSITION" if current_q == 0 else "INCREASE"
+
+        notional = notional_cents_signed / 100.0  # dollar shadow
 
         if abs(notional) < min_trade_dollars:
             skipped_below_min.append(ticker)
@@ -217,22 +230,25 @@ def plan_orders(
                 target_weight=target_w,
                 current_weight=current_w,
                 notional_dollars=notional,
+                notional_cents=notional_cents_signed,
             )
         )
 
     # Sells first to free capital before buys hit the broker.
     orders.sort(key=lambda o: (0 if o.side == "SELL" else 1, o.ticker))
 
-    total_buy = sum(o.notional_dollars for o in orders if o.side == "BUY")
-    total_sell = sum(-o.notional_dollars for o in orders if o.side == "SELL")
+    total_buy_cents = sum(o.notional_cents for o in orders if o.side == "BUY")
+    total_sell_cents = sum(-o.notional_cents for o in orders if o.side == "SELL")
 
     return OrderPlan(
         orders=orders,
         skipped_below_min_trade=skipped_below_min,
         skipped_no_price=skipped_no_price,
         skipped_zero_diff=skipped_zero_diff,
-        total_buy_dollars=total_buy,
-        total_sell_dollars=total_sell,
+        total_buy_dollars=total_buy_cents / 100.0,
+        total_sell_dollars=total_sell_cents / 100.0,
+        total_buy_cents=total_buy_cents,
+        total_sell_cents=total_sell_cents,
     )
 
 
