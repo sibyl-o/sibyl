@@ -1,0 +1,42 @@
+# Sibyl Claude routine schedule (sibyl@gmk).
+#
+# Install with:
+#     crontab -u sibyl /home/sibyl/sibyl/deploy/claude-routines/crontab.txt
+# Or append to existing user crontab via:
+#     (crontab -l 2>/dev/null; cat /home/sibyl/sibyl/deploy/claude-routines/crontab.txt) | crontab -
+#
+# Burns 5 of 15 daily Claude routine slots on weekdays
+# (4 routines daily + 1 weekly = avg ~5 slots/day if all weekdays count;
+# spreads evenly within Anthropic's daily cap).
+
+# Routine source PATH must include /home/sibyl/.local/bin (claude lives here).
+PATH=/home/sibyl/.local/bin:/usr/local/bin:/usr/bin:/bin
+SHELL=/bin/bash
+MAILTO=""
+
+# Load env (DB creds, Slack webhook if set, ALPACA_*) before each routine.
+# Wrapping each invocation rather than setting BASH_ENV so cron-eval is clean.
+
+# 06:00 ET — morning health check (weekdays + Sat)
+0 11 * * 1-6  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/01-morning-health.sh
+
+# 08:30 ET (12:30 UTC, EDT) — pre-Festina readiness check (Tuesdays only)
+30 13 * * 2  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/02-pre-festina-check.sh
+
+# 11:00 ET (15:00 UTC, EDT) — post-execute review (Tuesdays only)
+0 16 * * 2  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/03-post-execute-review.sh
+
+# 16:30 ET (20:30 UTC, EDT) — EOD PnL summary (weekdays only)
+30 21 * * 1-5  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/04-eod-pnl.sh
+
+# 10:00 ET (14:00 UTC, EDT) — weekly meta-review (Saturdays only)
+0 15 * * 6  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/05-weekly-meta-review.sh
+
+# DST notes:
+# All times are in UTC for cron compatibility (cron doesn't honor TZ
+# changes well on Debian). The EDT offsets are +4 from CT/-4 from UTC.
+# When EST is in effect (Nov-Mar), shift each line by +1 UTC hour or
+# manually edit. systemd timers (festina-{run,backfill,execute}) use
+# Timezone= directive and handle this automatically — those are
+# preferred for the trading-relevant times; these claude routines are
+# tolerant of being a few minutes off.
