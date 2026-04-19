@@ -83,12 +83,15 @@ except Exception as e:
 # ─── Retrain candidates (by registry + recent failure) ────────────────────
 # Heuristic: any production model whose last performance check shows
 # Brier degradation > 0.05 vs registered baseline is a candidate.
-RETRAIN_CANDIDATES=$(grep -lE '"status":\s*"production"' models/*/metadata.json 2>/dev/null | while read mf; do
+RETRAIN_CANDIDATES=$( {
+    grep -lE '"status":\s*"production"' models/*/metadata.json 2>/dev/null || true
+} | while read mf; do
     model=$(basename "$(dirname "$mf")")
     # Just list production models — full Brier check would need the
     # ModelPerformanceMonitor JSONL which lives in data/logs/.
     echo "  $model: production (review monitor logs for drift)"
 done)
+[ -z "$RETRAIN_CANDIDATES" ] && RETRAIN_CANDIDATES="  (no production models matched — grep returned no hits)"
 
 # ─── Service-level health (24h) ───────────────────────────────────────────
 # Count failures + restarts; surface anything anomalous for the operator.
