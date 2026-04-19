@@ -1051,3 +1051,128 @@ class TestExecuteCommand:
         assert result.exit_code == 1
         # close() must be awaited even when get_positions blew up.
         fake_client.close.assert_awaited_once()
+
+    def test_changed_override_bypasses_idempotent_skip(self, tmp_path):
+        """Per panel review (Gemini-flagged safety failure):
+
+        If operator changes operator_override after a partial execute,
+        the idempotency key must change so the new override's intent is
+        actually placed instead of being silently skipped as 'already
+        processed'. This test fires execute twice — same run_id, but
+        the second invocation has a different operator_override — and
+        asserts that place_order is called both times.
+        """
+        from unittest.mock import AsyncMock
+
+        from sibyl.markets.base import MarketData, OrderStatus
+
+        ledger_path = tmp_path / "ledger.jsonl"
+
+        # Run 1: operator says HOLD on AAPL → no override-driven sell, only allocator buy.
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 9,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8),
+            "operator_override": {"AAPL": "HOLD"},
+        }
+
+        async def _fake_place(order):
+            order.exchange_order_id = f"OID-{order.contract_id}"
+            order.status = OrderStatus.PENDING
+            return order
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+        fake_client.place_order = AsyncMock(side_effect=_fake_place)
+        fake_client.close = AsyncMock()
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
+            patch("sibyl.exchanges.public.auth.PublicAuth.from_env", return_value=MagicMock()),
+        ):
+            result1 = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--paper",
+                    "--max-position",
+                    "1.0",
+                    "--ledger",
+                    str(ledger_path),
+                ],
+            )
+        assert result1.exit_code == 0, result1.output
+        first_call_count = fake_client.place_order.await_count
+        assert first_call_count >= 1, "Run 1 should have placed at least one order"
+
+        # Run 2: SAME run_id, different override (HOLD → EXIT). Without
+        # the override-hash fix, the per-(run_id, ticker, side) key would
+        # match a prior placement and silently skip. With the fix, the
+        # key changes and the order fires.
+        fake_repo.get_latest.return_value = {
+            "run_id": 9,
+            "run_at": NOW,
+            "scores": self._scores_payload(AAPL=0.8),
+            "operator_override": {"AAPL": "EXIT"},  # CHANGED
+        }
+        # Simulate that AAPL was bought in Run 1 — broker now reports the position.
+        from sibyl.markets.base import Position
+        from sibyl.markets.base import Side as MktSide
+
+        fake_client.get_positions = AsyncMock(
+            return_value=[
+                Position(
+                    contract_id="AAPL",
+                    side=MktSide.BUY,
+                    quantity=500,
+                    avg_entry_cents=20000,
+                ),
+            ]
+        )
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
+            patch("sibyl.exchanges.public.auth.PublicAuth.from_env", return_value=MagicMock()),
+        ):
+            result2 = runner.invoke(
+                festina_app,
+                [
+                    "execute",
+                    "--paper",
+                    "--max-position",
+                    "1.0",
+                    "--ledger",
+                    str(ledger_path),
+                ],
+            )
+        assert result2.exit_code == 0, result2.output
+
+        # Critical assertion: place_order was called again under the new
+        # override — not skipped as idempotent. The EXIT verdict against
+        # the now-held position should produce a SELL.
+        assert fake_client.place_order.await_count > first_call_count, (
+            "Override changed but no new orders fired — idempotency-key collision bug"
+        )
+        last_call_arg = fake_client.place_order.await_args.args[0]
+        assert last_call_arg.contract_id == "AAPL"
+        assert last_call_arg.side == MktSide.SELL  # EXIT → close
+
+        # And the diagnostic: since override hash differs, the second run
+        # should have surfaced the "DIFFERENT override hash" warning.
+        assert "DIFFERENT override hash" in result2.output

@@ -7,6 +7,7 @@ from decimal import Decimal
 from sibyl.trading.festina.executor import (
     OrderPlan,
     idempotency_key,
+    make_override_hash,
     plan_orders,
 )
 
@@ -248,6 +249,32 @@ class TestIdempotencyKey:
         assert idempotency_key(7, "AAPL", "BUY") == "festina:run=7:AAPL:BUY"
         assert idempotency_key(7, "AAPL", "SELL") == "festina:run=7:AAPL:SELL"
 
+    def test_no_override_omits_ov_suffix_for_back_compat(self):
+        # Empty override → key shape unchanged from prior versions, so any
+        # ledger entries written before the override-hash change still
+        # idempotency-match for runs without operator overrides.
+        assert idempotency_key(7, "AAPL", "BUY", "") == "festina:run=7:AAPL:BUY"
+
+    def test_override_hash_appended_when_present(self):
+        key = idempotency_key(7, "AAPL", "BUY", "abc123def456")
+        assert key == "festina:run=7:AAPL:BUY:ov=abc123def456"
+
+    def test_same_overrides_produce_same_key(self):
+        h1 = make_override_hash({"AAPL": "HOLD", "MSFT": "EXIT"})
+        h2 = make_override_hash({"MSFT": "EXIT", "AAPL": "HOLD"})  # reordered
+        # sort_keys=True normalizes — same key irrespective of insertion order.
+        assert h1 == h2
+        assert idempotency_key(7, "AAPL", "BUY", h1) == idempotency_key(7, "AAPL", "BUY", h2)
+
+    def test_mutated_overrides_produce_different_key(self):
+        # The whole point: change verdict → different hash → fresh ledger key.
+        h_before = make_override_hash({"AAPL": "HOLD"})
+        h_after = make_override_hash({"AAPL": "EXIT"})
+        assert h_before != h_after
+        key_before = idempotency_key(7, "AAPL", "BUY", h_before)
+        key_after = idempotency_key(7, "AAPL", "BUY", h_after)
+        assert key_before != key_after
+
     def test_different_runs_produce_different_keys(self):
         assert idempotency_key(1, "AAPL", "BUY") != idempotency_key(2, "AAPL", "BUY")
 
@@ -262,3 +289,33 @@ class TestOrderIntentShape:
         order = plan.orders[0]
         assert order.target_weight == 0.20
         assert order.current_weight == 0.10
+
+
+class TestMakeOverrideHash:
+    def test_empty_or_none_returns_empty_string(self):
+        # Sentinel for "no overrides" — preserves back-compat key shape.
+        assert make_override_hash(None) == ""
+        assert make_override_hash({}) == ""
+
+    def test_returns_12_char_hex(self):
+        h = make_override_hash({"AAPL": "HOLD"})
+        assert len(h) == 12
+        assert all(c in "0123456789abcdef" for c in h)
+
+    def test_dict_key_order_does_not_matter(self):
+        # Critical: psycopg2 + Postgres JSONB round-trip can re-order keys.
+        # sort_keys=True must normalize.
+        h1 = make_override_hash({"AAPL": "HOLD", "MSFT": "TRIM", "XOM": "EXIT"})
+        h2 = make_override_hash({"XOM": "EXIT", "AAPL": "HOLD", "MSFT": "TRIM"})
+        h3 = make_override_hash({"MSFT": "TRIM", "XOM": "EXIT", "AAPL": "HOLD"})
+        assert h1 == h2 == h3
+
+    def test_changing_a_verdict_changes_the_hash(self):
+        h_before = make_override_hash({"AAPL": "HOLD"})
+        h_after = make_override_hash({"AAPL": "EXIT"})
+        assert h_before != h_after
+
+    def test_adding_a_ticker_changes_the_hash(self):
+        h_before = make_override_hash({"AAPL": "HOLD"})
+        h_after = make_override_hash({"AAPL": "HOLD", "MSFT": "TRIM"})
+        assert h_before != h_after

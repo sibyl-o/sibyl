@@ -657,7 +657,11 @@ async def _execute_async(
     from sibyl.execution.order_ledger import OrderLedger
     from sibyl.trading.festina import ConvictionScore
     from sibyl.trading.festina.allocator import AllocatorConfig, ConvictionAllocator
-    from sibyl.trading.festina.executor import idempotency_key, plan_orders
+    from sibyl.trading.festina.executor import (
+        idempotency_key,
+        make_override_hash,
+        plan_orders,
+    )
     from sibyl.trading.festina.repo import FestinaRunRepository
 
     target_id: int | None = None
@@ -792,20 +796,45 @@ async def _execute_async(
 
         ledger = OrderLedger(ledger_path)
 
-        # Warn if any prior placements exist for this run_id — the operator
-        # may have changed operator_override since the first execute, and
-        # the per-ticker idempotency key won't catch that drift. They
-        # should review the ledger before proceeding.
-        prior_keys = [
-            k
-            for k in ledger._cache  # noqa: SLF001 — read-only diagnostic
-            if k.startswith(f"festina:run={actual_run_id}:")
-        ]
-        if prior_keys:
+        # Hash the operator_override JSONB into the idempotency key so
+        # changing an override after a partial execute fires fresh order
+        # intents instead of silently skipping them. Different hash →
+        # different ledger key → not "already placed" → re-evaluate.
+        override_hash = make_override_hash(operator_override)
+
+        # Diagnostic: classify prior placements for this run_id by whether
+        # they were made under the current override hash. Same-hash entries
+        # are legitimate idempotent skips; different-hash entries indicate
+        # the operator changed their override since a prior execute and
+        # earlier orders are still at the broker.
+        run_prefix = f"festina:run={actual_run_id}:"
+        ov_suffix = f":ov={override_hash}" if override_hash else None
+        prior_same_override: list[str] = []
+        prior_other_override: list[str] = []
+        for k in ledger._cache:  # noqa: SLF001 — read-only diagnostic
+            if not k.startswith(run_prefix):
+                continue
+            if ov_suffix is None:
+                # No-override case: same-hash means key has no ":ov=" suffix.
+                if ":ov=" not in k:
+                    prior_same_override.append(k)
+                else:
+                    prior_other_override.append(k)
+            else:
+                if ov_suffix in k:
+                    prior_same_override.append(k)
+                else:
+                    prior_other_override.append(k)
+        if prior_same_override:
             console.print(
-                f"[yellow]Resuming run {actual_run_id} with {len(prior_keys)} prior "
-                f"ledger entries. If operator_override changed since first execute, "
-                f"orders for unchanged tickers will still be skipped.[/]"
+                f"[dim]Resuming run {actual_run_id}: {len(prior_same_override)} "
+                f"prior orders under same override hash; will skip as idempotent.[/]"
+            )
+        if prior_other_override:
+            console.print(
+                f"[yellow]run {actual_run_id} has {len(prior_other_override)} prior orders "
+                f"under a DIFFERENT override hash. Those orders are at the broker; this "
+                f"execute will issue any new ones implied by the current override.[/]"
             )
 
         placed = 0
@@ -813,7 +842,7 @@ async def _execute_async(
         failed = 0
 
         for intent in plan.orders:
-            key = idempotency_key(actual_run_id, intent.ticker, intent.side)
+            key = idempotency_key(actual_run_id, intent.ticker, intent.side, override_hash)
             if ledger.has_request(key):
                 skipped_idempotent += 1
                 continue

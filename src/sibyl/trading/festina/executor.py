@@ -38,6 +38,8 @@ Design choices:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -219,14 +221,43 @@ def plan_orders(
     )
 
 
-def idempotency_key(run_id: int, ticker: str, side: OrderSide) -> str:
+def idempotency_key(
+    run_id: int,
+    ticker: str,
+    side: OrderSide,
+    override_hash: str = "",
+) -> str:
     """Stable key for the order ledger.
 
     Includes side because (run_id, ticker) can produce one BUY *or* one
     SELL but never both — including side in the key documents that
     invariant and makes accidental double-sided plans loud.
+
+    `override_hash` (from `make_override_hash`) is folded in so that a
+    re-run after the operator changes their override fires fresh order
+    intents instead of silently skipping them. Empty string is the
+    "no-override" sentinel — same key shape as before this change for
+    runs without operator overrides.
     """
+    if override_hash:
+        return f"festina:run={run_id}:{ticker}:{side}:ov={override_hash}"
     return f"festina:run={run_id}:{ticker}:{side}"
+
+
+def make_override_hash(operator_override: dict[str, str] | None) -> str:
+    """Hash the operator_override dict into a short stable token.
+
+    Used by `idempotency_key` so a changed override produces a different
+    ledger key. None or empty dict → "" (no-override sentinel).
+
+    `sort_keys=True` is required: dict iteration order is insertion-order
+    in Python 3.7+, but JSONB round-trips through psycopg2 + Postgres
+    can re-order keys. Sorting normalizes both sides.
+    """
+    if not operator_override:
+        return ""
+    serialized = json.dumps(operator_override, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:12]
 
 
 def _to_int_or_decimal(x: int | Decimal) -> int | Decimal:
