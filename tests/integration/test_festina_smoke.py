@@ -81,26 +81,21 @@ def sibyl_db() -> SibylDatabase:
         pytest.skip(f"Could not verify festina tables: {exc}")
 
     yield db
-    _cleanup_smoke_rows(db)
+    # No module-level cleanup: each smoke_run_id fixture owns its row
+    # and deletes it on its own teardown. A module-level "delete all
+    # marker rows" race-conditions with concurrent xdist workers
+    # (deletes a row another worker is mid-test on).
     db.close()
 
 
-def _cleanup_smoke_rows(db: SibylDatabase) -> None:
-    """Best-effort: delete any festina_runs rows tagged with the smoke marker."""
-    try:
-        with db.transaction() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "DELETE FROM festina_runs WHERE notes = %s",
-                    (SMOKE_NOTES_MARKER,),
-                )
-    except Exception:  # noqa: BLE001 — cleanup is best-effort
-        pass
-
-
 @pytest.fixture
-def smoke_run_id(sibyl_db: SibylDatabase) -> int:
+def smoke_run_id(sibyl_db: SibylDatabase):
     """Insert a synthetic festina_runs row and return its run_id.
+
+    Function-scoped — each test gets its own row so xdist parallelism
+    doesn't have workers stepping on each other's state. The teardown
+    deletes the specific row this fixture inserted (not "all marker
+    rows" which would race).
 
     Inserts directly via SQL (not the repo) so the smoke tests have
     a deterministic fixture without pulling in the source-fetch surface
@@ -156,7 +151,17 @@ def smoke_run_id(sibyl_db: SibylDatabase) -> int:
                 ),
             )
             run_id = cur.fetchone()[0]
-    return run_id
+
+    yield run_id
+
+    # Per-row cleanup — only delete the row this fixture inserted, not
+    # "all marker rows" (which would race with concurrent xdist tests).
+    try:
+        with sibyl_db.transaction() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM festina_runs WHERE run_id = %s", (run_id,))
+    except Exception:  # noqa: BLE001 — cleanup is best-effort
+        pass
 
 
 class TestFestinaSmoke:
@@ -243,9 +248,13 @@ class TestFestinaSmoke:
         every order without touching the network.
         """
         # Seed the fake with no positions and quotes for our smoke tickers.
+        # Seed buying power well above --capital so the risk gate's cash
+        # floor doesn't bind against the $100k test capital + slippage
+        # buffer (real paper accounts carry $100k+ headroom).
         fake_client = FakePublicClient(
             positions={},
             quotes_cents={"AAPL": 20000, "MSFT": 30000, "XOM": 10000, "SPY": 40000},
+            balance_cents=10_000_000_00,  # $10M
         )
         runner = CliRunner()
         ledger_path = tmp_path / "ledger.jsonl"
@@ -291,9 +300,13 @@ class TestFestinaSmoke:
         wrapping could silently re-fire orders on every retry. Catching
         that here prevents a duplication bug from reaching production.
         """
+        # Seed buying power well above --capital so the risk gate's cash
+        # floor doesn't bind against the $100k test capital + slippage
+        # buffer (real paper accounts carry $100k+ headroom).
         fake_client = FakePublicClient(
             positions={},
             quotes_cents={"AAPL": 20000, "MSFT": 30000, "XOM": 10000, "SPY": 40000},
+            balance_cents=10_000_000_00,  # $10M
         )
         runner = CliRunner()
         ledger_path = tmp_path / "ledger.jsonl"
