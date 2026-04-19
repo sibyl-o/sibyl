@@ -1509,8 +1509,8 @@ def create_app(project_root: Path | None = None) -> Any:
                 result["metrics"] = meta.get("metrics", {})
                 result["n_features"] = meta.get("n_features", 0)
                 result["horizon"] = meta.get("target_horizon_days", 252)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("equities perf metadata read failed: %s", exc)
         # Include equity curve from paper state
         try:
             states = reader.read_paper_states()
@@ -1532,8 +1532,8 @@ def create_app(project_root: Path | None = None) -> Any:
                         {"time": day, "value": val} for day, val in sorted(by_day.items())
                     ]
                     break
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("equities equity_curve build failed: %s", exc)
         return result
 
     @app.get("/api/crypto/performance")
@@ -1564,8 +1564,8 @@ def create_app(project_root: Path | None = None) -> Any:
                     result["kill_switch"] = s.get("kill_switch_active", False)
                     result["trade_count"] = s.get("trade_count", 0)
                     break
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("crypto perf assembly failed: %s", exc)
         return result
 
     @app.get("/api/portfolio-greeks")
@@ -1647,8 +1647,8 @@ def create_app(project_root: Path | None = None) -> Any:
             )
             active_out, _ = await proc2.communicate()
             result["service_active"] = active_out.decode().strip()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("options proxy systemctl probe failed: %s", exc)
 
         try:
             # Check order ledger
@@ -1668,8 +1668,8 @@ def create_app(project_root: Path | None = None) -> Any:
                 result["options_data_age_s"] = round(age, 1)
             else:
                 result["options_data_age_s"] = None
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("options ledger/IPC probe failed: %s", exc)
         return result
 
     @app.get("/api/ingestion/status")
