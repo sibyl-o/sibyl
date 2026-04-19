@@ -393,35 +393,65 @@ class NHLPredictionModel(PredictionModel):
         logger.info("NHL Elo loaded from DB: %d teams rated", len(ratings.ratings))
         return ratings
 
-    @staticmethod
-    def _build_2026_playoff_bracket(ratings: Any) -> Any:
+    def _build_2026_playoff_bracket(self, ratings: Any) -> Any:
         """Construct the 2026 NHL playoff bracket.
 
-        Picks the top-4-by-Elo from each division. Falls back to a
-        canonical default bracket if the rating set doesn't cover
-        enough division members (rare — would mean ingestion gap).
-
-        Future improvement: source seeds from the standings table
-        (`nhl_standings`) for fidelity to actual playoff matchups.
+        Preferred: top-4 per division by points from `nhl_standings` (matches
+        actual NHL playoff seeding rules including tiebreakers via points).
+        Fallback: top-4-by-Elo per canonical division membership when the
+        standings table is unavailable or empty.
         """
         from sibyl.domains.nhl.futures import PlayoffBracket
 
-        # NHL division membership (canonical 2025-26):
+        # NHL division membership (canonical 2025-26) — used as a fallback
+        # AND to map the standings 'division' single-letter codes back into
+        # the full names PlayoffBracket expects.
         DIVISIONS = {
             "ATL": ["TB", "TOR", "FLA", "BOS", "BUF", "OTT", "DET", "MTL"],
             "MET": ["CAR", "NJ", "NYR", "WSH", "PIT", "PHI", "NYI", "CBJ"],
             "CEN": ["COL", "DAL", "WPG", "MIN", "STL", "NSH", "UTA", "CHI"],
             "PAC": ["EDM", "VGK", "LA", "VAN", "CGY", "SEA", "ANA", "SJ"],
         }
+        # Standings encodes divisions as single letters; map to our keys.
+        DIV_CODE_TO_KEY = {"A": "ATL", "M": "MET", "C": "CEN", "P": "PAC"}
 
-        def top4(div: str) -> tuple[str, str, str, str]:
-            members = DIVISIONS[div]
-            ranked = sorted(members, key=lambda t: -ratings.get_rating(t))
-            top = ranked[:4]
-            if len(top) < 4:
-                # Pad with placeholders if somehow short — should not happen.
-                top = (top + members)[:4]
-            return tuple(top)  # type: ignore[return-value]
+        # Try standings-based seeding first.
+        seeds_by_div: dict[str, list[str]] = {}
+        if self._db is not None:
+            try:
+                df = self._db.fetch_dataframe(
+                    "SELECT team, division, points, regulation_wins "
+                    "FROM nhl_standings "
+                    "WHERE (season, as_of_date) IN ("
+                    "  SELECT season, MAX(as_of_date) FROM nhl_standings "
+                    "  WHERE season = (SELECT MAX(season) FROM nhl_standings) "
+                    "  GROUP BY season"
+                    ") "
+                    "ORDER BY points DESC, regulation_wins DESC",
+                    (),
+                )
+                if df is not None and not df.empty:
+                    for div_code, key in DIV_CODE_TO_KEY.items():
+                        div_teams = df[df["division"] == div_code]["team"].tolist()
+                        if len(div_teams) >= 4:
+                            seeds_by_div[key] = div_teams[:4]
+                    if len(seeds_by_div) == 4:
+                        logger.info(
+                            "NHL bracket seeded from standings (latest as_of_date)"
+                        )
+            except Exception as exc:
+                logger.debug("standings-based seeding failed: %s", exc)
+
+        def top4(div_key: str) -> tuple[str, str, str, str]:
+            if div_key in seeds_by_div:
+                seeds = seeds_by_div[div_key]
+            else:
+                # Elo fallback over the canonical division membership.
+                members = DIVISIONS[div_key]
+                seeds = sorted(members, key=lambda t: -ratings.get_rating(t))[:4]
+            if len(seeds) < 4:
+                seeds = (seeds + DIVISIONS[div_key])[:4]
+            return tuple(seeds)  # type: ignore[return-value]
 
         return PlayoffBracket(
             east_atlantic=top4("ATL"),

@@ -1135,7 +1135,14 @@ def _auto_generate_contracts(
                 generate_nhl_contracts_sync,
             )
 
-            nhl_contracts = generate_nhl_contracts_sync(_scan_client)
+            # Include Stanley Cup / conference / division futures alongside
+            # game-level moneylines. NHLPredictionModel routes these to
+            # NHLFuturesModel (Elo + 16-team MC) rather than the prior 0.5
+            # uniform fallback. During playoffs the futures markets are the
+            # most liquid + edge-rich NHL contracts on Kalshi.
+            nhl_contracts = generate_nhl_contracts_sync(
+                _scan_client, include_futures=True
+            )
             if nhl_contracts:
                 contract_ids = contract_ids + nhl_contracts
                 logger.info(

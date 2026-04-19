@@ -1755,7 +1755,15 @@ class EquityIngestion:
         signal_method,
         tickers: list[str],
     ) -> dict[str, int]:
-        """Generic pattern for UW per-ticker fetchers."""
+        """Generic pattern for UW per-ticker fetchers.
+
+        Concurrent within a stage: 8-way Semaphore (UW Premium permits ~120
+        req/min sustained; 8 concurrent at ~600ms RTT ≈ 13 req/s, under cap).
+        Pre-2026-04-19 this was a strict serial loop — single bottleneck of
+        the equities ingestion pipeline (18 stages × 460 tickers serial =
+        ~75 min for the UW lane alone). With 8-way concurrency the lane
+        target drops to ~10-12 min.
+        """
         try:
             client = self._get_uw_client()
             if not client.has_key:
@@ -1764,24 +1772,36 @@ class EquityIngestion:
             return {name: 0}
 
         fetcher = fetcher_cls(client=client)
+        sem = asyncio.Semaphore(8)
         total = 0
-        for i, ticker in enumerate(tickers):
-            try:
-                raw = await fetcher.fetch(ticker)
-                if raw:
-                    signals = signal_method(raw)
-                    df = pd.DataFrame(
-                        [{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}]
-                    )
-                    # Save to a generic parquet path
-                    path = self._store._dir / name / f"{ticker.upper()}.parquet"
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    df.to_parquet(path, index=False)
-                    total += 1
-                if (i + 1) % 50 == 0:
-                    logger.info("%s [%d/%d]", name, i + 1, len(tickers))
-            except Exception:
-                logger.debug("%s failed for %s", name, ticker, exc_info=True)
+        completed = 0
+        # Lock both `total` and `completed` mutations + the periodic log so
+        # the progress counter is consistent under concurrent updates.
+        progress_lock = asyncio.Lock()
+
+        async def _fetch_one(idx: int, ticker: str) -> None:
+            nonlocal total, completed
+            async with sem:
+                try:
+                    raw = await fetcher.fetch(ticker)
+                    if raw:
+                        signals = signal_method(raw)
+                        df = pd.DataFrame(
+                            [{"date": pd.Timestamp.now().strftime("%Y-%m-%d"), **signals}]
+                        )
+                        path = self._store._dir / name / f"{ticker.upper()}.parquet"
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        df.to_parquet(path, index=False)
+                        async with progress_lock:
+                            total += 1
+                except Exception:
+                    logger.debug("%s failed for %s", name, ticker, exc_info=True)
+                async with progress_lock:
+                    completed += 1
+                    if completed % 50 == 0:
+                        logger.info("%s [%d/%d]", name, completed, len(tickers))
+
+        await asyncio.gather(*[_fetch_one(i, t) for i, t in enumerate(tickers)])
         return {name: total}
 
     async def _ingest_uw_net_premium(self, tickers: list[str]) -> dict[str, int]:

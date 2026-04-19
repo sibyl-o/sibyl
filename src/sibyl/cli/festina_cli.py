@@ -876,7 +876,7 @@ async def _execute_async(
             f"[bold]Festina execute[/] — run_id={actual_run_id}  "
             f"broker={broker_label}  "
             f"orders={len(plan.orders)}  "
-            f"buys=${plan.total_buy_dollars:,.0f}  sells=${plan.total_sell_dollars:,.0f}"
+            f"buys=${plan.total_buy_cents/100:,.0f}  sells=${plan.total_sell_cents/100:,.0f}"
         )
 
         # Risk gate: pre-execution check on max-orders, drawdown halt,
@@ -943,7 +943,7 @@ async def _execute_async(
                     o.side,
                     str(o.quantity),
                     f"${o.limit_price_cents / 100:.2f}",
-                    f"${abs(o.notional_dollars):,.0f}",
+                    f"${abs(o.notional_cents)/100:,.0f}",
                     o.reason,
                 )
             console.print(table)
