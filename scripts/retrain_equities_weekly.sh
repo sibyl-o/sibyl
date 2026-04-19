@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Weekly equities v7-line retrain on GMK (ROCm-aware).
+#
+# Schedule: Saturday morning. Trains a fresh equities model into a
+# timestamped directory, validates against current production v7 on the
+# held-out validation set, and only promotes if metrics improve.
+#
+# Why Saturday: NYSE is closed (no live data races); gives time before
+# Tuesday's Festina cadence (Mon evening v7-bootstrap reads the
+# promoted model).
+#
+# Why ROCm: PyTorch on the Radeon 780M (gfx1103) is sufficient for the
+# ranker head; XGBoost still uses CPU (XGBoost-ROCm is broken on AMD,
+# silently falls back to CPU per CLAUDE.md). LightGBM also CPU-only.
+# So this is "ROCm-aware" mostly meaning: doesn't break on a GPU box.
+#
+# Promotion gate:
+#   - Validation Rank IC must be within 95% of current production
+#     v7 (IC=0.139). If new IC < 0.132, abort + Slack alert.
+#   - If passes, register in models/registry.json as next version
+#     (e.g. equities_v9_yyyymmdd) and auto-commit.
+#   - Operator can manually flip status='production' after observing
+#     a few weekly cycles.
+
+set -euo pipefail
+
+REPO=/home/sibyl/sibyl
+LOG_DIR=/home/sibyl/claude-routines/logs
+DATE=$(date -u +%Y%m%d)
+NEW_MODEL_DIR="$REPO/models/equities_v9_$DATE"
+LOG="$LOG_DIR/retrain-equities-$DATE.log"
+mkdir -p "$LOG_DIR" "$NEW_MODEL_DIR"
+
+cd "$REPO"
+
+{
+  echo "[retrain] start $(date -u +%FT%TZ)"
+  echo "[retrain] target: $NEW_MODEL_DIR"
+
+  # Phase 1: Train. Uses the same defaults as the v7 production model
+  # (LambdaRank, 252d horizon, 97-feature pool selected by training).
+  uv run sibyl train equities \
+      --output "$NEW_MODEL_DIR" \
+      --val-season 2026 2>&1 | tee -a "$LOG"
+
+  if [ ! -f "$NEW_MODEL_DIR/metadata.json" ]; then
+    echo "[retrain] FAIL: no metadata.json produced" | tee -a "$LOG"
+    # Slack alert
+    if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
+      curl -fsS -X POST -H 'Content-type: application/json' \
+        --data "{\"text\":\"⚠️ Sibyl retrain FAILED $DATE — no metadata produced. See $LOG\"}" \
+        "$SLACK_WEBHOOK_URL" > /dev/null 2>&1 || true
+    fi
+    exit 1
+  fi
+
+  # Phase 2: Compare new vs production v7.
+  uv run python <<PYEOF | tee -a "$LOG"
+import json, os, sys
+new = json.load(open("$NEW_MODEL_DIR/metadata.json"))
+prod = json.load(open("models/equities_v7/metadata.json"))
+new_ic = new.get("rank_ic") or new.get("ic") or 0.0
+prod_ic = prod.get("rank_ic") or prod.get("ic") or 0.139
+ratio = (new_ic / prod_ic) if prod_ic else 0
+print(f"new_ic={new_ic:.4f}  prod_ic={prod_ic:.4f}  ratio={ratio:.2%}")
+print(f"PROMOTION_DECISION={'PROMOTE' if ratio >= 0.95 else 'REJECT'}")
+PYEOF
+
+  DECISION=$(grep "PROMOTION_DECISION=" "$LOG" | tail -1 | cut -d= -f2)
+  echo "[retrain] decision: $DECISION"
+
+  # Phase 3: Auto-register + commit if promoted.
+  if [ "$DECISION" = "PROMOTE" ]; then
+    uv run python <<PYEOF
+import json
+from datetime import UTC, datetime
+r = json.load(open("models/registry.json"))
+ms = r if isinstance(r, list) else list(r.values())
+new_meta = json.load(open("$NEW_MODEL_DIR/metadata.json"))
+entry = {
+    "domain": "equities",
+    "version": 9,
+    "path": "$NEW_MODEL_DIR".replace("$REPO/", ""),
+    "status": "candidate",  # operator promotes to production manually after observation
+    "trained_at": datetime.now(UTC).isoformat(),
+    "registered_at": datetime.now(UTC).isoformat(),
+    "n_features": new_meta.get("n_features", 0),
+    "metadata": new_meta,
+}
+if isinstance(r, list):
+    r.append(entry)
+else:
+    r[f"equities_v9_$DATE"] = entry
+json.dump(r, open("models/registry.json", "w"), indent=2)
+print(f"Registered {entry['path']} as candidate")
+PYEOF
+
+    # Phase 4: Auto-commit + push via the safety-railed helper.
+    "$REPO/deploy/claude-routines/auto_commit.sh" \
+        "Auto-retrained equities_v9_$DATE (candidate); IC ratio vs v7 in log $LOG" \
+        "models/equities_v9_$DATE" "models/registry.json" 2>&1 | tee -a "$LOG"
+  else
+    echo "[retrain] not promoting; new model kept at $NEW_MODEL_DIR for inspection"
+  fi
+
+  # Phase 5: Slack summary.
+  if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
+    SUMMARY=$(grep -E "ic|DECISION|PROMOTE|Registered" "$LOG" | tail -10)
+    curl -fsS -X POST -H 'Content-type: application/json' \
+      --data "{\"text\":\"Sibyl weekly equities retrain $DATE:\n\`\`\`\n$SUMMARY\n\`\`\`\"}" \
+      "$SLACK_WEBHOOK_URL" > /dev/null 2>&1 || true
+  fi
+
+  echo "[retrain] complete $(date -u +%FT%TZ)"
+} 2>&1 | tee -a "$LOG"

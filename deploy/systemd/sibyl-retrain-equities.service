@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl weekly equities retrain (LightGBM LambdaRank, ROCm-aware)
+After=network-online.target sibyl-ingest-equities.service
+Wants=network-online.target
+# Chained After ingest so Saturday's training reads the morning's
+# fresh data. Failure here is non-fatal — production v7 stays in
+# place until operator manually promotes a candidate.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# ROCm note: PyTorch loads pytorch-rocm and detects gfx1103. XGBoost +
+# LightGBM stay on CPU (XGBoost-ROCm broken on AMD per CLAUDE.md;
+# LightGBM CPU-only). Memory budget is generous because feature
+# extraction for 307 tickers × 252d horizon allocates a lot.
+ExecStart=/home/sibyl/sibyl/scripts/retrain_equities_weekly.sh
+
+TimeoutStartSec=10800
+MemoryMax=8G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-retrain-equities
+
+[Install]
+WantedBy=default.target
