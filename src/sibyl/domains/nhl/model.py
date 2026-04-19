@@ -351,10 +351,15 @@ class NHLPredictionModel(PredictionModel):
 
         ratings = NHLEloRatings()
         try:
+            # nhl_games schema: game_id, season, game_date, home_team, away_team,
+            # home_score, away_score, venue, game_type, game_state, period,
+            # home_starter_id, away_starter_id, home_shots, away_shots.
+            # No 'overtime' column — derive from period > 3 (OT/SO finishes
+            # span periods 4+; regulation ends at 3).
             df = self._db.fetch_dataframe(
                 "SELECT season, game_date, home_team, away_team, home_score, "
                 "away_score, COALESCE(game_type, 'REG') AS game_type, "
-                "COALESCE(overtime, false) AS overtime "
+                "(COALESCE(period, 3) > 3) AS overtime "
                 "FROM nhl_games "
                 "WHERE home_score IS NOT NULL AND away_score IS NOT NULL "
                 "ORDER BY game_date ASC",
