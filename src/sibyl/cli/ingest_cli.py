@@ -339,21 +339,25 @@ def _ingest_mlb(
 
 def _ingest_nhl(seasons_str: str | None, console: Console) -> None:
     """Ingest NHL data."""
-    import asyncio
-
-    from sibyl.domains.nhl.ingestion import NHLIngestion
+    # Module lives at data/ingestion.py (NFL is the one that lives at
+    # ingestion/). NHLIngestion is sync (psycopg2 + requests), not async.
+    from sibyl.domains.nhl.data.ingestion import NHLIngestion
 
     console.print("[bold green]Ingesting NHL data[/]")
     ingestion = NHLIngestion()
 
-    season_list = None
     if seasons_str:
-        season_list = [int(s.strip()) for s in seasons_str.split(",")]
+        seasons = [int(s.strip()) for s in seasons_str.split(",")]
+    else:
+        # Default to current season (2026 as of writing); operator can
+        # override via --seasons.
+        seasons = [2026]
 
-    try:
-        asyncio.run(ingestion.ingest(seasons=season_list))
-    finally:
-        asyncio.run(ingestion.close())
+    for season in seasons:
+        counts = ingestion.ingest_season(season)
+        for table, n in counts.items():
+            console.print(f"  {table}: [cyan]{n}[/] rows")
+    console.print("[green]NHL ingestion complete[/]")
 
 
 def _ingest_equities(
