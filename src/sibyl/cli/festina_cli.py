@@ -590,7 +590,21 @@ def execute(
     paper: bool = typer.Option(
         True,
         "--paper/--live",
-        help="Paper mode (default). --live places real orders.",
+        help=(
+            "Paper mode routes to Alpaca's paper-api.alpaca.markets "
+            "endpoint (truly isolated from any live account). "
+            "--live routes to Public.com — your real brokerage account "
+            "per ADR-002. --live requires explicit reconfirmation."
+        ),
+    ),
+    confirm_live: bool = typer.Option(
+        False,
+        "--i-mean-it",
+        help=(
+            "Required second flag for --live. Prevents accidental real-money "
+            "execution from a typo or forgotten --paper. Has no effect in "
+            "paper mode."
+        ),
     ),
     dry_run: bool = typer.Option(
         False,
@@ -623,26 +637,43 @@ def execute(
         help="Bypass the FestinaRiskGate. Use only with explicit operator override.",
     ),
 ) -> None:
-    """Execute orders for a Festina run via Public.com.
+    """Execute orders for a Festina run.
 
-    Pipeline: read run + operator overrides → run allocator →
-    fetch current positions + quotes → diff → preflight → place.
-    Idempotent on (run_id, ticker, side): re-running after a partial
+    Broker routing is governed by the --paper / --live flag:
+
+      * --paper (default) → Alpaca paper-api.alpaca.markets. Truly
+        isolated from any live account; uses ALPACA_API_KEY +
+        ALPACA_API_SECRET + ALPACA_PAPER=true env vars.
+      * --live → Public.com. Real orders, real money. Requires
+        --i-mean-it as a second confirmation flag plus an interactive
+        y/N prompt. Uses PUBLIC_API_SECRET + PUBLIC_ACCOUNT_ID.
+
+    Pipeline: read run + operator overrides → run allocator → fetch
+    current positions + quotes → diff → risk gate → place. Idempotent
+    on (run_id, ticker, side, override_hash): re-running after a partial
     failure resumes safely.
-
-    --paper (default) issues paper orders. --live places real orders;
-    you'll be asked to confirm before any --live execution.
     """
     import asyncio
 
-    if not paper and not dry_run:
-        console.print(
-            "[bold red]LIVE EXECUTION REQUESTED[/]  "
-            "This will place real orders against your Public.com account."
-        )
-        if not typer.confirm("Continue?", default=False):
-            console.print("[yellow]Aborted.[/]")
-            raise typer.Exit(code=1)
+    if not paper:
+        # Hard gate on live execution. Two-flag + prompt pattern:
+        # --i-mean-it has to be set BEFORE the prompt fires, so a forgotten
+        # --paper flag plus a habituated 'y' to the prompt isn't enough.
+        if not confirm_live and not dry_run:
+            console.print(
+                "[bold red]REFUSING LIVE EXECUTION[/] — --live requires --i-mean-it "
+                "as a second flag. This prevents accidental real-money execution "
+                "from a typo or forgotten --paper."
+            )
+            raise typer.Exit(code=2)
+        if not dry_run:
+            console.print(
+                "[bold red]LIVE EXECUTION REQUESTED[/]  "
+                "This will place real orders against your Public.com account."
+            )
+            if not typer.confirm("Continue?", default=False):
+                console.print("[yellow]Aborted.[/]")
+                raise typer.Exit(code=1)
 
     asyncio.run(
         _execute_async(
@@ -661,6 +692,46 @@ def execute(
             skip_gate=skip_gate,
         )
     )
+
+
+def _make_broker_client(*, paper: bool):
+    """Construct the right broker client for the requested mode.
+
+    Centralizing this guarantees --paper truly routes to a paper
+    endpoint (Alpaca paper-api.alpaca.markets), not a hard-coded live
+    client. Tests patch THIS function so test fakes substitute cleanly
+    without binding to either real client class.
+
+    Returns a tuple ``(client, broker_label)`` where ``broker_label`` is
+    used in console output ('alpaca-paper' or 'public-live').
+    """
+    if paper:
+        # Paper trading: Alpaca paper-api. Force ALPACA_PAPER=true to
+        # override any operator setting that flipped it to live.
+        import os
+
+        from sibyl.exchanges.alpaca.auth import AlpacaAuth
+        from sibyl.exchanges.alpaca.client import AlpacaClient
+
+        # Defensive: even if the operator's .env has ALPACA_PAPER=false,
+        # --paper means PAPER. Forcing the env here would mutate state
+        # outside this scope, so build the auth dataclass directly with
+        # paper=True instead.
+        api_key = os.environ.get("ALPACA_API_KEY", "")
+        api_secret = os.environ.get("ALPACA_API_SECRET", "")
+        if not api_key or not api_secret:
+            raise RuntimeError(
+                "Paper mode requires ALPACA_API_KEY + ALPACA_API_SECRET in env. "
+                "Get a free paper-trading key at https://alpaca.markets — no funding required."
+            )
+        auth = AlpacaAuth(api_key=api_key, api_secret=api_secret, paper=True)
+        return AlpacaClient(auth), "alpaca-paper"
+    else:
+        from sibyl.exchanges.public.auth import PublicAuth
+        from sibyl.exchanges.public.client import PublicClient
+
+        auth = PublicAuth.from_env()
+        return PublicClient(auth=auth), "public-live"
 
 
 async def _execute_async(
@@ -754,19 +825,15 @@ async def _execute_async(
         console.print(f"[red]Allocator failed:[/] {allocation.solver_status}")
         raise typer.Exit(code=1)
 
-    # Fetch current state from Public.com.
-    from sibyl.exchanges.public.auth import PublicAuth
-    from sibyl.exchanges.public.client import PublicClient
-
+    # Construct broker via factory: --paper → Alpaca paper-api,
+    # --live → Public.com. Tests patch _make_broker_client directly.
     try:
-        auth = PublicAuth.from_env()
+        client, broker_label = _make_broker_client(paper=paper)
     except Exception as exc:  # noqa: BLE001 — CLI boundary
-        console.print(f"[red]Public.com auth failed:[/] {exc}")
+        console.print(f"[red]Broker auth failed:[/] {exc}")
         raise typer.Exit(code=1) from exc
 
     from sibyl.markets.base import Order, OrderType, Side
-
-    client = PublicClient(auth=auth)
     try:
         try:
             positions = await client.get_positions()
@@ -794,7 +861,7 @@ async def _execute_async(
 
         console.print(
             f"[bold]Festina execute[/] — run_id={actual_run_id}  "
-            f"mode={'PAPER' if paper else 'LIVE'}  "
+            f"broker={broker_label}  "
             f"orders={len(plan.orders)}  "
             f"buys=${plan.total_buy_dollars:,.0f}  sells=${plan.total_sell_dollars:,.0f}"
         )

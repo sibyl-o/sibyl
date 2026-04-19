@@ -259,10 +259,9 @@ class TestFestinaSmoke:
         runner = CliRunner()
         ledger_path = tmp_path / "ledger.jsonl"
         with (
-            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
             patch(
-                "sibyl.exchanges.public.auth.PublicAuth.from_env",
-                return_value=object(),  # any non-None placeholder
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "test-broker"),
             ),
         ):
             result = runner.invoke(
@@ -313,10 +312,9 @@ class TestFestinaSmoke:
 
         # First execute: should place orders.
         with (
-            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
             patch(
-                "sibyl.exchanges.public.auth.PublicAuth.from_env",
-                return_value=object(),
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "test-broker"),
             ),
         ):
             r1 = runner.invoke(
@@ -349,10 +347,9 @@ class TestFestinaSmoke:
         prior_count = len(fake_client.placed_orders)
 
         with (
-            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
             patch(
-                "sibyl.exchanges.public.auth.PublicAuth.from_env",
-                return_value=object(),
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "test-broker"),
             ),
         ):
             r2 = runner.invoke(

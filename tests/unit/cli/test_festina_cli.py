@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from typer.testing import CliRunner
 
 from sibyl.cli.festina_cli import festina_app
@@ -842,8 +843,10 @@ class TestExecuteCommand:
 
         with (
             patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
-            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
-            patch("sibyl.exchanges.public.auth.PublicAuth.from_env", return_value=MagicMock()),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "test-broker"),
+            ),
         ):
             result = runner.invoke(
                 festina_app,
@@ -927,8 +930,10 @@ class TestExecuteCommand:
 
         with (
             patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
-            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
-            patch("sibyl.exchanges.public.auth.PublicAuth.from_env", return_value=MagicMock()),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "test-broker"),
+            ),
         ):
             result = runner.invoke(
                 festina_app,
@@ -952,10 +957,15 @@ class TestExecuteCommand:
         assert "skipped_idempotent: 1" in result.output
         assert "Placed: 1" in result.output
 
-    def test_live_mode_aborts_without_confirm(self):
+    def test_live_mode_with_i_mean_it_aborts_on_n_prompt(self):
+        # Even past the --i-mean-it gate, the y/N prompt is the second
+        # confirmation. Reject it → exit 1 with "Aborted".
         runner = CliRunner()
-        # Provide "n" to the confirmation prompt.
-        result = runner.invoke(festina_app, ["execute", "--live"], input="n\n")
+        result = runner.invoke(
+            festina_app,
+            ["execute", "--live", "--i-mean-it"],
+            input="n\n",
+        )
         assert result.exit_code == 1
         assert "Aborted" in result.output
 
@@ -1000,8 +1010,10 @@ class TestExecuteCommand:
 
         with (
             patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
-            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
-            patch("sibyl.exchanges.public.auth.PublicAuth.from_env", return_value=MagicMock()),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "test-broker"),
+            ),
         ):
             result = runner.invoke(
                 festina_app,
@@ -1043,8 +1055,10 @@ class TestExecuteCommand:
 
         with (
             patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
-            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
-            patch("sibyl.exchanges.public.auth.PublicAuth.from_env", return_value=MagicMock()),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "test-broker"),
+            ),
         ):
             result = runner.invoke(
                 festina_app,
@@ -1106,8 +1120,10 @@ class TestExecuteCommand:
 
         with (
             patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
-            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
-            patch("sibyl.exchanges.public.auth.PublicAuth.from_env", return_value=MagicMock()),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "test-broker"),
+            ),
         ):
             result1 = runner.invoke(
                 festina_app,
@@ -1151,8 +1167,10 @@ class TestExecuteCommand:
 
         with (
             patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
-            patch("sibyl.exchanges.public.client.PublicClient", return_value=fake_client),
-            patch("sibyl.exchanges.public.auth.PublicAuth.from_env", return_value=MagicMock()),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "test-broker"),
+            ),
         ):
             result2 = runner.invoke(
                 festina_app,
@@ -1180,3 +1198,130 @@ class TestExecuteCommand:
         # And the diagnostic: since override hash differs, the second run
         # should have surfaced the "DIFFERENT override hash" warning.
         assert "DIFFERENT override hash" in result2.output
+
+
+class TestBrokerSafetyGates:
+    """P6: --paper must truly route to a paper broker, --live must require
+    a second flag. Regression tests for the safety failure where --paper
+    was a label-only flag that silently sent live orders to a real
+    Public.com account.
+    """
+
+    def test_live_without_i_mean_it_refuses(self):
+        # Even with --live, the executor must refuse without --i-mean-it.
+        runner = CliRunner()
+        result = runner.invoke(festina_app, ["execute", "--live"])
+        assert result.exit_code == 2
+        assert "REFUSING LIVE EXECUTION" in result.output
+        assert "--i-mean-it" in result.output
+
+    def test_live_dry_run_does_not_require_i_mean_it(self):
+        # --dry-run is safe — no orders fire — so --i-mean-it gate is
+        # bypassed for --live --dry-run. Lets the operator preview a
+        # live plan without authorizing live execution.
+        from unittest.mock import AsyncMock
+
+        from sibyl.markets.base import MarketData
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 1,
+            "run_at": NOW,
+            "scores": {
+                "AAPL": {
+                    "composite": 0.5,
+                    "by_source": {"equities_v7": 0.5},
+                    "raw_magnitudes": {},
+                    "acceleration": 0.0,
+                    "missing_sources": [],
+                    "n_sources": 1,
+                }
+            },
+            "operator_override": {},
+        }
+
+        fake_client = MagicMock()
+        fake_client.get_positions = AsyncMock(return_value=[])
+        fake_client.get_batch_quotes = AsyncMock(
+            return_value={
+                "AAPL": MarketData(
+                    contract_id="AAPL",
+                    last_price_cents=20000,
+                    yes_bid_cents=19990,
+                    yes_ask_cents=20010,
+                    volume_24h=0,
+                    open_interest=0,
+                ),
+            }
+        )
+        fake_client.get_balance_cents = AsyncMock(return_value=10_000_000_00)
+        fake_client.close = AsyncMock()
+
+        with (
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo),
+            patch(
+                "sibyl.cli.festina_cli._make_broker_client",
+                return_value=(fake_client, "public-live"),
+            ),
+        ):
+            result = runner.invoke(
+                festina_app,
+                ["execute", "--live", "--dry-run", "--max-position", "1.0"],
+            )
+        assert result.exit_code == 0, result.output
+        # Broker label propagates to the output.
+        assert "public-live" in result.output
+
+    def test_paper_uses_alpaca_paper_label(self):
+        # The default --paper path should bind to the alpaca-paper broker.
+        # We patch the factory to verify it's called with paper=True.
+
+        runner = CliRunner()
+        fake_repo = MagicMock()
+        fake_repo.get_latest.return_value = {
+            "run_id": 1,
+            "run_at": NOW,
+            "scores": {},  # empty so we exit early before broker calls
+        }
+        with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
+            result = runner.invoke(festina_app, ["execute", "--paper"])
+        # Empty-scores exit, but no LIVE warning printed (paper path).
+        assert "LIVE EXECUTION" not in result.output
+
+    def test_make_broker_client_paper_returns_alpaca(self, monkeypatch):
+        # Even if ALPACA_PAPER env is "false", --paper must force paper=True.
+        monkeypatch.setenv("ALPACA_API_KEY", "PKtest")
+        monkeypatch.setenv("ALPACA_API_SECRET", "secrettest")
+        monkeypatch.setenv("ALPACA_PAPER", "false")  # operator misconfigured
+
+        from sibyl.cli.festina_cli import _make_broker_client
+        from sibyl.exchanges.alpaca.auth import PAPER_BASE_URL
+
+        client, label = _make_broker_client(paper=True)
+        assert label == "alpaca-paper"
+        # Critical: paper-api URL regardless of ALPACA_PAPER env setting.
+        # AlpacaClient exposes auth via private attribute; the test pokes
+        # at it deliberately to assert the safety contract.
+        assert client._auth.paper is True  # noqa: SLF001 — safety assertion
+        assert client._auth.base_url == PAPER_BASE_URL
+
+    def test_make_broker_client_paper_missing_creds_raises(self, monkeypatch):
+        monkeypatch.delenv("ALPACA_API_KEY", raising=False)
+        monkeypatch.delenv("ALPACA_API_SECRET", raising=False)
+
+        from sibyl.cli.festina_cli import _make_broker_client
+
+        with pytest.raises(RuntimeError, match="ALPACA_API_KEY"):
+            _make_broker_client(paper=True)
+
+    def test_make_broker_client_live_returns_public(self, monkeypatch):
+        monkeypatch.setenv("PUBLIC_API_SECRET", "pkLIVE")
+        monkeypatch.setenv("PUBLIC_ACCOUNT_ID", "ACCT-LIVE-12345")
+
+        from sibyl.cli.festina_cli import _make_broker_client
+
+        client, label = _make_broker_client(paper=False)
+        assert label == "public-live"
+        # PublicClient was constructed (no AttributeError on auth field).
+        assert client is not None

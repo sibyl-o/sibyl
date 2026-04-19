@@ -590,6 +590,29 @@ class AlpacaClient(MarketClient):
             open_interest=0,
         )
 
+    async def get_batch_quotes(self, symbols: list[str]) -> dict[str, MarketData]:
+        """Fetch market data for many symbols concurrently.
+
+        Mirrors `PublicClient.get_batch_quotes` so the Festina executor
+        can target either broker without code changes. Implemented as
+        concurrent `get_market_data` calls — Alpaca's REST API doesn't
+        expose a true batch endpoint for the latest-quote shape we need.
+        Symbols that fail (delisted, halted) are silently dropped from
+        the result dict; callers should handle missing keys.
+        """
+        import asyncio
+
+        async def _fetch_one(symbol: str) -> tuple[str, MarketData] | None:
+            try:
+                md = await self.get_market_data(symbol)
+                return (symbol, md)
+            except Exception:  # noqa: BLE001 — drop bad symbols, return what we got
+                logger.warning("get_batch_quotes: skipping %s (fetch failed)", symbol)
+                return None
+
+        results = await asyncio.gather(*(_fetch_one(s) for s in symbols))
+        return dict(r for r in results if r is not None)
+
     async def get_contract(self, contract_id: str) -> Contract:
         """Get asset metadata from Alpaca.
 
