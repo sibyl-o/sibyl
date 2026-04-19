@@ -484,7 +484,26 @@ class AlpacaClient(MarketClient):
     # -------------------------------------------------------------------
 
     async def get_positions(self) -> list[Position]:
-        """Get all open positions from Alpaca."""
+        """Get all open positions from Alpaca, including fractional shares.
+
+        Sibyl's `Position.quantity` is currently `int`; Alpaca stores
+        fractional shares as floats (e.g. AXON 1.686). The previous
+        implementation dropped every sub-1-share position AND truncated
+        the rest (1.686 → 1, losing 40% of the position value). Result:
+        downstream consumers (Festina executor, dashboard) saw an
+        artificially shrunk portfolio — operator reported "only 8
+        positions" when there were actually 17.
+
+        Current behavior: round-to-nearest (1.686 → 2, 9.97 → 10) so
+        the int representation tracks economic reality. Positions that
+        round to 0 (genuinely sub-share-sized like 0.10) are still
+        skipped — Order.quantity must be ≥ 1 for any downstream order
+        to validate. A small overstatement on rounding-up is preferable
+        to silently hiding the position entirely.
+
+        Long-term fix: make Position.quantity Decimal-aware end-to-end.
+        Tracked separately; this is the surgical patch.
+        """
         data = await self._request("GET", "/v2/positions")
 
         positions: list[Position] = []
@@ -495,14 +514,15 @@ class AlpacaClient(MarketClient):
             if qty_float < 0.0001:
                 continue
 
-            # Skip fractional positions (qty < 1 share) — clamping to 1
-            # would inflate risk calculations. These are sub-share positions
-            # that can't be meaningfully represented as int quantity.
-            if qty_float < 1.0:
+            # Round to nearest whole share. Drop only if rounding gives 0
+            # (i.e. fractional positions ≤ 0.5 shares) — those can't be
+            # represented as an int-valued Order without inflating to a
+            # full share.
+            qty_int = int(round(qty_float))
+            if qty_int < 1:
                 continue
 
             side = Side.BUY if ap.side == "long" else Side.SELL
-            qty_int = int(qty_float)
             avg_entry_cents = _dollars_to_cents(ap.avg_entry_price)
 
             positions.append(

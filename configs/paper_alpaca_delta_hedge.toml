@@ -13,13 +13,23 @@ paper_mode = true
 mode = "paper"
 checkpoint_path = "data/dx_paper_alpaca_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
-instruments = ["SPY", "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA"]
+# Cheap-ticker universe (all < $40/share) sized for the paper account's
+# $4,337 options_buying_power. The prior mega-cap list (SPY/AAPL/NVDA/
+# GOOGL/AMZN/META/TSLA) required $15k+ per CSP — every cycle 403'd with
+# "insufficient options buying power" and the service thrashed 1540
+# errors/24h. Switching to names where a ~10% OTM put fits in the
+# available BP lets the engine actually place + evaluate trades.
+# ADR-002 remains in force for LIVE — this list is explicitly for
+# paper-mode evaluation of the OCaml DX engine.
+instruments = ["F", "SOFI", "T", "KHC", "PFE", "WBD", "CCL", "KMI"]
 
 [strategy]
 name = "csp"
-# Switched from covered_call 2026-04-17: equities portfolio is fractional
-# (max 19 shares per name), so covered_call could never write a call. CSP
-# sells OTM puts on the same ticker list — uses cash collateral, not shares.
+# Cash-secured puts on cheap liquid equities. Used for paper-mode
+# evaluation of the OCaml DX scoring + execution pipeline. The paper
+# account has fractional shares (max 19/name) so covered_call is
+# structurally impossible (need 100 shares). CSP uses cash collateral
+# scaled to fit available options BP.
 # Gates: IV rank >= 50, conviction >= 0.60, delta ~0.25, DTE 21-60.
 # Conviction comes from data/equities_scores_latest.json (written by
 # paper_equities rebalance).
