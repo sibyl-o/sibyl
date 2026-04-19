@@ -78,7 +78,8 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/supervisor/` | Autonomous paper trading oversight: Watcher (5-min scan, settlement replay, refit queue), Retrainer (subprocess train → validate → deploy), Analyst (daily Claude Haiku diagnosis + meta-learning), InterventionTracker |
 | `src/sibyl/agents/` | Trading validator, portfolio monitor, execution auditor |
 | `src/sibyl/integrations/` | Optional: MLflow, DuckDB analytics, Prefect workflows |
-| `src/sibyl/backtesting/` | MultiDomainBacktester (portfolio-level cross-domain backtesting, Kelly simulation, diversification ratio), WalkForwardLiveBacktester (production-code replay: same Strategy/Risk/Executor/PnL as live, PaperMarketClient with historical price injection) |
+| `src/sibyl/backtesting/` | MultiDomainBacktester (portfolio-level cross-domain backtesting, Kelly simulation, diversification ratio), WalkForwardLiveBacktester (production-code replay: same Strategy/Risk/Executor/PnL as live, PaperMarketClient with historical price injection), FestinaICBacktest (composite-level Rank IC backtest, per-run cohort metrics + IC IR aggregation, persists to festina_composite_stats) |
+| `src/sibyl/trading/festina/` | Festina operating-mode subpackage (ADR-002): ConvictionComposite + FestinaConfig (weighted source blender, decay, missing-source policy), FestinaSourcePerformanceTracker + autofit_weights (Bayesian-shrinkage IR-weighted refit with min-periods ramp), excess_forward_return + iter_observations (T+90d backfill with trading-day snap), ConvictionAllocator (long-only convex QP via SLSQP with sector caps + cardinality preprocessing + L1-smoothed turnover), plan_orders + OrderIntent (pure executor planner: verdict-aware EXIT/TRIM/HOLD diff, reduce-only sells, sells-before-buys, idempotency keys), FestinaRunRepository + FestinaShadowPortfolio + composite_stats/source_stats persistence, rank_correlation/average_ranks pure-Python stats. Closes signals→composite→gate→allocator→broker loop. |
 | `src/sibyl/db.py` | Shared PostgreSQL connection pool (SibylDatabase, ThreadedConnectionPool, retry logic, module-level singleton) |
 | `src/sibyl/cache.py` | TTLCache (monotonic-clock, lazy eviction) |
 | `src/sibyl/log_config.py` | Centralized structlog config, log_timing() context manager |
@@ -196,7 +197,7 @@ Dev: pytest, ruff, mypy
 
 ### Database Notes
 
-- PostgreSQL runs in Docker container `nfl-analytics-pg-1` on localhost:5544 (start with `sudo systemctl start docker`)
+- PostgreSQL runs in Docker (start with `sudo systemctl start docker`). Connection settings live in `.env` (`DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD`); the canonical port is **5433** as set in `.env`. `sibyl db status` shows the configured connection + current alembic revision; `sibyl db migrate` applies migrations to head.
 - `rosters_weekly` is the storage table; `rosters` is a VIEW aliasing `gsis_id` → `player_id`
 - nflfastR writes R `logical` → PostgreSQL `boolean` (not int) — UNION queries must match types
 - All R scripts use delete-season-then-insert pattern for idempotent loads
@@ -207,15 +208,15 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 713 Python source files + 39 R + 5 SQL + 5 Stan + 174 OCaml (lib+test) + 41 deploy units, ~227K LOC src, ~226K LOC tests
-- 15,732 unit + 292 integration tests, CI green
+- 739 Python source files + 39 R + 5 SQL + 5 Stan + 194 OCaml (lib+test) + 45 deploy units, ~234K LOC src, ~233K LOC tests
+- ~16,170 unit + 292 integration tests, CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - **Full codebase audit (2026-04-05 to 2026-04-10):** Claude+Gemini dual-model review of 152K LOC found 410 bugs (87 CRITICAL, 97 HIGH, 118 MEDIUM, 82 LOW). All 410 fixed across 46 commits. Audit findings in `data/audit_findings_*.md` (8 files).
 - Trained models: NFL v3 (418 features, 61.8% acc, 0.661 AUC), **Crypto v16b PRODUCTION (53 features, 84.49% acc, 0.934 AUC, PBO 0.863, regularized)**, Economics Bayesian v3 (15 features, 6000 draws, Rhat 1.004, ESS 1757), **Equities v7 PRODUCTION (97 features, Rank IC=0.139, IC IR=1.056, hit rate 89.9%, LightGBM LambdaRank, 252d horizon, 497 feature pool)**, **Equities v8c CANDIDATE (102 features, IC=0.112, IC IR=1.106, hit=89.2%, mono=0.90, PBO=0.0, FF5+Mom residualized target — deploy to soak)**, MLB v3 experimental, NHL v2 experimental, Weather v2 (bias-corrected GFS). All crypto v1-v15 deprecated, equities v1-v6 deprecated, Economics Bayesian v1/v2 deprecated.
 - Production hardening: PredictionQualityGate (wired), should_trade flag (fail-closed), DirichletStacker disabled, kill switch vol scaling + velocity trigger + config validation, settlement bus retry + lock contention fix, IPC staleness hardening, shadow mode, concentration limits, DataAccessor (equities point-in-time enforcement), scale factor caps in risk manager, group Kelly hard cap, circuit breakers at order gateway, heartbeat dead man's switch, model drift monitoring (Brier + accuracy), RBAC auth (fail-closed), webhook notifications (HTTPS-only), immutable audit trail (8 event types), daily reconciliation, async settlement, recession probability gating (Kelly halved >40%), regime-conditional covariance (state-weighted Σ), alpha orthogonalization (FF5+Mom factor neutralization), cost-aware rebalancing (Garleanu-Pedersen 2013)
-- Production infra: 41 systemd units (31 services + 10 timers), deploy hook, 3 bootstraps, RUNBOOK.md
-- Research registry: 407 items across 22 categories (341 implemented, 65 proposed, 1 superseded)
+- Production infra: 45 systemd units (33 services + 12 timers, incl. sibyl-festina-run + sibyl-festina-backfill), deploy hook, 3 bootstraps, RUNBOOK.md
+- Research registry: 408 items across 22 categories
 - Research scout: 35 configured sources in `configs/research_sources.toml`, 6 types (arxiv, reddit, web, github, hackernews, twitter), IDF-weighted dedup
 
 > Full session-by-session changelog: `docs/SESSION_LOG.md`

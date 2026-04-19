@@ -227,14 +227,12 @@ def ingest(
     )
 
 
-@app.command()
-def db(
-    action: str = typer.Argument(help="Action: init, status"),
-) -> None:
-    """Database management for NFL domain."""
-    from sibyl.cli.ingest_cli import db_impl
+# `sibyl db` is now a Typer sub-app — see src/sibyl/cli/db_cli.py.
+# Migrations + diagnostics + seed live there. The legacy NFL schema
+# helper is rehomed at `sibyl db nfl-init` for back-compat.
+from sibyl.cli.db_cli import db_app  # noqa: E402 — sub-app registration after `app` is defined
 
-    db_impl(action)
+app.add_typer(db_app, name="db")
 
 
 @app.command()

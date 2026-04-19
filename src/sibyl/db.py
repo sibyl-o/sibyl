@@ -103,6 +103,21 @@ class SibylDatabaseConfig:
             password=_get("DB_PASSWORD", ""),
         )
 
+    def to_url(self) -> str:
+        """Build a libpq-style postgresql:// URL.
+
+        Used by alembic env.py + the `sibyl db` CLI so alembic and the
+        application read the same connection from the same source.
+        Password is URL-encoded to handle special chars (@, /, ?).
+        """
+        from urllib.parse import quote_plus
+
+        if self.password:
+            auth = f"{self.user}:{quote_plus(self.password)}@"
+        else:
+            auth = f"{self.user}@"
+        return f"postgresql://{auth}{self.host}:{self.port}/{self.dbname}"
+
 
 class SibylDatabase:
     """Thread-safe PostgreSQL connection pool for Sibyl system tables."""

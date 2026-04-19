@@ -25,10 +25,43 @@ target_metadata = None
 
 
 def _get_url() -> str:
-    """Return the database URL, preferring the DATABASE_URL env var."""
-    return os.environ.get(
-        "DATABASE_URL",
-        config.get_main_option("sqlalchemy.url", "postgresql://sibyl:sibyl@localhost:5432/sibyl"),
+    """Return the database URL.
+
+    Resolution order (first match wins):
+      1. Explicit ``DATABASE_URL`` env var (highest priority — operator override)
+      2. ``SibylDatabaseConfig.from_env().to_url()`` — split DB_* vars,
+         same source the application reads from. This is what unifies
+         alembic and the app: if .env sets DB_PORT=5433, both alembic
+         and the app connect to 5433, full stop.
+      3. ``sqlalchemy.url`` in alembic.ini (last resort default).
+
+    Without unification, alembic could silently fall back to its default
+    (port 5432) while the app connected to .env's port, sending
+    migrations to a different DB than the one festina_runs writes to.
+    """
+    explicit = os.environ.get("DATABASE_URL")
+    if explicit:
+        return explicit
+
+    # Try the application's env-resolution path. Catch any import/config
+    # failure and fall through to the alembic.ini default — alembic
+    # commands shouldn't hard-fail just because Sibyl's package layout
+    # changes.
+    try:
+        from sibyl.db import SibylDatabaseConfig
+
+        cfg = SibylDatabaseConfig.from_env()
+        # `from_env` always succeeds with defaults; only return its URL
+        # if at least one DB_* var was explicitly set (otherwise we'd
+        # mask the alembic.ini default).
+        if any(os.environ.get(k) for k in ("DB_HOST", "DB_PORT", "DB_NAME", "DB_USER")):
+            return cfg.to_url()
+    except Exception:  # noqa: BLE001 — env discovery is best-effort
+        pass
+
+    return config.get_main_option(
+        "sqlalchemy.url",
+        "postgresql://sibyl:sibyl@localhost:5432/sibyl",
     )
 
 
