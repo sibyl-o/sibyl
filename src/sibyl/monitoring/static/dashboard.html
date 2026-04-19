@@ -170,6 +170,17 @@ tailwind.config = {
       </div>
     </section>
 
+    <!-- Festina (ADR-002) — weekly composite run, staleness, gate state -->
+    <section id="festina" class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg">
+      <div class="px-4 py-3 border-b border-gruvbox-bg2 flex items-center justify-between">
+        <h2 class="font-bold text-gruvbox-aqua">Festina (ADR-002 weekly cadence)</h2>
+        <span id="festina-freshness-badge" class="text-xs px-2 py-0.5 rounded bg-gruvbox-bg2 text-gruvbox-muted">—</span>
+      </div>
+      <div id="festina-content" class="p-4">
+        <div class="text-gruvbox-muted">Loading...</div>
+      </div>
+    </section>
+
     <!-- Risk Gates -->
     <section id="risk" class="bg-gruvbox-bg1 border border-gruvbox-bg2 rounded-lg">
       <div class="px-4 py-3 border-b border-gruvbox-bg2">
@@ -512,6 +523,79 @@ async function refreshRisk() {
   } catch(e) { document.getElementById('risk-content').innerHTML = '<div class="text-xs text-gruvbox-muted">Error loading risk</div>'; }
 }
 
+// Festina weekly cadence widget (ADR-002).
+// Shows: latest run_id + age, source count, sector exposure,
+// freshness probe state, override rate (30d). Color-coded freshness badge.
+async function refreshFestina() {
+  try {
+    const d = await (await fetch('/api/festina')).json();
+    const badge = document.getElementById('festina-freshness-badge');
+    const content = document.getElementById('festina-content');
+
+    if (!d.enabled) {
+      badge.textContent = 'disabled';
+      badge.className = 'text-xs px-2 py-0.5 rounded bg-gruvbox-bg2 text-gruvbox-muted';
+      content.innerHTML = `<div class="text-xs text-gruvbox-muted">${d.message || 'Festina not available'}</div>`;
+      return;
+    }
+    const latest = d.latest || {};
+    const staleness = d.staleness || {};
+    const isStale = staleness.is_stale === true;
+    const ageDays = staleness.age_days;
+
+    // Freshness badge.
+    if (isStale) {
+      badge.textContent = `STALE ${ageDays ? ageDays.toFixed(1) + 'd' : ''}`;
+      badge.className = 'text-xs px-2 py-0.5 rounded bg-gruvbox-red/20 text-gruvbox-red font-bold';
+    } else if (ageDays !== undefined && ageDays !== null) {
+      const label = ageDays < 1 ? `${(ageDays * 24).toFixed(1)}h ago` : `${ageDays.toFixed(1)}d ago`;
+      badge.textContent = label;
+      badge.className = 'text-xs px-2 py-0.5 rounded bg-gruvbox-green/20 text-gruvbox-green font-bold';
+    } else {
+      badge.textContent = '—';
+      badge.className = 'text-xs px-2 py-0.5 rounded bg-gruvbox-bg2 text-gruvbox-muted';
+    }
+
+    const hasRun = latest.run_id !== undefined && latest.run_id !== null;
+    if (!hasRun) {
+      content.innerHTML = `<div class="text-xs text-gruvbox-muted">${staleness.message || 'No runs yet'}</div>`;
+      return;
+    }
+
+    const runAt = latest.run_at ? new Date(latest.run_at).toLocaleString() : '?';
+    const overrideRate = d.override_rate_30d !== undefined ? (d.override_rate_30d * 100).toFixed(1) + '%' : '—';
+    const hasOverride = latest.has_override ? '<span class="text-gruvbox-yellow">YES</span>' : '<span class="text-gruvbox-dim">none</span>';
+
+    content.innerHTML = `
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+        <div>
+          <div class="text-gruvbox-muted">Latest run</div>
+          <div class="text-gruvbox-fg font-mono">#${latest.run_id}</div>
+          <div class="text-gruvbox-dim text-[10px]">${runAt}</div>
+        </div>
+        <div>
+          <div class="text-gruvbox-muted">Sources × Tickers</div>
+          <div class="text-gruvbox-fg">${latest.n_sources || 0} × ${latest.n_tickers || 0}</div>
+          <div class="text-gruvbox-dim text-[10px]">config ${(latest.config_hash||'').slice(0,8)}</div>
+        </div>
+        <div>
+          <div class="text-gruvbox-muted">Operator override</div>
+          <div>${hasOverride} ${latest.override_count ? `(${latest.override_count})` : ''}</div>
+          <div class="text-gruvbox-dim text-[10px]">30d rate: ${overrideRate}</div>
+        </div>
+        <div>
+          <div class="text-gruvbox-muted">Freshness probe</div>
+          <div class="${isStale ? 'text-gruvbox-red' : 'text-gruvbox-green'}">${staleness.message || '—'}</div>
+          ${staleness.probe_error ? '<div class="text-gruvbox-red text-[10px]">probe error</div>' : ''}
+        </div>
+      </div>
+      ${latest.notes ? `<div class="mt-3 text-[11px] text-gruvbox-dim border-t border-gruvbox-bg2 pt-2">notes: ${latest.notes}</div>` : ''}
+    `;
+  } catch(e) {
+    document.getElementById('festina-content').innerHTML = `<div class="text-xs text-gruvbox-red">Error: ${e.message}</div>`;
+  }
+}
+
 // Render models
 async function refreshModels() {
   try {
@@ -571,6 +655,7 @@ refreshModelPerf();
 refreshOpsStatus();
 refreshFreshness();
 refreshRisk();
+refreshFestina();
 refreshModels();
 refreshIPC();
 refreshTrades();
@@ -582,6 +667,7 @@ setInterval(loadEquityCurve, 120000);
 setInterval(refreshOpsStatus, 60000);
 setInterval(refreshFreshness, 60000);
 setInterval(refreshRisk, 30000);
+setInterval(refreshFestina, 60000);
 setInterval(refreshModels, 120000);
 setInterval(refreshIPC, 30000);
 setInterval(refreshTrades, 30000);

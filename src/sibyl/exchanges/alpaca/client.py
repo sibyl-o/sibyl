@@ -320,6 +320,16 @@ class AlpacaClient(MarketClient):
                 result: dict = response.json()
                 return result
 
+            # HTTP 207 Multi-Status: returned by Alpaca's DELETE /v2/orders
+            # (bulk cancel). Each item in the response body has its own
+            # status. Treat as success at the HTTP layer; the caller can
+            # inspect the body if it needs per-order outcomes.
+            if response.status_code == 207:
+                if not response.content:
+                    return {"results": []}
+                body = response.json()
+                return {"results": body} if isinstance(body, list) else body
+
             raise MarketError(f"Unexpected status {response.status_code}: {response.text}")
 
         raise MarketError("Exhausted retries")
@@ -377,25 +387,57 @@ class AlpacaClient(MarketClient):
     async def cancel_order(self, order_id: str) -> Order:
         """Cancel an open order on Alpaca.
 
-        Returns updated order with CANCELLED status.
-        Uses by_client_order_id endpoint since order_id is Sibyl's client ID.
-        """
-        await self._request(
-            "DELETE",
-            "/v2/orders:by_client_order_id",
-            params={"client_order_id": order_id},
-        )
+        Accepts either the Alpaca exchange order ID (UUID returned by
+        place_order as `exchange_order_id`) or a Sibyl client_order_id.
+        Tries exchange-ID path first (DELETE /v2/orders/{id}), falls
+        back to by_client_order_id if that 404s.
 
-        # Fetch the updated order state
+        Returns updated order with CANCELLED status.
+        """
+        # Primary path: Alpaca's canonical DELETE /v2/orders/{order_id}
+        # where {order_id} is their UUID. This is what place_order returns
+        # via `exchange_order_id` and is the authoritative identifier.
+        try:
+            await self._request("DELETE", f"/v2/orders/{order_id}")
+        except ContractNotFoundError:
+            # Fallback: caller passed a client_order_id. Translate via
+            # the by_client_order_id endpoint. (GET first to find the
+            # exchange id, then DELETE the canonical path.)
+            data = await self._request(
+                "GET",
+                "/v2/orders:by_client_order_id",
+                params={"client_order_id": order_id},
+            )
+            exchange_id = data.get("id") if isinstance(data, dict) else None
+            if exchange_id:
+                await self._request("DELETE", f"/v2/orders/{exchange_id}")
+                order_id = exchange_id
+
         return await self.get_order(order_id)
 
     async def get_order(self, order_id: str) -> Order:
-        """Get current state of an order by Sibyl order ID (client_order_id)."""
-        data = await self._request(
-            "GET",
-            "/v2/orders:by_client_order_id",
-            params={"client_order_id": order_id},
+        """Get current state of an order.
+
+        Accepts either the Alpaca exchange order UUID or a Sibyl
+        client_order_id. UUIDs are 36 chars with hyphens at positions
+        8/13/18/23 — that shape is the primary path; anything else
+        falls back to the by_client_order_id query.
+        """
+        is_uuid = (
+            len(order_id) == 36
+            and order_id[8] == "-"
+            and order_id[13] == "-"
+            and order_id[18] == "-"
+            and order_id[23] == "-"
         )
+        if is_uuid:
+            data = await self._request("GET", f"/v2/orders/{order_id}")
+        else:
+            data = await self._request(
+                "GET",
+                "/v2/orders:by_client_order_id",
+                params={"client_order_id": order_id},
+            )
         alpaca_order = AlpacaOrder.from_api(data)
 
         side = _alpaca_to_side(alpaca_order.side)
