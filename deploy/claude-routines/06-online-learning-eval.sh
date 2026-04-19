@@ -52,29 +52,29 @@ try:
         with c.cursor() as cur:
             # Source-level IC stats (from autofit-backfill snapshots)
             cur.execute(\"\"\"
-                SELECT source, n_periods, mean_ic, ic_ir, hit_rate, last_updated
+                SELECT source, n_observations, n_periods, mean_ic, std_ic, ic_ir, refit_at
                 FROM festina_source_stats
-                ORDER BY last_updated DESC
+                ORDER BY refit_at DESC NULLS LAST
             \"\"\")
             print('Source IC stats:')
             for row in cur.fetchall():
-                src, n, ic, ir, hr, ts = row
+                src, n_obs, n_per, ic, sd, ir, ts = row
                 ic = ic if ic is not None else 0.0
                 ir = ir if ir is not None else 0.0
-                hr = (hr or 0) * 100
-                print(f'  {src:<22s}: n={n:3d} mean_ic={ic:+.4f} ic_ir={ir:+.3f} hit={hr:5.1f}%')
+                print(f'  {src:<22s}: n_obs={n_obs:4d} n_per={n_per:3d} mean_ic={ic:+.4f} ic_ir={ir:+.3f}')
             cur.execute(\"\"\"
-                SELECT run_id, run_at, rank_ic, ic_ir, n_tickers
+                SELECT run_id, run_at, rank_ic, hit_rate, n_tickers, mean_excess
                 FROM festina_composite_stats
                 ORDER BY run_at DESC LIMIT 5
             \"\"\")
             print()
             print('Recent composite IC (last 5 runs):')
             for row in cur.fetchall():
-                rid, ts, ic, ir, n = row
+                rid, ts, ic, hr, n, mex = row
                 ic = ic if ic is not None else 0.0
-                ir = ir if ir is not None else 0.0
-                print(f'  run_id={rid:<5d} {ts}  rank_ic={ic:+.4f} ic_ir={ir:+.3f} n={n}')
+                hr = (hr or 0) * 100
+                mex = (mex or 0) * 100
+                print(f'  run_id={rid:<5d} {ts}  rank_ic={ic:+.4f} hit={hr:5.1f}% n={n} excess={mex:+.2f}%')
 except Exception as e:
     print(f'  PG probe failed: {type(e).__name__}: {e}')
 " 2>&1
