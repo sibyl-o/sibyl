@@ -1,0 +1,57 @@
+# Sibyl-DX paper trading — post-reset configuration ($100k account).
+#
+# Activated AFTER the operator does the Alpaca paper reset
+# (https://app.alpaca.markets/paper/dashboard/overview → Reset Account).
+# Pre-reset the account had only $4,337 options BP — too small for any
+# mega-cap CSP. Post-reset the account is back to $100k cash + $200k
+# trading BP, which lets sibyl-dx fire its full strategy library.
+#
+# To activate after reset:
+#   ssh gmk
+#   cp /home/sibyl/sibyl/configs/paper_alpaca_dx_full.toml \
+#      /home/sibyl/sibyl/configs/paper_alpaca_delta_hedge.toml
+#   systemctl --user restart sibyl-dx-paper
+#
+# Or have me do it from this session — just confirm reset is done.
+
+[exchange]
+exchange = "alpaca"
+paper_mode = true
+
+[general]
+mode = "paper"
+checkpoint_path = "data/dx_paper_alpaca_checkpoint.json"
+ipc_dir = "/tmp/sibyl-dx"
+# Post-reset universe: mega-caps + a couple liquid mid-caps for diverse
+# strategies. SPY/QQQ for index vol arb, AAPL/MSFT/NVDA for single-name
+# CSP+CC, HOOD/SOFI for higher-IV experimentation, F/T for cheap CSPs
+# that fit alongside.
+instruments = [
+    "SPY", "QQQ", "IWM",                        # index ETFs (vol arb, iron condors)
+    "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN",   # mega-cap CSP/CC
+    "META", "TSLA", "AMD",                      # vol-rich names
+    "HOOD", "SOFI", "PLTR",                     # high-IV experimentation
+    "F", "T", "BAC", "INTC",                    # cheap CSP wedge
+]
+
+[strategy]
+name = "csp"
+# Post-reset baseline: same CSP strategy as before. With $200k BP we
+# can write 5-10 contracts per cycle across the universe instead of
+# being unable to write any. Once stable, operator can switch to:
+#   name = "vol_arb"        # dispersion / IV-rank rotation
+#   name = "iron_condor"    # premium harvesting
+#   name = "delta_hedge"    # underlying overlay (covered calls if shares acquired)
+# Gates: IV rank >= 50, conviction >= 0.60, delta ~0.25, DTE 21-60.
+
+[risk]
+initial_balance_cents = 10000000  # $100k post-reset
+max_abs_delta = 0.50
+max_abs_gamma = 0.10
+max_abs_vega = 500.0
+max_concentration = 15.0
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.10
+max_consecutive_errors = 10
+max_position_pct = 10.0
+max_exposure_pct = 50.0
