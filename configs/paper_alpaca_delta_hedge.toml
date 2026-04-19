@@ -1,9 +1,18 @@
-# Sibyl-DX — OCaml paper trading via Alpaca (US equity options)
-# Delta hedge strategy over equity positions with IPC market data feed.
+# Sibyl-DX paper trading — post-reset configuration ($100k account).
 #
-# Covered call strategy: sells OTM calls on held equity positions.
-# Reads portfolio shares from IPC (options_market_data.json) and
-# evaluates IV rank, conviction, premium to decide overlay candidates.
+# Activated AFTER the operator does the Alpaca paper reset
+# (https://app.alpaca.markets/paper/dashboard/overview → Reset Account).
+# Pre-reset the account had only $4,337 options BP — too small for any
+# mega-cap CSP. Post-reset the account is back to $100k cash + $200k
+# trading BP, which lets sibyl-dx fire its full strategy library.
+#
+# To activate after reset:
+#   ssh gmk
+#   cp /home/sibyl/sibyl/configs/paper_alpaca_dx_full.toml \
+#      /home/sibyl/sibyl/configs/paper_alpaca_delta_hedge.toml
+#   systemctl --user restart sibyl-dx-paper
+#
+# Or have me do it from this session — just confirm reset is done.
 
 [exchange]
 exchange = "alpaca"
@@ -13,37 +22,27 @@ paper_mode = true
 mode = "paper"
 checkpoint_path = "data/dx_paper_alpaca_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
-# Cheap-ticker universe (all < $40/share) sized for the paper account's
-# $4,337 options_buying_power. The prior mega-cap list (SPY/AAPL/NVDA/
-# GOOGL/AMZN/META/TSLA) required $15k+ per CSP — every cycle 403'd with
-# "insufficient options buying power" and the service thrashed 1540
-# errors/24h. Switching to names where a ~10% OTM put fits in the
-# available BP lets the engine actually place + evaluate trades.
-# ADR-002 remains in force for LIVE — this list is explicitly for
-# paper-mode evaluation of the OCaml DX engine.
-instruments = ["F", "SOFI", "T", "KHC", "PFE", "WBD", "CCL", "KMI"]
+# Post-reset universe: mega-caps + a couple liquid mid-caps for diverse
+# strategies. SPY/QQQ for index vol arb, AAPL/MSFT/NVDA for single-name
+# CSP+CC, HOOD/SOFI for higher-IV experimentation, F/T for cheap CSPs
+# that fit alongside.
+instruments = ["SPY", "QQQ", "IWM", "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "AMD", "HOOD", "SOFI", "PLTR", "F", "T", "BAC", "INTC"]
 
 [strategy]
 name = "csp"
-# Cash-secured puts on cheap liquid equities. Used for paper-mode
-# evaluation of the OCaml DX scoring + execution pipeline. The paper
-# account has fractional shares (max 19/name) so covered_call is
-# structurally impossible (need 100 shares). CSP uses cash collateral
-# scaled to fit available options BP.
+# Post-reset baseline: same CSP strategy as before. With $200k BP we
+# can write 5-10 contracts per cycle across the universe instead of
+# being unable to write any. Once stable, operator can switch to:
+#   name = "vol_arb"        # dispersion / IV-rank rotation
+#   name = "iron_condor"    # premium harvesting
+#   name = "delta_hedge"    # underlying overlay (covered calls if shares acquired)
 # Gates: IV rank >= 50, conviction >= 0.60, delta ~0.25, DTE 21-60.
-# Conviction comes from data/equities_scores_latest.json (written by
-# paper_equities rebalance).
 
 [risk]
-initial_balance_cents = 500000
+initial_balance_cents = 10000000  # $100k post-reset
 max_abs_delta = 0.50
 max_abs_gamma = 0.10
 max_abs_vega = 500.0
-# Post-multiplier-fix (2026-04-17):
-# Notional for options is underlying exposure (price × qty × 100), not cash-
-# at-risk. Cash-at-risk is bounded separately by margin_gate. Limits raised
-# to accommodate covered-options workflows where 1 contract = $50k underlying
-# exposure on SPY (previously under-reported 100× as $500).
 max_concentration = 15.0
 max_daily_loss_pct = 0.05
 max_drawdown_pct = 0.10
