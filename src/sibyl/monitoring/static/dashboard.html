@@ -451,9 +451,15 @@ async function refreshModelPerf() {
 async function refreshOpsStatus() {
   try {
     const opt = await (await fetch('/api/options/status')).json();
+    const svcActive = opt.service_active === 'active'
+      ? '<span class="text-gruvbox-green">● active</span>'
+      : `<span class="text-gruvbox-red">● ${opt.service_active||'unknown'}</span>`;
+    const modeColor = opt.proxy_mode === 'live' ? 'text-gruvbox-green'
+      : opt.proxy_mode === 'dry-run' ? 'text-gruvbox-yellow' : 'text-gruvbox-dim';
     document.getElementById('options-status').innerHTML = `
       <div class="text-xs space-y-1">
-        <div><span class="text-gruvbox-dim">Mode:</span> <b class="text-gruvbox-yellow">${opt.proxy_mode||'unknown'}</b></div>
+        <div><span class="text-gruvbox-dim">Service:</span> ${svcActive}</div>
+        <div><span class="text-gruvbox-dim">Mode:</span> <b class="${modeColor}">${opt.proxy_mode||'unknown'}</b></div>
         <div><span class="text-gruvbox-dim">Total Orders:</span> <b>${opt.total_orders||0}</b></div>
         <div><span class="text-gruvbox-dim">Pending:</span> <b>${opt.pending_orders||0}</b></div>
         <div><span class="text-gruvbox-dim">Data Age:</span> <b>${opt.options_data_age_s!=null ? Math.round(opt.options_data_age_s)+'s' : 'no data'}</b></div>
