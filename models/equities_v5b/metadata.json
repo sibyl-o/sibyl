@@ -1,0 +1,51 @@
+{
+  "domain": "equities",
+  "mode": "cross_sectional",
+  "target": "cross_sectional_rank_252d",
+  "n_features": 97,
+  "n_features_original": 449,
+  "n_features_pruned": 352,
+  "target_horizon_days": 252,
+  "sample_frequency_days": 5,
+  "sector_neutral": true,
+  "vol_adjust": true,
+  "nan_threshold": 0.5,
+  "model_type": "lambdarank",
+  "train_years": 2,
+  "val_years": 1,
+  "test_months": 12,
+  "xgb_params": {
+    "max_depth": 6,
+    "learning_rate": 0.05,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "reg_alpha": 0.1,
+    "reg_lambda": 1.5
+  },
+  "n_estimators": 500,
+  "use_boruta": true,
+  "metrics": {
+    "rank_ic": 0.139116,
+    "rank_ic_std": 0.131751,
+    "rank_ic_ir": 1.0559,
+    "ndcg": 0.9085823005855499,
+    "n_periods": 148,
+    "hit_rate": 0.8986,
+    "long_short_return": 0.153403,
+    "long_return": 0.586938,
+    "short_return": 0.433535,
+    "monotonicity": 0.7,
+    "n_test": 17070,
+    "rmse": 2.441033
+  },
+  "regime_weight_alpha": 0.0,
+  "training_time_seconds": 612.5,
+  "trained_at": "2026-04-11T20:40:49.814457+00:00",
+  "boruta": {
+    "n_confirmed": 97,
+    "n_rejected": 67,
+    "n_tentative": 2,
+    "shadow_threshold": 2.136179477929545e-05,
+    "n_iterations": 20
+  }
+}
