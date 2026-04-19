@@ -97,8 +97,13 @@ class OptionsDataWriter:
             prices = store.load_prices(ticker)
             if not prices.empty:
                 spot_cents = int(float(prices.iloc[-1].get("close", 0)) * 100)
-        except Exception:
-            pass
+        except Exception as _exc:
+            # Production options pipeline — silent fallbacks here used to
+            # mask UW outages, leading the OCaml CSP strategy to think IV
+            # was 0 (won't trade) or gex_sign was 0 (no skew). Log at DEBUG
+            # so the failure is visible in `journalctl -p debug` without
+            # spamming INFO-level operator alerts.
+            logger.debug("UW/parquet lookup failed: %s", _exc)
 
         # UW Volatility
         iv_30d, rv_30d, iv_rank, iv_rv_spread = 0.30, 0.22, 0.0, 0.0
@@ -110,8 +115,13 @@ class OptionsDataWriter:
                 rv_30d = _get(latest, "uw_rv_current", 0.22)
                 iv_rank = _get(latest, "uw_iv_rank", 0.0)
                 iv_rv_spread = _get(latest, "uw_iv_rv_spread", 0.0)
-        except Exception:
-            pass
+        except Exception as _exc:
+            # Production options pipeline — silent fallbacks here used to
+            # mask UW outages, leading the OCaml CSP strategy to think IV
+            # was 0 (won't trade) or gex_sign was 0 (no skew). Log at DEBUG
+            # so the failure is visible in `journalctl -p debug` without
+            # spamming INFO-level operator alerts.
+            logger.debug("UW/parquet lookup failed: %s", _exc)
 
         # UW Greeks/GEX
         gex_sign, gex_zscore = 0, 0.0
@@ -121,8 +131,13 @@ class OptionsDataWriter:
                 latest = greeks.iloc[-1]
                 gex_sign = int(_get(latest, "uw_gex_sign", 0))
                 gex_zscore = _get(latest, "uw_gex_zscore", 0.0)
-        except Exception:
-            pass
+        except Exception as _exc:
+            # Production options pipeline — silent fallbacks here used to
+            # mask UW outages, leading the OCaml CSP strategy to think IV
+            # was 0 (won't trade) or gex_sign was 0 (no skew). Log at DEBUG
+            # so the failure is visible in `journalctl -p debug` without
+            # spamming INFO-level operator alerts.
+            logger.debug("UW/parquet lookup failed: %s", _exc)
 
         # UW Max Pain
         max_pain_cents = 0
@@ -134,8 +149,13 @@ class OptionsDataWriter:
                     dist = _get(df.iloc[-1], "uw_max_pain_distance", 0.0)
                     if spot_cents > 0 and dist != 0:
                         max_pain_cents = int(spot_cents * (1 - dist))
-        except Exception:
-            pass
+        except Exception as _exc:
+            # Production options pipeline — silent fallbacks here used to
+            # mask UW outages, leading the OCaml CSP strategy to think IV
+            # was 0 (won't trade) or gex_sign was 0 (no skew). Log at DEBUG
+            # so the failure is visible in `journalctl -p debug` without
+            # spamming INFO-level operator alerts.
+            logger.debug("UW/parquet lookup failed: %s", _exc)
 
         # UW Shorts
         si_float_pct, squeeze_score = 0.0, 0.0
@@ -145,8 +165,13 @@ class OptionsDataWriter:
                 latest = shorts.iloc[-1]
                 si_float_pct = _get(latest, "uw_si_float_pct", 0.0)
                 squeeze_score = _get(latest, "uw_squeeze_score", 0.0)
-        except Exception:
-            pass
+        except Exception as _exc:
+            # Production options pipeline — silent fallbacks here used to
+            # mask UW outages, leading the OCaml CSP strategy to think IV
+            # was 0 (won't trade) or gex_sign was 0 (no skew). Log at DEBUG
+            # so the failure is visible in `journalctl -p debug` without
+            # spamming INFO-level operator alerts.
+            logger.debug("UW/parquet lookup failed: %s", _exc)
 
         # UW Options Volume
         pc_ratio = 1.0
@@ -156,8 +181,13 @@ class OptionsDataWriter:
                 df = pd.read_parquet(ov_path)
                 if not df.empty:
                     pc_ratio = _get(df.iloc[-1], "uw_pc_ratio", 1.0)
-        except Exception:
-            pass
+        except Exception as _exc:
+            # Production options pipeline — silent fallbacks here used to
+            # mask UW outages, leading the OCaml CSP strategy to think IV
+            # was 0 (won't trade) or gex_sign was 0 (no skew). Log at DEBUG
+            # so the failure is visible in `journalctl -p debug` without
+            # spamming INFO-level operator alerts.
+            logger.debug("UW/parquet lookup failed: %s", _exc)
 
         # UW Institutional Ownership
         inst_net_buying = 0.0
@@ -167,8 +197,13 @@ class OptionsDataWriter:
                 df = pd.read_parquet(io_path)
                 if not df.empty:
                     inst_net_buying = _get(df.iloc[-1], "uw_inst_net_buying", 0.0)
-        except Exception:
-            pass
+        except Exception as _exc:
+            # Production options pipeline — silent fallbacks here used to
+            # mask UW outages, leading the OCaml CSP strategy to think IV
+            # was 0 (won't trade) or gex_sign was 0 (no skew). Log at DEBUG
+            # so the failure is visible in `journalctl -p debug` without
+            # spamming INFO-level operator alerts.
+            logger.debug("UW/parquet lookup failed: %s", _exc)
 
         # UW Insider
         insider_conviction = 0.0
@@ -176,8 +211,13 @@ class OptionsDataWriter:
             insider = store.load_uw_insider(ticker)
             if not insider.empty:
                 insider_conviction = _get(insider.iloc[-1], "uw_insider_conviction", 0.0)
-        except Exception:
-            pass
+        except Exception as _exc:
+            # Production options pipeline — silent fallbacks here used to
+            # mask UW outages, leading the OCaml CSP strategy to think IV
+            # was 0 (won't trade) or gex_sign was 0 (no skew). Log at DEBUG
+            # so the failure is visible in `journalctl -p debug` without
+            # spamming INFO-level operator alerts.
+            logger.debug("UW/parquet lookup failed: %s", _exc)
 
         # UW Analysts
         analyst_consensus = 0.0
@@ -187,8 +227,13 @@ class OptionsDataWriter:
                 df = pd.read_parquet(an_path)
                 if not df.empty:
                     analyst_consensus = _get(df.iloc[-1], "uw_analyst_consensus", 0.0)
-        except Exception:
-            pass
+        except Exception as _exc:
+            # Production options pipeline — silent fallbacks here used to
+            # mask UW outages, leading the OCaml CSP strategy to think IV
+            # was 0 (won't trade) or gex_sign was 0 (no skew). Log at DEBUG
+            # so the failure is visible in `journalctl -p debug` without
+            # spamming INFO-level operator alerts.
+            logger.debug("UW/parquet lookup failed: %s", _exc)
 
         # UW Seasonality
         seasonal_return = 0.0
@@ -198,8 +243,13 @@ class OptionsDataWriter:
                 df = pd.read_parquet(se_path)
                 if not df.empty:
                     seasonal_return = _get(df.iloc[-1], "uw_seasonal_return", 0.0)
-        except Exception:
-            pass
+        except Exception as _exc:
+            # Production options pipeline — silent fallbacks here used to
+            # mask UW outages, leading the OCaml CSP strategy to think IV
+            # was 0 (won't trade) or gex_sign was 0 (no skew). Log at DEBUG
+            # so the failure is visible in `journalctl -p debug` without
+            # spamming INFO-level operator alerts.
+            logger.debug("UW/parquet lookup failed: %s", _exc)
 
         # FMP DCF upside
         dcf_upside = 0.0
@@ -209,8 +259,13 @@ class OptionsDataWriter:
                 df = pd.read_parquet(fv_path)
                 if not df.empty:
                     dcf_upside = _get(df.iloc[-1], "fmp_dcf_upside", 0.0)
-        except Exception:
-            pass
+        except Exception as _exc:
+            # Production options pipeline — silent fallbacks here used to
+            # mask UW outages, leading the OCaml CSP strategy to think IV
+            # was 0 (won't trade) or gex_sign was 0 (no skew). Log at DEBUG
+            # so the failure is visible in `journalctl -p debug` without
+            # spamming INFO-level operator alerts.
+            logger.debug("UW/parquet lookup failed: %s", _exc)
 
         # Model conviction — read from latest scores file written by
         # paper_equities.score_universe(). Falls back to neutral 0.5 only
@@ -258,8 +313,13 @@ class OptionsDataWriter:
                 pos = state.get("positions", {}).get(ticker.upper(), {})
                 qty_str = pos.get("qty", "0")
                 shares_held = int(float(qty_str))
-        except Exception:
-            pass
+        except Exception as _exc:
+            # Production options pipeline — silent fallbacks here used to
+            # mask UW outages, leading the OCaml CSP strategy to think IV
+            # was 0 (won't trade) or gex_sign was 0 (no skew). Log at DEBUG
+            # so the failure is visible in `journalctl -p debug` without
+            # spamming INFO-level operator alerts.
+            logger.debug("UW/parquet lookup failed: %s", _exc)
 
         return OptionsMarketData(
             ticker=ticker.upper(),

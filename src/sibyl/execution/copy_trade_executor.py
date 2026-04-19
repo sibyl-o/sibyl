@@ -838,6 +838,44 @@ class CopyTradeExecutor:
             except Exception as e:
                 logger.debug("Cross-exchange check failed: %s", e)
 
+        # Risk pipeline runs in BOTH dry_run (paper) and live mode — paper books
+        # without risk checks accumulate phantom positions that don't reflect
+        # what live would actually trade, defeating the point of paper testing.
+        # This was a known bypass: pre-2026-04-19 the dry_run branch sat above
+        # the risk_check_fn block so paper trades skipped all 6 layers.
+        if self._risk_check_fn is not None:
+            try:
+                ok, reason = self._risk_check_fn(
+                    {
+                        "contract_id": signal.token_id,
+                        "side": signal.side,
+                        "price_cents": entry_price,
+                        "quantity": quantity,
+                        "model_prob": m_prob_for_tracking,
+                        "strategy": "copy_trader",
+                        "domain": domain,
+                        "execution_exchange": fill_info.get("execution_exchange"),
+                    }
+                )
+                if not ok:
+                    logger.warning(
+                        "Copy trade BLOCKED by risk pipeline (%s): %s %d %s @%dc%s",
+                        reason,
+                        signal.side,
+                        quantity,
+                        signal.token_id[:10],
+                        entry_price,
+                        " [DRY RUN]" if self.config.dry_run else "",
+                    )
+                    self._orders_blocked = getattr(self, "_orders_blocked", 0) + 1
+                    return None
+            except Exception as e:
+                logger.error(
+                    "Risk check raised %s — refusing order: %s",
+                    type(e).__name__, e,
+                )
+                return None
+
         if self.config.dry_run:
             # Enforce max_position_per_market even in dry-run mode so
             # simulated positions stay realistic and don't exceed limits.
@@ -872,7 +910,8 @@ class CopyTradeExecutor:
             self._record_copy_trade(signal, quantity, entry_price)
             return fill_info
 
-        # Live execution
+        # Live execution (risk pipeline already ran above for both dry_run
+        # and live paths — this branch only handles the actual order placement).
         client = self._poly_client
         if fill_info.get("execution_exchange") == "kalshi" and self._kalshi_client is not None:
             client = self._kalshi_client
@@ -883,46 +922,6 @@ class CopyTradeExecutor:
                 fill_info.get("execution_exchange"),
             )
             return None
-
-        # Full risk pipeline check — Layers 2-6 (KillSwitch already enforced
-        # at the top of execute_signal). Pre-2026-04-19 the copy executor
-        # bypassed PositionLimits/LiquidityGate/FeatureHealth/CVaRGate/DriftGate
-        # entirely; architecture audit flagged this as the largest drift.
-        # Caller injects risk_check_fn — typically wraps the per-process
-        # RiskManager.check_signal() against a synthesized Signal-shaped dict.
-        if self._risk_check_fn is not None:
-            try:
-                ok, reason = self._risk_check_fn(
-                    {
-                        "contract_id": signal.token_id,
-                        "side": signal.side,
-                        "price_cents": entry_price,
-                        "quantity": quantity,
-                        "model_prob": m_prob_for_tracking,
-                        "strategy": "copy_trader",
-                        "domain": domain,
-                        "execution_exchange": fill_info.get("execution_exchange"),
-                    }
-                )
-                if not ok:
-                    logger.warning(
-                        "Copy trade BLOCKED by risk pipeline (%s): %s %d %s @%dc",
-                        reason,
-                        signal.side,
-                        quantity,
-                        signal.token_id[:10],
-                        entry_price,
-                    )
-                    self._orders_blocked = getattr(self, "_orders_blocked", 0) + 1
-                    return None
-            except Exception as e:
-                # Risk check itself failed — fail closed (don't trade) and log loudly.
-                logger.error(
-                    "Risk check raised %s — refusing to place order: %s",
-                    type(e).__name__,
-                    e,
-                )
-                return None
 
         try:
             from sibyl.markets.base import Order, Side

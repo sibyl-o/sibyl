@@ -140,12 +140,13 @@ class LogQueryEngine:
         the given trace_id.
 
         Args:
-            trace_id: The 12-char hex trace identifier.
+            trace_id: The 12-char hex trace identifier. User-supplied via
+                the dashboard /api/logs/trace endpoint, so SQL injection
+                exposure — parameterized via DuckDB ? placeholders.
 
         Returns:
             DataFrame ordered by timestamp.
         """
-        escaped = _escape(trace_id)
         sql = f"""
             SELECT
                 timestamp,
@@ -160,11 +161,11 @@ class LogQueryEngine:
                 json_extract_string(data, '$.trace_id') AS trace_id,
                 CAST(json_extract(data, '$.cycle') AS INTEGER) AS cycle
             FROM {self._base_query()}
-            WHERE json_extract_string(data, '$.trace_id') = '{escaped}'
-               OR json_extract_string(data, '$.metadata.trace_id') = '{escaped}'
+            WHERE json_extract_string(data, '$.trace_id') = ?
+               OR json_extract_string(data, '$.metadata.trace_id') = ?
             ORDER BY timestamp ASC
         """
-        return self._exec(sql)
+        return self._exec(sql, params=[trace_id, trace_id])
 
     def latency_stats(self, *, since: str = "") -> pd.DataFrame:
         """Compute signal-to-fill latency statistics.
@@ -285,17 +286,31 @@ class LogQueryEngine:
         """
         return self._exec(sql)
 
-    def _exec(self, sql: str) -> pd.DataFrame:
-        """Execute SQL and return DataFrame."""
+    def _exec(self, sql: str, params: list | tuple | None = None) -> pd.DataFrame:
+        """Execute SQL and return DataFrame.
+
+        Pass `params` for any value that originates from user input — DuckDB
+        accepts ``?`` placeholders. Avoid f-string interpolation for those —
+        the prior `_escape` helper only handled single quotes, not the full
+        DuckDB literal syntax (backslashes, comments, etc.).
+        """
         try:
-            return self._conn.execute(sql).fetchdf()
+            if params is None:
+                return self._conn.execute(sql).fetchdf()
+            return self._conn.execute(sql, params).fetchdf()
         except duckdb.IOException:
             # No matching files
             return pd.DataFrame()
 
 
 def _escape(value: str) -> str:
-    """Escape single quotes for SQL injection prevention."""
+    """Escape single quotes for SQL injection prevention.
+
+    DEPRECATED — only safe for known-clean inputs (date strings, fixed
+    enums). User input must use parameterized ? placeholders via
+    `_exec(sql, params=[...])` instead. The single-quote-only escape
+    misses backslash/comment evasions on DuckDB.
+    """
     return value.replace("'", "''")
 
 
