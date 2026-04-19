@@ -338,109 +338,114 @@ class EquityIngestion:
         counts: dict[str, int] = {}
 
         if source == "all":
-            # M7: Sequential by API to avoid cross-API rate conflicts.
-            # Order: Alpaca/Polygon → FMP → EDGAR → FRED
-            # Full ingestion takes ~60-70 minutes for 445 tickers due to
-            # API rate limits (~12.5s/ticker for prices, ~0.08s/ticker FMP).
+            # 6 lanes by upstream host. Each lane keeps its internal serial
+            # pacing (sleep budget) to respect the upstream's rate limit; lanes
+            # run concurrently because they hit independent hosts. The slowest
+            # lane (UW: ~74 min serial) now overlaps with FMP (~60 min serial)
+            # and EDGAR (~25 min) — total wall-clock dominated by max(lane).
+            #
+            # Pre-2026-04-19 this was 40 stages strictly sequential and took
+            # ~90 min, which timed out at the 7200s systemd limit. Lane-bucketed
+            # version targets ~25-35 min wall-clock.
             import time as _time
 
             _t0 = _time.monotonic()
-            _step = 0
-            _total_steps = 40
+            _completed: list[str] = []
+            _completed_lock = asyncio.Lock()
 
-            def _log_progress(name: str) -> None:
-                nonlocal _step
-                _step += 1
-                elapsed = _time.monotonic() - _t0
+            async def _lane(name: str, *steps: tuple[str, Any]) -> dict[str, int]:
+                """Run a sequence of (label, awaitable_factory) tuples serially."""
+                lane_counts: dict[str, int] = {}
+                lane_t0 = _time.monotonic()
+                for label, factory in steps:
+                    try:
+                        result = await factory()
+                        lane_counts.update(result)
+                    except Exception as exc:
+                        logger.warning("ingestion %s/%s failed: %s", name, label, exc)
+                    async with _completed_lock:
+                        _completed.append(f"{name}/{label}")
+                        elapsed = _time.monotonic() - _t0
+                        logger.info(
+                            "ingestion lane=%s [%d done] %s (%.0fs total)",
+                            name,
+                            len(_completed),
+                            label,
+                            elapsed,
+                        )
                 logger.info(
-                    "ingestion progress [%d/%d] %s complete (%.0fs elapsed)",
-                    _step,
-                    _total_steps,
+                    "ingestion lane=%s complete (%.0fs lane time)",
                     name,
-                    elapsed,
+                    _time.monotonic() - lane_t0,
                 )
+                return lane_counts
 
-            counts.update(await self._ingest_prices(ticker_list, lookback_days))
-            _log_progress("prices")
-            counts.update(await self._ingest_fundamentals(ticker_list))
-            _log_progress("fundamentals")
-            counts.update(await self._ingest_earnings(ticker_list))
-            _log_progress("earnings")
-            counts.update(await self._ingest_estimates(ticker_list))
-            _log_progress("estimates")
-            counts.update(await self._ingest_short_interest(ticker_list))
-            _log_progress("short_interest")
-            counts.update(await self._ingest_institutional(ticker_list))
-            _log_progress("institutional")
-            counts.update(await self._ingest_transcripts(ticker_list))
-            _log_progress("transcripts")
-            counts.update(await self._ingest_filings(ticker_list))
-            _log_progress("filings")
-            counts.update(await self._ingest_insider(ticker_list))
-            _log_progress("insider")
-            counts.update(await self._ingest_events(ticker_list))
-            _log_progress("events")
-            counts.update(await self._ingest_congressional(ticker_list))
-            _log_progress("congressional")
-            counts.update(await self._ingest_options_flow(ticker_list))
-            _log_progress("options")
-            counts.update(await self._ingest_news(ticker_list))
-            _log_progress("news")
-            counts.update(await self._ingest_price_targets(ticker_list))
-            _log_progress("price_targets")
-            counts.update(await self._ingest_peers(ticker_list))
-            _log_progress("peers")
-            counts.update(await self._ingest_grades(ticker_list))
-            _log_progress("grades")
-            counts.update(await self._ingest_growth(ticker_list))
-            _log_progress("growth")
-            counts.update(await self._ingest_cash_flow(ticker_list))
-            _log_progress("cash_flow")
-            counts.update(await self._ingest_fmp_value(ticker_list))
-            _log_progress("fmp_value")
-            counts.update(await self._ingest_financial_scores(ticker_list))
-            _log_progress("financial_scores")
-            counts.update(await self._ingest_macro())
-            _log_progress("macro")
-            # Tier 4: Unusual Whales (optional — skipped if no API key)
-            counts.update(await self._ingest_dark_pool(ticker_list))
-            _log_progress("dark_pool")
-            counts.update(await self._ingest_uw_flow(ticker_list))
-            _log_progress("uw_flow")
-            counts.update(await self._ingest_uw_congressional(ticker_list))
-            _log_progress("uw_congressional")
-            counts.update(await self._ingest_uw_market_tide())
-            _log_progress("uw_market_tide")
-            counts.update(await self._ingest_uw_insider(ticker_list))
-            _log_progress("uw_insider")
-            counts.update(await self._ingest_uw_greeks(ticker_list))
-            _log_progress("uw_greeks")
-            counts.update(await self._ingest_uw_volatility(ticker_list))
-            _log_progress("uw_volatility")
-            counts.update(await self._ingest_uw_shorts(ticker_list))
-            _log_progress("uw_shorts")
-            counts.update(await self._ingest_uw_net_premium(ticker_list))
-            _log_progress("uw_net_premium")
-            counts.update(await self._ingest_uw_max_pain(ticker_list))
-            _log_progress("uw_max_pain")
-            counts.update(await self._ingest_uw_oi_change(ticker_list))
-            _log_progress("uw_oi_change")
-            counts.update(await self._ingest_uw_options_volume(ticker_list))
-            _log_progress("uw_options_volume")
-            counts.update(await self._ingest_uw_gamma_walls(ticker_list))
-            _log_progress("uw_gamma_walls")
-            counts.update(await self._ingest_uw_inst_ownership(ticker_list))
-            _log_progress("uw_inst_ownership")
-            counts.update(await self._ingest_uw_analysts(ticker_list))
-            _log_progress("uw_analysts")
-            counts.update(await self._ingest_uw_seasonality(ticker_list))
-            _log_progress("uw_seasonality")
-            counts.update(await self._ingest_uw_market_wide())
-            _log_progress("uw_market_wide")
-            counts.update(await self._ingest_uw_earnings(ticker_list))
-            _log_progress("uw_earnings")
-            counts.update(await self._ingest_fmp_extended(ticker_list))
-            _log_progress("fmp_extended")
+            lanes = await asyncio.gather(
+                _lane(
+                    "alpaca",
+                    ("prices", lambda: self._ingest_prices(ticker_list, lookback_days)),
+                ),
+                _lane(
+                    "polygon",
+                    ("options_flow", lambda: self._ingest_options_flow(ticker_list)),
+                ),
+                _lane(
+                    "fred",
+                    ("macro", lambda: self._ingest_macro()),
+                ),
+                _lane(
+                    "edgar",
+                    ("filings", lambda: self._ingest_filings(ticker_list)),
+                    ("insider", lambda: self._ingest_insider(ticker_list)),
+                    ("congressional", lambda: self._ingest_congressional(ticker_list)),
+                ),
+                _lane(
+                    "fmp",
+                    ("fundamentals", lambda: self._ingest_fundamentals(ticker_list)),
+                    ("earnings", lambda: self._ingest_earnings(ticker_list)),
+                    ("estimates", lambda: self._ingest_estimates(ticker_list)),
+                    ("short_interest", lambda: self._ingest_short_interest(ticker_list)),
+                    ("institutional", lambda: self._ingest_institutional(ticker_list)),
+                    ("transcripts", lambda: self._ingest_transcripts(ticker_list)),
+                    ("events", lambda: self._ingest_events(ticker_list)),
+                    ("news", lambda: self._ingest_news(ticker_list)),
+                    ("price_targets", lambda: self._ingest_price_targets(ticker_list)),
+                    ("peers", lambda: self._ingest_peers(ticker_list)),
+                    ("grades", lambda: self._ingest_grades(ticker_list)),
+                    ("growth", lambda: self._ingest_growth(ticker_list)),
+                    ("cash_flow", lambda: self._ingest_cash_flow(ticker_list)),
+                    ("fmp_value", lambda: self._ingest_fmp_value(ticker_list)),
+                    ("financial_scores", lambda: self._ingest_financial_scores(ticker_list)),
+                    ("fmp_extended", lambda: self._ingest_fmp_extended(ticker_list)),
+                ),
+                _lane(
+                    "uw",
+                    ("dark_pool", lambda: self._ingest_dark_pool(ticker_list)),
+                    ("uw_flow", lambda: self._ingest_uw_flow(ticker_list)),
+                    ("uw_congressional", lambda: self._ingest_uw_congressional(ticker_list)),
+                    ("uw_market_tide", lambda: self._ingest_uw_market_tide()),
+                    ("uw_insider", lambda: self._ingest_uw_insider(ticker_list)),
+                    ("uw_greeks", lambda: self._ingest_uw_greeks(ticker_list)),
+                    ("uw_volatility", lambda: self._ingest_uw_volatility(ticker_list)),
+                    ("uw_shorts", lambda: self._ingest_uw_shorts(ticker_list)),
+                    ("uw_net_premium", lambda: self._ingest_uw_net_premium(ticker_list)),
+                    ("uw_max_pain", lambda: self._ingest_uw_max_pain(ticker_list)),
+                    ("uw_oi_change", lambda: self._ingest_uw_oi_change(ticker_list)),
+                    ("uw_options_volume", lambda: self._ingest_uw_options_volume(ticker_list)),
+                    ("uw_gamma_walls", lambda: self._ingest_uw_gamma_walls(ticker_list)),
+                    ("uw_inst_ownership", lambda: self._ingest_uw_inst_ownership(ticker_list)),
+                    ("uw_analysts", lambda: self._ingest_uw_analysts(ticker_list)),
+                    ("uw_seasonality", lambda: self._ingest_uw_seasonality(ticker_list)),
+                    ("uw_market_wide", lambda: self._ingest_uw_market_wide()),
+                    ("uw_earnings", lambda: self._ingest_uw_earnings(ticker_list)),
+                ),
+            )
+            for lane_counts in lanes:
+                counts.update(lane_counts)
+            logger.info(
+                "ingestion ALL complete in %.0fs (40 stages across 6 lanes)",
+                _time.monotonic() - _t0,
+            )
         else:
             dispatch = {
                 "prices": lambda: self._ingest_prices(ticker_list, lookback_days),

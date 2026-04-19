@@ -17,6 +17,14 @@ if TYPE_CHECKING:
 console = Console()
 
 
+# Exchanges that route to real money or to a regulated venue. LIVE mode against
+# any of these requires the two-flag gate (--yes AND --i-mean-it) plus, for the
+# prediction-market venues that ADR-002 explicitly bans for production routing,
+# an additional environment override.
+_REAL_MONEY_EXCHANGES = frozenset({"public", "alpaca", "kraken", "ibkr"})
+_ADR002_FORBIDDEN_LIVE = frozenset({"kalshi", "polymarket", "deribit"})
+
+
 def run_impl(
     strategy: str,
     domain: str,
@@ -28,6 +36,7 @@ def run_impl(
     streaming: bool,
     ppo_tuner: bool,
     yes: bool,
+    i_mean_it: bool = False,
 ) -> None:
     """Implementation of the 'run' command."""
     from sibyl.cli import (
@@ -84,10 +93,36 @@ def run_impl(
     console.print(f"  Domain:   [cyan]{domain}[/]")
     console.print(f"  Exchange: [cyan]{exchange}[/]")
 
-    if mode == "LIVE" and not yes:
-        confirm = typer.confirm("You are about to trade with REAL money. Continue?")
-        if not confirm:
-            raise typer.Abort()
+    if mode == "LIVE":
+        # ADR-002 forbids prediction-market live routing in production.
+        if exchange in _ADR002_FORBIDDEN_LIVE and os.environ.get("SIBYL_ALLOW_PREDMKT_LIVE") != "1":
+            console.print(
+                f"[red]REFUSED:[/] LIVE routing to '{exchange}' is forbidden by ADR-002 "
+                "(prediction markets are research-only). Set SIBYL_ALLOW_PREDMKT_LIVE=1 "
+                "to override (and document why in the audit trail)."
+            )
+            raise typer.Exit(1)
+        # Two-flag gate for any real-money venue. --yes alone is not enough.
+        if exchange in _REAL_MONEY_EXCHANGES:
+            if yes and not i_mean_it:
+                console.print(
+                    f"[red]REFUSED:[/] LIVE on '{exchange}' with --yes requires "
+                    "--i-mean-it as well (two-flag gate). This prevents stray --yes "
+                    "from CI jobs or shell history routing real orders."
+                )
+                raise typer.Exit(1)
+            if not yes:
+                # Interactive: still require typed confirmation.
+                confirm = typer.confirm(
+                    f"LIVE on {exchange.upper()}. You are about to trade REAL money. Continue?"
+                )
+                if not confirm:
+                    raise typer.Abort()
+        elif not yes:
+            # Other LIVE exchanges (rare): keep the legacy single-flag prompt.
+            confirm = typer.confirm("You are about to trade with REAL money. Continue?")
+            if not confirm:
+                raise typer.Abort()
 
     # Validate exchange credentials before starting
     if mode == "LIVE":

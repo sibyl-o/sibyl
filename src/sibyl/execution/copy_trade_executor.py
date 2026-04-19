@@ -183,9 +183,17 @@ class CopyTradeExecutor:
         leader_bandit: Any = None,
         # Main system kill switch check (injected from RiskManager)
         system_kill_switch_fn: Callable[[], bool] | None = None,
+        # Full risk pipeline check (PositionLimits, LiquidityGate, FeatureHealth,
+        # CVaRGate, DriftGate). Pre-2026-04-19 the copy executor only checked the
+        # kill switch and skipped the other 5 layers — architectural drift flagged
+        # by the audit. Caller injects a check_signal_fn that wraps the per-process
+        # RiskManager. Returning (False, reason_str) blocks the order and is logged
+        # to the audit trail.
+        risk_check_fn: Callable[[Any], tuple[bool, str]] | None = None,
     ):
         self.config = config or CopyExecutorConfig()
         self._system_kill_switch_fn = system_kill_switch_fn
+        self._risk_check_fn = risk_check_fn
         self._poly_client = polymarket_client
         self._kalshi_client = kalshi_client
         self._scorer = scorer
@@ -875,6 +883,46 @@ class CopyTradeExecutor:
                 fill_info.get("execution_exchange"),
             )
             return None
+
+        # Full risk pipeline check — Layers 2-6 (KillSwitch already enforced
+        # at the top of execute_signal). Pre-2026-04-19 the copy executor
+        # bypassed PositionLimits/LiquidityGate/FeatureHealth/CVaRGate/DriftGate
+        # entirely; architecture audit flagged this as the largest drift.
+        # Caller injects risk_check_fn — typically wraps the per-process
+        # RiskManager.check_signal() against a synthesized Signal-shaped dict.
+        if self._risk_check_fn is not None:
+            try:
+                ok, reason = self._risk_check_fn(
+                    {
+                        "contract_id": signal.token_id,
+                        "side": signal.side,
+                        "price_cents": entry_price,
+                        "quantity": quantity,
+                        "model_prob": m_prob_for_tracking,
+                        "strategy": "copy_trader",
+                        "domain": domain,
+                        "execution_exchange": fill_info.get("execution_exchange"),
+                    }
+                )
+                if not ok:
+                    logger.warning(
+                        "Copy trade BLOCKED by risk pipeline (%s): %s %d %s @%dc",
+                        reason,
+                        signal.side,
+                        quantity,
+                        signal.token_id[:10],
+                        entry_price,
+                    )
+                    self._orders_blocked = getattr(self, "_orders_blocked", 0) + 1
+                    return None
+            except Exception as e:
+                # Risk check itself failed — fail closed (don't trade) and log loudly.
+                logger.error(
+                    "Risk check raised %s — refusing to place order: %s",
+                    type(e).__name__,
+                    e,
+                )
+                return None
 
         try:
             from sibyl.markets.base import Order, Side

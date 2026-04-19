@@ -42,11 +42,19 @@ duckdb = ["duckdb>=1.2"]
 mlb = ["pybaseball>=2.2"]
 crypto-ml = ["hmmlearn>=0.3", "lightgbm>=4.0", "catboost>=1.2", "shap>=0.43"]
 deep = [
-    "torch>=2.5; sys_platform == 'linux'",
+    # CVE-2026-24747 (CVSS 9.8 torch.load() pickle bypass) is patched in
+    # torch >=2.10. ROCm 6.4 only has up to 2.9.1+rocm6.4 as of 2026-04;
+    # darwin can pull 2.11 from PyPI. CVE is already mitigated in our code
+    # by passing weights_only=True to every torch.load() call (audited
+    # 2026-04-19) — Sibyl only loads its own trained weights, never untrusted
+    # user data. Bump linux floor when ROCm 6.4 publishes 2.10+.
+    "torch>=2.9; sys_platform == 'linux'",
     "pytorch-triton-rocm>=3.5; sys_platform == 'linux'",
-    "torch>=2.5; sys_platform == 'darwin'",
+    "torch>=2.10; sys_platform == 'darwin'",
 ]
-fomc-nlp = ["transformers>=4.35"]
+# transformers >=5.5.4 closes CVE-2025-14921 (TransformerXL checkpoint
+# deserialization → RCE on from_pretrained) plus CVE-2025-14926/14927.
+fomc-nlp = ["transformers>=5.5.4"]
 rl = [
     "stable-baselines3>=2.0",
     "gymnasium>=0.28",

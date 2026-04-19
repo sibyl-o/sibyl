@@ -157,14 +157,23 @@ def run(
         False,
         "--yes",
         "-y",
-        help="Skip confirmation prompt (for headless/systemd)",
+        help="Skip confirmation prompt (for headless/systemd). For LIVE mode, ALSO requires --i-mean-it.",
+    ),
+    i_mean_it: bool = typer.Option(
+        False,
+        "--i-mean-it",
+        help=(
+            "Required alongside --yes for LIVE mode. Two-flag gate prevents accidental "
+            "live order routing from a stray --yes (e.g. CI job, shell history)."
+        ),
     ),
 ) -> None:
     """Run a trading strategy."""
     from sibyl.cli.trading import run_impl
 
     run_impl(
-        strategy, domain, exchange, paper, config, log_level, log_format, streaming, ppo_tuner, yes
+        strategy, domain, exchange, paper, config, log_level, log_format,
+        streaming, ppo_tuner, yes, i_mean_it,
     )
 
 
