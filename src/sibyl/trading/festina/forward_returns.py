@@ -17,8 +17,18 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
+
+# Market-close anchor for forward-return time alignment. The NYSE
+# regular-session close is 16:00 America/New_York; intraday observations
+# (before that hour) use the prior trading day's close as the T+0
+# reference, while post-close observations use the same day's close.
+# Without this anchor, a run at Tue 09:25 ET would pick Tuesday's
+# (future, not-yet-known) close as T+0 → inflated forward returns.
+_NY = ZoneInfo("America/New_York")
+_MARKET_CLOSE_HOUR_ET = 16
 
 
 class _PriceStore(Protocol):
@@ -120,16 +130,49 @@ def _require_tz_aware(dt: datetime) -> None:
 
 
 def _normalize(dt: datetime) -> datetime:
-    """Strip time-of-day — we operate at daily resolution.
+    """Anchor to the most recent completed market close (16:00 ET).
 
     Historical runs can have hourly `recorded_at` (e.g. a backfill that
-    loaded settlement timestamps). Rounding to midnight UTC collapses
-    intra-day variation into a single cohort so the tracker's
-    `_by_source_period` grouping fires correctly.
+    loaded settlement timestamps). The previous implementation snapped
+    to UTC midnight of the same calendar day, which is a subtle
+    forward-looking leak: a run at Tue 09:25 ET would match Tuesday's
+    close bar (UTC midnight 2026-04-15) — a price that did not yet
+    exist at observation time. Forward returns computed against a
+    "T+0 = future close" baseline silently inflate IC IR estimates.
+
+    The fix anchors to the prior trading day's close when observed_at
+    is intra-day (before 16:00 ET) and to the same day's close when
+    after. Weekends snap back to Friday.
+
+    Limitations:
+    - Half-days (early closes at 13:00 ET) are not modeled — see
+      ``# TODO(holidays)`` below.
+    - Federal holidays (NYSE closed) are not modeled — runs at Tue
+      09:00 ET when Mon was a holiday will pick Friday's close as the
+      most-recent (correct), but a run at Tue 17:00 ET when Tue was
+      itself a holiday will pick Tue's nonexistent bar (then
+      snap-forward in `_snap_forward` will bridge to Wed). Both cases
+      are 9-days/year edge cases acknowledged in the design plan.
     """
-    if dt.tzinfo != UTC:
-        dt = dt.astimezone(UTC)
-    return datetime(dt.year, dt.month, dt.day, tzinfo=UTC)
+    # Idempotency: a UTC-midnight key is the canonical "close of date X"
+    # representation. The backfill writes such keys as observed_at; the
+    # forward-return lookup re-applies _normalize on those values, and
+    # without this guard the rollback would shift the anchor by one day
+    # on every pass (the 19:00 ET interpretation of UTC-midnight is
+    # pre-close on the *prior* day → infinite recursion of the rollback).
+    if dt.tzinfo == UTC and dt.hour == 0 and dt.minute == 0 and dt.second == 0:
+        return dt
+
+    # TODO(holidays): integrate pandas_market_calendars for half-days +
+    # NYSE-closed days. ~9 days/year impact; not blocking for paper.
+    et_dt = dt.astimezone(_NY)
+    if et_dt.hour < _MARKET_CLOSE_HOUR_ET:
+        et_dt = et_dt - timedelta(days=1)
+    # Weekends: snap back to Friday.
+    while et_dt.weekday() >= 5:  # 5=Sat, 6=Sun
+        et_dt = et_dt - timedelta(days=1)
+    # Build a UTC-midnight key matching the price-store convention.
+    return datetime(et_dt.year, et_dt.month, et_dt.day, tzinfo=UTC)
 
 
 def _load_date_close(store: _PriceStore, ticker: str) -> dict[datetime, float] | None:

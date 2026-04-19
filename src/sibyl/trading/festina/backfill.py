@@ -243,13 +243,20 @@ def _normalized_default_weights() -> dict[str, float]:
 
 
 def _to_utc_midnight(value: object) -> datetime | None:
-    """Coerce a run_at value into UTC midnight. Returns None if not parseable.
+    """Coerce a run_at value into the most-recent-market-close anchor.
 
     Naive datetimes are assumed to be UTC. `festina_runs.run_at` is a
     `TIMESTAMPTZ` column and psycopg2 returns tz-aware datetimes, so this
     branch is a fallback for test fixtures and string inputs parsed without
     a tz offset. If an operator starts feeding in local-time strings the
     UTC assumption will silently shift the cohort — document and move on.
+
+    Despite the function name, the result is the UTC-midnight key of the
+    most recent COMPLETED 16:00 ET market close (not just the same
+    calendar day). This must match `forward_returns._normalize` exactly
+    so backfill emits observed_at values that the forward-return lookup
+    can find without forward-leakage. Both call into
+    `forward_returns._normalize` so the anchor logic stays in one place.
     """
     if isinstance(value, datetime):
         dt = value
@@ -262,9 +269,12 @@ def _to_utc_midnight(value: object) -> datetime | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
-    else:
-        dt = dt.astimezone(UTC)
-    return datetime(dt.year, dt.month, dt.day, tzinfo=UTC)
+    # Reuse forward_returns' anchor so backfill + forward-return are
+    # guaranteed consistent. Imported lazily to avoid a circular dep
+    # at module import time.
+    from sibyl.trading.festina.forward_returns import _normalize as _close_anchor
+
+    return _close_anchor(dt)
 
 
 # BackfillStats helpers — callers hand us an instance so they keep a live

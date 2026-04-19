@@ -14,7 +14,11 @@ from sibyl.trading.festina.autofit import (
 )
 from sibyl.trading.festina.backfill import BackfillStats, iter_observations
 
-T0 = datetime(2026, 1, 15, 0, 0, 0, tzinfo=UTC)
+# Post-close ET timestamp so `_to_utc_midnight` (which now anchors to
+# the most recent completed market close) keeps the same trading day.
+# 21:30 UTC on 2026-01-15 = 16:30 ET on the same Thursday → anchor =
+# 2026-01-15 UTC midnight, matching the synthetic price-bar dates.
+T0 = datetime(2026, 1, 15, 21, 30, 0, tzinfo=UTC)
 
 
 class _FakeStore:
@@ -262,8 +266,10 @@ class TestForwardReturnJoin:
 
 
 class TestTradingDaySnap:
-    def test_intraday_run_at_snapped_to_utc_midnight(self):
-        # run_at at 14:35 UTC should emit observed_at at midnight UTC.
+    def test_intraday_run_at_anchors_to_prior_close(self):
+        # run_at at 14:35 UTC = 09:35 ET on 2026-01-15 (Thursday).
+        # Pre-market-close (16:00 ET) → anchor rolls back to the prior
+        # trading day = Wed 2026-01-14 → UTC midnight key.
         runs = [
             _run_row(
                 1,
@@ -276,7 +282,41 @@ class TestTradingDaySnap:
         )
         obs = list(iter_observations(runs, store, mode="raw"))
         assert len(obs) == 1
+        # P5 anchor: pre-close intraday observation → previous trading day.
+        assert obs[0].observed_at == datetime(2026, 1, 14, 0, 0, 0, tzinfo=UTC)
+
+    def test_post_close_run_at_keeps_same_day(self):
+        # run_at at 22:00 UTC = 17:00 ET on 2026-01-15 → after market
+        # close → anchor stays on the same trading day.
+        runs = [
+            _run_row(
+                1,
+                datetime(2026, 1, 15, 22, 0, 0, tzinfo=UTC),
+                {"AAPL": _score(0.5, {"equities_v7": 0.5}, {"equities_v7": 0.8})},
+            )
+        ]
+        store = _FakeStore(
+            {"AAPL": _rising_price(T0, 200, 0.1), "SPY": _flat_price(T0, 200, 400.0)}
+        )
+        obs = list(iter_observations(runs, store, mode="raw"))
         assert obs[0].observed_at == datetime(2026, 1, 15, 0, 0, 0, tzinfo=UTC)
+
+    def test_monday_intraday_anchors_to_friday(self):
+        # Mon 09:00 ET pre-market → previous trading day = Friday.
+        # 2026-01-19 (Mon) 14:00 UTC = 09:00 ET → anchor = Fri 2026-01-16.
+        runs = [
+            _run_row(
+                1,
+                datetime(2026, 1, 19, 14, 0, 0, tzinfo=UTC),
+                {"AAPL": _score(0.5, {"equities_v7": 0.5}, {"equities_v7": 0.8})},
+            )
+        ]
+        store = _FakeStore(
+            {"AAPL": _rising_price(T0, 200, 0.1), "SPY": _flat_price(T0, 200, 400.0)}
+        )
+        obs = list(iter_observations(runs, store, mode="raw"))
+        # Without the weekend rollback, would have been Sun 2026-01-18 — wrong.
+        assert obs[0].observed_at == datetime(2026, 1, 16, 0, 0, 0, tzinfo=UTC)
 
     def test_string_run_at_parsed(self):
         runs = [

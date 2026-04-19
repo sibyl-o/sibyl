@@ -9,7 +9,11 @@ import pytest
 
 from sibyl.trading.festina.forward_returns import excess_forward_return
 
-UTC_MIDNIGHT = datetime(2026, 1, 15, 0, 0, 0, tzinfo=UTC)
+# Anchor: 2026-01-15 21:30 UTC = 16:30 ET (after market close on a Thursday).
+# Post-close → `_normalize` keeps the same trading day → 2026-01-15 UTC midnight.
+# Use this rather than 00:00 UTC so the forward-return windows align with
+# bars dated 2026-01-15+ in the synthetic price stores.
+UTC_MIDNIGHT = datetime(2026, 1, 15, 21, 30, 0, tzinfo=UTC)
 
 
 class _FakeStore:
@@ -139,3 +143,86 @@ class TestValidation:
         store = _FakeStore({})
         with pytest.raises(ValueError, match="max_slippage_days"):
             excess_forward_return(store, "AAPL", "SPY", UTC_MIDNIGHT, 5, max_slippage_days=-1)
+
+
+class TestMarketCloseAnchor:
+    """P5: observed_at anchors to the most recent completed market close.
+
+    Without this, intraday observations would pick up the *future* close
+    of the same calendar day as T+0 — silently inflating IC IR estimates
+    in production despite green tests in dev.
+    """
+
+    def test_intraday_observation_anchors_to_prior_close(self):
+        from sibyl.trading.festina.forward_returns import _normalize
+
+        # Tue 09:25 ET = 14:25 UTC on a trading day → anchor = Mon close.
+        observed = datetime(2026, 1, 13, 14, 25, 0, tzinfo=UTC)  # Tue 09:25 ET
+        anchored = _normalize(observed)
+        # Mon 2026-01-12 UTC midnight (the close-key for Mon's bar).
+        assert anchored == datetime(2026, 1, 12, 0, 0, 0, tzinfo=UTC)
+
+    def test_post_close_observation_keeps_same_day(self):
+        from sibyl.trading.festina.forward_returns import _normalize
+
+        # Tue 17:00 ET = 22:00 UTC → after close → anchor = Tue close.
+        observed = datetime(2026, 1, 13, 22, 0, 0, tzinfo=UTC)
+        anchored = _normalize(observed)
+        assert anchored == datetime(2026, 1, 13, 0, 0, 0, tzinfo=UTC)
+
+    def test_at_exactly_close_keeps_same_day(self):
+        from sibyl.trading.festina.forward_returns import _normalize
+
+        # Tue 16:00 ET = 21:00 UTC. Hour == close hour → not <16 → same day.
+        observed = datetime(2026, 1, 13, 21, 0, 0, tzinfo=UTC)
+        anchored = _normalize(observed)
+        assert anchored == datetime(2026, 1, 13, 0, 0, 0, tzinfo=UTC)
+
+    def test_monday_intraday_snaps_back_to_friday(self):
+        from sibyl.trading.festina.forward_returns import _normalize
+
+        # Mon 09:25 ET → anchor would naively be Sun (no bar) → snap to Fri.
+        observed = datetime(2026, 1, 19, 14, 25, 0, tzinfo=UTC)  # Mon 09:25 ET
+        anchored = _normalize(observed)
+        # Fri 2026-01-16.
+        assert anchored == datetime(2026, 1, 16, 0, 0, 0, tzinfo=UTC)
+
+    def test_saturday_observation_snaps_to_friday(self):
+        from sibyl.trading.festina.forward_returns import _normalize
+
+        # Sat at any time → snap back to Fri.
+        observed = datetime(2026, 1, 17, 18, 0, 0, tzinfo=UTC)  # Sat 13:00 ET
+        anchored = _normalize(observed)
+        assert anchored == datetime(2026, 1, 16, 0, 0, 0, tzinfo=UTC)
+
+    def test_sunday_observation_snaps_to_friday(self):
+        from sibyl.trading.festina.forward_returns import _normalize
+
+        observed = datetime(2026, 1, 18, 18, 0, 0, tzinfo=UTC)  # Sun
+        anchored = _normalize(observed)
+        assert anchored == datetime(2026, 1, 16, 0, 0, 0, tzinfo=UTC)
+
+    def test_utc_midnight_input_is_idempotent(self):
+        from sibyl.trading.festina.forward_returns import _normalize
+
+        # Critical: UTC-midnight inputs are treated as already-anchored
+        # close-keys. Without the idempotency guard, _normalize applied
+        # twice would shift the anchor by one day (the 19:00-ET reading
+        # of UTC-midnight rolls back to the prior trading day).
+        key = datetime(2026, 1, 15, 0, 0, 0, tzinfo=UTC)
+        assert _normalize(key) == key
+        assert _normalize(_normalize(key)) == key
+
+    @pytest.mark.xfail(
+        reason="TODO(holidays): pandas_market_calendars integration deferred — "
+        "Mon after a Fri holiday should snap to Thu, not Fri. ~9 days/year impact."
+    )
+    def test_monday_after_friday_holiday_snaps_to_thursday(self):
+        from sibyl.trading.festina.forward_returns import _normalize
+
+        # 2026-01-19 (MLK Day, Mon) was a holiday. Tue 09:00 ET should
+        # anchor to Fri 2026-01-16's close — but this xfails until we
+        # integrate a holiday calendar.
+        observed = datetime(2026, 1, 20, 14, 0, 0, tzinfo=UTC)  # Tue 09:00 ET
+        anchored = _normalize(observed)
+        assert anchored == datetime(2026, 1, 16, 0, 0, 0, tzinfo=UTC)
