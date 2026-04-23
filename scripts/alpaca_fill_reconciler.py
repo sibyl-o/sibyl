@@ -33,6 +33,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,15 @@ logging.basicConfig(
 logger = logging.getLogger("alpaca_fill_reconciler")
 
 _TERMINAL_STATUSES = frozenset({"filled", "expired", "canceled", "rejected", "done_for_day"})
+
+# Alpaca order IDs are UUIDs. Validating prevents path traversal via a
+# malformed oid (e.g. "../../v2/account") on /v2/orders/{oid}.
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+# Fields preserved when carrying forward a placed-order entry into its
+# follow-up fill/reject record. Explicit whitelist prevents attacker-
+# supplied ledger fields from being propagated.
+_PRESERVE_FIELDS = frozenset({"ticker", "side", "run_id", "paper", "order_id", "request_id"})
 
 
 def _load_ledger_by_order(path: Path) -> dict[str, list[dict]]:
@@ -96,17 +106,26 @@ async def _reconcile(ledger_path: Path) -> dict[str, int]:
 
     async with httpx.AsyncClient(base_url=auth.base_url, headers=auth.headers(), timeout=30.0) as c:
         for oid, entries in unresolved.items():
+            # Validate order_id shape BEFORE interpolating into a URL.
+            # Alpaca oids are UUIDs; anything else is either a data-quality
+            # bug or an attempted path-traversal via the ledger.
+            if not _UUID_RE.match(oid):
+                logger.error(
+                    "rejecting non-UUID order_id from ledger: %s (first 32 chars)",
+                    oid[:32],
+                )
+                rollup["rejected"] += 1
+                continue
+            # Whitelist fields preserved into the update record so that a
+            # malformed ledger entry with unexpected keys can't propagate.
+            base = {k: entries[0].get(k) for k in _PRESERVE_FIELDS if k in entries[0]}
             try:
                 r = await c.get(f"/v2/orders/{oid}")
                 if r.status_code == 404:
                     logger.warning("order %s: 404 — treating as rejected", oid[:12])
                     ledger.record(
                         entries[-1].get("request_id", oid),
-                        {
-                            **entries[0],
-                            "status": "rejected",
-                            "reason": "alpaca_404",
-                        },
+                        {**base, "status": "rejected", "reason": "alpaca_404"},
                     )
                     rollup["rejected"] += 1
                     continue
@@ -120,7 +139,7 @@ async def _reconcile(ledger_path: Path) -> dict[str, int]:
                 fill_cents = int(round(float(fill_price) * 100)) if fill_price else None
                 filled_qty = order.get("filled_qty", "0")
                 update = {
-                    **entries[0],  # preserve ticker/side/run_id/paper
+                    **base,
                     "status": status,
                     "filled_avg_price_cents": fill_cents,
                     "filled_qty": filled_qty,

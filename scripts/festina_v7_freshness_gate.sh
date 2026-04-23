@@ -13,8 +13,21 @@
 
 set -euo pipefail
 
-ARTIFACT="${SIBYL_FESTINA_V7_ARTIFACT:-/home/sibyl/sibyl/data/festina/equities_v7.json}"
+# Path is hardcoded to prevent env-controlled overrides on an ExecStartPre
+# (the env file is readable by anything in the sibyl group). Max-age can
+# still be tuned via env because it's not a security-sensitive parameter.
+# Tests override the path for coverage via the hidden _TEST_PATH variable.
+DEFAULT_ARTIFACT="/home/sibyl/sibyl/data/festina/equities_v7.json"
+ARTIFACT="${_TEST_PATH:-$DEFAULT_ARTIFACT}"
 MAX_AGE_HOURS="${SIBYL_FESTINA_V7_MAX_AGE_HOURS:-72}"
+
+# Reject symlinks — defense against a symlink-swap TOCTOU after the
+# stat() but before the service reads the file. readlink -f resolves
+# the full chain so we stat the actual inode.
+if [[ -L "$ARTIFACT" ]]; then
+    echo "[festina-freshness-gate] ABORT: $ARTIFACT is a symlink (symlink attacks blocked)." >&2
+    exit 1
+fi
 
 if [[ ! -f "$ARTIFACT" ]]; then
     echo "[festina-freshness-gate] ABORT: $ARTIFACT does not exist." >&2

@@ -14,7 +14,7 @@ authors = [{ name = "dro" }]
 dependencies = [
     "httpx[http2]>=0.27",
     "websockets>=13.0",
-    "cryptography>=43.0",
+    "cryptography>=46.0.7",  # CVE-2026-39892 buffer-overflow fix landed 46.0.7
     "typer>=0.12",
     "rich>=13.0",
     "tomli>=2.0; python_version < '3.11'",
@@ -61,7 +61,9 @@ rl = [
 ]
 dashboard = ["fastapi>=0.115", "uvicorn[standard]>=0.34"]
 ibkr = ["ib_async>=1.0"]
-public = ["publicdotcom-py>=0.1.10"]
+# ~=0.1.10 allows 0.1.x patch updates (bugfix) but blocks 0.2.0 (pre-1.0
+# SDK, no semver contract — minor bumps can break our LiveTrader wiring).
+public = ["publicdotcom-py~=0.1.10"]
 db = ["alembic>=1.13", "sqlalchemy>=2.0"]
 serving = ["grpcio>=1.60", "grpcio-tools>=1.60", "protobuf>=4.25"]
 rag = ["faiss-cpu>=1.7", "sentence-transformers>=2.2"]

@@ -116,15 +116,15 @@ flags = '$FLAGGED'.strip()
 text = (':red_circle: ' if flags else ':white_check_mark: ') + 'Sibyl morning check' + (' — flags: ' + flags if flags else '')
 print(json.dumps({'text': text + '\n\`\`\`\n' + report + '\n\`\`\`'}))
 " <<< "$REPORT")
-    # Capture HTTP status so a silent Slack failure surfaces.  Appending to
-    # a shared failure log lets the operator tail one file to see whether
-    # any routine is silently dropping notifications.
-    HTTP=$(curl -sS -o /tmp/slack_resp.$$ -w '%{http_code}' -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/tmp/slack_err.$$ || echo "000")
+    # Capture HTTP status so a silent Slack failure surfaces.  Never log
+    # curl stderr — it includes the resolved URL on TLS/DNS failures,
+    # which means the secret webhook path can land in a world-readable log
+    # if Slack rotates the hook. Log only the HTTP status code.
+    HTTP=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/dev/null || echo "000")
     if [ "$HTTP" != "200" ]; then
-        echo "[$ROUTINE] SLACK POST FAILED: http=$HTTP err=$(cat /tmp/slack_err.$$ 2>/dev/null | head -c 200)" >&2
+        echo "[$ROUTINE] SLACK POST FAILED: http=$HTTP" >&2
         echo "$(date -u +%FT%TZ) $ROUTINE http=$HTTP" >> "$LOGDIR/slack_failures.log"
     fi
-    rm -f /tmp/slack_resp.$$ /tmp/slack_err.$$
 fi
 
 echo "[$ROUTINE] complete $(date -u +%FT%TZ) — log: $LOGDIR/$ROUTINE-$DATE.log"

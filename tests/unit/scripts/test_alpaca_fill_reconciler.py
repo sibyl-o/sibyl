@@ -120,14 +120,14 @@ def _patch_auth(monkeypatch):
 @pytest.mark.asyncio
 async def test_placed_to_filled_records_one_update(reconciler_module, tmp_path: Path):
     ledger = tmp_path / "festina_ledger.jsonl"
-    _write_placed_entry(ledger, request_id="req-1", order_id="alp-oid-1")
+    _write_placed_entry(ledger, request_id="req-1", order_id="11111111-2222-3333-4444-555555555555")
 
     fake_client = _FakeAsyncClient(
         {
-            "/v2/orders/alp-oid-1": _FakeAlpacaResponse(
+            "/v2/orders/11111111-2222-3333-4444-555555555555": _FakeAlpacaResponse(
                 200,
                 {
-                    "id": "alp-oid-1",
+                    "id": "11111111-2222-3333-4444-555555555555",
                     "status": "filled",
                     "filled_avg_price": "425.30",
                     "filled_qty": "1",
@@ -153,21 +153,21 @@ async def test_placed_to_filled_records_one_update(reconciler_module, tmp_path: 
 @pytest.mark.asyncio
 async def test_rerun_after_fill_is_noop(reconciler_module, tmp_path: Path):
     ledger = tmp_path / "festina_ledger.jsonl"
-    _write_placed_entry(ledger, request_id="req-1", order_id="alp-oid-1")
+    _write_placed_entry(ledger, request_id="req-1", order_id="11111111-2222-3333-4444-555555555555")
 
     filled_response = _FakeAlpacaResponse(
         200,
-        {"id": "alp-oid-1", "status": "filled", "filled_avg_price": "10.0", "filled_qty": "1"},
+        {"id": "11111111-2222-3333-4444-555555555555", "status": "filled", "filled_avg_price": "10.0", "filled_qty": "1"},
     )
 
     # First run — records the fill.
-    fake_client_1 = _FakeAsyncClient({"/v2/orders/alp-oid-1": filled_response})
+    fake_client_1 = _FakeAsyncClient({"/v2/orders/11111111-2222-3333-4444-555555555555": filled_response})
     with patch("httpx.AsyncClient", return_value=fake_client_1):
         await reconciler_module._reconcile(ledger)
     lines_after_first = ledger.read_text().splitlines()
 
     # Second run — order is already resolved, no new lines.
-    fake_client_2 = _FakeAsyncClient({"/v2/orders/alp-oid-1": filled_response})
+    fake_client_2 = _FakeAsyncClient({"/v2/orders/11111111-2222-3333-4444-555555555555": filled_response})
     with patch("httpx.AsyncClient", return_value=fake_client_2):
         rollup2 = await reconciler_module._reconcile(ledger)
 
@@ -181,10 +181,10 @@ async def test_rerun_after_fill_is_noop(reconciler_module, tmp_path: Path):
 @pytest.mark.asyncio
 async def test_404_recorded_as_rejected(reconciler_module, tmp_path: Path):
     ledger = tmp_path / "festina_ledger.jsonl"
-    _write_placed_entry(ledger, request_id="req-2", order_id="stale-oid-2")
+    _write_placed_entry(ledger, request_id="req-2", order_id="99999999-aaaa-bbbb-cccc-dddddddddddd")
 
     fake_client = _FakeAsyncClient(
-        {"/v2/orders/stale-oid-2": _FakeAlpacaResponse(404)}
+        {"/v2/orders/99999999-aaaa-bbbb-cccc-dddddddddddd": _FakeAlpacaResponse(404)}
     )
 
     with patch("httpx.AsyncClient", return_value=fake_client):
@@ -196,6 +196,27 @@ async def test_404_recorded_as_rejected(reconciler_module, tmp_path: Path):
     rejected = json.loads(lines[1])
     assert rejected["status"] == "rejected"
     assert rejected["reason"] == "alpaca_404"
+
+
+@pytest.mark.asyncio
+async def test_rejects_non_uuid_order_id(reconciler_module, tmp_path: Path):
+    """A path-traversal-shaped order_id must never reach httpx."""
+    ledger = tmp_path / "festina_ledger.jsonl"
+    _write_placed_entry(ledger, request_id="req-evil", order_id="../../v2/account")
+
+    # httpx must not be called at all for this order.
+    fake_client = _FakeAsyncClient({})
+    with patch("httpx.AsyncClient", return_value=fake_client):
+        rollup = await reconciler_module._reconcile(ledger)
+
+    assert fake_client.calls == [], (
+        "UUID validation failed to block a malformed order_id before HTTP"
+    )
+    assert rollup["rejected"] == 1
+    # Reconciler must NOT write a ledger entry for invalid oid (no way to
+    # form an idempotency key safely).
+    lines = ledger.read_text().splitlines()
+    assert len(lines) == 1  # only the original "placed" entry
 
 
 @pytest.mark.asyncio

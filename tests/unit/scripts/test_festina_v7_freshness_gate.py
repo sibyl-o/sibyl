@@ -22,7 +22,7 @@ def _run_gate(
 ) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     if artifact_path is not None:
-        env["SIBYL_FESTINA_V7_ARTIFACT"] = str(artifact_path)
+        env["_TEST_PATH"] = str(artifact_path)
     env["SIBYL_FESTINA_V7_MAX_AGE_HOURS"] = max_age_hours
     return subprocess.run(
         ["/bin/bash", str(_SCRIPT)],
@@ -74,6 +74,16 @@ class TestFreshnessGate:
         result = _run_gate(artifact_path=artifact, max_age_hours="72")
         assert result.returncode == 0
         assert "OK" in result.stdout
+
+    def test_symlink_rejected(self, tmp_path: Path):
+        """TOCTOU defense: symlinks are refused outright."""
+        target = tmp_path / "real.json"
+        target.write_text("{}")
+        link = tmp_path / "link.json"
+        link.symlink_to(target)
+        result = _run_gate(artifact_path=link)
+        assert result.returncode == 1
+        assert "symlink" in result.stderr.lower()
 
     def test_custom_max_age_env_honored(self, tmp_path: Path):
         artifact = tmp_path / "equities_v7.json"

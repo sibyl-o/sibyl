@@ -124,9 +124,20 @@ Produce a short analysis (max 15 lines) covering:
 Evidence:
 PROMPT
 )
-    ANALYSIS=$(printf '%s\n\n%s\n' "$PROMPT" "$REPORT" \
-        | claude --print --dangerously-skip-permissions 2>&1 \
-        | head -c 2500 || true)
+    # Security hardening:
+    #  - env -i scrubs secrets (ALPACA_*, KALSHI_PRIVATE_KEY, POLYMARKET_*,
+    #    SLACK_WEBHOOK_URL) so a prompt-injected line in the evidence
+    #    can't exfiltrate them via a tool call.
+    #  - Drop --dangerously-skip-permissions; tool gating stays on.
+    #  - Sanitize $REPORT: strip control chars (escape sequences used by
+    #    some prompt-injection techniques) and cap length.
+    SAFE_REPORT=$(printf '%s' "$REPORT" | tr -d '\000-\010\013\014\016-\037' | head -c 20000)
+    ANALYSIS=$(
+        printf '%s\n\n%s\n' "$PROMPT" "$SAFE_REPORT" \
+        | env -i PATH="$PATH" HOME="$HOME" TERM=dumb \
+            claude --print 2>&1 \
+        | head -c 2500 || true
+    )
 fi
 
 if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
@@ -136,12 +147,13 @@ if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
         BODY=":bar_chart: Sibyl weekly review $DATE\n\`\`\`\n$(printf '%s' "$REPORT" | head -c 2800)\n\`\`\`"
     fi
     PAYLOAD=$(python3 -c "import json,sys;print(json.dumps({'text':sys.stdin.read()}))" <<< "$BODY")
-    HTTP=$(curl -sS -o /tmp/slack_resp.$$ -w '%{http_code}' -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/tmp/slack_err.$$ || echo "000")
+    # Never log curl stderr — TLS/DNS failures include the webhook URL,
+    # which is a secret. Log only the HTTP status.
+    HTTP=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/dev/null || echo "000")
     if [ "$HTTP" != "200" ]; then
-        echo "[$ROUTINE] SLACK POST FAILED: http=$HTTP err=$(cat /tmp/slack_err.$$ 2>/dev/null | head -c 200)" >&2
+        echo "[$ROUTINE] SLACK POST FAILED: http=$HTTP" >&2
         echo "$(date -u +%FT%TZ) $ROUTINE http=$HTTP" >> "$LOGDIR/slack_failures.log"
     fi
-    rm -f /tmp/slack_resp.$$ /tmp/slack_err.$$
 fi
 
 echo "[$ROUTINE] complete$([ -n "$ANALYSIS" ] && echo ' (with claude analysis)')"
