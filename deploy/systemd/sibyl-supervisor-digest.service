@@ -7,6 +7,12 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
+# Route through Claude Code CLI (subscription-billed, Max) instead of
+# the Anthropic API (per-call billed). The binary lives under the
+# operator's home — systemd's default PATH won't find it so point
+# directly at it.
+Environment=SIBYL_CLAUDE_BACKEND=cli
+Environment=SIBYL_CLAUDE_CLI_BIN=/home/sibyl/.local/bin/claude
 ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl supervisor digest
 Nice=10
 TimeoutStartSec=120

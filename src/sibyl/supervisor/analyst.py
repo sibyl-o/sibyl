@@ -25,13 +25,16 @@ from sibyl.supervisor.state import PendingRefit, SupervisorState, locked_state
 
 logger = logging.getLogger(__name__)
 
-try:
-    import anthropic
+# Claude backend: subprocess to `claude` CLI by default
+# (subscription-billed), anthropic SDK when SIBYL_CLAUDE_BACKEND=api
+# (per-call billed). Claude Code Max covers the CLI path, so automated
+# supervisor digests no longer need per-call API credit.
+from sibyl.claude_cli import Anthropic as _ClaudeClient
 
-    _HAS_ANTHROPIC = True
-except ImportError:
-    anthropic = None  # type: ignore[assignment]
-    _HAS_ANTHROPIC = False
+# _HAS_ANTHROPIC retained for callers that key on it — always true now
+# since the CLI-shim client doesn't require the anthropic SDK to exist.
+_HAS_ANTHROPIC = True
+anthropic = None  # type: ignore[assignment]  # no direct SDK use
 
 _ANALYST_PROMPT = (
     "You are Sibyl's autonomous trading supervisor analyst. "
@@ -106,11 +109,22 @@ class SupervisorAnalyst:
         self._config = config or SupervisorConfig()
         self._budget = budget
         self._data_dir = Path(data_dir)
+        # In CLI mode (default) we don't need an API key — the `claude`
+        # binary authenticates via ~/.claude. Gate on the binary being
+        # available OR an API key being set (API mode). _use_llm stays
+        # True whenever either auth path is viable.
         api_key = os.environ.get("ANTHROPIC_API_KEY", "")
-        self._use_llm = _HAS_ANTHROPIC and bool(api_key)
+        backend = os.environ.get("SIBYL_CLAUDE_BACKEND", "cli").lower()
+        if backend == "api":
+            self._use_llm = bool(api_key)
+        else:
+            # CLI mode — availability is best-effort; the factory will
+            # raise at invocation time if the binary is missing. We still
+            # build the client so the call path exercises the CLI.
+            self._use_llm = True
         self._client = None
         if self._use_llm:
-            self._client = anthropic.Anthropic(api_key=api_key)
+            self._client = _ClaudeClient(api_key=api_key)
 
     def generate_digest(self) -> dict[str, Any]:
         """Generate a daily diagnostic digest.
