@@ -44,6 +44,10 @@ MAX_AGE_SECONDS=$((MAX_AGE_HOURS * 3600))
 if (( AGE_SECONDS > MAX_AGE_SECONDS )); then
     echo "[festina-freshness-gate] ABORT: $ARTIFACT is ${AGE_HOURS}h old (max ${MAX_AGE_HOURS}h)." >&2
     echo "[festina-freshness-gate] Re-run sibyl-festina-v7-bootstrap.service or wait for next timer." >&2
+    if [[ -n "${SLACK_WEBHOOK_URL:-}" ]]; then
+        PAYLOAD=$(printf '{"text":":rotating_light: Festina freshness gate FAILED on %s — v7 artifact is %sh old (max %sh). Weekly run BLOCKED. Re-run sibyl-festina-v7-bootstrap.service."}' "$(hostname)" "$AGE_HOURS" "$MAX_AGE_HOURS")
+        curl -sS -o /dev/null -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/dev/null || true
+    fi
     exit 1
 fi
 

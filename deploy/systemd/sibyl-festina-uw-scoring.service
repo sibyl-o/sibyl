@@ -28,6 +28,10 @@ ExecStart=/bin/bash -c '\
   MODE="${FESTINA_UW_MODE:-}"; \
   if [[ -z "$MODE" ]]; then \
     echo "[festina-uw-scoring] FESTINA_UW_MODE unset — skipping (fail-closed per ADR-002)."; \
+    if [[ -n "${SLACK_WEBHOOK_URL:-}" ]]; then \
+      PAYLOAD=$(printf "{\"text\":\":warning: Festina UW scoring SKIPPED on %s — FESTINA_UW_MODE unset in /etc/sibyl/env. Next festina-run will fail min_sources=3 gate.\"}" "$(hostname)"); \
+      curl -sS -o /dev/null -X POST -H "Content-type: application/json" --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/dev/null || true; \
+    fi; \
     exit 0; \
   fi; \
   UV=/home/sibyl/sibyl/.venv/bin/sibyl; \

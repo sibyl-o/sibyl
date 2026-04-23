@@ -694,6 +694,47 @@ class TestGetMarketData:
         assert md.volume_24h == 0
         assert md.open_interest == 0
 
+    async def test_get_batch_quotes_uses_single_request(self):
+        """Phase H: batch endpoint issues ONE request per chunk, not N."""
+        client, transport = _make_client()
+        # Multi-symbol response shape from /v2/stocks/quotes/latest
+        transport._default = _mock_response(200, {
+            "quotes": {
+                "AAPL": {"bp": 150.25, "ap": 150.50, "bs": 100, "as": 200, "t": "2026-04-23T20:00:00Z"},
+                "MSFT": {"bp": 425.10, "ap": 425.30, "bs": 50, "as": 80, "t": "2026-04-23T20:00:00Z"},
+            }
+        })
+
+        out = await client.get_batch_quotes(["AAPL", "MSFT"])
+
+        assert set(out) == {"AAPL", "MSFT"}
+        assert out["AAPL"].yes_bid_cents == 15025
+        assert out["AAPL"].yes_ask_cents == 15050
+        assert out["MSFT"].yes_bid_cents == 42510
+        # Exactly ONE data-API call (batch), not two parallel single-symbol.
+        data_api_calls = [r for r in transport.requests if "/v2/stocks/quotes/latest" in str(r.url)]
+        assert len(data_api_calls) == 1
+        # The batch endpoint was hit with ?symbols=AAPL,MSFT.
+        assert "symbols=AAPL%2CMSFT" in str(data_api_calls[0].url) or \
+               "symbols=AAPL,MSFT" in str(data_api_calls[0].url)
+
+    async def test_get_batch_quotes_empty_returns_empty(self):
+        client, _ = _make_client()
+        out = await client.get_batch_quotes([])
+        assert out == {}
+
+    async def test_get_batch_quotes_chunks_at_200(self):
+        """For 300 symbols the client must issue 2 chunked calls."""
+        client, transport = _make_client()
+        # Respond with the same payload either way — we care about call count.
+        transport._default = _mock_response(200, {"quotes": {}})
+        symbols = [f"T{i:03d}" for i in range(300)]
+
+        await client.get_batch_quotes(symbols)
+
+        data_api_calls = [r for r in transport.requests if "/v2/stocks/quotes/latest" in str(r.url)]
+        assert len(data_api_calls) == 2  # 200 + 100
+
 
 # ============================================================
 # Get Contract Tests
