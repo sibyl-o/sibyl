@@ -393,17 +393,24 @@ class TestIngestStandings:
 
         assert call_order == ["delete", "insert"]
 
-    def test_delete_passes_correct_table_and_season(self) -> None:
+    def test_delete_scopes_to_season_and_as_of_date(self) -> None:
+        # Pre-2026-04-23 this deleted the whole season before insert —
+        # wiped all prior daily snapshots, losing backtest history.
+        # Now narrows to same (season, as_of_date) only.
         db = _make_mock_db()
         fetcher = _make_mock_fetcher()
-        fetcher.fetch_standings.return_value = _sample_standings(n=1, season=2023)
+        sample = _sample_standings(n=1, season=2023)
+        fetcher.fetch_standings.return_value = sample
 
         ingestion = NHLIngestion(db=db, fetcher=fetcher)
         ingestion._ingest_standings(2023)
 
         query, params = db.execute.call_args.args
         assert "nhl_standings" in query
-        assert params == (2023,)
+        assert "as_of_date" in query
+        # params now carry both season AND the fetched snapshot date
+        assert params[0] == 2023
+        assert params[1] == sample[0]["as_of_date"]
 
     def test_empty_standings_returns_zero(self) -> None:
         db = _make_mock_db()

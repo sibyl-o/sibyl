@@ -7898,7 +7898,7 @@
     "domain": "equities",
     "version": 8,
     "path": "models/equities_v8",
-    "status": "experimental",
+    "status": "deprecated",
     "trained_at": "2026-04-13T22:43:04.674910+00:00",
     "registered_at": "2026-04-19T20:13:31.121530+00:00",
     "n_features": 49,
@@ -8035,7 +8035,8 @@
     "hyperparams": null,
     "model_size_bytes": 0,
     "description": "",
-    "parent_version": null
+    "parent_version": null,
+    "notes": "[2026-04-23 audit: deprecated \u2014 IC=-0.001, IR=-0.006 \u2014 baseline v8 has no edge; superseded by v8c.]"
   },
   "equities_v8_10d": {
     "domain": "equities",
@@ -8382,7 +8383,7 @@
     "domain": "equities",
     "version": 0,
     "path": "models/equities_v8a",
-    "status": "experimental",
+    "status": "deprecated",
     "trained_at": "2026-04-13T22:52:26.996741+00:00",
     "registered_at": "2026-04-19T20:13:31.122538+00:00",
     "n_features": 65,
@@ -8548,7 +8549,8 @@
     "hyperparams": null,
     "model_size_bytes": 0,
     "description": "",
-    "parent_version": null
+    "parent_version": null,
+    "notes": "[2026-04-23 audit: deprecated \u2014 IC=-0.009, IR=-0.113, hit=25% \u2014 model failure; superseded by v8c.]"
   },
   "equities_v8b": {
     "domain": "equities",
@@ -8800,7 +8802,7 @@
     "domain": "equities",
     "version": 0,
     "path": "models/equities_v8c",
-    "status": "experimental",
+    "status": "shadow_production",
     "trained_at": "2026-04-13T23:13:55.395933+00:00",
     "registered_at": "2026-04-19T20:13:31.123931+00:00",
     "n_features": 102,
@@ -9043,7 +9045,8 @@
     "hyperparams": null,
     "model_size_bytes": 0,
     "description": "",
-    "parent_version": null
+    "parent_version": null,
+    "notes": "[2026-04-23 audit: IR=1.106 beats v7 IR=1.056 (+4.6%); IC=0.112 trails v7 IC=0.139 (-19%); mono=0.90 > v7 mono=0.70; PBO=0.0 gate passes. Flagged for 4-week shadow soak; promote to production if IR advantage holds against v7 on live paper trades.]"
   },
   "equities_v8d": {
     "domain": "equities",

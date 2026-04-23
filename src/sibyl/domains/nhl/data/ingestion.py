@@ -168,6 +168,15 @@ class NHLIngestion:
 
         For past seasons, fetches end-of-regular-season standings (April 15).
         For the current season, fetches today's standings.
+
+        History retention: pre-2026-04-23 this called `_delete_season` which
+        wiped ALL prior snapshots before inserting the new one — so daily
+        runs left only today's data, losing the standings trajectory needed
+        for backtests. Now only deletes the SAME-DAY (season, as_of_date)
+        rows before re-inserting; prior days' snapshots accumulate. The
+        composite PK on (season, team, as_of_date) still prevents dupes
+        within a day, and the ON CONFLICT clause below makes re-runs
+        within a day idempotent (second-to-last snapshot wins).
         """
         today = date.today()
         season_end = date(season, 4, 15)
@@ -177,7 +186,16 @@ class NHLIngestion:
             logger.info("No standings returned for season %d", season)
             return 0
 
-        self._delete_season("nhl_standings", season)
+        # Narrower delete: only wipe same (season, as_of_date) rows. This
+        # preserves every prior day's snapshot so standings trajectory
+        # can be backtested. The `as_of_date` on the fetched rows all
+        # share the same value (the fetcher's snapshot timestamp).
+        snapshot_date = standings[0].get("as_of_date") if standings else None
+        if snapshot_date is not None:
+            self._db.execute(
+                "DELETE FROM nhl_standings WHERE season = %s AND as_of_date = %s",
+                (season, snapshot_date),
+            )
 
         query = """
             INSERT INTO nhl_standings (
