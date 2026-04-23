@@ -242,6 +242,15 @@ class TestBuildFeatureMatrixNewData:
         mock_store.load_estimates.return_value = pd.DataFrame()
         mock_store.load_options_flow.return_value = pd.DataFrame()
         mock_store.load_congressional.return_value = pd.DataFrame()
+        # 2026-04-23 v7.5: UW loaders — mocked as empty here; the wiring is
+        # tested separately below. Every load_uw_* must exist on the store.
+        mock_store.load_uw_flow.return_value = pd.DataFrame()
+        mock_store.load_uw_congressional.return_value = pd.DataFrame()
+        mock_store.load_uw_market_tide.return_value = pd.DataFrame()
+        mock_store.load_uw_insider.return_value = pd.DataFrame()
+        mock_store.load_uw_greeks.return_value = pd.DataFrame()
+        mock_store.load_uw_volatility.return_value = pd.DataFrame()
+        mock_store.load_uw_shorts.return_value = pd.DataFrame()
 
         mock_universe = MagicMock()
         mock_universe.get_tickers.return_value = ["AAPL"]
@@ -270,6 +279,15 @@ class TestBuildFeatureMatrixNewData:
                 assert "as_of" in call_kwargs
                 assert "price_target_data" in call_kwargs
                 assert "financial_scores" in call_kwargs
+                # v7.5 UW wiring — if any of these is missing, v7.5 silently
+                # reverts to v7 (UW columns stay NaN and get pruned).
+                assert "uw_flow_signals" in call_kwargs
+                assert "uw_congressional_signals" in call_kwargs
+                assert "uw_market_tide_signals" in call_kwargs
+                assert "uw_insider_signals" in call_kwargs
+                assert "uw_greeks_signals" in call_kwargs
+                assert "uw_volatility_signals" in call_kwargs
+                assert "uw_shorts_signals" in call_kwargs
 
 
 # ------------------------------------------------------------------ #

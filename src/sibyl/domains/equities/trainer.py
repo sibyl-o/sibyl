@@ -741,6 +741,13 @@ class EquitiesModelTrainer:
         tickers = tickers if tickers is not None else universe.get_tickers()
         horizon = self.config.target_horizon_days
 
+        # UW market-wide tide (single file, not per-ticker). Loaded once
+        # and PIT-filtered per date inside the ticker loop.
+        try:
+            uw_market_tide_df = store.load_uw_market_tide()
+        except Exception:
+            uw_market_tide_df = pd.DataFrame()
+
         # Load FRED macro DataFrames once (shared across all tickers).
         # The extractor's _latest_value() handles point-in-time filtering.
         fred_macro: dict[str, pd.DataFrame] | None = None
@@ -840,6 +847,35 @@ class EquitiesModelTrainer:
             congressional_df = store.load_congressional(ticker)
             grades_df = store.load_grades(ticker)
             growth_df = store.load_growth(ticker)
+
+            # Unusual Whales (UW) per-ticker frames — loaded once, PIT-sliced
+            # per date in the loop below. All 7 loaders exist and return
+            # empty DataFrames on missing tickers, so exception-handling is
+            # only defensive against store-level failures (schema drift).
+            try:
+                uw_flow_df = store.load_uw_flow(ticker)
+            except Exception:
+                uw_flow_df = pd.DataFrame()
+            try:
+                uw_congressional_df = store.load_uw_congressional(ticker)
+            except Exception:
+                uw_congressional_df = pd.DataFrame()
+            try:
+                uw_insider_df = store.load_uw_insider(ticker)
+            except Exception:
+                uw_insider_df = pd.DataFrame()
+            try:
+                uw_greeks_df = store.load_uw_greeks(ticker)
+            except Exception:
+                uw_greeks_df = pd.DataFrame()
+            try:
+                uw_volatility_df = store.load_uw_volatility(ticker)
+            except Exception:
+                uw_volatility_df = pd.DataFrame()
+            try:
+                uw_shorts_df = store.load_uw_shorts(ticker)
+            except Exception:
+                uw_shorts_df = pd.DataFrame()
 
             # Price targets and financial scores (per-ticker)
             try:
@@ -1106,6 +1142,34 @@ class EquitiesModelTrainer:
                                     pe_values
                                 )
 
+                # UW signals (point-in-time). Shape: take the last PIT row
+                # as a dict — mirrors the `estimates_data` / `options_flow`
+                # pattern above. Column schemas match what the extractor
+                # expects in `uw_<name>_signals` kwargs (extractor.py:112+).
+                def _uw_pit_dict(df: pd.DataFrame) -> dict[str, float] | None:
+                    if df is None or df.empty:
+                        return None
+                    pit = df[df["date"] <= dt]
+                    if pit.empty:
+                        return None
+                    row = pit.sort_values("date").iloc[-1]
+                    # Drop the date column itself; extractor wants signal
+                    # columns keyed by name. NaN-valued floats are fine —
+                    # extractor uses .get(key, nan) per-field.
+                    return {
+                        k: float(v)
+                        for k, v in row.items()
+                        if k != "date" and pd.notna(v) and isinstance(v, (int, float))
+                    } or None
+
+                uw_flow_signals = _uw_pit_dict(uw_flow_df)
+                uw_congressional_signals = _uw_pit_dict(uw_congressional_df)
+                uw_market_tide_signals = _uw_pit_dict(uw_market_tide_df)
+                uw_insider_signals = _uw_pit_dict(uw_insider_df)
+                uw_greeks_signals = _uw_pit_dict(uw_greeks_df)
+                uw_volatility_signals = _uw_pit_dict(uw_volatility_df)
+                uw_shorts_signals = _uw_pit_dict(uw_shorts_df)
+
                 # Regime features (point-in-time, shared across tickers)
                 regime_feats = None
                 if regime_provider is not None:
@@ -1140,6 +1204,18 @@ class EquitiesModelTrainer:
                         regime_features=regime_feats,
                         fundamentals_history=fund_history,
                         ownership_composite=ownership_composite,
+                        # Unusual Whales signals (2026-04-23 v7.5 wiring).
+                        # Prior v7 model used ZERO UW features despite all
+                        # 7 loaders existing — this closes that gap so the
+                        # composite gate and the options overlay share an
+                        # information surface with the ranker.
+                        uw_flow_signals=uw_flow_signals,
+                        uw_congressional_signals=uw_congressional_signals,
+                        uw_market_tide_signals=uw_market_tide_signals,
+                        uw_insider_signals=uw_insider_signals,
+                        uw_greeks_signals=uw_greeks_signals,
+                        uw_volatility_signals=uw_volatility_signals,
+                        uw_shorts_signals=uw_shorts_signals,
                     )
                 except Exception:
                     logger.debug(
