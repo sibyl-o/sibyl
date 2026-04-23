@@ -30,6 +30,12 @@ logger = logging.getLogger(__name__)
 NAN = float("nan")
 
 
+class _FestinaMiss(Exception):
+    """Sentinel — raised when Festina conviction IPC is absent or has no row
+    for a ticker. Used internally by `_build_options_market_data` to fall
+    through to the v7 score file without writing a generic error log."""
+
+
 class OptionsDataWriter:
     """Assemble UW + FMP data per ticker → write to IPC for OCaml."""
 
@@ -267,38 +273,61 @@ class OptionsDataWriter:
             # spamming INFO-level operator alerts.
             logger.debug("UW/parquet lookup failed: %s", _exc)
 
-        # Model conviction — read from latest scores file written by
-        # paper_equities.score_universe(). Falls back to neutral 0.5 only
-        # when no scores file is available (fresh install or crashed rebalance).
+        # Model conviction — prefer the Festina composite (multi-source
+        # blend that already feeds CSP). Falls back to the v7 score file
+        # (rank-normalized to [0,1]) if Festina hasn't run yet. Finally
+        # 0.5 if neither is available. ADR-002: iron_condor and covered_call
+        # gate on this field; previously it was ~0.5 for everyone making
+        # those gates vacuous.
         conviction = 0.5
         scores_missing = False
         try:
-            scores_path = Path(self._data_dir).parent / "equities_scores_latest.json"
-            if scores_path.exists():
-                import json as _json
-
-                scores_data = _json.loads(scores_path.read_text())
-                raw = scores_data.get("scores", {}).get(ticker.upper())
-                if raw is not None:
-                    # LambdaRank scores are unbounded ranks. Normalize to [0,1]
-                    # conviction via min/max scaling of the full score vector.
-                    vec = list(scores_data.get("scores", {}).values())
-                    if vec:
-                        lo, hi = min(vec), max(vec)
-                        if hi > lo:
-                            conviction = (float(raw) - lo) / (hi - lo)
-                        else:
-                            conviction = 0.5
+            fest = self._bridge.read_festina_conviction()
+            if fest is not None:
+                for fc in fest.tickers:
+                    if fc.ticker == ticker.upper():
+                        # Map composite ∈ [-1, 1] → conviction ∈ [0, 1]
+                        # linearly: 0 = strong short signal, 0.5 = neutral,
+                        # 1 = strong long signal. Strategies then gate on
+                        # conviction >= 0.60 (CSP/CC long-side bias) or
+                        # |conviction-0.5| >= 0.15 (iron condor edge).
+                        conviction = max(0.0, min(1.0, (float(fc.composite) + 1.0) / 2.0))
+                        break
+                else:
+                    # Ticker not in Festina set — fall through to v7 scores.
+                    raise _FestinaMiss()
             else:
-                scores_missing = True
+                raise _FestinaMiss()
+        except _FestinaMiss:
+            try:
+                scores_path = Path(self._data_dir).parent / "equities_scores_latest.json"
+                if scores_path.exists():
+                    import json as _json
+
+                    scores_data = _json.loads(scores_path.read_text())
+                    raw = scores_data.get("scores", {}).get(ticker.upper())
+                    if raw is not None:
+                        # LambdaRank scores are unbounded ranks. Normalize to [0,1]
+                        # conviction via min/max scaling of the full score vector.
+                        vec = list(scores_data.get("scores", {}).values())
+                        if vec:
+                            lo, hi = min(vec), max(vec)
+                            if hi > lo:
+                                conviction = (float(raw) - lo) / (hi - lo)
+                            else:
+                                conviction = 0.5
+                else:
+                    scores_missing = True
+            except Exception:
+                logger.debug("conviction lookup failed for %s", ticker, exc_info=True)
         except Exception:
             logger.debug("conviction lookup failed for %s", ticker, exc_info=True)
 
         if scores_missing and not self._warned_scores_missing:
             logger.warning(
-                "equities_scores_latest.json not found — "
-                "all options strategies receive neutral conviction 0.5. "
-                "Run paper_equities rebalance first."
+                "Neither festina_conviction.json nor equities_scores_latest.json "
+                "found — all options strategies receive neutral conviction 0.5. "
+                "Run `sibyl festina execute` first."
             )
             self._warned_scores_missing = True
 
