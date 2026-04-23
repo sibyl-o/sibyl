@@ -1,0 +1,19 @@
+[Unit]
+Description=Sibyl Festina live-IC alert (weekly composite-IC check vs threshold)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/festina_ic_alert.sh
+TimeoutStartSec=600
+MemoryMax=2G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-ic-alert
+
+[Install]
+WantedBy=default.target

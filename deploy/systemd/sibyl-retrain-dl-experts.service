@@ -1,0 +1,21 @@
+[Unit]
+Description=Sibyl weekly DL-expert retrain (PatchTST/Mamba/TFT on ROCm)
+After=network-online.target sibyl-ingest-equities.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/scripts/retrain_dl_experts_weekly.sh
+TimeoutStartSec=21600
+MemoryMax=12G
+Nice=15
+CPUWeight=30
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-retrain-dl-experts
+
+[Install]
+WantedBy=default.target

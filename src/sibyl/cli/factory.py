@@ -143,6 +143,27 @@ def create_settlement_subscribers(
     bus.subscribe(cal_detector)
     subscribers.append(cal_detector)
 
+    # Persistent per-domain BayesianCalibrationTracker subscriber.
+    # Closes the online-recalibration loop: previously adjusted_prob()
+    # was called from predict() but on_settlement() was never invoked,
+    # so the trackers accumulated zero live data. Now each settlement
+    # updates the domain's Beta posteriors AND persists state to disk.
+    try:
+        from sibyl.learning.persistent_calibration_subscriber import (
+            PersistentCalibrationSubscriber,
+        )
+
+        reg = registry or DomainRegistry()
+        plugin_map = {
+            d: reg._plugins[d] for d in domain_names if d in reg._plugins
+        }
+        if plugin_map:
+            cal_sub = PersistentCalibrationSubscriber(plugin_by_domain=plugin_map)
+            bus.subscribe(cal_sub)
+            subscribers.append(cal_sub)
+    except Exception:
+        logger.debug("PersistentCalibrationSubscriber not wired", exc_info=True)
+
     # Signal correlation monitor — tracks pred-vs-outcome correlation
     try:
         from sibyl.monitoring.signal_correlation import SignalCorrelationMonitor

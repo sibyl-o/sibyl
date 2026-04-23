@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Festina live-IC alert — runs the composite-IC backtest on runs that
+# have fully elapsed their 90-day forward-return horizon, then alerts
+# Slack if mean IC falls below the threshold (2σ below v7's 0.139
+# training benchmark).
+#
+# Invoked by sibyl-festina-ic-alert.timer (weekly, Fri 18:00 ET — after
+# market close, evidence settled for the week).
+#
+# Exit 0 regardless of IC value — we WANT to surface the number, not
+# fail the service when performance is weak.
+
+set -euo pipefail
+
+THRESHOLD="${FESTINA_IC_ALERT_THRESHOLD:-0.08}"
+HORIZON_DAYS="${FESTINA_IC_HORIZON_DAYS:-90}"
+LOGDIR="${FESTINA_IC_LOG_DIR:-/home/sibyl/claude-routines/logs}"
+mkdir -p "$LOGDIR"
+
+# Window: [today - 180d, today - horizon_days]. Runs before today-90d
+# have fully elapsed their horizon; runs older than 180d are too stale
+# to represent current alpha quality.
+END=$(date -u -d "${HORIZON_DAYS} days ago" +%F)
+START=$(date -u -d "180 days ago" +%F)
+
+LOG="$LOGDIR/festina-ic-alert-$(date -u +%F).log"
+SIBYL=/home/sibyl/sibyl/.venv/bin/sibyl
+
+cd /home/sibyl/sibyl
+set -a; source /etc/sibyl/env 2>/dev/null || true; set +a
+
+"$SIBYL" festina backtest-composite \
+    --start "$START" \
+    --end "$END" \
+    --horizon-days "$HORIZON_DAYS" \
+    --benchmark SPY \
+    --persist \
+    > "$LOG" 2>&1 || {
+    echo "[festina-ic-alert] backtest-composite failed — see $LOG" >&2
+    exit 0  # still fail-open so the timer stays healthy
+}
+
+# Parse "mean_ic=+0.1234" from the Summary line.
+MEAN_IC=$(grep -oE "mean_ic=[+-]?[0-9]+\.[0-9]+" "$LOG" | head -1 | cut -d= -f2)
+N_RUNS=$(grep -oE "n_runs=[0-9]+" "$LOG" | head -1 | cut -d= -f2)
+
+if [[ -z "$MEAN_IC" || -z "$N_RUNS" ]]; then
+    echo "[festina-ic-alert] could not parse summary from $LOG" >&2
+    exit 0
+fi
+
+echo "[festina-ic-alert] mean_ic=$MEAN_IC n_runs=$N_RUNS threshold=$THRESHOLD"
+
+# Compare as floats via python (bash can't do FP).
+BELOW=$(python3 -c "print(1 if float('$MEAN_IC') < float('$THRESHOLD') else 0)")
+
+if [[ "$BELOW" = "1" && -n "${SLACK_WEBHOOK_URL:-}" ]]; then
+    MSG=":chart_with_downwards_trend: Festina composite IC alert — mean_ic=$MEAN_IC over $N_RUNS runs ($START → $END, ${HORIZON_DAYS}d horizon). Below threshold $THRESHOLD (2σ below v7 training IC=0.139). Check dashboard + consider pausing Festina execute."
+    PAYLOAD=$(python3 -c "import json,sys;print(json.dumps({'text':sys.stdin.read()}))" <<< "$MSG")
+    # Suppress curl stderr (TLS-failure URLs leak); log only HTTP status.
+    HTTP=$(curl -sS -o /dev/null -w '%{http_code}' \
+        -X POST -H 'Content-type: application/json' \
+        --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/dev/null || echo "000")
+    if [[ "$HTTP" != "200" ]]; then
+        echo "[festina-ic-alert] slack post failed http=$HTTP" >&2
+        echo "$(date -u +%FT%TZ) festina-ic-alert http=$HTTP" >> "$LOGDIR/slack_failures.log"
+    fi
+fi
+
+exit 0

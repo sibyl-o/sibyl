@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl Festina IC alert timer (Fri 18:00 ET)
+
+[Timer]
+# Fri 18:00 Central (19:00 ET) — after market close; runs that have
+# fully elapsed their 90-day forward-return horizon are available.
+OnCalendar=Fri 18:00
+Timezone=America/Chicago
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

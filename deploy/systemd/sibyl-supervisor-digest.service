@@ -1,22 +1,26 @@
 [Unit]
 Description=Sibyl Supervisor Daily Digest (Claude Haiku diagnosis)
-After=network-online.target
+After=network-online.target postgresql.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=dro
-WorkingDirectory=/home/dro/rice/sibyl
-EnvironmentFile=/home/dro/rice/sibyl/.env
-ExecStart=/home/dro/.local/bin/uv run sibyl supervisor digest
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl supervisor digest
 Nice=10
 TimeoutStartSec=120
 MemoryMax=4G
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/home/dro/rice/sibyl/data /home/dro/rice/sibyl/reports /home/dro/rice/sibyl/models /home/dro/rice/sibyl/logs
+# Note: do NOT set ProtectHome=yes — venv lives under /home/sibyl and
+# systemd would then hide the sibyl executable path (see the same trap
+# in sibyl-festina-run.service).
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/reports /home/sibyl/sibyl/models /home/sibyl/sibyl/logs
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal
 StandardError=journal
+SyslogIdentifier=sibyl-supervisor-digest
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl DL-expert retrain timer (Sun 02:00 ET, weekly)
+
+[Timer]
+# Sun 02:00 Central (03:00 ET) — weekend, CPU/GPU idle, ingest has
+# finished for the week. NOT enabled by default because these experts
+# are speculative; operator enables with:
+#   systemctl --user enable --now sibyl-retrain-dl-experts.timer
+OnCalendar=Sun 02:00
+Timezone=America/Chicago
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target
