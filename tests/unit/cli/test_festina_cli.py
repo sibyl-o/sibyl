@@ -735,27 +735,25 @@ class TestAllocateCommand:
         assert "excluded: 1" in result.output
 
     def test_specific_run_id_lookup(self):
-        # When --run-id is numeric, the CLI uses iter_runs_in_window with
-        # a wide window and filters by id. Verify that path works.
+        # When --run-id is numeric the CLI calls get_by_id (Phase H perf
+        # fix — prior iter_runs_in_window full-scan was O(N_runs)). Verify
+        # the direct-by-id path works.
         runner = CliRunner()
         fake_repo = MagicMock()
-        fake_repo.iter_runs_in_window.return_value = [
-            {"run_id": 1, "run_at": NOW, "scores": {}},
-            {
-                "run_id": 7,
-                "run_at": NOW,
-                "scores": {
-                    "AAPL": {
-                        "composite": 0.5,
-                        "by_source": {"equities_v7": 0.5},
-                        "raw_magnitudes": {},
-                        "acceleration": 0.0,
-                        "missing_sources": [],
-                        "n_sources": 1,
-                    }
-                },
+        fake_repo.get_by_id.return_value = {
+            "run_id": 7,
+            "run_at": NOW,
+            "scores": {
+                "AAPL": {
+                    "composite": 0.5,
+                    "by_source": {"equities_v7": 0.5},
+                    "raw_magnitudes": {},
+                    "acceleration": 0.0,
+                    "missing_sources": [],
+                    "n_sources": 1,
+                }
             },
-        ]
+        }
         with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=fake_repo):
             result = runner.invoke(
                 festina_app,
@@ -763,6 +761,7 @@ class TestAllocateCommand:
             )
         assert result.exit_code == 0, result.output
         assert "run_id=7" in result.output
+        fake_repo.get_by_id.assert_called_once_with(7)
         # get_latest must NOT be called when a specific id is requested.
         fake_repo.get_latest.assert_not_called()
 

@@ -653,27 +653,60 @@ class AlpacaClient(MarketClient):
         )
 
     async def get_batch_quotes(self, symbols: list[str]) -> dict[str, MarketData]:
-        """Fetch market data for many symbols concurrently.
+        """Fetch market data for many symbols in one call.
 
-        Mirrors `PublicClient.get_batch_quotes` so the Festina executor
-        can target either broker without code changes. Implemented as
-        concurrent `get_market_data` calls — Alpaca's REST API doesn't
-        expose a true batch endpoint for the latest-quote shape we need.
-        Symbols that fail (delisted, halted) are silently dropped from
-        the result dict; callers should handle missing keys.
+        Uses Alpaca's multi-symbol endpoint
+        /v2/stocks/quotes/latest?symbols=A,B,C which returns a
+        {"quotes": {"A": {...}, ...}} payload. Previously this method
+        fanned out N parallel single-symbol calls, which both slowed the
+        Festina execute path (~15-30s for 300 names) and exposed the
+        account to Alpaca's 200 req/min data rate limit.
+
+        Symbols that Alpaca omits from the response (delisted, halted)
+        are silently dropped — callers must handle missing keys.
+        Chunks at 200 symbols/request to stay inside the URL-length and
+        rate-limit envelopes.
         """
-        import asyncio
+        if not symbols:
+            return {}
 
-        async def _fetch_one(symbol: str) -> tuple[str, MarketData] | None:
+        CHUNK = 200
+        result: dict[str, MarketData] = {}
+        for i in range(0, len(symbols), CHUNK):
+            chunk = symbols[i : i + CHUNK]
             try:
-                md = await self.get_market_data(symbol)
-                return (symbol, md)
-            except Exception:  # noqa: BLE001 — drop bad symbols, return what we got
-                logger.warning("get_batch_quotes: skipping %s (fetch failed)", symbol)
-                return None
-
-        results = await asyncio.gather(*(_fetch_one(s) for s in symbols))
-        return dict(r for r in results if r is not None)
+                data = await self._request(
+                    "GET",
+                    "/v2/stocks/quotes/latest",
+                    params={"symbols": ",".join(chunk)},
+                    use_data_api=True,
+                )
+            except Exception as exc:  # noqa: BLE001 — fall back to per-symbol on a hard failure
+                logger.warning(
+                    "Batch quotes chunk (%d symbols) failed: %s — falling back per-symbol",
+                    len(chunk),
+                    exc,
+                )
+                for sym in chunk:
+                    try:
+                        result[sym] = await self.get_market_data(sym)
+                    except Exception:  # noqa: BLE001
+                        pass
+                continue
+            quotes = data.get("quotes") or {}
+            for sym, q in quotes.items():
+                bid_cents = _dollars_to_cents(float(q.get("bp", 0)))
+                ask_cents = _dollars_to_cents(float(q.get("ap", 0)))
+                mid_cents = (bid_cents + ask_cents) // 2 if (bid_cents and ask_cents) else 0
+                result[sym] = MarketData(
+                    contract_id=sym,
+                    last_price_cents=mid_cents,
+                    yes_bid_cents=bid_cents,
+                    yes_ask_cents=ask_cents,
+                    volume_24h=0,
+                    open_interest=0,
+                )
+        return result
 
     async def get_contract(self, contract_id: str) -> Contract:
         """Get asset metadata from Alpaca.

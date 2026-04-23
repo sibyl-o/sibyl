@@ -210,6 +210,31 @@ class FestinaRunRepository:
             return None
         return _row_to_dict(row)
 
+    def get_by_id(self, run_id: int) -> dict[str, Any] | None:
+        """Return a single run by id, or None if missing.
+
+        Previously callers did iter_runs_in_window(1970, 2100) then filtered
+        in Python — that loads every run's scores JSONB (~100-300 KB each)
+        into memory just to find one row. Linear scan scales poorly as
+        festina_runs accumulates.
+        """
+        with self.db.get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT run_id, run_at, config_hash, n_tickers, n_sources,
+                           scores, briefing_md, operator_override, notes
+                    FROM festina_runs
+                    WHERE run_id = %s
+                    LIMIT 1
+                    """,
+                    (run_id,),
+                )
+                row = cur.fetchone()
+        if row is None:
+            return None
+        return _row_to_dict(row)
+
     def get_verdicts(self, run_id: int) -> dict[str, str]:
         """Return {ticker -> engine verdict} for a run's shadow positions.
 

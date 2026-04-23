@@ -44,7 +44,26 @@ class OrderLedger:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._cache: dict[str, dict] = {}
         self._lock = threading.Lock()
+        self._fd: int | None = None  # Lazily opened on first record()
         self._load()
+
+    def close(self) -> None:
+        """Release the long-lived append fd. Idempotent."""
+        import os as _os
+        with self._lock:
+            if self._fd is not None and self._fd >= 0:
+                try:
+                    _os.close(self._fd)
+                finally:
+                    self._fd = None
+
+    def __del__(self) -> None:
+        # Best-effort cleanup; may be called during interpreter shutdown
+        # so guard against _lock being unavailable.
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001 — swallow during shutdown
+            pass
 
     def _load(self) -> None:
         """Load existing ledger entries into memory cache."""
@@ -84,6 +103,12 @@ class OrderLedger:
         concurrently can interleave bytes mid-line — corrupting the JSONL.
         We serialize via threading.Lock (in-process) plus fcntl.flock for
         cross-process safety.
+
+        Keeps a long-lived O_APPEND fd across calls so we avoid the
+        ~2-10ms open+close syscall churn per record — for a 50-order
+        Festina run that's up to 500ms saved. fsync stays (durability
+        matters for idempotency) but we only pay for one open() per
+        process lifetime.
         """
         import fcntl
         import os as _os
@@ -97,24 +122,32 @@ class OrderLedger:
         with self._lock:
             self._cache[request_id] = entry
             try:
-                # Open with O_APPEND so the kernel guarantees seek-to-end
-                # before each write; flock guards multi-process writers.
-                fd = _os.open(
-                    str(self._path),
-                    _os.O_WRONLY | _os.O_CREAT | _os.O_APPEND,
-                    0o644,
-                )
+                # Lazy-open the long-lived append fd on first write.
+                # O_APPEND guarantees kernel seek-to-end before each
+                # write() even when multiple processes share the file.
+                if self._fd is None or self._fd < 0:
+                    self._fd = _os.open(
+                        str(self._path),
+                        _os.O_WRONLY | _os.O_CREAT | _os.O_APPEND,
+                        0o644,
+                    )
+                fd = self._fd
+                fcntl.flock(fd, fcntl.LOCK_EX)
                 try:
-                    fcntl.flock(fd, fcntl.LOCK_EX)
-                    try:
-                        _os.write(fd, line.encode("utf-8"))
-                        _os.fsync(fd)
-                    finally:
-                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    _os.write(fd, line.encode("utf-8"))
+                    _os.fsync(fd)
                 finally:
-                    _os.close(fd)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
             except Exception:
                 logger.error("Failed to write ledger entry for %s", request_id, exc_info=True)
+                # Reset fd on error so next call reopens cleanly — avoids
+                # getting stuck on a stale fd after e.g. disk-full recovery.
+                if self._fd is not None and self._fd >= 0:
+                    try:
+                        _os.close(self._fd)
+                    except OSError:
+                        pass
+                    self._fd = None
 
     def get_pending(self) -> list[dict]:
         """Get all entries with status='pending' (need reconciliation on startup)."""

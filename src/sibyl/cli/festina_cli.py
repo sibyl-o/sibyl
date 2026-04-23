@@ -477,14 +477,7 @@ def allocate(
         if target_id is None:
             row = repo.get_latest()
         else:
-            # TODO: add FestinaRunRepository.get_by_id(run_id) — this
-            # full-table scan loads every run's `scores` JSONB to find one
-            # row. Fine at <1k rows, will hurt past that.
-            rows = repo.iter_runs_in_window(
-                datetime(1970, 1, 1, tzinfo=UTC),
-                datetime(2100, 1, 1, tzinfo=UTC),
-            )
-            row = next((r for r in rows if r["run_id"] == target_id), None)
+            row = repo.get_by_id(target_id)
     except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[red]festina_runs query failed:[/] {exc}")
         raise typer.Exit(code=1) from exc
@@ -863,11 +856,7 @@ async def _execute_async(
         if target_id is None:
             row = repo.get_latest()
         else:
-            rows = repo.iter_runs_in_window(
-                datetime(1970, 1, 1, tzinfo=UTC),
-                datetime(2100, 1, 1, tzinfo=UTC),
-            )
-            row = next((r for r in rows if r["run_id"] == target_id), None)
+            row = repo.get_by_id(target_id)
     except Exception as exc:  # noqa: BLE001 — CLI boundary
         console.print(f"[red]festina_runs query failed:[/] {exc}")
         raise typer.Exit(code=1) from exc
