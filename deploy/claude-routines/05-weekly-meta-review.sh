@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
-# Weekly meta-review (Saturdays 10:00 ET) — shell-only.
+# Weekly meta-review (Saturdays 10:00 ET).
 #
-# The one routine where Claude analysis would be most valuable, but
-# we've deferred that to operator-interactive because the subscription
-# quota model bills API credits for tool-using prompts.
+# Shell script gathers the evidence (festina runs, composite IC,
+# per-source IC, ledger activity, gate trips, retrain events).
 #
-# This shell version gathers the evidence the operator would want to
-# feed into an interactive Claude session, and posts it to Slack so
-# they can 'claude' it in context when ready.
+# Opt-in Claude analysis: when CLAUDE_WEEKLY_ANALYSIS=1 in /etc/sibyl/env,
+# runs `claude --print` ONCE on the evidence to produce a short narrative
+# analysis and posts THAT to Slack instead of raw evidence.  Default OFF
+# so merging this change can't surprise-bill the operator — historically
+# `claude --print` billed against API credits rather than subscription.
+#
+# This one weekly invocation is well within any reasonable quota and
+# is the routine where LLM synthesis has highest value (the operator's
+# mental model of why something changed vs last week).
 
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
@@ -97,9 +102,46 @@ EOF
 
 echo "$REPORT" > "$LOGDIR/$ROUTINE-$DATE.log"
 
-if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
-    PAYLOAD=$(python3 -c "import json,sys;print(json.dumps({'text':':bar_chart: Sibyl weekly review $DATE\n\`\`\`\n'+sys.stdin.read()[:2800]+'\n\`\`\`'}))" <<< "$REPORT")
-    curl -fsS -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" > /dev/null 2>&1 || true
+# Opt-in Claude analysis.  Off by default; operator enables by setting
+# CLAUDE_WEEKLY_ANALYSIS=1 in /etc/sibyl/env.  When on, feed the evidence
+# into `claude --print` with a short instruction and swap the Slack
+# payload to the analysis instead of raw evidence.
+ANALYSIS=""
+if [ "${CLAUDE_WEEKLY_ANALYSIS:-0}" = "1" ] && command -v claude >/dev/null 2>&1; then
+    PROMPT=$(cat <<'PROMPT'
+You are the weekly analyst for Sibyl (a systematic equities trading system
+running Festina operating mode per ADR-002).  Below is the evidence from
+the last 7 days: festina runs, composite IC backtest, per-source IC stats,
+ledger activity, risk-gate trips, and retrain events.
+
+Produce a short analysis (max 15 lines) covering:
+ 1. Did Festina behave as expected this week? (runs fired, sources stable)
+ 2. Is the composite IC trending up, flat, or down vs prior weeks?
+ 3. Which source is contributing vs dragging?
+ 4. Any risk-gate trips or retrain events that warrant operator attention?
+ 5. One concrete action for the operator this coming week.
+
+Evidence:
+PROMPT
+)
+    ANALYSIS=$(printf '%s\n\n%s\n' "$PROMPT" "$REPORT" \
+        | claude --print --dangerously-skip-permissions 2>&1 \
+        | head -c 2500 || true)
 fi
 
-echo "[$ROUTINE] complete"
+if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
+    if [ -n "$ANALYSIS" ]; then
+        BODY=":bar_chart: Sibyl weekly review $DATE (Claude analysis)\n\`\`\`\n$ANALYSIS\n\`\`\`"
+    else
+        BODY=":bar_chart: Sibyl weekly review $DATE\n\`\`\`\n$(printf '%s' "$REPORT" | head -c 2800)\n\`\`\`"
+    fi
+    PAYLOAD=$(python3 -c "import json,sys;print(json.dumps({'text':sys.stdin.read()}))" <<< "$BODY")
+    HTTP=$(curl -sS -o /tmp/slack_resp.$$ -w '%{http_code}' -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" 2>/tmp/slack_err.$$ || echo "000")
+    if [ "$HTTP" != "200" ]; then
+        echo "[$ROUTINE] SLACK POST FAILED: http=$HTTP err=$(cat /tmp/slack_err.$$ 2>/dev/null | head -c 200)" >&2
+        echo "$(date -u +%FT%TZ) $ROUTINE http=$HTTP" >> "$LOGDIR/slack_failures.log"
+    fi
+    rm -f /tmp/slack_resp.$$ /tmp/slack_err.$$
+fi
+
+echo "[$ROUTINE] complete$([ -n "$ANALYSIS" ] && echo ' (with claude analysis)')"
