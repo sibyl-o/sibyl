@@ -1,8 +1,12 @@
 [Unit]
-Description=Sibyl prediction market trader
-After=postgresql.service network-online.target sibyl-dx-live.service
-Wants=network-online.target sibyl-dx-live.service
-Before=sibyl-dx-live.service sibyl-dx-paper.service
+# DEPRECATED per ADR-002 (2026-04-18): `sibyl run` without --paper routes live
+# orders to Kalshi/Polymarket, which is NOT a production destination. This
+# service is not installed on GMK. Retained in-tree for research replay only.
+# To run as research: systemctl --user start sibyl-trader AFTER manually
+# confirming /etc/sibyl/config.toml is a paper-mode config.
+Description=Sibyl prediction market trader (RESEARCH-ONLY, no live Kalshi/Polymarket per ADR-002)
+After=postgresql.service network-online.target
+Wants=network-online.target
 
 [Service]
 Type=notify

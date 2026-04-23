@@ -1,7 +1,7 @@
 [Unit]
 Description=Sibyl-DX OCaml derivatives engine (paper, Alpaca options)
-After=network-online.target sibyl-edge-scanner.service
-Wants=network-online.target
+After=network-online.target sibyl-options-chain.service sibyl-options-data.service
+Wants=network-online.target sibyl-options-chain.service sibyl-options-data.service
 
 [Service]
 Type=simple

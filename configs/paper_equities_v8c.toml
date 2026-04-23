@@ -28,7 +28,7 @@ min_meta_prob = 0.45
 
 [monitoring]
 log_trades = true
-log_dir = ""
+log_dir = "logs/equities_v8c"  # Soak isolation: separate logs from v7
 
 [exchanges.alpaca]
 enabled = true
@@ -36,7 +36,7 @@ enabled = true
 [domains.equities]
 enabled = true
 model_dir = "models/equities_v8c"
-data_dir = "data/equities"
+data_dir = "data/equities"  # Shared price/feature cache with v7 — input only
 venues = ["alpaca"]
 
 [trader]
@@ -45,6 +45,8 @@ domain = "equities"
 poll_interval_seconds = 86400.0  # Daily rebalance
 paper_spread_cents = 2
 paper_slippage_cents = 0
+checkpoint_path = "data/equities_v8c/paper_state.json"  # Soak isolation
+allocation_path = "data/equities_v8c/allocation.json"
 
 [allocation]
 enabled = false

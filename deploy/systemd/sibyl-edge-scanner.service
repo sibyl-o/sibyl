@@ -1,5 +1,10 @@
 [Unit]
-Description=Sibyl edge scanner (Python ML → IPC → OCaml execution)
+# RESEARCH-ONLY per ADR-002 (2026-04-18): Kalshi/Polymarket prediction markets
+# are not a production trading destination. This service scans Kalshi contract
+# edges and writes them to /tmp/sibyl-dx/contract_edges.json for OCaml's
+# EdgeHarvester strategy — not wired to any live order path. Disabled on GMK
+# 2026-04-19. Unit file retained in-tree for research-substrate use only.
+Description=Sibyl edge scanner (RESEARCH: Kalshi edges → IPC → OCaml EdgeHarvester)
 After=network-online.target
 Wants=network-online.target
 
