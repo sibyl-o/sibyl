@@ -496,7 +496,7 @@ def score_equities_v7_impl(
         console.print("[red]Model has no feature_names; retrain or check model dir[/]")
         raise typer.Exit(code=2)
 
-    store = EquityDataStore(base_dir=data_dir)
+    store = EquityDataStore(data_dir=data_dir)
     extractor = EquitiesFeatureExtractor()
 
     console.print(

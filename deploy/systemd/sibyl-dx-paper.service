@@ -8,6 +8,13 @@ Type=simple
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
 ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
+# Auto-clear halt.json if it was set by a prior operator shutdown.
+# Pre-2026-04-19 a stale halt.json from a SIGTERM-initiated shutdown
+# would block the new process for hours (every cycle reads halt.json
+# before doing anything, so the shutdown halt persisted across restart).
+# This ExecStartPre clears ONLY shutdown-origin halts, leaving legitimate
+# operational halts (kill-switch trips, data-quality blocks) alone.
+ExecStartPre=/bin/sh -c '[ -f /tmp/sibyl-dx/halt.json ] && grep -q "\"reason\": \"shutdown:" /tmp/sibyl-dx/halt.json && echo "{\"halted\":false,\"reason\":\"\",\"source\":\"\",\"halted_at\":null}" > /tmp/sibyl-dx/halt.json || true'
 ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
     paper-alpaca \
     -config configs/paper_alpaca_delta_hedge.toml

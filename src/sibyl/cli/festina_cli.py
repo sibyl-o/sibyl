@@ -249,7 +249,7 @@ def backfill_autofit(
         console.print(f"[yellow]No festina_runs rows in window[/]  ({len(runs)} rows)")
         raise typer.Exit(code=1)
 
-    store = EquityDataStore(base_dir=data_dir)
+    store = EquityDataStore(data_dir=data_dir)
     stats = BackfillStats()
     observations = iter_observations(
         runs,
@@ -352,7 +352,7 @@ def backtest_composite(
         console.print("[yellow]No festina_runs rows in window[/]")
         raise typer.Exit(code=1)
 
-    store = EquityDataStore(base_dir=data_dir)
+    store = EquityDataStore(data_dir=data_dir)
     rows = list(
         composite_rank_ic(
             runs,

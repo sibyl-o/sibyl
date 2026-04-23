@@ -1,10 +1,14 @@
 [Unit]
 Description=Sibyl Festina weekly conviction-composite run (ADR-002)
-After=network-online.target
-Wants=network-online.target
-# Festina consumes artifacts written by upstream scoring jobs; if any
-# of those ship with their own systemd services (e.g., sibyl-score-equities-v7),
-# add them to After= so this unit fires after the latest artifacts land.
+After=network-online.target sibyl-festina-v7-bootstrap.service sibyl-festina-uw-scoring.service
+Wants=network-online.target sibyl-festina-v7-bootstrap.service sibyl-festina-uw-scoring.service
+# Festina consumes artifacts written by upstream scoring jobs:
+#   - sibyl-festina-v7-bootstrap writes data/festina/equities_v7.json
+#   - sibyl-festina-uw-scoring writes data/festina/{insider,dark_pool,options_flow}.json
+# Wants= (not Requires=) means a bootstrap failure won't block this run —
+# but the After= dependency ensures we always see the LATEST output when
+# both ran successfully. The per-source decay scalar handles staleness
+# if the upstream failed (adapter sees file mtime and applies decay).
 
 [Service]
 Type=oneshot

@@ -534,8 +534,14 @@ class TestTradeDetection:
         assert event.market_slug == ""
 
     def test_seen_trade_ids_dedup(self) -> None:
-        """Adding a trade_id to seen set prevents re-processing."""
-        self.monitor._seen_trade_ids.add("t1")
+        """Adding a trade_id to seen structure prevents re-processing.
+
+        `_seen_trade_ids` was a `set` pre-2026, migrated to `OrderedDict`
+        for insertion-order eviction (see monitor __init__ at line 316).
+        OrderedDict doesn't have `.add()` — use dict-assignment instead.
+        Membership check `in` still works on both types.
+        """
+        self.monitor._seen_trade_ids["t1"] = None
         assert "t1" in self.monitor._seen_trade_ids
         assert "t2" not in self.monitor._seen_trade_ids
 

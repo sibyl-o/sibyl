@@ -102,12 +102,17 @@ class TestFit:
         model.fit(rv)
         assert model.is_fitted is True
 
-    def test_params_are_positive(self) -> None:
-        # L-BFGS-B bounds enforce params >= 1e-6
+    def test_intercept_is_positive(self) -> None:
+        # Only the intercept (params[0] = alpha) is bounded positive via
+        # L-BFGS-B; beta1/beta2/beta3 are regression coefficients that
+        # can legitimately be negative (mean-reversion shows up as a
+        # negative beta on the weekly or monthly term). Prior assertion
+        # `np.all(model._params >= 1e-6)` was wrong — only params[0]
+        # is bounded per the fit spec at har_model.py:73.
         model = HARModel()
         rv = _make_rv_series(n=100)
         model.fit(rv)
-        assert np.all(model._params >= 1e-6)
+        assert model._params[0] >= 1e-6
 
 
 class TestPredict:
