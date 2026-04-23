@@ -723,6 +723,51 @@ def execute(
     )
 
 
+def _publish_festina_conviction_ipc(
+    *,
+    run_id: int,
+    scores: dict,
+    operator_override: dict,
+    target_weights: dict[str, float],
+) -> None:
+    """Write festina_conviction.json for OCaml DX strategies.
+
+    Only HOLD/WATCH names with non-zero target weight are written. TRIM/EXIT
+    names are deliberately absent — OCaml's CSP strategy uses *presence in
+    this IPC* as the gate, so omitting TRIM/EXIT is how we prevent new puts
+    on names Festina wants to exit.
+    """
+    from datetime import UTC, datetime
+
+    from sibyl.domains.equities.data.universe import _SECTOR_MAP
+    from sibyl.ipc.bridge import DXBridge
+    from sibyl.ipc.message import FestinaConviction, FestinaConvictionQueue
+
+    tickers: list[FestinaConviction] = []
+    for ticker, weight in target_weights.items():
+        verdict = (operator_override or {}).get(ticker, "HOLD")
+        if verdict in ("TRIM", "EXIT"):
+            continue
+        score = scores.get(ticker)
+        composite = float(score.composite) if score is not None else 0.0
+        tickers.append(
+            FestinaConviction(
+                ticker=ticker,
+                verdict=verdict,
+                composite=composite,
+                target_weight=float(weight),
+                sector=_SECTOR_MAP.get(ticker, "_unmapped"),
+            )
+        )
+
+    queue = FestinaConvictionQueue(
+        tickers=tickers,
+        run_id=int(run_id),
+        updated_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+    )
+    DXBridge().write_festina_conviction(queue)
+
+
 def _make_broker_client(*, paper: bool):
     """Construct the right broker client for the requested mode.
 
@@ -890,6 +935,23 @@ async def _execute_async(
             min_trade_dollars=min_trade_dollars,
             closeout_outside_universe=closeout_outside,
         )
+
+        # Publish HOLD/WATCH conviction set to IPC for OCaml DX strategies
+        # (ADR-002 overlay discipline). CSP strategy gates on this — names
+        # with verdict TRIM/EXIT or absent from the allocation don't get
+        # put-sold. Written BEFORE risk-gate so even a blocked execution
+        # leaves a fresh snapshot for the overlay.
+        try:
+            _publish_festina_conviction_ipc(
+                run_id=actual_run_id,
+                scores=scores,
+                operator_override=operator_override,
+                target_weights=allocation.weights,
+            )
+        except Exception as exc:  # noqa: BLE001 — IPC write is best-effort
+            console.print(
+                f"[yellow]festina_conviction IPC write failed (non-fatal): {exc}[/]"
+            )
 
         console.print(
             f"[bold]Festina execute[/] — run_id={actual_run_id}  "

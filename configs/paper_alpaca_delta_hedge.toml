@@ -22,21 +22,31 @@ paper_mode = true
 mode = "paper"
 checkpoint_path = "data/dx_paper_alpaca_checkpoint.json"
 ipc_dir = "/tmp/sibyl-dx"
-# Post-reset universe: mega-caps + a couple liquid mid-caps for diverse
-# strategies. SPY/QQQ for index vol arb, AAPL/MSFT/NVDA for single-name
-# CSP+CC, HOOD/SOFI for higher-IV experimentation, F/T for cheap CSPs
-# that fit alongside.
+# The `instruments` list below only controls Alpaca WebSocket data-feed
+# subscriptions and the options-market-data / options-chain fetchers.  The
+# CSP strategy itself reads /tmp/sibyl-dx/festina_conviction.json (written
+# by Python `sibyl festina execute`) and only sells puts on names present
+# in Festina's HOLD/WATCH set with composite ≥ conviction_min=0.60.
+# ADR-002 overlay discipline: if festina_conviction.json is missing or
+# >168h old, the CSP strategy returns no signals (fail closed).
+#
+# Keep this list broad enough to cover the full Festina universe you want
+# Alpaca feeds for.  Names here that aren't in the Festina conviction IPC
+# simply get no CSP activity — they do not get traded autonomously.
 instruments = ["SPY", "QQQ", "IWM", "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "AMD", "HOOD", "SOFI", "PLTR", "F", "T", "BAC", "INTC"]
 
 [strategy]
 name = "csp"
-# Post-reset baseline: same CSP strategy as before. With $200k BP we
-# can write 5-10 contracts per cycle across the universe instead of
-# being unable to write any. Once stable, operator can switch to:
-#   name = "vol_arb"        # dispersion / IV-rank rotation
-#   name = "iron_condor"    # premium harvesting
-#   name = "delta_hedge"    # underlying overlay (covered calls if shares acquired)
-# Gates: IV rank >= 50, conviction >= 0.60, delta ~0.25, DTE 21-60.
+# ADR-002 overlay: CSP decisions flow from Festina conviction IPC, not from
+# this config's instruments list.  The CSP config gates are:
+#   - IV rank >= 50 (premium richness)
+#   - festina_conviction[ticker].composite >= conviction_min=0.60
+#   - festina_conviction IPC fresh (< festina_max_age_hours=168h)
+#   - max_positions=5 overall, max_csp_per_sector=2 (prevents AXON/VRSK/ZTS
+#     pattern where 3 healthcare names blow up together on IV expansion)
+# To relax the Festina gate (for experimentation): set require_festina=false
+# in csp_strategy.default_config — but that reverts to pre-ADR-002 autonomous
+# behavior which lost $1,620 on healthcare CSPs 2026-04-15/18.
 
 [risk]
 initial_balance_cents = 10000000  # $100k post-reset

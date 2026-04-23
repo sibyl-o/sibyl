@@ -171,6 +171,44 @@ class ArbQueue:
     scan_cycle: int
 
 
+# ── Festina conviction (Python writes, OCaml reads) ─────────
+#
+# ADR-002: OCaml DX is a Greeks library for overlays on Festina's
+# HOLD conviction set — not an autonomous CSP engine. Festina writes
+# this IPC after each execute() call so the OCaml CSP strategy knows
+# which tickers are cleared for put-selling (sector cap + cardinality
+# + min_conviction already applied by the Python allocator).
+
+
+@dataclass(frozen=True, slots=True)
+class FestinaConviction:
+    """One ticker's conviction snapshot for OCaml strategy gating.
+
+    Only HOLD/WATCH verdicts are written — TRIM/EXIT tickers are
+    never in this IPC, so CSP cannot accidentally sell puts on a
+    name Festina wants to exit.
+    """
+
+    ticker: str
+    verdict: str  # "HOLD" | "WATCH" — TRIM/EXIT are not written
+    composite: float  # Conviction composite ∈ [-1, 1]
+    target_weight: float  # Allocator's target fraction (0..max_position)
+    sector: str  # GICS sector ("Information Technology", etc.) or "_unmapped"
+
+
+@dataclass(frozen=True, slots=True)
+class FestinaConvictionQueue:
+    """Batch of Festina convictions for OCaml consumption.
+
+    `run_id` lets OCaml detect fresh runs and log when they rotate.
+    `max_age_hours` is an advisory staleness threshold the reader uses.
+    """
+
+    tickers: list[FestinaConviction]
+    run_id: int
+    updated_at: str
+
+
 # ── Vol arb status (OCaml writes, Python reads) ─────────────
 
 
@@ -462,6 +500,16 @@ def arb_queue_from_json(data: dict) -> ArbQueue:
         opportunities=opps,
         updated_at=data["updated_at"],
         scan_cycle=data["scan_cycle"],
+    )
+
+
+def festina_conviction_queue_from_json(data: dict) -> FestinaConvictionQueue:
+    """Parse festina_conviction queue JSON dict (tolerates missing fields)."""
+    tickers = [FestinaConviction(**t) for t in data.get("tickers") or []]
+    return FestinaConvictionQueue(
+        tickers=tickers,
+        run_id=int(data["run_id"]),
+        updated_at=data["updated_at"],
     )
 
 

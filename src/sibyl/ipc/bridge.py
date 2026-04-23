@@ -38,6 +38,7 @@ from sibyl.ipc.message import (
     ArbQueue,
     ContractEdge,
     EdgeQueue,
+    FestinaConvictionQueue,
     GreeksRequest,
     GreeksResponse,
     HaltState,
@@ -53,6 +54,7 @@ from sibyl.ipc.message import (
     VolRegimeIPC,
     arb_queue_from_json,
     edge_queue_from_json,
+    festina_conviction_queue_from_json,
     greeks_response_from_json,
     halt_state_from_json,
     order_request_from_json,
@@ -451,6 +453,29 @@ class DXBridge:
             self._path("greeks_response.json").unlink()
         except FileNotFoundError:
             pass
+
+    # ── Festina conviction (Python writes, OCaml reads) ────
+
+    def write_festina_conviction(self, queue: FestinaConvictionQueue) -> None:
+        """Publish Festina's HOLD/WATCH conviction set for OCaml strategy gating.
+
+        Written after `sibyl festina execute` completes `plan_orders`. OCaml
+        CSP strategy reads this to refuse put-selling on names not in
+        Festina's current conviction set (ADR-002 overlay discipline).
+        """
+        self._atomic_write("festina_conviction.json", to_json(queue) + "\n")
+        logger.info(
+            "wrote festina_conviction IPC: %d tickers (run_id=%d)",
+            len(queue.tickers),
+            queue.run_id,
+        )
+
+    def read_festina_conviction(self) -> FestinaConvictionQueue | None:
+        """Read Festina conviction queue (for testing/diagnostics)."""
+        data = self._read_json("festina_conviction.json")
+        if data is None:
+            return None
+        return festina_conviction_queue_from_json(data)
 
     # ── Options market data (Python writes, OCaml reads) ────
 

@@ -428,6 +428,29 @@ let read_options_chain t =
     ~path:(path_of t "options_chain.json")
     ~of_yojson:Message.options_chain_queue_of_yojson
 
+(* ── Festina conviction (Python writes, OCaml reads) ── *)
+
+(** Read Festina's HOLD/WATCH conviction set.  Returns Ok None if the file
+    is missing (Python hasn't run a Festina execute yet).  Strategies should
+    also check the age of the returned queue via [festina_conviction_stale_p]
+    before trusting the contents. *)
+let read_festina_conviction t =
+  read_json
+    ~path:(path_of t "festina_conviction.json")
+    ~of_yojson:Message.festina_conviction_queue_of_yojson
+
+(** Return true when the festina_conviction queue is older than max_age_hours.
+    Expects the [updated_at] field to be ISO 8601 UTC (matches Python's
+    `datetime.now(UTC).strftime(...)`).  Returns true on parse failure — fail
+    closed so a corrupt timestamp doesn't let stale decisions through. *)
+let festina_conviction_stale_p (q : Message.festina_conviction_queue)
+    ~(max_age_hours : float) : bool =
+  try
+    let updated = Time_float.of_string_with_utc_offset q.updated_at in
+    let age_s = Time_float.Span.to_sec (Time_float.diff (Time_float.now ()) updated) in
+    Float.(age_s > max_age_hours *. 3600.0)
+  with _ -> true
+
 (* ── Unix domain socket for push-based leader signals ── *)
 
 (** Connect to the Python wallet monitor's Unix domain socket.

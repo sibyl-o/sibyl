@@ -16,7 +16,7 @@ open Sibyl_contract.Greeks
 
 type config =
   { iv_rank_min : float          (** Min IV rank, default 50.0 *)
-  ; conviction_min : float       (** Min model conviction to sell CSP, default 0.60 *)
+  ; conviction_min : float       (** Min Festina composite to sell CSP, default 0.60 *)
   ; delta_target : float         (** Target put delta (absolute), default 0.25 *)
   ; target_dte_days : int        (** Target DTE, default 45 *)
   ; max_dte_days : int           (** Max DTE, default 60 *)
@@ -25,6 +25,9 @@ type config =
   ; max_positions : int          (** Max concurrent CSPs, default 5 *)
   ; max_portfolio_pct : float    (** Max % of portfolio per CSP, default 0.05 *)
   ; min_premium_cents : int      (** Min premium per contract, default 75 *)
+  ; max_csp_per_sector : int     (** Max concurrent CSPs per GICS sector, default 2 *)
+  ; festina_max_age_hours : float (** Conviction IPC staleness threshold, default 168.0 (1wk) *)
+  ; require_festina : bool       (** When true, refuse CSPs if IPC missing/stale. Default true. *)
   }
 
 let default_config =
@@ -38,6 +41,9 @@ let default_config =
   ; max_positions = 5
   ; max_portfolio_pct = 0.05
   ; min_premium_cents = 75
+  ; max_csp_per_sector = 2
+  ; festina_max_age_hours = 168.0
+  ; require_festina = true
   }
 
 type csp_position =
@@ -85,16 +91,69 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
       tbl
     in
 
+    (* ADR-002 overlay discipline: only sell CSPs on Festina's HOLD/WATCH
+       set, and only when conviction IPC is fresh.  A missing or stale
+       IPC means Python hasn't run a festina-execute recently; fail closed
+       when `require_festina = true` (default) rather than write puts on
+       stale alpha. *)
+    let festina_map : (string, Sibyl_ipc.Message.festina_conviction) Hashtbl.t option =
+      match Sibyl_ipc.Bridge.read_festina_conviction bridge with
+      | Ok (Some queue) when not (Sibyl_ipc.Bridge.festina_conviction_stale_p queue
+                                    ~max_age_hours:config.festina_max_age_hours) ->
+        let tbl = Hashtbl.create (module String) ~size:32 in
+        List.iter queue.tickers ~f:(fun fc ->
+          Hashtbl.set tbl ~key:fc.ticker ~data:fc);
+        Some tbl
+      | _ -> None
+    in
     let n_active = Hashtbl.length active_csps in
     if n_active >= config.max_positions then []
+    else if config.require_festina && Option.is_none festina_map then begin
+      eprintf "[csp_strategy] Festina conviction IPC missing or stale — skipping CSP cycle (require_festina=true)\n%!";
+      []
+    end
     else begin
+      (* Per-sector CSP count (includes already-active positions).  New
+         candidates share the same active_csps hashtable; we query the
+         festina_map to derive the sector (fallback to "_unmapped"). *)
+      let sector_counts : (string, int) Hashtbl.t =
+        let tbl = Hashtbl.create (module String) ~size:8 in
+        Hashtbl.iter_keys active_csps ~f:(fun ticker ->
+          let sector = match festina_map with
+            | Some m ->
+              (match Hashtbl.find m ticker with
+               | Some fc -> fc.sector | None -> "_unmapped")
+            | None -> "_unmapped"
+          in
+          Hashtbl.update tbl sector ~f:(function Some n -> n + 1 | None -> 1));
+        tbl
+      in
       (* Scan all tickers with market data — no ML signals needed *)
       let candidates =
         Hashtbl.fold market_data ~init:[] ~f:(fun ~key:ticker ~data:omd acc ->
           if Hashtbl.mem active_csps ticker then acc  (* already have CSP on this *)
           else if omd.gex_sign = -1 then acc  (* don't sell puts in trending regime *)
           else if Float.(omd.iv_rank < config.iv_rank_min) then acc
-          else begin
+          (* ADR-002: gate on Festina conviction.  If festina_map is None,
+             require_festina=false let us through via the branch above —
+             treat the whole universe as eligible (backward-compat). *)
+          else
+            let conviction_pass, sector =
+              match festina_map with
+              | None -> (true, "_unmapped")
+              | Some m ->
+                (match Hashtbl.find m ticker with
+                 | None -> (false, "_unmapped")  (* not in Festina set *)
+                 | Some fc ->
+                   Float.(fc.composite >= config.conviction_min), fc.sector)
+            in
+            if not conviction_pass then acc
+            (* Sector cap: don't stack more than max_csp_per_sector CSPs
+               in the same GICS sector — prevents the AXON/VRSK/ZTS pattern
+               (three healthcare names blowing up in unison on IV expansion). *)
+            else if (Hashtbl.find sector_counts sector |> Option.value ~default:0)
+                    >= config.max_csp_per_sector then acc
+            else begin
             let spot = Float.of_int omd.spot_price_cents /. 100.0 in
             if Float.(spot <= 0.0) then acc
             else begin
@@ -142,16 +201,44 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
           end
         )
       in
-      (* Sort by IV rank descending (sell highest IV first), take up to limit *)
+      (* Sort by IV rank descending (sell highest IV first), then walk the
+         list applying the sector cap so multiple same-sector names in one
+         cycle can't collectively breach the limit.  The pre-filter above
+         only sees already-active CSPs; this second pass enforces the cap
+         across new signals in the same cycle. *)
       let sorted = List.sort candidates ~compare:(fun a b ->
-        (* Higher IV rank = better candidate *)
         let iv_a = match Hashtbl.find market_data (match a.instrument with Option o -> o.underlying | _ -> "") with
           | Some omd -> omd.iv_rank | None -> 0.0 in
         let iv_b = match Hashtbl.find market_data (match b.instrument with Option o -> o.underlying | _ -> "") with
           | Some omd -> omd.iv_rank | None -> 0.0 in
         Float.compare iv_b iv_a
       ) in
-      List.take sorted (config.max_positions - n_active)
+      let ticker_sector t = match festina_map with
+        | Some m ->
+          (match Hashtbl.find m t with Some fc -> fc.sector | None -> "_unmapped")
+        | None -> "_unmapped"
+      in
+      let slot_budget = config.max_positions - n_active in
+      let kept, _ =
+        List.fold sorted ~init:([], 0) ~f:(fun (acc, taken) sig_ ->
+          if taken >= slot_budget then (acc, taken)
+          else begin
+            let ticker = match sig_.Strategy_intf.instrument with
+              | Option o -> o.underlying | _ -> ""
+            in
+            let sector = ticker_sector ticker in
+            let n_in_sector =
+              Hashtbl.find sector_counts sector |> Option.value ~default:0
+            in
+            if n_in_sector >= config.max_csp_per_sector then (acc, taken)
+            else begin
+              Hashtbl.update sector_counts sector
+                ~f:(function Some n -> n + 1 | None -> 1);
+              (sig_ :: acc, taken + 1)
+            end
+          end)
+      in
+      List.rev kept
     end
   in
 

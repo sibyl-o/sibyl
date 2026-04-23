@@ -183,6 +183,28 @@ type options_chain_queue =
   }
 [@@deriving yojson]
 
+(** Festina conviction — Python writes after each festina execute, OCaml
+    reads for strategy gating.  Only HOLD/WATCH verdict tickers are present;
+    TRIM/EXIT names are deliberately omitted so CSP/covered-call overlays
+    cannot open new positions on names Festina wants to reduce/flatten.
+    ADR-002: OCaml DX is a Greeks library for overlays on Festina's
+    conviction set — not an autonomous strategy. *)
+type festina_conviction =
+  { ticker : string
+  ; verdict : string           (** "HOLD" | "WATCH" — TRIM/EXIT never written *)
+  ; composite : float          (** Conviction composite ∈ [-1, 1] *)
+  ; target_weight : float      (** Allocator's target fraction 0..max_position *)
+  ; sector : string            (** GICS sector ("Information Technology", etc.) or "_unmapped" *)
+  }
+[@@deriving yojson]
+
+type festina_conviction_queue =
+  { tickers : festina_conviction list
+  ; run_id : int
+  ; updated_at : string
+  }
+[@@deriving yojson]
+
 (** Contract edge — Python writes per-contract edges, OCaml reads for execution. *)
 type contract_edge =
   { contract_id : string       (** "KXBTC-260315-T95000" *)
