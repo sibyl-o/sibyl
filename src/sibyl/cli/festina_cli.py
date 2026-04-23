@@ -429,7 +429,10 @@ def allocate(
     ),
     max_positions: int = typer.Option(20, "--max-positions", help="Cardinality cap. 0 = no cap."),
     min_conviction: float = typer.Option(
-        0.0, "--min-conviction", help="Drop tickers with composite below this."
+        0.3,
+        "--min-conviction",
+        help="Drop tickers with composite below this (default 0.3 — "
+        "matches the 'meaningful conviction' floor; use 0 to disable).",
     ),
     gross_exposure: float = typer.Option(
         1.0, "--gross", help="Sum of weights (1.0 = fully invested)."
@@ -583,7 +586,11 @@ def execute(
         0.05, "--max-position", help="Per-name weight cap (fraction)."
     ),
     max_positions: int = typer.Option(20, "--max-positions"),
-    min_conviction: float = typer.Option(0.0, "--min-conviction"),
+    min_conviction: float = typer.Option(
+        0.3,
+        "--min-conviction",
+        help="Drop tickers with composite below this (default 0.3; use 0 to disable).",
+    ),
     min_trade_dollars: float = typer.Option(
         50.0, "--min-trade", help="Skip orders smaller than this notional."
     ),

@@ -16,13 +16,20 @@ Wants=network-online.target
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-# Run three CLIs sequentially. Each completes before the next to
-# avoid concurrent UW quota pressure. --stub writes synthetic scores
-# when ${UW_API_KEY} is unset (defensive default); operator sets
-# FESTINA_UW_MODE=--live in /etc/sibyl/env once the live key is
-# active + quota-tested.
+# Run three CLIs sequentially. Each completes before the next to avoid
+# concurrent UW quota pressure. FESTINA_UW_MODE defaults to EMPTY — when
+# unset the service exits 0 WITHOUT writing any artifact, so Festina's
+# composite sees missing sources and triggers its min_sources=3 guard.
+# This is fail-closed per ADR-002: better no composite than a composite
+# built on --stub noise masquerading as signal. Operator sets
+# FESTINA_UW_MODE=--live in /etc/sibyl/env once the live UW key is
+# active + quota-tested, or FESTINA_UW_MODE=--stub for explicit dev runs.
 ExecStart=/bin/bash -c '\
-  MODE="${FESTINA_UW_MODE:---stub}"; \
+  MODE="${FESTINA_UW_MODE:-}"; \
+  if [[ -z "$MODE" ]]; then \
+    echo "[festina-uw-scoring] FESTINA_UW_MODE unset — skipping (fail-closed per ADR-002)."; \
+    exit 0; \
+  fi; \
   UV=/home/sibyl/sibyl/.venv/bin/sibyl; \
   UNIVERSE=/home/sibyl/sibyl/configs/festina_universe.txt; \
   DATA=/home/sibyl/sibyl/data/festina; \

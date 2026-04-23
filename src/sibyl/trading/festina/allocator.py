@@ -62,9 +62,12 @@ class AllocatorConfig:
             would always return empty). The CLI's `--max-positions 0`
             is a UI affordance that converts to `None` before reaching
             this config.
-        min_conviction: Drop tickers with composite below this. Default 0
-            (no threshold) — caller usually wants to set this to filter
-            out marginal calls.
+        min_conviction: Drop tickers with composite below this. Default 0.3.
+            Setting this to 0 lets half the universe qualify on noise-driven
+            positives alone (composite ≥ 0 covers ~50% of names in a
+            symmetric distribution). 0.3 is the "meaningful conviction"
+            floor that aligns with the operator gate's WATCH threshold —
+            tickers below it should be traded only with explicit override.
         gross_exposure: Sum of weights. 1.0 = fully invested. Set <1.0
             for a cash buffer (e.g. 0.95 for 5% cash).
         sector_caps: Optional dict[sector, max_fraction]. Sectors absent
@@ -80,7 +83,7 @@ class AllocatorConfig:
 
     max_position: float = 0.05
     max_positions: int | None = None
-    min_conviction: float = 0.0
+    min_conviction: float = 0.3
     gross_exposure: float = 1.0
     sector_caps: dict[str, float] = field(default_factory=dict)
     turnover_penalty: float = 0.0

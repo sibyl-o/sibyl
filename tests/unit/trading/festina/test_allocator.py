@@ -95,7 +95,9 @@ class TestExclusions:
     def test_max_positions_cap_keeps_top_n(self):
         scores = {f"T{i}": _score(f"T{i}", 1.0 - i * 0.1) for i in range(10)}
         allocator = ConvictionAllocator(
-            AllocatorConfig(max_position=0.5, max_positions=3)
+            # min_conviction=0 to isolate max_positions behavior (the new
+            # default 0.3 would pre-exclude T8/T9 before max_positions fires).
+            AllocatorConfig(max_position=0.5, max_positions=3, min_conviction=0.0)
         )
         result = allocator.allocate(scores)
         # Top 3 by composite are T0, T1, T2.

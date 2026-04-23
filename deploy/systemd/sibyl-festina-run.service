@@ -15,9 +15,21 @@ Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 
+# Freshness gate: refuse to fire if the v7 bootstrap artifact is >72h stale.
+# Fails closed — the week's run is skipped rather than computed from stale
+# alpha. Operator must re-run sibyl-festina-v7-bootstrap.service manually
+# or wait for the next scheduled bootstrap to clear the gate.
+ExecStartPre=/home/sibyl/sibyl/scripts/festina_v7_freshness_gate.sh
+
 # Canonical paths for the weekly run. Artifacts are expected to be
 # pre-staged by upstream scoring jobs; Festina does not block on their
 # freshness — the decay scalar in each adapter handles staleness.
+#
+# No --min-sources override: the code default (min_sources=3, from
+# FestinaConfig) applies. The run fails loudly if fewer than 3 real
+# sources produced artifacts — that's desired, because a single-source
+# composite is just the v7 model dressed up as a committee (ADR-002:
+# Festina is a MULTI-source conviction system).
 #
 # Add --insider-predictions, --dark-pool-predictions,
 # --options-flow-predictions paths once those scoring jobs ship.
@@ -28,7 +40,6 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl festina run \
     --insider-predictions /home/sibyl/sibyl/data/festina/insider.json \
     --dark-pool-predictions /home/sibyl/sibyl/data/festina/dark_pool.json \
     --options-flow-predictions /home/sibyl/sibyl/data/festina/options_flow.json \
-    --min-sources 1 \
     --notes "weekly-systemd"
 
 TimeoutStartSec=600
