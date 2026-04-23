@@ -141,8 +141,8 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   →operator gate (HOLD/WATCH/TRIM/EXIT)→ConvictionAllocator (long-only convex QP via
   scipy SLSQP with sector caps + cardinality + turnover penalty)→paper executor (idempotent
   ledger keyed on run_id+ticker+side, reduce-only sells, sells-before-buys). Also: 5
-  SQL schemas, 5 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout, 741
-  source files, ~16,233 unit tests + 299 integration collected, ~235K src LOC, 53 deploy units
+  SQL schemas, 5 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout, 745
+  source files, ~12,897 unit tests collected (core trading stack), ~236K src LOC, 57 deploy units
   (37 svc + 16 timer). Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py.
   Festina CLI: src/sibyl/cli/festina_cli.py with 9 subcommands (weights, backfill-autofit,
   backtest-composite, allocate, execute, demo, run, gate, briefing). Festina core:

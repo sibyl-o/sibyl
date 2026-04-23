@@ -1,60 +1,63 @@
-# Session Handoff — 2026-04-19 (GMK deploy + Festina automation + dx-paper diagnosis)
+# Session Handoff — 2026-04-23 (Rounds 9-11 + GMK soak audit)
 
-## What shipped this session (4 commits, dashboard live)
+## Context
 
-### Commits on main
-- `c00f34cc` Dashboard: `/api/options/status` reflects actual proxy_mode (was hardcoded "dry-run", now inspects systemctl ExecStart for `--no-dry-run`; also exposes `service_active`)
-- `077bee2c` Dashboard HTML: surface `service_active` + color-code proxy_mode (green=live, yellow=dry-run, dim=unknown)
-- `c39327a0` Sync: Festina loop closure docs + Serena memories + paper VRP state
-- `3402d7e1` Artifacts: equities v5/v8 training experiments + festina v7 bootstrap
+Picked up after 4 days of GMK soak since 2026-04-19 session (11 rounds of audit-driven cleanup). Session continued the approved 3-round plan (Round 9: active bugs + ops fixes, Round 10: observability gaps, Round 11: model lifecycle) + did a full audit of GMK state after user flagged "Alpaca paper trading is losing money".
 
-### Deployed live
-- Dashboard (https://sibyl.oldham.io) restarted on GMK with new HTML — verified `service_active`, color-coded mode block render in browser-served markup. Bypassed git pull (GMK has accumulated untracked state) by `scp`'ing `ops_dashboard.py` + `dashboard.html` directly, then `systemctl --user restart sibyl-dashboard`.
+## What shipped (5 commits on main, HEAD=f9536c60)
 
-## Diagnosis findings (no code changes, but high signal)
+### Round 9 — active bugs + 1-line ops fixes
+- **`23f4621f`** halt.json auto-clear via `clear_shutdown_halt.sh` ExecStartPre + Festina After= chain + 2 test fixes (HAR params, Polymarket OrderedDict) + bonus EquityDataStore kwarg fix (discovered during GMK audit — broke Tuesday's autofit-backfill silently)
+- **`ab9346f2`** Round 9 fix-up: halt auto-clear moved from inline ExecStartPre to helper script (systemd quote escaping was broken). Verified live on GMK.
 
-### Why dx-paper shows 0 Alpaca orders (root cause)
-**`/tmp/sibyl-dx/halt.json` is stuck `"halted": true`** from a prior `"shutdown: user shutdown"` set 2026-04-19T15:42:40Z. Each new dx-paper process inherits the halt across restart and aborts every cycle — heartbeat is fresh but `total_cycles=0`, `total_orders=0`. Operator-only fix (permission system blocked Claude from clearing kill-switch state autonomously, correctly):
-```bash
-ssh gmk
-cat > /tmp/sibyl-dx/halt.json << 'EOF'
-{"halted": false, "reason": "", "source": "", "halted_at": null}
-EOF
-systemctl --user restart sibyl-dx-paper
-```
+### Round 10 — operator/observability gaps
+- **`507c2a8f`** Festina `--skip-gate` audit log — new `AuditTrail.log_operator_override()` event type; `--skip-gate` now REQUIRES `--skip-gate-reason "<text>"` or refuses with exit 1
+- **`ccd44d28`** Alpaca fill reconciler: `scripts/alpaca_fill_reconciler.py` + 10-min systemd timer. First run on GMK reconciled 9 orders (7 filled, 2 expired) that had been `placed` for 4 days. NHL futures predict path verified end-to-end via direct probe: cup 26.66% / conference 40.88% / known model_type.
 
-### Initial misdiagnoses I had to walk back
-1. Thought dx-paper config wasn't promoted to mega-cap on GMK — actually it IS (verified by reading file on GMK)
-2. Thought Python writer's `"type"` JSON key didn't match OCaml's `c.contract_type` — actually `message.ml:159` has `[@key "type"]` annotation that maps it correctly
-3. Thought IV-rank gate was filtering everything — actually 5 tickers (AXON, BRO, CHD, FOXA, VRSK) pass the gate with 44 candidate puts in delta range. Plenty of opportunities once halt is cleared.
+### Round 11 — model lifecycle + history retention
+- **`f9536c60`** equities_v8c → `shadow_production` status flag (4-week soak vs v7); deprecated v8 + v8a as clear losers; NHL standings ingest now narrow-deletes (season, as_of_date) instead of wiping full-season history — enables standings-trajectory backtests.
 
-### Other quirks (not blockers)
-- OCaml dx-paper logs `"instruments": ["SPY-PERP","QQQ-PERP",...]` — appends `-PERP` suffix to equity tickers, leftover from crypto perp futures origin code. Doesn't affect filter logic since CSP strategy iterates IPC `market_data` not config.
-- `options_data_service.py` reads tickers from `paper_equities_state.json` (current value-portfolio holdings — AXON/BR/BRO/etc.) rather than dx-paper config. Universe drift by design — not a bug.
-- `conviction_min = 0.60` config field in `csp_strategy.ml:31` exists but isn't checked in the filter loop — misleading comment in config.
+## Current Alpaca paper state (2026-04-23)
 
-## Persistent operational debt (carried from prior session)
+**Equity: $98,343 (−$1,657 from $100k)**
 
-- GMK `git pull` is blocked: many accumulated local files conflict with incoming commits (model artifacts in `models/{nhl_v2,mlb_v3,crypto_v15,equities_v11,...}/`, modified configs, scripts). Need a deliberate consolidation pass — either commit GMK state back, or audit + delete duplicates. Currently `scp` is the only safe deploy path for individual files.
-- `paper_alpaca_delta_hedge.toml` (M) and `paper_equities.toml` (M) on GMK have local changes from operator that aren't on main. Both stashed and restored during this session's deploy.
-- 12 GitHub Dependabot vulnerabilities (3 high, 6 moderate, 3 low) — never addressed.
+Loss composition — entirely from 3 short-put CSPs:
+- AXON 260529 P350: −$880 (−61.5% UPL)
+- VRSK 260515 P165: −$475 (−60.5%)
+- ZTS 260515 P115: −$265 (−112.8% — premium doubled)
 
-## Open structural risks (carried from 2026-04-18 handoff, still NOT fixed)
+Equity longs (BAX, DRI, FOXA, SYK, TJX, CPRT, VRSK): ~flat, small losses.
 
-1. Operator override mutation safety failure (Gemini-flagged)
-2. UTC-midnight `observed_at` snap may leak intra-day info (OpenAI-flagged)
-3. Risk safeguards beyond per-name max_position (FestinaRiskGate planned but not landed)
-4. `--live` confirm-prompt path never exercised against real Public.com
-5. No E2E smoke in CI
+**Not a bug; expected IV-expansion behavior on short puts when underlyings drop.**
 
-## Highest-leverage next move
+## GMK state summary
 
-1. **Operator clears `halt.json` on GMK** — single command, unblocks the entire dx-paper experiment that's been the goal of last 3 sessions
-2. **Halt-clear-on-shutdown-source heuristic** — if the halt reason starts with `"shutdown: "`, treat it as expired and clear on next start. Prevents this exact deadlock pattern. ~5 LOC change in OCaml startup.
-3. **GMK state consolidation** — survey untracked files, decide commit-vs-delete per group, restore clean `git pull` flow
+**12 services active**: dashboard, dx-paper, edge-scanner, options-{chain,data,proxy}, paper-{copy-trader,crypto,economics,equities,nhl} + cloudflared.
+
+**13+ timers** incl. fill-reconciler (new), festina-run (After= chain now), ingest-nhl (daily), ingest-equities (daily 6:00).
+
+**Failed services**: sibyl-paper-weather (shutdown hang — disabled per focus list; not a priority) and sibyl-festina-backfill (fixed in Round 9 via EquityDataStore kwarg patch; next Tuesday run should recover).
+
+## Outstanding carry-over (small)
+
+1. NHL standings stale-warning fires indefinitely post-regular-season since NHL API stops updating after Apr 15 playoffs start. Make the warning season-aware.
+2. dx-paper keeps failing cycles with "insufficient options buying power" — it wants to write MORE CSPs despite 3 losers outstanding. Needs a max-active-CSPs gate or position-aware sizing.
+3. `data/paper_equities_state.json` shows PnL=$+88,585 — clearly a state-file math bug (realized + unrealized cents accumulation with unit mismatch). Worth investigating.
+4. NHL Division contract pattern requires 2-4 char division codes (ATL/MET/CEN/PAC); single-char standings codes (A/M/C/P) won't match. May need parser broadening if Kalshi ever emits short codes.
+
+## Key files changed this session
+
+- `deploy/systemd/sibyl-dx-paper.service` — ExecStartPre hook
+- `deploy/systemd/sibyl-festina-run.service` — After= chain
+- `deploy/systemd/sibyl-fill-reconciler.{service,timer}` — NEW
+- `scripts/clear_shutdown_halt.sh` — NEW
+- `scripts/alpaca_fill_reconciler.py` — NEW
+- `src/sibyl/cli/festina_cli.py` — skip_gate_reason required
+- `src/sibyl/cli/equities_cli.py`, `src/sibyl/cli/festina_cli.py` — EquityDataStore kwarg fix
+- `src/sibyl/monitoring/audit_trail.py` — OPERATOR_OVERRIDE event
+- `src/sibyl/domains/nhl/data/ingestion.py` — narrower standings delete
+- `models/registry.json` — v8c shadow_production; v8, v8a deprecated
 
 ## Tests
 
-- No new unit tests added this session
-- All 5 commits in 2026-04-18 batch still green
-- Test count: ~16,233 collected, 299 deselected (integration), 7 pre-existing baseline failures
+12,897 unit tests pass across domains/risk/trading/cli/monitoring/execution. No new failures from this session; the 2 pre-existing HAR + Polymarket failures are now fixed.

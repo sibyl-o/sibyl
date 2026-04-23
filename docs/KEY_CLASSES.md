@@ -80,6 +80,8 @@
 - `NFLMarketScanner` — discovers live NFL markets on Kalshi across 7 series tickers
 - `MLBMarketScanner` — discovers live MLB markets on Kalshi (KXMLB series), classifies game vs futures
 - `NHLMarketScanner` — discovers live NHL markets on Kalshi (KXNHLGAME + KXNHL series), classifies game vs futures
+- `NHLFuturesModel` — Stanley Cup / conference / division probabilities via Elo + 16-team playoff bracket Monte Carlo. Lazy-loads Elo from nhl_games table (5500+ game replay), sources bracket seeds from nhl_standings top-4-per-division. Routed via NHLPredictionModel.predict_full for KXNHL-26-* contract types. Produces calibrated probabilities (confidence scales with n_sims).
+- `PlayoffSimulator` / `PlayoffBracket` — 16-team NHL playoff MC. Per-game win prob via Elo with SERIES_HFA bias; closed-form best-of-7 P(win) = binomial sum. Default 10k sims. Kalshi-code normalizer (TBL→TB/LAK→LA/NJD→NJ/SJS→SJ) applied in Elo loader + bracket builder so contract IDs from the parser line up with simulation output keys.
 - `NFLBacktester` — walk-forward train/predict/evaluate with Kelly ROI and calibration
 - `CryptoPriceService` — rolling OHLCV cache for crypto spot data (parquet-backed)
 

@@ -750,3 +750,22 @@ Two dashboard bugs fixed and deployed live; comprehensive root-cause analysis of
 **Key commits:** c00f34cc, 077bee2c, c39327a0, 3402d7e1
 
 **Stats:** 741 src files, ~235K LOC src, ~234K LOC tests, ~16,233 unit + 299 integration tests collected, 53 deploy units, CI green
+
+### Apr 19–23: 11-round audit-driven cleanup (29 commits)
+
+Multi-round operator-triggered audit pass closing ~30 architecture/security/ops gaps across 2 sessions + 4 days of GMK soak. Shipped NHL futures model end-to-end, Festina cents migration, 8-way UW concurrency, 6-lane parallel ingest, auto-mitigated the halt.json deadlock, added Alpaca fill reconciler, and promoted equities_v8c to shadow_production.
+
+**Rounds 1-5 (2026-04-19 Sat)**: 4 critical/high security fixes (two-flag LIVE gate, RiskManager into CopyTradeExecutor, SIBYL_RISK_OVERRIDE token, OrderLedger fcntl lock, webhook 0o600, DuckDB SQL parameterize). Festina cents migration started. NHL futures simulator + model built.
+
+**Rounds 6-8 (2026-04-19 Sat)**: UW 8-way Semaphore concurrency (75min → 10-12min lane); 6-lane parallel ingest; NHL standings-based bracket + TBL/TB Kalshi-code normalization; LightGBM/XGBoost loader fix in horizon_ensemble; deploy.conf.example for canonical extras.
+
+**Rounds 9-11 (2026-04-23 Thu)**: after 4 days GMK soak. **A1 halt.json auto-clear** via `scripts/clear_shutdown_halt.sh` ExecStartPre on `sibyl-dx-paper.service`. **P1 Festina After= chain** — sibyl-festina-run.service now depends on v7-bootstrap + uw-scoring. **O1 Festina --skip-gate audit log** — requires --skip-gate-reason + writes OPERATOR_OVERRIDE event. **P2 Alpaca fill reconciler** — new 10-min systemd timer; first run reconciled 9 stale orders (7 filled, 2 expired). **M1 equities_v8c → shadow_production** for 4-week soak vs v7. **O4 NHL standings history retention** — narrower delete preserves daily trajectory.
+
+**Alpaca paper state (2026-04-23)**: equity $98,343 (−$1,657); loss entirely from 3 short-put CSPs (AXON/VRSK/ZTS) with IV expansion after underlyings dropped. 7 equity longs roughly flat.
+
+**NHL futures live**: COL 26.7%, CAR 18.5%, TB 11.6%, DAL 10.6%, EDM 5.6% (Elo from 5503 games + bracket from standings).
+
+**Key commits:** 531d4b35, 99b243e3, f2550730, 489da861, 44c4d569, 4e15eb35, 1c27ba24, f171b9d4, 2472ce1b, 23f4621f, ab9346f2, 507c2a8f, ccd44d28, f9536c60 (+ 15 more tactical commits)
+
+**Stats:** 745 src files, ~236K LOC src, ~234K LOC tests, 12,897 unit tests collected (core trading stack), 57 deploy units (39 svc + 18 timer), 80 registered models (7 prod / 1 shadow_production / 25 experimental / 47 deprecated), CI green
+
