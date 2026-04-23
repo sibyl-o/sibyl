@@ -636,6 +636,16 @@ def execute(
         "--skip-gate",
         help="Bypass the FestinaRiskGate. Use only with explicit operator override.",
     ),
+    skip_gate_reason: str = typer.Option(
+        "",
+        "--skip-gate-reason",
+        help=(
+            "Required justification when --skip-gate is set. Written to the "
+            "immutable audit trail as an OPERATOR_OVERRIDE entry so the "
+            "decision is reconstructable after an incident. The gate cannot "
+            "be skipped without a non-empty reason."
+        ),
+    ),
     closeout_outside: bool = typer.Option(
         True,
         "--closeout-outside/--additive",
@@ -700,6 +710,7 @@ def execute(
             halt_drawdown=halt_drawdown,
             slippage_buffer=slippage_buffer,
             skip_gate=skip_gate,
+            skip_gate_reason=skip_gate_reason,
             closeout_outside=closeout_outside,
         )
     )
@@ -760,6 +771,7 @@ async def _execute_async(
     halt_drawdown: float = 0.15,
     slippage_buffer: float = 0.02,
     skip_gate: bool = False,
+    skip_gate_reason: str = "",
     closeout_outside: bool = True,
 ) -> None:
     from datetime import UTC, datetime
@@ -926,8 +938,39 @@ async def _execute_async(
                     f"orders={len(plan.orders)}/{max_orders}, "
                     f"slippage_buffer={slippage_buffer:.0%})"
                 )
-        elif dry_run:
-            console.print("[yellow]Risk gate: SKIPPED (--skip-gate)[/]")
+        else:
+            # --skip-gate path: require explicit reason + audit-log it.
+            # Written on EVERY skip-gate invocation, not just dry-run, because
+            # the operator override is a real policy decision that must be
+            # reconstructable after an incident.
+            if not skip_gate_reason.strip():
+                console.print(
+                    "[bold red]REFUSED:[/] --skip-gate requires "
+                    "--skip-gate-reason \"<text>\" (written to the audit trail)."
+                )
+                raise typer.Exit(code=1)
+            try:
+                from sibyl.monitoring.audit_trail import AuditTrail
+
+                AuditTrail().log_operator_override(
+                    override_type="festina_skip_gate",
+                    reason=skip_gate_reason,
+                    run_id=actual_run_id,
+                    context={
+                        "orders": len(plan.orders),
+                        "total_buy_cents": plan.total_buy_cents,
+                        "total_sell_cents": plan.total_sell_cents,
+                        "dry_run": dry_run,
+                        "paper": paper,
+                    },
+                )
+            except Exception as exc:
+                console.print(f"[red]audit-trail write failed: {exc}[/]")
+                raise typer.Exit(code=1) from exc
+            console.print(
+                f"[yellow]Risk gate: SKIPPED (--skip-gate)[/] "
+                f"[dim]reason logged: {skip_gate_reason}[/]"
+            )
 
         if plan.orders:
             table = Table(title="Order plan")

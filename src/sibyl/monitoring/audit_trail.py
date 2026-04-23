@@ -262,6 +262,37 @@ class AuditTrail:
             },
         )
 
+    def log_operator_override(
+        self,
+        override_type: str,
+        reason: str,
+        *,
+        run_id: int | str | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> None:
+        """Log an operator-initiated policy override.
+
+        Use for any code path where a human explicitly bypasses a safety
+        gate that would otherwise block execution — the audit trail must
+        record who/when/why so the override is reconstructable after an
+        incident.
+
+        Canonical override_type values:
+          - "festina_skip_gate"   — `sibyl festina execute --skip-gate`
+          - "risk_layer_disable"  — config-disabled risk layer + SIBYL_RISK_OVERRIDE
+          - "kill_switch_manual"  — operator manually cleared a kill switch
+          - "predmkt_live_allow"  — SIBYL_ALLOW_PREDMKT_LIVE=1 set
+        """
+        self._write(
+            "OPERATOR_OVERRIDE",
+            str(run_id) if run_id is not None else "",
+            {
+                "override_type": override_type,
+                "reason": reason,
+                "context": context or {},
+            },
+        )
+
     def log_market_snapshot(
         self,
         contract_id: str,
