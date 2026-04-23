@@ -210,6 +210,25 @@ class FestinaRunRepository:
             return None
         return _row_to_dict(row)
 
+    def get_verdicts(self, run_id: int) -> dict[str, str]:
+        """Return {ticker -> engine verdict} for a run's shadow positions.
+
+        Verdicts are HOLD/WATCH/TRIM/EXIT as computed by the operator gate
+        (ConvictionGate), persisted in festina_shadow_positions at run
+        insert. Returns empty dict if no rows (e.g. pre-gate run).
+        """
+        with self.db.get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT ticker, verdict
+                    FROM festina_shadow_positions
+                    WHERE run_id = %s
+                    """,
+                    (run_id,),
+                )
+                return {ticker: verdict for ticker, verdict in cur.fetchall()}
+
     def iter_runs_in_window(self, start: datetime, end: datetime) -> list[dict[str, Any]]:
         """Return rows with start <= run_at <= end, oldest first.
 

@@ -1172,14 +1172,29 @@ def create_app(project_root: Path | None = None) -> Any:
         version="0.3.0",
     )
 
-    # -- Bearer token auth middleware (legacy, kept for backward compat) ------
+    # -- Bearer token auth middleware (fail-closed) --------------------------
+    #
+    # The dashboard is reachable at sibyl.oldham.io via Cloudflare Tunnel.
+    # Prior behavior: if SIBYL_DASHBOARD_TOKEN was unset the middleware
+    # returned call_next() unconditionally — effectively world-readable API
+    # (trading/allocation/festina). A restart after an env reset could
+    # silently strip auth. Explicit opt-out via SIBYL_DASHBOARD_AUTH=off is
+    # the only way to run without a token; absent both signals, we refuse
+    # all non-health requests with 503.
 
     _dashboard_token = os.environ.get("SIBYL_DASHBOARD_TOKEN", "")
-    _AUTH_EXEMPT_PATHS = {"/", "/health", "/openapi.json", "/docs", "/redoc"}
+    _auth_opt_out = os.environ.get("SIBYL_DASHBOARD_AUTH", "").lower() == "off"
+    # Exempt: "/" is just the static HTML shell (no data), "/health" for
+    # Cloudflare/systemd probes. Everything else (including /api/status)
+    # requires auth. Dropped /docs, /redoc, /openapi.json from the exempt
+    # list — we don't want the API surface published unauthenticated.
+    _AUTH_EXEMPT_PATHS = {"/", "/health"}
 
-    if not _dashboard_token:
-        logging.getLogger("sibyl.dashboard").warning(
-            "SIBYL_DASHBOARD_TOKEN not set — dashboard running without authentication"
+    if not _dashboard_token and not _auth_opt_out:
+        logging.getLogger("sibyl.dashboard").error(
+            "SIBYL_DASHBOARD_TOKEN not set — dashboard will REFUSE all non-health "
+            "requests with 503. Set SIBYL_DASHBOARD_TOKEN (preferred) or "
+            "SIBYL_DASHBOARD_AUTH=off (explicit opt-out, dev only)."
         )
 
     from starlette.middleware.base import BaseHTTPMiddleware
@@ -1188,10 +1203,16 @@ def create_app(project_root: Path | None = None) -> Any:
 
     class _BearerAuthMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Request, call_next):  # type: ignore[override]
-            if not _dashboard_token:
-                return await call_next(request)
             if request.url.path in _AUTH_EXEMPT_PATHS:
                 return await call_next(request)
+            if not _dashboard_token:
+                if _auth_opt_out:
+                    return await call_next(request)
+                # Fail-closed: no token configured and no explicit opt-out.
+                return JSONResponse(
+                    {"detail": "Dashboard auth not configured. Set SIBYL_DASHBOARD_TOKEN."},
+                    status_code=503,
+                )
             auth_header = request.headers.get("authorization", "")
             if not auth_header.startswith("Bearer "):
                 return JSONResponse(

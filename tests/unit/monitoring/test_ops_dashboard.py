@@ -396,12 +396,14 @@ class TestMetrics:
 
 class TestAPI:
     @pytest.fixture()
-    def client(self, project_root: Path, tmp_path: Path):
+    def client(self, project_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         try:
             from fastapi.testclient import TestClient
         except ImportError:
             pytest.skip("fastapi not installed")
 
+        # Existing tests expected pre-fail-closed behavior; opt out explicitly.
+        monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
         from sibyl.monitoring.ops_dashboard import create_app
 
         app = create_app(project_root)
@@ -931,12 +933,14 @@ class TestDataFreshness:
 
 class TestAPINew:
     @pytest.fixture()
-    def client(self, project_root: Path, tmp_path: Path):
+    def client(self, project_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         try:
             from fastapi.testclient import TestClient
         except ImportError:
             pytest.skip("fastapi not installed")
 
+        # Existing tests expected pre-fail-closed behavior; opt out explicitly.
+        monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
         from sibyl.monitoring.ops_dashboard import create_app
 
         app = create_app(project_root)
@@ -1004,12 +1008,14 @@ class TestDBHealth:
     """Tests for /api/db-health endpoint."""
 
     @pytest.fixture()
-    def client(self, project_root: Path, tmp_path: Path):
+    def client(self, project_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         try:
             from fastapi.testclient import TestClient
         except ImportError:
             pytest.skip("fastapi not installed")
 
+        # Existing tests expected pre-fail-closed behavior; opt out explicitly.
+        monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
         from sibyl.monitoring.ops_dashboard import create_app
 
         app = create_app(project_root)
@@ -1112,13 +1118,30 @@ class TestBearerAuth:
 
     @pytest.fixture()
     def noauth_client(self, project_root: Path, monkeypatch: pytest.MonkeyPatch):
-        """Client with no auth token (dev mode)."""
+        """Client with explicit auth opt-out (dev mode)."""
         try:
             from fastapi.testclient import TestClient
         except ImportError:
             pytest.skip("fastapi not installed")
 
         monkeypatch.delenv("SIBYL_DASHBOARD_TOKEN", raising=False)
+        # Explicit opt-out needed now that unset-token fails closed.
+        monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
+        from sibyl.monitoring.ops_dashboard import create_app
+
+        app = create_app(project_root)
+        return TestClient(app)
+
+    @pytest.fixture()
+    def failclosed_client(self, project_root: Path, monkeypatch: pytest.MonkeyPatch):
+        """Client with neither token nor opt-out — must fail closed."""
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi not installed")
+
+        monkeypatch.delenv("SIBYL_DASHBOARD_TOKEN", raising=False)
+        monkeypatch.delenv("SIBYL_DASHBOARD_AUTH", raising=False)
         from sibyl.monitoring.ops_dashboard import create_app
 
         app = create_app(project_root)
@@ -1179,6 +1202,26 @@ class TestBearerAuth:
         for path in ["/api/trading", "/api/models", "/api/risk"]:
             r = noauth_client.get(path)
             assert r.status_code == 200, f"{path} should work without token in dev mode"
+
+    # -- Fail-closed mode (no token, no opt-out) --
+
+    def test_failclosed_api_returns_503(self, failclosed_client):
+        """Unconfigured auth must refuse API requests with 503."""
+        for path in ["/api/status", "/api/trading", "/api/models", "/api/festina"]:
+            r = failclosed_client.get(path)
+            assert r.status_code == 503, f"{path} must 503 when auth unconfigured"
+            assert "SIBYL_DASHBOARD_TOKEN" in r.json()["detail"]
+
+    def test_failclosed_health_still_works(self, failclosed_client):
+        """Health probe must work even without auth config (Cloudflare pings)."""
+        r = failclosed_client.get("/health")
+        assert r.status_code == 200
+        assert r.json() == {"status": "ok"}
+
+    def test_failclosed_root_still_works(self, failclosed_client):
+        """Root HTML shell is static, safe to serve; API calls from it will 503."""
+        r = failclosed_client.get("/")
+        assert r.status_code == 200
 
 
 class TestReadFestina:

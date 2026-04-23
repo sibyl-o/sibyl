@@ -1,8 +1,10 @@
 [Unit]
-Description=Sibyl prediction market trader
-After=network-online.target sibyl-dx-live.service
-Wants=network-online.target sibyl-dx-live.service
-Before=sibyl-dx-live.service sibyl-dx-paper.service
+# DEPRECATED per ADR-002 (2026-04-18). Identical live-routing config as
+# sibyl-trader.service — retained only as a Debian-specific variant for
+# replay scenarios. No [Install] block so it cannot be `systemctl enable`d.
+Description=Sibyl prediction market trader (DEPRECATED — ADR-002, Debian variant)
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=notify
@@ -29,5 +31,4 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-trader
 
-[Install]
-WantedBy=multi-user.target
+# No [Install] block — ADR-002 deprecation.

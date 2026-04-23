@@ -504,8 +504,23 @@ def arb_queue_from_json(data: dict) -> ArbQueue:
 
 
 def festina_conviction_queue_from_json(data: dict) -> FestinaConvictionQueue:
-    """Parse festina_conviction queue JSON dict (tolerates missing fields)."""
-    tickers = [FestinaConviction(**t) for t in data.get("tickers") or []]
+    """Parse festina_conviction queue JSON dict.
+
+    Extracts known fields explicitly rather than `FestinaConviction(**t)`
+    — the latter raises TypeError if OCaml ever adds a new field to the
+    yojson record, breaking the Python side on a unilateral OCaml
+    extension. Explicit extraction is forward-compatible.
+    """
+    tickers = [
+        FestinaConviction(
+            ticker=t["ticker"],
+            verdict=t["verdict"],
+            composite=float(t["composite"]),
+            target_weight=float(t["target_weight"]),
+            sector=t["sector"],
+        )
+        for t in data.get("tickers") or []
+    ]
     return FestinaConvictionQueue(
         tickers=tickers,
         run_id=int(data["run_id"]),

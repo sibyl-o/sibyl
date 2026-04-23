@@ -1,5 +1,9 @@
 [Unit]
-Description=Sibyl-DX OCaml derivatives engine (live testnet)
+# DEPRECATED per ADR-002 (2026-04-18): `live` OCaml routes to Deribit/Kalshi/
+# Polymarket — prediction markets are NOT a production destination. No
+# [Install] block so `systemctl enable` fails cleanly; operator must
+# explicitly install the unit to reactivate.
+Description=Sibyl-DX OCaml derivatives engine (DEPRECATED, live testnet — ADR-002)
 After=network-online.target
 Wants=network-online.target
 
@@ -31,5 +35,7 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-dx-live
 
-[Install]
-WantedBy=multi-user.target
+# No [Install] block — ADR-002 deprecation. Enabling this unit would route
+# orders to Deribit/Kalshi, which is not a sanctioned production path.
+# To rescind the deprecation: add back `[Install]\nWantedBy=multi-user.target`
+# and document the operator justification in an ADR amendment.

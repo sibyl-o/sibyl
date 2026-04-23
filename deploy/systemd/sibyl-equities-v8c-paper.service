@@ -24,7 +24,10 @@ MemoryMax=2G
 CPUWeight=50
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
+# ProtectHome=yes silently breaks this unit because the venv lives under
+# /home/sibyl. The equivalent mitigation is ReadOnlyPaths on /home/sibyl
+# with explicit ReadWritePaths for logs/data/models. See also the comment
+# in sibyl-festina-run.service for the same trap.
 PrivateTmp=yes
 ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data /home/sibyl/sibyl/models
 ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl

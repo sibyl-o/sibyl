@@ -52,6 +52,8 @@ type csp_position =
   ; premium_received_cents : int
   ; contracts : int
   ; opened_at : string
+  ; sector : string  (** Captured at open time from festina_conviction IPC; used
+                         for the sector-cap count even if the IPC later goes stale. *)
   }
 
 (** Compute put strike from spot and target delta.
@@ -113,19 +115,22 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
       []
     end
     else begin
-      (* Per-sector CSP count (includes already-active positions).  New
-         candidates share the same active_csps hashtable; we query the
-         festina_map to derive the sector (fallback to "_unmapped"). *)
+      (* Per-sector CSP count (includes already-active positions).  Only
+         meaningful when festina_map is present — otherwise every ticker
+         resolves to "_unmapped" and the cap silently collapses to a
+         global limit.  We disable the sector cap when festina_map is None
+         and fall through to max_positions as the sole size limit. *)
+      let sector_cap_active = Option.is_some festina_map in
+      (* Sector attribution for ACTIVE positions uses the sector captured
+         at open time (stored on csp_position), so the count is stable
+         across IPC staleness.  Prior bug: if festina_map goes stale,
+         all active positions re-attributed to "_unmapped". *)
       let sector_counts : (string, int) Hashtbl.t =
         let tbl = Hashtbl.create (module String) ~size:8 in
-        Hashtbl.iter_keys active_csps ~f:(fun ticker ->
-          let sector = match festina_map with
-            | Some m ->
-              (match Hashtbl.find m ticker with
-               | Some fc -> fc.sector | None -> "_unmapped")
-            | None -> "_unmapped"
-          in
-          Hashtbl.update tbl sector ~f:(function Some n -> n + 1 | None -> 1));
+        if sector_cap_active then
+          Hashtbl.iter active_csps ~f:(fun p ->
+            Hashtbl.update tbl p.sector
+              ~f:(function Some n -> n + 1 | None -> 1));
         tbl
       in
       (* Scan all tickers with market data — no ML signals needed *)
@@ -140,6 +145,9 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
           else
             let conviction_pass, sector =
               match festina_map with
+              (* require_festina=false + no IPC: conviction gate is
+                 disabled (the escape hatch), sector is unknown so the
+                 cap is disabled too via sector_cap_active above. *)
               | None -> (true, "_unmapped")
               | Some m ->
                 (match Hashtbl.find m ticker with
@@ -150,8 +158,11 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
             if not conviction_pass then acc
             (* Sector cap: don't stack more than max_csp_per_sector CSPs
                in the same GICS sector — prevents the AXON/VRSK/ZTS pattern
-               (three healthcare names blowing up in unison on IV expansion). *)
-            else if (Hashtbl.find sector_counts sector |> Option.value ~default:0)
+               (three healthcare names blowing up in unison on IV expansion).
+               Only enforced when we actually know the sector (festina_map
+               present); otherwise we'd collapse to a global cap. *)
+            else if sector_cap_active
+                 && (Hashtbl.find sector_counts sector |> Option.value ~default:0)
                     >= config.max_csp_per_sector then acc
             else begin
             let spot = Float.of_int omd.spot_price_cents /. 100.0 in
@@ -222,6 +233,10 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
       let kept, _ =
         List.fold sorted ~init:([], 0) ~f:(fun (acc, taken) sig_ ->
           if taken >= slot_budget then (acc, taken)
+          else if not sector_cap_active then
+            (* No sector map → can't enforce a per-sector cap sensibly;
+               max_positions is the sole limit via slot_budget. *)
+            (sig_ :: acc, taken + 1)
           else begin
             let ticker = match sig_.Strategy_intf.instrument with
               | Option o -> o.underlying | _ -> ""
@@ -242,21 +257,36 @@ let create_strategy ~(config : config) ~(bridge : Sibyl_ipc.Bridge.t) () : Strat
     end
   in
 
+  let lookup_sector_from_ipc ticker =
+    (* Read festina_conviction.json at fill time to stamp the position's
+       sector.  If the IPC is gone or the ticker absent, stamp "_unmapped" —
+       the position still opens, it just won't contribute to the sector
+       cap.  Called only from on_fill (rare, not the hot path). *)
+    match Sibyl_ipc.Bridge.read_festina_conviction bridge with
+    | Ok (Some queue) ->
+      (match List.find queue.tickers ~f:(fun fc -> String.equal fc.ticker ticker) with
+       | Some fc -> fc.sector
+       | None -> "_unmapped")
+    | _ -> "_unmapped"
+  in
+
   let on_fill (fill : fill) =
     let ticker = match fill.instrument with
       | Option { underlying; _ } -> underlying | _ -> "" in
     if String.length ticker > 0 then
       match fill.side with
       | Sell ->
-        (* Opening fill — track new CSP position *)
-        if not (Hashtbl.mem active_csps ticker) then
-          Hashtbl.set active_csps ~key:ticker ~data:{
-            underlying = ticker;
-            strike = (match fill.instrument with Option { strike_cents; _ } -> Float.of_int strike_cents /. 100.0 | _ -> 0.0);
-            premium_received_cents = fill.price_cents * fill.quantity * 100;
-            contracts = fill.quantity;
-            opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
-          }
+        (* Opening fill — track new CSP position.  Use Hashtbl.set (not
+           "only if absent") so a double-SELL fill replaces stale state
+           rather than silently dropping the update. *)
+        Hashtbl.set active_csps ~key:ticker ~data:{
+          underlying = ticker;
+          strike = (match fill.instrument with Option { strike_cents; _ } -> Float.of_int strike_cents /. 100.0 | _ -> 0.0);
+          premium_received_cents = fill.price_cents * fill.quantity * 100;
+          contracts = fill.quantity;
+          opened_at = Time_float.(to_string_iso8601_basic (now ()) ~zone:Zone.utc);
+          sector = lookup_sector_from_ipc ticker;
+        }
       | Buy ->
         (* Closing fill — remove position so ticker is available again *)
         Hashtbl.remove active_csps ticker

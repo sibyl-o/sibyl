@@ -33,5 +33,7 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-trader
 
-[Install]
-WantedBy=multi-user.target
+# No [Install] block — ADR-002 deprecation. `sibyl run` without --paper
+# routes live orders to Kalshi/Polymarket, which is not a sanctioned
+# production path. To rescind: document operator justification + re-add
+# `[Install]\nWantedBy=multi-user.target`.

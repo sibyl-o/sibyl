@@ -727,10 +727,16 @@ def _publish_festina_conviction_ipc(
     *,
     run_id: int,
     scores: dict,
+    engine_verdicts: dict[str, str],
     operator_override: dict,
     target_weights: dict[str, float],
 ) -> None:
     """Write festina_conviction.json for OCaml DX strategies.
+
+    Verdict precedence (highest → lowest): operator_override > engine verdict
+    (from festina_shadow_positions) > default "HOLD". This matches the
+    execution path: `plan_orders` takes operator_override directly, so the
+    IPC must reflect the same precedence.
 
     Only HOLD/WATCH names with non-zero target weight are written. TRIM/EXIT
     names are deliberately absent — OCaml's CSP strategy uses *presence in
@@ -743,9 +749,14 @@ def _publish_festina_conviction_ipc(
     from sibyl.ipc.bridge import DXBridge
     from sibyl.ipc.message import FestinaConviction, FestinaConvictionQueue
 
+    override = operator_override or {}
+    engine = engine_verdicts or {}
     tickers: list[FestinaConviction] = []
     for ticker, weight in target_weights.items():
-        verdict = (operator_override or {}).get(ticker, "HOLD")
+        # Operator override wins; otherwise engine verdict; otherwise HOLD
+        # (pre-gate runs have no shadow rows, so default keeps legacy
+        # behavior intact).
+        verdict = override.get(ticker) or engine.get(ticker) or "HOLD"
         if verdict in ("TRIM", "EXIT"):
             continue
         score = scores.get(ticker)
@@ -942,9 +953,17 @@ async def _execute_async(
         # put-sold. Written BEFORE risk-gate so even a blocked execution
         # leaves a fresh snapshot for the overlay.
         try:
+            engine_verdicts = repo.get_verdicts(actual_run_id)
+        except Exception as exc:  # noqa: BLE001 — degrade gracefully
+            console.print(
+                f"[yellow]festina_shadow_positions query failed (non-fatal): {exc}[/]"
+            )
+            engine_verdicts = {}
+        try:
             _publish_festina_conviction_ipc(
                 run_id=actual_run_id,
                 scores=scores,
+                engine_verdicts=engine_verdicts,
                 operator_override=operator_override,
                 target_weights=allocation.weights,
             )
