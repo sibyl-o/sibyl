@@ -446,6 +446,32 @@ let build_trading_context
         eprintf "  Warning: could not parse instrument '%s'\n" name;
         None)
   in
+  (* ADR-002 strategy allowlist: only csp runs in production mode (Festina
+     overlay). Any other strategy requires an explicit operator override via
+     SIBYL_ADR002_OVERRIDE=<reason> — the reason is logged, not validated.
+     Rationale: several options strategies (iron_condor, covered_call, vrp)
+     declare conviction gates that previously received a vacuous 0.5 (fixed
+     2026-04-23), so they can trade autonomously if registered. Fail-closed
+     at startup rather than hope the per-strategy gates are all sound. *)
+  let () =
+    let name = config.strategy.name in
+    let adr002_allowed =
+      List.mem ~equal:String.equal
+        [ "csp"; "cash_secured_put"; "delta_hedge"; "deep_hedger" ]
+        name
+    in
+    if not adr002_allowed then begin
+      match Sys.getenv "SIBYL_ADR002_OVERRIDE" with
+      | Some reason when String.length reason > 0 ->
+        eprintf "[adr002] Strategy %s: operator override engaged (reason=%s)\n%!"
+          name reason
+      | _ ->
+        eprintf "[adr002] Strategy %s is NOT on the ADR-002 production \
+                 allowlist. Set SIBYL_ADR002_OVERRIDE=<reason> to force a \
+                 run. See docs/adr/002-festina-operating-discipline.md.\n%!" name;
+        exit 1
+    end
+  in
   (* Strategy dispatch *)
   let strategy, interval =
     match config.strategy.name with
