@@ -1,0 +1,24 @@
+[Unit]
+Description=Sibyl Alpaca fill reconciler (Festina ledger vs broker state)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Poll Alpaca for any Festina ledger entry in non-terminal status and
+# append a follow-up entry with the real fill price + timestamp. Until
+# this runs, festina-execute's placement-time ledger diverges from
+# broker truth (we saw this 2026-04-19 → 2026-04-21 when 6 accepted
+# orders filled over the weekend with no internal reconciliation).
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/alpaca_fill_reconciler.py
+TimeoutStartSec=300
+MemoryMax=256M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-fill-reconciler
+
+[Install]
+WantedBy=default.target

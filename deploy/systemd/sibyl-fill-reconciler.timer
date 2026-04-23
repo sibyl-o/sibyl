@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl Alpaca fill reconciler timer (every 10 min during market hours)
+
+[Timer]
+# Fires every 10 minutes — aggressive enough to catch Tuesday's Festina
+# fills within an hour of market open, conservative enough not to hammer
+# the Alpaca API. Outside market hours, most runs are no-ops (all orders
+# already in terminal status) and exit in <5 seconds.
+OnCalendar=*-*-* *:00/10:00
+Persistent=true
+RandomizedDelaySec=30
+
+[Install]
+WantedBy=timers.target
