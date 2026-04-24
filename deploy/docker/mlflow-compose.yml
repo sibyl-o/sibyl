@@ -22,13 +22,14 @@ services:
     image: ghcr.io/mlflow/mlflow:v2.18.0
     container_name: sibyl-mlflow
     restart: unless-stopped
-    # host.docker.internal lets the container reach Postgres running on
-    # the host network at 127.0.0.1:5432 (sibyl-db-1 publishes there).
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    # sibyl-db-1 binds 127.0.0.1:5432 only (host loopback). Docker bridge
+    # gateway can't reach 127.0.0.1, so we run mlflow in the host's net
+    # namespace — it sees Postgres at 127.0.0.1 directly. Side effect:
+    # `ports:` is implicit (mlflow binds host port 5000 directly).
+    network_mode: host
     environment:
       MLFLOW_BACKEND_STORE_URI: >-
-        postgresql+psycopg2://${DB_USER:-sibyl}:${DB_PASSWORD}@host.docker.internal:5432/${DB_NAME:-sibyl}?options=-csearch_path%3Dmlflow
+        postgresql+psycopg2://${DB_USER:-sibyl}:${DB_PASSWORD}@127.0.0.1:5432/${DB_NAME:-sibyl}?options=-csearch_path%3Dmlflow
       MLFLOW_DEFAULT_ARTIFACT_ROOT: file:/mlflow-artifacts
     # `mlflow server` needs psycopg2 in the image — ghcr.io/mlflow/mlflow
     # ships it. The `--serve-artifacts` flag proxies artifact I/O through
@@ -48,8 +49,7 @@ services:
         --backend-store-uri "$$MLFLOW_BACKEND_STORE_URI"
         --default-artifact-root file:/mlflow-artifacts
         --serve-artifacts
-    ports:
-      - "127.0.0.1:5000:5000"
+    # ports omitted: network_mode=host binds 5000 directly on the host.
     volumes:
       - /home/sibyl/mlflow-artifacts:/mlflow-artifacts
     healthcheck:
