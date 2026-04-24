@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl Festina nightly analytics timer (T1.5)
+
+[Timer]
+# 03:00 local — well after any 02:00 sweep jobs and well before the
+# 09:00 Tuesday weekly run. OnCalendar defaults to system timezone.
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

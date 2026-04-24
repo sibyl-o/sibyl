@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl Festina nightly analytics refresh (T1.5, ADR-002)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+# Nightly analytics-only job: pulls the last 90 days of settled Festina
+# runs, refits composite source weights with Bayesian shrinkage, writes
+# a dated JSON artifact to data/festina/nightly_<YYYY-MM-DD>.json. Read-
+# only against festina_runs / festina_shadow_positions; upserts source
+# stats into festina_source_stats as a side effect.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+Environment=SIBYL_DATA_DIR=/home/sibyl/sibyl/data
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/uv run python scripts/festina_nightly.py run
+
+TimeoutStartSec=600
+MemoryMax=1G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-festina-nightly
+
+[Install]
+WantedBy=default.target

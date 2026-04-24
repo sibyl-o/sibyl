@@ -1,0 +1,30 @@
+[Unit]
+Description=Sibyl DuckDB analytics HTTP server (T3.1)
+After=network-online.target
+Wants=network-online.target
+
+# Read-only SQL gateway over the parquet data lake. Binds to 127.0.0.1
+# by default — remote access flows through Cloudflare Access / the
+# existing sibyl.oldham.io tunnel. POST /sql is prefix-guarded to
+# SELECT/WITH/SHOW/DESCRIBE; writes return 400.
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/sibyl/env
+Environment=SIBYL_DATA_DIR=/home/sibyl/sibyl/data
+Environment=SIBYL_DUCKDB_BIND=127.0.0.1
+Environment=SIBYL_DUCKDB_PORT=8272
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/uv run python scripts/duckdb_server.py
+Restart=always
+RestartSec=5
+TimeoutStartSec=60
+MemoryMax=4G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-duckdb
+
+[Install]
+WantedBy=default.target
