@@ -1,0 +1,236 @@
+"""Serial LLM batch runner for overnight jobs.
+
+Tokens/second is not a constraint for the GMK/Ollama jobs — the whole
+premise of the overnight tier is that the 70B model can take minutes per
+item because the job only runs once a day. This helper iterates items
+synchronously, formats them via a prompt template, calls the LLM, and
+parses a JSON schema out of the response (falling back gracefully if
+the model returns malformed JSON).
+
+Usage:
+    >>> results = run_batch(
+    ...     items=[{"svc": "foo", "logs": "..."}],
+    ...     prompt_template="Scan logs for {svc}:\\n{logs}",
+    ...     schema={"service": str, "anomaly_score": int, "summary": str},
+    ... )
+    >>> [r.parsed for r in results]
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# Default overnight model. Routed by OllamaClient.resolve_model() to
+# ``llama3.3:70b-instruct-q4_K_M`` on the GMK box.
+DEFAULT_MODEL = "claude-haiku-4-5-20251001"
+DEFAULT_MAX_TOKENS = 1024
+DEFAULT_TEMPERATURE = 0.0
+
+# Match the first balanced JSON object (``{...}``) in a response. The
+# 70B sometimes wraps its answer in prose or markdown code fences; we
+# strip both.
+_JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
+_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.+?)\s*```", re.DOTALL)
+
+
+@dataclass
+class BatchResult:
+    """One item's result.
+
+    ``parsed`` is ``None`` if the model output did not contain a JSON
+    object matching the schema; the raw text is always in ``raw``.
+    """
+
+    item: Any
+    raw: str
+    parsed: dict[str, Any] | None = None
+    error: str | None = None
+    elapsed_s: float = 0.0
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+def _format_prompt(template: str, item: Any) -> str:
+    """Render prompt template with item variables.
+
+    Accepts:
+      - ``str`` template + dict item: ``template.format(**item)``
+      - ``str`` template + non-dict item: ``template.format(item=item)``
+      - Callable template: ``template(item)``
+    """
+    if callable(template):
+        return template(item)
+    if isinstance(item, Mapping):
+        try:
+            return template.format(**item)
+        except (KeyError, IndexError):
+            return template.format(item=item)
+    return template.format(item=item)
+
+
+def _extract_json(text: str) -> dict[str, Any] | None:
+    """Try to extract a JSON object from a free-form LLM response."""
+    if not text:
+        return None
+    # Strip markdown fences first (``` or ```json).
+    fence = _CODE_FENCE_RE.search(text)
+    candidate = fence.group(1) if fence else text
+    # Direct parse attempt.
+    candidate = candidate.strip()
+    try:
+        parsed = json.loads(candidate)
+    except (json.JSONDecodeError, ValueError):
+        match = _JSON_OBJ_RE.search(candidate)
+        if not match:
+            return None
+        try:
+            parsed = json.loads(match.group(0))
+        except (json.JSONDecodeError, ValueError):
+            return None
+    if isinstance(parsed, dict):
+        return parsed
+    return None
+
+
+def _coerce_to_schema(
+    parsed: dict[str, Any] | None,
+    schema: Mapping[str, type] | None,
+) -> dict[str, Any] | None:
+    """Best-effort cast parsed fields to types declared in ``schema``.
+
+    Missing keys are filled with the zero-value for their type. Extra
+    keys pass through untouched.
+    """
+    if parsed is None:
+        return None
+    if not schema:
+        return parsed
+    coerced: dict[str, Any] = dict(parsed)
+    for key, typ in schema.items():
+        if key not in coerced:
+            coerced[key] = typ() if callable(typ) else None
+            continue
+        val = coerced[key]
+        try:
+            if typ is int and not isinstance(val, bool):
+                coerced[key] = int(val)
+            elif typ is float:
+                coerced[key] = float(val)
+            elif typ is str:
+                coerced[key] = str(val) if val is not None else ""
+            elif typ is bool:
+                coerced[key] = bool(val)
+        except (TypeError, ValueError):
+            # Leave as-is; caller can decide whether to skip or not.
+            pass
+    return coerced
+
+
+def run_batch(
+    items: Iterable[Any],
+    prompt_template: Any,
+    schema: Mapping[str, type] | None = None,
+    *,
+    model: str = DEFAULT_MODEL,
+    max_concurrency: int = 1,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+    temperature: float = DEFAULT_TEMPERATURE,
+    system: str | None = None,
+    client: Any = None,
+) -> list[BatchResult]:
+    """Iterate ``items``, call the LLM serially, return parsed results.
+
+    Parameters
+    ----------
+    items:
+        Iterable of dicts (or other) to substitute into ``prompt_template``.
+    prompt_template:
+        ``str`` with ``{field}`` placeholders (``.format(**item)``), or a
+        callable ``fn(item) -> str`` for custom rendering.
+    schema:
+        Optional mapping ``{"key": type}`` used to coerce parsed JSON
+        fields. If ``None``, JSON is returned as-is.
+    model:
+        Claude-style model name. The Sibyl translation layer (see
+        ``sibyl.llm.local_client.resolve_model``) routes ``claude-*`` to
+        an appropriate local Ollama tag.
+    max_concurrency:
+        Currently 1 (serial). The param is present for forward-compat
+        but parallelism is not wired — overnight tokens/s is irrelevant.
+    max_tokens, temperature, system:
+        Passed through to ``messages.create``.
+    client:
+        Optional pre-constructed LLM client. If ``None``,
+        ``get_llm_client()`` is invoked — useful for dependency injection
+        in tests.
+
+    Returns
+    -------
+    List of :class:`BatchResult`, one per input item, preserving order.
+    """
+    if max_concurrency != 1:
+        logger.warning(
+            "run_batch: max_concurrency=%d requested but serial loop is the only path",
+            max_concurrency,
+        )
+
+    if client is None:
+        from sibyl.llm.factory import get_llm_client
+
+        client = get_llm_client()
+
+    results: list[BatchResult] = []
+    items_list = list(items)
+    total = len(items_list)
+    for idx, item in enumerate(items_list, start=1):
+        try:
+            prompt = _format_prompt(prompt_template, item)
+        except Exception as exc:  # pragma: no cover - trivial
+            logger.exception("prompt render failed for item %d/%d", idx, total)
+            results.append(
+                BatchResult(item=item, raw="", parsed=None, error=f"prompt_render: {exc}")
+            )
+            continue
+
+        started = time.monotonic()
+        try:
+            resp = client.messages.create(
+                model=model,
+                max_tokens=max_tokens,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=temperature,
+                system=system,
+            )
+        except Exception as exc:
+            elapsed = time.monotonic() - started
+            logger.exception("LLM call failed for item %d/%d", idx, total)
+            results.append(
+                BatchResult(
+                    item=item, raw="", parsed=None, error=f"llm_call: {exc}", elapsed_s=elapsed
+                )
+            )
+            continue
+
+        elapsed = time.monotonic() - started
+        try:
+            text = resp.content[0].text if resp.content else ""
+        except (AttributeError, IndexError):
+            text = ""
+        parsed = _extract_json(text)
+        coerced = _coerce_to_schema(parsed, schema)
+        results.append(
+            BatchResult(item=item, raw=text, parsed=coerced, elapsed_s=elapsed)
+        )
+        logger.info(
+            "batch item %d/%d done in %.1fs (parsed=%s)",
+            idx, total, elapsed, coerced is not None,
+        )
+
+    return results

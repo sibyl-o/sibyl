@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl overnight fill review — LLM critique of yesterday's paper fills
+After=network-online.target sibyl-overnight-log-review.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Daily 05:30 UTC. Reads yesterday's fills from data/paper_*_state.json,
+# pairs each fill with signal/model context, asks the local 70B to
+# rate decision quality 0-100 with flagged anomalies. Writes
+# data/llm_reports/fill_rationale_{date}.jsonl.
+Environment=SIBYL_LLM_BACKEND=ollama
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/overnight_fill_review.py \
+    --paper-dir /home/sibyl/sibyl/data \
+    --output-dir /home/sibyl/sibyl/data/llm_reports \
+    --hours 24
+TimeoutStartSec=3600
+MemoryMax=2G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-overnight-fill-review
+
+[Install]
+WantedBy=default.target

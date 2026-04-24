@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl overnight log review — daily 05:00 UTC
+
+[Timer]
+# 05:00 UTC daily. Runs on the GMK mini-PC against Ollama 70B; the
+# review can take minutes — tokens/s is not a constraint.
+OnCalendar=*-*-* 05:00:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

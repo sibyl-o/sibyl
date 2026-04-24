@@ -1,0 +1,29 @@
+[Unit]
+Description=Sibyl weekly PM letter — Saturday 3-paragraph portfolio-manager note
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Saturday 12:00 UTC. Aggregates last 7 days of paper-trading state
+# (PnL by domain), fill_rationale JSONLs (best/worst), and log_review
+# anomaly alerts; asks the local 70B to write a 3-paragraph letter.
+# Output: data/llm_reports/weekly_letter_{date}.md.
+Environment=SIBYL_LLM_BACKEND=ollama
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weekly_pm_letter.py \
+    --paper-dir /home/sibyl/sibyl/data \
+    --reports-dir /home/sibyl/sibyl/data/llm_reports \
+    --output-dir /home/sibyl/sibyl/data/llm_reports \
+    --days 7
+TimeoutStartSec=3600
+MemoryMax=2G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-weekly-pm-letter
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,29 @@
+[Unit]
+Description=Sibyl overnight log review — LLM anomaly scan of sibyl-* units (last 24h)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Runs daily at 05:00 UTC (see .timer). Grabs yesterday's journalctl
+# for every sibyl-* unit, chunks per service, feeds each chunk to the
+# local Ollama 70B, writes data/llm_reports/log_review_{date}.jsonl,
+# and posts a webhook alert if any service scores anomaly >= 70.
+Environment=SIBYL_LLM_BACKEND=ollama
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/overnight_log_review.py \
+    --since "24 hours ago" \
+    --units "sibyl-*" \
+    --output-dir /home/sibyl/sibyl/data/llm_reports \
+    --alert-threshold 70
+TimeoutStartSec=3600
+MemoryMax=2G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-overnight-log-review
+
+[Install]
+WantedBy=default.target

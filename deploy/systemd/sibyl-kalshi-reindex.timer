@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl Kalshi contract bulk reindex — Sundays 06:00 UTC
+
+[Timer]
+# Weekly reindex. Runtime depends on how many contracts are active +
+# how many have changed since last week; 70B on GMK handles ~1 per
+# minute so the service TimeoutStartSec is 10800s (3h).
+OnCalendar=Sun *-*-* 06:00:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target
