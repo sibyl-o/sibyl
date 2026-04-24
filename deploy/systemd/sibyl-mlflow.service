@@ -1,0 +1,21 @@
+[Unit]
+Description=Sibyl MLflow tracking server (docker compose wrapper)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/usr/bin/docker compose -f /home/sibyl/sibyl/deploy/docker/mlflow-compose.yml up -d
+ExecStop=/usr/bin/docker compose -f /home/sibyl/sibyl/deploy/docker/mlflow-compose.yml down
+TimeoutStartSec=300
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-mlflow
+
+[Install]
+WantedBy=default.target

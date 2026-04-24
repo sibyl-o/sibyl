@@ -19,6 +19,7 @@ research/benchmarks/
 catboost_info/
 logs/
 .flagged
+mlruns/
 
 # Paper trading state (regenerated at runtime)
 data/paper_state*.json
