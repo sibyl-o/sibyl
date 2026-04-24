@@ -1,0 +1,32 @@
+[Unit]
+Description=Sibyl paper-trading A/B tournament variant (%i)
+After=network-online.target sibyl-tournament-materialize.service
+Wants=network-online.target
+# %i is the variant name (e.g. crypto_baseline). The materialize
+# service must have written /tmp/sibyl-tournament/%i.toml before this
+# unit starts — that's enforced by After= above, since materialize
+# runs on boot.
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Fail fast if the materialized config is missing — prevents a typo in
+# `systemctl enable sibyl-tournament@<foo>` from silently running the
+# wrong strategy.
+ExecStartPre=/usr/bin/test -f /tmp/sibyl-tournament/%i.toml
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl run --paper --config /tmp/sibyl-tournament/%i.toml
+Restart=on-failure
+RestartSec=30
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-tournament-%i
+
+[Install]
+WantedBy=default.target
+# Enable a variant (operator cmd):
+#   systemctl --user enable --now sibyl-tournament@crypto_baseline.service
+#   systemctl --user enable --now sibyl-tournament@crypto_aggressive.service
+#   systemctl --user enable --now sibyl-tournament@equities_baseline.service

@@ -1,0 +1,22 @@
+[Unit]
+Description=Sibyl tournament: rank variants + trip kill-switches + promote winners
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Reads rec queue + data/tournament/<variant>/paper_state.json, writes
+# data/tournament/leaderboard_latest.json + appends to leaderboard.jsonl.
+# Trips data/kill_switches/<variant>.halted on 30d DD > 15% (configurable).
+# Promotes to shadow_production after 4 consecutive winning weekly ranks.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/tournament_rank.py run
+TimeoutStartSec=300
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-tournament-rank
+
+[Install]
+WantedBy=default.target

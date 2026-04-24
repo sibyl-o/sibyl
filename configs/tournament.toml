@@ -1,0 +1,64 @@
+# Sibyl — Paper-Trading A/B Tournament Config
+#
+# Defines N paper-trading variants per domain. Each variant runs as its
+# own systemd unit (sibyl-tournament@<variant_name>.service) with an
+# isolated paper-state file, but consumes the same signal pipeline as
+# the canonical paper trader.
+#
+# Schema
+# ------
+#   [[variants.<domain>]]
+#     name              Required. Shell-safe identifier (alnum + `_-`).
+#                       Used as systemd instance name, paper-state dir,
+#                       and leaderboard row key. Must be unique across
+#                       ALL domains (not just within one).
+#     model_id          Required. Registry ID of the model this variant
+#                       loads. TraderConfig.model_id override — lets
+#                       multiple variants point at the same model with
+#                       different risk parameters, or different models
+#                       with the same parameters.
+#     kelly_cap         Optional. Overrides strategy.directional.kelly_fraction_cap.
+#     edge_gate_bps     Optional. Overrides strategy.directional.min_edge_cents
+#                       (converted via bps → cents: 1 bps = 1 cent on a
+#                       $1 / 100-cent binary contract).
+#     poll_interval_s   Optional. Overrides trader.poll_interval_seconds.
+#
+# The runner (scripts/tournament_runner.py) reads this file, then for
+# each variant writes a materialized TOML under --output-dir that extends
+# the base `configs/paper_<domain>.toml` with the overrides above plus
+# an isolated `trader.checkpoint_path = data/tournament/<name>/paper_state.json`.
+#
+# The ranker (scripts/tournament_rank.py) walks the per-variant paper
+# states + rec queue and writes leaderboard_latest.json every run.
+
+# ---------------------------------------------------------------- crypto
+[[variants.crypto]]
+name = "crypto_baseline"
+model_id = "crypto_v16b"
+kelly_cap = 0.15
+edge_gate_bps = 25
+
+[[variants.crypto]]
+name = "crypto_aggressive"
+model_id = "crypto_v16b"
+kelly_cap = 0.25
+edge_gate_bps = 10
+
+[[variants.crypto]]
+name = "crypto_conservative"
+model_id = "crypto_v16b"
+kelly_cap = 0.08
+edge_gate_bps = 40
+
+# -------------------------------------------------------------- equities
+[[variants.equities]]
+name = "equities_baseline"
+model_id = "equities_v7"
+kelly_cap = 0.10
+edge_gate_bps = 0
+
+[[variants.equities]]
+name = "equities_v8c_shadow"
+model_id = "equities_v8c"
+kelly_cap = 0.10
+edge_gate_bps = 0

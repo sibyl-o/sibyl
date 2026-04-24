@@ -1910,6 +1910,54 @@ def create_app(project_root: Path | None = None) -> Any:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @app.get("/api/tournament")
+    async def api_tournament(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """A/B tournament leaderboard snapshot.
+
+        Reads ``data/tournament/leaderboard_latest.json`` (written by
+        ``scripts/tournament_rank.py``). Falls back to stale data with a
+        ``stale_seconds`` field rather than blocking the endpoint on
+        ranking freshness.
+        """
+        import json as _json
+        from datetime import UTC as _UTC
+        from datetime import datetime as _dt
+
+        snapshot_path = reader.project_root / "data" / "tournament" / "leaderboard_latest.json"
+        if not snapshot_path.exists():
+            return {
+                "leaderboard": [],
+                "halted": [],
+                "last_updated": "",
+                "stale_seconds": -1,
+            }
+        try:
+            payload = _json.loads(snapshot_path.read_text())
+        except Exception as exc:  # noqa: BLE001 — dashboard never crashes
+            return {
+                "leaderboard": [],
+                "halted": [],
+                "last_updated": "",
+                "stale_seconds": -1,
+                "error": str(exc),
+            }
+        ts_str = payload.get("ts", "")
+        stale_seconds = -1
+        try:
+            ts = _dt.strptime(ts_str, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=_UTC)
+            stale_seconds = int((_dt.now(_UTC) - ts).total_seconds())
+        except (ValueError, TypeError):
+            pass
+        return {
+            "leaderboard": payload.get("ranking", []),
+            "halted": payload.get("halted", []),
+            "promoted": payload.get("promoted", []),
+            "last_updated": ts_str,
+            "stale_seconds": stale_seconds,
+        }
+
     return app
 
 

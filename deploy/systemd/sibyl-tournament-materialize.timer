@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl tournament: rebuild variant TOMLs on boot + weekly
+
+[Timer]
+# Fire on boot (ensures /tmp/sibyl-tournament/ exists before variant
+# units start) and weekly Sunday 01:45 UTC — 15 min before the
+# autopilot retrain job at 02:00 UTC so any tuning-config changes land
+# before the retraining reads them.
+OnBootSec=30s
+OnCalendar=Sun 01:45 UTC
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,22 @@
+[Unit]
+Description=Sibyl tournament: materialize per-variant TOMLs from tournament.toml
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Writes /tmp/sibyl-tournament/<variant>.toml for each row in
+# configs/tournament.toml. Safe to re-run — atomic writes overwrite
+# the per-variant TOMLs in place, and the downstream @ units pick up
+# changes on next restart.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/tournament_runner.py materialize
+TimeoutStartSec=120
+MemoryMax=256M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-tournament-materialize
+
+[Install]
+WantedBy=default.target

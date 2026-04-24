@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl tournament: nightly ranking pass (05:30 UTC)
+
+[Timer]
+# Nightly 05:30 UTC — between the feature-autopilot (ends ~04:30) and
+# the first dashboard-heavy hour of the US trading day. Persistent=true
+# so a missed run fires immediately on the next boot.
+OnCalendar=*-*-* 05:30:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
