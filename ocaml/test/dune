@@ -89,7 +89,8 @@
   test_greeks_coordinator
   test_bs_vectors
   test_pricing_properties
-  test_csp_strategy)
+  test_csp_strategy
+  test_put_write_strategy)
  (libraries
   alcotest
   core
