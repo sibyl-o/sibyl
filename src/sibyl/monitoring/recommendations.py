@@ -48,7 +48,30 @@ from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_QUEUE_DIR = Path("data/recommendations")
+def _default_queue_dir() -> Path:
+    """Resolve the rec queue path robustly against the operator's cwd.
+
+    Precedence:
+      1. ``SIBYL_DATA_DIR`` env var + ``/recommendations``.
+      2. Walk up from this module until we find ``pyproject.toml`` (repo root).
+      3. Fallback: ``Path.cwd() / "data/recommendations"``.
+
+    Prior behavior used a bare relative path, which silently broke when
+    the operator ran ``sibyl rec show`` from ``~`` instead of the repo
+    root (found 2026-04-24 during Slack-rec verification).
+    """
+    env = os.environ.get("SIBYL_DATA_DIR", "").strip()
+    if env:
+        return Path(env) / "recommendations"
+    cur = Path(__file__).resolve()
+    for _ in range(6):
+        if (cur.parent / "pyproject.toml").exists():
+            return cur.parent / "data" / "recommendations"
+        cur = cur.parent
+    return Path.cwd() / "data" / "recommendations"
+
+
+DEFAULT_QUEUE_DIR = _default_queue_dir()
 DEFAULT_TTL_HOURS = 24.0
 
 RecStatus = Literal["pending", "approved", "rejected", "filled", "failed", "expired"]
