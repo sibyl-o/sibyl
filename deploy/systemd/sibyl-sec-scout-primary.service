@@ -1,0 +1,31 @@
+[Unit]
+Description=Sibyl SEC scout — primary daily pass (all watchlist tickers, 7-day window)
+After=network-online.target
+Wants=network-online.target
+# Primary pass scans every ticker in configs/sec_watchlist.toml, fetches
+# and caches raw filings, runs the filing parser, diffs 10-K/10-Q
+# against the prior filing (Lazy Prices), and feeds flagged items
+# through the Ollama 70B via sibyl.llm.factory. Alerts for
+# anomaly_score>=70 or watched=true fire the WebhookNotifier and land
+# in data/research/alerts/<date>.jsonl.
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Default contact email; override in /etc/sibyl/env if needed.
+Environment=SEC_SCOUT_UA_EMAIL=research@sibyl.local
+# Route LLM to local 70B via the Sibyl translation layer.
+Environment=SIBYL_LLM_BACKEND=ollama
+
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/sec_scout_daily.py primary \
+    --config /home/sibyl/sibyl/configs/sec_watchlist.toml \
+    --data-dir /home/sibyl/sibyl/data/research
+
+TimeoutStartSec=7200
+MemoryMax=4G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-sec-scout-primary

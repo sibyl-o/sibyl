@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl SEC scout — 24h catchup pass (filings missed between primary runs)
+After=network-online.target
+Wants=network-online.target
+# Catchup pass tightens the window to the last 24 hours. It catches
+# filings that landed between the previous evening's primary pass
+# and the new trading day's pre-open session. Alerts go to the same
+# webhook + JSONL sink as the primary pass; the LLM cache means
+# re-scored filings don't double-bill tokens.
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+Environment=SEC_SCOUT_UA_EMAIL=research@sibyl.local
+Environment=SIBYL_LLM_BACKEND=ollama
+
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/sec_scout_daily.py catchup \
+    --config /home/sibyl/sibyl/configs/sec_watchlist.toml \
+    --data-dir /home/sibyl/sibyl/data/research
+
+TimeoutStartSec=3600
+MemoryMax=4G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-sec-scout-catchup
