@@ -1,0 +1,39 @@
+# Example sweep: SPY put-write with entry-delta × DTE × VIX-max grid.
+#
+# Produces 4 cells (2 × 2 × 1) covering the corners of the small entry
+# grid. Run with:
+#
+#     uv run python scripts/backtest_sweep.py from-yaml \
+#         configs/sweeps/example_put_write.yaml \
+#         --workers 2 \
+#         --output-dir sweeps/example_put_write
+#
+# NOTE: put_write_backtest.simulate() requires in-memory price/VIX
+# DataFrames, which the CLI cannot load from YAML directly. This
+# example is provided as scaffolding — to run it live, either
+#   (a) pre-materialize data via scripts/backtest_put_write.py once,
+#   (b) add a `data_fn` Python callable via a driver script, or
+#   (c) write a sibling YAML whose `backtester: walk_forward` cells
+#       read from on-disk parquet via LiveBacktestConfig(data_dir=…).
+#
+# The sweep runner ships with an adapter that will raise a helpful
+# error if prices/vix are missing — you will see it in the failed-
+# rows section of summary.md.
+
+name: example_put_write
+backtester: put_write
+output_dir: sweeps/example_put_write
+
+# Base params applied to every cell.
+base_params:
+  bankroll_usd: 100000
+  risk_free_rate: 0.04
+  commission_per_contract: 0.65
+  slippage_pct: 0.015
+  # Intentionally omit `prices`/`vix` — see note above.
+
+# Cartesian product grid: 2 × 2 = 4 cells.
+grid:
+  target_delta: [0.08, 0.10]
+  dte_target_days: [21, 30]
+  vix_max: [30.0]

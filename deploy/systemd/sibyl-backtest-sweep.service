@@ -1,0 +1,54 @@
+[Unit]
+Description=Sibyl backtest sweep farm — nightly parameter sweep
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+# Fans out a YAML-defined grid across N worker processes (default 4).
+# Writes per-run JSON + summary.jsonl + summary.md under the output
+# directory referenced by the sweep YAML.
+#
+# Configure which sweep to run by setting SIBYL_SWEEP_CONFIG and
+# optionally SIBYL_SWEEP_WORKERS / SIBYL_SWEEP_OUTPUT_DIR /
+# SIBYL_SWEEP_TIMEOUT_S in /etc/sibyl/env. Example:
+#
+#     SIBYL_SWEEP_CONFIG=/home/sibyl/sibyl/configs/sweeps/nightly.yaml
+#     SIBYL_SWEEP_WORKERS=8
+#     SIBYL_SWEEP_OUTPUT_DIR=/home/sibyl/sibyl/sweeps/nightly
+#     SIBYL_SWEEP_TIMEOUT_S=1800
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+Environment=SIBYL_SWEEP_WORKERS=4
+Environment=SIBYL_SWEEP_TIMEOUT_S=3600
+WorkingDirectory=/home/sibyl/sibyl
+
+# The wrapper lets operators override output-dir via env. If
+# SIBYL_SWEEP_OUTPUT_DIR is empty we defer to the YAML's own
+# output_dir: key.
+ExecStart=/bin/bash -c '\
+  test -n "${SIBYL_SWEEP_CONFIG}" || { echo "SIBYL_SWEEP_CONFIG is required" >&2; exit 64; }; \
+  OUT_ARG=""; \
+  if [ -n "${SIBYL_SWEEP_OUTPUT_DIR}" ]; then OUT_ARG="--output-dir ${SIBYL_SWEEP_OUTPUT_DIR}"; fi; \
+  /home/sibyl/sibyl/.venv/bin/python scripts/backtest_sweep.py from-yaml "${SIBYL_SWEEP_CONFIG}" \
+    --workers "${SIBYL_SWEEP_WORKERS}" \
+    --timeout-s "${SIBYL_SWEEP_TIMEOUT_S}" \
+    ${OUT_ARG} \
+'
+
+# Overall job budget: workers × per-cell timeout. 8 workers × 3600s =
+# 8h worst-case for a fully-serialized single-worker sweep. 6h caps the
+# total so a pathological sweep does not run into market open.
+TimeoutStartSec=21600
+MemoryMax=32G
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-backtest-sweep
+
+[Install]
+WantedBy=multi-user.target
