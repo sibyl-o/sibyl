@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl RL execution training — Sundays 04:00 UTC
+# DISABLED by default. Enable only once the LOB corpus has accumulated
+# >=30 distinct days (otherwise the service exits 1 on the readiness
+# gate). See deploy/README.md "RL execution training".
+
+[Timer]
+OnCalendar=Sun 04:00 UTC
+Persistent=true
+RandomizedDelaySec=900
+
+[Install]
+WantedBy=timers.target

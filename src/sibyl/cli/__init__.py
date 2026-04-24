@@ -1574,6 +1574,16 @@ def copy_run(
 
 
 # ---------------------------------------------------------------------------
+# RL execution trainer sub-app (item 4 of the autopilot stack).
+# Separate top-level because item 1's autopilot_cli.py has not merged yet —
+# will fold into that when it lands.
+# ---------------------------------------------------------------------------
+from sibyl.cli.rl_train_cli import rl_train_app  # noqa: E402
+
+app.add_typer(rl_train_app, name="rl-train")
+
+
+# ---------------------------------------------------------------------------
 # KOL monitor sub-app
 # ---------------------------------------------------------------------------
 kol_app = typer.Typer(help="KOL monitor: track Twitter influencer sentiment.")

@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl RL execution-agent PPO training (weekly, oneshot)
+After=network-online.target
+Wants=network-online.target
+# Trains the numpy PPO execution agent on the LOB corpus captured by
+# sibyl.ingestion.lob_capture (T1.4). Gated on >=30 days of corpus
+# unless --force is passed. Writes SBDH-format weights consumable by
+# the OCaml DX execution path.
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl rl-train train \
+  --corpus-dir /home/sibyl/sibyl/data/lob \
+  --symbols BTC,ETH \
+  --epochs 50 \
+  --output /home/sibyl/sibyl/models/rl_execution/v1/weights.bin
+
+# Training can walk ~30 days x 2 symbols x ~500k rows; cap at 6 hours.
+TimeoutStartSec=21600
+MemoryMax=4G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-rl-train

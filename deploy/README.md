@@ -553,3 +553,65 @@ The repo currently lives on the GMK's local ext4 disk, which is a
 single point of failure (fire/theft/SSD death). The runbook's "Offsite
 Migration" section documents how to add an `ssh://backup@offsite/...`
 repo and sibling timer once a target host is available.
+
+## RL execution training (T1.3 weights-format convention reused)
+
+Scaffolding for training the numpy-PPO `RLExecutionAgent` on the LOB corpus
+captured by `sibyl.ingestion.lob_capture` (T1.4). Trained weights are
+exported in the same SBDH binary format introduced by T1.3 deep hedger
+so the OCaml DX loader can consume them without changes.
+
+### Corpus prerequisite
+
+Training is **gated** on `>= 30` distinct UTC days of book parquets in
+`data/lob/**/*_book.parquet`. Enable the LOB capture service (T1.4) and
+let it run for ~5 weeks before enabling this timer. The CLI command will
+exit with a readiness error until the corpus catches up. `--force`
+bypasses the gate for smoke testing only; **never** promote weights
+trained on an incomplete corpus to OCaml DX.
+
+### CLI workflow
+
+```bash
+# Smoke test (local, small corpus):
+sibyl rl-train train --corpus-dir data/lob --symbols BTC,ETH --epochs 1 --force \
+  --output models/rl_execution/v1/weights.bin
+
+# Production train (requires full corpus):
+sibyl rl-train train --corpus-dir data/lob --symbols BTC,ETH --epochs 50 \
+  --output models/rl_execution/v1/weights.bin
+
+# Evaluate against TWAP baseline on last 7 days:
+sibyl rl-train eval --weights models/rl_execution/v1/weights.bin \
+  --corpus-dir data/lob --holdout-days 7
+```
+
+The eval command writes `models/rl_execution/v1/eval.json` alongside the
+weights — check it before promoting (or rolling back, see below).
+
+### Systemd
+
+| Unit | Cadence | Default state |
+|------|---------|---------------|
+| `sibyl-rl-train.service` | oneshot, run by timer | enabled via timer |
+| `sibyl-rl-train.timer` | `OnCalendar=Sun 04:00 UTC` | **DISABLED by default** |
+
+The timer must **not** be enabled until the corpus is ready. After
+verifying `>= 30` days of `data/lob/**/*_book.parquet`, enable with:
+
+```bash
+systemctl --user enable --now sibyl-rl-train.timer
+```
+
+### Rollback
+
+Weights artefacts are versioned under `models/rl_execution/v<N>/`. To
+roll back after a bad training run:
+
+1. Keep the previous version directory (`models/rl_execution/v<N-1>/`) intact.
+2. Re-point the OCaml DX loader config at the older version.
+3. Confirm by re-running `sibyl rl-train eval --weights <older>.bin` and
+   inspecting `eval.json` for baseline performance.
+
+Each successful training run should bump the version dir rather than
+overwriting — the trainer's `--output` flag makes this explicit.
