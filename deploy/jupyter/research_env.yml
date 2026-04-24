@@ -1,0 +1,56 @@
+# Sibyl research Jupyter environment for TLJH.
+#
+# Installed into TLJH's user conda environment (/opt/tljh/user) by
+# deploy/jupyter/install_env.sh. Kept deliberately minimal -- this is for
+# interactive research, not production trading. Production dependency
+# resolution still lives in pyproject.toml / uv.lock.
+#
+# Python 3.11 is the stable interpreter used across Sibyl (pyproject.toml
+# pins python>=3.11). Do NOT bump to 3.12 here without coordinating with
+# the production trader.
+name: sibyl-research
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+
+  # --- Core scientific stack ---
+  - numpy
+  - pandas
+  - polars
+  - pyarrow
+  - duckdb
+
+  # --- Plotting ---
+  - plotly
+  - matplotlib
+  - seaborn
+
+  # --- ML / interpretability ---
+  - lightgbm
+  - xgboost
+  - shap
+  - scikit-learn
+
+  # --- Database / IO ---
+  - psycopg2-binary
+
+  # --- HTTP client (Ollama, REST APIs) ---
+  - httpx
+
+  # --- MLflow client only (no server -- that runs elsewhere) ---
+  - mlflow-skinny
+
+  # --- Jupyter extensions ---
+  - ipywidgets
+  - jupyterlab-git
+
+  # --- pip-only bits ---
+  - pip
+  - pip:
+      # Ollama integration for JupyterLab (chat with local models in-notebook).
+      - jupyter-ai
+      - langchain-community
+      # Install Sibyl in editable mode pointing at the deployed checkout.
+      # install_env.sh does this after the env is created so it picks up
+      # the live /home/sibyl/sibyl working tree.

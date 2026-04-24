@@ -1,0 +1,47 @@
+# sibyl-jupyterhub-proxy.service
+#
+# NOT NORMALLY INSTALLED. TLJH installs and manages its own units:
+#   - jupyterhub.service    (the Hub process)
+#   - traefik.service       (reverse proxy on :80 / :443 -- this is TLJH's
+#                            built-in proxy, not a separate one)
+# Both are created by the TLJH bootstrap and enabled automatically.
+#
+# This file exists as a template in case the operator wants to run a
+# separate Traefik or Caddy in front of JupyterHub (e.g., to terminate
+# TLS with a Tailscale-issued cert from `tailscale cert`, or to route
+# multiple services through :443). In the default deployment it should
+# stay disabled.
+#
+# If enabling:
+#   1. Disable TLJH's built-in proxy:  sudo tljh-config set https.enabled false
+#   2. Point this unit at your proxy binary and config.
+#   3. sudo cp deploy/systemd/sibyl-jupyterhub-proxy.service /etc/systemd/system/
+#   4. sudo systemctl daemon-reload && sudo systemctl enable --now sibyl-jupyterhub-proxy.service
+
+[Unit]
+Description=Sibyl JupyterHub reverse proxy (Tailscale TLS on :443)
+Documentation=https://tljh.jupyter.org/en/latest/topic/installer-actions.html
+After=network-online.target jupyterhub.service
+Wants=network-online.target
+Requires=jupyterhub.service
+
+[Service]
+Type=simple
+# EDIT ME: point at the proxy binary you want (traefik, caddy, nginx).
+# Example with `tailscale cert`-issued certs:
+#   ExecStart=/usr/local/bin/caddy run --config /etc/sibyl/caddy-jupyterhub.json
+ExecStart=/bin/false
+Restart=on-failure
+RestartSec=5
+User=root
+# Bind privileged port 443.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/sibyl-proxy /var/log/sibyl-proxy
+
+[Install]
+WantedBy=multi-user.target
