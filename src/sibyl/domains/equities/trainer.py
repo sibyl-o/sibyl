@@ -72,6 +72,9 @@ class EquitiesTrainerConfig:
     meta_feature_top_n: int = 30  # number of top features to compute meta-features for
     options_nan_threshold: float = 0.70  # separate (higher) NaN threshold for options features
     compute_pbo: bool = False  # compute Probability of Backtest Overfitting post-training
+    use_retrieval_features: bool = False  # RAFT: k-NN over historical cohorts
+    retrieval_index_path: str = "models/raft_v1"  # where the FAISS index lives
+    retrieval_k: int = 50  # neighbors per query
 
     # Deep learning expert toggles (Phase 2 alpha recovery plan)
     use_tft: bool = False  # Temporal Fusion Transformer expert
