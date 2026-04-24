@@ -1,0 +1,36 @@
+"""Exchange-specific adapters for :mod:`sibyl.ingestion.lob_capture`.
+
+Each adapter is an async iterator that connects to a public WS feed,
+subscribes to order-book + trade channels for the configured symbols,
+and yields :class:`sibyl.ingestion.lob_capture.NormalizedBookEvent` /
+``NormalizedTradeEvent`` records.
+
+``build_adapter`` is a factory the capturer/CLI uses to construct the
+right adapter for the configured exchange.
+"""
+
+from __future__ import annotations
+
+from sibyl.ingestion.exchange_adapters.alpaca_lob import AlpacaLOBAdapter
+from sibyl.ingestion.exchange_adapters.bybit_lob import BybitLOBAdapter
+from sibyl.ingestion.exchange_adapters.kraken_lob import KrakenLOBAdapter
+from sibyl.ingestion.lob_capture import CaptureConfig, ExchangeAdapter
+
+__all__ = [
+    "AlpacaLOBAdapter",
+    "BybitLOBAdapter",
+    "KrakenLOBAdapter",
+    "build_adapter",
+]
+
+
+def build_adapter(config: CaptureConfig) -> ExchangeAdapter:
+    """Factory: map ``config.exchange`` → adapter instance."""
+    key = config.exchange.lower()
+    if key == "bybit":
+        return BybitLOBAdapter(config)
+    if key == "kraken":
+        return KrakenLOBAdapter(config)
+    if key == "alpaca":
+        return AlpacaLOBAdapter(config)
+    raise ValueError(f"Unsupported exchange {config.exchange!r}. Supported: bybit, kraken, alpaca.")

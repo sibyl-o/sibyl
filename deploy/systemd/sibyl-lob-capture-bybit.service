@@ -1,0 +1,31 @@
+[Unit]
+# 24/7 LOB tick firehose for Bybit linear perps.
+# Feeds per-day parquet corpora consumed by lob_replay_engine.py and
+# queue_position_model.py. Public WS, no auth required.
+Description=Sibyl LOB capture — Bybit (linear perps, orderbook+trades)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=-/etc/sibyl/env
+ExecStartPre=/usr/bin/mkdir -p /home/sibyl/sibyl/data/lob/bybit
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/lob_capture.py start \
+    --exchange bybit \
+    --symbols BTCUSDT,ETHUSDT \
+    --output-dir /home/sibyl/sibyl/data/lob/bybit \
+    --depth-levels 50 \
+    --rotate-daily \
+    --flush-interval-s 30
+Restart=always
+RestartSec=10
+MemoryMax=1G
+CPUQuota=50%
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-lob-capture-bybit
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,32 @@
+[Unit]
+# 24/7 quote+trade capture for Alpaca. Alpaca only exposes top-of-book
+# on the retail feed, so the "book" parquet is effectively depth=1 —
+# still useful for microprice, Kyle λ, and top-of-book queue position.
+# Requires APCA_API_KEY_ID / APCA_API_SECRET_KEY in EnvironmentFile.
+Description=Sibyl LOB capture — Alpaca (quotes+trades, top-of-book)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=-/etc/sibyl/env
+ExecStartPre=/usr/bin/mkdir -p /home/sibyl/sibyl/data/lob/alpaca
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/lob_capture.py start \
+    --exchange alpaca \
+    --symbols BTC/USD,ETH/USD \
+    --output-dir /home/sibyl/sibyl/data/lob/alpaca \
+    --depth-levels 1 \
+    --rotate-daily \
+    --flush-interval-s 30
+Restart=always
+RestartSec=10
+MemoryMax=1G
+CPUQuota=50%
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-lob-capture-alpaca
+
+[Install]
+WantedBy=default.target

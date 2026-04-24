@@ -1,0 +1,30 @@
+[Unit]
+# 24/7 LOB tick firehose for Kraken spot (v2 WS).
+# Public feed, no auth; see scripts/lob_capture.py for subscription semantics.
+Description=Sibyl LOB capture — Kraken (spot, book+trade)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=-/etc/sibyl/env
+ExecStartPre=/usr/bin/mkdir -p /home/sibyl/sibyl/data/lob/kraken
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/lob_capture.py start \
+    --exchange kraken \
+    --symbols BTC/USD,ETH/USD \
+    --output-dir /home/sibyl/sibyl/data/lob/kraken \
+    --depth-levels 10 \
+    --rotate-daily \
+    --flush-interval-s 30
+Restart=always
+RestartSec=10
+MemoryMax=1G
+CPUQuota=50%
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-lob-capture-kraken
+
+[Install]
+WantedBy=default.target
