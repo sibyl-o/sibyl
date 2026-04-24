@@ -283,9 +283,7 @@ async def test_capturer_flushes_on_timer_with_partial_buffer(tmp_path: Path) -> 
             while asyncio.get_running_loop().time() < deadline:
                 parquet_files = list(tmp_path.glob("*_book.parquet"))
                 if parquet_files:
-                    written_between_events["count"] = pq.read_table(
-                        parquet_files[0]
-                    ).num_rows
+                    written_between_events["count"] = pq.read_table(parquet_files[0]).num_rows
                     first_flush_done.set()
                     break
                 await asyncio.sleep(0.02)

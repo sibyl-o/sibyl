@@ -577,9 +577,7 @@ class TestShadowProduction:
         """Promoting a new shadow demotes the old shadow, NOT production."""
         reg = ModelRegistry(path=tmp_path / "registry.json")
         reg.register(_make_entry(model_id="crypto_v5", version=5, status="production"))
-        reg.register(
-            _make_entry(model_id="crypto_v6", version=6, status="shadow_production")
-        )
+        reg.register(_make_entry(model_id="crypto_v6", version=6, status="shadow_production"))
         reg.register(_make_entry(model_id="crypto_v7", version=7, status="staging"))
 
         reg.promote("crypto_v7", to_status="shadow_production")
@@ -592,9 +590,7 @@ class TestShadowProduction:
         """Symmetric: promoting a new production doesn't touch shadow."""
         reg = ModelRegistry(path=tmp_path / "registry.json")
         reg.register(_make_entry(model_id="crypto_v5", version=5, status="production"))
-        reg.register(
-            _make_entry(model_id="crypto_v6", version=6, status="shadow_production")
-        )
+        reg.register(_make_entry(model_id="crypto_v6", version=6, status="shadow_production"))
         reg.register(_make_entry(model_id="crypto_v7", version=7, status="staging"))
 
         reg.promote("crypto_v7", to_status="production")
@@ -606,17 +602,13 @@ class TestShadowProduction:
     def test_get_production_skips_shadow(self, tmp_path):
         """get_production must never return a shadow candidate."""
         reg = ModelRegistry(path=tmp_path / "registry.json")
-        reg.register(
-            _make_entry(model_id="crypto_v6", version=6, status="shadow_production")
-        )
+        reg.register(_make_entry(model_id="crypto_v6", version=6, status="shadow_production"))
         assert reg.get_production("crypto") is None
 
     def test_get_shadow_production_returns_shadow(self, tmp_path):
         reg = ModelRegistry(path=tmp_path / "registry.json")
         reg.register(_make_entry(model_id="crypto_v5", version=5, status="production"))
-        reg.register(
-            _make_entry(model_id="crypto_v6", version=6, status="shadow_production")
-        )
+        reg.register(_make_entry(model_id="crypto_v6", version=6, status="shadow_production"))
 
         result = reg.get_shadow_production("crypto")
         assert result is not None

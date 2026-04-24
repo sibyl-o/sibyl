@@ -103,7 +103,7 @@ def test_splits_by_variant(tmp_path: Path) -> None:
             pnl_cents=500,
             updated_at=now - timedelta(hours=1),
             request_id="r1",
-        )
+        ),
     )
     _write_rec_raw(
         q,
@@ -112,7 +112,7 @@ def test_splits_by_variant(tmp_path: Path) -> None:
             pnl_cents=-300,
             updated_at=now - timedelta(hours=1),
             request_id="r2",
-        )
+        ),
     )
     out = compute_leaderboard(_cfg(), q, now=now)
     assert out["crypto_baseline"].realized_7d_cents == 500
@@ -131,7 +131,7 @@ def test_rolling_windows_exclude_old_fills(tmp_path: Path) -> None:
             pnl_cents=100,
             updated_at=now - timedelta(days=45),
             request_id="old",
-        )
+        ),
     )
     _write_rec_raw(
         q,
@@ -140,7 +140,7 @@ def test_rolling_windows_exclude_old_fills(tmp_path: Path) -> None:
             pnl_cents=200,
             updated_at=now - timedelta(days=10),
             request_id="mid",
-        )
+        ),
     )
     _write_rec_raw(
         q,
@@ -149,7 +149,7 @@ def test_rolling_windows_exclude_old_fills(tmp_path: Path) -> None:
             pnl_cents=50,
             updated_at=now - timedelta(days=2),
             request_id="new",
-        )
+        ),
     )
     out = compute_leaderboard(_cfg(), q, now=now)
     v = out["crypto_baseline"]
@@ -173,7 +173,7 @@ def test_status_counts_only_filled(tmp_path: Path) -> None:
             pnl_cents=999,
             updated_at=now,
             request_id="p1",
-        )
+        ),
     )
     _write_rec_raw(
         q,
@@ -183,7 +183,7 @@ def test_status_counts_only_filled(tmp_path: Path) -> None:
             pnl_cents=999,
             updated_at=now,
             request_id="p2",
-        )
+        ),
     )
     _write_rec_raw(
         q,
@@ -193,7 +193,7 @@ def test_status_counts_only_filled(tmp_path: Path) -> None:
             pnl_cents=42,
             updated_at=now - timedelta(hours=1),
             request_id="p3",
-        )
+        ),
     )
     out = compute_leaderboard(_cfg(), q, now=now)
     v = out["crypto_baseline"]
@@ -212,7 +212,7 @@ def test_sharpe_30d_zero_when_fewer_than_two_fills(tmp_path: Path) -> None:
             pnl_cents=100,
             updated_at=now - timedelta(days=1),
             request_id="only",
-        )
+        ),
     )
     out = compute_leaderboard(_cfg(), q, now=now)
     assert out["crypto_baseline"].sharpe_30d == 0.0
@@ -232,7 +232,7 @@ def test_sharpe_30d_positive_on_consistent_gains(tmp_path: Path) -> None:
                 pnl_cents=pnl,
                 updated_at=now - timedelta(days=i + 1),
                 request_id=f"f{i}",
-            )
+            ),
         )
     out = compute_leaderboard(_cfg(), q, now=now, bankroll_usd=100_000.0)
     assert out["crypto_baseline"].sharpe_30d > 0
@@ -252,7 +252,7 @@ def test_to_dict_json_safe(tmp_path: Path) -> None:
             pnl_cents=10,
             updated_at=now - timedelta(hours=1),
             request_id="x",
-        )
+        ),
     )
     out = compute_leaderboard(_cfg(), q, now=now)
     blob = json.dumps({k: v.to_dict() for k, v in out.items()})
@@ -273,7 +273,7 @@ def test_unknown_strategy_in_queue_dropped_silently(tmp_path: Path) -> None:
             pnl_cents=9_999_999,
             updated_at=now,
             request_id="ghost",
-        )
+        ),
     )
     out = compute_leaderboard(_cfg(), q, now=now)
     assert "not_in_config" not in out
@@ -294,7 +294,7 @@ def test_max_dd_pct_on_losing_streak(tmp_path: Path) -> None:
                 pnl_cents=pnl,
                 updated_at=now - timedelta(days=3 - i),
                 request_id=f"dd{i}",
-            )
+            ),
         )
     out = compute_leaderboard(_cfg(), q, now=now, bankroll_usd=100_000.0)
     v = out["crypto_baseline"]

@@ -60,9 +60,7 @@ class TestBorgBackupShell:
         env = {"SIBYL_BORG_ENV": str(tmp_path / "nonexistent.env")}
         result = _run(["--dry-run"], env=env)
         combined = result.stdout + result.stderr
-        assert "dry run" in combined.lower(), (
-            f"no 'dry run' in output:\n{combined}"
-        )
+        assert "dry run" in combined.lower(), f"no 'dry run' in output:\n{combined}"
 
     def test_dry_run_lists_all_source_paths(self, tmp_path: Path):
         """Every whitelisted path must appear in the dry-run plan."""

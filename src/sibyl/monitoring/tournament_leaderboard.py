@@ -180,9 +180,7 @@ def compute_leaderboard(
     out: dict[str, VariantStats] = {}
     for name, b in by_name.items():
         sharpe_7d = _sharpe(b["fills_7d"], bankroll_usd, periods_per_year=52 * 7)
-        sharpe_30d = _sharpe(
-            b["fills_30d_amounts"], bankroll_usd, periods_per_year=52 * 30 / 7
-        )
+        sharpe_30d = _sharpe(b["fills_30d_amounts"], bankroll_usd, periods_per_year=52 * 30 / 7)
         out[name] = VariantStats(
             name=name,
             domain=b["domain"],

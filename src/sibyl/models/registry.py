@@ -176,11 +176,7 @@ class ModelRegistry:
         # promotes it to production after earning that spot.
         if to_status in ("production", "shadow_production"):
             for e in self._entries.values():
-                if (
-                    e.domain == entry.domain
-                    and e.status == to_status
-                    and e.model_id != model_id
-                ):
+                if e.domain == entry.domain and e.status == to_status and e.model_id != model_id:
                     e.status = "deprecated"
 
         entry.status = to_status
@@ -221,8 +217,7 @@ class ModelRegistry:
         if self._backend == "pg":
             db = self._get_db()
             row = db.fetch_one_dict(
-                "SELECT * FROM model_registry "
-                "WHERE domain = %s AND status = 'shadow_production'",
+                "SELECT * FROM model_registry WHERE domain = %s AND status = 'shadow_production'",
                 (domain,),
             )
             return _row_to_entry(row) if row else None

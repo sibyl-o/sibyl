@@ -132,9 +132,7 @@ def test_state_dict_roundtrip_with_torch(script_module, tmp_path) -> None:
     np.testing.assert_allclose(
         rt[0].weights, np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], dtype=np.float32)
     )
-    np.testing.assert_allclose(
-        rt[1].weights, np.array([[0.5, -0.5, 1.0]], dtype=np.float32)
-    )
+    np.testing.assert_allclose(rt[1].weights, np.array([[0.5, -0.5, 1.0]], dtype=np.float32))
 
 
 def test_forward_matches_ocaml_convention(script_module) -> None:

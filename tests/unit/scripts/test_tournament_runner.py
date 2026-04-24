@@ -57,9 +57,7 @@ kelly_cap = 0.10
 # -------------------------------------------------------------------- tests
 
 
-def test_materialize_writes_one_toml_per_variant(
-    tmp_path: Path, tournament_toml: Path
-) -> None:
+def test_materialize_writes_one_toml_per_variant(tmp_path: Path, tournament_toml: Path) -> None:
     """Each [[variants.<domain>]] row produces a matching TOML file."""
     out_dir = tmp_path / "out"
     result = runner.invoke(
@@ -94,9 +92,7 @@ def test_materialize_applies_overrides(tmp_path: Path, tournament_toml: Path) ->
 
 def test_list_prints_all_variants(tmp_path: Path, tournament_toml: Path) -> None:
     """`tournament_runner list` enumerates every configured variant."""
-    result = runner.invoke(
-        tournament_runner.app, ["list", "--config", str(tournament_toml)]
-    )
+    result = runner.invoke(tournament_runner.app, ["list", "--config", str(tournament_toml)])
     assert result.exit_code == 0, result.output
     assert "crypto_a" in result.output
     assert "crypto_b" in result.output
