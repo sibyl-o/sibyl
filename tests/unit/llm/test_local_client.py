@@ -223,3 +223,61 @@ class TestTokenAccounting:
             )
         assert resp.usage.input_tokens == 0
         assert resp.usage.output_tokens == 0
+
+
+class TestResolveModel:
+    """Translation layer mapping Claude names + intent strings to Ollama tags."""
+
+    def test_passthrough_ollama_style_names(self):
+        from sibyl.llm.local_client import resolve_model
+
+        assert resolve_model("llama3.1:8b") == "llama3.1:8b"
+        assert resolve_model("qwen2.5-coder:32b") == "qwen2.5-coder:32b"
+        assert resolve_model("nomic-embed-text:latest") == "nomic-embed-text:latest"
+
+    def test_claude_haiku_maps_to_fast_tier(self):
+        from sibyl.llm.local_client import resolve_model
+
+        assert resolve_model("claude-haiku-4-5-20251001") == "llama3.1:8b"
+        assert resolve_model("claude-3-haiku-20240307") == "llama3.1:8b"
+        assert resolve_model("claude-3-5-haiku-20241022") == "llama3.1:8b"
+
+    def test_claude_sonnet_and_opus_map_to_quality_tier(self):
+        from sibyl.llm.local_client import resolve_model
+
+        assert resolve_model("claude-sonnet-4-5-20250929") == "llama3.3:70b-instruct-q4_K_M"
+        assert resolve_model("claude-3-5-sonnet-20241022") == "llama3.3:70b-instruct-q4_K_M"
+        assert resolve_model("claude-opus-4") == "llama3.3:70b-instruct-q4_K_M"
+        assert resolve_model("claude-3-opus-20240229") == "llama3.3:70b-instruct-q4_K_M"
+
+    def test_intent_strings_route_to_current_best(self):
+        from sibyl.llm.local_client import resolve_model
+
+        assert resolve_model("fast") == "llama3.1:8b"
+        assert resolve_model("quality").startswith("llama3.3:70b")
+        assert resolve_model("code").startswith("qwen2.5-coder")
+        assert resolve_model("vision").startswith("llama3.2-vision")
+        assert resolve_model("embedding").startswith("nomic-embed-text")
+
+    def test_unknown_model_passes_through_unchanged(self):
+        from sibyl.llm.local_client import resolve_model
+
+        # Lets Ollama itself error on bad tags rather than faking a translation.
+        assert resolve_model("totally-unknown-model") == "totally-unknown-model"
+
+    def test_invoke_applies_translation(self):
+        """_invoke resolves the model before constructing the payload."""
+        fake_resp = _fake_response(
+            200,
+            {"model": "llama3.1:8b", "message": {"content": "ok"}},
+        )
+        fake = _FakeClient(response=fake_resp)
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
+            OllamaClient().messages.create(
+                model="claude-haiku-4-5-20251001",  # caller-supplied Claude name
+                max_tokens=10,
+                messages=[{"role": "user", "content": "hi"}],
+            )
+        # Verify the POST payload was rewritten with the translated tag.
+        assert fake.last_json is not None
+        assert fake.last_json["model"] == "llama3.1:8b"

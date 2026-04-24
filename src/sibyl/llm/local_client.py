@@ -45,6 +45,55 @@ class OllamaError(RuntimeError):
     """
 
 
+# Callers hardcode Claude model names (e.g. ``claude-haiku-4-5-20251001``).
+# When routed through the Ollama backend those strings aren't valid model
+# tags, so translate them to local equivalents. Prefix match — longest wins.
+_CLAUDE_TO_OLLAMA: dict[str, str] = {
+    # Haiku-tier: fast, small. Maps to 8B.
+    "claude-haiku": "llama3.1:8b",
+    "claude-3-haiku": "llama3.1:8b",
+    "claude-3-5-haiku": "llama3.1:8b",
+    # Sonnet-tier: mid quality. Maps to 70B (no mid-tier local).
+    "claude-sonnet": "llama3.3:70b-instruct-q4_K_M",
+    "claude-3-sonnet": "llama3.3:70b-instruct-q4_K_M",
+    "claude-3-5-sonnet": "llama3.3:70b-instruct-q4_K_M",
+    # Opus-tier: top quality. Maps to 70B (biggest we fit).
+    "claude-opus": "llama3.3:70b-instruct-q4_K_M",
+    "claude-3-opus": "llama3.3:70b-instruct-q4_K_M",
+}
+
+
+# Intent-based routing. New callers can pass one of these in place of a
+# concrete model name and get routed to the current best local model for
+# that task. Keeps callers decoupled from specific ollama tag versions.
+_INTENT_TO_OLLAMA: dict[str, str] = {
+    "fast": "llama3.1:8b",
+    "quality": "llama3.3:70b-instruct-q4_K_M",
+    "reasoning": "llama3.3:70b-instruct-q4_K_M",
+    "code": "qwen2.5-coder:32b",
+    "vision": "llama3.2-vision:11b",
+    "embedding": "nomic-embed-text:latest",
+}
+
+
+def resolve_model(name: str) -> str:
+    """Translate a Claude model name or intent string to an Ollama tag.
+
+    Pass-through for anything that already looks like an Ollama model
+    (contains ``:`` or isn't in the known translation tables). This lets
+    callers that already use Ollama-style names keep working.
+    """
+    if ":" in name:
+        return name
+    if name in _INTENT_TO_OLLAMA:
+        return _INTENT_TO_OLLAMA[name]
+    # Longest-prefix Claude match so claude-3-5-sonnet wins over claude-sonnet.
+    for prefix in sorted(_CLAUDE_TO_OLLAMA, key=len, reverse=True):
+        if name.startswith(prefix):
+            return _CLAUDE_TO_OLLAMA[prefix]
+    return name
+
+
 @dataclass
 class _OllamaUsage:
     input_tokens: int = 0
@@ -152,8 +201,11 @@ class OllamaClient:
         temperature: float,
         system: str | None,
     ) -> _OllamaResponse:
+        resolved = resolve_model(model)
+        if resolved != model:
+            logger.debug("ollama: translated model %r -> %r", model, resolved)
         payload = {
-            "model": model,
+            "model": resolved,
             "messages": self._build_messages(messages, system),
             "stream": False,
             "options": {
