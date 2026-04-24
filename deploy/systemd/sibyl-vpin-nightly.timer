@@ -1,0 +1,11 @@
+[Unit]
+Description=Sibyl VPIN nightly timer
+
+[Timer]
+# 04:00 UTC nightly — consumes prior trading day's LOB snapshots.
+OnCalendar=*-*-* 04:00:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

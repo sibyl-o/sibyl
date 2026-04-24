@@ -1,0 +1,26 @@
+[Unit]
+Description=Sibyl portfolio risk nightly (VaR + stress scenarios)
+After=network-online.target
+Wants=network-online.target
+
+# Loads paper book positions from data/paper_*_state.json + data/paper_state/,
+# runs PortfolioRiskAnalyzer.daily_report, writes per-scenario VaR/ES rows
+# to data/risk/nightly_<YYYY-MM-DD>.parquet.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+Environment=SIBYL_DATA_DIR=/home/sibyl/sibyl/data
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/uv run python scripts/risk_nightly.py run
+
+TimeoutStartSec=600
+MemoryMax=1G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-risk-nightly
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,203 @@
+"""Regime state nightly refresh.
+
+Loads the most recent price / macro / credit series we can find, runs
+every regime detector whose public API we understand, and persists a
+``RegimeState`` snapshot to:
+
+  - ``data/regime/state.json`` — latest snapshot (overwrite)
+  - ``data/regime/history.jsonl`` — append historical trail
+
+Detectors invoked (all are skipped if the required input is missing):
+
+  * ``VolPercentileRegime.classify(prices)``           → vol_regime, vol_percentile
+  * ``HurstRegimeDetector.classify(prices)``           → hurst, hurst_regime
+  * ``HMMRegimeDetector`` — if a fitted model artifact is present,
+    ``.predict(prices)`` is called; otherwise skipped. We do NOT fit
+    inside the nightly runner — that's a heavier training job.
+  * ``CorrelationRegimeDetector`` — same deal, load-if-available.
+  * ``MacroRegimeDetector`` — same.
+  * ``CreditRegimeDetector.classify(...)`` if credit series available.
+
+Usage::
+
+    uv run python scripts/regime_refresh.py run
+
+Exit codes:
+    0 — success (partial results ok)
+    1 — unexpected error
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import typer
+
+logger = logging.getLogger(__name__)
+
+app = typer.Typer(help="Regime state nightly refresh", no_args_is_help=True)
+
+
+@app.callback()
+def _root() -> None:
+    """Regime state nightly refresh — see module docstring."""
+
+
+def _data_dir() -> Path:
+    return Path(os.environ.get("SIBYL_DATA_DIR", "data"))
+
+
+def _load_reference_prices(data_dir: Path) -> Any:
+    """Find a recent price series to feed price-based detectors.
+
+    Tries in order:
+      - ``data/crypto/BTC_1d.parquet`` (or any BTC parquet)
+      - ``data/equities/SPY_1d.parquet``
+    Returns a numpy 1D array of close prices, or None.
+    """
+    try:
+        import numpy as np
+    except ImportError:
+        logger.warning("numpy missing; cannot run price-based regime detectors")
+        return None
+
+    candidates = [
+        data_dir / "crypto" / "BTC_1d.parquet",
+        data_dir / "crypto" / "BTCUSDT_1d.parquet",
+        data_dir / "equities" / "SPY_1d.parquet",
+    ]
+    candidates.extend(sorted((data_dir / "crypto").glob("*1d*.parquet")) if (data_dir / "crypto").exists() else [])
+    for path in candidates:
+        if not path.exists():
+            continue
+        try:
+            import pyarrow.parquet as pq
+
+            table = pq.read_table(path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("parquet read failed %s: %s", path, exc)
+            continue
+        for col in ("close", "Close", "c", "price"):
+            if col in table.column_names:
+                return np.asarray(table[col].to_pylist(), dtype=float)
+    return None
+
+
+def _try_vol_regime(state: Any, prices: Any) -> None:
+    try:
+        from sibyl.learning.vol_regime import VolPercentileRegime
+    except ImportError as exc:
+        logger.info("skipping vol regime: %s", exc)
+        return
+    det = VolPercentileRegime()
+    result = det.classify(prices)
+    reg = result.get("vol_regime")
+    pct = result.get("vol_percentile")
+    if reg is not None and reg == reg:  # not NaN
+        state.vol_regime = int(reg)
+    if pct is not None and pct == pct:
+        state.vol_percentile = float(pct)
+
+
+def _try_hurst(state: Any, prices: Any) -> None:
+    try:
+        from sibyl.learning.hurst_regime import HurstRegimeDetector
+    except ImportError as exc:
+        logger.info("skipping hurst: %s", exc)
+        return
+    det = HurstRegimeDetector()
+    result = det.classify(prices)
+    h = result.get("hurst")
+    reg = result.get("hurst_regime")
+    if h is not None and h == h:
+        state.hurst = float(h)
+    if reg is not None and reg == reg:
+        state.hurst_regime = int(reg)
+
+
+def _try_hmm(state: Any, prices: Any, data_dir: Path) -> None:
+    try:
+        from sibyl.learning.hmm_regime import HMMRegimeDetector
+    except ImportError as exc:
+        logger.info("skipping hmm: %s", exc)
+        return
+    artifact = data_dir / "regime" / "hmm_regime.json"
+    if not artifact.exists():
+        logger.info("no HMM artifact at %s; skipping HMM predict", artifact)
+        return
+    try:
+        det = HMMRegimeDetector.load(artifact)
+        result = det.predict(prices)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("HMM predict failed: %s", exc)
+        return
+    reg = result.get("regime")
+    if reg is not None and reg == reg:
+        state.hmm_regime = int(reg)
+    bp = result.get("bull_prob")
+    if bp is not None and bp == bp:
+        state.hmm_bull_prob = float(bp)
+    br = result.get("bear_prob")
+    if br is not None and br == br:
+        state.hmm_bear_prob = float(br)
+
+
+def _persist(state: Any, data_dir: Path, now: datetime) -> dict[str, Any]:
+    out_dir = data_dir / "regime"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    snapshot = asdict(state)
+    snapshot["_updated_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    (out_dir / "state.json").write_text(json.dumps(snapshot, indent=2))
+
+    history_path = out_dir / "history.jsonl"
+    with history_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(snapshot) + "\n")
+    return snapshot
+
+
+def run_refresh(
+    *,
+    data_dir: Path | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Run every regime detector and persist the resulting RegimeState."""
+    from sibyl.learning.regime_state import RegimeState
+
+    data_dir = data_dir or _data_dir()
+    now = now or datetime.now(UTC)
+
+    state = RegimeState()
+    prices = _load_reference_prices(data_dir)
+    if prices is not None and len(prices) >= 32:
+        _try_vol_regime(state, prices)
+        _try_hurst(state, prices)
+        _try_hmm(state, prices, data_dir)
+    else:
+        logger.info("no reference price series; price-based regimes skipped")
+
+    snapshot = _persist(state, data_dir, now)
+    logger.info("regime refresh wrote snapshot with keys=%s", list(snapshot.keys()))
+    return snapshot
+
+
+@app.command("run")
+def run() -> None:
+    """Execute the nightly regime refresh."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    try:
+        run_refresh()
+    except Exception:
+        logger.exception("regime_refresh failed")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    app()

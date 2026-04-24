@@ -1,0 +1,11 @@
+[Unit]
+Description=Sibyl portfolio risk nightly timer
+
+[Timer]
+# 04:15 UTC — 15 min after VPIN so both have fresh artifacts by 05:00.
+OnCalendar=*-*-* 04:15:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
