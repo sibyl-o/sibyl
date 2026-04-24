@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl LLM feature autopilot (daily at 04:00 UTC)
+
+[Timer]
+# Daily candidate feature proposal + validation. 04:00 UTC so it lands
+# before the next retrain window and after news caches have refreshed.
+OnCalendar=*-*-* 04:00:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+Unit=sibyl-feature-autopilot.service
+
+[Install]
+WantedBy=timers.target

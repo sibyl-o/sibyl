@@ -1,0 +1,23 @@
+[Unit]
+Description=Sibyl LLM feature autopilot (daily candidate proposal)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Daily: pull recent news/headlines, ask Ollama for candidate features,
+# validate (variance/KS/look-ahead), register passers in the FeatureStore
+# tagged ["candidate", "llm", domain] so the next walk-forward retrain
+# can score them by SHAP delta. Best-effort — never crash scheduler.
+ExecStart=/home/sibyl/sibyl/.venv/bin/uv run python -m sibyl.autopilot.feature_autopilot --domain all
+TimeoutStartSec=1800
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-feature-autopilot
+
+[Install]
+WantedBy=default.target
