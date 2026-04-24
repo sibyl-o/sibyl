@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl SEC scout — primary nightly pass (23:00 ET Mon-Fri)
+
+[Timer]
+# Fires 23:00 America/New_York Mon-Fri. SEC's business day cutoff is
+# 17:30 ET; by 23:00 the Form 4 / 8-K flood from after-hours events
+# has settled. Using a timezone-aware OnCalendar so DST is handled
+# automatically by systemd.
+OnCalendar=Tue..Sat 03:00 UTC
+Timezone=UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
