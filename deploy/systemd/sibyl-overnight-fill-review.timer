@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl overnight fill review — daily 05:30 UTC
+
+[Timer]
+# 05:30 UTC daily (30 min after log review so the two jobs don't both
+# hammer Ollama with 70B requests at the exact same second).
+OnCalendar=*-*-* 05:30:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

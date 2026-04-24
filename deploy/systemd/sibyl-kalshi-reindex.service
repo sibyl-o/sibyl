@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl Kalshi contract bulk reindex — LLM-parsed schema per active event
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Sunday 06:00 UTC. Fetches all active Kalshi markets, dedupes per
+# event_ticker, and asks the local 70B to parse each contract into a
+# structured {side, thresholds, resolution_criteria, settlement_source}
+# JSON document. Idempotent: skips events whose canonical text hash
+# has not changed since the last run.
+Environment=SIBYL_LLM_BACKEND=ollama
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/kalshi_reindex.py \
+    --output-dir /home/sibyl/sibyl/data/research/kalshi_contract_index
+TimeoutStartSec=10800
+MemoryMax=2G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-kalshi-reindex
+
+[Install]
+WantedBy=default.target
