@@ -1,0 +1,26 @@
+[Unit]
+Description=Sibyl regime state nightly refresh (HMM, vol, hurst, macro, credit)
+After=network-online.target
+Wants=network-online.target
+
+# Runs every regime detector that has both (a) a public update/classify/predict
+# entrypoint and (b) all required inputs present on disk. Persists a single
+# RegimeState snapshot to data/regime/state.json and appends to history.jsonl.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+Environment=SIBYL_DATA_DIR=/home/sibyl/sibyl/data
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/uv run python scripts/regime_refresh.py run
+
+TimeoutStartSec=600
+MemoryMax=1G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-regime-refresh
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,26 @@
+[Unit]
+Description=Sibyl VPIN nightly toxicity rollup (T1.4 consumer)
+After=network-online.target
+Wants=network-online.target
+
+# Reads 24h of LOB parquet from data/lob/{venue}/ via pyarrow, runs
+# VPINEstimator per venue, appends summary rows to
+# data/vpin_nightly/rolling.jsonl. Non-destructive.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+Environment=SIBYL_DATA_DIR=/home/sibyl/sibyl/data
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/uv run python scripts/vpin_nightly.py run
+
+TimeoutStartSec=600
+MemoryMax=1G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-vpin-nightly
+
+[Install]
+WantedBy=default.target
