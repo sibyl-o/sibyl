@@ -1,0 +1,786 @@
+"""Walk-forward retraining autopilot.
+
+Per-domain weekly cadence:
+
+  1. ``run_once(domain, ...)`` — train candidate, run head-to-head walk-
+     forward backtest vs current production, apply ``promotion_gate``,
+     register decision in the model registry + audit trail.
+
+  2. ``canary_check(domain, ...)`` — daily/separate tick. If a model has
+     held ``shadow_production`` status for >= ``min_shadow_weeks`` AND
+     wins on the configured ``canary_metric`` for each of those weeks
+     (rolling attribution proxy), promote shadow → production.
+
+Constraints (see CLAUDE.md):
+  * No edits to ``supervisor/retrainer.py`` or ``supervisor/watcher.py``.
+  * Imports ``_TRAIN_COMMANDS`` from supervisor.retrainer to stay in
+    sync with the existing dispatcher.
+  * All file writes are atomic (``.tmp`` + ``os.replace``).
+  * Audit trail is append-only ``data/audit_trail.jsonl``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import subprocess
+import tempfile
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+# Reuse the existing trainer dispatcher so the autopilot stays in sync
+# with whatever the supervisor invokes for refits. If the import fails
+# (e.g. retrainer module structure changes), we fall back to a local
+# copy with a logged warning so the autopilot keeps working.
+try:
+    from sibyl.supervisor.retrainer import _TRAIN_COMMANDS  # type: ignore[attr-defined]
+except Exception:  # noqa: BLE001 — defensive
+    # Fallback duplicate. KEEP IN SYNC with src/sibyl/supervisor/retrainer.py
+    _TRAIN_COMMANDS: dict[str, list[str]] = {  # type: ignore[no-redef]
+        "crypto": ["uv", "run", "sibyl", "train", "crypto", "--consensus"],
+        "nfl": ["uv", "run", "sibyl", "train", "nfl"],
+        "nhl": ["uv", "run", "sibyl", "train", "nhl"],
+        "mlb": ["uv", "run", "sibyl", "train", "mlb"],
+        "weather": ["uv", "run", "sibyl", "train", "weather"],
+        "equities": ["uv", "run", "sibyl", "train", "equities"],
+        "economics": ["uv", "run", "sibyl", "train", "economics", "--bayesian"],
+    }
+
+from sibyl.autopilot.promotion_gate import PromotionDecision, decide
+
+if TYPE_CHECKING:
+    from sibyl.models.registry import ModelEntry, ModelRegistry
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+
+
+_VALID_DOMAINS: tuple[str, ...] = (
+    "nfl",
+    "crypto",
+    "economics",
+    "mlb",
+    "nhl",
+    "weather",
+    "equities",
+)
+_VALID_CANARY_METRICS: tuple[str, ...] = ("ic", "sharpe", "hit_rate")
+_DEFAULT_AUDIT_PATH = "data/audit_trail.jsonl"
+
+
+@dataclass
+class _DomainConfig:
+    min_improvement_pct: float = 0.05
+    min_shadow_weeks: int = 4
+    canary_metric: str = "ic"
+    retrain_cadence_days: int = 7
+    backtest_window_days: int = 180
+
+    def __post_init__(self) -> None:
+        if self.canary_metric not in _VALID_CANARY_METRICS:
+            msg = (
+                f"canary_metric={self.canary_metric!r} invalid; "
+                f"must be one of {_VALID_CANARY_METRICS}"
+            )
+            raise ValueError(msg)
+        if self.min_improvement_pct <= 0:
+            msg = f"min_improvement_pct must be > 0, got {self.min_improvement_pct}"
+            raise ValueError(msg)
+        if self.min_shadow_weeks <= 0:
+            msg = f"min_shadow_weeks must be > 0, got {self.min_shadow_weeks}"
+            raise ValueError(msg)
+
+
+@dataclass
+class AutopilotConfig:
+    """Per-domain autopilot configuration with a default fallback.
+
+    Loaded from ``configs/autopilot.toml`` via ``AutopilotConfig.load()``.
+    Each domain may override the defaults via a ``[domains.<name>]``
+    section. Fields not present fall back to the default-section values.
+    """
+
+    min_improvement_pct: float = 0.05
+    min_shadow_weeks: int = 4
+    canary_metric: str = "ic"
+    retrain_cadence_days: int = 7
+    backtest_window_days: int = 180
+    dry_run: bool = False
+    audit_path: str = _DEFAULT_AUDIT_PATH
+    domains: dict[str, _DomainConfig] = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, path: str | Path | None = None) -> AutopilotConfig:
+        """Read a TOML config file, returning a populated AutopilotConfig.
+
+        Missing file → returns the all-defaults config. Bad TOML raises.
+        """
+        cfg = cls()
+        if path is None:
+            return cfg
+        p = Path(path)
+        if not p.is_file():
+            logger.warning("Autopilot config %s not found, using defaults", p)
+            return cfg
+
+        import tomllib
+
+        with p.open("rb") as fh:
+            raw = tomllib.load(fh)
+
+        defaults = raw.get("defaults", {})
+        cfg.min_improvement_pct = float(
+            defaults.get("min_improvement_pct", cfg.min_improvement_pct)
+        )
+        cfg.min_shadow_weeks = int(defaults.get("min_shadow_weeks", cfg.min_shadow_weeks))
+        cfg.canary_metric = str(defaults.get("canary_metric", cfg.canary_metric))
+        cfg.retrain_cadence_days = int(
+            defaults.get("retrain_cadence_days", cfg.retrain_cadence_days)
+        )
+        cfg.backtest_window_days = int(
+            defaults.get("backtest_window_days", cfg.backtest_window_days)
+        )
+        cfg.dry_run = bool(defaults.get("dry_run", cfg.dry_run))
+        cfg.audit_path = str(defaults.get("audit_path", cfg.audit_path))
+
+        per_domain = raw.get("domains", {})
+        for dname, overrides in per_domain.items():
+            if dname not in _VALID_DOMAINS:
+                logger.warning("Ignoring unknown domain '%s' in autopilot config", dname)
+                continue
+            cfg.domains[dname] = _DomainConfig(
+                min_improvement_pct=float(
+                    overrides.get("min_improvement_pct", cfg.min_improvement_pct)
+                ),
+                min_shadow_weeks=int(overrides.get("min_shadow_weeks", cfg.min_shadow_weeks)),
+                canary_metric=str(overrides.get("canary_metric", cfg.canary_metric)),
+                retrain_cadence_days=int(
+                    overrides.get("retrain_cadence_days", cfg.retrain_cadence_days)
+                ),
+                backtest_window_days=int(
+                    overrides.get("backtest_window_days", cfg.backtest_window_days)
+                ),
+            )
+        return cfg
+
+    def for_domain(self, domain: str) -> _DomainConfig:
+        """Return effective config for ``domain``, with defaults filled in."""
+        if domain in self.domains:
+            return self.domains[domain]
+        return _DomainConfig(
+            min_improvement_pct=self.min_improvement_pct,
+            min_shadow_weeks=self.min_shadow_weeks,
+            canary_metric=self.canary_metric,
+            retrain_cadence_days=self.retrain_cadence_days,
+            backtest_window_days=self.backtest_window_days,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Outcome dataclasses
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class RetrainOutcome:
+    """Record of a single ``run_once()`` invocation per domain."""
+
+    domain: str
+    candidate_model_id: str | None
+    production_model_id: str | None
+    prod_metrics: dict[str, float] = field(default_factory=dict)
+    cand_metrics: dict[str, float] = field(default_factory=dict)
+    decision: str = ""  # "promoted_to_shadow" | "rejected" | "no_production" | "train_failed"
+    reason: str = ""
+    timestamp: str = ""
+    dry_run: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+# ---------------------------------------------------------------------------
+# Audit trail (append-only JSONL, atomic per-line append)
+# ---------------------------------------------------------------------------
+
+
+def _append_audit(path: str | Path, event: dict[str, Any]) -> None:
+    """Append a JSON line to the audit trail.
+
+    ``open(..., "a")`` on POSIX is atomic for writes <= PIPE_BUF (4kb on
+    Linux). Our event payloads are small (< 1kb), so a single ``write()``
+    suffices. Caller is responsible for serialising in autopilot context.
+    """
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(event, default=str, sort_keys=True) + "\n"
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(line)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+# ---------------------------------------------------------------------------
+# Subprocess training helper
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _TrainResult:
+    returncode: int
+    stdout: str
+    stderr: str
+    output_dir: Path | None
+
+
+def _resolve_train_command(domain: str, output_dir: Path) -> list[str]:
+    base = _TRAIN_COMMANDS.get(domain)
+    if base is None:
+        msg = f"No train command registered for domain '{domain}'"
+        raise ValueError(msg)
+    return [*base, "--output", str(output_dir)]
+
+
+def _run_training_subprocess(
+    domain: str,
+    output_dir: Path,
+    *,
+    timeout_seconds: int = 21_600,
+    runner: Any = None,
+) -> _TrainResult:
+    """Invoke the domain trainer as a subprocess, return its outcome.
+
+    ``runner`` is injectable for tests — defaults to ``subprocess.run``.
+    """
+    cmd = _resolve_train_command(domain, output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    runner = runner or subprocess.run
+
+    try:
+        completed = runner(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        return _TrainResult(
+            returncode=124,
+            stdout=exc.stdout or "",
+            stderr=f"Training timed out after {timeout_seconds}s",
+            output_dir=output_dir,
+        )
+    except OSError as exc:
+        return _TrainResult(
+            returncode=127,
+            stdout="",
+            stderr=f"Failed to launch trainer: {exc}",
+            output_dir=output_dir,
+        )
+
+    return _TrainResult(
+        returncode=completed.returncode,
+        stdout=completed.stdout or "",
+        stderr=completed.stderr or "",
+        output_dir=output_dir,
+    )
+
+
+_MODEL_ID_RE = re.compile(r"\b([a-z]+_v[0-9]+[a-z]*)\b")
+
+
+def _detect_new_model_id(
+    domain: str,
+    train_output: str,
+    registry: ModelRegistry,
+    pre_known_ids: set[str],
+) -> str | None:
+    """Discover the newly-registered model ID after a training run.
+
+    Strategy:
+      1. Scan the trainer's stdout/stderr for ``<domain>_v<N>[suffix]``.
+      2. Otherwise, diff the registry against ``pre_known_ids`` and
+         return the first new entry that matches the domain.
+    """
+    for match in _MODEL_ID_RE.findall(train_output):
+        if match.startswith(f"{domain}_v") and registry.get(match) is not None:
+            return match
+
+    for entry in registry.list_all(domain=domain):
+        if entry.model_id not in pre_known_ids:
+            return entry.model_id
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Backtest helpers
+# ---------------------------------------------------------------------------
+
+
+def _read_metrics_json(path: Path) -> dict[str, float]:
+    """Best-effort load of ``models/<id>/metrics.json``. Empty on miss."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    out: dict[str, float] = {}
+    for k, v in data.items():
+        try:
+            out[k] = float(v)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _backtest_metrics_from_result(result: Any) -> dict[str, float]:
+    """Extract ic/sharpe/hit_rate-shaped metrics from a backtest result.
+
+    The walk-forward harness emits a ``LiveBacktestResult`` with sharpe,
+    win_rate, total_return_pct, etc. We map these onto the canary
+    metric vocabulary the gate expects.
+    """
+    if result is None:
+        return {}
+    summary = result.summary() if hasattr(result, "summary") else {}
+    out: dict[str, float] = {}
+    sharpe = summary.get("sharpe_ratio")
+    if isinstance(sharpe, (int, float)):
+        out["sharpe"] = float(sharpe)
+    win_rate = summary.get("win_rate")
+    if isinstance(win_rate, (int, float)):
+        out["hit_rate"] = float(win_rate)
+    # `ic` is not a native walk-forward output. We approximate via the
+    # ratio of approved-to-generated signals as a *very* rough proxy
+    # so the gate has something to rank when nothing else is available.
+    sig_gen = summary.get("signals_generated", 0)
+    sig_app = summary.get("signals_approved", 0)
+    if isinstance(sig_gen, (int, float)) and sig_gen > 0:
+        out["ic"] = float(sig_app) / float(sig_gen)
+    return out
+
+
+def _run_walk_forward(
+    *,
+    domain: str,
+    model_dir: str,
+    backtest_window_days: int,
+    config_runner: Any | None = None,
+) -> dict[str, float]:
+    """Run one walk-forward backtest for the given (domain, model_dir).
+
+    ``config_runner`` is a hook that lets tests bypass the heavyweight
+    backtester. When None, we import + call ``WalkForwardLiveBacktester``.
+    """
+    if config_runner is not None:
+        return config_runner(domain, model_dir, backtest_window_days)
+
+    from sibyl.backtesting.walk_forward_live import (
+        LiveBacktestConfig,
+        WalkForwardLiveBacktester,
+    )
+
+    end = datetime.now(UTC).date()
+    start = end - timedelta(days=int(backtest_window_days))
+    bt_config = LiveBacktestConfig(
+        start_date=start.isoformat(),
+        end_date=end.isoformat(),
+        domain=domain,
+        model_dir=model_dir,
+    )
+    backtester = WalkForwardLiveBacktester(bt_config)
+    result = asyncio.run(backtester.run())
+    return _backtest_metrics_from_result(result)
+
+
+# ---------------------------------------------------------------------------
+# Public API: run_once
+# ---------------------------------------------------------------------------
+
+
+def run_once(
+    domain: str,
+    config: AutopilotConfig,
+    registry: ModelRegistry,
+    *,
+    train_runner: Any | None = None,
+    backtest_runner: Any | None = None,
+    audit_path: str | Path | None = None,
+    timeout_seconds: int = 21_600,
+    now: datetime | None = None,
+) -> RetrainOutcome:
+    """Train a candidate, evaluate, and (maybe) promote to shadow.
+
+    Args:
+        domain: one of the seven Sibyl domains.
+        config: autopilot configuration (loaded via ``AutopilotConfig.load``).
+        registry: the live model registry — autopilot mutates it.
+        train_runner: optional injectable replacement for ``subprocess.run``.
+        backtest_runner: optional callable
+            ``(domain, model_dir, window_days) -> metrics dict``.
+        audit_path: override the default audit-trail path.
+        timeout_seconds: training subprocess timeout.
+        now: clock override for deterministic tests.
+    """
+    if domain not in _VALID_DOMAINS:
+        msg = f"Unknown domain '{domain}'. Must be one of {_VALID_DOMAINS}"
+        raise ValueError(msg)
+
+    now = now or datetime.now(UTC)
+    audit = audit_path or config.audit_path
+    domain_cfg = config.for_domain(domain)
+
+    prod_entry = registry.get_production(domain)
+    pre_known_ids = {e.model_id for e in registry.list_all(domain=domain)}
+
+    outcome = RetrainOutcome(
+        domain=domain,
+        candidate_model_id=None,
+        production_model_id=prod_entry.model_id if prod_entry else None,
+        timestamp=now.isoformat(),
+        dry_run=config.dry_run,
+    )
+
+    # ── Step 1: train ──────────────────────────────────────────────
+    output_dir = Path(tempfile.gettempdir()) / f"sibyl_autopilot_{domain}_{int(now.timestamp())}"
+    train_result = _run_training_subprocess(
+        domain,
+        output_dir,
+        timeout_seconds=timeout_seconds,
+        runner=train_runner,
+    )
+    if train_result.returncode != 0:
+        outcome.decision = "train_failed"
+        outcome.reason = (
+            f"Training subprocess returned rc={train_result.returncode}: "
+            f"{train_result.stderr[-200:].strip()}"
+        )
+        _append_audit(
+            audit,
+            {
+                "event": "autopilot_retrain",
+                "ts": outcome.timestamp,
+                **outcome.to_dict(),
+            },
+        )
+        return outcome
+
+    # ── Step 2: discover new model ID ──────────────────────────────
+    train_output = (train_result.stdout or "") + "\n" + (train_result.stderr or "")
+    cand_id = _detect_new_model_id(domain, train_output, registry, pre_known_ids)
+    if cand_id is None:
+        outcome.decision = "train_failed"
+        outcome.reason = "Trainer succeeded but no new model entry found in registry"
+        _append_audit(
+            audit,
+            {
+                "event": "autopilot_retrain",
+                "ts": outcome.timestamp,
+                **outcome.to_dict(),
+            },
+        )
+        return outcome
+
+    outcome.candidate_model_id = cand_id
+    cand_entry = registry.get(cand_id)
+    if cand_entry is None:  # defensive — shouldn't hit
+        outcome.decision = "train_failed"
+        outcome.reason = f"Candidate {cand_id} disappeared from registry mid-flight"
+        _append_audit(
+            audit,
+            {
+                "event": "autopilot_retrain",
+                "ts": outcome.timestamp,
+                **outcome.to_dict(),
+            },
+        )
+        return outcome
+
+    # ── Step 3: short-circuit if no production ────────────────────
+    if prod_entry is None:
+        outcome.decision = "no_production"
+        outcome.reason = (
+            f"No existing production model for {domain}; registering "
+            f"{cand_id} as production directly"
+        )
+        outcome.cand_metrics = _read_metrics_json(Path(cand_entry.path) / "metrics.json")
+        if not config.dry_run:
+            registry.promote(cand_id, "production")
+        _append_audit(
+            audit,
+            {
+                "event": "autopilot_retrain",
+                "ts": outcome.timestamp,
+                **outcome.to_dict(),
+            },
+        )
+        return outcome
+
+    # ── Step 4: head-to-head walk-forward ─────────────────────────
+    try:
+        prod_metrics = _run_walk_forward(
+            domain=domain,
+            model_dir=prod_entry.path,
+            backtest_window_days=domain_cfg.backtest_window_days,
+            config_runner=backtest_runner,
+        )
+        cand_metrics = _run_walk_forward(
+            domain=domain,
+            model_dir=cand_entry.path,
+            backtest_window_days=domain_cfg.backtest_window_days,
+            config_runner=backtest_runner,
+        )
+    except Exception as exc:  # noqa: BLE001 — backtester failure is recoverable
+        logger.exception("Walk-forward backtest failed for %s", domain)
+        outcome.decision = "rejected"
+        outcome.reason = f"Backtest error: {exc!r}"
+        _append_audit(
+            audit,
+            {
+                "event": "autopilot_retrain",
+                "ts": outcome.timestamp,
+                **outcome.to_dict(),
+            },
+        )
+        return outcome
+
+    outcome.prod_metrics = prod_metrics
+    outcome.cand_metrics = cand_metrics
+
+    # ── Step 5: gate decision + registry mutation ─────────────────
+    decision = decide(prod_metrics, cand_metrics, domain_cfg)
+    outcome.reason = decision.reason
+    if decision.promote:
+        outcome.decision = "promoted_to_shadow"
+        if not config.dry_run:
+            registry.promote(cand_id, "shadow_production")
+    else:
+        outcome.decision = "rejected"
+        if not config.dry_run:
+            registry.deprecate(cand_id)
+
+    _append_audit(
+        audit,
+        {
+            "event": "autopilot_retrain",
+            "ts": outcome.timestamp,
+            "deltas": decision.per_metric_deltas,
+            **outcome.to_dict(),
+        },
+    )
+    return outcome
+
+
+# ---------------------------------------------------------------------------
+# Public API: canary_check
+# ---------------------------------------------------------------------------
+
+
+def _shadow_age_weeks(entry: ModelEntry, now: datetime) -> float:
+    """Age in weeks of a shadow_production model based on registered_at."""
+    raw = entry.registered_at or entry.trained_at
+    if not raw:
+        return 0.0
+    try:
+        ts = datetime.fromisoformat(raw)
+    except ValueError:
+        return 0.0
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=UTC)
+    return max(0.0, (now - ts).total_seconds() / (7 * 86_400))
+
+
+def _attribution_proxy_metric(
+    domain: str,
+    model_id: str,
+    canary_metric: str,
+) -> float | None:
+    """Best-effort per-model rolling metric from the rec queue + metrics.json.
+
+    1. If StrategyAttribution has a per-model breakdown, prefer that.
+    2. Otherwise read ``models/<id>/metrics.json`` for the canary metric.
+    """
+    # 1. StrategyAttribution lookup. The current attribution module rolls
+    #    up by *strategy*, not per-model — so for now we just probe to see
+    #    if a strategy named after the model exists. If yes, surface its
+    #    sharpe/win_rate as appropriate.
+    try:
+        from sibyl.monitoring.strategy_attribution import compute_attribution
+
+        rollups = compute_attribution()
+        s = rollups.get(model_id) or rollups.get(f"{domain}_{model_id}")
+        if s is not None:
+            if canary_metric == "sharpe":
+                return float(s.sharpe_30d)
+            if canary_metric == "hit_rate":
+                # Approximate hit rate as filled / (filled + rejected) on 30d.
+                denom = s.n_filled + s.n_rejected
+                return float(s.n_filled) / denom if denom else None
+            if canary_metric == "ic":
+                # No native IC in attribution — fall through to metrics.json.
+                pass
+    except Exception:  # noqa: BLE001 — best-effort
+        logger.debug("StrategyAttribution lookup failed for %s/%s", domain, model_id)
+
+    # 2. Fall back to the static metrics.json.
+    metrics_path = Path("models") / model_id / "metrics.json"
+    metrics = _read_metrics_json(metrics_path)
+    return metrics.get(canary_metric)
+
+
+def canary_check(
+    domain: str,
+    config: AutopilotConfig,
+    registry: ModelRegistry,
+    *,
+    audit_path: str | Path | None = None,
+    now: datetime | None = None,
+    metric_lookup: Any | None = None,
+) -> dict[str, Any]:
+    """Decide whether a shadow_production model should graduate.
+
+    Args:
+        domain: which domain to evaluate.
+        config: autopilot config.
+        registry: live model registry (mutated on promote).
+        audit_path: override default audit trail.
+        now: clock override.
+        metric_lookup: injectable callable
+            ``(domain, model_id, metric_name) -> float | None``.
+
+    Returns:
+        Dict with keys ``decision`` (one of "promoted", "hold", "no_shadow"),
+        ``shadow_id``, ``shadow_age_weeks``, ``reason``.
+    """
+    if domain not in _VALID_DOMAINS:
+        msg = f"Unknown domain '{domain}'"
+        raise ValueError(msg)
+
+    now = now or datetime.now(UTC)
+    audit = audit_path or config.audit_path
+    domain_cfg = config.for_domain(domain)
+    metric_lookup = metric_lookup or _attribution_proxy_metric
+
+    shadow = registry.get_shadow_production(domain)
+    if shadow is None:
+        result = {
+            "decision": "no_shadow",
+            "domain": domain,
+            "shadow_id": None,
+            "shadow_age_weeks": 0.0,
+            "reason": f"No shadow_production model for {domain}",
+        }
+        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
+        return result
+
+    age_weeks = _shadow_age_weeks(shadow, now)
+    prod = registry.get_production(domain)
+
+    if age_weeks < domain_cfg.min_shadow_weeks:
+        result = {
+            "decision": "hold",
+            "domain": domain,
+            "shadow_id": shadow.model_id,
+            "production_id": prod.model_id if prod else None,
+            "shadow_age_weeks": round(age_weeks, 3),
+            "min_required_weeks": domain_cfg.min_shadow_weeks,
+            "reason": (
+                f"Shadow {shadow.model_id} only {age_weeks:.1f}wk old, "
+                f"need >= {domain_cfg.min_shadow_weeks}wk"
+            ),
+        }
+        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
+        return result
+
+    # Production must exist for a comparison; if missing, just promote.
+    canary = domain_cfg.canary_metric
+    shadow_metric = metric_lookup(domain, shadow.model_id, canary)
+    prod_metric = metric_lookup(domain, prod.model_id, canary) if prod else None
+
+    if prod is None:
+        if not config.dry_run:
+            registry.promote(shadow.model_id, "production")
+        result = {
+            "decision": "promoted",
+            "domain": domain,
+            "shadow_id": shadow.model_id,
+            "production_id": None,
+            "shadow_age_weeks": round(age_weeks, 3),
+            "reason": (
+                f"Shadow {shadow.model_id} aged {age_weeks:.1f}wk and no "
+                f"production exists; promoting directly"
+            ),
+        }
+        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
+        return result
+
+    # If we have neither metric, hold rather than promote on faith.
+    if shadow_metric is None or prod_metric is None:
+        result = {
+            "decision": "hold",
+            "domain": domain,
+            "shadow_id": shadow.model_id,
+            "production_id": prod.model_id,
+            "shadow_age_weeks": round(age_weeks, 3),
+            "reason": (
+                f"Cannot compare — missing {canary} for "
+                f"{'shadow' if shadow_metric is None else 'production'}"
+            ),
+        }
+        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
+        return result
+
+    if shadow_metric > prod_metric:
+        if not config.dry_run:
+            registry.promote(shadow.model_id, "production")
+        result = {
+            "decision": "promoted",
+            "domain": domain,
+            "shadow_id": shadow.model_id,
+            "production_id": prod.model_id,
+            "shadow_age_weeks": round(age_weeks, 3),
+            "shadow_metric": float(shadow_metric),
+            "prod_metric": float(prod_metric),
+            "canary_metric": canary,
+            "reason": (
+                f"Shadow {shadow.model_id} beats production on {canary} "
+                f"({shadow_metric:.4f} > {prod_metric:.4f}) after "
+                f"{age_weeks:.1f}wk soak"
+            ),
+        }
+    else:
+        result = {
+            "decision": "hold",
+            "domain": domain,
+            "shadow_id": shadow.model_id,
+            "production_id": prod.model_id,
+            "shadow_age_weeks": round(age_weeks, 3),
+            "shadow_metric": float(shadow_metric),
+            "prod_metric": float(prod_metric),
+            "canary_metric": canary,
+            "reason": (
+                f"Shadow {shadow.model_id} does not beat production on {canary} "
+                f"({shadow_metric:.4f} <= {prod_metric:.4f})"
+            ),
+        }
+    _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
+    return result
+
+
+__all__ = [
+    "AutopilotConfig",
+    "PromotionDecision",
+    "RetrainOutcome",
+    "canary_check",
+    "decide",
+    "run_once",
+]

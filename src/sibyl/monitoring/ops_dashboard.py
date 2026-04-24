@@ -1142,6 +1142,100 @@ def _compute_metrics(
 
 
 # ---------------------------------------------------------------------------
+# Autopilot read helper
+# ---------------------------------------------------------------------------
+
+
+def _read_autopilot_state(reader: DashboardDataReader) -> dict[str, Any]:
+    """Assemble the /api/autopilot payload.
+
+    Reads the model registry for production + shadow per domain and
+    scans ``data/audit_trail.jsonl`` for the most recent autopilot
+    retrain / canary events.
+    """
+    from sibyl.models.registry import ModelRegistry
+
+    _VALID_DOMAINS = (
+        "nfl",
+        "crypto",
+        "economics",
+        "mlb",
+        "nhl",
+        "weather",
+        "equities",
+    )
+
+    registry = ModelRegistry()
+    domains: dict[str, Any] = {}
+    for d in _VALID_DOMAINS:
+        prod = registry.get_production(d)
+        shadow = registry.get_shadow_production(d)
+        domains[d] = {
+            "production": (
+                {
+                    "model_id": prod.model_id,
+                    "version": prod.version,
+                    "registered_at": prod.registered_at,
+                    "metrics": prod.metrics,
+                }
+                if prod
+                else None
+            ),
+            "shadow": (
+                {
+                    "model_id": shadow.model_id,
+                    "version": shadow.version,
+                    "registered_at": shadow.registered_at,
+                    "metrics": shadow.metrics,
+                }
+                if shadow
+                else None
+            ),
+            "last_retrain_at": None,
+            "last_canary_at": None,
+        }
+
+    # Tail the audit trail for autopilot_* events.
+    audit_path = reader.project_root / "data" / "audit_trail.jsonl"
+    decisions: list[dict[str, Any]] = []
+    if audit_path.is_file():
+        try:
+            # Read at most the last 10000 lines (cheap tail)
+            with audit_path.open("r", encoding="utf-8") as fh:
+                lines = fh.readlines()
+            for line in lines[-10_000:]:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    evt = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                kind = evt.get("event", "")
+                if kind not in ("autopilot_retrain", "autopilot_canary"):
+                    continue
+                dom = evt.get("domain")
+                ts = evt.get("ts") or evt.get("timestamp")
+                if dom in domains and ts:
+                    if kind == "autopilot_retrain":
+                        domains[dom]["last_retrain_at"] = ts
+                    else:
+                        domains[dom]["last_canary_at"] = ts
+                decisions.append(evt)
+        except OSError:
+            pass
+
+    # Keep only the 5 most recent across all domains.
+    decisions_sorted = sorted(
+        decisions,
+        key=lambda e: e.get("ts") or e.get("timestamp") or "",
+        reverse=True,
+    )[:5]
+
+    return {"domains": domains, "decisions": decisions_sorted}
+
+
+# ---------------------------------------------------------------------------
 # FastAPI application
 # ---------------------------------------------------------------------------
 
@@ -1376,6 +1470,21 @@ def create_app(project_root: Path | None = None) -> Any:
     async def api_festina(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
         """Festina weekly run: latest, staleness probe, override rate."""
         return reader.read_festina()
+
+    @app.get("/api/autopilot")
+    async def api_autopilot(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
+        """Walk-forward retraining autopilot state.
+
+        Per domain:
+          * production model_id + registered_at + metrics
+          * shadow_production model_id + registered_at + metrics
+          * last retrain / canary timestamps (from audit trail)
+          * recent 5 autopilot decisions (most recent first)
+        """
+        try:
+            return _read_autopilot_state(reader)
+        except Exception as exc:  # noqa: BLE001 — dashboard never crashes
+            return {"error": str(exc), "domains": {}, "decisions": []}
 
     @app.get("/api/settlements")
     async def api_settlements(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:

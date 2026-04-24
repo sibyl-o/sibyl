@@ -1,0 +1,21 @@
+[Unit]
+Description=Sibyl autopilot canary tick (shadow -> production promotion)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/usr/bin/env bash -lc 'uv run sibyl autopilot canary --all --config configs/autopilot.toml'
+
+# Canary is a fast read+compare+maybe-promote. 10 minutes is generous.
+TimeoutStartSec=600
+Nice=5
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-autopilot-canary
+
+[Install]
+WantedBy=default.target

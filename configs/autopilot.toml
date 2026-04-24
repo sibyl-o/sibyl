@@ -1,0 +1,94 @@
+# Sibyl walk-forward retraining autopilot
+#
+# Controls `sibyl autopilot retrain` (weekly per-domain head-to-head
+# train + walk-forward backtest + shadow promotion) and `sibyl autopilot
+# canary` (daily promotion of long-soaked shadow models).
+#
+# See src/sibyl/autopilot/retrain_loop.py and ADR-002.
+#
+# Per-domain overrides go under [domains.<name>] and inherit from
+# [defaults] for any unspecified key.
+
+[defaults]
+# Candidate must beat production by at least this much (relative) on at
+# least 2 of {ic, sharpe, hit_rate}, and may not lose on any of them by
+# more than 2x this value (10% default regression ceiling).
+min_improvement_pct = 0.05
+
+# How many weeks a model must hold shadow_production status before the
+# canary check is willing to promote it. Bumps wall-clock confidence
+# that the candidate isn't a one-week fluke.
+min_shadow_weeks = 4
+
+# Which metric the canary uses to compare shadow vs production. One of:
+# "ic", "sharpe", "hit_rate".
+canary_metric = "ic"
+
+# Cadence the operator schedules the systemd timer at (informational —
+# the timer is the source of truth for actual cadence).
+retrain_cadence_days = 7
+
+# Walk-forward backtest lookback. 180d ≈ 2 quarters — enough to span
+# multiple regimes for crypto/equities while not being so long that
+# stale data dominates.
+backtest_window_days = 180
+
+# Default: always actually mutate registry. Set to true to dry-run from
+# the systemd unit while the operator soak-tests the autopilot.
+dry_run = false
+
+# Append-only autopilot decisions log.
+audit_path = "data/audit_trail.jsonl"
+
+# ---------------------------------------------------------------------
+# Per-domain overrides — uncomment and tune as desired.
+# ---------------------------------------------------------------------
+
+[domains.equities]
+# Equities is the canonical production strategy. Tighter improvement
+# threshold + longer soak — we don't promote churn.
+min_improvement_pct = 0.05
+min_shadow_weeks = 4
+canary_metric = "ic"
+backtest_window_days = 252
+
+[domains.crypto]
+# Crypto retrains often pick up small alpha decay improvements; allow a
+# slightly looser improvement gate but keep the 4-week soak.
+min_improvement_pct = 0.04
+min_shadow_weeks = 4
+canary_metric = "sharpe"
+backtest_window_days = 180
+
+[domains.economics]
+# Bayesian retrains — Brier score moves slower; canary is hit_rate.
+min_improvement_pct = 0.03
+min_shadow_weeks = 6
+canary_metric = "hit_rate"
+backtest_window_days = 365
+
+[domains.nfl]
+# Sport seasons are bursty; widen the soak window to span more weeks.
+min_improvement_pct = 0.05
+min_shadow_weeks = 4
+canary_metric = "hit_rate"
+backtest_window_days = 180
+
+[domains.mlb]
+min_improvement_pct = 0.05
+min_shadow_weeks = 4
+canary_metric = "hit_rate"
+backtest_window_days = 180
+
+[domains.nhl]
+min_improvement_pct = 0.05
+min_shadow_weeks = 4
+canary_metric = "hit_rate"
+backtest_window_days = 180
+
+[domains.weather]
+# Bias-corrected GFS — calibration moves quickly with model fixes.
+min_improvement_pct = 0.05
+min_shadow_weeks = 3
+canary_metric = "ic"
+backtest_window_days = 90

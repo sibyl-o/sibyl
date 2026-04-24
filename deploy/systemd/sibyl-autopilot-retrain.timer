@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl autopilot weekly retrain (Sundays 02:00 UTC)
+
+[Timer]
+# Sunday 02:00 UTC — runs after weekly data ingest cutoffs have
+# settled on Saturday night. Persistent=true means if the host was
+# down at 02:00, the timer fires on next boot.
+OnCalendar=Sun 02:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

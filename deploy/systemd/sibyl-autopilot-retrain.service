@@ -1,0 +1,25 @@
+[Unit]
+Description=Sibyl walk-forward retraining autopilot (weekly per-domain)
+After=network-online.target
+Wants=network-online.target
+# Non-blocking — failure here is recoverable; production stays in place
+# until the operator manually promotes (or the next weekly run succeeds).
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/usr/bin/env bash -lc 'uv run sibyl autopilot retrain --all --config configs/autopilot.toml'
+
+# Per-domain trainers are the slow leg. 6h budget covers the full
+# 7-domain sweep even if equities + crypto each take ~1h on ROCm.
+TimeoutStartSec=21600
+MemoryMax=12G
+Nice=10
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-autopilot-retrain
+
+[Install]
+WantedBy=default.target

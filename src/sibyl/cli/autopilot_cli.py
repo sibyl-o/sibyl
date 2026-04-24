@@ -1,0 +1,195 @@
+"""CLI: ``sibyl autopilot {retrain, canary, status}``.
+
+Thin wrappers around ``sibyl.autopilot.retrain_loop`` so the operator
+can invoke the autopilot from the shell or systemd. Each command
+respects ``--dry-run`` and emits a Rich table summarising the outcome.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+if TYPE_CHECKING:
+    from sibyl.autopilot.retrain_loop import AutopilotConfig, RetrainOutcome
+    from sibyl.models.registry import ModelEntry
+
+console = Console()
+autopilot_app = typer.Typer(help="Walk-forward retraining autopilot (shadow + canary).")
+
+_VALID_DOMAINS: tuple[str, ...] = (
+    "nfl",
+    "crypto",
+    "economics",
+    "mlb",
+    "nhl",
+    "weather",
+    "equities",
+)
+
+
+def _resolve_domains(domain: str | None, all_domains: bool) -> list[str]:
+    """Convert --domain / --all into a concrete list of domain names."""
+    if all_domains:
+        return list(_VALID_DOMAINS)
+    if domain is None:
+        console.print("[red]Specify --domain <name> or --all[/]")
+        raise typer.Exit(1)
+    if domain not in _VALID_DOMAINS:
+        valid = ", ".join(_VALID_DOMAINS)
+        console.print(f"[red]Unknown domain '{domain}'.[/] Valid: {valid}")
+        raise typer.Exit(1)
+    return [domain]
+
+
+def _load_config(config_path: str | None, dry_run_override: bool) -> AutopilotConfig:
+    from sibyl.autopilot.retrain_loop import AutopilotConfig
+
+    cfg = AutopilotConfig.load(config_path)
+    if dry_run_override:
+        cfg.dry_run = True
+    return cfg
+
+
+def _render_outcome_row(table: Table, outcome: RetrainOutcome) -> None:
+    decision_style = {
+        "promoted_to_shadow": "[green]promoted[/]",
+        "no_production": "[cyan]no_prod[/]",
+        "rejected": "[yellow]rejected[/]",
+        "train_failed": "[red]train_failed[/]",
+    }.get(outcome.decision, outcome.decision)
+    table.add_row(
+        outcome.domain,
+        decision_style,
+        outcome.production_model_id or "-",
+        outcome.candidate_model_id or "-",
+        outcome.reason[:80],
+    )
+
+
+@autopilot_app.command("retrain")
+def retrain_cmd(
+    domain: str | None = typer.Option(None, "--domain", "-d", help="Single domain to retrain"),
+    all_domains: bool = typer.Option(False, "--all", help="Retrain every configured domain"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Skip registry mutations"),
+    config: str | None = typer.Option(
+        "configs/autopilot.toml", "--config", help="Autopilot TOML config"
+    ),
+) -> None:
+    """Train candidate(s), backtest vs production, promote winners to shadow."""
+    from sibyl.autopilot.retrain_loop import run_once
+    from sibyl.models.registry import ModelRegistry
+
+    cfg = _load_config(config, dry_run)
+    domains = _resolve_domains(domain, all_domains)
+    registry = ModelRegistry()
+
+    table = Table(title=f"Autopilot retrain ({'DRY RUN' if cfg.dry_run else 'LIVE'})")
+    table.add_column("domain", style="cyan")
+    table.add_column("decision")
+    table.add_column("production")
+    table.add_column("candidate")
+    table.add_column("reason")
+
+    for d in domains:
+        try:
+            outcome = run_once(d, cfg, registry)
+        except Exception as exc:  # noqa: BLE001 — surface to operator
+            console.print(f"[red]Failed retrain for {d}: {exc}[/]")
+            continue
+        _render_outcome_row(table, outcome)
+
+    console.print(table)
+
+
+@autopilot_app.command("canary")
+def canary_cmd(
+    domain: str | None = typer.Option(None, "--domain", "-d", help="Single domain to evaluate"),
+    all_domains: bool = typer.Option(False, "--all", help="Evaluate every configured domain"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Skip registry mutations"),
+    config: str | None = typer.Option(
+        "configs/autopilot.toml", "--config", help="Autopilot TOML config"
+    ),
+) -> None:
+    """Promote shadow_production -> production once age + canary metric clear."""
+    from sibyl.autopilot.retrain_loop import canary_check
+    from sibyl.models.registry import ModelRegistry
+
+    cfg = _load_config(config, dry_run)
+    domains = _resolve_domains(domain, all_domains)
+    registry = ModelRegistry()
+
+    table = Table(title=f"Autopilot canary ({'DRY RUN' if cfg.dry_run else 'LIVE'})")
+    table.add_column("domain", style="cyan")
+    table.add_column("decision")
+    table.add_column("shadow")
+    table.add_column("age (wks)", justify="right")
+    table.add_column("reason")
+
+    for d in domains:
+        try:
+            result = canary_check(d, cfg, registry)
+        except Exception as exc:  # noqa: BLE001
+            console.print(f"[red]Canary check failed for {d}: {exc}[/]")
+            continue
+        decision_style = {
+            "promoted": "[green]promoted[/]",
+            "hold": "[yellow]hold[/]",
+            "no_shadow": "[dim]no shadow[/]",
+        }.get(result.get("decision", ""), result.get("decision", ""))
+        table.add_row(
+            d,
+            decision_style,
+            result.get("shadow_id") or "-",
+            f"{result.get('shadow_age_weeks', 0.0):.1f}",
+            (result.get("reason") or "")[:80],
+        )
+
+    console.print(table)
+
+
+def _format_metric(entry: ModelEntry | None, key: str) -> str:
+    if entry is None:
+        return "-"
+    val = entry.metrics.get(key)
+    if isinstance(val, (int, float)):
+        return f"{float(val):.4f}"
+    return "-"
+
+
+@autopilot_app.command("status")
+def status_cmd(
+    domain: str | None = typer.Option(None, "--domain", "-d", help="Single domain to inspect"),
+) -> None:
+    """Show production + shadow per domain with their key metrics."""
+    from sibyl.models.registry import ModelRegistry
+
+    registry = ModelRegistry()
+    domains = [domain] if domain else list(_VALID_DOMAINS)
+
+    table = Table(title="Autopilot status")
+    table.add_column("domain", style="cyan")
+    table.add_column("production")
+    table.add_column("prod IC", justify="right")
+    table.add_column("prod Sharpe", justify="right")
+    table.add_column("shadow")
+    table.add_column("shadow IC", justify="right")
+    table.add_column("shadow Sharpe", justify="right")
+
+    for d in domains:
+        prod = registry.get_production(d)
+        shadow = registry.get_shadow_production(d)
+        table.add_row(
+            d,
+            prod.model_id if prod else "-",
+            _format_metric(prod, "ic"),
+            _format_metric(prod, "sharpe"),
+            shadow.model_id if shadow else "-",
+            _format_metric(shadow, "ic"),
+            _format_metric(shadow, "sharpe"),
+        )
+
+    console.print(table)

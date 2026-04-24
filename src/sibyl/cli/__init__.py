@@ -269,6 +269,12 @@ from sibyl.cli.kill_switch_cli import kill_switch_app  # noqa: E402
 
 app.add_typer(kill_switch_app, name="kill-switches")
 
+# Walk-forward retraining autopilot: weekly retrain + head-to-head
+# backtest + shadow promotion + canary → production gate.
+from sibyl.cli.autopilot_cli import autopilot_app  # noqa: E402
+
+app.add_typer(autopilot_app, name="autopilot")
+
 
 @app.command("funding-harvest")
 def funding_harvest_run_once(

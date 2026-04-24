@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl autopilot daily canary check (06:00 UTC)
+
+[Timer]
+# Daily 06:00 UTC — after the weekly retrain has had a chance to
+# land a candidate (Sun 02:00) and then every subsequent day the
+# canary is re-evaluated.
+OnCalendar=*-*-* 06:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
