@@ -1,0 +1,52 @@
+# MLflow tracking server for Sibyl walk-forward autopilot.
+#
+# Backend: existing sibyl-db-1 Postgres (host network port 5432), schema
+#          `mlflow` (created by deploy/postgres/init_mlflow_schema.sql).
+# Artifacts: bind-mount /home/sibyl/mlflow-artifacts on the host →
+#            /mlflow-artifacts inside the container, referenced via
+#            file:/mlflow-artifacts so artifacts appear at the path the
+#            server was started with.
+# Port: 127.0.0.1:5000 only. Cross-host access over Tailscale uses
+#       `ssh -L 5000:127.0.0.1:5000 <gmk-host>` for now.
+#
+# Start:
+#   docker compose -f deploy/docker/mlflow-compose.yml up -d
+# Healthcheck:
+#   curl -fsS http://127.0.0.1:5000/health
+#
+# Secrets come from /etc/sibyl/env (DB_USER / DB_PASSWORD / DB_NAME).
+# The compose file only references env vars — never bake them in.
+
+services:
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.18.0
+    container_name: sibyl-mlflow
+    restart: unless-stopped
+    # host.docker.internal lets the container reach Postgres running on
+    # the host network at 127.0.0.1:5432 (sibyl-db-1 publishes there).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      MLFLOW_BACKEND_STORE_URI: >-
+        postgresql+psycopg2://${DB_USER:-sibyl}:${DB_PASSWORD}@host.docker.internal:5432/${DB_NAME:-sibyl}?options=-csearch_path%3Dmlflow
+      MLFLOW_DEFAULT_ARTIFACT_ROOT: file:/mlflow-artifacts
+    # `mlflow server` needs psycopg2 in the image — ghcr.io/mlflow/mlflow
+    # ships it. The `--serve-artifacts` flag proxies artifact I/O through
+    # the tracking server so clients don't need filesystem access.
+    command: >
+      mlflow server
+      --host 0.0.0.0
+      --port 5000
+      --backend-store-uri ${MLFLOW_BACKEND_STORE_URI}
+      --default-artifact-root file:/mlflow-artifacts
+      --serve-artifacts
+    ports:
+      - "127.0.0.1:5000:5000"
+    volumes:
+      - /home/sibyl/mlflow-artifacts:/mlflow-artifacts
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s

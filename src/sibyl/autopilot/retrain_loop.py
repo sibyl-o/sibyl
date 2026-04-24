@@ -56,6 +56,64 @@ from sibyl.autopilot.promotion_gate import PromotionDecision, decide
 if TYPE_CHECKING:
     from sibyl.models.registry import ModelEntry, ModelRegistry
 
+
+# ---------------------------------------------------------------------------
+# MLflow tracking hook (optional)
+# ---------------------------------------------------------------------------
+#
+# Tracking failures must never block a retrain. We wrap the call in
+# try/except, and the hook itself is also defensive (returns "" on
+# missing mlflow / any exception). The double-guard is deliberate.
+_MLFLOW_DECISION_MAP = {
+    "promoted_to_shadow": ("promoted_to_shadow", "shadow_production"),
+    "no_production": ("promoted_to_production", "production"),
+    "rejected": ("rejected", None),
+    "train_failed": ("rejected", None),
+}
+
+
+def _log_mlflow(
+    outcome: RetrainOutcome,
+    cand_entry: ModelEntry | None,
+    prod_entry: ModelEntry | None,
+) -> None:
+    """Fire-and-forget MLflow hook; swallows all errors."""
+    try:
+        from sibyl.tracking import log_walkforward_run
+
+        decision_tag, promoted_to = _MLFLOW_DECISION_MAP.get(
+            outcome.decision, (outcome.decision, None)
+        )
+        candidate_payload: dict[str, Any] = {
+            "model_id": outcome.candidate_model_id or "",
+            "metrics": dict(outcome.cand_metrics),
+        }
+        if cand_entry is not None:
+            candidate_payload["config"] = {
+                "model_id": cand_entry.model_id,
+                "n_features": getattr(cand_entry, "n_features", None),
+                "version": getattr(cand_entry, "version", None),
+            }
+        production_payload: dict[str, Any] = {
+            "model_id": outcome.production_model_id or "",
+            "metrics": dict(outcome.prod_metrics),
+        }
+        if prod_entry is not None:
+            production_payload["config"] = {
+                "model_id": prod_entry.model_id,
+                "n_features": getattr(prod_entry, "n_features", None),
+                "version": getattr(prod_entry, "version", None),
+            }
+        log_walkforward_run(
+            domain=outcome.domain,
+            candidate=candidate_payload,
+            production=production_payload,
+            decision=decision_tag,
+            promoted_to=promoted_to,
+        )
+    except Exception:  # noqa: BLE001 — tracking is never load-bearing
+        logger.debug("MLflow hook failed for %s; continuing", outcome.domain, exc_info=True)
+
 logger = logging.getLogger(__name__)
 
 
@@ -472,6 +530,7 @@ def run_once(
                 **outcome.to_dict(),
             },
         )
+        _log_mlflow(outcome, None, prod_entry)
         return outcome
 
     # ── Step 2: discover new model ID ──────────────────────────────
@@ -488,6 +547,7 @@ def run_once(
                 **outcome.to_dict(),
             },
         )
+        _log_mlflow(outcome, None, prod_entry)
         return outcome
 
     outcome.candidate_model_id = cand_id
@@ -503,6 +563,7 @@ def run_once(
                 **outcome.to_dict(),
             },
         )
+        _log_mlflow(outcome, None, prod_entry)
         return outcome
 
     # ── Step 3: short-circuit if no production ────────────────────
@@ -523,6 +584,7 @@ def run_once(
                 **outcome.to_dict(),
             },
         )
+        _log_mlflow(outcome, cand_entry, None)
         return outcome
 
     # ── Step 4: head-to-head walk-forward ─────────────────────────
@@ -551,6 +613,7 @@ def run_once(
                 **outcome.to_dict(),
             },
         )
+        _log_mlflow(outcome, cand_entry, prod_entry)
         return outcome
 
     outcome.prod_metrics = prod_metrics
@@ -577,6 +640,7 @@ def run_once(
             **outcome.to_dict(),
         },
     )
+    _log_mlflow(outcome, cand_entry, prod_entry)
     return outcome
 
 

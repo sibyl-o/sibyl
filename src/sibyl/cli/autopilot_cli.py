@@ -160,6 +160,91 @@ def _format_metric(entry: ModelEntry | None, key: str) -> str:
     return "-"
 
 
+@autopilot_app.command("compare")
+def compare_cmd(
+    domain: str = typer.Option(..., "--domain", "-d", help="Domain to query runs for"),
+    last: int = typer.Option(5, "--last", "-n", help="How many recent runs to show"),
+    tracking_uri: str | None = typer.Option(
+        None, "--tracking-uri", help="Override MLFLOW_TRACKING_URI"
+    ),
+) -> None:
+    """Print recent MLflow autopilot runs for a domain.
+
+    Queries the ``sibyl-autopilot-<domain>`` MLflow experiment and renders
+    a table of the ``--last N`` runs sorted by start time (newest first),
+    showing candidate IC / Sharpe / decision side-by-side with production.
+    """
+    if domain not in _VALID_DOMAINS:
+        console.print(f"[red]Unknown domain '{domain}'.[/] Valid: {', '.join(_VALID_DOMAINS)}")
+        raise typer.Exit(1)
+
+    try:
+        import mlflow
+        from mlflow.tracking import MlflowClient
+    except ImportError:
+        console.print(
+            "[red]mlflow is not installed.[/] "
+            "Install with `uv pip install mlflow` to use `compare`."
+        )
+        raise typer.Exit(1) from None
+
+    if tracking_uri:
+        mlflow.set_tracking_uri(tracking_uri)
+
+    exp_name = f"sibyl-autopilot-{domain}"
+    client = MlflowClient()
+    experiment = client.get_experiment_by_name(exp_name)
+    if experiment is None:
+        console.print(f"[yellow]No MLflow experiment '{exp_name}' found.[/]")
+        raise typer.Exit(0)
+
+    runs = client.search_runs(
+        experiment_ids=[experiment.experiment_id],
+        order_by=["attributes.start_time DESC"],
+        max_results=max(1, int(last)),
+    )
+    if not runs:
+        console.print(f"[yellow]No runs logged yet for {domain}.[/]")
+        raise typer.Exit(0)
+
+    table = Table(title=f"Autopilot runs — {domain} (last {len(runs)})")
+    table.add_column("run_id", style="cyan")
+    table.add_column("candidate")
+    table.add_column("cand IC", justify="right")
+    table.add_column("cand Sharpe", justify="right")
+    table.add_column("prod IC", justify="right")
+    table.add_column("prod Sharpe", justify="right")
+    table.add_column("decision")
+
+    def _fmt(val: float | None) -> str:
+        return f"{val:.4f}" if isinstance(val, (int, float)) else "-"
+
+    decision_colors = {
+        "promoted_to_shadow": "[green]promoted_to_shadow[/]",
+        "promoted_to_production": "[green]promoted_to_production[/]",
+        "rejected": "[yellow]rejected[/]",
+        "train_failed": "[red]train_failed[/]",
+    }
+
+    for r in runs:
+        metrics = r.data.metrics or {}
+        tags = r.data.tags or {}
+        params = r.data.params or {}
+        decision_raw = tags.get("decision", "-")
+        decision_style = decision_colors.get(decision_raw, decision_raw)
+        table.add_row(
+            r.info.run_id[:8],
+            params.get("candidate_model_id", "-") or "-",
+            _fmt(metrics.get("candidate_ic")),
+            _fmt(metrics.get("candidate_sharpe")),
+            _fmt(metrics.get("production_ic")),
+            _fmt(metrics.get("production_sharpe")),
+            decision_style,
+        )
+
+    console.print(table)
+
+
 @autopilot_app.command("status")
 def status_cmd(
     domain: str | None = typer.Option(None, "--domain", "-d", help="Single domain to inspect"),
