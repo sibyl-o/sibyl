@@ -1,0 +1,32 @@
+# Prometheus scrape config for Sibyl observability stack (T2.1).
+#
+# The dashboard runs on the host at 127.0.0.1:8271 and exposes /metrics
+# with no auth (Prometheus scrapes over localhost). host.docker.internal
+# is mapped to the host gateway in docker-compose.observability.yml so
+# the containerized Prometheus can reach it.
+
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+  external_labels:
+    instance: sibyl
+
+scrape_configs:
+  - job_name: sibyl_dashboard
+    metrics_path: /metrics
+    scheme: http
+    static_configs:
+      - targets:
+          - host.docker.internal:8271
+        labels:
+          service: ops_dashboard
+
+  # TODO(T2.1): ship node_exporter on the host (NucBox + dev box) and
+  # uncomment this block. Bind it to 127.0.0.1:9100 — never expose.
+  #
+  # - job_name: node_exporter
+  #   static_configs:
+  #     - targets:
+  #         - host.docker.internal:9100
+  #       labels:
+  #         service: node_exporter
