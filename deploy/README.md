@@ -387,3 +387,53 @@ the volumes wipes history.
 - `node_exporter` scrape job is scaffolded but commented in
   `deploy/observability/prometheus.yml` — ship `node_exporter` on the host
   (NucBox + dev box) bound to `127.0.0.1:9100`, then uncomment.
+
+
+## Deep hedger weights (T1.3)
+
+The deep hedger trains a CVaR-minimizing MLP policy on simulated Heston paths
+(Bühler et al. 2019) and exports weights that `ocaml/lib/deep_hedger/` can load
+at runtime. Training runs on GMK (Radeon 780M, ROCm 6.4) — do NOT run it on the
+Mac development machine.
+
+Three-step operator workflow:
+
+1. **Train** on GMK. Produces a PyTorch `state_dict`:
+   ```bash
+   uv run python scripts/train_deep_hedger.py train \
+       --underlying SPX --epochs 500 --batch 4096 \
+       --output models/deep_hedger/v1/weights.pt
+   ```
+
+2. **Evaluate** NN-path CVaR vs analytical BS-delta CVaR on fresh paths.
+   Writes `models/deep_hedger/v1/eval.json`:
+   ```bash
+   uv run python scripts/train_deep_hedger.py evaluate \
+       --weights models/deep_hedger/v1/weights.pt \
+       --n-paths 10000
+   ```
+
+3. **Export** to the OCaml binary format (`SBDH` magic + v1 layer headers +
+   row-major float32 weights/biases — see the module docstring at the top of
+   `scripts/train_deep_hedger.py` and `ocaml/lib/deep_hedger/weights_loader.mli`
+   for the exact format):
+   ```bash
+   uv run python scripts/train_deep_hedger.py export-ocaml \
+       --weights models/deep_hedger/v1/weights.pt \
+       --output ocaml/data/deep_hedger_weights.bin
+   ```
+
+4. **Validate** the OCaml loader can read the binary:
+   ```bash
+   cd ocaml && eval $(opam env) && dune test --only-test test_weights_loader
+   ```
+
+Expected training time on GMK's Radeon 780M: ~45-90 minutes for 500 epochs at
+batch 4096. The `.pt` and `.bin` artifacts are intentionally not committed to
+the repo — regenerate per release.
+
+The integration harness
+`tests/integration/test_deep_hedger_nn_vs_analytical.py` is skipped unless the
+env var `SIBYL_DEEP_HEDGER_WEIGHTS` points at an exported `.bin`; when present
+it asserts NN-path CVaR_95 is at least 5% better than analytical delta hedging
+(the Bühler 2019 canonical result).

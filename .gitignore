@@ -65,6 +65,10 @@ data/weather/
 ocaml/data/
 ocaml/models/
 
+# Deep hedger weights (regenerated per release on GMK)
+models/deep_hedger/
+*.pt
+
 # Model training artifacts (not needed for inference/deployment)
 models/*/model_seed_*.json
 models/*/model_seed_*.meta.json

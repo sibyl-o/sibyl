@@ -1,0 +1,5 @@
+(library
+ (name sibyl_deep_hedger)
+ (public_name sibyl_dx.deep_hedger)
+ (libraries core)
+ (preprocess (pps ppx_jane)))

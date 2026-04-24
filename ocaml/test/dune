@@ -90,7 +90,8 @@
   test_bs_vectors
   test_pricing_properties
   test_csp_strategy
-  test_put_write_strategy)
+  test_put_write_strategy
+  test_weights_loader)
  (libraries
   alcotest
   core
@@ -114,6 +115,7 @@
   sibyl_backtesting
   sibyl_monitoring
   sibyl_nn
+  sibyl_deep_hedger
   sibyl_effects)
  (link_flags (:standard (:include link-flags.sexp)))
  (preprocess
