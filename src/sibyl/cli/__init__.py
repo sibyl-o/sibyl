@@ -286,16 +286,51 @@ def funding_harvest_run_once(
 def put_write_run_once(
     dry_run: bool = typer.Option(False, "--dry-run"),
     bankroll_usd: float = typer.Option(100_000.0, "--bankroll-usd"),
+    force_monday: bool = typer.Option(
+        False, "--force-monday",
+        help="Bypass the Monday-only entry gate (operator demo / first-rec verify).",
+    ),
+    vix_override: float = typer.Option(
+        0.0, "--vix", help="Pin VIX (0 = auto-read from regime IPC)."
+    ),
 ) -> None:
     """Run one cycle of the SPX/SPY put-write orchestrator (Track B).
 
     Evaluates the regime gate (VIX/VVIX/drawdown), picks a 30-DTE put
     near the target delta, emits a Slack recommendation. Operator
     approves. Paper-only until IBKR SPAN margin is live.
-    """
-    from sibyl.trading.put_write_orchestrator import run_once_sync
 
-    report = run_once_sync(dry_run=dry_run, bankroll_usd=bankroll_usd)
+    --force-monday lets the operator see a live rec on any weekday
+    without waiting for the Monday 10:00 CT window — handy for first-
+    run verification. --vix overrides the IPC regime read when stale.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from sibyl.trading.put_write_orchestrator import (
+        RegimeInput,
+        _load_regime_input,
+        run_once_sync,
+    )
+
+    regime_override = None
+    if force_monday or vix_override:
+        base = _load_regime_input()
+        if force_monday:
+            now = datetime.now(UTC)
+            offset = now.weekday()  # Mon=0
+            as_of = now if offset == 0 else now - timedelta(days=offset)
+        else:
+            as_of = base.as_of
+        regime_override = RegimeInput(
+            vix=vix_override if vix_override else base.vix,
+            vvix_trend_up_days=base.vvix_trend_up_days,
+            realized_drawdown_pct=base.realized_drawdown_pct,
+            as_of=as_of,
+        )
+
+    report = run_once_sync(
+        dry_run=dry_run, bankroll_usd=bankroll_usd, regime=regime_override
+    )
     typer.echo(report)
 
 
