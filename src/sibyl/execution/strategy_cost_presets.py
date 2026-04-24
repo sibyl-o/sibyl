@@ -36,6 +36,7 @@ StrategyKey = Literal[
     "spy_option",
     "us_equity",
     "prediction_market",
+    "roth_fidelity_option",
 ]
 
 
@@ -92,6 +93,17 @@ def cost_model_for(strategy: StrategyKey, *, price_cents: int | None = None) -> 
         return CostModel(
             slippage_cents=1,
             exchange_fee_cents=1,
+            exchange_fee_pct=0.0,
+        )
+    if strategy == "roth_fidelity_option":
+        # Fidelity Roth IRA options: $0.65/contract + ~1% mid-spread on
+        # retail quotes (Fidelity routes to best venue, slightly better
+        # than Alpaca paper but worse than IBKR SMART). Good approximation
+        # for the operator's planned Roth IRA put-write destination.
+        ref_cents = price_cents or 200
+        return CostModel(
+            slippage_cents=max(1, int(ref_cents * 0.010)),
+            exchange_fee_cents=65,
             exchange_fee_pct=0.0,
         )
     raise ValueError(f"unknown strategy key: {strategy}")

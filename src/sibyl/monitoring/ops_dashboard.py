@@ -1250,6 +1250,32 @@ def create_app(project_root: Path | None = None) -> Any:
     async def api_status(_role: Role = require_role(Role.PUBLIC)) -> dict[str, Any]:
         return reader.read_status()
 
+    @app.get("/api/strategies")
+    async def api_strategies(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-strategy attribution from the rec queue.
+
+        Returns rolling 7d/30d/90d realized P&L + annualized Sharpe per
+        strategy. Drives the ops-dashboard strategy widget.
+        """
+        try:
+            from sibyl.monitoring.recommendations import RecommendationQueue
+            from sibyl.monitoring.strategy_attribution import compute_attribution
+            from sibyl.monitoring.strategy_kill_switch import is_halted
+
+            q = RecommendationQueue()
+            rollups = compute_attribution(queue=q)
+            return {
+                "strategies": [
+                    {**s.to_dict(), "halted": is_halted(s.strategy)}
+                    for s in rollups.values()
+                ],
+                "n_strategies": len(rollups),
+            }
+        except Exception as exc:  # noqa: BLE001 — dashboard never crashes
+            return {"error": str(exc), "strategies": []}
+
     @app.get("/api/trading")
     async def api_trading(_role: Role = require_role(Role.ANALYST)) -> list[dict[str, Any]]:
         states = reader.read_paper_states()

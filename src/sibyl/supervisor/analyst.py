@@ -74,6 +74,29 @@ def _build_state_summary(state: SupervisorState, data_dir: Path) -> str:
         except (json.JSONDecodeError, OSError):
             continue
 
+    # Rec-queue attribution — per-tactical-strategy realized P&L.
+    # Added 2026-04-24 so the daily Claude digest sees the hail-mary
+    # tracks (funding_harvest, put_write), not just Festina domains.
+    try:
+        from sibyl.monitoring.recommendations import RecommendationQueue
+        from sibyl.monitoring.strategy_attribution import compute_attribution
+        from sibyl.monitoring.strategy_kill_switch import is_halted
+
+        attribution = compute_attribution(queue=RecommendationQueue())
+        if attribution:
+            lines.append("\nTactical strategies (rec queue):")
+            for s in attribution.values():
+                tag = " [HALTED]" if is_halted(s.strategy) else ""
+                lines.append(
+                    f"  {s.strategy}{tag}: "
+                    f"filled={s.n_filled} pending={s.n_pending} "
+                    f"30d=${s.realized_30d_cents / 100:+,.0f} "
+                    f"sharpe30d={s.sharpe_30d:+.2f}"
+                )
+    except Exception:
+        # Best-effort — never block digest.
+        pass
+
     # Pending refits
     if state.pending_refits:
         lines.append(f"\nPending refits: {len(state.pending_refits)}")

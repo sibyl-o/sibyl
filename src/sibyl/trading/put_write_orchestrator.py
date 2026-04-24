@@ -329,7 +329,18 @@ async def run_once(
         publish_recommendation,
     )
 
+    from sibyl.monitoring.strategy_kill_switch import is_halted
+
     cfg = config or PutWriteConfig()
+    # Honor the kill-switch flag first — operator must manually clear
+    # after a drawdown trip before this strategy resumes.
+    if is_halted("put_write"):
+        return {
+            "decision": "halted",
+            "reason": "kill_switch_halted — run `sibyl kill-switches clear put_write` after operator review",
+            "recommendations_emitted": 0,
+            "recommendation_ids": [],
+        }
     reg = regime or _load_regime_input()
     decision = decide(cfg, reg)
     report: dict[str, Any] = {
@@ -358,10 +369,21 @@ async def run_once(
         return report
 
     strike = float(short_put.get("strike", 0))
-    n = contracts_to_sell(bankroll_usd=bankroll_usd, strike=strike, config=cfg)
+    # Regime-conditional sizing (2026-04-24): halve the sleeve when VIX
+    # is elevated, zero when stressed. Every tactical strategy shares
+    # the same multiplier via sibyl.trading.regime_sizing.
+    from sibyl.trading.regime_sizing import size_multiplier
+
+    regime_mult = size_multiplier(reg.vix)
+    effective_bankroll = bankroll_usd * regime_mult
+    if effective_bankroll <= 0:
+        report["reason"] = f"regime_stand_down vix={reg.vix:.1f}"
+        return report
+    n = contracts_to_sell(bankroll_usd=effective_bankroll, strike=strike, config=cfg)
     if n <= 0:
         report["reason"] = "bankroll_too_small_for_one_contract"
         return report
+    report["regime_multiplier"] = regime_mult
 
     if dry_run:
         report["reason"] = (

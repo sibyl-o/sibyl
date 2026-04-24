@@ -190,6 +190,49 @@ def approve_cmd(
         raise typer.Exit(1) from exc
 
 
+@rec_app.command("record-fill")
+def record_fill_cmd(
+    request_id: str = typer.Argument(..., help="Request id suffix (from Slack)."),
+    price: float = typer.Option(..., "--price", help="Fill price per unit."),
+    qty: float = typer.Option(..., "--qty", help="Fill quantity."),
+    order_id: str = typer.Option("", "--order-id", help="Broker order id."),
+    realized_pnl_cents: int = typer.Option(
+        0, "--realized-pnl-cents",
+        help="Realized PnL in cents (only for CLOSE fills; omit for opens).",
+    ),
+) -> None:
+    """Record a broker fill for an approved rec (manual reconciliation).
+
+    When the operator approves a rec via ``sibyl rec approve`` and places
+    the order manually on Fidelity/IBKR, they run this to record the
+    fill back into the queue. Status moves from ``approved`` → ``filled``;
+    the rec now has concrete fill_price / fill_qty for attribution.
+    """
+    q = RecommendationQueue()
+    matches = [r for r in q.current_state().values() if r.request_id.endswith(request_id)]
+    if not matches:
+        console.print(f"[red]No rec matching {request_id!r}[/]")
+        raise typer.Exit(1)
+    rec = matches[0]
+    if rec.status not in ("pending", "approved"):
+        console.print(f"[yellow]rec is {rec.status} (not approvable for fill)[/]")
+        raise typer.Exit(1)
+    q.mark(
+        rec.request_id,
+        "filled",
+        notes=f"manual fill recorded (order_id={order_id or 'na'})",
+        broker_order_id=order_id,
+        fill_price=price,
+        fill_qty=qty,
+        realized_pnl_cents=realized_pnl_cents,
+    )
+    console.print(
+        f"[green]filled[/] {rec.request_id}  qty={qty:g} @ ${price:.2f}"
+        + (f"  order_id={order_id}" if order_id else "")
+        + (f"  realized=${realized_pnl_cents/100:+,.2f}" if realized_pnl_cents else "")
+    )
+
+
 @rec_app.command("reject")
 def reject_cmd(
     request_id: str = typer.Argument(...),

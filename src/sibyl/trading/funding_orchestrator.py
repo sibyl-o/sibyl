@@ -210,18 +210,58 @@ async def run_once(
         publish_recommendation,
     )
 
+    from sibyl.monitoring.strategy_kill_switch import is_halted
+
     cfg = config or FundingHarvestConfig()
+    if is_halted("funding_harvest"):
+        logger.warning("funding_harvest halted by kill-switch; skipping cycle")
+        return {
+            "opportunities_evaluated": 0,
+            "orders_planned": 0,
+            "recommendations_emitted": 0,
+            "recommendation_ids": [],
+            "actions": [],
+            "halted": True,
+        }
     positions = _load_positions()
     opps = await _fetch_opportunities(
         cfg,
         bybit_client=bybit_client,
         kraken_spot_prices=kraken_spot_prices,
     )
+    # Regime-conditional sleeve sizing: scale effective equity by the
+    # shared multiplier. At BTC/ETH/SOL perp level the funding rate
+    # spikes in high-vol regimes for a reason (retail long-leverage
+    # getting squeezed) — same tail-risk concern as SPX vol selling.
+    from sibyl.trading.regime_sizing import size_multiplier
+
+    # Best VIX proxy we have on the crypto side is BTC 30d HV; absent
+    # that feed, reuse equity VIX from the DXBridge regime IPC.
+    try:
+        from sibyl.ipc.bridge import DXBridge
+
+        reg = DXBridge().read_regime()
+        vix = 18.0 if reg is None else float(reg.realized_vol_24h or 18.0) * 100.0
+    except Exception:
+        vix = 18.0
+    regime_mult = size_multiplier(vix)
+    effective_equity = account_equity_usd * regime_mult
+    if effective_equity <= 0:
+        logger.info("funding_harvest: regime stand-down (vix=%.1f)", vix)
+        return {
+            "opportunities_evaluated": len(opps),
+            "orders_planned": 0,
+            "recommendations_emitted": 0,
+            "recommendation_ids": [],
+            "actions": [],
+            "regime_stand_down": True,
+            "vix": vix,
+        }
     orders = plan_funding_orders(
         opps,
         positions,
         cfg,
-        account_equity_usd=account_equity_usd,
+        account_equity_usd=effective_equity,
     )
 
     q = queue or RecommendationQueue()

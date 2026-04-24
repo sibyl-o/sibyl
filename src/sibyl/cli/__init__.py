@@ -251,6 +251,12 @@ from sibyl.cli.rec_cli import rec_app  # noqa: E402
 
 app.add_typer(rec_app, name="rec")
 
+# Kill-switch automation: monitors per-strategy DD, writes halt files
+# orchestrators check at startup, alerts Slack on trip.
+from sibyl.cli.kill_switch_cli import kill_switch_app  # noqa: E402
+
+app.add_typer(kill_switch_app, name="kill-switches")
+
 
 @app.command("funding-harvest")
 def funding_harvest_run_once(
