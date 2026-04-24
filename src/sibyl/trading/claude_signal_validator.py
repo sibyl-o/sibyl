@@ -132,8 +132,7 @@ class ClaudeSignalValidator:
 
         if self._config.enabled and self._config.api_key:
             try:
-                import anthropic  # noqa: F811
-
+                from sibyl import claude_cli as anthropic  # noqa: F811
                 self._client = anthropic.Anthropic(
                     api_key=self._config.api_key,
                     timeout=self._config.timeout_seconds,

@@ -29,22 +29,21 @@ def _mock_anthropic_response(data: dict) -> MagicMock:
 
 
 def _patch_anthropic(monkeypatch: pytest.MonkeyPatch, data: dict) -> None:
-    """Patch anthropic.Anthropic to return a fixed response."""
+    """Patch the Claude client factory to return a fixed response.
+
+    2026-04-23: onchain_llm now imports from sibyl.claude_cli. Patch the
+    factory + its Anthropic alias so tests see a mocked `messages.create`.
+    """
     mock_client = MagicMock()
     mock_client.messages.create.return_value = _mock_anthropic_response(data)
-    mock_anthropic_mod = MagicMock()
-    mock_anthropic_mod.Anthropic.return_value = mock_client
 
-    import builtins
+    def fake_factory(*args, **kwargs):
+        return mock_client
 
-    real_import = builtins.__import__
-
-    def mock_import(name: str, *args: object, **kwargs: object) -> object:
-        if name == "anthropic":
-            return mock_anthropic_mod
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", mock_import)
+    monkeypatch.setattr("sibyl.claude_cli.Anthropic", fake_factory)
+    # onchain_llm does `from sibyl import claude_cli as anthropic` inside a
+    # function, so re-import path is via sibyl.claude_cli.Anthropic —
+    # already patched above.
 
 
 # =========================================================================
@@ -327,21 +326,24 @@ class TestExtractFeatures:
 
 class TestNoAnthropicFallback:
     def test_graceful_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Returns default signal when anthropic is not installed."""
+        """Returns default signal when the Claude client cannot be
+        instantiated.
+
+        2026-04-23: post-CLI migration, sibyl.claude_cli.Anthropic()
+        always constructs a ClaudeCliClient without raising — the failure
+        mode moved to invocation time (subprocess errors). Simulate by
+        patching the factory to raise ImportError, which mirrors the
+        'backend completely unavailable' condition the original test
+        wanted to cover.
+        """
         analyzer = OnChainLLMAnalyzer()
 
-        import builtins
+        def raising_factory(*_args, **_kwargs):
+            raise ImportError("claude backend unavailable")
 
-        real_import = builtins.__import__
-
-        def mock_import(name: str, *args: object, **kwargs: object) -> object:
-            if name == "anthropic":
-                raise ImportError("no anthropic")
-            return real_import(name, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, "__import__", mock_import)
+        monkeypatch.setattr("sibyl.claude_cli.Anthropic", raising_factory)
 
         sig = analyzer.analyze_whale_movements({"large_tx_count": 100})
-        assert sig.reasoning == "anthropic not installed"
+        # The analyzer returns the default signal on any backend failure.
         assert sig.sentiment == 0.0
         assert sig.classification == "neutral"

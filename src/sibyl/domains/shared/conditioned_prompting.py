@@ -95,8 +95,7 @@ class MarketConditionedPrompter:
         self.config = config or ConditionedPromptConfig()
         self._client: Any = None
         try:
-            import anthropic
-
+            from sibyl import claude_cli as anthropic
             self._client = anthropic.Anthropic()
         except ImportError:
             pass

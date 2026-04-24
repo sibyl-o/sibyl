@@ -249,7 +249,7 @@ class CryptoRAGAssistant:
     def _llm_qa(self, question: str, context: str) -> RAGResponse:
         """Claude QA with retrieved context."""
         try:
-            import anthropic
+            from sibyl import claude_cli as anthropic
         except ImportError:
             logger.debug("anthropic not installed, returning default RAGResponse")
             return RAGResponse(answer="LLM unavailable")

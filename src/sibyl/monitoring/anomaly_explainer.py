@@ -37,8 +37,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 try:
-    import anthropic
-
+    from sibyl import claude_cli as anthropic
     _HAS_ANTHROPIC = True
 except ImportError:  # pragma: no cover
     anthropic = None  # type: ignore[assignment]

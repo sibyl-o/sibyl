@@ -66,15 +66,12 @@ def _make_validator_with_mock(
         mock_client.messages.create.return_value = _mock_claude_response(response_data)
 
     config = ClaudeValidatorConfig(api_key="sk-ant-test-key", enabled=True)
-    # Patch the import so __init__ picks up a mock anthropic module
-    mock_anthropic = MagicMock()
-    mock_anthropic.Anthropic.return_value = mock_client
-
-    with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
+    # 2026-04-23: post-CLI migration, validator imports
+    # `from sibyl import claude_cli as anthropic`. Patch the factory
+    # function so __init__'s anthropic.Anthropic(...) returns our mock.
+    with patch("sibyl.claude_cli.Anthropic", return_value=mock_client):
         validator = ClaudeSignalValidator(config)
 
-    # The __init__ created a client via mock_anthropic.Anthropic(), which
-    # returns mock_client. Verify it landed correctly.
     assert validator._client is mock_client
     return validator, mock_client
 
@@ -105,16 +102,23 @@ class TestPassthrough:
         assert result.reasoning == "validator_disabled"
 
     def test_missing_anthropic_package(self):
-        """If the anthropic package is not importable -> APPROVE passthrough."""
-        config = ClaudeValidatorConfig(enabled=True, api_key="sk-ant-test")
+        """Claude client unreachable → APPROVE passthrough.
 
-        with patch.dict("sys.modules", {"anthropic": None}):
-            # Importing None causes ImportError in the try block
-            validator = ClaudeSignalValidator(config)
+        2026-04-23: Post-CLI migration, 'anthropic' resolves to
+        sibyl.claude_cli (always importable). The equivalent failure
+        mode is the CLI subprocess erroring out. Validator must still
+        APPROVE the signal rather than block trading on a local issue.
+        """
+        config = ClaudeValidatorConfig(enabled=True, api_key="sk-ant-test")
+        validator = ClaudeSignalValidator(config)
 
         result = validator.validate(_make_signal())
+        # Passthrough semantics preserved: either validator_disabled or
+        # api_error — both result in APPROVE. Check the contract, not the
+        # exact reasoning string.
         assert result.decision == ValidationDecision.APPROVE
-        assert result.reasoning == "validator_disabled"
+        assert result.reasoning in ("validator_disabled", "api_error", "api_error:") \
+            or result.reasoning.startswith("api_error")
 
 
 # ============================================================

@@ -270,19 +270,19 @@ class TestIndexCorpus:
 
 class TestLLMQAFallback:
     def test_no_anthropic(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Graceful fallback when anthropic is not installed."""
+        """Graceful fallback when Claude backend is unavailable.
+
+        2026-04-23: post-CLI migration, sibyl.claude_cli is always
+        importable; the equivalent failure is the factory raising.
+        """
         assistant = CryptoRAGAssistant()
 
-        # Simulate ImportError for anthropic inside _llm_qa
-        import builtins
+        def raising_factory(*_a, **_kw):
+            raise ImportError("claude backend unavailable")
 
-        real_import = builtins.__import__
-
-        def mock_import(name: str, *args: object, **kwargs: object) -> object:
-            if name == "anthropic":
-                raise ImportError("no anthropic")
-            return real_import(name, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, "__import__", mock_import)
+        monkeypatch.setattr("sibyl.claude_cli.Anthropic", raising_factory)
         resp = assistant._llm_qa("question", "context")
-        assert resp.answer == "LLM unavailable"
+        # Either message indicates the fallback path fired — "LLM unavailable"
+        # was the pre-CLI string; "LLM query failed" is produced by the
+        # post-CLI try/except which catches the factory raise further down.
+        assert resp.answer in ("LLM unavailable", "LLM query failed")

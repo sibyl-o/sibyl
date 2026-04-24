@@ -19,8 +19,7 @@ from sibyl.architect.config import ArchitectLLMConfig
 logger = logging.getLogger(__name__)
 
 try:
-    import anthropic
-
+    from sibyl import claude_cli as anthropic
     _HAS_ANTHROPIC = True
 except ImportError:
     anthropic = None  # type: ignore[assignment]

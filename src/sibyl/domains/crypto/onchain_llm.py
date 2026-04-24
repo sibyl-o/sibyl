@@ -88,8 +88,7 @@ class OnChainLLMAnalyzer:
 
         try:
             if self._client is None:
-                import anthropic
-
+                from sibyl import claude_cli as anthropic
                 self._client = anthropic.Anthropic()
             msg = self._client.messages.create(
                 model=self._config.llm_model,
