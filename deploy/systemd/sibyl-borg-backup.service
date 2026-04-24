@@ -1,0 +1,30 @@
+[Unit]
+Description=Sibyl borgbackup snapshot (data + models + configs + pg_dump)
+Documentation=file:///home/sibyl/sibyl/docs/runbooks/restore_from_borg.md
+After=docker.service network-online.target
+Wants=network-online.target
+# Don't fight the trader for I/O if the box is busy.
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/borg.env
+ExecStart=/bin/bash /home/sibyl/sibyl/scripts/borg_backup.sh
+TimeoutStartSec=3600
+# Be a polite background job.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+# Hardening — don't allow the script to break out beyond what it needs.
+NoNewPrivileges=true
+PrivateTmp=false
+ProtectSystem=full
+ProtectHome=read-only
+# Log going to /var/log/sibyl-borg-backup.jsonl needs explicit RW grant.
+ReadWritePaths=/home/sibyl/backups /var/log /tmp /home/sibyl/sibyl/data/logs
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -486,3 +486,70 @@ open http://127.0.0.1:4200
 - **No agent/notification wiring**: Prefect's notification system is unconfigured — alerts still flow through the existing `WebhookNotifier` / Uptime Kuma stack. Revisit once we have > 1 week of clean Prefect runs.
 - **Port 4200 is bound to 127.0.0.1** per the repo-wide rule. Expose via Cloudflare Tunnel or Tailscale if remote access is needed; never open the port directly.
 - **Prefect version**: the `orchestration` extra pins `prefect>=2.20` (the 2.x API surface). The compose file uses `prefecthq/prefect:3-latest` because 3.x is fully backwards-compatible with 2.x flow decorators (`@flow`, `@task`) and `PREFECT_API_URL`. Pin down to `prefecthq/prefect:2-latest` if you want strict 2.x runtime parity.
+
+## Backup & DR (borgbackup, item 5)
+
+Daily encrypted backup of working data (`data/`, `models/`, `configs/`, `~/.config/sibyl`, `~/.claude`) plus a fresh `pg_dump -Fc` of the `sibyl` database from the `sibyl-db-1` Docker container. Retention: **7 daily + 4 weekly + 6 monthly**. Soft cap at **50 GB** (warns above `BACKUP_SIZE_WARN_GB`, default 45).
+
+### One-time setup (GMK, Debian 13)
+
+```bash
+# 1. Install borg.
+sudo apt-get install -y borgbackup
+
+# 2. Initialise the repo with an encryption key stored IN the repo
+#    (sealed by a passphrase). The `borg init` command will prompt you
+#    for a passphrase twice.
+sudo -u sibyl mkdir -p /home/sibyl/backups
+sudo -u sibyl borg init --encryption=repokey /home/sibyl/backups/borg-repo
+
+# 3. Write the env file the script reads. Mode 0600, NEVER commit it.
+sudo install -o root -g root -m 0600 /dev/null /etc/sibyl/borg.env
+sudo tee /etc/sibyl/borg.env >/dev/null <<'EOF'
+BORG_REPO=/home/sibyl/backups/borg-repo
+BORG_PASSPHRASE=<paste-the-passphrase-from-step-2>
+BACKUP_SIZE_WARN_GB=45
+EOF
+
+# 4. Dry-run sanity check — lists source paths and estimated sizes,
+#    does NOT call borg or pg_dump.
+bash scripts/borg_backup.sh --dry-run
+
+# 5. Install + enable the daily timer (03:30 local, +/- 5m jitter).
+sudo cp deploy/systemd/sibyl-borg-backup.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now sibyl-borg-backup.timer
+systemctl list-timers sibyl-borg-backup.timer
+```
+
+### Daily verification
+
+```bash
+journalctl -u sibyl-borg-backup.service --since "24 hours ago"
+tail -n 5 /var/log/sibyl-borg-backup.jsonl
+```
+
+### Restore
+
+See `docs/runbooks/restore_from_borg.md` for per-data-class extracts
+(just-models, just-data, just-configs, just-pg-dump), the `pg_restore`
+command against `sibyl-db-1`, and the full disaster-recovery flow
+("GMK disk failed").
+
+### WARNING — passphrase is not recoverable
+
+If `/etc/sibyl/borg.env` is lost AND the passphrase is lost, **every
+existing archive in the repo is permanently unreadable**. Borg's
+`repokey` encryption does not have a backdoor. Store the passphrase
+somewhere durable:
+
+- A password manager (1Password, Bitwarden, KeePass).
+- A printed copy in a fireproof safe.
+- **Not** in the Sibyl repo. **Not** in any `.env.example`.
+
+### Offsite mirror (future)
+
+The repo currently lives on the GMK's local ext4 disk, which is a
+single point of failure (fire/theft/SSD death). The runbook's "Offsite
+Migration" section documents how to add an `ssh://backup@offsite/...`
+repo and sibling timer once a target host is available.

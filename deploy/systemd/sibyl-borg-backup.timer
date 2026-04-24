@@ -1,0 +1,15 @@
+[Unit]
+Description=Daily Sibyl borgbackup (03:30 local, +/- 5m jitter)
+Documentation=file:///home/sibyl/sibyl/docs/runbooks/restore_from_borg.md
+
+[Timer]
+# Daily at 03:30 local time.
+OnCalendar=*-*-* 03:30:00
+# Catch up if the box was off when the timer should have fired.
+Persistent=true
+# Spread load if multiple boxes share infrastructure.
+RandomizedDelaySec=300
+Unit=sibyl-borg-backup.service
+
+[Install]
+WantedBy=timers.target
