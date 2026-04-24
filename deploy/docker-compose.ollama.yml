@@ -1,0 +1,31 @@
+# Ollama local LLM server — Radeon 780M iGPU via ROCm.
+#
+# Starts an Ollama instance bound to 127.0.0.1:11434 with AMD GPU
+# passthrough so Sibyl can route signal-classification workloads
+# (news sentiment, regime detection) to a local model instead of
+# paying per-call Anthropic API fees.
+#
+# Rollout on GMK (see deploy/README.md):
+#   docker compose -f deploy/docker-compose.ollama.yml up -d
+#   docker exec -it ollama ollama pull llama3.1:8b
+#   export SIBYL_LLM_BACKEND=ollama
+
+services:
+  ollama:
+    image: ollama/ollama:rocm
+    container_name: ollama
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - /home/sibyl/data/ollama:/root/.ollama
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - video
+      - render
+    environment:
+      - HSA_OVERRIDE_GFX_VERSION=11.0.0
+      - OLLAMA_KEEP_ALIVE=30m
+      - OLLAMA_NUM_PARALLEL=1

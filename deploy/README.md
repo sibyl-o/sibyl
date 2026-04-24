@@ -230,3 +230,101 @@ journalctl --user -u sibyl-dashboard -f    # Tail logs
 ```
 
 Enabled at login (`WantedBy=default.target`), auto-restarts on failure. Access at `http://127.0.0.1:8271`.
+
+## Self-hosted services (GMK NucBox)
+
+Three supporting services run on the GMK NucBox (Debian 13) alongside the trader, TimescaleDB (port 5432), dashboard (port 8271), and the GitHub Actions runner. All bind to `127.0.0.1` only — external access is provided by Cloudflare Tunnel or Tailscale and is configured out-of-band.
+
+| Service | Compose file | Port (loopback) | Data dir | Purpose |
+|---------|--------------|-----------------|----------|---------|
+| Docker registry (T2.3) | `deploy/docker-compose.registry.yml` | 5000 | `/home/sibyl/data/registry` | Private container image storage |
+| Forgejo (T2.4) | `deploy/docker-compose.forgejo.yml` | 3000 (web), 2222 (ssh) | `/home/sibyl/data/forgejo` | Git mirror of github.com/raold/sibyl |
+| Uptime Kuma (T3.3) | `deploy/docker-compose.uptime-kuma.yml` | 3001 | `/home/sibyl/data/uptime-kuma` | External uptime monitoring |
+
+### Start / stop
+
+```bash
+# Start (detached)
+docker compose -f deploy/docker-compose.registry.yml    up -d
+docker compose -f deploy/docker-compose.forgejo.yml     up -d
+docker compose -f deploy/docker-compose.uptime-kuma.yml up -d
+
+# Logs / status
+docker compose -f deploy/docker-compose.registry.yml ps
+docker compose -f deploy/docker-compose.registry.yml logs -f
+
+# Stop (preserves volumes)
+docker compose -f deploy/docker-compose.registry.yml    down
+docker compose -f deploy/docker-compose.forgejo.yml     down
+docker compose -f deploy/docker-compose.uptime-kuma.yml down
+```
+
+Data dirs must exist on the host with ownership matching `FORGEJO_USER_UID`/`FORGEJO_USER_GID` (default 1000) before the first `up -d`:
+
+```bash
+sudo install -d -o sibyl -g sibyl /home/sibyl/data/registry
+sudo install -d -o sibyl -g sibyl /home/sibyl/data/forgejo
+sudo install -d -o sibyl -g sibyl /home/sibyl/data/uptime-kuma
+sudo install -d -o sibyl -g sibyl /home/sibyl/data/forgejo-mirror
+```
+
+### Docker registry (T2.3)
+
+Push/pull against `127.0.0.1:5000` (only loopback is allowed):
+
+```bash
+docker tag sibyl-trader:latest 127.0.0.1:5000/sibyl-trader:latest
+docker push 127.0.0.1:5000/sibyl-trader:latest
+curl -s http://127.0.0.1:5000/v2/_catalog | jq
+```
+
+Delete-by-digest is enabled via `REGISTRY_STORAGE_DELETE_ENABLED=true`; run `registry garbage-collect` inside the container to reclaim blob storage.
+
+### Forgejo (T2.4) — one-time bootstrap
+
+The mirror sync script assumes an empty `raold/sibyl` repo exists on Forgejo. On a fresh volume:
+
+1. `docker compose -f deploy/docker-compose.forgejo.yml up -d`
+2. Browse to `http://127.0.0.1:3000` (via Tailscale / tunnel) and complete the installer. Keep defaults for the internal SQLite database — the data lives in `/home/sibyl/data/forgejo`.
+3. Create the admin user on the last step of the installer. Record the credentials in the operator password manager — do not commit them.
+4. Log in. Under **Settings → Applications**, generate a personal access token with `repo:write` scope. Write it to `/etc/sibyl/forgejo.env` on the host:
+   ```
+   FORGEJO_TOKEN=<token>
+   # Optional overrides:
+   # FORGEJO_USER=raold
+   # FORGEJO_REPO=sibyl
+   # FORGEJO_URL=http://localhost:3000
+   ```
+   Restrict the file: `sudo chown sibyl:sibyl /etc/sibyl/forgejo.env && sudo chmod 0600 /etc/sibyl/forgejo.env`.
+5. Create a new repository named `sibyl` under the `raold` user/org. Leave every auto-init checkbox **off** — the mirror push will populate it.
+6. Install the systemd units and wire the env file in via a drop-in:
+   ```bash
+   sudo cp deploy/systemd/sibyl-forgejo-sync.service /etc/systemd/system/
+   sudo cp deploy/systemd/sibyl-forgejo-sync.timer   /etc/systemd/system/
+   sudo systemctl edit sibyl-forgejo-sync.service
+   # In the editor:
+   # [Service]
+   # EnvironmentFile=/etc/sibyl/forgejo.env
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now sibyl-forgejo-sync.timer
+   ```
+7. Verify the first run: `sudo systemctl start sibyl-forgejo-sync.service && journalctl -u sibyl-forgejo-sync -n 40`. Subsequent runs fire every 15 minutes (`OnCalendar=*:0/15`, `Persistent=true`).
+
+The sync script (`scripts/forgejo_mirror_sync.sh`) is idempotent: first run does `git clone --mirror` from GitHub into `/home/sibyl/data/forgejo-mirror/sibyl.git`, later runs do `git remote update --prune` followed by `git push --mirror` to Forgejo.
+
+### Uptime Kuma (T3.3)
+
+1. `docker compose -f deploy/docker-compose.uptime-kuma.yml up -d`
+2. Browse to `http://127.0.0.1:3001`, create the admin user.
+3. Seed the monitors from `deploy/uptime-kuma/monitors.json`. The file follows the [`kuma-backup`](https://github.com/louislam/uptime-kuma/wiki) export schema and covers:
+   - `sibyl-dashboard` (`https://sibyl.oldham.io/health`)
+   - `sibyl-strategies` (`https://sibyl.oldham.io/api/strategies`)
+   - `bybit`, `kraken`, `alpaca`, `polymarket`, `public`, `github` public status endpoints
+   Each monitor is HTTP, 60s interval, 2 retries, 20s timeout. Some upstreams return 401/403/404 for unauthenticated root requests; the JSON already whitelists those codes so the probe measures reachability rather than auth.
+4. Configure notifications (Slack / Discord / webhook) in the UI after import — notification channels are intentionally not committed.
+
+### Security notes
+
+- Every port is bound to `127.0.0.1` in the compose files. Do not change this; external exposure must go through Cloudflare Tunnel or Tailscale where auth/ACLs are enforced.
+- Secrets (`FORGEJO_TOKEN`, Uptime Kuma admin password, notification webhooks) are **never** committed. They live only in `/etc/sibyl/*.env` (mode 0600) or inside the Kuma SQLite database.
+- `FORGEJO_USER_UID`/`FORGEJO_USER_GID` default to 1000. If the `sibyl` host user uses a different UID, export them (or put them in a `.env` next to the compose file — not committed) before `docker compose up`.

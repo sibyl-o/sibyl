@@ -1,0 +1,217 @@
+"""Ollama local LLM backend — anthropic.Anthropic-shaped drop-in.
+
+Routes ``messages.create(...)`` calls to an Ollama server (by default at
+``http://localhost:11434``) exposing its OpenAI-compatible chat API.
+Intended for signal-classification workloads (news sentiment, regime
+detection) where Haiku-level quality is overkill and a local 7-8B
+model (llama3.1:8b, qwen2.5:7b) running on a Radeon 780M iGPU via
+ROCm is both faster and free.
+
+The response object mirrors the anthropic SDK surface closely enough
+that existing callers using ``response.content[0].text``,
+``response.usage.input_tokens``, and ``response.model`` keep working
+without modification.
+
+Example:
+
+.. code-block:: python
+
+    from sibyl.llm.local_client import OllamaClient
+    client = OllamaClient(base_url="http://localhost:11434")
+    resp = client.messages.create(
+        model="llama3.1:8b",
+        max_tokens=512,
+        messages=[{"role": "user", "content": "Classify: bullish or bearish?"}],
+    )
+    print(resp.content[0].text)
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+
+class OllamaError(RuntimeError):
+    """Raised when the Ollama server is unreachable or returns an error.
+
+    The root cause (original httpx exception, HTTP status, or error body
+    from Ollama) is preserved in ``args[0]`` as a human-readable string.
+    """
+
+
+@dataclass
+class _OllamaUsage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+@dataclass
+class _OllamaTextBlock:
+    text: str
+    type: str = "text"
+
+
+@dataclass
+class _OllamaResponse:
+    content: list[_OllamaTextBlock]
+    usage: _OllamaUsage = field(default_factory=_OllamaUsage)
+    model: str = ""
+    stop_reason: str = "end_turn"
+
+
+class _MessagesProxy:
+    """Exposes ``.create(model=, max_tokens=, messages=, ...)`` on the client."""
+
+    def __init__(self, client: OllamaClient) -> None:
+        self._client = client
+
+    def create(
+        self,
+        *,
+        model: str,
+        max_tokens: int = 4096,
+        messages: list[dict[str, Any]],
+        temperature: float = 0.0,
+        system: str | None = None,
+        **_kwargs: Any,
+    ) -> _OllamaResponse:
+        return self._client._invoke(
+            model=model,
+            max_tokens=max_tokens,
+            messages=messages,
+            temperature=temperature,
+            system=system,
+        )
+
+
+class OllamaClient:
+    """Drop-in ``anthropic.Anthropic``-shaped client backed by Ollama.
+
+    Parameters
+    ----------
+    base_url:
+        Ollama server base URL. Defaults to ``http://localhost:11434``.
+    connect_timeout:
+        Seconds to wait for the TCP connection.
+    read_timeout:
+        Seconds to wait for the model to produce a response. Local 7-8B
+        models on an iGPU can take 30-90s for long prompts, so the
+        default is generous.
+    """
+
+    def __init__(
+        self,
+        base_url: str = "http://localhost:11434",
+        connect_timeout: float = 10.0,
+        read_timeout: float = 120.0,
+        api_key: str | None = None,  # Accepted for SDK signature compat; unused.
+        **_kwargs: Any,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._timeout = httpx.Timeout(connect=connect_timeout, read=read_timeout,
+                                      write=connect_timeout, pool=connect_timeout)
+        self.messages = _MessagesProxy(self)
+
+    # -- internal --------------------------------------------------------
+
+    def _build_messages(
+        self,
+        messages: list[dict[str, Any]],
+        system: str | None,
+    ) -> list[dict[str, Any]]:
+        """Transform anthropic-shaped messages to Ollama chat format.
+
+        Anthropic passes ``system`` as a top-level kwarg; Ollama expects
+        it as the first message with ``role="system"``. Multi-modal
+        content blocks (list-of-dicts) are flattened to concatenated text.
+        """
+        out: list[dict[str, Any]] = []
+        if system:
+            out.append({"role": "system", "content": system})
+        for m in messages:
+            role = m.get("role") or "user"
+            content = m.get("content", "")
+            if isinstance(content, list):
+                content = "\n".join(
+                    b.get("text", "") for b in content if b.get("type") == "text"
+                )
+            out.append({"role": role, "content": content})
+        return out
+
+    def _invoke(
+        self,
+        *,
+        model: str,
+        max_tokens: int,
+        messages: list[dict[str, Any]],
+        temperature: float,
+        system: str | None,
+    ) -> _OllamaResponse:
+        payload = {
+            "model": model,
+            "messages": self._build_messages(messages, system),
+            "stream": False,
+            "options": {
+                "temperature": temperature,
+                # Ollama caps output by num_predict; map anthropic's
+                # max_tokens onto it. -1 would mean no cap.
+                "num_predict": int(max_tokens),
+            },
+        }
+        url = f"{self._base_url}/api/chat"
+
+        try:
+            with httpx.Client(timeout=self._timeout) as http:
+                resp = http.post(url, json=payload)
+        except httpx.ConnectTimeout as exc:
+            raise OllamaError(
+                f"Ollama connection timeout to {self._base_url}: {exc}"
+            ) from exc
+        except httpx.ReadTimeout as exc:
+            raise OllamaError(
+                f"Ollama read timeout after {self._timeout.read}s: {exc}"
+            ) from exc
+        except httpx.ConnectError as exc:
+            raise OllamaError(
+                f"Ollama connection refused at {self._base_url}: {exc}"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise OllamaError(f"Ollama HTTP error: {exc}") from exc
+
+        if resp.status_code != 200:
+            # Ollama returns errors as {"error": "model 'foo' not found, try pulling it first"}
+            try:
+                body = resp.json()
+                err_msg = body.get("error") if isinstance(body, dict) else None
+            except ValueError:
+                err_msg = None
+            detail = err_msg or resp.text[:500]
+            raise OllamaError(
+                f"Ollama returned HTTP {resp.status_code}: {detail}"
+            )
+
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise OllamaError(f"Ollama returned non-JSON body: {resp.text[:500]}") from exc
+
+        # Ollama /api/chat response envelope:
+        # {"model": "...", "message": {"role": "assistant", "content": "..."},
+        #  "done": true, "prompt_eval_count": N, "eval_count": N, ...}
+        message = data.get("message") or {}
+        text = str(message.get("content", ""))
+        usage = _OllamaUsage(
+            input_tokens=int(data.get("prompt_eval_count", 0) or 0),
+            output_tokens=int(data.get("eval_count", 0) or 0),
+        )
+        return _OllamaResponse(
+            content=[_OllamaTextBlock(text=text)],
+            usage=usage,
+            model=str(data.get("model", model)),
+        )
