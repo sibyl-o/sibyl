@@ -37,8 +37,11 @@ services:
     # var is expanded *inside* the container by sh, not against the host
     # env (which doesn't have MLFLOW_BACKEND_STORE_URI set).
     entrypoint: ["/bin/sh", "-c"]
+    # Image ships without psycopg2 (Postgres driver) — install on first
+    # boot. Subsequent restarts are fast (pip cache hits in /root/.cache).
     command:
       - >-
+        (python -c "import psycopg2" 2>/dev/null || pip install --quiet psycopg2-binary) &&
         exec mlflow server
         --host 0.0.0.0
         --port 5000
