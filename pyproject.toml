@@ -38,6 +38,10 @@ nfl = [
     "pandas>=2.0",
 ]
 prefect = ["prefect>=3.0"]
+# T3.2 scaffolding — pinned to the 2.x API surface. Prefect 2.20+ is the
+# last 2.x line; the flows use only @flow / @task / PREFECT_API_URL so they
+# also run under Prefect 3.x for forward compatibility.
+orchestration = ["prefect>=2.20"]
 duckdb = ["duckdb>=1.2"]
 mlb = ["pybaseball>=2.2"]
 crypto-ml = ["hmmlearn>=0.3", "lightgbm>=4.0", "catboost>=1.2", "shap>=0.43"]

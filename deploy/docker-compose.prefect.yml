@@ -1,0 +1,45 @@
+services:
+  prefect-server:
+    # Prefect 3.x image; Prefect 2.x flows using @flow/@task decorators and
+    # PREFECT_API_URL remain fully supported by the 3.x server API. If/when
+    # we pin to 2.x specifically, use "prefecthq/prefect:2-latest".
+    image: prefecthq/prefect:3-latest
+    container_name: sibyl-prefect-server
+    restart: unless-stopped
+    command: ["prefect", "server", "start", "--host", "0.0.0.0", "--port", "4200"]
+    ports:
+      # 127.0.0.1 binding only. External access must go through Cloudflare
+      # Tunnel / Tailscale, never plain-text 4200 on the wire.
+      - "127.0.0.1:4200:4200"
+    volumes:
+      # SQLite backing store. Survives container restarts.
+      - /home/sibyl/data/prefect:/root/.prefect
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+    environment:
+      # Default: SQLite at /root/.prefect/prefect.db. Works for low volume
+      # (< ~50 concurrent flow runs). For production scale, swap to the
+      # shared Sibyl Postgres by uncommenting the PREFECT_API_DATABASE_*
+      # lines below and pointing at the sibyl-db-1 container.
+      #
+      # PREFECT_API_DATABASE_CONNECTION_URL: "postgresql+asyncpg://sibyl:${DB_PASSWORD}@sibyl-db-1:5432/prefect"
+      # PREFECT_API_DATABASE_ECHO: "false"
+      #
+      # Ensure the URL advertises the localhost binding so clients (including
+      # `scripts/prefect_deploy.py`) pick up the right endpoint.
+      PREFECT_UI_API_URL: "http://127.0.0.1:4200/api"
+      PREFECT_SERVER_API_HOST: "0.0.0.0"
+      PREFECT_SERVER_API_PORT: "4200"
+    mem_limit: 2g
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; urllib.request.urlopen('http://127.0.0.1:4200/api/health', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

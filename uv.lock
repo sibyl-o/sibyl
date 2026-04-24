@@ -2955,6 +2955,9 @@ nfl = [
     { name = "scipy", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "xgboost", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
+orchestration = [
+    { name = "prefect", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+]
 prefect = [
     { name = "prefect", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
@@ -3011,6 +3014,7 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'nfl'", specifier = ">=1.24" },
     { name = "orjson", specifier = ">=3.9" },
     { name = "pandas", marker = "extra == 'nfl'", specifier = ">=2.0" },
+    { name = "prefect", marker = "extra == 'orchestration'", specifier = ">=2.20" },
     { name = "prefect", marker = "extra == 'prefect'", specifier = ">=3.0" },
     { name = "prometheus-client", marker = "extra == 'dashboard'", specifier = ">=0.20" },
     { name = "protobuf", marker = "extra == 'serving'", specifier = ">=4.25" },
@@ -3047,7 +3051,7 @@ requires-dist = [
     { name = "xgboost", marker = "extra == 'nfl'", specifier = ">=2.0" },
     { name = "yfinance", specifier = ">=1.2.0" },
 ]
-provides-extras = ["claude", "nfl", "prefect", "duckdb", "mlb", "crypto-ml", "deep", "fomc-nlp", "rl", "dashboard", "ibkr", "public", "db", "serving", "rag", "prod", "dev"]
+provides-extras = ["claude", "nfl", "prefect", "orchestration", "duckdb", "mlb", "crypto-ml", "deep", "fomc-nlp", "rl", "dashboard", "ibkr", "public", "db", "serving", "rag", "prod", "dev"]
 
 [package.metadata.requires-dev]
 dev = [

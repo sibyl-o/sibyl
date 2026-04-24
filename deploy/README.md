@@ -437,3 +437,52 @@ The integration harness
 env var `SIBYL_DEEP_HEDGER_WEIGHTS` points at an exported `.bin`; when present
 it asserts NN-path CVaR_95 is at least 5% better than analytical delta hedging
 (the Bühler 2019 canonical result).
+
+## Prefect orchestrator (T3.2)
+
+Scaffolding for a Prefect 2.x-style workflow orchestrator running **alongside** — not instead of — the existing 18 systemd timers. Three low-risk flows are wired up as a proof-of-concept before any critical-path job migrates.
+
+### Bring up the server
+
+```bash
+# Start the Prefect server (SQLite-backed, 127.0.0.1:4200):
+docker compose -f deploy/docker-compose.prefect.yml up -d
+
+# Install the Python extra (one-time):
+uv sync --extra orchestration
+
+# Register the three deployments with cron schedules matching systemd:
+export PREFECT_API_URL="http://127.0.0.1:4200/api"
+uv run python scripts/prefect_deploy.py
+
+# Prefect UI:
+open http://127.0.0.1:4200
+```
+
+### Initial deployments
+
+| Flow | Tags | Cron (UTC) | Matches systemd |
+|------|------|------------|-----------------|
+| `research-scout/hourly` | research, hourly | `0 * * * *` | hourly scout sweep |
+| `backtest-sweep/nightly` | backtest, nightly | `0 2 * * *` | `sibyl-backtest-sweep.timer` |
+| `supervisor-digest/daily` | supervisor, daily | `0 6 * * *` | `sibyl-supervisor-digest.timer` |
+
+### Migration plan
+
+1. **Keep systemd timers enabled.** Prefect runs the same jobs in parallel for two weeks.
+2. **Compare logs** between `journalctl -u sibyl-backtest-sweep` and `prefect flow-run ls` side-by-side. Watch for divergence in exit codes, wall-clock, and output artefacts.
+3. **Disable the systemd timer only after** two clean weeks of matching results: `sudo systemctl disable --now sibyl-<job>.timer`. Never disable without at least one parallel run showing identical output.
+4. **Rollback path**: if Prefect misbehaves, `prefect deployment delete <name>` and re-enable the systemd timer — no code changes required.
+
+### Storage
+
+- **Default**: SQLite at `/home/sibyl/data/prefect/prefect.db` (mounted from the container). Survives restarts. Fine for < ~50 concurrent flow runs.
+- **Future Postgres**: when we outgrow SQLite, uncomment the `PREFECT_API_DATABASE_CONNECTION_URL` line in `docker-compose.prefect.yml` and point it at the existing `sibyl-db-1` container (create a dedicated `prefect` database). No flow-code changes needed.
+
+### Caveats
+
+- **Keep systemd for critical-path jobs** (Festina run/execute/backfill, put-write, funding-harvest, DX paper, copy-trader). Prefect adds a Python scheduler process plus a SQLite file — neither has the uptime track record of systemd on this box.
+- **No worker pool yet**: the current scaffolding assumes flows run in whatever process executes them (dev-box or CI). When we're ready to move workload off the dev machine, add a `prefect worker start -p default` unit and register the flows against that pool.
+- **No agent/notification wiring**: Prefect's notification system is unconfigured — alerts still flow through the existing `WebhookNotifier` / Uptime Kuma stack. Revisit once we have > 1 week of clean Prefect runs.
+- **Port 4200 is bound to 127.0.0.1** per the repo-wide rule. Expose via Cloudflare Tunnel or Tailscale if remote access is needed; never open the port directly.
+- **Prefect version**: the `orchestration` extra pins `prefect>=2.20` (the 2.x API surface). The compose file uses `prefecthq/prefect:3-latest` because 3.x is fully backwards-compatible with 2.x flow decorators (`@flow`, `@task`) and `PREFECT_API_URL`. Pin down to `prefecthq/prefect:2-latest` if you want strict 2.x runtime parity.
