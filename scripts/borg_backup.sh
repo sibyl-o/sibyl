@@ -63,10 +63,13 @@ BORG_REPO="${BORG_REPO:-/home/sibyl/backups/borg-repo}"
 BACKUP_SIZE_WARN_GB="${BACKUP_SIZE_WARN_GB:-45}"
 export BORG_REPO
 
-# Required only when actually executing borg.
+# BORG_PASSPHRASE is required for encrypted repos. For `--encryption=none`
+# repos (operator choice), set BORG_UNENCRYPTED=1 in /etc/sibyl/borg.env to
+# skip the passphrase requirement. Borg itself will error if the repo is
+# actually encrypted and we forgot to set a passphrase.
 if [ "$DRY_RUN" -eq 0 ]; then
-    if [ -z "${BORG_PASSPHRASE:-}" ]; then
-        abort "BORG_PASSPHRASE not set (load /etc/sibyl/borg.env)" 4
+    if [ -z "${BORG_PASSPHRASE:-}" ] && [ "${BORG_UNENCRYPTED:-0}" != "1" ]; then
+        abort "BORG_PASSPHRASE not set (load /etc/sibyl/borg.env) or set BORG_UNENCRYPTED=1" 4
     fi
     export BORG_PASSPHRASE
 fi
