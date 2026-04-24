@@ -33,13 +33,18 @@ services:
     # `mlflow server` needs psycopg2 in the image — ghcr.io/mlflow/mlflow
     # ships it. The `--serve-artifacts` flag proxies artifact I/O through
     # the tracking server so clients don't need filesystem access.
-    command: >
-      mlflow server
-      --host 0.0.0.0
-      --port 5000
-      --backend-store-uri ${MLFLOW_BACKEND_STORE_URI}
-      --default-artifact-root file:/mlflow-artifacts
-      --serve-artifacts
+    # NB: `$$` escapes the `$` from docker compose interpolation so the
+    # var is expanded *inside* the container by sh, not against the host
+    # env (which doesn't have MLFLOW_BACKEND_STORE_URI set).
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        exec mlflow server
+        --host 0.0.0.0
+        --port 5000
+        --backend-store-uri "$$MLFLOW_BACKEND_STORE_URI"
+        --default-artifact-root file:/mlflow-artifacts
+        --serve-artifacts
     ports:
       - "127.0.0.1:5000:5000"
     volumes:
