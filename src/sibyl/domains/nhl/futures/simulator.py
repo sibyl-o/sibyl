@@ -18,8 +18,8 @@ from __future__ import annotations
 import logging
 import random
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Iterable
 
 from ..ratings import NHLEloRatings
 
@@ -102,13 +102,10 @@ def _series_win_probability(
     """
     # Compute per-game P(higher_seed wins). Average per-game HFA: (4-3)/7 = 1/7
     # of full HFA goes to the higher seed.
-    p_neutral = ratings.win_probability(
-        higher_seed, lower_seed, home=True, neutral=True
-    )
+    p_neutral = ratings.win_probability(higher_seed, lower_seed, home=True, neutral=True)
     # Add small structural bias to neutral probability for "extra home game"
     diff_with_bias = (
-        ratings.get_rating(higher_seed) + SERIES_HFA / 7
-        - ratings.get_rating(lower_seed)
+        ratings.get_rating(higher_seed) + SERIES_HFA / 7 - ratings.get_rating(lower_seed)
     )
     p_game = 1.0 / (1.0 + 10.0 ** (-diff_with_bias / 400.0))
     # Best-of-seven: P(>=4 wins in 7 games) = sum_{k=4..7} C(k-1,3) p^4 (1-p)^(k-4) for the
@@ -229,7 +226,7 @@ class PlayoffSimulator:
         central: Iterable[str],
         pacific: Iterable[str],
         **kwargs,
-    ) -> "PlayoffSimulator":
+    ) -> PlayoffSimulator:
         """Convenience constructor from four 4-tuples in seed order."""
         atl = tuple(atlantic)
         met = tuple(metropolitan)
@@ -237,9 +234,7 @@ class PlayoffSimulator:
         pac = tuple(pacific)
         for label, seeds in (("ATL", atl), ("MET", met), ("CEN", cen), ("PAC", pac)):
             if len(seeds) != 4:
-                raise ValueError(
-                    f"Division {label} needs exactly 4 seeds, got {len(seeds)}"
-                )
+                raise ValueError(f"Division {label} needs exactly 4 seeds, got {len(seeds)}")
         bracket = PlayoffBracket(
             east_atlantic=atl,
             east_metropolitan=met,

@@ -154,9 +154,7 @@ def create_settlement_subscribers(
         )
 
         reg = registry or DomainRegistry()
-        plugin_map = {
-            d: reg._plugins[d] for d in domain_names if d in reg._plugins
-        }
+        plugin_map = {d: reg._plugins[d] for d in domain_names if d in reg._plugins}
         if plugin_map:
             cal_sub = PersistentCalibrationSubscriber(plugin_by_domain=plugin_map)
             bus.subscribe(cal_sub)
@@ -1161,9 +1159,7 @@ def _auto_generate_contracts(
             # NHLFuturesModel (Elo + 16-team MC) rather than the prior 0.5
             # uniform fallback. During playoffs the futures markets are the
             # most liquid + edge-rich NHL contracts on Kalshi.
-            nhl_contracts = generate_nhl_contracts_sync(
-                _scan_client, include_futures=True
-            )
+            nhl_contracts = generate_nhl_contracts_sync(_scan_client, include_futures=True)
             if nhl_contracts:
                 contract_ids = contract_ids + nhl_contracts
                 logger.info(

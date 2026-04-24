@@ -365,6 +365,7 @@ class WebhookNotifier:
             # file is owner-only on first write. chmod existing file too in
             # case umask was permissive when the file was first created.
             import os as _os
+
             fd = _os.open(
                 str(path),
                 _os.O_WRONLY | _os.O_CREAT | _os.O_APPEND,

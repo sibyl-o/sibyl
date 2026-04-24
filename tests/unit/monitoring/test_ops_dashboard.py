@@ -1227,9 +1227,7 @@ class TestBearerAuth:
 class TestReadFestina:
     """ADR-002 dashboard widget: latest run + staleness + override rate."""
 
-    def test_repo_read_failure_degrades_to_enabled_false(
-        self, reader: DashboardDataReader
-    ):
+    def test_repo_read_failure_degrades_to_enabled_false(self, reader: DashboardDataReader):
         bad_repo = MagicMock()
         bad_repo.get_latest.side_effect = RuntimeError("pg down")
         with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=bad_repo):
@@ -1237,9 +1235,7 @@ class TestReadFestina:
         assert out["enabled"] is False
         assert "pg down" in out["message"]
 
-    def test_no_runs_returns_stale_with_null_override_rate(
-        self, reader: DashboardDataReader
-    ):
+    def test_no_runs_returns_stale_with_null_override_rate(self, reader: DashboardDataReader):
         repo = MagicMock()
         repo.get_latest.return_value = None
         with patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=repo):
@@ -1287,9 +1283,7 @@ class TestReadFestina:
             age=timedelta(days=2),
         )
         with (
-            patch(
-                "sibyl.trading.festina.repo.FestinaRunRepository", return_value=repo
-            ),
+            patch("sibyl.trading.festina.repo.FestinaRunRepository", return_value=repo),
             patch(
                 "sibyl.supervisor.festina_check.FestinaStalenessCheck",
                 return_value=probe,

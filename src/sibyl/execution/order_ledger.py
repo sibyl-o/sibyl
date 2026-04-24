@@ -50,6 +50,7 @@ class OrderLedger:
     def close(self) -> None:
         """Release the long-lived append fd. Idempotent."""
         import os as _os
+
         with self._lock:
             if self._fd is not None and self._fd >= 0:
                 try:

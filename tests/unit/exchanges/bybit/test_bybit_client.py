@@ -9,8 +9,8 @@ exactly like the Alpaca client tests.
 
 from __future__ import annotations
 
-import hmac
 import hashlib
+import hmac
 import json
 
 import httpx
@@ -24,8 +24,8 @@ from sibyl.exchanges.bybit.schemas import (
     BybitTicker,
 )
 
-
 # ───────────────────────── fixtures ─────────────────────────────
+
 
 def _auth(testnet: bool = True) -> BybitAuth:
     return BybitAuth(
@@ -66,6 +66,7 @@ def _make_client_with_transport(handler):
 
 # ───────────────────────── auth tests ────────────────────────────
 
+
 class TestBybitAuth:
     def test_sign_headers_shape(self):
         auth = _auth()
@@ -76,9 +77,7 @@ class TestBybitAuth:
         assert headers["X-BAPI-SIGN-TYPE"] == "2"
         # Sign is hex(HMAC-SHA256(secret, timestamp+key+recv+payload))
         pre = "1000test-key5000foo=bar"
-        expected = hmac.new(
-            b"test-secret", pre.encode(), hashlib.sha256
-        ).hexdigest()
+        expected = hmac.new(b"test-secret", pre.encode(), hashlib.sha256).hexdigest()
         assert headers["X-BAPI-SIGN"] == expected
 
     def test_base_url_switches_by_testnet(self):
@@ -93,48 +92,56 @@ class TestBybitAuth:
 
 # ───────────────────────── schema tests ──────────────────────────
 
+
 class TestSchemas:
     def test_ticker_parses_bybit_v5_shape(self):
-        t = BybitTicker.from_api({
-            "symbol": "BTCUSDT",
-            "lastPrice": "72345.50",
-            "markPrice": "72340.00",
-            "indexPrice": "72342.10",
-            "bid1Price": "72344.00",
-            "ask1Price": "72346.00",
-            "fundingRate": "0.0001",
-            "nextFundingTime": "1735689600000",
-        })
+        t = BybitTicker.from_api(
+            {
+                "symbol": "BTCUSDT",
+                "lastPrice": "72345.50",
+                "markPrice": "72340.00",
+                "indexPrice": "72342.10",
+                "bid1Price": "72344.00",
+                "ask1Price": "72346.00",
+                "fundingRate": "0.0001",
+                "nextFundingTime": "1735689600000",
+            }
+        )
         assert t.symbol == "BTCUSDT"
         assert t.funding_rate == pytest.approx(0.0001)
         assert t.next_funding_time_ms == 1735689600000
 
     def test_position_parses(self):
-        p = BybitPosition.from_api({
-            "symbol": "ETHUSDT",
-            "side": "Sell",
-            "size": "1.5",
-            "avgPrice": "3400.0",
-            "unrealisedPnl": "12.34",
-            "positionValue": "5100.0",
-            "leverage": "1.0",
-        })
+        p = BybitPosition.from_api(
+            {
+                "symbol": "ETHUSDT",
+                "side": "Sell",
+                "size": "1.5",
+                "avgPrice": "3400.0",
+                "unrealisedPnl": "12.34",
+                "positionValue": "5100.0",
+                "leverage": "1.0",
+            }
+        )
         assert p.side == "Sell"
         assert p.size == pytest.approx(1.5)
 
     def test_instrument_info_parses(self):
-        i = BybitInstrumentInfo.from_api({
-            "symbol": "BTCUSDT",
-            "status": "Trading",
-            "lotSizeFilter": {"minOrderQty": "0.001", "maxOrderQty": "100", "qtyStep": "0.001"},
-            "priceFilter": {"tickSize": "0.1"},
-        })
+        i = BybitInstrumentInfo.from_api(
+            {
+                "symbol": "BTCUSDT",
+                "status": "Trading",
+                "lotSizeFilter": {"minOrderQty": "0.001", "maxOrderQty": "100", "qtyStep": "0.001"},
+                "priceFilter": {"tickSize": "0.1"},
+            }
+        )
         assert i.min_order_qty == pytest.approx(0.001)
         assert i.qty_step == pytest.approx(0.001)
         assert i.price_tick == pytest.approx(0.1)
 
 
 # ───────────────────────── client tests ──────────────────────────
+
 
 class TestBybitClient:
     @pytest.mark.asyncio
@@ -152,19 +159,26 @@ class TestBybitClient:
             # httpx puts ?symbol=... into kwargs["params"] not the URL string
             params = kwargs.get("params") or {}
             assert params.get("symbol") == "BTCUSDT"
-            return _mock_response(body={
-                "retCode": 0, "retMsg": "OK",
-                "result": {"list": [{
-                    "symbol": "BTCUSDT",
-                    "lastPrice": "100000.0",
-                    "markPrice": "100001.0",
-                    "indexPrice": "100000.5",
-                    "bid1Price": "99999.0",
-                    "ask1Price": "100002.0",
-                    "fundingRate": "0.0003",
-                    "nextFundingTime": "1735689600000",
-                }]},
-            })
+            return _mock_response(
+                body={
+                    "retCode": 0,
+                    "retMsg": "OK",
+                    "result": {
+                        "list": [
+                            {
+                                "symbol": "BTCUSDT",
+                                "lastPrice": "100000.0",
+                                "markPrice": "100001.0",
+                                "indexPrice": "100000.5",
+                                "bid1Price": "99999.0",
+                                "ask1Price": "100002.0",
+                                "fundingRate": "0.0003",
+                                "nextFundingTime": "1735689600000",
+                            }
+                        ]
+                    },
+                }
+            )
 
         monkeypatch.setattr("httpx.AsyncClient.get", fake_get)
         client = BybitClient(auth=_auth(), max_retries=1)
@@ -176,13 +190,18 @@ class TestBybitClient:
     @pytest.mark.asyncio
     async def test_get_funding_history_returns_list(self, monkeypatch):
         async def fake_get(self, url, **kwargs):
-            return _mock_response(body={
-                "retCode": 0, "retMsg": "OK",
-                "result": {"list": [
-                    {"fundingRate": "0.0001", "fundingRateTimestamp": "1735689600000"},
-                    {"fundingRate": "0.0002", "fundingRateTimestamp": "1735660800000"},
-                ]},
-            })
+            return _mock_response(
+                body={
+                    "retCode": 0,
+                    "retMsg": "OK",
+                    "result": {
+                        "list": [
+                            {"fundingRate": "0.0001", "fundingRateTimestamp": "1735689600000"},
+                            {"fundingRate": "0.0002", "fundingRateTimestamp": "1735660800000"},
+                        ]
+                    },
+                }
+            )
 
         monkeypatch.setattr("httpx.AsyncClient.get", fake_get)
         client = BybitClient(auth=_auth(), max_retries=1)
@@ -194,9 +213,7 @@ class TestBybitClient:
     async def test_place_order_limit_requires_price(self):
         client = BybitClient(auth=_auth(), max_retries=1)
         with pytest.raises(ValueError, match="Limit orders require price"):
-            await client.place_order(
-                symbol="BTCUSDT", side="Sell", qty=0.1, order_type="Limit"
-            )
+            await client.place_order(symbol="BTCUSDT", side="Sell", qty=0.1, order_type="Limit")
 
     @pytest.mark.asyncio
     async def test_cancel_order_requires_id(self):
@@ -211,15 +228,20 @@ class TestBybitClient:
         async def fake_post(self, url, **kwargs):
             captured["url"] = url
             captured["content"] = kwargs.get("content")
-            return _mock_response(body={
-                "retCode": 0, "retMsg": "OK",
-                "result": {"orderId": "bybit-1", "orderLinkId": "test-client-1"},
-            })
+            return _mock_response(
+                body={
+                    "retCode": 0,
+                    "retMsg": "OK",
+                    "result": {"orderId": "bybit-1", "orderLinkId": "test-client-1"},
+                }
+            )
 
         monkeypatch.setattr("httpx.AsyncClient.post", fake_post)
         client = BybitClient(auth=_auth(), max_retries=1)
         resp = await client.place_order(
-            symbol="BTCUSDT", side="Sell", qty=0.1,
+            symbol="BTCUSDT",
+            side="Sell",
+            qty=0.1,
             client_order_id="test-client-1",
         )
         assert resp.order_id == "bybit-1"

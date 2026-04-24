@@ -126,12 +126,18 @@ class TestPublishIntegration:
         calls = []
 
         def fake_urlopen(req, timeout=10):
-            import urllib.request
+
             calls.append({"url": req.full_url, "data": req.data})
+
             class _R:
                 status = 200
-                def __enter__(self): return self
-                def __exit__(self, *a): return False
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
             return _R()
 
         monkeypatch.setenv("SLACK_WEBHOOK_URL", "https://hooks.slack.com/services/T/B/xxx")

@@ -104,17 +104,11 @@ class FestinaRiskGateConfig:
 
     def __post_init__(self) -> None:
         if self.max_orders_per_run <= 0:
-            raise ValueError(
-                f"max_orders_per_run must be positive, got {self.max_orders_per_run}"
-            )
+            raise ValueError(f"max_orders_per_run must be positive, got {self.max_orders_per_run}")
         if not 0 < self.halt_threshold_pct <= 1.0:
-            raise ValueError(
-                f"halt_threshold_pct must be in (0, 1], got {self.halt_threshold_pct}"
-            )
+            raise ValueError(f"halt_threshold_pct must be in (0, 1], got {self.halt_threshold_pct}")
         if self.slippage_buffer < 0:
-            raise ValueError(
-                f"slippage_buffer must be >= 0, got {self.slippage_buffer}"
-            )
+            raise ValueError(f"slippage_buffer must be >= 0, got {self.slippage_buffer}")
 
 
 class FestinaRiskGate:
@@ -177,14 +171,12 @@ class FestinaRiskGate:
         # Use the cents fields where available — slippage_buffer is a
         # float fraction so we still go through float for that one mul.
         if plan.total_buy_cents > 0:
-            required_cents = round(
-                plan.total_buy_cents * (1.0 + self.config.slippage_buffer)
-            )
+            required_cents = round(plan.total_buy_cents * (1.0 + self.config.slippage_buffer))
             if account.buying_power_cents < required_cents:
                 reasons.append(
-                    f"cash_floor: buys total ${plan.total_buy_cents/100:,.0f} + "
-                    f"{self.config.slippage_buffer:.0%} slippage = ${required_cents/100:,.0f}, "
-                    f"but buying power is ${account.buying_power_cents/100:,.0f}. "
+                    f"cash_floor: buys total ${plan.total_buy_cents / 100:,.0f} + "
+                    f"{self.config.slippage_buffer:.0%} slippage = ${required_cents / 100:,.0f}, "
+                    f"but buying power is ${account.buying_power_cents / 100:,.0f}. "
                     f"Reduce position sizing or deposit funds."
                 )
 

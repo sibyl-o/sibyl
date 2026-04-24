@@ -9,7 +9,6 @@ from rich.table import Table
 from sibyl.monitoring.strategy_kill_switch import (
     check_all,
     clear_halt,
-    compute_window_dd,
     is_halted,
 )
 

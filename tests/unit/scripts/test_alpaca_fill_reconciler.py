@@ -157,17 +157,26 @@ async def test_rerun_after_fill_is_noop(reconciler_module, tmp_path: Path):
 
     filled_response = _FakeAlpacaResponse(
         200,
-        {"id": "11111111-2222-3333-4444-555555555555", "status": "filled", "filled_avg_price": "10.0", "filled_qty": "1"},
+        {
+            "id": "11111111-2222-3333-4444-555555555555",
+            "status": "filled",
+            "filled_avg_price": "10.0",
+            "filled_qty": "1",
+        },
     )
 
     # First run — records the fill.
-    fake_client_1 = _FakeAsyncClient({"/v2/orders/11111111-2222-3333-4444-555555555555": filled_response})
+    fake_client_1 = _FakeAsyncClient(
+        {"/v2/orders/11111111-2222-3333-4444-555555555555": filled_response}
+    )
     with patch("httpx.AsyncClient", return_value=fake_client_1):
         await reconciler_module._reconcile(ledger)
     lines_after_first = ledger.read_text().splitlines()
 
     # Second run — order is already resolved, no new lines.
-    fake_client_2 = _FakeAsyncClient({"/v2/orders/11111111-2222-3333-4444-555555555555": filled_response})
+    fake_client_2 = _FakeAsyncClient(
+        {"/v2/orders/11111111-2222-3333-4444-555555555555": filled_response}
+    )
     with patch("httpx.AsyncClient", return_value=fake_client_2):
         rollup2 = await reconciler_module._reconcile(ledger)
 

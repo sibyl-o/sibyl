@@ -2908,6 +2908,7 @@ crypto-ml = [
 ]
 dashboard = [
     { name = "fastapi", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "prometheus-client", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
     { name = "uvicorn", extra = ["standard"], marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
 ]
 db = [
@@ -3011,6 +3012,7 @@ requires-dist = [
     { name = "orjson", specifier = ">=3.9" },
     { name = "pandas", marker = "extra == 'nfl'", specifier = ">=2.0" },
     { name = "prefect", marker = "extra == 'prefect'", specifier = ">=3.0" },
+    { name = "prometheus-client", marker = "extra == 'dashboard'", specifier = ">=0.20" },
     { name = "protobuf", marker = "extra == 'serving'", specifier = ">=4.25" },
     { name = "psycopg2-binary", marker = "extra == 'nfl'", specifier = ">=2.9" },
     { name = "publicdotcom-py", marker = "extra == 'public'", specifier = "~=0.1.10" },

@@ -44,9 +44,9 @@ logger = logging.getLogger(__name__)
 
 # Per-strategy DD trip thresholds. Starting point; operator tunes live.
 DEFAULT_TRIP_THRESHOLDS = {
-    "put_write": 0.12,       # 12% — consistent with PutWriteConfig.max_drawdown_pct
-    "funding_harvest": 0.05, # 5%  — funding arb should be low-DD by construction
-    "festina": 0.15,         # 15% — equity sleeve higher tolerance
+    "put_write": 0.12,  # 12% — consistent with PutWriteConfig.max_drawdown_pct
+    "funding_harvest": 0.05,  # 5%  — funding arb should be low-DD by construction
+    "festina": 0.15,  # 15% — equity sleeve higher tolerance
 }
 
 DEFAULT_WINDOW_DAYS = 30
@@ -129,9 +129,7 @@ def compute_window_dd(
         if rec.strategy != strategy or rec.status != "filled":
             continue
         try:
-            ts = datetime.strptime(
-                rec.updated_at, "%Y-%m-%dT%H:%M:%S.%fZ"
-            ).replace(tzinfo=UTC)
+            ts = datetime.strptime(rec.updated_at, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=UTC)
         except (ValueError, TypeError):
             continue
         if ts < cutoff:
@@ -164,7 +162,9 @@ def check_all(
     out: list[KillSwitchStatus] = []
     for strategy, threshold in thr.items():
         dd, n = compute_window_dd(
-            strategy, queue=queue, window_days=window_days,
+            strategy,
+            queue=queue,
+            window_days=window_days,
             bankroll_usd=bankroll_usd,
         )
         tripped = dd > threshold and n > 0
@@ -177,7 +177,7 @@ def check_all(
             n_trades_in_window=n,
         )
         if tripped and not already_halted:
-            reason = f"dd={dd*100:.1f}% > {threshold*100:.0f}% over {window_days}d ({n} trades)"
+            reason = f"dd={dd * 100:.1f}% > {threshold * 100:.0f}% over {window_days}d ({n} trades)"
             halt_file(strategy, reason)
             status.reason = reason
             _post_slack_alert(strategy, reason)
@@ -203,7 +203,9 @@ def _post_slack_alert(strategy: str, reason: str) -> None:
         )
         body = json.dumps({"text": msg}).encode()
         req = urllib.request.Request(
-            url, data=body, headers={"Content-Type": "application/json"},
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
         )
         urllib.request.urlopen(req, timeout=10).read()
     except Exception as exc:  # noqa: BLE001

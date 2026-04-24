@@ -698,12 +698,27 @@ class TestGetMarketData:
         """Phase H: batch endpoint issues ONE request per chunk, not N."""
         client, transport = _make_client()
         # Multi-symbol response shape from /v2/stocks/quotes/latest
-        transport._default = _mock_response(200, {
-            "quotes": {
-                "AAPL": {"bp": 150.25, "ap": 150.50, "bs": 100, "as": 200, "t": "2026-04-23T20:00:00Z"},
-                "MSFT": {"bp": 425.10, "ap": 425.30, "bs": 50, "as": 80, "t": "2026-04-23T20:00:00Z"},
-            }
-        })
+        transport._default = _mock_response(
+            200,
+            {
+                "quotes": {
+                    "AAPL": {
+                        "bp": 150.25,
+                        "ap": 150.50,
+                        "bs": 100,
+                        "as": 200,
+                        "t": "2026-04-23T20:00:00Z",
+                    },
+                    "MSFT": {
+                        "bp": 425.10,
+                        "ap": 425.30,
+                        "bs": 50,
+                        "as": 80,
+                        "t": "2026-04-23T20:00:00Z",
+                    },
+                }
+            },
+        )
 
         out = await client.get_batch_quotes(["AAPL", "MSFT"])
 
@@ -715,8 +730,9 @@ class TestGetMarketData:
         data_api_calls = [r for r in transport.requests if "/v2/stocks/quotes/latest" in str(r.url)]
         assert len(data_api_calls) == 1
         # The batch endpoint was hit with ?symbols=AAPL,MSFT.
-        assert "symbols=AAPL%2CMSFT" in str(data_api_calls[0].url) or \
-               "symbols=AAPL,MSFT" in str(data_api_calls[0].url)
+        assert "symbols=AAPL%2CMSFT" in str(data_api_calls[0].url) or "symbols=AAPL,MSFT" in str(
+            data_api_calls[0].url
+        )
 
     async def test_get_batch_quotes_empty_returns_empty(self):
         client, _ = _make_client()

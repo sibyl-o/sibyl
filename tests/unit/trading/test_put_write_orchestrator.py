@@ -9,7 +9,6 @@ import pytest
 
 from sibyl.monitoring.recommendations import RecommendationQueue
 from sibyl.trading.put_write_orchestrator import (
-    Decision,
     PutWriteConfig,
     RegimeInput,
     _vix_regime,
@@ -19,7 +18,6 @@ from sibyl.trading.put_write_orchestrator import (
     select_contracts,
     target_expiry,
 )
-
 
 MON_2026_04_27 = datetime(2026, 4, 27, 14, 0, tzinfo=UTC)  # Monday
 
@@ -44,7 +42,9 @@ class TestDecide:
     def test_sell_put_in_normal_regime(self):
         cfg = PutWriteConfig()
         inp = RegimeInput(
-            vix=18.5, vvix_trend_up_days=1, realized_drawdown_pct=0.02,
+            vix=18.5,
+            vvix_trend_up_days=1,
+            realized_drawdown_pct=0.02,
             as_of=MON_2026_04_27,
         )
         d = decide(cfg, inp)
@@ -57,7 +57,9 @@ class TestDecide:
     def test_tail_hedge_when_vix_low(self):
         cfg = PutWriteConfig()
         inp = RegimeInput(
-            vix=13.5, vvix_trend_up_days=0, realized_drawdown_pct=0.0,
+            vix=13.5,
+            vvix_trend_up_days=0,
+            realized_drawdown_pct=0.0,
             as_of=MON_2026_04_27,
         )
         d = decide(cfg, inp)
@@ -65,13 +67,17 @@ class TestDecide:
         assert d.add_tail_hedge is True
 
     def test_stand_down_vix_too_high(self):
-        inp = RegimeInput(vix=35.0, vvix_trend_up_days=0, realized_drawdown_pct=0.0, as_of=MON_2026_04_27)
+        inp = RegimeInput(
+            vix=35.0, vvix_trend_up_days=0, realized_drawdown_pct=0.0, as_of=MON_2026_04_27
+        )
         d = decide(PutWriteConfig(), inp)
         assert not d.sell_put
         assert "vix_above_max" in d.reason
 
     def test_stand_down_vvix_rising(self):
-        inp = RegimeInput(vix=16.0, vvix_trend_up_days=3, realized_drawdown_pct=0.0, as_of=MON_2026_04_27)
+        inp = RegimeInput(
+            vix=16.0, vvix_trend_up_days=3, realized_drawdown_pct=0.0, as_of=MON_2026_04_27
+        )
         d = decide(PutWriteConfig(), inp)
         assert not d.sell_put
         assert "vvix_rising" in d.reason
@@ -84,7 +90,9 @@ class TestDecide:
         assert d.reason == "not_monday_entry_window"
 
     def test_drawdown_kill_priority(self):
-        inp = RegimeInput(vix=14.0, vvix_trend_up_days=0, realized_drawdown_pct=0.15, as_of=MON_2026_04_27)
+        inp = RegimeInput(
+            vix=14.0, vvix_trend_up_days=0, realized_drawdown_pct=0.15, as_of=MON_2026_04_27
+        )
         d = decide(PutWriteConfig(), inp)
         assert not d.sell_put
         assert d.reason.startswith("kill_switch:drawdown")
@@ -98,18 +106,25 @@ class TestExpiryAndSelection:
         assert exp.isoformat() == "2026-05-15"
 
     def test_select_contracts_picks_closest_to_target_delta(self):
-        chain = _chain("2026-05-15", [
-            (540.0, -0.05),
-            (530.0, -0.10),
-            (520.0, -0.18),
-        ])
-        short_put, _ = select_contracts(chain, target_delta=0.10, expiry=__import__("datetime").date(2026, 5, 15))
+        chain = _chain(
+            "2026-05-15",
+            [
+                (540.0, -0.05),
+                (530.0, -0.10),
+                (520.0, -0.18),
+            ],
+        )
+        short_put, _ = select_contracts(
+            chain, target_delta=0.10, expiry=__import__("datetime").date(2026, 5, 15)
+        )
         assert short_put is not None
         assert short_put["strike"] == 530.0
 
     def test_select_contracts_skips_wrong_expiry(self):
         chain = _chain("2026-06-19", [(530.0, -0.10)])
-        short_put, _ = select_contracts(chain, target_delta=0.10, expiry=__import__("datetime").date(2026, 5, 15))
+        short_put, _ = select_contracts(
+            chain, target_delta=0.10, expiry=__import__("datetime").date(2026, 5, 15)
+        )
         assert short_put is None
 
     def test_contracts_to_sell_capped_by_bankroll(self):
@@ -136,15 +151,20 @@ class TestVixRegimeHelper:
 async def test_run_once_emits_rec_on_normal_monday(tmp_path: Path, monkeypatch):
     cfg = PutWriteConfig()
     reg = RegimeInput(
-        vix=16.0, vvix_trend_up_days=1, realized_drawdown_pct=0.02,
+        vix=16.0,
+        vvix_trend_up_days=1,
+        realized_drawdown_pct=0.02,
         as_of=MON_2026_04_27,
     )
     chain = _chain("2026-05-15", [(530.0, -0.10), (540.0, -0.05)])
     q = RecommendationQueue(queue_dir=tmp_path / "recs")
 
     report = await run_once(
-        config=cfg, bankroll_usd=100_000,
-        regime=reg, chain=chain, queue=q,
+        config=cfg,
+        bankroll_usd=100_000,
+        regime=reg,
+        chain=chain,
+        queue=q,
     )
     assert report["decision"] == "sell_put"
     assert report["recommendations_emitted"] == 1
@@ -161,7 +181,9 @@ async def test_run_once_emits_rec_on_normal_monday(tmp_path: Path, monkeypatch):
 async def test_run_once_no_trade_on_bad_regime(tmp_path: Path):
     cfg = PutWriteConfig()
     reg = RegimeInput(
-        vix=35.0, vvix_trend_up_days=0, realized_drawdown_pct=0.0,
+        vix=35.0,
+        vvix_trend_up_days=0,
+        realized_drawdown_pct=0.0,
         as_of=MON_2026_04_27,
     )
     q = RecommendationQueue(queue_dir=tmp_path / "recs")
@@ -174,7 +196,9 @@ async def test_run_once_no_trade_on_bad_regime(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_run_once_no_suitable_put(tmp_path: Path):
     cfg = PutWriteConfig()
-    reg = RegimeInput(vix=16.0, vvix_trend_up_days=0, realized_drawdown_pct=0.0, as_of=MON_2026_04_27)
+    reg = RegimeInput(
+        vix=16.0, vvix_trend_up_days=0, realized_drawdown_pct=0.0, as_of=MON_2026_04_27
+    )
     # Chain empty for this expiry.
     q = RecommendationQueue(queue_dir=tmp_path / "recs")
     report = await run_once(config=cfg, regime=reg, chain=[], queue=q)
@@ -186,12 +210,18 @@ async def test_run_once_no_suitable_put(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_dry_run_mode(tmp_path: Path):
     cfg = PutWriteConfig()
-    reg = RegimeInput(vix=16.0, vvix_trend_up_days=1, realized_drawdown_pct=0.02, as_of=MON_2026_04_27)
+    reg = RegimeInput(
+        vix=16.0, vvix_trend_up_days=1, realized_drawdown_pct=0.02, as_of=MON_2026_04_27
+    )
     chain = _chain("2026-05-15", [(530.0, -0.10)])
     q = RecommendationQueue(queue_dir=tmp_path / "recs")
     report = await run_once(
-        config=cfg, bankroll_usd=100_000, regime=reg, chain=chain,
-        queue=q, dry_run=True,
+        config=cfg,
+        bankroll_usd=100_000,
+        regime=reg,
+        chain=chain,
+        queue=q,
+        dry_run=True,
     )
     # Gate passed, contract chosen, but no rec emitted.
     assert report["recommendations_emitted"] == 0

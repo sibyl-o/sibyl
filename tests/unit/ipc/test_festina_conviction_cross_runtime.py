@@ -19,7 +19,9 @@ from sibyl.ipc.message import (
     FestinaConvictionQueue,
 )
 
-_OCAML_BIN = Path(__file__).resolve().parents[3] / "ocaml" / "_build" / "default" / "bin" / "main.exe"
+_OCAML_BIN = (
+    Path(__file__).resolve().parents[3] / "ocaml" / "_build" / "default" / "bin" / "main.exe"
+)
 
 
 @pytest.mark.skipif(

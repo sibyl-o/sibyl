@@ -105,9 +105,7 @@ class TestInvertedIC:
 class TestCohortSize:
     def test_single_ticker_run_has_none_ic(self):
         runs = [_run(1, T0, {"AAPL": _score(0.5)})]
-        store = _FakeStore(
-            {"AAPL": _path(T0, 91, 0.10), "SPY": _flat(T0, 91, 400.0)}
-        )
+        store = _FakeStore({"AAPL": _path(T0, 91, 0.10), "SPY": _flat(T0, 91, 400.0)})
         rows = list(composite_rank_ic(runs, store, horizon_days=90))
         assert len(rows) == 1
         assert rows[0].n_tickers == 1
@@ -139,9 +137,7 @@ class TestRunsWithoutScores:
 
 class TestStringRunAt:
     def test_string_run_at_parsed(self):
-        runs = [
-            _run(1, T0.isoformat(), {"AAPL": _score(0.5), "MSFT": _score(0.3)})
-        ]
+        runs = [_run(1, T0.isoformat(), {"AAPL": _score(0.5), "MSFT": _score(0.3)})]
         store = _FakeStore(
             {
                 "AAPL": _path(T0, 91, 0.10),

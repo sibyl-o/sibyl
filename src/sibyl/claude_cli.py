@@ -127,9 +127,7 @@ class ClaudeCliClient:
             content = m.get("content", "")
             if isinstance(content, list):
                 # Anthropic multi-modal content blocks — flatten text parts.
-                content = "\n".join(
-                    b.get("text", "") for b in content if b.get("type") == "text"
-                )
+                content = "\n".join(b.get("text", "") for b in content if b.get("type") == "text")
             parts.append(f"# {role}\n{content}")
         return "\n\n".join(parts)
 
@@ -179,13 +177,9 @@ class ClaudeCliClient:
                 timeout=self._timeout,
             )
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(
-                f"claude CLI timed out after {self._timeout}s"
-            ) from exc
+            raise RuntimeError(f"claude CLI timed out after {self._timeout}s") from exc
         if proc.returncode != 0:
-            raise RuntimeError(
-                f"claude CLI exited {proc.returncode}: {proc.stderr[:500]}"
-            )
+            raise RuntimeError(f"claude CLI exited {proc.returncode}: {proc.stderr[:500]}")
 
         stdout = proc.stdout.strip()
         text = stdout

@@ -52,9 +52,7 @@ class TestBasicAllocation:
             "GOOG": _score("GOOG", 0.4),
             "XOM": _score("XOM", 0.2),
         }
-        allocator = ConvictionAllocator(
-            AllocatorConfig(max_position=0.4, gross_exposure=1.0)
-        )
+        allocator = ConvictionAllocator(AllocatorConfig(max_position=0.4, gross_exposure=1.0))
         result = allocator.allocate(scores)
         assert sum(result.weights.values()) == pytest.approx(1.0, abs=1e-3)
         # Top two saturate at the cap.
@@ -84,9 +82,7 @@ class TestExclusions:
             "MSFT": _score("MSFT", 0.3),  # below threshold
             "GOOG": _score("GOOG", 0.5),
         }
-        allocator = ConvictionAllocator(
-            AllocatorConfig(max_position=0.5, min_conviction=0.4)
-        )
+        allocator = ConvictionAllocator(AllocatorConfig(max_position=0.5, min_conviction=0.4))
         result = allocator.allocate(scores)
         assert "MSFT" in result.excluded
         assert result.excluded["MSFT"] == "below_min_conviction"
@@ -199,9 +195,7 @@ class TestEmptyOrInfeasible:
         # Downstream auto-executors that gate on solver_status would
         # have spuriously aborted under the old equality formulation.
         scores = {f"T{i}": _score(f"T{i}", 0.5) for i in range(4)}
-        allocator = ConvictionAllocator(
-            AllocatorConfig(max_position=0.10, gross_exposure=1.0)
-        )
+        allocator = ConvictionAllocator(AllocatorConfig(max_position=0.10, gross_exposure=1.0))
         result = allocator.allocate(scores)
         # Total can't exceed 0.40 (4 names × 10%).
         assert sum(result.weights.values()) <= 0.40 + 1e-3
@@ -254,9 +248,7 @@ class TestRoundedToZero:
         # those to surface as "rounded_to_zero" rather than appearing as
         # garbage 1e-9 entries.
         scores = {f"T{i}": _score(f"T{i}", 0.5 + i * 1e-4) for i in range(5)}
-        allocator = ConvictionAllocator(
-            AllocatorConfig(max_position=0.4, gross_exposure=1.0)
-        )
+        allocator = ConvictionAllocator(AllocatorConfig(max_position=0.4, gross_exposure=1.0))
         result = allocator.allocate(scores)
         # Anything in result.weights must be ≥ 1e-6 (the dropping threshold).
         assert all(w >= 1e-6 for w in result.weights.values())

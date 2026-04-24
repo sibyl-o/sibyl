@@ -29,9 +29,7 @@ def _make_store_and_model(tickers: list[str], feature_names: list[str]):
     prices_df = pd.DataFrame(
         {"date": pd.date_range("2025-01-01", periods=120), "close": [100.0] * 120}
     )
-    fundamentals_df = pd.DataFrame(
-        {"date": [pd.Timestamp("2025-01-01")], "pe": [15.0]}
-    )
+    fundamentals_df = pd.DataFrame({"date": [pd.Timestamp("2025-01-01")], "pe": [15.0]})
     store.load_prices.return_value = prices_df
     store.load_fundamentals.return_value = fundamentals_df
 

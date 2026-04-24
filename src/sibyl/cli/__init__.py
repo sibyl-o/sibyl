@@ -157,7 +157,10 @@ def run(
         False,
         "--yes",
         "-y",
-        help="Skip confirmation prompt (for headless/systemd). For LIVE mode, ALSO requires --i-mean-it.",
+        help=(
+            "Skip confirmation prompt (for headless/systemd). "
+            "For LIVE mode, ALSO requires --i-mean-it."
+        ),
     ),
     i_mean_it: bool = typer.Option(
         False,
@@ -172,8 +175,17 @@ def run(
     from sibyl.cli.trading import run_impl
 
     run_impl(
-        strategy, domain, exchange, paper, config, log_level, log_format,
-        streaming, ppo_tuner, yes, i_mean_it,
+        strategy,
+        domain,
+        exchange,
+        paper,
+        config,
+        log_level,
+        log_format,
+        streaming,
+        ppo_tuner,
+        yes,
+        i_mean_it,
     )
 
 
@@ -293,7 +305,8 @@ def put_write_run_once(
     dry_run: bool = typer.Option(False, "--dry-run"),
     bankroll_usd: float = typer.Option(100_000.0, "--bankroll-usd"),
     force_monday: bool = typer.Option(
-        False, "--force-monday",
+        False,
+        "--force-monday",
         help="Bypass the Monday-only entry gate (operator demo / first-rec verify).",
     ),
     vix_override: float = typer.Option(
@@ -334,9 +347,7 @@ def put_write_run_once(
             as_of=as_of,
         )
 
-    report = run_once_sync(
-        dry_run=dry_run, bankroll_usd=bankroll_usd, regime=regime_override
-    )
+    report = run_once_sync(dry_run=dry_run, bankroll_usd=bankroll_usd, regime=regime_override)
     typer.echo(report)
 
 

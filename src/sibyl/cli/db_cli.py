@@ -124,9 +124,7 @@ def migrate(
 
 @db_app.command("seed")
 def seed(
-    confirm: bool = typer.Option(
-        False, "--yes", "-y", help="Skip the safety prompt."
-    ),
+    confirm: bool = typer.Option(False, "--yes", "-y", help="Skip the safety prompt."),
 ) -> None:
     """Insert minimal festina fixture data so the loop has something to read.
 
@@ -179,9 +177,7 @@ def seed(
                 )
                 existing = cur.fetchone()
                 if existing:
-                    console.print(
-                        f"[yellow]Fixture run already exists at run_id={existing[0]}.[/]"
-                    )
+                    console.print(f"[yellow]Fixture run already exists at run_id={existing[0]}.[/]")
                     return
 
                 cur.execute(

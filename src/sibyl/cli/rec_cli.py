@@ -30,7 +30,6 @@ from rich.table import Table
 
 from sibyl.monitoring.recommendations import (
     RecommendationQueue,
-    TradeRecommendation,
 )
 
 console = Console()
@@ -88,6 +87,7 @@ def status_cmd() -> None:
     """Counts by status (pending / approved / filled / rejected / expired)."""
     q = RecommendationQueue()
     from collections import Counter
+
     counts = Counter(r.status for r in q.current_state().values())
     if not counts:
         console.print("[yellow]No recommendations on record.[/]")
@@ -116,8 +116,8 @@ def show_cmd(
         console.print(f"[red]Ambiguous match ({len(matches)} recs); use full id[/]")
         raise typer.Exit(1)
     rec = matches[0]
-    import json as _json
     from dataclasses import asdict
+
     console.print_json(data=asdict(rec))
 
 
@@ -197,7 +197,8 @@ def record_fill_cmd(
     qty: float = typer.Option(..., "--qty", help="Fill quantity."),
     order_id: str = typer.Option("", "--order-id", help="Broker order id."),
     realized_pnl_cents: int = typer.Option(
-        0, "--realized-pnl-cents",
+        0,
+        "--realized-pnl-cents",
         help="Realized PnL in cents (only for CLOSE fills; omit for opens).",
     ),
 ) -> None:
@@ -229,7 +230,7 @@ def record_fill_cmd(
     console.print(
         f"[green]filled[/] {rec.request_id}  qty={qty:g} @ ${price:.2f}"
         + (f"  order_id={order_id}" if order_id else "")
-        + (f"  realized=${realized_pnl_cents/100:+,.2f}" if realized_pnl_cents else "")
+        + (f"  realized=${realized_pnl_cents / 100:+,.2f}" if realized_pnl_cents else "")
     )
 
 

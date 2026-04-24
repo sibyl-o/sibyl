@@ -42,6 +42,7 @@ STATE_PATH = Path("data/put_write_state.json")
 
 # ── Config (mirrors OCaml defaults) ──────────────────────────────────
 
+
 @dataclass(frozen=True)
 class PutWriteConfig:
     dte_target: int = 30
@@ -66,6 +67,7 @@ class RegimeInput:
 @dataclass(frozen=True)
 class Decision:
     """Result of the gate. Matches OCaml `decision` variant."""
+
     sell_put: bool
     reason: str
     target_delta: float = 0.0
@@ -99,6 +101,7 @@ def decide(config: PutWriteConfig, input_: RegimeInput) -> Decision:
 
 
 # ── Strike + contract selection ─────────────────────────────────────
+
 
 def target_expiry(config: PutWriteConfig, as_of: datetime) -> date:
     """Third Friday of the NEXT month if `dte_target` is ~30.
@@ -135,8 +138,7 @@ def select_contracts(
     contract is found.
     """
     puts = [
-        c for c in contracts
-        if c.get("type") == "put" and c.get("expiry") == expiry.isoformat()
+        c for c in contracts if c.get("type") == "put" and c.get("expiry") == expiry.isoformat()
     ]
     if not puts:
         return (None, None)
@@ -171,6 +173,7 @@ def contracts_to_sell(*, bankroll_usd: float, strike: float, config: PutWriteCon
 
 
 # ── Regime input adapters ───────────────────────────────────────────
+
 
 def _load_regime_input(
     *,
@@ -211,6 +214,7 @@ def _load_regime_input(
 
 
 # ── Rec emission ────────────────────────────────────────────────────
+
 
 def _build_recommendation(
     *,
@@ -278,6 +282,7 @@ def _vix_regime(vix: float) -> str:
 
 # ── Chain fetcher (injectable for tests) ────────────────────────────
 
+
 async def _fetch_chain(underlying: str, *, alpaca_client: Any = None) -> list[dict]:
     """Load the option chain for `underlying` from Alpaca.
 
@@ -313,6 +318,7 @@ async def _fetch_chain(underlying: str, *, alpaca_client: Any = None) -> list[di
 
 # ── Top-level entry ────────────────────────────────────────────────
 
+
 async def run_once(
     *,
     config: PutWriteConfig | None = None,
@@ -328,7 +334,6 @@ async def run_once(
         RecommendationQueue,
         publish_recommendation,
     )
-
     from sibyl.monitoring.strategy_kill_switch import is_halted
 
     cfg = config or PutWriteConfig()
@@ -337,7 +342,10 @@ async def run_once(
     if is_halted("put_write"):
         return {
             "decision": "halted",
-            "reason": "kill_switch_halted — run `sibyl kill-switches clear put_write` after operator review",
+            "reason": (
+                "kill_switch_halted — run "
+                "`sibyl kill-switches clear put_write` after operator review"
+            ),
             "recommendations_emitted": 0,
             "recommendation_ids": [],
         }
@@ -361,9 +369,7 @@ async def run_once(
         report["reason"] = "no_option_chain"
         return report
 
-    short_put, _ = select_contracts(
-        chain, target_delta=cfg.target_delta, expiry=expiry
-    )
+    short_put, _ = select_contracts(chain, target_delta=cfg.target_delta, expiry=expiry)
     if short_put is None:
         report["reason"] = "no_suitable_put_at_target_delta"
         return report

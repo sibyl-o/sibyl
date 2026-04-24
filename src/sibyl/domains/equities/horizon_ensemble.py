@@ -95,7 +95,9 @@ class HorizonEnsemble:
                 else:
                     logger.warning(
                         "Horizon %dd: unknown model format header %r in %s",
-                        horizon, _head[:20], model_path,
+                        horizon,
+                        _head[:20],
+                        model_path,
                     )
                     continue
 

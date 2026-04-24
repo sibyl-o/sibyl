@@ -53,15 +53,13 @@ STATE_PATH = Path("data/funding_harvest_state.json")
 
 # ── State persistence ────────────────────────────────────────────────
 
+
 def _load_positions(path: Path = STATE_PATH) -> dict[str, FundingPosition]:
     if not path.exists():
         return {}
     try:
         data = json.loads(path.read_text())
-        return {
-            symbol: FundingPosition(**p)
-            for symbol, p in data.get("positions", {}).items()
-        }
+        return {symbol: FundingPosition(**p) for symbol, p in data.get("positions", {}).items()}
     except (json.JSONDecodeError, TypeError) as exc:
         logger.warning("funding state parse failed: %s", exc)
         return {}
@@ -77,6 +75,7 @@ def _save_positions(positions: dict[str, FundingPosition], path: Path = STATE_PA
 
 
 # ── Data-gathering shim ──────────────────────────────────────────────
+
 
 async def _fetch_opportunities(
     config: FundingHarvestConfig,
@@ -116,17 +115,20 @@ async def _fetch_opportunities(
             logger.warning("no spot for %s", symbol)
             continue
         basis_pct = (ticker.mark_price - spot) / spot if spot else 0.0
-        out.append(FundingOpportunity(
-            symbol=symbol,
-            funding_rate_8h=ticker.funding_rate,
-            spot_price=spot,
-            perp_mark_price=ticker.mark_price,
-            basis_pct=basis_pct,
-        ))
+        out.append(
+            FundingOpportunity(
+                symbol=symbol,
+                funding_rate_8h=ticker.funding_rate,
+                spot_price=spot,
+                perp_mark_price=ticker.mark_price,
+                basis_pct=basis_pct,
+            )
+        )
     return out
 
 
 # ── Rec emission ─────────────────────────────────────────────────────
+
 
 def _order_to_recommendation(
     order: FundingOrder,
@@ -150,7 +152,7 @@ def _order_to_recommendation(
     if opp is not None and order.action == FundingAction.OPEN:
         reason_bits.append(
             f"funding_rate_8h={opp.funding_rate_8h:+.5f} "
-            f"(~{apy*100:.1f}% APY); basis={opp.basis_pct*100:+.2f}%"
+            f"(~{apy * 100:.1f}% APY); basis={opp.basis_pct * 100:+.2f}%"
         )
     if order.spot_side and order.perp_side:
         reason_bits.append(
@@ -185,6 +187,7 @@ def _order_to_recommendation(
 
 # ── Top-level entry ──────────────────────────────────────────────────
 
+
 async def run_once(
     *,
     config: FundingHarvestConfig | None = None,
@@ -209,7 +212,6 @@ async def run_once(
         RecommendationQueue,
         publish_recommendation,
     )
-
     from sibyl.monitoring.strategy_kill_switch import is_halted
 
     cfg = config or FundingHarvestConfig()
@@ -272,9 +274,7 @@ async def run_once(
         if order.action not in (FundingAction.OPEN, FundingAction.CLOSE):
             continue
         if dry_run:
-            logger.info(
-                "[dry-run] would emit rec: %s %s", order.action.value, order.symbol
-            )
+            logger.info("[dry-run] would emit rec: %s %s", order.action.value, order.symbol)
             continue
         rec = _order_to_recommendation(order, opps_by_symbol.get(order.symbol))
         publish_recommendation(rec, queue=q, webhook_url=webhook_url)

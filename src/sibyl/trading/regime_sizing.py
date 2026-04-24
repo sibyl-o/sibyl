@@ -22,7 +22,6 @@ Usage::
 
 from __future__ import annotations
 
-
 # Thresholds are codified here so they're identical across strategies.
 # Matches OpenAI o3's explicit ranking + Gemini's conservative advice:
 # normal → full size, elevated → half, stressed → zero (stand down).

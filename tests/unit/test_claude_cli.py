@@ -8,7 +8,6 @@ import swap.
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
 
 import pytest
 
@@ -25,11 +24,13 @@ class _FakeCompletedProcess:
 class TestClaudeCliClient:
     def test_invokes_claude_binary_with_json_format(self, monkeypatch):
         fake = _FakeCompletedProcess(
-            stdout=json.dumps({
-                "type": "result",
-                "result": "Hello from Claude",
-                "usage": {"input_tokens": 42, "output_tokens": 7},
-            })
+            stdout=json.dumps(
+                {
+                    "type": "result",
+                    "result": "Hello from Claude",
+                    "usage": {"input_tokens": 42, "output_tokens": 7},
+                }
+            )
         )
         captured = {}
 
@@ -94,9 +95,7 @@ class TestClaudeCliClient:
         assert resp.content[0].text == "Plain text reply, no JSON envelope."
 
     def test_nonzero_exit_raises(self, monkeypatch):
-        fake = _FakeCompletedProcess(
-            returncode=2, stdout="", stderr="claude: not authenticated"
-        )
+        fake = _FakeCompletedProcess(returncode=2, stdout="", stderr="claude: not authenticated")
         monkeypatch.setattr("subprocess.run", lambda cmd, **kw: fake)
 
         with pytest.raises(RuntimeError, match="claude CLI exited 2"):

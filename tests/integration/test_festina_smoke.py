@@ -74,9 +74,7 @@ def sibyl_db() -> SibylDatabase:
                 )
                 tables = cur.fetchone()
         if any(t is None for t in tables):
-            pytest.skip(
-                "Festina migrations 004-007 not applied — run 'sibyl db migrate'"
-            )
+            pytest.skip("Festina migrations 004-007 not applied — run 'sibyl db migrate'")
     except Exception as exc:  # noqa: BLE001 — skip path
         pytest.skip(f"Could not verify festina tables: {exc}")
 

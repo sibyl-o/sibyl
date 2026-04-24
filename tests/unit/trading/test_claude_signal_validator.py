@@ -117,8 +117,11 @@ class TestPassthrough:
         # api_error — both result in APPROVE. Check the contract, not the
         # exact reasoning string.
         assert result.decision == ValidationDecision.APPROVE
-        assert result.reasoning in ("validator_disabled", "api_error", "api_error:") \
-            or result.reasoning.startswith("api_error")
+        assert result.reasoning in (
+            "validator_disabled",
+            "api_error",
+            "api_error:",
+        ) or result.reasoning.startswith("api_error")
 
 
 # ============================================================

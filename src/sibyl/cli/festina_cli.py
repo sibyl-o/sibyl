@@ -910,6 +910,7 @@ async def _execute_async(
         raise typer.Exit(code=1) from exc
 
     from sibyl.markets.base import Order, OrderType, Side
+
     try:
         try:
             positions = await client.get_positions()
@@ -944,9 +945,7 @@ async def _execute_async(
         try:
             engine_verdicts = repo.get_verdicts(actual_run_id)
         except Exception as exc:  # noqa: BLE001 — degrade gracefully
-            console.print(
-                f"[yellow]festina_shadow_positions query failed (non-fatal): {exc}[/]"
-            )
+            console.print(f"[yellow]festina_shadow_positions query failed (non-fatal): {exc}[/]")
             engine_verdicts = {}
         try:
             _publish_festina_conviction_ipc(
@@ -957,15 +956,13 @@ async def _execute_async(
                 target_weights=allocation.weights,
             )
         except Exception as exc:  # noqa: BLE001 — IPC write is best-effort
-            console.print(
-                f"[yellow]festina_conviction IPC write failed (non-fatal): {exc}[/]"
-            )
+            console.print(f"[yellow]festina_conviction IPC write failed (non-fatal): {exc}[/]")
 
         console.print(
             f"[bold]Festina execute[/] — run_id={actual_run_id}  "
             f"broker={broker_label}  "
             f"orders={len(plan.orders)}  "
-            f"buys=${plan.total_buy_cents/100:,.0f}  sells=${plan.total_sell_cents/100:,.0f}"
+            f"buys=${plan.total_buy_cents / 100:,.0f}  sells=${plan.total_sell_cents / 100:,.0f}"
         )
 
         # Risk gate: pre-execution check on max-orders, drawdown halt,
@@ -1011,7 +1008,7 @@ async def _execute_async(
                 # Show the gate verdict in dry-run so operators know it passed.
                 console.print(
                     f"[green]Risk gate: PASS[/] "
-                    f"(buying_power=${account.buying_power_cents/100:,.0f}, "
+                    f"(buying_power=${account.buying_power_cents / 100:,.0f}, "
                     f"orders={len(plan.orders)}/{max_orders}, "
                     f"slippage_buffer={slippage_buffer:.0%})"
                 )
@@ -1023,7 +1020,7 @@ async def _execute_async(
             if not skip_gate_reason.strip():
                 console.print(
                     "[bold red]REFUSED:[/] --skip-gate requires "
-                    "--skip-gate-reason \"<text>\" (written to the audit trail)."
+                    '--skip-gate-reason "<text>" (written to the audit trail).'
                 )
                 raise typer.Exit(code=1)
             try:
@@ -1063,7 +1060,7 @@ async def _execute_async(
                     o.side,
                     str(o.quantity),
                     f"${o.limit_price_cents / 100:.2f}",
-                    f"${abs(o.notional_cents)/100:,.0f}",
+                    f"${abs(o.notional_cents) / 100:,.0f}",
                     o.reason,
                 )
             console.print(table)

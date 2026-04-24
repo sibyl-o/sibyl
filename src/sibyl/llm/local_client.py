@@ -114,8 +114,9 @@ class OllamaClient:
         **_kwargs: Any,
     ) -> None:
         self._base_url = base_url.rstrip("/")
-        self._timeout = httpx.Timeout(connect=connect_timeout, read=read_timeout,
-                                      write=connect_timeout, pool=connect_timeout)
+        self._timeout = httpx.Timeout(
+            connect=connect_timeout, read=read_timeout, write=connect_timeout, pool=connect_timeout
+        )
         self.messages = _MessagesProxy(self)
 
     # -- internal --------------------------------------------------------
@@ -138,9 +139,7 @@ class OllamaClient:
             role = m.get("role") or "user"
             content = m.get("content", "")
             if isinstance(content, list):
-                content = "\n".join(
-                    b.get("text", "") for b in content if b.get("type") == "text"
-                )
+                content = "\n".join(b.get("text", "") for b in content if b.get("type") == "text")
             out.append({"role": role, "content": content})
         return out
 
@@ -170,17 +169,11 @@ class OllamaClient:
             with httpx.Client(timeout=self._timeout) as http:
                 resp = http.post(url, json=payload)
         except httpx.ConnectTimeout as exc:
-            raise OllamaError(
-                f"Ollama connection timeout to {self._base_url}: {exc}"
-            ) from exc
+            raise OllamaError(f"Ollama connection timeout to {self._base_url}: {exc}") from exc
         except httpx.ReadTimeout as exc:
-            raise OllamaError(
-                f"Ollama read timeout after {self._timeout.read}s: {exc}"
-            ) from exc
+            raise OllamaError(f"Ollama read timeout after {self._timeout.read}s: {exc}") from exc
         except httpx.ConnectError as exc:
-            raise OllamaError(
-                f"Ollama connection refused at {self._base_url}: {exc}"
-            ) from exc
+            raise OllamaError(f"Ollama connection refused at {self._base_url}: {exc}") from exc
         except httpx.HTTPError as exc:
             raise OllamaError(f"Ollama HTTP error: {exc}") from exc
 
@@ -192,9 +185,7 @@ class OllamaClient:
             except ValueError:
                 err_msg = None
             detail = err_msg or resp.text[:500]
-            raise OllamaError(
-                f"Ollama returned HTTP {resp.status_code}: {detail}"
-            )
+            raise OllamaError(f"Ollama returned HTTP {resp.status_code}: {detail}")
 
         try:
             data = resp.json()

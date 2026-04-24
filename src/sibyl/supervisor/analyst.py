@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 # (subscription-billed), anthropic SDK when SIBYL_CLAUDE_BACKEND=api
 # (per-call billed). Claude Code Max covers the CLI path, so automated
 # supervisor digests no longer need per-call API credit.
-from sibyl.claude_cli import Anthropic as _ClaudeClient
+from sibyl.claude_cli import Anthropic as _ClaudeClient  # noqa: E402
 
 # _HAS_ANTHROPIC retained for callers that key on it — always true now
 # since the CLI-shim client doesn't require the anthropic SDK to exist.

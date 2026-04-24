@@ -872,7 +872,8 @@ class CopyTradeExecutor:
             except Exception as e:
                 logger.error(
                     "Risk check raised %s — refusing order: %s",
-                    type(e).__name__, e,
+                    type(e).__name__,
+                    e,
                 )
                 return None
 

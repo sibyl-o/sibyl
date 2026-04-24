@@ -55,12 +55,9 @@ def _run_with_file(halt_file: Path) -> subprocess.CompletedProcess:
     script_body = _SCRIPT.read_text()
     # Strip the hardcoded HALT_FILE= line; our wrapper defines it first.
     modified = "\n".join(
-        line for line in script_body.splitlines()
-        if not line.lstrip().startswith("HALT_FILE=")
+        line for line in script_body.splitlines() if not line.lstrip().startswith("HALT_FILE=")
     )
-    wrapper = (
-        f'HALT_FILE="{halt_file}"\n' + modified
-    )
+    wrapper = f'HALT_FILE="{halt_file}"\n' + modified
     return subprocess.run(
         ["/bin/bash", "-c", wrapper],
         capture_output=True,
@@ -76,12 +73,16 @@ class TestClearShutdownHalt:
 
     def test_shutdown_halt_cleared(self, tmp_path: Path):
         halt = tmp_path / "halt.json"
-        halt.write_text(json.dumps({
-            "halted": True,
-            "reason": "shutdown:sigterm",
-            "source": "dx",
-            "halted_at": "2026-04-19T12:00:00.000000Z",
-        }))
+        halt.write_text(
+            json.dumps(
+                {
+                    "halted": True,
+                    "reason": "shutdown:sigterm",
+                    "source": "dx",
+                    "halted_at": "2026-04-19T12:00:00.000000Z",
+                }
+            )
+        )
         result = _run_with_file(halt)
         assert result.returncode == 0
         cleared = json.loads(halt.read_text())

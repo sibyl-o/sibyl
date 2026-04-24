@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
 from sibyl.monitoring.recommendations import RecommendationQueue
-from sibyl.trading.funding_harvest import FundingHarvestConfig
+from sibyl.trading.funding_harvest import (
+    FundingAction,
+    FundingHarvestConfig,
+    FundingOpportunity,
+    FundingOrder,
+)
 from sibyl.trading.funding_orchestrator import (
     _load_positions,
     _order_to_recommendation,
     _save_positions,
     run_once,
 )
-from sibyl.trading.funding_harvest import FundingAction, FundingOpportunity, FundingOrder
 
 
 def _mk_ticker(symbol: str, mark: float, funding: float, spot: float):
@@ -30,6 +32,7 @@ def _mk_ticker(symbol: str, mark: float, funding: float, spot: float):
             self.ask = mark + 1
             self.funding_rate = funding
             self.next_funding_time_ms = 1_700_000_000_000
+
     return _T()
 
 
@@ -50,11 +53,13 @@ async def test_run_once_emits_recs_for_open_decisions(tmp_path: Path, monkeypatc
         "sibyl.trading.funding_orchestrator.STATE_PATH",
         tmp_path / "state.json",
     )
-    bybit = _FakeBybit({
-        "BTCUSDT": _mk_ticker("BTCUSDT", mark=72_010, funding=0.0005, spot=72_000),
-        "ETHUSDT": _mk_ticker("ETHUSDT", mark=3_450, funding=0.0004, spot=3_448),
-        "SOLUSDT": _mk_ticker("SOLUSDT", mark=150, funding=0.00005, spot=150),  # below min
-    })
+    bybit = _FakeBybit(
+        {
+            "BTCUSDT": _mk_ticker("BTCUSDT", mark=72_010, funding=0.0005, spot=72_000),
+            "ETHUSDT": _mk_ticker("ETHUSDT", mark=3_450, funding=0.0004, spot=3_448),
+            "SOLUSDT": _mk_ticker("SOLUSDT", mark=150, funding=0.00005, spot=150),  # below min
+        }
+    )
     q = RecommendationQueue(queue_dir=tmp_path / "recs")
 
     report = await run_once(
@@ -106,11 +111,13 @@ async def test_dry_run_does_not_post_rec(tmp_path: Path, monkeypatch):
         "sibyl.trading.funding_orchestrator.STATE_PATH",
         tmp_path / "state.json",
     )
-    bybit = _FakeBybit({
-        "BTCUSDT": _mk_ticker("BTCUSDT", mark=72_010, funding=0.0005, spot=72_000),
-        "ETHUSDT": _mk_ticker("ETHUSDT", mark=3_450, funding=0.0004, spot=3_448),
-        "SOLUSDT": _mk_ticker("SOLUSDT", mark=150, funding=0.0005, spot=150),
-    })
+    bybit = _FakeBybit(
+        {
+            "BTCUSDT": _mk_ticker("BTCUSDT", mark=72_010, funding=0.0005, spot=72_000),
+            "ETHUSDT": _mk_ticker("ETHUSDT", mark=3_450, funding=0.0004, spot=3_448),
+            "SOLUSDT": _mk_ticker("SOLUSDT", mark=150, funding=0.0005, spot=150),
+        }
+    )
     q = RecommendationQueue(queue_dir=tmp_path / "recs")
     report = await run_once(
         config=FundingHarvestConfig(),
@@ -126,10 +133,14 @@ async def test_dry_run_does_not_post_rec(tmp_path: Path, monkeypatch):
 
 def test_state_roundtrip(tmp_path: Path):
     from sibyl.trading.funding_harvest import FundingPosition
+
     path = tmp_path / "state.json"
     p = FundingPosition(
-        symbol="BTCUSDT", spot_qty=0.2, perp_qty=0.2,
-        spot_entry_usd=14_400, perp_entry_usd=14_400,
+        symbol="BTCUSDT",
+        spot_qty=0.2,
+        perp_qty=0.2,
+        spot_entry_usd=14_400,
+        perp_entry_usd=14_400,
         opened_at_iso="2026-04-24T12:00:00Z",
     )
     _save_positions({"BTCUSDT": p}, path=path)
@@ -140,14 +151,19 @@ def test_state_roundtrip(tmp_path: Path):
 
 def test_order_to_rec_shape():
     opp = FundingOpportunity(
-        symbol="BTCUSDT", funding_rate_8h=0.0003,
-        spot_price=72_000, perp_mark_price=72_010, basis_pct=0.000139,
+        symbol="BTCUSDT",
+        funding_rate_8h=0.0003,
+        spot_price=72_000,
+        perp_mark_price=72_010,
+        basis_pct=0.000139,
     )
     order = FundingOrder(
         symbol="BTCUSDT",
         action=FundingAction.OPEN,
-        spot_side="BUY", spot_qty=0.2,
-        perp_side="Sell", perp_qty=0.2,
+        spot_side="BUY",
+        spot_qty=0.2,
+        perp_side="Sell",
+        perp_qty=0.2,
         reason="funding=0.00030 (32.9% APY)",
     )
     rec = _order_to_recommendation(order, opp)

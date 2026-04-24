@@ -231,5 +231,3 @@ def autofit_weights(
         prior_total = sum(prior.values())
         return {k: v / prior_total for k, v in prior.items()}
     return {k: v / total for k, v in posterior.items()}
-
-

@@ -39,14 +39,14 @@ import fcntl
 import json
 import logging
 import os
-import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 logger = logging.getLogger(__name__)
+
 
 def _default_queue_dir() -> Path:
     """Resolve the rec queue path robustly against the operator's cwd.
@@ -86,23 +86,23 @@ class TradeRecommendation:
     persistence.
     """
 
-    request_id: str                # unique, stable across posts
-    strategy: str                  # "funding_harvest" | "put_write" | "festina"
+    request_id: str  # unique, stable across posts
+    strategy: str  # "funding_harvest" | "put_write" | "festina"
     ticker: str
-    side: str                      # "BUY" / "SELL" / "BUY_TO_CLOSE" / "SELL_TO_OPEN"
+    side: str  # "BUY" / "SELL" / "BUY_TO_CLOSE" / "SELL_TO_OPEN"
     qty: float
-    est_price: float               # reference price at rec time
-    est_notional_usd: float        # qty * price
-    reason: str                    # human-readable 1-sentence thesis
-    confidence: float              # 0..1
-    risk_cents: int                # max expected loss (per trade); 0 = unbounded
+    est_price: float  # reference price at rec time
+    est_notional_usd: float  # qty * price
+    reason: str  # human-readable 1-sentence thesis
+    confidence: float  # 0..1
+    risk_cents: int  # max expected loss (per trade); 0 = unbounded
     kill_switches: list[str] = field(default_factory=list)
     status: RecStatus = "pending"
     created_at: str = ""
     updated_at: str = ""
     expires_at: str = ""
-    notes: str = ""                # operator-provided on reject, etc.
-    broker_order_id: str = ""      # populated after fill
+    notes: str = ""  # operator-provided on reject, etc.
+    broker_order_id: str = ""  # populated after fill
     fill_price: float = 0.0
     fill_qty: float = 0.0
     realized_pnl_cents: int = 0
@@ -197,9 +197,9 @@ class RecommendationQueue:
         for rec in latest.values():
             if rec.status == "pending" and rec.expires_at:
                 try:
-                    exp = datetime.strptime(
-                        rec.expires_at, "%Y-%m-%dT%H:%M:%S.%fZ"
-                    ).replace(tzinfo=UTC)
+                    exp = datetime.strptime(rec.expires_at, "%Y-%m-%dT%H:%M:%S.%fZ").replace(
+                        tzinfo=UTC
+                    )
                     if now > exp:
                         rec.status = "expired"
                 except ValueError:
@@ -259,16 +259,17 @@ def format_for_slack(rec: TradeRecommendation) -> str:
         f"qty={rec.qty:g} @ ${rec.est_price:.2f} (~${rec.est_notional_usd:,.0f})",
         f"*Reason:* {rec.reason}",
         f"*Confidence:* {rec.confidence:.0%}  |  *Max risk:* "
-        f"{'unbounded' if rec.risk_cents == 0 else f'${rec.risk_cents/100:,.0f}'}",
+        f"{'unbounded' if rec.risk_cents == 0 else f'${rec.risk_cents / 100:,.0f}'}",
     ]
     if rec.kill_switches:
         lines.append("*Kill switches:* " + ", ".join(rec.kill_switches))
     lines.append(
-        f"```\napprove: sibyl rec approve {rec.request_id}\nreject:  sibyl rec reject  {rec.request_id} [reason]\n```"
+        "```\n"
+        f"approve: sibyl rec approve {rec.request_id}\n"
+        f"reject:  sibyl rec reject  {rec.request_id} [reason]\n"
+        "```"
     )
-    lines.append(
-        f"_expires {rec.expires_at} • created {rec.created_at}_"
-    )
+    lines.append(f"_expires {rec.expires_at} • created {rec.created_at}_")
     return "\n".join(lines)
 
 

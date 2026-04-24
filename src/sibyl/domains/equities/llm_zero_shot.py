@@ -121,6 +121,7 @@ class LLMZeroShotPredictor:
 
         try:
             from sibyl import claude_cli as anthropic  # noqa: F811
+
             self._client = anthropic.Anthropic()
         except ImportError:
             logger.warning("anthropic package not installed; predict() will raise")

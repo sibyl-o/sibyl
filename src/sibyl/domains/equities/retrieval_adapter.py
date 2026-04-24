@@ -42,9 +42,7 @@ class RetrievalAdapter:
         }
 
     @classmethod
-    def load_or_none(
-        cls, index_path: str | Path, k: int = 50
-    ) -> RetrievalAdapter | None:
+    def load_or_none(cls, index_path: str | Path, k: int = 50) -> RetrievalAdapter | None:
         """Try to load the index; return None if missing/corrupt.
 
         Non-raising so the trainer can opt in via config flag without
@@ -57,8 +55,7 @@ class RetrievalAdapter:
         try:
             retriever = RaftRetriever.load(p)
         except Exception as exc:  # noqa: BLE001 — degrade cleanly
-            logger.warning("RAFT index load failed at %s: %s — retrieval disabled",
-                           p, exc)
+            logger.warning("RAFT index load failed at %s: %s — retrieval disabled", p, exc)
             return None
         return cls(retriever=retriever, k=k)
 
@@ -82,9 +79,7 @@ class RetrievalAdapter:
                 from "retrieving" itself.
         """
         if isinstance(feature_vector, dict):
-            vec = np.full(
-                len(self._feature_name_index), np.nan, dtype=np.float32
-            )
+            vec = np.full(len(self._feature_name_index), np.nan, dtype=np.float32)
             for name, idx in self._feature_name_index.items():
                 if name in feature_vector:
                     v = feature_vector[name]
@@ -97,6 +92,6 @@ class RetrievalAdapter:
         if exclude_self:
             as_of_iso = str(as_of) if not hasattr(as_of, "isoformat") else as_of.isoformat()
             key = (ticker, as_of_iso)
-        return self._retriever.retrieve(
-            query_vector=vec, k=self._k, exclude_key=key
-        ).to_dict(prefix="retrieval_")
+        return self._retriever.retrieve(query_vector=vec, k=self._k, exclude_key=key).to_dict(
+            prefix="retrieval_"
+        )

@@ -20,8 +20,8 @@ from sibyl.backtesting.put_write_backtest import (
     third_friday_next_month,
 )
 
-
 # ── Mathematical correctness ─────────────────────────────────────────
+
 
 class TestNormal:
     def test_cdf_at_zero(self):
@@ -61,22 +61,29 @@ class TestBlackScholes:
 
 class TestStrikeSolver:
     def test_10_delta_strike_is_below_spot(self):
-        K = strike_for_target_put_delta(S=500, T=30/365, r=0.04, sigma=0.18, target_abs_delta=0.10)
+        K = strike_for_target_put_delta(
+            S=500, T=30 / 365, r=0.04, sigma=0.18, target_abs_delta=0.10
+        )
         # A 10-delta put on SPY should be ~5-8% below spot for 30d / 18% IV.
         assert K < 500
         assert K > 440  # not unreasonably far
 
     def test_higher_iv_moves_strike_further_below(self):
-        K_low = strike_for_target_put_delta(S=500, T=30/365, r=0.04, sigma=0.12, target_abs_delta=0.10)
-        K_high = strike_for_target_put_delta(S=500, T=30/365, r=0.04, sigma=0.30, target_abs_delta=0.10)
+        K_low = strike_for_target_put_delta(
+            S=500, T=30 / 365, r=0.04, sigma=0.12, target_abs_delta=0.10
+        )
+        K_high = strike_for_target_put_delta(
+            S=500, T=30 / 365, r=0.04, sigma=0.30, target_abs_delta=0.10
+        )
         assert K_high < K_low
 
     def test_returns_spot_on_zero_vol(self):
-        K = strike_for_target_put_delta(S=500, T=30/365, r=0.0, sigma=0.0, target_abs_delta=0.10)
+        K = strike_for_target_put_delta(S=500, T=30 / 365, r=0.0, sigma=0.0, target_abs_delta=0.10)
         assert K == 500
 
 
 # ── Calendar ─────────────────────────────────────────────────────────
+
 
 class TestThirdFriday:
     def test_typical_case(self):
@@ -94,8 +101,13 @@ class TestThirdFriday:
 
 # ── Simulation end-to-end ────────────────────────────────────────────
 
+
 def _synthetic_history(
-    start: date, n_days: int, *, trend: float = 0.0, vol: float = 0.15,
+    start: date,
+    n_days: int,
+    *,
+    trend: float = 0.0,
+    vol: float = 0.15,
     vix_level: float = 18.0,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Generate a synthetic daily history for deterministic tests."""
@@ -112,8 +124,11 @@ class TestSimulateE2E:
     def test_synthetic_drifting_market_net_positive(self):
         # Gentle upward drift: most puts expire worthless → positive PnL.
         prices, vix = _synthetic_history(
-            start=date(2024, 1, 1), n_days=365 * 2,
-            trend=0.08, vol=0.15, vix_level=16.0,
+            start=date(2024, 1, 1),
+            n_days=365 * 2,
+            trend=0.08,
+            vol=0.15,
+            vix_level=16.0,
         )
         result = simulate(prices, vix, config=BacktestConfig())
         assert result.n_trades > 50  # ~2 years of Mondays minus a few holidays
@@ -124,8 +139,11 @@ class TestSimulateE2E:
     def test_synthetic_crash_period_has_losses(self):
         # Downward trend: many puts end ITM → losses despite premium collection.
         prices, vix = _synthetic_history(
-            start=date(2023, 1, 1), n_days=365,
-            trend=-0.20, vol=0.25, vix_level=22.0,
+            start=date(2023, 1, 1),
+            n_days=365,
+            trend=-0.20,
+            vol=0.25,
+            vix_level=22.0,
         )
         result = simulate(prices, vix, config=BacktestConfig())
         assert result.n_trades > 10
@@ -135,14 +153,18 @@ class TestSimulateE2E:
     def test_vix_gate_blocks_high_vix(self):
         # Synthetic high-VIX regime: gate should block every entry.
         prices, vix = _synthetic_history(
-            start=date(2024, 1, 1), n_days=180, vix_level=40.0,
+            start=date(2024, 1, 1),
+            n_days=180,
+            vix_level=40.0,
         )
         result = simulate(prices, vix, config=BacktestConfig(vix_max=30.0))
         assert result.n_trades == 0
 
     def test_monday_only_entry(self):
         prices, vix = _synthetic_history(
-            start=date(2024, 1, 1), n_days=30, vix_level=16.0,
+            start=date(2024, 1, 1),
+            n_days=30,
+            vix_level=16.0,
         )
         result = simulate(prices, vix, config=BacktestConfig())
         assert all(t.entry_date.weekday() == 0 for t in result.trades)
@@ -150,7 +172,9 @@ class TestSimulateE2E:
     def test_iv_override_from_prices_df(self):
         """If prices has iv_30d, it overrides VIX as the sigma input."""
         prices, vix = _synthetic_history(
-            start=date(2024, 1, 1), n_days=30, vix_level=16.0,
+            start=date(2024, 1, 1),
+            n_days=30,
+            vix_level=16.0,
         )
         prices["iv_30d"] = 0.10  # 10% — very low IV pinned
         # VIX stays at 16% so base IV would be 0.16; our override is 0.10.
@@ -171,19 +195,29 @@ class TestBacktestResultMetrics:
 
     def test_summary_has_all_keys(self):
         prices, vix = _synthetic_history(
-            start=date(2024, 1, 1), n_days=180, vix_level=16.0, trend=0.05,
+            start=date(2024, 1, 1),
+            n_days=180,
+            vix_level=16.0,
+            trend=0.05,
         )
         r = simulate(prices, vix, config=BacktestConfig())
         s = r.summary()
         for key in [
-            "n_trades", "hit_rate", "assignment_rate", "total_pnl_usd",
-            "sharpe_annualized", "max_drawdown_pct", "avg_pnl_per_trade",
+            "n_trades",
+            "hit_rate",
+            "assignment_rate",
+            "total_pnl_usd",
+            "sharpe_annualized",
+            "max_drawdown_pct",
+            "avg_pnl_per_trade",
         ]:
             assert key in s
 
     def test_weekly_pnl_series_indexed_by_expiry(self):
         prices, vix = _synthetic_history(
-            start=date(2024, 1, 1), n_days=120, vix_level=16.0,
+            start=date(2024, 1, 1),
+            n_days=120,
+            vix_level=16.0,
         )
         r = simulate(prices, vix)
         s = r.weekly_pnl_series()

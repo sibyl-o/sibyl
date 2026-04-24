@@ -14,8 +14,9 @@ import pytest
 from sibyl.llm.local_client import OllamaClient, OllamaError
 
 
-def _fake_response(status_code: int = 200, json_body: dict | None = None,
-                   text_body: str = "") -> MagicMock:
+def _fake_response(
+    status_code: int = 200, json_body: dict | None = None, text_body: str = ""
+) -> MagicMock:
     resp = MagicMock(spec=httpx.Response)
     resp.status_code = status_code
     if json_body is not None:
@@ -29,8 +30,7 @@ def _fake_response(status_code: int = 200, json_body: dict | None = None,
 class _FakeClient:
     """Minimal context-manager-shaped stand-in for httpx.Client."""
 
-    def __init__(self, *, response: MagicMock | None = None,
-                 exc: Exception | None = None) -> None:
+    def __init__(self, *, response: MagicMock | None = None, exc: Exception | None = None) -> None:
         self._response = response
         self._exc = exc
         self.last_url: str | None = None
@@ -92,8 +92,7 @@ class TestOllamaClientHappyPath:
     def test_system_prepended_as_first_message(self):
         fake_resp = _fake_response(
             200,
-            {"model": "x", "message": {"content": "ok"},
-             "prompt_eval_count": 1, "eval_count": 1},
+            {"model": "x", "message": {"content": "ok"}, "prompt_eval_count": 1, "eval_count": 1},
         )
         fake = _FakeClient(response=fake_resp)
 
@@ -112,8 +111,7 @@ class TestOllamaClientHappyPath:
     def test_multimodal_content_blocks_flattened(self):
         fake_resp = _fake_response(
             200,
-            {"model": "x", "message": {"content": "ok"},
-             "prompt_eval_count": 1, "eval_count": 1},
+            {"model": "x", "message": {"content": "ok"}, "prompt_eval_count": 1, "eval_count": 1},
         )
         fake = _FakeClient(response=fake_resp)
 
@@ -121,13 +119,15 @@ class TestOllamaClientHappyPath:
             OllamaClient().messages.create(
                 model="x",
                 max_tokens=10,
-                messages=[{
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "part one"},
-                        {"type": "text", "text": "part two"},
-                    ],
-                }],
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "part one"},
+                            {"type": "text", "text": "part two"},
+                        ],
+                    }
+                ],
             )
 
         assert fake.last_json["messages"][0]["content"] == "part one\npart two"
@@ -140,7 +140,8 @@ class TestOllamaErrorPaths:
             client = OllamaClient()
             with pytest.raises(OllamaError, match="timeout"):
                 client.messages.create(
-                    model="x", max_tokens=10,
+                    model="x",
+                    max_tokens=10,
                     messages=[{"role": "user", "content": "hi"}],
                 )
 
@@ -150,7 +151,8 @@ class TestOllamaErrorPaths:
             client = OllamaClient()
             with pytest.raises(OllamaError, match="connection"):
                 client.messages.create(
-                    model="x", max_tokens=10,
+                    model="x",
+                    max_tokens=10,
                     messages=[{"role": "user", "content": "hi"}],
                 )
 
@@ -166,7 +168,8 @@ class TestOllamaErrorPaths:
             client = OllamaClient()
             with pytest.raises(OllamaError) as excinfo:
                 client.messages.create(
-                    model="mystery:13b", max_tokens=10,
+                    model="mystery:13b",
+                    max_tokens=10,
                     messages=[{"role": "user", "content": "hi"}],
                 )
         msg = str(excinfo.value)
@@ -179,7 +182,8 @@ class TestOllamaErrorPaths:
             client = OllamaClient()
             with pytest.raises(OllamaError, match="timeout"):
                 client.messages.create(
-                    model="x", max_tokens=10,
+                    model="x",
+                    max_tokens=10,
                     messages=[{"role": "user", "content": "hi"}],
                 )
 
@@ -198,7 +202,8 @@ class TestTokenAccounting:
         fake = _FakeClient(response=fake_resp)
         with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
             resp = OllamaClient().messages.create(
-                model="llama3.1:8b", max_tokens=100,
+                model="llama3.1:8b",
+                max_tokens=100,
                 messages=[{"role": "user", "content": "hi"}],
             )
         assert resp.usage.input_tokens == 1024
@@ -212,7 +217,8 @@ class TestTokenAccounting:
         fake = _FakeClient(response=fake_resp)
         with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
             resp = OllamaClient().messages.create(
-                model="x", max_tokens=10,
+                model="x",
+                max_tokens=10,
                 messages=[{"role": "user", "content": "hi"}],
             )
         assert resp.usage.input_tokens == 0

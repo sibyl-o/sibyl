@@ -96,6 +96,7 @@ class ICLVolForecaster:
         self._client: Any = None
         try:
             from sibyl import claude_cli as anthropic
+
             self._client = anthropic.Anthropic()
         except ImportError:
             pass

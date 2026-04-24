@@ -42,9 +42,9 @@ clients. This file is pure logic — unit-testable without network.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass
 from enum import Enum
-from typing import Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -146,9 +146,7 @@ def plan_funding_orders(
 
     # Total notional already in use — input to per-symbol sizing below.
     total_deployed = sum(p.spot_entry_usd for p in current_positions.values())
-    remaining_budget = max(
-        0.0, config.max_total_notional_usd - total_deployed
-    )
+    remaining_budget = max(0.0, config.max_total_notional_usd - total_deployed)
 
     opps_by_symbol = {o.symbol: o for o in opportunities}
 
@@ -157,42 +155,62 @@ def plan_funding_orders(
         opp = opps_by_symbol.get(symbol)
         if opp is None:
             # No ticker → can't evaluate. Conservative: HOLD with a log.
-            logger.warning(
-                "funding_harvest: no ticker for open position %s", symbol
+            logger.warning("funding_harvest: no ticker for open position %s", symbol)
+            orders.append(
+                FundingOrder(
+                    symbol=symbol,
+                    action=FundingAction.HOLD,
+                    spot_side=None,
+                    spot_qty=0,
+                    perp_side=None,
+                    perp_qty=0,
+                    reason="no_ticker_data",
+                )
             )
-            orders.append(FundingOrder(
-                symbol=symbol, action=FundingAction.HOLD,
-                spot_side=None, spot_qty=0, perp_side=None, perp_qty=0,
-                reason="no_ticker_data",
-            ))
             continue
 
         # Kill switch 1: consecutive negative funding.
         if pos.consecutive_negative_funding >= config.consecutive_negative_funding_limit:
-            orders.append(FundingOrder(
-                symbol=symbol, action=FundingAction.CLOSE,
-                spot_side="SELL", spot_qty=pos.spot_qty,
-                perp_side="Buy", perp_qty=pos.perp_qty,
-                reason=f"consecutive_negative_funding={pos.consecutive_negative_funding}",
-            ))
+            orders.append(
+                FundingOrder(
+                    symbol=symbol,
+                    action=FundingAction.CLOSE,
+                    spot_side="SELL",
+                    spot_qty=pos.spot_qty,
+                    perp_side="Buy",
+                    perp_qty=pos.perp_qty,
+                    reason=f"consecutive_negative_funding={pos.consecutive_negative_funding}",
+                )
+            )
             continue
 
         # Kill switch 2: basis dislocation.
         if abs(opp.basis_pct) > config.max_basis_pct:
-            orders.append(FundingOrder(
-                symbol=symbol, action=FundingAction.CLOSE,
-                spot_side="SELL", spot_qty=pos.spot_qty,
-                perp_side="Buy", perp_qty=pos.perp_qty,
-                reason=f"basis_dislocation={opp.basis_pct:.3f}",
-            ))
+            orders.append(
+                FundingOrder(
+                    symbol=symbol,
+                    action=FundingAction.CLOSE,
+                    spot_side="SELL",
+                    spot_qty=pos.spot_qty,
+                    perp_side="Buy",
+                    perp_qty=pos.perp_qty,
+                    reason=f"basis_dislocation={opp.basis_pct:.3f}",
+                )
+            )
             continue
 
         # Healthy — HOLD.
-        orders.append(FundingOrder(
-            symbol=symbol, action=FundingAction.HOLD,
-            spot_side=None, spot_qty=0, perp_side=None, perp_qty=0,
-            reason=f"funding={opp.funding_rate_8h:.5f}",
-        ))
+        orders.append(
+            FundingOrder(
+                symbol=symbol,
+                action=FundingAction.HOLD,
+                spot_side=None,
+                spot_qty=0,
+                perp_side=None,
+                perp_qty=0,
+                reason=f"funding={opp.funding_rate_8h:.5f}",
+            )
+        )
 
     # 2. Consider OPENING new positions for eligible symbols not yet held.
     for symbol, opp in opps_by_symbol.items():
@@ -201,18 +219,30 @@ def plan_funding_orders(
         if symbol not in config.eligible_symbols:
             continue
         if opp.funding_rate_8h < config.min_funding_rate_8h:
-            orders.append(FundingOrder(
-                symbol=symbol, action=FundingAction.SKIP,
-                spot_side=None, spot_qty=0, perp_side=None, perp_qty=0,
-                reason=f"funding_below_min={opp.funding_rate_8h:.5f}",
-            ))
+            orders.append(
+                FundingOrder(
+                    symbol=symbol,
+                    action=FundingAction.SKIP,
+                    spot_side=None,
+                    spot_qty=0,
+                    perp_side=None,
+                    perp_qty=0,
+                    reason=f"funding_below_min={opp.funding_rate_8h:.5f}",
+                )
+            )
             continue
         if abs(opp.basis_pct) > config.max_basis_pct:
-            orders.append(FundingOrder(
-                symbol=symbol, action=FundingAction.SKIP,
-                spot_side=None, spot_qty=0, perp_side=None, perp_qty=0,
-                reason=f"basis_dislocation={opp.basis_pct:.3f}",
-            ))
+            orders.append(
+                FundingOrder(
+                    symbol=symbol,
+                    action=FundingAction.SKIP,
+                    spot_side=None,
+                    spot_qty=0,
+                    perp_side=None,
+                    perp_qty=0,
+                    reason=f"basis_dislocation={opp.basis_pct:.3f}",
+                )
+            )
             continue
 
         # Size by per-symbol cap AND remaining total budget.
@@ -222,20 +252,31 @@ def plan_funding_orders(
             account_equity_usd * 0.5,  # hard ceiling: 50% of equity per leg.
         )
         if target_notional < 100:  # too small to bother
-            orders.append(FundingOrder(
-                symbol=symbol, action=FundingAction.SKIP,
-                spot_side=None, spot_qty=0, perp_side=None, perp_qty=0,
-                reason="budget_exhausted",
-            ))
+            orders.append(
+                FundingOrder(
+                    symbol=symbol,
+                    action=FundingAction.SKIP,
+                    spot_side=None,
+                    spot_qty=0,
+                    perp_side=None,
+                    perp_qty=0,
+                    reason="budget_exhausted",
+                )
+            )
             continue
 
         qty = target_notional / opp.spot_price
-        orders.append(FundingOrder(
-            symbol=symbol, action=FundingAction.OPEN,
-            spot_side="BUY", spot_qty=qty,
-            perp_side="Sell", perp_qty=qty,
-            reason=f"funding={opp.funding_rate_8h:.5f} ({opp.apy_equivalent*100:.1f}% APY)",
-        ))
+        orders.append(
+            FundingOrder(
+                symbol=symbol,
+                action=FundingAction.OPEN,
+                spot_side="BUY",
+                spot_qty=qty,
+                perp_side="Sell",
+                perp_qty=qty,
+                reason=f"funding={opp.funding_rate_8h:.5f} ({opp.apy_equivalent * 100:.1f}% APY)",
+            )
+        )
         remaining_budget -= target_notional
 
     return orders

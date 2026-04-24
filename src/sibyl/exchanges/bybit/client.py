@@ -79,9 +79,7 @@ class BybitClient:
             raise BybitError(f"no ticker row for {symbol}: {resp}")
         return BybitTicker.from_api(rows[0])
 
-    async def get_funding_history(
-        self, symbol: str, limit: int = 200
-    ) -> list[dict]:
+    async def get_funding_history(self, symbol: str, limit: int = 200) -> list[dict]:
         """Recent funding payments for a symbol (most recent first).
 
         Returned list shape matches Bybit's API: ``{fundingRate,
@@ -106,9 +104,7 @@ class BybitClient:
 
     # ── Private (signed) ─────────────────────────────────────────────
 
-    async def get_positions(
-        self, symbol: str | None = None
-    ) -> list[BybitPosition]:
+    async def get_positions(self, symbol: str | None = None) -> list[BybitPosition]:
         """Current linear positions. ``symbol=None`` returns all."""
         params: dict[str, Any] = {"category": "linear"}
         if symbol:
@@ -203,9 +199,7 @@ class BybitClient:
         headers["Content-Type"] = "application/json"
         url = f"{self._auth.base_url}{path}"
         async with httpx.AsyncClient(timeout=self._timeout_s, headers=headers) as c:
-            return self._unwrap(
-                await self._with_retry(c.post, url, content=payload)
-            )
+            return self._unwrap(await self._with_retry(c.post, url, content=payload))
 
     async def _with_retry(self, method, *args, **kwargs) -> httpx.Response:
         last_exc: Exception | None = None
@@ -214,15 +208,13 @@ class BybitClient:
                 r = await method(*args, **kwargs)
                 if r.status_code == 429:
                     # Rate-limited — back off exponentially.
-                    await asyncio.sleep(2 ** attempt)
+                    await asyncio.sleep(2**attempt)
                     continue
                 return r
             except (httpx.TransportError, httpx.ReadTimeout) as exc:
                 last_exc = exc
-                await asyncio.sleep(2 ** attempt)
-        raise BybitError(
-            f"Bybit request failed after {self._max_retries} retries: {last_exc}"
-        )
+                await asyncio.sleep(2**attempt)
+        raise BybitError(f"Bybit request failed after {self._max_retries} retries: {last_exc}")
 
     @staticmethod
     def _unwrap(resp: httpx.Response) -> dict:
@@ -234,7 +226,5 @@ class BybitClient:
         data = resp.json()
         code = data.get("retCode", -1)
         if code != 0:
-            raise BybitError(
-                f"Bybit retCode={code} msg={data.get('retMsg')} body={data}"
-            )
+            raise BybitError(f"Bybit retCode={code} msg={data.get('retMsg')} body={data}")
         return data.get("result") or {}

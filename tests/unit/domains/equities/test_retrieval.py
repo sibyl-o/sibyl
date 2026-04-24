@@ -14,13 +14,13 @@ import pytest
 
 faiss = pytest.importorskip("faiss")
 
-from sibyl.domains.equities.retrieval import RaftFeatures, RaftIndex, RaftRetriever
+from sibyl.domains.equities.retrieval import RaftFeatures, RaftIndex, RaftRetriever  # noqa: E402
 
 
 def _make_features(n: int = 20, d: int = 8, seed: int = 42) -> tuple[np.ndarray, list, np.ndarray]:
     rng = np.random.default_rng(seed)
     feats = rng.standard_normal((n, d)).astype(np.float32)
-    keys = [(f"T{i}", f"2024-01-{i+1:02d}") for i in range(n)]
+    keys = [(f"T{i}", f"2024-01-{i + 1:02d}") for i in range(n)]
     fwd = rng.standard_normal(n).astype(np.float32) * 0.1  # ±10% fwd returns
     return feats, keys, fwd
 
@@ -54,8 +54,11 @@ class TestRaftRetrieve:
         out = retr.retrieve(query_vector=query, k=3)
         assert out.n_neighbors == 3
         # The closest neighbor's fwd return should equal fwd[5] (self-match).
-        assert np.isclose(out.best, fwd[5], atol=1e-5) or np.isclose(out.worst, fwd[5], atol=1e-5) \
+        assert (
+            np.isclose(out.best, fwd[5], atol=1e-5)
+            or np.isclose(out.worst, fwd[5], atol=1e-5)
             or any(np.isclose(r, fwd[5], atol=1e-5) for r in [out.best, out.mean_fwd, out.worst])
+        )
 
     def test_exclude_key_removes_self(self):
         feats, keys, fwd = _make_features(n=20)
@@ -84,7 +87,9 @@ class TestRaftRetrieve:
     def test_hit_rate_computed_correctly(self):
         # Craft an index where all fwd returns are known → hit_rate is predictable.
         feats = np.random.default_rng(0).standard_normal((10, 4)).astype(np.float32)
-        fwd = np.array([+0.1, -0.1, +0.2, -0.2, +0.0, +0.05, -0.05, +0.3, -0.3, +0.0], dtype=np.float32)
+        fwd = np.array(
+            [+0.1, -0.1, +0.2, -0.2, +0.0, +0.05, -0.05, +0.3, -0.3, +0.0], dtype=np.float32
+        )
         keys = [(f"T{i}", "2024-01-01") for i in range(10)]
         idx = RaftIndex.build(feats, keys, fwd, feature_names=["a", "b", "c", "d"])
         retr = RaftRetriever(idx)
@@ -116,8 +121,12 @@ class TestRaftSerialization:
 class TestRaftFeaturesDict:
     def test_to_dict_with_prefix(self):
         feats = RaftFeatures(
-            mean_fwd=0.05, std_fwd=0.1, hit_rate=0.6,
-            best=0.3, worst=-0.2, n_neighbors=42,
+            mean_fwd=0.05,
+            std_fwd=0.1,
+            hit_rate=0.6,
+            best=0.3,
+            worst=-0.2,
+            n_neighbors=42,
         )
         d = feats.to_dict()
         assert d == {

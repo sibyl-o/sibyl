@@ -27,12 +27,12 @@ def server_module(tmp_path, monkeypatch):
     festina_dir = tmp_path / "festina"
     festina_dir.mkdir()
 
-    pd.DataFrame(
-        {"ticker": ["BTC", "ETH"], "price": [50000.0, 3000.0]}
-    ).to_parquet(crypto_dir / "prices.parquet")
-    pd.DataFrame(
-        {"run_id": [1, 2], "composite": [0.5, 0.3]}
-    ).to_parquet(festina_dir / "runs.parquet")
+    pd.DataFrame({"ticker": ["BTC", "ETH"], "price": [50000.0, 3000.0]}).to_parquet(
+        crypto_dir / "prices.parquet"
+    )
+    pd.DataFrame({"run_id": [1, 2], "composite": [0.5, 0.3]}).to_parquet(
+        festina_dir / "runs.parquet"
+    )
 
     monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("SIBYL_DUCKDB_PARQUET_ROOTS", raising=False)
@@ -100,9 +100,7 @@ def test_response_truncates_at_10k_rows(server_module, client):
     # Create a ~12k-row view via CTE so DuckDB fetches more than the cap.
     resp = client.post(
         "/sql",
-        json={
-            "query": "WITH t AS (SELECT i FROM range(12000) AS t(i)) SELECT i FROM t"
-        },
+        json={"query": "WITH t AS (SELECT i FROM range(12000) AS t(i)) SELECT i FROM t"},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()

@@ -155,6 +155,7 @@ class RiskManager:
         # exempt (tests deliberately construct disabled-layer instances).
         import os as _os
         import sys as _sys
+
         _disabled = [
             ("enforce_kill_switch", self.config.enforce_kill_switch),
             ("enforce_position_limits", self.config.enforce_position_limits),
@@ -173,7 +174,8 @@ class RiskManager:
                 )
             logger.warning(
                 "RISK OVERRIDE: layers %s disabled — operator reason: %s",
-                _disabled_layers, override,
+                _disabled_layers,
+                override,
             )
 
         # Layer 4: Feature health checker

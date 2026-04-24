@@ -29,8 +29,14 @@ def _patched_halt_dir(tmp_path: Path, monkeypatch):
 
 def _rec(strategy: str, pnl_cents: int, offset_days: int, status: str = "filled"):
     r = TradeRecommendation.create(
-        strategy=strategy, ticker="X", side="SELL_TO_OPEN", qty=1,
-        est_price=1.0, reason="t", confidence=0.5, risk_cents=1000,
+        strategy=strategy,
+        ticker="X",
+        side="SELL_TO_OPEN",
+        qty=1,
+        est_price=1.0,
+        reason="t",
+        confidence=0.5,
+        risk_cents=1000,
     )
     r.status = status
     r.realized_pnl_cents = pnl_cents
@@ -66,11 +72,13 @@ class TestWindowDD:
     def test_computes_cumulative_dd(self, tmp_path: Path):
         q = RecommendationQueue(queue_dir=tmp_path)
         # Wins, then big loss → 15% DD on 100k bankroll (1.5M cents).
-        for i, (pnl_c, days_ago) in enumerate([
-            (+500_000, 20),  # +$5k
-            (+400_000, 15),  # +$4k
-            (-1_500_000, 10),  # −$15k → peak was +$9k, trough −$6k, DD = $15k / $100k = 15%
-        ]):
+        for i, (pnl_c, days_ago) in enumerate(
+            [
+                (+500_000, 20),  # +$5k
+                (+400_000, 15),  # +$4k
+                (-1_500_000, 10),  # −$15k → peak was +$9k, trough −$6k, DD = $15k / $100k = 15%
+            ]
+        ):
             r = _rec("put_write", pnl_c, days_ago)
             r.request_id = f"x-{i}"
             q.append(r)
@@ -82,10 +90,9 @@ class TestWindowDD:
         # queue.append() stamps updated_at to now, so bypass it and write
         # the JSONL line directly with a backdated updated_at.
         import json as _json
+
         queue_file = tmp_path / "recommendations.jsonl"
-        old_ts = (datetime.now(UTC) - timedelta(days=60)).strftime(
-            "%Y-%m-%dT%H:%M:%S.%fZ"
-        )
+        old_ts = (datetime.now(UTC) - timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         row = {
             "request_id": "old-rec-1",
             "strategy": "put_write",
@@ -115,16 +122,16 @@ class TestWindowDD:
 
 
 class TestCheckAll:
-    def test_trips_when_dd_exceeds_threshold(
-        self, tmp_path: Path, monkeypatch
-    ):
+    def test_trips_when_dd_exceeds_threshold(self, tmp_path: Path, monkeypatch):
         _patched_halt_dir(tmp_path, monkeypatch)
         q = RecommendationQueue(queue_dir=tmp_path)
         # 15% DD on put_write (threshold 12%) → trip.
-        for i, (pnl_c, days_ago) in enumerate([
-            (+200_000, 10),
-            (-1_700_000, 5),  # DD ≈ 19% of $100k bankroll
-        ]):
+        for i, (pnl_c, days_ago) in enumerate(
+            [
+                (+200_000, 10),
+                (-1_700_000, 5),  # DD ≈ 19% of $100k bankroll
+            ]
+        ):
             r = _rec("put_write", pnl_c, days_ago)
             r.request_id = f"p-{i}"
             q.append(r)
@@ -133,16 +140,16 @@ class TestCheckAll:
         assert put_write.halted is True
         assert is_halted("put_write")
 
-    def test_does_not_trip_within_threshold(
-        self, tmp_path: Path, monkeypatch
-    ):
+    def test_does_not_trip_within_threshold(self, tmp_path: Path, monkeypatch):
         _patched_halt_dir(tmp_path, monkeypatch)
         q = RecommendationQueue(queue_dir=tmp_path)
         # 5% DD on put_write (threshold 12%) → no trip.
-        for i, (pnl_c, days_ago) in enumerate([
-            (+200_000, 10),
-            (-500_000, 5),
-        ]):
+        for i, (pnl_c, days_ago) in enumerate(
+            [
+                (+200_000, 10),
+                (-500_000, 5),
+            ]
+        ):
             r = _rec("put_write", pnl_c, days_ago)
             r.request_id = f"p-{i}"
             q.append(r)

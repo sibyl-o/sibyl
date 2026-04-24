@@ -227,12 +227,8 @@ class TestFestinaStalenessIntegration:
     def _make_watcher(self, tmp_path, probe=None):
         state_path = tmp_path / "state.json"
         log_path = tmp_path / "log.jsonl"
-        config = SupervisorConfig(
-            state_path=str(state_path), log_path=str(log_path), dry_run=True
-        )
-        return SupervisorWatcher(
-            config=config, data_dir=str(tmp_path), festina_probe=probe
-        )
+        config = SupervisorConfig(state_path=str(state_path), log_path=str(log_path), dry_run=True)
+        return SupervisorWatcher(config=config, data_dir=str(tmp_path), festina_probe=probe)
 
     def test_no_probe_means_enabled_false_in_summary(self, tmp_path):
         watcher = self._make_watcher(tmp_path)
@@ -244,9 +240,7 @@ class TestFestinaStalenessIntegration:
         from unittest.mock import MagicMock
 
         probe = MagicMock()
-        probe.check.return_value = MagicMock(
-            is_stale=False, probe_error=False, message="fresh"
-        )
+        probe.check.return_value = MagicMock(is_stale=False, probe_error=False, message="fresh")
         watcher = self._make_watcher(tmp_path, probe=probe)
         summary = watcher.run_cycle()
         assert summary["festina"]["enabled"] is True

@@ -69,9 +69,7 @@ class BybitAuth:
             raise ValueError("BYBIT_API_SECRET environment variable not set")
         if testnet is None:
             testnet = os.environ.get("BYBIT_TESTNET", "true").lower() in ("1", "true", "yes")
-        logger.info(
-            "Loaded Bybit API key: %s... (testnet=%s)", api_key[:8], testnet
-        )
+        logger.info("Loaded Bybit API key: %s... (testnet=%s)", api_key[:8], testnet)
         return cls(api_key=api_key, api_secret=api_secret, testnet=testnet)
 
     def sign_headers(self, payload: str, timestamp_ms: int | None = None) -> dict[str, str]:

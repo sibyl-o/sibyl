@@ -460,6 +460,7 @@ class NHLPredictionModel(PredictionModel):
                     # ingestion is broken and seeds may not reflect the
                     # actual bracket.
                     from datetime import date as _date
+
                     latest_as_of = df["as_of_date"].max()
                     if latest_as_of is not None:
                         try:
@@ -471,7 +472,8 @@ class NHLPredictionModel(PredictionModel):
                                 "NHL standings are %d days stale (latest %s) — "
                                 "playoff bracket may not reflect actual seeding. "
                                 "Run `sibyl ingest nhl current_season` to refresh.",
-                                age_days, latest_as_of,
+                                age_days,
+                                latest_as_of,
                             )
                     for div_code, key in DIV_CODE_TO_KEY.items():
                         div_teams = [

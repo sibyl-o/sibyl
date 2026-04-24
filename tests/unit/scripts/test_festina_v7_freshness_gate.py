@@ -12,8 +12,6 @@ import os
 import subprocess
 from pathlib import Path
 
-import pytest
-
 _SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "festina_v7_freshness_gate.sh"
 
 
@@ -38,9 +36,7 @@ class TestFreshnessGate:
         artifact = tmp_path / "equities_v7.json"
         artifact.write_text('{"fresh": true}')
         result = _run_gate(artifact_path=artifact)
-        assert result.returncode == 0, (
-            f"stdout={result.stdout!r} stderr={result.stderr!r}"
-        )
+        assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
         assert "OK" in result.stdout
 
     def test_missing_artifact_fails_closed(self, tmp_path: Path):

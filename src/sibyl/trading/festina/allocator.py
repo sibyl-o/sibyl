@@ -402,9 +402,7 @@ def _feasible_x0(
     return x
 
 
-def _sector_exposures(
-    weights: dict[str, float], sector_map: dict[str, str]
-) -> dict[str, float]:
+def _sector_exposures(weights: dict[str, float], sector_map: dict[str, str]) -> dict[str, float]:
     out: dict[str, float] = {}
     for ticker, w in weights.items():
         sector = sector_map.get(ticker, "_unmapped")

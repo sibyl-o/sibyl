@@ -9,15 +9,15 @@ import pytest
 
 faiss = pytest.importorskip("faiss")
 
-from sibyl.domains.equities.retrieval import RaftIndex
-from sibyl.domains.equities.retrieval_adapter import RetrievalAdapter
+from sibyl.domains.equities.retrieval import RaftIndex  # noqa: E402
+from sibyl.domains.equities.retrieval_adapter import RetrievalAdapter  # noqa: E402
 
 
 def _build_index(tmp_path: Path) -> Path:
     rng = np.random.default_rng(7)
     n, d = 30, 6
     feats = rng.standard_normal((n, d)).astype(np.float32)
-    keys = [(f"T{i}", f"2024-01-{i+1:02d}") for i in range(n)]
+    keys = [(f"T{i}", f"2024-01-{i + 1:02d}") for i in range(n)]
     fwd = rng.standard_normal(n).astype(np.float32) * 0.1
     names = ["mom_21", "vol_63", "earnings_yield", "size", "quality", "reversal_5"]
     idx = RaftIndex.build(feats, keys, fwd, feature_names=names)
@@ -60,9 +60,7 @@ class TestQuery:
         path = _build_index(tmp_path)
         a = RetrievalAdapter.load_or_none(path, k=3)
         vec = np.ones(6, dtype=np.float32)
-        feats = a.query(
-            ticker="TX", as_of="2024-06-01", feature_vector=vec, exclude_self=False
-        )
+        feats = a.query(ticker="TX", as_of="2024-06-01", feature_vector=vec, exclude_self=False)
         assert feats["retrieval_n_neighbors"] == 3.0
 
     def test_exclude_self_is_threaded_through(self, tmp_path: Path):
@@ -73,12 +71,16 @@ class TestQuery:
         # Pass the exact stored vector — equivalent row with exclude gate.
         # We can't access the raw features; use the dict-of-zeros path.
         feats_with = a.query(
-            ticker=key_ticker, as_of=key_as_of,
-            feature_vector={}, exclude_self=True,
+            ticker=key_ticker,
+            as_of=key_as_of,
+            feature_vector={},
+            exclude_self=True,
         )
         feats_without = a.query(
-            ticker=key_ticker, as_of=key_as_of,
-            feature_vector={}, exclude_self=False,
+            ticker=key_ticker,
+            as_of=key_as_of,
+            feature_vector={},
+            exclude_self=False,
         )
         # Both return something (k=3 neighbors are the 3 vectors closest to
         # the all-NaN/all-zero query). The contract we care about is that

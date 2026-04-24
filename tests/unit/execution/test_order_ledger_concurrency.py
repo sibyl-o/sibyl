@@ -21,8 +21,6 @@ import json
 import multiprocessing as mp
 from pathlib import Path
 
-import pytest
-
 from sibyl.execution.order_ledger import OrderLedger
 
 

@@ -313,7 +313,9 @@ def copy_run_impl(
         )
 
     executor = CopyTradeExecutor(
-        config=exec_cfg, scorer=scorer, risk_check_fn=risk_check_fn,
+        config=exec_cfg,
+        scorer=scorer,
+        risk_check_fn=risk_check_fn,
     )
     mon = PolymarketWalletMonitor(config=mon_cfg)
 

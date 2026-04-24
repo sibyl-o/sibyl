@@ -559,17 +559,13 @@ def score_equities_v7_impl(
             for ticker, raw in zip(batch_tickers, predictions, strict=True):
                 scores[ticker] = float(raw)
         except (KeyError, ValueError, RuntimeError, TypeError) as exc:
-            logger.warning(
-                "Batch predict failed (%s); falling back to per-ticker loop", exc
-            )
+            logger.warning("Batch predict failed (%s); falling back to per-ticker loop", exc)
             for ticker, row in zip(batch_tickers, batch_rows, strict=True):
                 try:
                     feature_vec = pd.DataFrame([row], columns=list(feature_names))
                     scores[ticker] = float(model.predict(feature_vec)[0])
                 except (KeyError, ValueError, RuntimeError) as inner_exc:
-                    logger.debug(
-                        "Predict failed for %s: %s", ticker, inner_exc, exc_info=True
-                    )
+                    logger.debug("Predict failed for %s: %s", ticker, inner_exc, exc_info=True)
                     predict_errors.append(ticker)
 
     if not scores:

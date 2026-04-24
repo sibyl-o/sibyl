@@ -185,9 +185,7 @@ class TestWatcherRunner:
         from unittest.mock import MagicMock
 
         probe = MagicMock()
-        probe.check.return_value = MagicMock(
-            is_stale=True, probe_error=False, message="too old"
-        )
+        probe.check.return_value = MagicMock(is_stale=True, probe_error=False, message="too old")
         runner = WatcherRunner(festina_probe=probe)
         result = runner.run(
             RunInput(

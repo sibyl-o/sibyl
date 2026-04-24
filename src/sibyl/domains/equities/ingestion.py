@@ -22,6 +22,7 @@ import math
 import os
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -1736,9 +1737,7 @@ class EquityIngestion:
         """
         from sibyl.domains.equities.data._concurrency import parallel_per_ticker
 
-        return await parallel_per_ticker(
-            name, tickers, per_ticker, max_concurrent=max_concurrent
-        )
+        return await parallel_per_ticker(name, tickers, per_ticker, max_concurrent=max_concurrent)
 
     async def _ingest_generic_uw_ticker(
         self,

@@ -8,6 +8,8 @@ import pytest
 
 from sibyl.trading.festina._stats import (
     average_ranks as _average_ranks,
+)
+from sibyl.trading.festina._stats import (
     rank_correlation as _rank_correlation,
 )
 from sibyl.trading.festina.autofit import (
@@ -131,6 +133,7 @@ class TestNumericalStability:
         assert stats["s"].mean_ic == pytest.approx(0.0, abs=1e-9)
         # With sample std: std_ic = sqrt(2). Verify via direct attribute.
         import math
+
         assert stats["s"].std_ic == pytest.approx(math.sqrt(2), abs=1e-9)
 
 

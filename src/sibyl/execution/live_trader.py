@@ -120,9 +120,7 @@ class LiveTrader:
     # Retail options and prediction-market trading cannot beat microstructure
     # costs (50-300bp round-trip). These clients remain available in
     # mode='paper' as research substrate / risk-library callers.
-    _PRODUCTION_FORBIDDEN_VENUES: frozenset[str] = frozenset(
-        {"kalshi", "polymarket", "deribit"}
-    )
+    _PRODUCTION_FORBIDDEN_VENUES: frozenset[str] = frozenset({"kalshi", "polymarket", "deribit"})
 
     def __init__(
         self,

@@ -13,26 +13,37 @@ from sibyl.trading.funding_harvest import (
     FundingAction,
     FundingHarvestConfig,
     FundingOpportunity,
-    FundingOrder,
     FundingPosition,
     plan_funding_orders,
 )
 
 
-def _opp(symbol: str = "BTCUSDT", *, funding: float = 0.0003,
-         spot: float = 72_000.0, perp: float = 72_010.0) -> FundingOpportunity:
+def _opp(
+    symbol: str = "BTCUSDT",
+    *,
+    funding: float = 0.0003,
+    spot: float = 72_000.0,
+    perp: float = 72_010.0,
+) -> FundingOpportunity:
     basis = (perp - spot) / spot
     return FundingOpportunity(
-        symbol=symbol, funding_rate_8h=funding,
-        spot_price=spot, perp_mark_price=perp, basis_pct=basis,
+        symbol=symbol,
+        funding_rate_8h=funding,
+        spot_price=spot,
+        perp_mark_price=perp,
+        basis_pct=basis,
     )
 
 
-def _pos(symbol: str = "BTCUSDT", *, spot_qty: float = 0.2,
-         neg_streak: int = 0, entry: float = 14_400.0) -> FundingPosition:
+def _pos(
+    symbol: str = "BTCUSDT", *, spot_qty: float = 0.2, neg_streak: int = 0, entry: float = 14_400.0
+) -> FundingPosition:
     return FundingPosition(
-        symbol=symbol, spot_qty=spot_qty, perp_qty=spot_qty,
-        spot_entry_usd=entry, perp_entry_usd=entry,
+        symbol=symbol,
+        spot_qty=spot_qty,
+        perp_qty=spot_qty,
+        spot_entry_usd=entry,
+        perp_entry_usd=entry,
         opened_at_iso="2026-04-24T10:00:00Z",
         consecutive_negative_funding=neg_streak,
     )
@@ -99,8 +110,11 @@ class TestOpenDecisions:
             ],
             current_positions={
                 "SOLUSDT": FundingPosition(
-                    symbol="SOLUSDT", spot_qty=0, perp_qty=0,
-                    spot_entry_usd=25_000, perp_entry_usd=25_000,
+                    symbol="SOLUSDT",
+                    spot_qty=0,
+                    perp_qty=0,
+                    spot_entry_usd=25_000,
+                    perp_entry_usd=25_000,
                     opened_at_iso="2026-04-24T00:00:00Z",
                 ),
             },
@@ -151,8 +165,9 @@ class TestRiskGates:
 
     def test_skips_open_on_basis_dislocation(self):
         orders = plan_funding_orders(
-            opportunities=[_opp("BTCUSDT", funding=0.0005,
-                                spot=100, perp=105)],  # 5% basis, above threshold
+            opportunities=[
+                _opp("BTCUSDT", funding=0.0005, spot=100, perp=105)
+            ],  # 5% basis, above threshold
             current_positions={},
             config=FundingHarvestConfig(max_basis_pct=0.02),
             account_equity_usd=100_000,

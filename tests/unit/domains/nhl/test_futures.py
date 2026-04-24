@@ -43,15 +43,19 @@ def sim(ratings):
 class TestBracket:
     def test_all_teams_returns_16(self):
         b = PlayoffBracket(
-            ("A", "B", "C", "D"), ("E", "F", "G", "H"),
-            ("I", "J", "K", "L"), ("M", "N", "O", "P"),
+            ("A", "B", "C", "D"),
+            ("E", "F", "G", "H"),
+            ("I", "J", "K", "L"),
+            ("M", "N", "O", "P"),
         )
         assert len(b.all_teams()) == 16
 
     def test_conference_lookup(self):
         b = PlayoffBracket(
-            ("A", "B", "C", "D"), ("E", "F", "G", "H"),
-            ("I", "J", "K", "L"), ("M", "N", "O", "P"),
+            ("A", "B", "C", "D"),
+            ("E", "F", "G", "H"),
+            ("I", "J", "K", "L"),
+            ("M", "N", "O", "P"),
         )
         assert b.conference("A") == "E"
         assert b.conference("F") == "E"
@@ -62,8 +66,10 @@ class TestBracket:
 
     def test_division_lookup(self):
         b = PlayoffBracket(
-            ("A", "B", "C", "D"), ("E", "F", "G", "H"),
-            ("I", "J", "K", "L"), ("M", "N", "O", "P"),
+            ("A", "B", "C", "D"),
+            ("E", "F", "G", "H"),
+            ("I", "J", "K", "L"),
+            ("M", "N", "O", "P"),
         )
         assert b.division("A") == "ATL"
         assert b.division("E") == "MET"
@@ -106,27 +112,28 @@ class TestSimulator:
         r = sim.simulate()
         # The 4 strong teams (TB, CAR, COL, EDM) should account for the
         # vast majority of cup wins.
-        strong_share = sum(
-            r.cup_champion.get(t, 0) for t in ("TB", "CAR", "COL", "EDM")
-        )
+        strong_share = sum(r.cup_champion.get(t, 0) for t in ("TB", "CAR", "COL", "EDM"))
         assert strong_share > 0.85
 
     def test_seed_reproducibility(self, ratings):
-        sim1 = PlayoffSimulator.from_team_seeds(
-            ratings, ("A", "B", "C", "D"), ("E", "F", "G", "H"),
-            ("I", "J", "K", "L"), ("M", "N", "O", "P"),
-            n_sims=500, seed=1,
-        )
         # Use real teams to avoid unknown-rating defaults dominating
         sim_a = PlayoffSimulator.from_team_seeds(
-            ratings, ("TB", "BUF", "OTT", "BOS"), ("CAR", "WSH", "NYR", "PHI"),
-            ("COL", "MIN", "DAL", "WPG"), ("EDM", "VGK", "LA", "CGY"),
-            n_sims=500, seed=99,
+            ratings,
+            ("TB", "BUF", "OTT", "BOS"),
+            ("CAR", "WSH", "NYR", "PHI"),
+            ("COL", "MIN", "DAL", "WPG"),
+            ("EDM", "VGK", "LA", "CGY"),
+            n_sims=500,
+            seed=99,
         )
         sim_b = PlayoffSimulator.from_team_seeds(
-            ratings, ("TB", "BUF", "OTT", "BOS"), ("CAR", "WSH", "NYR", "PHI"),
-            ("COL", "MIN", "DAL", "WPG"), ("EDM", "VGK", "LA", "CGY"),
-            n_sims=500, seed=99,
+            ratings,
+            ("TB", "BUF", "OTT", "BOS"),
+            ("CAR", "WSH", "NYR", "PHI"),
+            ("COL", "MIN", "DAL", "WPG"),
+            ("EDM", "VGK", "LA", "CGY"),
+            n_sims=500,
+            seed=99,
         )
         assert sim_a.simulate().cup_champion == sim_b.simulate().cup_champion
 

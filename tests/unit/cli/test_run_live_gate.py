@@ -12,8 +12,6 @@ unless SIBYL_ALLOW_PREDMKT_LIVE=1.
 
 from __future__ import annotations
 
-import os
-
 import pytest
 import typer
 

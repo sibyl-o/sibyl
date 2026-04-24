@@ -30,15 +30,14 @@ the cache.
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any
 
-from ..parser import _CONF_PATTERN, _CUP_PATTERN, _DIV_PATTERN
 from ...base import ContractMetadata, PredictionModel
+from ..parser import _CONF_PATTERN, _CUP_PATTERN, _DIV_PATTERN
 from .simulator import (
-    BracketSimulationResults,
     DEFAULT_N_SIMS,
     DEFAULT_SEED,
+    BracketSimulationResults,
     PlayoffSimulator,
 )
 
@@ -71,9 +70,7 @@ class NHLFuturesModel(PredictionModel):
         logger.info("Running %d-sim NHL playoff bracket Monte Carlo", self._n_sims)
         self._results = self._simulator.simulate()
         n_teams = len(self._results.cup_champion)
-        top_5 = sorted(
-            self._results.cup_champion.items(), key=lambda x: -x[1]
-        )[:5]
+        top_5 = sorted(self._results.cup_champion.items(), key=lambda x: -x[1])[:5]
         logger.info(
             "NHL futures model loaded: %d teams, top 5 cup probs: %s",
             n_teams,

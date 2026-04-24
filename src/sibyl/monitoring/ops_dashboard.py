@@ -23,6 +23,8 @@ from typing import Any
 
 from sibyl.constants import IPC_BASE_DIR
 
+logger = logging.getLogger(__name__)
+
 # ---------------------------------------------------------------------------
 # DashboardDataReader — file-backed data with mtime caching
 # ---------------------------------------------------------------------------
@@ -1039,9 +1041,7 @@ class DashboardDataReader:
             else:
                 result["override_rate_30d"] = None
         except Exception as exc:  # noqa: BLE001
-            logging.getLogger("sibyl.dashboard").warning(
-                "override_rate_30d query failed: %s", exc
-            )
+            logging.getLogger("sibyl.dashboard").warning("override_rate_30d query failed: %s", exc)
             result["override_rate_30d"] = None
 
         return result
@@ -1188,7 +1188,7 @@ def create_app(project_root: Path | None = None) -> Any:
     # Cloudflare/systemd probes. Everything else (including /api/status)
     # requires auth. Dropped /docs, /redoc, /openapi.json from the exempt
     # list — we don't want the API surface published unauthenticated.
-    _AUTH_EXEMPT_PATHS = {"/", "/health"}
+    _AUTH_EXEMPT_PATHS = {"/", "/health", "/metrics"}
 
     if not _dashboard_token and not _auth_opt_out:
         logging.getLogger("sibyl.dashboard").error(
@@ -1237,6 +1237,21 @@ def create_app(project_root: Path | None = None) -> Any:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/metrics")
+    async def metrics() -> Any:
+        """Prometheus exposition endpoint (T2.1).
+
+        Exempt from bearer auth — Prometheus scrapes from localhost.
+        Never crashes: failed data sources produce omitted series rather
+        than a 500.
+        """
+        from starlette.responses import Response
+
+        from sibyl.monitoring.metrics import render_metrics
+
+        body, content_type = render_metrics(reader, project_root)
+        return Response(content=body, media_type=content_type)
+
     @app.get("/", response_class=HTMLResponse)
     async def index() -> FileResponse:
         return FileResponse(static_dir / "dashboard.html", media_type="text/html")
@@ -1268,8 +1283,7 @@ def create_app(project_root: Path | None = None) -> Any:
             rollups = compute_attribution(queue=q)
             return {
                 "strategies": [
-                    {**s.to_dict(), "halted": is_halted(s.strategy)}
-                    for s in rollups.values()
+                    {**s.to_dict(), "halted": is_halted(s.strategy)} for s in rollups.values()
                 ],
                 "n_strategies": len(rollups),
             }
@@ -1675,7 +1689,11 @@ def create_app(project_root: Path | None = None) -> Any:
         try:
             # Inspect the running service's ExecStart for the --no-dry-run flag.
             proc = await _aio.create_subprocess_exec(
-                "systemctl", "--user", "show", "-p", "ExecStart",
+                "systemctl",
+                "--user",
+                "show",
+                "-p",
+                "ExecStart",
                 "sibyl-options-proxy.service",
                 stdout=_aio.subprocess.PIPE,
                 stderr=_aio.subprocess.DEVNULL,
@@ -1688,7 +1706,10 @@ def create_app(project_root: Path | None = None) -> Any:
                 result["proxy_mode"] = "dry-run"
             # Also expose whether the service is actually running.
             proc2 = await _aio.create_subprocess_exec(
-                "systemctl", "--user", "is-active", "sibyl-options-proxy.service",
+                "systemctl",
+                "--user",
+                "is-active",
+                "sibyl-options-proxy.service",
                 stdout=_aio.subprocess.PIPE,
                 stderr=_aio.subprocess.DEVNULL,
             )

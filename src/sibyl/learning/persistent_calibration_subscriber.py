@@ -73,9 +73,7 @@ class PersistentCalibrationSubscriber:
 
     # -- Internal --------------------------------------------------------
 
-    def _ensure_tracker(
-        self, domain: str, plugin: Any
-    ) -> BayesianCalibrationTracker | None:
+    def _ensure_tracker(self, domain: str, plugin: Any) -> BayesianCalibrationTracker | None:
         """Return the domain model's tracker, initializing if needed.
 
         Returns None if the model class doesn't declare calibration_tracker.
@@ -94,7 +92,9 @@ class PersistentCalibrationSubscriber:
             if path.exists():
                 try:
                     tracker = BayesianCalibrationTracker.load(path)
-                    logger.info("calibration tracker loaded from %s (%d updates)", path, tracker.n_updates)
+                    logger.info(
+                        "calibration tracker loaded from %s (%d updates)", path, tracker.n_updates
+                    )
                 except Exception:
                     logger.warning("calibration tracker load failed for %s", domain, exc_info=True)
                     tracker = BayesianCalibrationTracker()

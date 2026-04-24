@@ -328,3 +328,62 @@ The sync script (`scripts/forgejo_mirror_sync.sh`) is idempotent: first run does
 - Every port is bound to `127.0.0.1` in the compose files. Do not change this; external exposure must go through Cloudflare Tunnel or Tailscale where auth/ACLs are enforced.
 - Secrets (`FORGEJO_TOKEN`, Uptime Kuma admin password, notification webhooks) are **never** committed. They live only in `/etc/sibyl/*.env` (mode 0600) or inside the Kuma SQLite database.
 - `FORGEJO_USER_UID`/`FORGEJO_USER_GID` default to 1000. If the `sibyl` host user uses a different UID, export them (or put them in a `.env` next to the compose file — not committed) before `docker compose up`.
+
+## Observability (Prometheus + Grafana, T2.1)
+
+Historical visualization for the ops dashboard. Prometheus scrapes `/metrics`
+on the running dashboard (127.0.0.1:8271) every 30s; Grafana reads from
+Prometheus and renders the provisioned **Sibyl Overview** dashboard
+(per-strategy P&L, kill switches, LLM budget, heartbeat ages, open positions).
+
+### Files
+
+- `deploy/docker-compose.observability.yml` — Prometheus + Grafana services.
+- `deploy/observability/prometheus.yml` — scrape config.
+- `deploy/observability/grafana/provisioning/` — datasource + dashboard providers.
+- `deploy/observability/grafana/dashboards/sibyl-overview.json` — starter panels.
+- `/metrics` endpoint on the dashboard (exempt from bearer auth — scraped
+  over localhost only).
+
+### Bootstrap
+
+1. Export the Grafana admin password **before** the first `up` — the compose
+   file refuses to start without it:
+   ```bash
+   export GF_SECURITY_ADMIN_PASSWORD='use-a-real-password-not-this-one'
+   # optional: export GF_SECURITY_ADMIN_USER=admin
+   ```
+   Do **not** write the password into the compose file or into any file in the
+   repo. Keep it in your local shell env (or `/etc/sibyl/grafana.env` with mode
+   0600 on the host).
+
+2. Start the stack:
+   ```bash
+   docker compose -f deploy/docker-compose.observability.yml up -d
+   ```
+
+3. Restart the dashboard so Prometheus has a fresh `/metrics` endpoint to
+   scrape (if it was running from before this change):
+   ```bash
+   systemctl --user restart sibyl-dashboard
+   ```
+
+4. Verify:
+   - Prometheus UI: http://127.0.0.1:9090 (check **Status → Targets** — the
+     `sibyl_dashboard` target should be UP).
+   - Grafana UI: http://127.0.0.1:3000 (log in as `admin` / your env password,
+     open the **Sibyl → Sibyl Overview** dashboard).
+   - Raw metrics: `curl http://127.0.0.1:8271/metrics | head` (no auth).
+
+### Retention
+
+Prometheus retains 30 days of samples on a named Docker volume
+(`sibyl-prometheus-data`). Grafana state (users, ad-hoc dashboards, alerts)
+lives on `sibyl-grafana-data`. Both survive container recreation; removing
+the volumes wipes history.
+
+### TODO
+
+- `node_exporter` scrape job is scaffolded but commented in
+  `deploy/observability/prometheus.yml` — ship `node_exporter` on the host
+  (NucBox + dev box) bound to `127.0.0.1:9100`, then uncomment.

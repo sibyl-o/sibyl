@@ -12,11 +12,10 @@ dict[strategy, StrategyPnL]``. No I/O beyond the queue read.
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Iterable
 
-from sibyl.monitoring.recommendations import RecommendationQueue, TradeRecommendation
+from sibyl.monitoring.recommendations import RecommendationQueue
 
 
 @dataclass
@@ -87,9 +86,13 @@ def compute_attribution(
         s = rec.strategy
         if s not in by_strategy:
             by_strategy[s] = {
-                "n_filled": 0, "n_pending": 0, "n_rejected": 0,
+                "n_filled": 0,
+                "n_pending": 0,
+                "n_rejected": 0,
                 "last_fill_at": "",
-                "fills_7d": [], "fills_30d": [], "fills_90d": [],
+                "fills_7d": [],
+                "fills_30d": [],
+                "fills_90d": [],
                 "total_realized_cents": 0,
             }
         bucket = by_strategy[s]
@@ -102,9 +105,7 @@ def compute_attribution(
             bucket["total_realized_cents"] += rec.realized_pnl_cents
             ts = _ts(rec.updated_at)
             if ts:
-                bucket["last_fill_at"] = max(
-                    bucket["last_fill_at"], rec.updated_at
-                )
+                bucket["last_fill_at"] = max(bucket["last_fill_at"], rec.updated_at)
                 if ts >= c7:
                     bucket["fills_7d"].append(rec.realized_pnl_cents)
                 if ts >= c30:
