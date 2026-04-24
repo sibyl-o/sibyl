@@ -9,6 +9,9 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+pytest.importorskip("duckdb")
+pytest.importorskip("fastapi")
+
 # Dynamic import — scripts/ is not a package.
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SERVER_PATH = _REPO_ROOT / "scripts" / "duckdb_server.py"

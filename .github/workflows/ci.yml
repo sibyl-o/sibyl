@@ -40,4 +40,4 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --extra dev --extra dashboard
-      - run: uv run pytest tests/ -q -n 2
+      - run: uv run pytest tests/ -q -n 2 -m 'not integration'

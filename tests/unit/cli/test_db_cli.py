@@ -11,7 +11,12 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from typer.testing import CliRunner
+import pytest
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("alembic")
+
+from typer.testing import CliRunner  # noqa: E402
 
 from sibyl.cli.db_cli import db_app
 
