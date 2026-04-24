@@ -1,0 +1,16 @@
+[Unit]
+Description=Mirror github.com/raold/sibyl to local Forgejo (T2.4)
+After=network-online.target sibyl-forgejo.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=-/etc/sibyl/forgejo.env
+ExecStart=/home/sibyl/sibyl/scripts/forgejo_mirror_sync.sh
+TimeoutStartSec=600
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

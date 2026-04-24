@@ -1,0 +1,94 @@
+{
+  "version": "1.23.0",
+  "notificationList": [],
+  "monitorList": [
+    {
+      "name": "sibyl-dashboard",
+      "type": "http",
+      "url": "https://sibyl.oldham.io/health",
+      "method": "GET",
+      "interval": 60,
+      "retryInterval": 60,
+      "maxretries": 2,
+      "accepted_statuscodes": ["200-299"],
+      "active": true
+    },
+    {
+      "name": "sibyl-strategies-api",
+      "type": "http",
+      "url": "https://sibyl.oldham.io/api/strategies",
+      "method": "GET",
+      "interval": 300,
+      "retryInterval": 60,
+      "maxretries": 2,
+      "accepted_statuscodes": ["200-299", "401", "403"],
+      "active": true
+    },
+    {
+      "name": "bybit-api",
+      "type": "http",
+      "url": "https://api.bybit.com/v5/market/time",
+      "method": "GET",
+      "interval": 120,
+      "retryInterval": 60,
+      "maxretries": 3,
+      "accepted_statuscodes": ["200-299"],
+      "active": true
+    },
+    {
+      "name": "kraken-api",
+      "type": "http",
+      "url": "https://api.kraken.com/0/public/SystemStatus",
+      "method": "GET",
+      "interval": 120,
+      "retryInterval": 60,
+      "maxretries": 3,
+      "accepted_statuscodes": ["200-299"],
+      "active": true
+    },
+    {
+      "name": "alpaca-api",
+      "type": "http",
+      "url": "https://api.alpaca.markets/v2/clock",
+      "method": "GET",
+      "interval": 120,
+      "retryInterval": 60,
+      "maxretries": 3,
+      "accepted_statuscodes": ["200-299", "401", "403"],
+      "active": true
+    },
+    {
+      "name": "polymarket-clob",
+      "type": "http",
+      "url": "https://clob.polymarket.com/",
+      "method": "GET",
+      "interval": 300,
+      "retryInterval": 60,
+      "maxretries": 3,
+      "accepted_statuscodes": ["200-299", "404"],
+      "active": true
+    },
+    {
+      "name": "public-api",
+      "type": "http",
+      "url": "https://api.public.com/",
+      "method": "GET",
+      "interval": 300,
+      "retryInterval": 60,
+      "maxretries": 3,
+      "accepted_statuscodes": ["200-299", "401", "403", "404"],
+      "active": true
+    },
+    {
+      "name": "github-api",
+      "type": "http",
+      "url": "https://api.github.com/zen",
+      "method": "GET",
+      "interval": 300,
+      "retryInterval": 60,
+      "maxretries": 3,
+      "accepted_statuscodes": ["200-299"],
+      "active": true
+    }
+  ]
+}

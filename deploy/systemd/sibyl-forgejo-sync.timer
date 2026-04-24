@@ -1,0 +1,11 @@
+[Unit]
+Description=Forgejo mirror sync every 15 minutes (T2.4)
+Requires=sibyl-forgejo-sync.service
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+RandomizedDelaySec=30
+
+[Install]
+WantedBy=timers.target
