@@ -556,3 +556,90 @@ class TestCLI:
         result = runner.invoke(app, ["model", "list"])
         assert result.exit_code == 0
         assert "No models registered" in result.output
+
+
+class TestShadowProduction:
+    """S1 — shadow_production lifecycle state (autopilot canary flow)."""
+
+    def test_register_shadow_production_status(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        entry = _make_entry(model_id="crypto_v6", version=6, status="shadow_production")
+        reg.register(entry)
+        assert reg.get("crypto_v6").status == "shadow_production"
+
+    def test_promote_to_shadow_production(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v5", version=5, status="staging"))
+        reg.promote("crypto_v5", to_status="shadow_production")
+        assert reg.get("crypto_v5").status == "shadow_production"
+
+    def test_promote_shadow_demotes_previous_shadow_only(self, tmp_path):
+        """Promoting a new shadow demotes the old shadow, NOT production."""
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v5", version=5, status="production"))
+        reg.register(
+            _make_entry(model_id="crypto_v6", version=6, status="shadow_production")
+        )
+        reg.register(_make_entry(model_id="crypto_v7", version=7, status="staging"))
+
+        reg.promote("crypto_v7", to_status="shadow_production")
+
+        assert reg.get("crypto_v5").status == "production"  # unchanged
+        assert reg.get("crypto_v6").status == "deprecated"  # old shadow demoted
+        assert reg.get("crypto_v7").status == "shadow_production"  # new shadow
+
+    def test_promote_production_does_not_demote_shadow(self, tmp_path):
+        """Symmetric: promoting a new production doesn't touch shadow."""
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v5", version=5, status="production"))
+        reg.register(
+            _make_entry(model_id="crypto_v6", version=6, status="shadow_production")
+        )
+        reg.register(_make_entry(model_id="crypto_v7", version=7, status="staging"))
+
+        reg.promote("crypto_v7", to_status="production")
+
+        assert reg.get("crypto_v5").status == "deprecated"  # old prod demoted
+        assert reg.get("crypto_v6").status == "shadow_production"  # shadow unchanged
+        assert reg.get("crypto_v7").status == "production"
+
+    def test_get_production_skips_shadow(self, tmp_path):
+        """get_production must never return a shadow candidate."""
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(
+            _make_entry(model_id="crypto_v6", version=6, status="shadow_production")
+        )
+        assert reg.get_production("crypto") is None
+
+    def test_get_shadow_production_returns_shadow(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v5", version=5, status="production"))
+        reg.register(
+            _make_entry(model_id="crypto_v6", version=6, status="shadow_production")
+        )
+
+        result = reg.get_shadow_production("crypto")
+        assert result is not None
+        assert result.model_id == "crypto_v6"
+
+    def test_get_shadow_production_none_when_absent(self, tmp_path):
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v5", version=5, status="production"))
+        assert reg.get_shadow_production("crypto") is None
+
+    def test_lifecycle_flow_experimental_to_production(self, tmp_path):
+        """Canonical autopilot flow: experimental → staging → shadow → production."""
+        reg = ModelRegistry(path=tmp_path / "registry.json")
+        reg.register(_make_entry(model_id="crypto_v7", version=7, status="experimental"))
+
+        reg.promote("crypto_v7", to_status="staging")
+        assert reg.get("crypto_v7").status == "staging"
+
+        reg.promote("crypto_v7", to_status="shadow_production")
+        assert reg.get("crypto_v7").status == "shadow_production"
+        assert reg.get_shadow_production("crypto").model_id == "crypto_v7"
+        assert reg.get_production("crypto") is None  # still not routing live
+
+        reg.promote("crypto_v7", to_status="production")
+        assert reg.get("crypto_v7").status == "production"
+        assert reg.get_production("crypto").model_id == "crypto_v7"

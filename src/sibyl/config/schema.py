@@ -685,6 +685,11 @@ class TraderConfig:
 
     mode: str = "paper"
     domain: str = ""
+    # Explicit model ID override. Empty → load the `production` registry entry
+    # for `domain` (existing behavior). Non-empty → load that exact model,
+    # which lets the A/B tournament and autopilot canary flow run variants
+    # against the same domain concurrently. See plan item S2.
+    model_id: str = ""
     poll_interval_seconds: float = 5.0
     equity_snapshot_interval_seconds: float = 60.0
     max_contracts_per_cycle: int = 50

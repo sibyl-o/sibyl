@@ -31,7 +31,7 @@ class ModelEntry:
     path: str
 
     # Status
-    status: str  # "production" | "staging" | "deprecated" | "experimental"
+    status: str  # "production" | "shadow_production" | "staging" | "deprecated" | "experimental"
 
     # Timestamps
     trained_at: str  # ISO 8601
@@ -66,7 +66,13 @@ class ModelEntry:
     parent_version: str | None = None
 
 
-VALID_STATUSES = {"production", "staging", "deprecated", "experimental"}
+VALID_STATUSES = {
+    "production",
+    "shadow_production",
+    "staging",
+    "deprecated",
+    "experimental",
+}
 
 
 class ModelRegistry:
@@ -163,9 +169,18 @@ class ModelRegistry:
             msg = f"Model '{model_id}' not found in registry"
             raise KeyError(msg)
 
-        if to_status == "production":
+        # Only one entry per (domain, status) is allowed for production and
+        # shadow_production. When promoting into either, demote the previous
+        # holder to deprecated. shadow_production never demotes production —
+        # it runs alongside in paper mode, only the canary flow (autopilot)
+        # promotes it to production after earning that spot.
+        if to_status in ("production", "shadow_production"):
             for e in self._entries.values():
-                if e.domain == entry.domain and e.status == "production" and e.model_id != model_id:
+                if (
+                    e.domain == entry.domain
+                    and e.status == to_status
+                    and e.model_id != model_id
+                ):
                     e.status = "deprecated"
 
         entry.status = to_status
@@ -184,11 +199,35 @@ class ModelRegistry:
         self._save_json()
 
     def get_production(self, domain: str) -> ModelEntry | None:
-        """Get the current production model for a domain."""
+        """Get the current production model for a domain.
+
+        Only returns models with status == "production". shadow_production
+        models are intentionally excluded so callers that route live orders
+        through this helper never pick up a shadow candidate by accident.
+        """
         if self._backend == "pg":
             return self._pg_get_production(domain)
         for e in self._entries.values():
             if e.domain == domain and e.status == "production":
+                return e
+        return None
+
+    def get_shadow_production(self, domain: str) -> ModelEntry | None:
+        """Get the current shadow_production model for a domain, if any.
+
+        Used by the autopilot canary flow + tournament A/B runner to route
+        a candidate in paper mode alongside the true production model.
+        """
+        if self._backend == "pg":
+            db = self._get_db()
+            row = db.fetch_one_dict(
+                "SELECT * FROM model_registry "
+                "WHERE domain = %s AND status = 'shadow_production'",
+                (domain,),
+            )
+            return _row_to_entry(row) if row else None
+        for e in self._entries.values():
+            if e.domain == domain and e.status == "shadow_production":
                 return e
         return None
 
@@ -337,12 +376,12 @@ class ModelRegistry:
                     raise KeyError(msg)
                 domain = row[0]
 
-                if to_status == "production":
-                    # Demote current production model(s) for this domain
+                if to_status in ("production", "shadow_production"):
+                    # Only one entry per (domain, status) for these two.
                     cur.execute(
                         "UPDATE model_registry SET status = 'deprecated' "
-                        "WHERE domain = %s AND status = 'production' AND model_id != %s",
-                        (domain, model_id),
+                        "WHERE domain = %s AND status = %s AND model_id != %s",
+                        (domain, to_status, model_id),
                     )
 
                 cur.execute(
