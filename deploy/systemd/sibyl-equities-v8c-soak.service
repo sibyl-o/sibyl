@@ -1,0 +1,25 @@
+[Unit]
+Description=Sibyl equities v8c shadow-soak daily monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Daily rolling IC / Sharpe / hit-rate attribution for v7 vs v8c during
+# the 4-week shadow soak (2026-04-23 → 2026-05-21).  Writes per-day rows
+# to data/validation/equities_v8c_soak.parquet and trips the early-stop
+# gate into data/validation/equities_v8c_decisions.jsonl if v8c's 14d
+# Rank IC falls below 0.08 for two consecutive weeks.
+ExecStart=/usr/bin/env bash -lc 'uv run python scripts/equities_v8c_soak_monitor.py run'
+TimeoutStartSec=600
+MemoryMax=1G
+Nice=5
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-equities-v8c-soak
+
+[Install]
+WantedBy=default.target
