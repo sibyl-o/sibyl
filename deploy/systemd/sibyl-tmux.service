@@ -1,0 +1,15 @@
+[Unit]
+Description=Persistent tmux session 'sibyl' (T2.2 remote dev env)
+After=default.target
+
+[Service]
+Type=forking
+Environment=DISPLAY=:0
+# Create a detached session if one doesn't already exist; no-op if it does.
+ExecStart=/usr/bin/tmux new-session -d -s sibyl -c %h/sibyl
+# Graceful shutdown — send the prefix + ":kill-session" on stop.
+ExecStop=/usr/bin/tmux kill-session -t sibyl
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target

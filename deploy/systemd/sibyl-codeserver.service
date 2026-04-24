@@ -1,0 +1,16 @@
+[Unit]
+Description=code-server (VS Code in browser, T2.2)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/code-server /home/sibyl/sibyl
+Restart=always
+RestartSec=5
+# Limit so runaway extensions don't OOM the trading stack
+MemoryMax=4G
+CPUQuota=200%
+
+[Install]
+WantedBy=default.target
