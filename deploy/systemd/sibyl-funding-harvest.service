@@ -1,0 +1,21 @@
+[Unit]
+Description=Sibyl Track A — Crypto perpetual funding-rate arbitrage orchestrator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Emits Slack recommendations; does NOT place orders. Operator approves
+# via `sibyl rec approve <id>`. Paper-only until broker routing lands.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl funding-harvest --equity-usd 100000
+TimeoutStartSec=300
+MemoryMax=2G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-funding-harvest
+
+[Install]
+WantedBy=default.target

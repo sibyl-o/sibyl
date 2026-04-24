@@ -252,6 +252,53 @@ from sibyl.cli.rec_cli import rec_app  # noqa: E402
 app.add_typer(rec_app, name="rec")
 
 
+@app.command("funding-harvest")
+def funding_harvest_run_once(
+    dry_run: bool = typer.Option(False, "--dry-run"),
+    equity_usd: float = typer.Option(100_000.0, "--equity-usd"),
+) -> None:
+    """Run one cycle of the funding-rate-arbitrage orchestrator (Track A).
+
+    Emits a Slack recommendation for each OPEN/CLOSE decision. Operator
+    approves via ``sibyl rec approve <id>``. Paper-only until live
+    broker routing is wired.
+
+    If BYBIT_API_KEY/SECRET are missing the command exits 0 with a
+    clear message so a systemd timer doesn't loop on missing config.
+    """
+    import os
+
+    if not os.environ.get("BYBIT_API_KEY"):
+        typer.echo(
+            "[funding-harvest] skipped: BYBIT_API_KEY not set in /etc/sibyl/env. "
+            "Configure Bybit credentials (testnet fine) before this track "
+            "can emit recommendations."
+        )
+        return
+
+    from sibyl.trading.funding_orchestrator import run_once_sync
+
+    report = run_once_sync(dry_run=dry_run, account_equity_usd=equity_usd)
+    typer.echo(report)
+
+
+@app.command("put-write")
+def put_write_run_once(
+    dry_run: bool = typer.Option(False, "--dry-run"),
+    bankroll_usd: float = typer.Option(100_000.0, "--bankroll-usd"),
+) -> None:
+    """Run one cycle of the SPX/SPY put-write orchestrator (Track B).
+
+    Evaluates the regime gate (VIX/VVIX/drawdown), picks a 30-DTE put
+    near the target delta, emits a Slack recommendation. Operator
+    approves. Paper-only until IBKR SPAN margin is live.
+    """
+    from sibyl.trading.put_write_orchestrator import run_once_sync
+
+    report = run_once_sync(dry_run=dry_run, bankroll_usd=bankroll_usd)
+    typer.echo(report)
+
+
 @app.command()
 def train(
     domain: str = typer.Argument(

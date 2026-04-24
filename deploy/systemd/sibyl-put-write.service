@@ -1,0 +1,21 @@
+[Unit]
+Description=Sibyl Track B — SPX/SPY systematic put-write orchestrator
+After=network-online.target sibyl-options-chain.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Reads VIX + option chain from IPC, emits a Slack recommendation.
+# Paper-only validation on SPY; IBKR SPAN wiring for SPX is follow-up.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl put-write --bankroll-usd 100000
+TimeoutStartSec=300
+MemoryMax=2G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-put-write
+
+[Install]
+WantedBy=default.target

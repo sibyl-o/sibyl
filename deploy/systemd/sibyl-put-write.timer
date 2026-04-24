@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl put-write timer (Monday 10:00 ET)
+
+[Timer]
+# Monday 10:00 Central (11:00 ET) — market open + liquid option chain;
+# picks the third-Friday-next-month expiry (~30 DTE).
+OnCalendar=Mon 10:00
+Timezone=America/Chicago
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

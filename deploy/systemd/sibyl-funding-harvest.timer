@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl funding-harvest timer (every 8h, aligned with funding settlement)
+
+[Timer]
+# Bybit settles funding at 00:00, 08:00, 16:00 UTC. Fire ~5 minutes
+# after each settlement so we observe the newly-posted rate and can
+# emit a recommendation for the next 8h window.
+OnCalendar=*-*-* 00,08,16:05:00
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
