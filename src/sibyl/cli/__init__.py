@@ -243,6 +243,14 @@ from sibyl.cli.db_cli import db_app  # noqa: E402 — sub-app registration after
 
 app.add_typer(db_app, name="db")
 
+# Recommendation queue: Sibyl emits trade proposals to Slack, operator
+# reviews + approves via `sibyl rec approve <id>`. Per the 2026-04-24
+# hail-mary architecture (research consensus: semi-automated > fully
+# automated for a retail operator in a taxable account).
+from sibyl.cli.rec_cli import rec_app  # noqa: E402
+
+app.add_typer(rec_app, name="rec")
+
 
 @app.command()
 def train(
