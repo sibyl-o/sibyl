@@ -1,0 +1,45 @@
+# Equities walk-forward sweep — varies horizon × feature_set × min_edge.
+#
+# Note: backtest_sweep.py loads YAML, not TOML; this TOML mirror is the
+# canonical operator-readable description. The YAML twin is at
+# ``configs/sweeps/equities_horizon_featureset.yaml`` (loaded by the
+# runner). Keep both in sync — the YAML drives execution.
+#
+# Sweep dimensions
+# ----------------
+# horizon ∈ {63, 126, 252}      → encoded via model_dir suffix
+# feature_set ∈ {full, lite}    → encoded via model_dir suffix
+# min_edge_cents ∈ {2, 3, 5}    → directly fed to LiveBacktestConfig
+#
+# 3 × 2 × 3 = 18 cells. With workers=4 and per-cell timeout 1800s,
+# worst-case wall is ~2.25h.
+
+name = "equities_horizon_featureset"
+backtester = "walk_forward"
+output_dir = "sweeps/equities_horizon_featureset"
+
+[base_params]
+domain = "equities"
+start_date = "2024-01-01"
+end_date = "2026-04-01"
+initial_capital_cents = 1_000_000   # $10k notional
+rebalance_interval_days = 7         # weekly Festina cadence
+kelly_fraction_cap = 0.25
+max_position_pct = 0.10
+max_exposure_pct = 0.80
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.20
+
+[grid]
+# Vary the model artifact directory by (feature_set, horizon). These
+# directories are expected to exist under models/ — operator pre-trains
+# the variants before kicking off the sweep.
+model_dir = [
+    "models/equities_v7_full_h63",
+    "models/equities_v7_full_h126",
+    "models/equities_v7_full_h252",
+    "models/equities_v7_lite_h63",
+    "models/equities_v7_lite_h126",
+    "models/equities_v7_lite_h252",
+]
+min_edge_cents = [2, 3, 5]

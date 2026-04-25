@@ -1,0 +1,87 @@
+# Twitter KOL monitor configuration.
+#
+# Consumed by ``scripts/twitter_kol_daily.py`` (and indirectly by the
+# ``sibyl-twitter-kol.service`` systemd unit). Keys map to
+# ``KOLMonitorConfig`` plus a list of ``KOLProfile`` entries.
+
+[monitor]
+# Single-pass mode runs run_once() then exits — set poll_interval_s
+# anyway so the inline async run() loop has a sensible value if the
+# operator switches to long-running mode.
+poll_interval_s = 900.0
+sentiment_shift_threshold = 0.5
+ipc_dir = "/tmp/sibyl-dx"
+mirror_base_url = "https://twstalker.com"
+max_daily_llm_cost_usd = 5.0
+enabled = true
+
+# Sentiment keyword set is hard-coded in
+# ``sibyl.monitoring.twitter_kol_monitor`` (35 bullish/bearish tokens).
+# To override, edit the source frozenset — keeping it in code so the
+# fallback path stays deterministic.
+
+# ── KOL roster (10 well-known crypto / macro voices) ────────────────────
+#
+# weight ∈ (0, 5] roughly maps to "trust × audience". domain_focus is
+# advisory only — the consensus calculator weighs all KOLs equally
+# inside their weight, but downstream extractors may filter by domain.
+
+[[kols]]
+handle = "NoLimitGains"
+name = "NoLimit"
+domain_focus = ["crypto", "economics"]
+weight = 1.0
+
+[[kols]]
+handle = "RaoulGMI"
+name = "Raoul Pal"
+domain_focus = ["crypto", "economics"]
+weight = 1.5
+
+[[kols]]
+handle = "APompliano"
+name = "Anthony Pompliano"
+domain_focus = ["crypto"]
+weight = 1.2
+
+[[kols]]
+handle = "CryptoCobain"
+name = "Cobie"
+domain_focus = ["crypto"]
+weight = 1.3
+
+[[kols]]
+handle = "BitMEXResearch"
+name = "BitMEX Research"
+domain_focus = ["crypto"]
+weight = 1.4
+
+[[kols]]
+handle = "LynAldenContact"
+name = "Lyn Alden"
+domain_focus = ["economics", "crypto"]
+weight = 1.6
+
+[[kols]]
+handle = "zerohedge"
+name = "ZeroHedge"
+domain_focus = ["economics"]
+weight = 0.8
+
+[[kols]]
+handle = "RealVision"
+name = "Real Vision"
+domain_focus = ["economics", "crypto"]
+weight = 1.0
+
+[[kols]]
+handle = "SantimentFeed"
+name = "Santiment"
+domain_focus = ["crypto"]
+weight = 1.0
+
+[[kols]]
+handle = "JosephTrutwin"
+name = "Joe Trutwin"
+domain_focus = ["economics"]
+weight = 0.9

@@ -1,0 +1,38 @@
+[Unit]
+Description=Sibyl active learner — daily uncertainty queue (entropy top-K)
+After=network-online.target
+Wants=network-online.target
+
+# Reads recent paper fills + their model predictions, computes the
+# entropy of each predicted P(class=1), and writes the top-K most
+# uncertain trades to data/active_learner/queries_<YYYY-MM-DD>.jsonl
+# for operator labeling.
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+Environment=SIBYL_DATA_DIR=/home/sibyl/sibyl/data
+
+# Override fills path via env if needed (default:
+# data/active_learner/inputs/recent_fills.jsonl).
+# Environment=SIBYL_ACTIVE_LEARNER_FILLS=/home/sibyl/sibyl/data/...
+
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/active_learner_daily.py \
+    --output-dir /home/sibyl/sibyl/data/active_learner \
+    --top-k 10
+
+TimeoutStartSec=600
+MemoryMax=1G
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-active-learner
+
+[Install]
+WantedBy=default.target

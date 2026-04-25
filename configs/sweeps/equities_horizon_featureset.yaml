@@ -1,0 +1,38 @@
+# Equities walk-forward sweep: horizon × feature_set × min_edge.
+#
+# Loaded by ``scripts/backtest_sweep.py from-yaml`` (or via the
+# ``sibyl-backtest-sweep.service`` systemd unit when SIBYL_SWEEP_CONFIG
+# points here). Companion human-readable description at
+# ``configs/backtest_sweep_equities.toml`` — keep them in sync.
+#
+# 3 horizons × 2 feature sets × 3 min_edge → 18 cells.
+
+name: equities_horizon_featureset
+backtester: walk_forward
+output_dir: sweeps/equities_horizon_featureset
+
+base_params:
+  domain: equities
+  start_date: "2024-01-01"
+  end_date: "2026-04-01"
+  initial_capital_cents: 1000000   # $10k notional
+  rebalance_interval_days: 7       # weekly Festina cadence
+  kelly_fraction_cap: 0.25
+  max_position_pct: 0.10
+  max_exposure_pct: 0.80
+  max_daily_loss_pct: 0.05
+  max_drawdown_pct: 0.20
+
+# Grid dimensions:
+#   - horizon ∈ {63, 126, 252}    → encoded in model_dir suffix
+#   - feature_set ∈ {full, lite}  → encoded in model_dir suffix
+#   - min_edge_cents ∈ {2, 3, 5}  → straight LiveBacktestConfig knob
+grid:
+  model_dir:
+    - models/equities_v7_full_h63
+    - models/equities_v7_full_h126
+    - models/equities_v7_full_h252
+    - models/equities_v7_lite_h63
+    - models/equities_v7_lite_h126
+    - models/equities_v7_lite_h252
+  min_edge_cents: [2, 3, 5]

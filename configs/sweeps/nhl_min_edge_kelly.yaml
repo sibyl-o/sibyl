@@ -1,0 +1,26 @@
+# NHL walk-forward sweep: min_edge × kelly_cap × rebalance.
+#
+# Companion human-readable description at
+# ``configs/backtest_sweep_nhl.toml`` — keep in sync.
+#
+# 3 × 3 × 2 = 18 cells.
+
+name: nhl_min_edge_kelly
+backtester: walk_forward
+output_dir: sweeps/nhl_min_edge_kelly
+
+base_params:
+  domain: nhl
+  model_dir: models/nhl_v1
+  start_date: "2024-10-01"      # NHL regular-season opener
+  end_date: "2025-04-15"        # regular-season finale
+  initial_capital_cents: 1000000
+  max_position_pct: 0.05
+  max_exposure_pct: 0.40
+  max_daily_loss_pct: 0.05
+  max_drawdown_pct: 0.20
+
+grid:
+  min_edge_cents: [3, 5, 8]
+  kelly_fraction_cap: [0.10, 0.20, 0.30]
+  rebalance_interval_days: [1, 2]
