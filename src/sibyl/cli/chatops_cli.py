@@ -186,12 +186,16 @@ def chatops_session_total_impl(session_id: str, kind: str) -> None:
 
 
 def chatops_consume_impl() -> None:
-    """Run all consumers (currently HALT only). Idempotent."""
+    """Run all consumers (HALT + PROMOTE; GATE/TRADE/DEPRECATE in later PRs)."""
+    from sibyl.research.promote_consumer import consume_pending_promotes
     from sibyl.risk.halt_consumer import consume_pending_halts
 
-    counts = consume_pending_halts()
-    console.print(f"[green]consumer pass complete[/]: {counts}")
-    print(json.dumps(counts))
+    combined = {
+        "halt": consume_pending_halts(),
+        "promote": consume_pending_promotes(),
+    }
+    console.print(f"[green]consumer pass complete[/]: {combined}")
+    print(json.dumps(combined))
 
 
 def risk_halt_impl(reason: str, expires_in_seconds: int) -> None:

@@ -185,15 +185,22 @@ class TestPromoteCommand:
             "any-model", to_status="shadow_production"
         )
 
-    def test_promote_succeeds_when_all_gates_pass(self, runner: CliRunner, tmp_path: Path) -> None:
+    def test_promote_succeeds_requests_chat_action_when_gates_pass(
+        self, runner: CliRunner, tmp_path: Path
+    ) -> None:
+        """Gate-success no longer calls registry.promote directly — it writes
+        a PROMOTE chat-action and waits for Telegram confirm. The consumer
+        applies the registry change once confirmed."""
         t = _setup_tournament(tmp_path, "winner", [0.20, 0.21, 0.19])
         mock_entry = MagicMock(status="experimental")
         with (
             patch("sibyl.models.registry.ModelRegistry") as mock_reg,
             patch("sibyl.research.tournament.EquityTournament", return_value=t),
+            patch("sibyl.chat_ops.actions.ChatActions") as mock_ca,
         ):
             mock_reg.return_value._entries = {"winner": mock_entry}
             mock_reg.return_value.get = MagicMock(return_value=mock_entry)
+            mock_ca.return_value.request.return_value = 12345
             result = runner.invoke(
                 app,
                 ["research", "promote", "winner", "--to", "shadow_production"],
@@ -203,6 +210,12 @@ class TestPromoteCommand:
         assert "Gate 2 PASS" in result.output
         assert "Gate 3 PASS" in result.output
         assert "Gate 4 PASS" in result.output
+        assert "All 4 gates passed" in result.output
+        assert "Telegram approval requested" in result.output
+        # registry.promote must NOT be called from gate-success path now;
+        # it's the consumer's job after the operator confirms via Telegram.
+        mock_reg.return_value.promote.assert_not_called()
+        mock_ca.return_value.request.assert_called_once()
 
     def test_promote_denied_when_not_in_leaderboard(
         self, runner: CliRunner, tmp_path: Path

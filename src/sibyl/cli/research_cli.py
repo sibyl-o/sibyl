@@ -403,7 +403,7 @@ def queue_list_impl(
 
     from sibyl.research.queue import ResearchQueue
 
-    tickets = ResearchQueue().list(status=status, kind=kind, limit=limit)
+    tickets = ResearchQueue().list_tickets(status=status, kind=kind, limit=limit)
     if json_out:
         rows = []
         for t in tickets:
@@ -567,5 +567,24 @@ def queue_promote_impl(
         console.print("\n[red]PROMOTION DENIED[/] — fix gates above or use --force")
         raise typer.Exit(5)
 
-    registry.promote(model_id, to_status=target_status)
-    console.print(f"[bold green]promoted[/] {model_id} → {target_status}")
+    # All 4 gates passed → request Telegram confirmation before writing
+    # the registry change. Operator confirms; the chat-ops consumer (or
+    # an inline poll) executes the registry.promote call.
+    from sibyl.chat_ops.actions import ChatActions
+
+    payload = {
+        "model_id": model_id,
+        "target_status": target_status,
+        "current_status": entry.status,
+        "mean_ic": entry_lb.mean_ic,
+        "deflated_sharpe": entry_lb.deflated_sharpe,
+        "consecutive_lead_rounds": entry_lb.consecutive_lead_rounds,
+    }
+    aid = ChatActions().request("PROMOTE", payload, expires_in_seconds=900)
+    console.print(
+        f"[bold yellow]All 4 gates passed.[/] Telegram approval requested (action {aid}). "
+        "Confirm within 15 minutes."
+    )
+    import json as _json
+
+    print(_json.dumps({"action_id": aid, "model_id": model_id, "target_status": target_status}))
