@@ -1,0 +1,32 @@
+[Unit]
+Description=Sibyl Polymarket wallet behavioral clustering — weekly LLM labeling
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Runs weekly Sunday at 10:00 UTC (see .timer). For each top-100 wallet
+# by 30d volume in data/wallet_profiles.parquet, asks the local Ollama
+# 70B to label its behavioral cluster (front_runner / contrarian / yolo
+# / patient_value / market_maker / copy_trader / insider / noise) and
+# writes data/polymarket/wallet_clusters_{date}.jsonl. With
+# --write-config, also emits a TOML snippet the OCaml copy trader can
+# read to weight wallets by proven-edge cluster.
+Environment=SIBYL_LLM_BACKEND=ollama
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/polymarket_wallet_cluster.py \
+    --profiles-path /home/sibyl/sibyl/data/wallet_profiles.parquet \
+    --top-n 100 \
+    --output-dir /home/sibyl/sibyl/data/polymarket \
+    --write-config
+TimeoutStartSec=10800
+MemoryMax=2G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-wallet-cluster
+
+[Install]
+WantedBy=default.target

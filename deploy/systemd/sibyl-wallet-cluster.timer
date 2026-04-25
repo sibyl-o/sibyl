@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl Polymarket wallet cluster — weekly Sunday 10:00 UTC
+
+[Timer]
+# Weekly on Sunday at 10:00 UTC. Each wallet takes 30-60s on the 70B,
+# so the full top-100 run is ~30-60 minutes. Tokens/s irrelevant.
+OnCalendar=Sun *-*-* 10:00:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target
