@@ -1,0 +1,54 @@
+[Unit]
+Description=Sibyl service watchdog — detect sibyl-* restart loops, write 70B postmortems, auto-disable
+After=network-online.target
+Wants=network-online.target
+
+# ----------------------------------------------------------------------------
+# IMPORTANT: this unit runs as root.
+#
+# The watchdog needs root because its remediation step is
+# ``sudo systemctl disable --now <failing-unit>``. systemctl mutations
+# require either root or a polkit rule granting the sibyl user
+# disable/stop permissions on org.freedesktop.systemd1. We chose root
+# rather than custom polkit because:
+#   1. The list of sibyl-* units changes frequently; polkit rules would
+#      need to be regenerated.
+#   2. NoNewPrivileges + ProtectHome + ProtectSystem=strict still apply.
+#   3. The script's only mutation is ``systemctl disable --now`` —
+#      audited via ExecStart, journaled, and replayable from the
+#      JSONL postmortem trail in data/watchdog/.
+#
+# If you operate Sibyl under a non-root sibyl user and want to run the
+# watchdog there instead, replace ``User=root`` with ``User=sibyl`` and
+# install /etc/polkit-1/rules.d/50-sibyl-watchdog.rules granting:
+#   action.id == "org.freedesktop.systemd1.manage-units" &&
+#   subject.user == "sibyl" &&
+#   action.lookup("unit").startsWith("sibyl-")  -> result = polkit.Result.YES
+# Then drop the ``sudo`` prefix from disable_unit() in service_watchdog.py.
+# ----------------------------------------------------------------------------
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Force the local 70B backend so the watchdog never burns Anthropic
+# credits triaging a stuck timer.
+Environment=SIBYL_LLM_BACKEND=ollama
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/service_watchdog.py run \
+    --config /home/sibyl/sibyl/configs/watchdog.toml \
+    --output-dir /home/sibyl/sibyl/data/watchdog
+TimeoutStartSec=600
+MemoryMax=1G
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl/configs /home/sibyl/sibyl/scripts /home/sibyl/sibyl/src
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-service-watchdog
+
+[Install]
+WantedBy=default.target

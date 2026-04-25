@@ -1,0 +1,44 @@
+# Sibyl service watchdog configuration.
+#
+# Read by ``scripts/service_watchdog.py`` every 15 min (timer:
+# ``deploy/systemd/sibyl-service-watchdog.timer``). Detects sibyl-*
+# systemd units stuck in restart loops, asks the local 70B for a
+# one-paragraph postmortem, and (when the LLM agrees and the unit is
+# NOT essential) runs ``sudo systemctl disable --now <unit>`` to stop
+# the loop.
+#
+# Real-world motivating example: ``sibyl-paper-crypto.service`` was
+# observed in ``activating (auto-restart) (Result: timeout)`` since
+# 17:50 EDT — main process exited 0/SUCCESS in 2.6s on every cycle,
+# Restart=on-failure kept re-firing for 16+ hours. This config makes
+# the watchdog catch that pattern within 15 min next time.
+
+[defaults]
+# Minimum NRestarts before a unit is considered "stuck in a loop".
+# Set conservatively — a single transient crash should not trip it.
+retry_threshold = 5
+
+# Time window (seconds) over which restarts must accumulate. Currently
+# informational — systemd's NRestarts counter is global since the unit
+# was last (re)started, so the threshold above is the binding signal.
+time_window_s = 3600
+
+# How many recent journal lines to feed the LLM. Long enough to capture
+# the failure pattern (typically 30-60 lines per restart cycle) but
+# short enough to keep the prompt under ~12K chars.
+journal_lines = 200
+
+# Essential units: the watchdog ALWAYS alerts on these but NEVER
+# disables them. These are units where downtime is itself a hazard
+# (kill switch monitor, settlement tracking, etc.). Add by exact unit
+# name including the .service or .timer suffix.
+essential_units = [
+    "sibyl-monitor.service",
+    "sibyl-tournament-rank.timer",
+    "sibyl-dashboard.service",
+    # Production trading services — disable manually after operator review.
+    "sibyl-equities-paper.service",
+    "sibyl-festina-execute.service",
+    "sibyl-fill-reconciler.service",
+    "sibyl-heartbeat.service",
+]
