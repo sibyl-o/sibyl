@@ -1,0 +1,338 @@
+"""ChatActions — PG-backed action queue for Telegram-mediated approvals.
+
+Producer (LiveTrader / KillSwitch wrapper / festina-gate-chat / etc.):
+    >>> action_id = ChatActions().request(
+    ...     kind="HALT", payload={"reason": "stop loss"}, expires_in_seconds=60
+    ... )
+
+OpenClaw (poller, runs every N seconds via cron):
+    >>> for a in ChatActions().pending(kinds=["HALT", "TRADE", "GATE"]):
+    ...     send_telegram_with_inline_kb(a)
+
+User taps button → OpenClaw shells out:
+    >>> sibyl chatops resolve <action_id> --confirm    # or --deny
+
+Producer (polls again, sees confirmed):
+    >>> for a in ChatActions().consumable(kinds=["HALT"]):
+    ...     do_thing(a.payload); ChatActions().mark_consumed(a.action_id, outcome={...})
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import socket
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sibyl.db import get_db
+
+logger = logging.getLogger(__name__)
+
+VALID_KINDS = frozenset({"HALT", "GATE", "TRADE", "PROMOTE", "DEPRECATE"})
+VALID_STATUSES = frozenset({"pending", "confirmed", "denied", "expired", "consumed"})
+TERMINAL_STATUSES = frozenset({"denied", "expired", "consumed"})
+
+# Cumulative-per-session bookkeeping for trade approvals lives in the
+# payload of confirmed TRADE rows; A4 reads them via session_id index.
+DEFAULT_EXPIRES_SECONDS = 300  # 5 min — overridden per-call
+
+
+@dataclass
+class ChatAction:
+    """A row in chat_actions, post-deserialization."""
+
+    action_id: int
+    kind: str
+    payload: dict[str, Any]
+    requested_by: str
+    requested_at: datetime
+    expires_at: datetime
+    status: str
+    resolved_at: datetime | None = None
+    resolved_by: str | None = None
+    consumed_at: datetime | None = None
+    consumed_outcome: dict[str, Any] | None = None
+    telegram_message_id: str | None = None
+    session_id: str | None = None
+
+    @classmethod
+    def from_row(cls, row: tuple[Any, ...]) -> ChatAction:
+        return cls(
+            action_id=row[0],
+            kind=row[1],
+            payload=row[2] if isinstance(row[2], dict) else json.loads(row[2] or "{}"),
+            requested_by=row[3],
+            requested_at=row[4],
+            expires_at=row[5],
+            status=row[6],
+            resolved_at=row[7],
+            resolved_by=row[8],
+            consumed_at=row[9],
+            consumed_outcome=(
+                row[10] if row[10] is None or isinstance(row[10], dict) else json.loads(row[10])
+            ),
+            telegram_message_id=row[11],
+            session_id=row[12],
+        )
+
+    @property
+    def is_expired(self) -> bool:
+        return datetime.now(UTC) >= self.expires_at and self.status == "pending"
+
+
+_COLUMNS = (
+    "action_id, kind, payload, requested_by, requested_at, expires_at, "
+    "status, resolved_at, resolved_by, consumed_at, consumed_outcome, "
+    "telegram_message_id, session_id"
+)
+
+
+class ChatActions:
+    """Thin CRUD wrapper around the ``chat_actions`` table."""
+
+    def __init__(self) -> None:
+        self._db = get_db()
+
+    # ---- producer side -----------------------------------------------
+
+    def request(
+        self,
+        kind: str,
+        payload: dict[str, Any],
+        *,
+        requested_by: str | None = None,
+        expires_in_seconds: int = DEFAULT_EXPIRES_SECONDS,
+        session_id: str | None = None,
+    ) -> int:
+        """Create a pending action; return action_id."""
+        if kind not in VALID_KINDS:
+            raise ValueError(f"invalid kind: {kind!r} (valid: {sorted(VALID_KINDS)})")
+        if not isinstance(payload, dict):
+            raise TypeError(f"payload must be dict, got {type(payload).__name__}")
+        if expires_in_seconds <= 0:
+            raise ValueError(f"expires_in_seconds must be > 0, got {expires_in_seconds}")
+        requested_by = requested_by or _default_requester()
+        expires_at = datetime.now(UTC) + timedelta(seconds=expires_in_seconds)
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO chat_actions "
+                "(kind, payload, requested_by, expires_at, session_id) "
+                "VALUES (%s, %s::jsonb, %s, %s, %s) RETURNING action_id",
+                (kind, json.dumps(payload), requested_by, expires_at, session_id),
+            )
+            (action_id,) = cur.fetchone()
+            logger.info(
+                "chat-action requested: id=%d kind=%s expires_in=%ds session=%s",
+                action_id,
+                kind,
+                expires_in_seconds,
+                session_id or "(none)",
+            )
+            return int(action_id)
+
+    def get(self, action_id: int) -> ChatAction | None:
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_COLUMNS} FROM chat_actions WHERE action_id=%s",
+                (action_id,),
+            )
+            row = cur.fetchone()
+            return ChatAction.from_row(row) if row else None
+
+    # ---- resolver side (OpenClaw → button tap → CLI) -----------------
+
+    def confirm(
+        self,
+        action_id: int,
+        *,
+        resolved_by: str | None = None,
+        consumed_outcome: dict[str, Any] | None = None,
+    ) -> None:
+        """User tapped CONFIRM. Atomic: only succeeds if still pending."""
+        self._resolve(action_id, "confirmed", resolved_by, consumed_outcome)
+
+    def deny(
+        self,
+        action_id: int,
+        *,
+        resolved_by: str | None = None,
+        consumed_outcome: dict[str, Any] | None = None,
+    ) -> None:
+        """User tapped DENY. Same atomicity guarantee as confirm."""
+        self._resolve(action_id, "denied", resolved_by, consumed_outcome)
+
+    def _resolve(
+        self,
+        action_id: int,
+        new_status: str,
+        resolved_by: str | None,
+        consumed_outcome: dict[str, Any] | None,
+    ) -> None:
+        if new_status not in {"confirmed", "denied"}:
+            raise ValueError(f"_resolve only accepts confirmed|denied, got {new_status!r}")
+        resolved_by = resolved_by or _default_requester()
+        outcome_json = json.dumps(consumed_outcome) if consumed_outcome is not None else None
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE chat_actions SET status=%s, resolved_at=now(), "
+                "resolved_by=%s, consumed_outcome=%s::jsonb "
+                "WHERE action_id=%s AND status='pending' AND expires_at > now()",
+                (new_status, resolved_by, outcome_json, action_id),
+            )
+            if cur.rowcount == 0:
+                # Could be: already resolved, expired, or doesn't exist.
+                # Surface the cause for log-readability.
+                cur.execute(
+                    "SELECT status, expires_at FROM chat_actions WHERE action_id=%s",
+                    (action_id,),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    raise KeyError(f"action {action_id} not found")
+                status, expires_at = row
+                raise RuntimeError(
+                    f"action {action_id} cannot be resolved: status={status!r}, "
+                    f"expires_at={expires_at} (now={datetime.now(UTC)})"
+                )
+            logger.info("chat-action %d resolved: %s by=%s", action_id, new_status, resolved_by)
+
+    # ---- consumer side (producer reads result) ----------------------
+
+    def pending(
+        self,
+        *,
+        kinds: Iterable[str] | None = None,
+        limit: int = 50,
+    ) -> list[ChatAction]:
+        """Return non-expired pending actions of given kinds."""
+        kind_filter = list(kinds) if kinds is not None else sorted(VALID_KINDS)
+        for k in kind_filter:
+            if k not in VALID_KINDS:
+                raise ValueError(f"invalid kind: {k!r}")
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_COLUMNS} FROM chat_actions "
+                f"WHERE status='pending' AND kind = ANY(%s) AND expires_at > now() "
+                f"ORDER BY requested_at ASC LIMIT %s",
+                (kind_filter, limit),
+            )
+            return [ChatAction.from_row(r) for r in cur.fetchall()]
+
+    def consumable(
+        self,
+        *,
+        kinds: Iterable[str] | None = None,
+        limit: int = 50,
+    ) -> list[ChatAction]:
+        """Resolved (confirmed|denied) actions the producer hasn't acted on yet."""
+        kind_filter = list(kinds) if kinds is not None else sorted(VALID_KINDS)
+        for k in kind_filter:
+            if k not in VALID_KINDS:
+                raise ValueError(f"invalid kind: {k!r}")
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_COLUMNS} FROM chat_actions "
+                f"WHERE status IN ('confirmed', 'denied') AND kind = ANY(%s) "
+                f"ORDER BY resolved_at ASC LIMIT %s",
+                (kind_filter, limit),
+            )
+            return [ChatAction.from_row(r) for r in cur.fetchall()]
+
+    def mark_consumed(
+        self,
+        action_id: int,
+        *,
+        outcome: dict[str, Any] | None = None,
+    ) -> None:
+        """Producer says it's done — prevents double-action on retry."""
+        outcome_json = json.dumps(outcome) if outcome is not None else None
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE chat_actions SET status='consumed', consumed_at=now(), "
+                "consumed_outcome=COALESCE(%s::jsonb, consumed_outcome) "
+                "WHERE action_id=%s AND status IN ('confirmed', 'denied')",
+                (outcome_json, action_id),
+            )
+            if cur.rowcount == 0:
+                raise RuntimeError(
+                    f"action {action_id} not in (confirmed|denied) state — cannot consume"
+                )
+            logger.info("chat-action %d consumed", action_id)
+
+    def expire_pending(self) -> int:
+        """Sweep expired pending rows. Returns count of rows transitioned."""
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE chat_actions SET status='expired', resolved_at=now() "
+                "WHERE status='pending' AND expires_at <= now()"
+            )
+            n = cur.rowcount
+            if n > 0:
+                logger.info("expired %d pending chat-actions", n)
+            return int(n)
+
+    # ---- session-scoped helpers (A4 trade approval) -----------------
+
+    def session_cumulative_notional(
+        self,
+        session_id: str,
+        *,
+        kind: str = "TRADE",
+    ) -> float:
+        """Sum payload['notional_usd'] across confirmed actions in a session.
+
+        Used by the A4 trade-approval gate to decide whether a new trade
+        is over the cumulative threshold for this session. Only counts
+        CONFIRMED (or already-consumed) trades; pending and denied
+        contribute zero.
+        """
+        if kind not in VALID_KINDS:
+            raise ValueError(f"invalid kind: {kind!r}")
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT COALESCE(SUM(CAST(payload->>'notional_usd' AS DOUBLE PRECISION)), 0.0) "
+                "FROM chat_actions "
+                "WHERE session_id=%s AND kind=%s AND status IN ('confirmed', 'consumed')",
+                (session_id, kind),
+            )
+            (total,) = cur.fetchone()
+            return float(total or 0.0)
+
+    def list_recent(
+        self,
+        *,
+        session_id: str | None = None,
+        kind: str | None = None,
+        limit: int = 50,
+    ) -> list[ChatAction]:
+        """Read-only query for status/audit/digest."""
+        clauses = []
+        params: list[Any] = []
+        if session_id is not None:
+            clauses.append("session_id = %s")
+            params.append(session_id)
+        if kind is not None:
+            if kind not in VALID_KINDS:
+                raise ValueError(f"invalid kind: {kind!r}")
+            clauses.append("kind = %s")
+            params.append(kind)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_COLUMNS} FROM chat_actions {where} "
+                f"ORDER BY requested_at DESC LIMIT %s",
+                (*params, limit),
+            )
+            return [ChatAction.from_row(r) for r in cur.fetchall()]
+
+
+def _default_requester() -> str:
+    """Stable id for log audit: ``host:pid:user``."""
+    host = socket.gethostname()
+    pid = os.getpid()
+    user = os.environ.get("USER") or "unknown"
+    return f"{host}:{pid}:{user}"

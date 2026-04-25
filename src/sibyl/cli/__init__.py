@@ -1544,6 +1544,101 @@ def model_scan(
 
 
 # ---------------------------------------------------------------------------
+# Chat-ops sub-app (Telegram approval/halt/gate/promote)
+# ---------------------------------------------------------------------------
+chatops_app = typer.Typer(
+    help=(
+        "Chat-driven action queue (Telegram-mediated): request, resolve, pending, list, "
+        "expire, session-total."
+    )
+)
+app.add_typer(chatops_app, name="chatops")
+
+
+@chatops_app.command("request")
+def chatops_request(
+    kind: str = typer.Argument(help="Action kind (HALT|GATE|TRADE|PROMOTE|DEPRECATE)"),
+    payload_json: str = typer.Argument(help="JSON object payload"),
+    expires_in_seconds: int = typer.Option(
+        300, "--expires-in", help="Expiry in seconds (default 300 = 5m)"
+    ),
+    session_id: str | None = typer.Option(
+        None, "--session-id", help="Optional session id for cumulative-notional bookkeeping"
+    ),
+    requested_by: str | None = typer.Option(
+        None, "--requested-by", help="Override requester id (default: host:pid:user)"
+    ),
+) -> None:
+    """Producer side: write a pending action and return its id."""
+    from sibyl.cli.chatops_cli import chatops_request_impl
+
+    chatops_request_impl(kind, payload_json, expires_in_seconds, session_id, requested_by)
+
+
+@chatops_app.command("resolve")
+def chatops_resolve(
+    action_id: int = typer.Argument(help="Action id to resolve"),
+    confirm: bool = typer.Option(False, "--confirm", help="User tapped CONFIRM"),
+    deny: bool = typer.Option(False, "--deny", help="User tapped DENY"),
+    resolved_by: str | None = typer.Option(
+        None, "--by", help="Resolver identifier (Telegram user id, etc.)"
+    ),
+    outcome_json: str | None = typer.Option(
+        None, "--outcome", help="Optional JSON outcome attached to the resolution"
+    ),
+) -> None:
+    """OpenClaw → CLI: resolve a pending action with confirm or deny."""
+    from sibyl.cli.chatops_cli import chatops_resolve_impl
+
+    chatops_resolve_impl(action_id, confirm, deny, resolved_by, outcome_json)
+
+
+@chatops_app.command("pending")
+def chatops_pending(
+    kind: list[str] = typer.Option(
+        None, "--kind", help="Restrict to kinds (repeatable; default: all valid kinds)"
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Output JSON instead of table"),
+) -> None:
+    """List unexpired pending actions OpenClaw still needs to deliver."""
+    from sibyl.cli.chatops_cli import chatops_pending_impl
+
+    chatops_pending_impl(kind, json_out)
+
+
+@chatops_app.command("list")
+def chatops_list(
+    session_id: str | None = typer.Option(None, "--session-id", help="Filter by session id"),
+    kind: str | None = typer.Option(None, "--kind", help="Filter by kind"),
+    limit: int = typer.Option(50, help="Max rows to return"),
+    json_out: bool = typer.Option(False, "--json", help="Output JSON instead of table"),
+) -> None:
+    """List recent chat-actions (any status)."""
+    from sibyl.cli.chatops_cli import chatops_list_impl
+
+    chatops_list_impl(session_id, kind, limit, json_out)
+
+
+@chatops_app.command("expire")
+def chatops_expire() -> None:
+    """Sweep expired pending actions (cron target, runs every minute)."""
+    from sibyl.cli.chatops_cli import chatops_expire_impl
+
+    chatops_expire_impl()
+
+
+@chatops_app.command("session-total")
+def chatops_session_total(
+    session_id: str = typer.Argument(help="Session id"),
+    kind: str = typer.Option("TRADE", help="Action kind to sum (default TRADE)"),
+) -> None:
+    """Print cumulative notional for a session (A4 trade-approval helper)."""
+    from sibyl.cli.chatops_cli import chatops_session_total_impl
+
+    chatops_session_total_impl(session_id, kind)
+
+
+# ---------------------------------------------------------------------------
 # Supervisor sub-app
 # ---------------------------------------------------------------------------
 supervisor_app = typer.Typer(help="Autonomous supervisor: watch, retrain, digest, status.")
