@@ -85,11 +85,14 @@ class TestConsumePendingHalts:
         ipc = MagicMock()
         counts = consume_pending_halts(chat_actions=ca, ipc_bridge=ipc)
         ipc.write_halt.assert_called_once()
-        ca.mark_consumed.assert_called_once_with(7, outcome={
-            "halt_written": True,
-            "reason": "stop_loss",
-            "resolved_by": "telegram:5528870359",
-        })
+        ca.mark_consumed.assert_called_once_with(
+            7,
+            outcome={
+                "halt_written": True,
+                "reason": "stop_loss",
+                "resolved_by": "telegram:5528870359",
+            },
+        )
         assert counts["halts_written"] == 1
         assert counts["denies_acked"] == 0
         assert counts["errors"] == 0
