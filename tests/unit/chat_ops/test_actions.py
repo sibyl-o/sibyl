@@ -319,6 +319,80 @@ class TestListRecent:
         assert args == ("run-x", "TRADE", 50)
 
 
+# ---- event hook (Phase 2: live-update fan-out) ---------------------
+
+
+class TestEventHook:
+    def test_confirm_invokes_hook_with_status_event(self, fake_db) -> None:
+        db, cur = fake_db
+        cur.rowcount = 1
+        events: list[dict] = []
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            ca = ChatActions(event_hook=events.append)
+            ca.confirm(7, resolved_by="alice")
+        assert len(events) == 1
+        assert events[0]["event"] == "chat_action_state_change"
+        assert events[0]["action_id"] == 7
+        assert events[0]["status"] == "confirmed"
+        assert events[0]["resolved_by"] == "alice"
+
+    def test_deny_invokes_hook(self, fake_db) -> None:
+        db, cur = fake_db
+        cur.rowcount = 1
+        events: list[dict] = []
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            ChatActions(event_hook=events.append).deny(3)
+        assert len(events) == 1
+        assert events[0]["status"] == "denied"
+
+    def test_mark_consumed_invokes_hook(self, fake_db) -> None:
+        db, cur = fake_db
+        cur.rowcount = 1
+        events: list[dict] = []
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            ChatActions(event_hook=events.append).mark_consumed(11)
+        assert len(events) == 1
+        assert events[0]["status"] == "consumed"
+        assert events[0]["action_id"] == 11
+
+    def test_expire_pending_emits_only_when_rows_swept(self, fake_db) -> None:
+        db, cur = fake_db
+        cur.rowcount = 0
+        events: list[dict] = []
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            n = ChatActions(event_hook=events.append).expire_pending()
+        assert n == 0
+        assert events == []  # no rows swept → no event
+
+        cur.rowcount = 4
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            n = ChatActions(event_hook=events.append).expire_pending()
+        assert n == 4
+        assert len(events) == 1
+        assert events[0]["status"] == "expired"
+        assert events[0]["swept_count"] == 4
+
+    def test_no_hook_means_no_emit(self, fake_db) -> None:
+        """ChatActions() without event_hook stays a pure DB writer."""
+        db, cur = fake_db
+        cur.rowcount = 1
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            # Doesn't raise even though no hook is wired.
+            ChatActions().confirm(1)
+
+    def test_hook_exception_does_not_break_sql_write(self, fake_db) -> None:
+        """A buggy hook must never propagate up — SQL path is sacrosanct."""
+        db, cur = fake_db
+        cur.rowcount = 1
+
+        def bad_hook(_evt: dict) -> None:
+            raise RuntimeError("hook is broken")
+
+        with patch("sibyl.chat_ops.actions.get_db", return_value=db):
+            # Confirm completes successfully despite the broken hook.
+            ChatActions(event_hook=bad_hook).confirm(99)
+
+
 # ---- requester id helper -------------------------------------------
 
 

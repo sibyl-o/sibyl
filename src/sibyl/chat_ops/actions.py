@@ -23,12 +23,17 @@ import json
 import logging
 import os
 import socket
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sibyl.db import get_db
+
+# Loose typing on the event hook so this module never depends on the
+# optional ``dashboard`` extra (FastAPI / Starlette). The portal wires a
+# ``lambda evt: bus.publish_sync(evt)`` here at request time.
+EventHook = Callable[[dict[str, Any]], None]
 
 logger = logging.getLogger(__name__)
 
@@ -92,10 +97,31 @@ _COLUMNS = (
 
 
 class ChatActions:
-    """Thin CRUD wrapper around the ``chat_actions`` table."""
+    """Thin CRUD wrapper around the ``chat_actions`` table.
 
-    def __init__(self) -> None:
+    Optional ``event_hook`` lets in-process callers fan out state
+    transitions to a live-update bus (e.g. the portal's ``LiveEventBus``).
+    Hook is invoked AFTER the SQL transition succeeds; failures are
+    swallowed so a broken consumer never breaks the SQL write path.
+
+    Cross-process fan-out (CLI ``sibyl chatops resolve`` running in a
+    subprocess) is not handled here — that requires PG ``LISTEN/NOTIFY``
+    or a shared bus, both deferred per the integration plan. Browser
+    clients fall back to 30s polling for those transitions.
+    """
+
+    def __init__(self, *, event_hook: EventHook | None = None) -> None:
         self._db = get_db()
+        self._event_hook = event_hook
+
+    def _emit(self, **fields: Any) -> None:
+        """Fire the event hook if one is wired up. Best-effort."""
+        if self._event_hook is None:
+            return
+        try:
+            self._event_hook({"event": "chat_action_state_change", **fields})
+        except Exception:  # noqa: BLE001 — never break SQL path on a hook bug
+            logger.warning("chat_actions event_hook raised", exc_info=True)
 
     # ---- producer side -----------------------------------------------
 
@@ -199,6 +225,7 @@ class ChatActions:
                     f"expires_at={expires_at} (now={datetime.now(UTC)})"
                 )
             logger.info("chat-action %d resolved: %s by=%s", action_id, new_status, resolved_by)
+        self._emit(action_id=action_id, status=new_status, resolved_by=resolved_by)
 
     # ---- consumer side (producer reads result) ----------------------
 
@@ -262,6 +289,7 @@ class ChatActions:
                     f"action {action_id} not in (confirmed|denied) state — cannot consume"
                 )
             logger.info("chat-action %d consumed", action_id)
+        self._emit(action_id=action_id, status="consumed")
 
     def expire_pending(self) -> int:
         """Sweep expired pending rows. Returns count of rows transitioned."""
@@ -273,7 +301,9 @@ class ChatActions:
             n = cur.rowcount
             if n > 0:
                 logger.info("expired %d pending chat-actions", n)
-            return int(n)
+        if n > 0:
+            self._emit(status="expired", swept_count=int(n))
+        return int(n)
 
     # ---- session-scoped helpers (A4 trade approval) -----------------
 

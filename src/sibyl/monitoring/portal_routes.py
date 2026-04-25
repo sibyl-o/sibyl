@@ -175,6 +175,19 @@ class LiveEventBus:
                 # drop — slow consumer
                 continue
 
+    def publish_sync(self, event: dict[str, Any]) -> None:
+        """Sync entry-point for code that runs inside an async route handler.
+
+        Schedules :meth:`publish` on the running event loop. If no loop
+        is running (e.g. unit-test thread) the call is silently dropped
+        — the bus is best-effort, never a correctness boundary.
+        """
+        try:
+            asyncio.get_running_loop().create_task(self.publish(event))
+        except RuntimeError:
+            # No running loop in this thread; drop the event.
+            return
+
     @property
     def subscriber_count(self) -> int:
         return len(self._subs)
@@ -606,6 +619,103 @@ def _detached_widget_shell(widget_id: str) -> str:
         '<script src="/static/js/latency_audit.js"></script>\n'
         "</body></html>\n"
     )
+
+
+# ---------------------------------------------------------------------------
+# Chat-ops surfaces (OpenClaw integration)
+# ---------------------------------------------------------------------------
+#
+# Surface every OpenClaw touchpoint to the portal so the operator can monitor
+# and approve from the browser, not just Telegram. Same RBAC + audit trail as
+# Telegram path; the resolved_by field distinguishes ``portal:admin:<actor>``
+# from ``telegram:<user_id>``.
+
+
+# Rate-limit "Run Now" scraper triggers — 1 per source per 5 minutes.
+# Module-level so the limit persists across requests in the same process.
+_LAST_SCRAPER_RUN: dict[str, float] = {}
+_SCRAPER_COOLDOWN_SEC = 300
+
+
+def _reset_scraper_rate_limit() -> None:
+    """Clear the per-source rate-limit dict (test-only)."""
+    _LAST_SCRAPER_RUN.clear()
+
+
+def _chat_action_to_dict(action: Any) -> dict[str, Any]:
+    """Serialize a ChatAction dataclass to a JSON-safe dict."""
+    return {
+        "action_id": action.action_id,
+        "kind": action.kind,
+        "payload": action.payload,
+        "requested_by": action.requested_by,
+        "requested_at": (
+            action.requested_at.isoformat() if action.requested_at is not None else None
+        ),
+        "expires_at": action.expires_at.isoformat() if action.expires_at is not None else None,
+        "status": action.status,
+        "resolved_at": (
+            action.resolved_at.isoformat() if action.resolved_at is not None else None
+        ),
+        "resolved_by": action.resolved_by,
+        "consumed_at": (
+            action.consumed_at.isoformat() if action.consumed_at is not None else None
+        ),
+        "consumed_outcome": action.consumed_outcome,
+        "session_id": action.session_id,
+    }
+
+
+def _list_intake_dir(
+    directory: Path,
+    *,
+    days: int,
+    limit: int,
+) -> dict[str, Any]:
+    """List recent JSON files in a voice/photo intake dir.
+
+    Each file is a dict written by voice_intake / photo_intake; we return
+    the parsed contents plus ``_filename`` and ``_ts`` for the UI.
+    """
+    if not directory.is_dir():
+        return {"items": [], "count": 0}
+    cutoff = datetime.now(UTC).timestamp() - days * 86400
+    try:
+        candidates = sorted(
+            directory.glob("*.json"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError as exc:
+        logger.warning("intake list failed: %s", exc)
+        return {"items": [], "count": 0}
+    out: list[dict[str, Any]] = []
+    for f in candidates:
+        if len(out) >= limit:
+            break
+        try:
+            mtime = f.stat().st_mtime
+        except OSError:
+            continue
+        if mtime < cutoff:
+            continue
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        data["_filename"] = f.name
+        data["_ts"] = datetime.fromtimestamp(mtime, UTC).isoformat()
+        out.append(data)
+    return {"items": out, "count": len(out)}
+
+
+def _safe_source_name(source: str) -> bool:
+    """Source names must be alphanumeric + underscore/hyphen (no path traversal)."""
+    if not source or len(source) > 64:
+        return False
+    return all(c.isalnum() or c in ("_", "-") for c in source)
 
 
 # ---------------------------------------------------------------------------
@@ -1161,6 +1271,295 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         misses, return 404 so the front-end can surface "no data".
         """
         return _build_hover_card(project_root, type, id)
+
+    # -- Chat-ops surfaces (OpenClaw integration) ---------------------------
+
+    @router.get("/api/portal/chatops/actions")
+    async def api_chatops_actions(
+        status: str = Query(default="pending", pattern=r"^(pending|consumable|recent)$"),
+        kind: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=500),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Return chat_actions rows by status + kind.
+
+        - ``status=pending`` → non-expired pending (awaiting approval)
+        - ``status=consumable`` → confirmed/denied not-yet-consumed
+        - ``status=recent`` → newest-first across all statuses
+        """
+        try:
+            from sibyl.chat_ops.actions import VALID_KINDS, ChatActions
+
+            kinds: list[str] | None = None
+            if kind:
+                kinds = [k.strip().upper() for k in kind.split(",") if k.strip()]
+                for k in kinds:
+                    if k not in VALID_KINDS:
+                        raise HTTPException(
+                            status_code=400, detail=f"invalid kind: {k}"
+                        )
+            ca = ChatActions()
+            if status == "pending":
+                rows = ca.pending(kinds=kinds, limit=limit)
+            elif status == "consumable":
+                rows = ca.consumable(kinds=kinds, limit=limit)
+            else:
+                # list_recent supports a single kind filter; if multi-kind asked
+                # via "recent" we drop the filter (caller can re-filter client-side).
+                single = kinds[0] if kinds and len(kinds) == 1 else None
+                rows = ca.list_recent(kind=single, limit=limit)
+            return {
+                "actions": [_chat_action_to_dict(a) for a in rows],
+                "count": len(rows),
+                "status": status,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("chatops actions read failed")
+            return {"actions": [], "count": 0, "error": str(exc)}
+
+    @router.post("/api/portal/chatops/actions/{action_id}/resolve")
+    async def api_chatops_resolve(
+        action_id: int,
+        body: dict[str, Any] = Body(default_factory=dict),
+        _role: Role = require_role(Role.ADMIN),
+    ) -> dict[str, Any]:
+        """Approve or deny a pending chat action from the portal.
+
+        Body: ``{"verdict": "confirm|deny", "reason": "...", "actor": "..."}``.
+
+        Sets ``resolved_by="portal:admin:<actor>"`` so the audit trail
+        distinguishes browser approvals from Telegram approvals.
+        """
+        verdict = (body.get("verdict") or "").strip().lower()
+        if verdict not in ("confirm", "deny"):
+            raise HTTPException(status_code=400, detail="verdict must be confirm|deny")
+        actor = (body.get("actor") or "").strip()
+        reason = (body.get("reason") or "").strip()
+        resolved_by = f"portal:admin:{actor}" if actor else "portal:admin"
+        outcome: dict[str, Any] = {"via": "portal"}
+        if reason:
+            outcome["reason"] = reason
+
+        try:
+            from sibyl.chat_ops.actions import ChatActions
+
+            bus = get_event_bus()
+            ca = ChatActions(event_hook=bus.publish_sync)
+            if verdict == "confirm":
+                ca.confirm(action_id, resolved_by=resolved_by, consumed_outcome=outcome)
+            else:
+                ca.deny(action_id, resolved_by=resolved_by, consumed_outcome=outcome)
+            # Verdict-shaped event for the front-end (ChatActions emitted a
+            # status-shaped event already; this one annotates with the verdict
+            # the operator actually clicked).
+            await bus.publish(
+                {
+                    "event": "chat_action_state_change",
+                    "action_id": action_id,
+                    "verdict": verdict,
+                    "resolved_by": resolved_by,
+                }
+            )
+            return {"ok": True, "action_id": action_id, "verdict": verdict}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            # Already-resolved or expired — caller raced Telegram.
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("chatops resolve failed")
+            return {"ok": False, "error": str(exc)}
+
+    @router.get("/api/portal/chatops/intake/voice")
+    async def api_chatops_voice_intake(
+        days: int = Query(default=7, ge=1, le=90),
+        limit: int = Query(default=50, ge=1, le=500),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """List recent voice-intake JSON records (transcripts + classifications)."""
+        return _list_intake_dir(
+            project_root / "data" / "research" / "voice_notes",
+            days=days,
+            limit=limit,
+        )
+
+    @router.get("/api/portal/chatops/intake/photo")
+    async def api_chatops_photo_intake(
+        days: int = Query(default=7, ge=1, le=90),
+        limit: int = Query(default=50, ge=1, le=500),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """List recent photo-intake JSON records (OCR text + classifications)."""
+        return _list_intake_dir(
+            project_root / "data" / "research" / "photo_notes",
+            days=days,
+            limit=limit,
+        )
+
+    @router.get("/api/portal/chatops/scrapers")
+    async def api_chatops_scrapers(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """List registered Playwright scrapers + last-run mtime + output counts."""
+        try:
+            from sibyl.research.browser_scrapers import (
+                REGISTRY,
+                _autoload,  # noqa: F401
+            )
+
+            scrape_root = project_root / "data" / "research" / "scrape"
+            out: list[dict[str, Any]] = []
+            for name in sorted(REGISTRY.keys()):
+                src_dir = scrape_root / name
+                if src_dir.is_dir():
+                    files = sorted(
+                        src_dir.glob("*.md"),
+                        key=lambda p: p.stat().st_mtime,
+                        reverse=True,
+                    )
+                    if files:
+                        last_mtime = files[0].stat().st_mtime
+                        out.append(
+                            {
+                                "name": name,
+                                "last_run_ts": datetime.fromtimestamp(
+                                    last_mtime, UTC
+                                ).isoformat(),
+                                "output_count": len(files),
+                                "latest_file": files[0].name,
+                            }
+                        )
+                        continue
+                out.append(
+                    {
+                        "name": name,
+                        "last_run_ts": None,
+                        "output_count": 0,
+                        "latest_file": None,
+                    }
+                )
+            return {"scrapers": out, "count": len(out)}
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("chatops scrapers list failed")
+            return {"scrapers": [], "count": 0, "error": str(exc)}
+
+    @router.get("/api/portal/chatops/scrapes/{source}")
+    async def api_chatops_scrape_latest(
+        source: str,
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Read the most recent scrape file for a registered source."""
+        if not _safe_source_name(source):
+            raise HTTPException(status_code=400, detail="bad source name")
+        src_dir = project_root / "data" / "research" / "scrape" / source
+        if not src_dir.is_dir():
+            raise HTTPException(
+                status_code=404, detail=f"no scrapes for source '{source}'"
+            )
+        files = sorted(src_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not files:
+            raise HTTPException(
+                status_code=404, detail=f"no scrape files in {src_dir}"
+            )
+        latest = files[0]
+        return {
+            "source": source,
+            "filename": latest.name,
+            "ts": datetime.fromtimestamp(latest.stat().st_mtime, UTC).isoformat(),
+            "size_bytes": latest.stat().st_size,
+            # Cap response body so a 1MB scrape doesn't blow up the page.
+            "content": latest.read_text(encoding="utf-8")[:50_000],
+        }
+
+    @router.post("/api/portal/chatops/scrapers/{source}/run")
+    async def api_chatops_scraper_run(
+        source: str,
+        _role: Role = require_role(Role.ADMIN),
+    ) -> dict[str, Any]:
+        """Trigger a scrape inline. Rate-limited to 1 run per source per 5min."""
+        import time
+
+        if not _safe_source_name(source):
+            raise HTTPException(status_code=400, detail="bad source name")
+        last = _LAST_SCRAPER_RUN.get(source, 0.0)
+        now = time.time()
+        if now - last < _SCRAPER_COOLDOWN_SEC:
+            retry_in = int(_SCRAPER_COOLDOWN_SEC - (now - last))
+            raise HTTPException(
+                status_code=429, detail=f"rate-limited; retry in {retry_in}s"
+            )
+        _LAST_SCRAPER_RUN[source] = now
+        try:
+            from sibyl.research.browser_scrapers import scrape_source
+
+            result = scrape_source(source)
+            await get_event_bus().publish(
+                {
+                    "event": "scrape_completed",
+                    "source": source,
+                    "status": result.status,
+                    "n_items": result.n_items,
+                }
+            )
+            return {
+                "ok": True,
+                "source": source,
+                "status": result.status,
+                "n_items": result.n_items,
+                "output_path": result.output_path,
+            }
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("scraper run failed: %s", source)
+            return {"ok": False, "error": str(exc)}
+
+    @router.get("/api/portal/chatops/digests")
+    async def api_chatops_digests(
+        days: int = Query(default=7, ge=1, le=90),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """List recent operator-brief daily-digest markdowns with content."""
+        digest_dir = project_root / "data" / "llm_reports"
+        if not digest_dir.is_dir():
+            return {"digests": [], "count": 0}
+        cutoff = datetime.now(UTC).timestamp() - days * 86400
+        try:
+            candidates = sorted(
+                digest_dir.glob("operator_brief_*.md"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError as exc:
+            logger.warning("digest list failed: %s", exc)
+            return {"digests": [], "count": 0, "error": str(exc)}
+        out: list[dict[str, Any]] = []
+        for f in candidates:
+            try:
+                mtime = f.stat().st_mtime
+            except OSError:
+                continue
+            if mtime < cutoff:
+                continue
+            try:
+                content = f.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            out.append(
+                {
+                    "filename": f.name,
+                    "ts": datetime.fromtimestamp(mtime, UTC).isoformat(),
+                    "size_bytes": f.stat().st_size,
+                    "content": content[:50_000],
+                }
+            )
+        return {"digests": out, "count": len(out)}
 
     return router
 

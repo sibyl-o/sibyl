@@ -1,28 +1,62 @@
-<div class="page-title">ChatOps · Ask Sibyl · Debate league · Daily digests</div>
+<div class="page-title">
+  ChatOps · Pending <span id="chatops-pending-count" class="badge">…</span> ·
+  Recent 24h <span id="chatops-recent-count" class="badge">…</span> ·
+  <span class="muted">live + 30s fallback</span>
+</div>
 
 <div class="grid cols-12">
-  <div class="span-8">
-    <div class="widget" data-widget-id="chatops-ask">
-      <div class="widget-header"><span class="title">/sibyl ask</span></div>
-      <div class="widget-body" id="llm-chat-mount"></div>
-    </div>
-  </div>
-  <div class="span-4">
-    <div class="widget" data-widget-id="chatops-llm-cost">
-      <div class="widget-header"><span class="title">LLM cost (today)</span></div>
-      <div class="widget-body">
-        <div class="muted" style="font-size:11px">Budget tracking via <code>sibyl_llm_budget_used_usd</code> Prometheus counter. View live in Grafana.</div>
+  <!-- Row 1: Pending approvals + action stats -->
+  <div class="span-7">
+    <div class="widget" data-widget-id="chatops-pending">
+      <div class="widget-header">
+        <span class="title">Pending Approvals</span>
+        <span class="muted" id="chatops-pending-meta"></span>
       </div>
-    </div>
-    <div class="widget" style="margin-top:6px" data-widget-id="chatops-digests">
-      <div class="widget-header"><span class="title">Recent digests</span></div>
-      <div class="widget-body" id="digest-list"></div>
+      <div class="widget-body" id="chatops-pending-mount"></div>
     </div>
   </div>
+  <div class="span-5">
+    <div class="widget" data-widget-id="chatops-stats">
+      <div class="widget-header"><span class="title">Last 24h by kind</span></div>
+      <div class="widget-body" id="chatops-stats-mount"></div>
+    </div>
+  </div>
+
+  <!-- Row 2: Recent verdicts -->
   <div class="span-12">
-    <div class="widget" data-widget-id="chatops-debate">
-      <div class="widget-header"><span class="title">Strategy debate league (latest)</span></div>
-      <div class="widget-body"><pre id="debate-output" style="font-size:11px"></pre></div>
+    <div class="widget" data-widget-id="chatops-recent">
+      <div class="widget-header"><span class="title">Recent Verdicts (24h)</span></div>
+      <div class="widget-body" id="chatops-recent-mount"></div>
+    </div>
+  </div>
+
+  <!-- Row 3: Intake + scrapers -->
+  <div class="span-6">
+    <div class="widget" data-widget-id="chatops-intake">
+      <div class="widget-header">
+        <span class="title">Intake</span>
+        <span class="muted">voice · photo · last 7d</span>
+      </div>
+      <div class="widget-body" id="chatops-intake-mount"></div>
+    </div>
+  </div>
+  <div class="span-6">
+    <div class="widget" data-widget-id="chatops-scrapers">
+      <div class="widget-header">
+        <span class="title">Scraper Catalog</span>
+        <span class="muted">Playwright via OpenClaw</span>
+      </div>
+      <div class="widget-body" id="chatops-scrapers-mount"></div>
+    </div>
+  </div>
+
+  <!-- Row 4: Recent digests -->
+  <div class="span-12">
+    <div class="widget" data-widget-id="chatops-digests">
+      <div class="widget-header">
+        <span class="title">Recent Digests (last 7d)</span>
+      </div>
+      <div class="widget-body" id="chatops-digests-mount"></div>
     </div>
   </div>
 </div>
@@ -32,17 +66,362 @@
   const App = window.SibylPortal;
   const W = window.SibylWidgets;
 
+  // Per-page state — survives across renders, reset on each chatops mount.
+  const state = {
+    pollTimer: null,
+    wsHandlerRegistered: false,
+  };
+
+  // ── Helpers ────────────────────────────────────────────────────────
+
+  function ageString(iso) {
+    if (!iso) return "—";
+    const ms = Date.now() - new Date(iso).getTime();
+    if (ms < 0) return "future";
+    const s = Math.floor(ms / 1000);
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h}h`;
+    return `${Math.floor(h / 24)}d`;
+  }
+
+  function payloadSummary(p) {
+    if (!p) return "";
+    if (p.reason) return App.escapeHtml(String(p.reason));
+    if (p.ticker) {
+      const extra = p.notional_usd ? ` · $${Number(p.notional_usd).toLocaleString()}` : "";
+      return `${App.escapeHtml(p.ticker)}${extra}`;
+    }
+    if (p.model) return `model=${App.escapeHtml(p.model)}`;
+    // Generic fallback
+    return App.escapeHtml(JSON.stringify(p).slice(0, 60));
+  }
+
+  function approveBtn(actionId, verdict) {
+    const cls = verdict === "confirm" ? "primary" : "danger";
+    const label = verdict === "confirm" ? "Approve" : "Deny";
+    return `<button class="${cls} chatops-btn"
+              data-action-id="${actionId}"
+              data-verdict="${verdict}">${label}</button>`;
+  }
+
+  function bindResolveButtons(root) {
+    root.querySelectorAll(".chatops-btn").forEach(btn => {
+      if (btn.dataset.bound === "1") return;
+      btn.dataset.bound = "1";
+      btn.addEventListener("click", async () => {
+        const aid = parseInt(btn.dataset.actionId, 10);
+        const verdict = btn.dataset.verdict;
+        if (!W.ActionPanel.confirm(`${verdict === "confirm" ? "Approve" : "Deny"} action ${aid}?`)) return;
+        const result = await W.ActionPanel.callApi(
+          `/api/portal/chatops/actions/${aid}/resolve`,
+          { verdict, actor: localStorage.getItem("sibyl-actor") || "" },
+          btn,
+        );
+        if (result && result.ok) {
+          // Optimistic refresh — WS event will also re-fetch
+          loadPending();
+          loadRecent();
+        }
+      });
+    });
+  }
+
+  // ── Pane loaders ───────────────────────────────────────────────────
+
+  async function loadPending() {
+    const root = document.getElementById("chatops-pending-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/chatops/actions?status=pending&limit=100");
+      const rows = (data.actions || []).map(a => ({
+        ...a,
+        age: ageString(a.requested_at),
+        ttl: ageString(a.expires_at),
+        summary: payloadSummary(a.payload),
+      }));
+      W.DenseTable.render(root, {
+        pageSize: 25,
+        search: rows.length > 10,
+        columns: [
+          { key: "kind", label: "Kind" },
+          { key: "action_id", label: "ID", num: true },
+          { key: "age", label: "Age" },
+          { key: "ttl", label: "Expires" },
+          { key: "summary", label: "Payload",
+            render: r => r.summary },
+          { key: "_buttons", label: "",
+            render: r => approveBtn(r.action_id, "confirm") + " " + approveBtn(r.action_id, "deny") },
+        ],
+        rows,
+      });
+      bindResolveButtons(root);
+      const counter = document.getElementById("chatops-pending-count");
+      if (counter) counter.textContent = String(rows.length);
+      const meta = document.getElementById("chatops-pending-meta");
+      if (meta) meta.textContent = rows.length === 0 ? "(none)" : "";
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">pending load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  async function loadRecent() {
+    const root = document.getElementById("chatops-recent-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/chatops/actions?status=recent&limit=50");
+      const rows = (data.actions || []).map(a => ({
+        ...a,
+        age: ageString(a.resolved_at || a.requested_at),
+        verdict: a.status,
+        actor: a.resolved_by || "—",
+        summary: payloadSummary(a.payload),
+      }));
+      W.DenseTable.render(root, {
+        pageSize: 25,
+        search: rows.length > 10,
+        columns: [
+          { key: "kind", label: "Kind" },
+          { key: "action_id", label: "ID", num: true },
+          { key: "verdict", label: "Status",
+            render: r => `<span class="badge ${r.status}">${App.escapeHtml(r.status)}</span>` },
+          { key: "age", label: "Age" },
+          { key: "actor", label: "Resolved by",
+            render: r => App.escapeHtml(r.actor) },
+          { key: "summary", label: "Payload",
+            render: r => r.summary },
+        ],
+        rows,
+      });
+      const counter = document.getElementById("chatops-recent-count");
+      if (counter) counter.textContent = String(rows.length);
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">recent load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  async function loadStats() {
+    const root = document.getElementById("chatops-stats-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/chatops/actions?status=recent&limit=200");
+      const counts = {};
+      (data.actions || []).forEach(a => {
+        const key = `${a.kind}:${a.status}`;
+        counts[key] = (counts[key] || 0) + 1;
+      });
+      const kinds = ["HALT", "GATE", "TRADE", "PROMOTE", "DEPRECATE"];
+      const statuses = ["pending", "confirmed", "denied", "expired", "consumed"];
+      let html = `<table class="dense"><thead><tr><th>Kind</th>`;
+      statuses.forEach(s => { html += `<th class="num">${s}</th>`; });
+      html += `</tr></thead><tbody>`;
+      kinds.forEach(k => {
+        html += `<tr><td>${k}</td>`;
+        statuses.forEach(s => {
+          const n = counts[`${k}:${s}`] || 0;
+          html += `<td class="num">${n || ""}</td>`;
+        });
+        html += `</tr>`;
+      });
+      html += `</tbody></table>`;
+      root.innerHTML = html;
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">stats load failed</div>`;
+    }
+  }
+
+  async function loadIntake() {
+    const root = document.getElementById("chatops-intake-mount");
+    if (!root) return;
+    try {
+      const [voice, photo] = await Promise.all([
+        App.fetchJSON("/api/portal/chatops/intake/voice?days=7&limit=20"),
+        App.fetchJSON("/api/portal/chatops/intake/photo?days=7&limit=20"),
+      ]);
+      const rows = [
+        ...(voice.items || []).map(i => ({
+          source: "voice",
+          ts: i._ts || i.fetched_at || "",
+          summary: App.escapeHtml((i.transcript || i.kind || i._filename || "").slice(0, 120)),
+          ticket: i.ticket_id ? `#${i.ticket_id}` : "",
+        })),
+        ...(photo.items || []).map(i => ({
+          source: "photo",
+          ts: i._ts || i.fetched_at || "",
+          summary: App.escapeHtml(((i.key_claims && i.key_claims.join("; ")) || i.ocr_text || i._filename || "").slice(0, 120)),
+          ticket: i.ticket_id ? `#${i.ticket_id}` : "",
+        })),
+      ];
+      rows.sort((a, b) => (b.ts || "").localeCompare(a.ts || ""));
+      if (rows.length === 0) {
+        root.innerHTML = `<div class="muted" style="font-size:11px">No voice or photo intakes in the last 7 days.</div>`;
+        return;
+      }
+      W.DenseTable.render(root, {
+        pageSize: 15,
+        search: rows.length > 8,
+        columns: [
+          { key: "source", label: "Type" },
+          { key: "ts", label: "When",
+            render: r => ageString(r.ts) },
+          { key: "summary", label: "Content",
+            render: r => r.summary },
+          { key: "ticket", label: "Ticket" },
+        ],
+        rows,
+      });
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">intake load failed</div>`;
+    }
+  }
+
+  async function loadScrapers() {
+    const root = document.getElementById("chatops-scrapers-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/chatops/scrapers");
+      const rows = (data.scrapers || []).map(s => ({
+        ...s,
+        last_run: ageString(s.last_run_ts),
+      }));
+      W.DenseTable.render(root, {
+        pageSize: 15,
+        search: rows.length > 8,
+        columns: [
+          { key: "name", label: "Source" },
+          { key: "last_run", label: "Last Run" },
+          { key: "output_count", label: "Files", num: true },
+          { key: "_actions", label: "",
+            render: r => `
+              <button class="chatops-scrape-view" data-source="${App.escapeHtml(r.name)}">View</button>
+              <button class="chatops-scrape-run primary" data-source="${App.escapeHtml(r.name)}">Run Now</button>
+            `},
+        ],
+        rows,
+      });
+      // Bind View / Run buttons
+      root.querySelectorAll(".chatops-scrape-view").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const source = btn.dataset.source;
+          await openScrapeViewer(source);
+        });
+      });
+      root.querySelectorAll(".chatops-scrape-run").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const source = btn.dataset.source;
+          if (!W.ActionPanel.confirm(`Run scraper "${source}" now? Rate-limited to 1/5min.`)) return;
+          const result = await W.ActionPanel.callApi(
+            `/api/portal/chatops/scrapers/${encodeURIComponent(source)}/run`,
+            {},
+            btn,
+          );
+          if (result && result.ok) {
+            // Refresh after the scrape returns
+            loadScrapers();
+          }
+        });
+      });
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">scrapers load failed</div>`;
+    }
+  }
+
+  async function openScrapeViewer(source) {
+    try {
+      const data = await App.fetchJSON(`/api/portal/chatops/scrapes/${encodeURIComponent(source)}`);
+      const win = window.open("", "_blank", "width=900,height=720");
+      if (!win) return;
+      win.document.write(`
+        <!doctype html><html><head>
+        <title>Scrape · ${App.escapeHtml(source)} · ${App.escapeHtml(data.filename || "")}</title>
+        <link rel="stylesheet" href="/static/css/portal.css">
+        </head><body class="portal-detached" style="padding:1em">
+        <h2>${App.escapeHtml(source)}</h2>
+        <div class="muted">${App.escapeHtml(data.filename || "")} · ${App.escapeHtml(data.ts || "")}</div>
+        <pre style="white-space:pre-wrap;font-size:11px">${App.escapeHtml(data.content || "(empty)")}</pre>
+        </body></html>
+      `);
+      win.document.close();
+    } catch (err) {
+      alert(`failed to load scrape: ${err.message || err}`);
+    }
+  }
+
+  async function loadDigests() {
+    const root = document.getElementById("chatops-digests-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/chatops/digests?days=7");
+      const items = data.digests || [];
+      if (items.length === 0) {
+        root.innerHTML = `<div class="muted" style="font-size:11px">
+          No daily digests in the last 7 days. They land in
+          <code>data/llm_reports/operator_brief_&lt;date&gt;.md</code>.
+        </div>`;
+        return;
+      }
+      root.innerHTML = items.map((d, i) => `
+        <details ${i === 0 ? "open" : ""} style="margin-bottom:6px;border:1px solid var(--border, #333);padding:4px 8px">
+          <summary>
+            <strong>${App.escapeHtml(d.filename)}</strong>
+            <span class="muted">· ${App.escapeHtml(d.ts || "")} · ${d.size_bytes}b</span>
+          </summary>
+          <pre style="white-space:pre-wrap;font-size:11px;margin-top:8px">${App.escapeHtml(d.content || "")}</pre>
+        </details>
+      `).join("");
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">digests load failed</div>`;
+    }
+  }
+
+  // ── Live updates ──────────────────────────────────────────────────
+
+  function onChatActionEvent(_evt) {
+    // Re-fetch the panes that may have changed.
+    loadPending();
+    loadRecent();
+    loadStats();
+  }
+
+  function onScrapeCompletedEvent(_evt) {
+    loadScrapers();
+  }
+
+  function ensureWsHandlers() {
+    if (state.wsHandlerRegistered) return;
+    state.wsHandlerRegistered = true;
+    App.on("chat_action_state_change", onChatActionEvent);
+    App.on("scrape_completed", onScrapeCompletedEvent);
+  }
+
+  function startPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
+      // Only poll when this page is active in the DOM.
+      if (!document.getElementById("chatops-pending-mount")) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        return;
+      }
+      loadPending();
+      loadRecent();
+      loadScrapers();
+    }, 30000);
+  }
+
+  // ── Entry point ───────────────────────────────────────────────────
+
   App.pages.chatops = function () {
-    W.LLMChat.mount(document.getElementById("llm-chat-mount"));
-    document.getElementById("digest-list").innerHTML = `
-      <div class="muted" style="font-size:11px">
-        Daily digests live in <code>data/llm_reports/operator_brief_&lt;date&gt;.md</code>.
-        Filesystem-direct surface for now — future iteration: list + render here.
-      </div>
-    `;
-    document.getElementById("debate-output").textContent =
-      "Debate league output reads from data/llm_reports/strategy_debate_<date>.jsonl. " +
-      "Wire-up pending — add a /api/portal/debates endpoint to surface.";
+    loadPending();
+    loadRecent();
+    loadStats();
+    loadIntake();
+    loadScrapers();
+    loadDigests();
+    ensureWsHandlers();
+    startPolling();
   };
 })();
 </script>
