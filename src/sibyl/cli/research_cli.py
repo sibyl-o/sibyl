@@ -466,3 +466,111 @@ def queue_cancel_impl(ticket_id: int) -> None:
 
     ResearchQueue().cancel(ticket_id)
     console.print(f"[yellow]cancelled ticket {ticket_id}[/]")
+
+
+# ---- research promote (4-gate check before status transition) ---------
+
+
+def queue_promote_impl(
+    model_id: str,
+    target_status: str,
+    force: bool,
+    skip_streak: bool,
+) -> None:
+    """sibyl research promote <model_id> --to shadow_production|production [--force].
+
+    Enforces the 4 promotion gates from the plan:
+      1. Model exists in registry
+      2. EquityTournament shows mean_ic > baseline + delta
+      3. consecutive_lead_rounds >= promotion_streak_required
+      4. deflated_sharpe >= 0.5
+
+    --force bypasses gates 2-4 (admin escape hatch). Gate 1 always
+    enforced.
+    """
+    from sibyl.models.registry import ModelRegistry
+    from sibyl.research.tournament import EquityTournament
+
+    if target_status not in {"shadow_production", "production", "deprecated"}:
+        console.print(
+            f"[red]invalid target status: {target_status}[/] "
+            f"(use shadow_production|production|deprecated)"
+        )
+        raise typer.Exit(2)
+
+    # Gate 1: model exists
+    registry = ModelRegistry()
+    entry = registry.get(model_id) if hasattr(registry, "get") else None
+    if entry is None:
+        # Fall back to entries dict
+        entry = registry._entries.get(model_id) if hasattr(registry, "_entries") else None
+    if entry is None:
+        console.print(f"[red]Gate 1 FAIL[/]: model_id {model_id!r} not in registry")
+        raise typer.Exit(3)
+    console.print(f"[green]Gate 1 PASS[/]: model exists, current status={entry.status}")
+
+    if force:
+        console.print("[yellow]--force: bypassing tournament gates 2-4[/]")
+        registry.promote(model_id, to_status=target_status)
+        console.print(f"[green]promoted[/] {model_id} → {target_status}")
+        return
+
+    # Gates 2-4: tournament leaderboard
+    tournament = EquityTournament()
+    board = tournament.compute_leaderboard()
+    leaderboard = {e.challenger_name: e for e in board}
+    if model_id not in leaderboard:
+        console.print(
+            f"[red]Gate 2 FAIL[/]: {model_id} not in tournament leaderboard "
+            f"(register with EquityTournament + record rounds first, or use --force)"
+        )
+        raise typer.Exit(4)
+    entry_lb = leaderboard[model_id]
+
+    failures: list[str] = []
+    if entry_lb.mean_ic is None:
+        failures.append(f"Gate 2 FAIL: mean_ic is None (insufficient rounds)")
+    else:
+        baseline = tournament.baseline_ic + tournament.promotion_ic_delta
+        if entry_lb.mean_ic <= baseline:
+            failures.append(
+                f"Gate 2 FAIL: mean_ic={entry_lb.mean_ic:.4f} <= baseline+delta={baseline:.4f}"
+            )
+        else:
+            console.print(
+                f"[green]Gate 2 PASS[/]: mean_ic={entry_lb.mean_ic:.4f} > baseline+delta={baseline:.4f}"
+            )
+
+    if not skip_streak:
+        if entry_lb.consecutive_lead_rounds < tournament.promotion_streak_required:
+            failures.append(
+                f"Gate 3 FAIL: streak={entry_lb.consecutive_lead_rounds} < "
+                f"required={tournament.promotion_streak_required}"
+            )
+        else:
+            console.print(
+                f"[green]Gate 3 PASS[/]: streak={entry_lb.consecutive_lead_rounds}"
+            )
+    else:
+        console.print("[yellow]--skip-streak: bypassing Gate 3[/]")
+
+    if entry_lb.deflated_sharpe is None or entry_lb.deflated_sharpe < 0.5:
+        dsr_str = (
+            f"{entry_lb.deflated_sharpe:.3f}"
+            if entry_lb.deflated_sharpe is not None
+            else "None"
+        )
+        failures.append(f"Gate 4 FAIL: deflated_sharpe={dsr_str} < 0.5")
+    else:
+        console.print(
+            f"[green]Gate 4 PASS[/]: deflated_sharpe={entry_lb.deflated_sharpe:.3f}"
+        )
+
+    if failures:
+        for f in failures:
+            console.print(f"[red]{f}[/]")
+        console.print("\n[red]PROMOTION DENIED[/] — fix gates above or use --force")
+        raise typer.Exit(5)
+
+    registry.promote(model_id, to_status=target_status)
+    console.print(f"[bold green]promoted[/] {model_id} → {target_status}")

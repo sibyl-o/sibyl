@@ -1463,6 +1463,31 @@ def queue_cancel(
     queue_cancel_impl(ticket_id)
 
 
+@research_app.command("promote")
+def research_promote(
+    model_id: str = typer.Argument(help="Challenger model_id (must be in tournament)"),
+    to: str = typer.Option(
+        "shadow_production",
+        "--to",
+        help="Target status (shadow_production | production | deprecated)",
+    ),
+    force: bool = typer.Option(False, "--force", help="Bypass tournament gates 2-4 (admin)"),
+    skip_streak: bool = typer.Option(
+        False, "--skip-streak", help="Bypass Gate 3 (streak) only"
+    ),
+) -> None:
+    """Promote a tournament challenger after the 4-gate check.
+
+    Gates: (1) registry membership, (2) mean IC > baseline+delta,
+    (3) consecutive lead streak >= 4, (4) DSR >= 0.5.
+    Telegram users invoke this via OpenClaw shell — no separate
+    Telegram bot wiring needed.
+    """
+    from sibyl.cli.research_cli import queue_promote_impl
+
+    queue_promote_impl(model_id, to, force, skip_streak)
+
+
 # ---------------------------------------------------------------------------
 # Model sub-app
 # ---------------------------------------------------------------------------

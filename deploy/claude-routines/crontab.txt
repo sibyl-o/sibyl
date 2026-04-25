@@ -52,6 +52,14 @@ MAILTO=""
 # 3-bullet narrative claude pass (otherwise this is shell-only, zero LLM cost).
 0 14 * * 6  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/09-research-tournament.sh
 
+# Producer (zero LLM cost) — drops tickets into research_queue.
+# 22:00 ET Sun (02:00 UTC Mon, EDT) — drop one AUDIT ticket per Sibyl module/domain
+0 2 * * 1  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/10-research-producer.sh produce-audit
+# 06:00 ET Mon (10:00 UTC, EDT) — drop ≤5 HYPOTHESIS tickets from recent arxiv-fin
+0 10 * * 1  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/10-research-producer.sh produce-hypothesis
+# 08:00 ET Sat (12:00 UTC, EDT) — drop one TOURNAMENT_RUN per active challenger
+0 12 * * 6  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/10-research-producer.sh produce-tournament
+
 # DST notes:
 # All times are in UTC for cron compatibility (cron doesn't honor TZ
 # changes well on Debian). The EDT offsets are +4 from CT/-4 from UTC.

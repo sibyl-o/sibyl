@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Research-loop daily digest — posts last-24h summary to Telegram.
+#
+# Cron: 08:00 ET daily (12:00 UTC, EDT). Pure shell + Python; zero LLM cost.
+# The digest itself uses NO claude calls — it just summarizes what the
+# audit/hypothesis/tournament routines already produced.
+
+set -euo pipefail
+
+export PATH="$HOME/.local/bin:/home/sibyl/.nvm/versions/node/v24.15.0/bin:$PATH"
+export ROUTINE=11-research-digest
+
+LOGDIR=/home/sibyl/claude-routines/logs
+mkdir -p "$LOGDIR"
+LOG="$LOGDIR/$ROUTINE-$(date -u +%FT%H%M%S).log"
+
+cd /home/sibyl/sibyl
+
+log() { printf '[%s] %s\n' "$(date -u +%FT%T)" "$*" | tee -a "$LOG"; }
+
+# ─── 1. Generate the digest markdown ─────────────────────────────────
+log "rendering digest"
+DIGEST_OUT="$LOGDIR/digest-$(date -u +%F).md"
+if ! uv run python scripts/research_digest.py --window-hours 24 > "$DIGEST_OUT" 2>>"$LOG"; then
+    log "ERROR: digest generation failed"
+    exit 1
+fi
+SIZE=$(wc -c < "$DIGEST_OUT")
+log "digest written ($SIZE bytes) to $DIGEST_OUT"
+
+# ─── 2. Post to Telegram via the @sibyl_gmk_bot ──────────────────────
+# Two delivery paths — try OpenClaw's send-message API first (cleaner),
+# fall back to direct Telegram Bot API curl if OpenClaw isn't reachable.
+TELEGRAM_USER_ID="${SIBYL_TELEGRAM_USER_ID:-5528870359}"
+DELIVERED=0
+
+if curl -sS --max-time 5 "http://127.0.0.1:18789/health" >/dev/null 2>&1; then
+    # OpenClaw running — use its send-message
+    log "delivering via OpenClaw gateway"
+    if /home/sibyl/.nvm/versions/node/v24.15.0/bin/openclaw message send \
+        --channel telegram --to "$TELEGRAM_USER_ID" \
+        --body "$(cat "$DIGEST_OUT")" \
+        --markdown >>"$LOG" 2>&1; then
+        DELIVERED=1
+        log "delivered via OpenClaw"
+    fi
+fi
+
+if [ "$DELIVERED" = "0" ] && [ -n "${TELEGRAM_BOT_TOKEN:-}" ]; then
+    log "fallback: direct Telegram Bot API"
+    HTTP=$(curl -sS -o "$LOG.tg-resp" -w '%{http_code}' \
+        -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+        --data-urlencode "chat_id=$TELEGRAM_USER_ID" \
+        --data-urlencode "text=$(cat "$DIGEST_OUT")" \
+        --data-urlencode "parse_mode=Markdown" 2>&1 || echo "000")
+    if [ "$HTTP" = "200" ]; then
+        DELIVERED=1
+        log "delivered via direct Bot API"
+    else
+        log "WARN: Telegram delivery failed (HTTP $HTTP)"
+    fi
+fi
+
+if [ "$DELIVERED" = "0" ]; then
+    log "WARN: digest NOT delivered to Telegram (saved at $DIGEST_OUT)"
+fi
+
+log "done"
