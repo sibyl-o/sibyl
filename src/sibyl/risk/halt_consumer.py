@@ -39,9 +39,9 @@ def consume_pending_halts(
     """
     chat_actions = chat_actions or ChatActions()
     if ipc_bridge is None:
-        from sibyl.ipc.bridge import IPCBridge
+        from sibyl.ipc.bridge import DXBridge
 
-        ipc_bridge = IPCBridge(source="halt-consumer")
+        ipc_bridge = DXBridge()
 
     counts = {"halts_written": 0, "denies_acked": 0, "errors": 0}
 
