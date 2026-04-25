@@ -1,0 +1,29 @@
+[Unit]
+Description=Sibyl on-chain whale narrator (daily LLM digest)
+After=network-online.target
+Wants=network-online.target
+# Reads /tmp/sibyl-dx/leader_signals.json (written by the polymarket
+# wallet monitor), filters for significant whale movements
+# (>$1M USD or >5% of wallet), and feeds each through the local 70B
+# via sibyl.llm.factory for narration + significance scoring.
+# Outputs to data/llm_reports/whale_narrative_{date}.{jsonl,md}.
+# Missing IPC file / no significant movements → empty placeholders, exit 0.
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Route LLM to local 70B via the Sibyl translation layer.
+Environment=SIBYL_LLM_BACKEND=ollama
+
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/onchain_whale_narrator.py run \
+    --ipc-path /tmp/sibyl-dx/leader_signals.json \
+    --output-dir /home/sibyl/sibyl/data/llm_reports
+
+TimeoutStartSec=3600
+MemoryMax=4G
+NoNewPrivileges=yes
+PrivateTmp=no
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-whale-narrator

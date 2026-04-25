@@ -1,0 +1,29 @@
+[Unit]
+Description=Sibyl earnings call transcript LLM feature extractor
+After=network-online.target
+Wants=network-online.target
+# Walks configs/equities_watchlist.toml, fetches recent earnings call
+# transcripts via Finnhub (or FMP fallback), and runs the local 70B
+# through sibyl.llm.factory to extract guidance_revision/tone_shift/
+# key_risk_factors/key_growth_drivers per call. Output: per-ticker
+# JSON in data/equities_earnings_features/{TICKER}_{DATE}.json.
+# No transcripts found / no API keys → empty placeholder, exit 0.
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Route LLM to local 70B via the Sibyl translation layer.
+Environment=SIBYL_LLM_BACKEND=ollama
+
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/earnings_transcript_features.py run \
+    --config /home/sibyl/sibyl/configs/equities_watchlist.toml \
+    --output-dir /home/sibyl/sibyl/data/equities_earnings_features
+
+TimeoutStartSec=10800
+MemoryMax=4G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-earnings-transcripts
