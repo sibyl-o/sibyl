@@ -1,63 +1,90 @@
-# Session Handoff — 2026-04-25 (OpenClaw deploy + GMK audit + deploy.conf consolidation)
+# Session Handoff — 2026-04-25 (research-loop deployment + OpenClaw + GMK audit)
 
 ## Context
 
-Picked up after 4/23 rounds-9-11 audit + GMK soak. Session was operator-driven: deploy OpenClaw on NucBox alongside Sibyl, comprehensive box audit, then close the deploy.conf footgun that crashed `sibyl-ingest-nhl` at 07:06 today. Three commits on origin/main, plus extensive non-tracked operational state on NucBox.
+Single mega-session, three workstreams:
+1. **OpenClaw deploy** on NucBox (Telegram bot @sibyl_gmk_bot routes to claude CLI via $100/mo Max plan; workspace=/home/sibyl/sibyl)
+2. **NucBox audit + deploy.conf consolidation** — closed the prod-extras-drift footgun that had crashed sibyl-ingest-nhl
+3. **Idle-compute research loop** — full closed-loop factory live on NucBox: queue → producer → claude routines → tournament walk-forward → digest
 
-## What shipped
+11 commits on origin/main from this session. ~1,500 LOC added across `src/sibyl/research/`, `deploy/claude-routines/`, `tests/unit/research/`. 393/393 research tests green.
 
-### OpenClaw on NucBox (operational state on gmk only — no repo commits)
-- Installed Node 24.15.0 via nvm (git-clone path not curl-bash; auditable)
-- `npm i -g @anthropic-ai/claude-code openclaw` under sibyl user
-- Configured Claude CLI provider (`--auth-choice anthropic-cli`, model `claude-cli/claude-opus-4-7`, 1M ctx, Max plan auth — no API charges)
-- Telegram bot `@sibyl_gmk_bot` polling, `allowFrom=[5528870359]`, `dmPolicy=pairing`, `groupPolicy=allowlist`
-- Workspace = `/home/sibyl/sibyl` (full repo access, auto-loads CLAUDE.md)
-- systemd user unit `openclaw-gateway.service` + drop-in `ipv4-only.conf` (NucBox IPv6 → api.telegram.org times out otherwise; 15s startup penalty)
-- **Critical gotcha**: when changing `agents.defaults.workspace`, must clear `~/.openclaw/agents/<agent>/sessions/sessions.json` — claude `--resume <id>` fails silently when session metadata cwd differs from current workspace
+## What shipped — by workstream
 
-### NucBox audit + immediate fixes (host state only)
-- `chmod 600` on `/home/sibyl/sibyl/.env` (was 644 — exchange API keys exposed to any local process)
-- `chmod 640 root:sibyl` on 6 files in `/etc/sibyl/` that were 644 (paper_equities, paper_mlb, paper_nhl, paper_weather, paper_copy_trader, deploy.conf)
-- `chmod 600` on gh-runner `.credentials` + `.env` (were 664)
-- `systemctl --user reset-failed` on 3 stuck units (festina-backfill, paper-equities, paper-weather)
-- Triggered `sibyl-ingest-nhl` manually (1426 games + 1907 players ingested) after psycopg2 was reinstalled
+### OpenClaw on NucBox (operational state, not in repo)
+- Node 24.15.0 via nvm git-clone, `@anthropic-ai/claude-code` + `openclaw` via npm
+- `--auth-choice anthropic-cli` (Max plan auth, no API charges); model `claude-cli/claude-opus-4-7` (1M ctx)
+- Telegram bot allowFrom=[5528870359], dmPolicy=pairing, groupPolicy=allowlist
+- Workspace=/home/sibyl/sibyl auto-loads CLAUDE.md
+- systemd user unit + ipv4-only.conf drop-in (NucBox IPv6 → api.telegram.org timeouts)
+- **Critical gotcha**: clear `~/.openclaw/agents/<agent>/sessions/sessions.json` after workspace changes — claude --resume fails silently otherwise
 
-### deploy.conf consolidation (commits)
-- **`f1f52fa4`** (parallel session, earlier today) — `prod = ["sibyl[claude,nfl,mlb,fomc-nlp,dashboard,crypto-ml,deep,ibkr,public,db,duckdb,rl,serving,rag,prefect]"]` in pyproject.toml; deploy.conf.example → `EXTRAS=(--extra prod)`
-- **`6539c67b deploy: consolidate prod extra`** — `scripts/check-deploy-extras.sh` drift detector. Also `.gitignore` adds `.openclaw/`.
-- **`1c0a0c3f deploy: add ops extra to prod`** — slack_bolt imported by `monitoring/slack_app.py`; ops extra added to prod (16 total)
-- **`72f2e4b4 uv.lock: refresh prod extras list`** — regenerate lockfile so `uv sync --frozen --extra prod` actually installs ops deps
-- **NucBox**: rewrote `/etc/sibyl/deploy.conf` to `EXTRAS=(--extra prod)`. Sync installed prometheus-api-client, slack-bolt, slack-sdk. All 16 marker imports verified.
+### NucBox audit + deploy.conf single-source-of-truth
+- Tightened perms: .env (644→600), 6 /etc/sibyl/*.toml files (644→640 root:sibyl), gh-runner credentials (664→600)
+- Reset 3 stuck failed services
+- Manual NHL ingest after the morning's psycopg2 crash
+- **`f1f52fa4`** (parallel) + **`6539c67b`** + **`1c0a0c3f`** + **`72f2e4b4`** — pyproject.toml `prod` extra now bundles 16 runtime extras. deploy.conf becomes `EXTRAS=(--extra prod)`. scripts/check-deploy-extras.sh enforces.
 
-## Why deploy consolidation matters
+### Research-loop factory (PRs 1-5 + integration)
+- **`ed7b45ab`** PR1: queue substrate + migration 008 (PG table, 6 ticket kinds)
+- **`63f1931a`** PR2: 07-audit + 08-hypothesis routines + queue CLI
+- **`c45faca4`** PR3: tournament harness (DSR, leaderboard, 4-gate promotion)
+- **`a782f40c`** PR4+5: producer + digest renderer + /promote command
+- **`e879c9b5`** digest cron line
+- **`eacf0bbf`** digest delivery via OpenClaw (correct flags + Telegram fallback)
+- **`c4b03b6d`** real walk-forward IC in 09 (`score_round_for_challenger` reuses ValueScorer + EquityDataStore)
+- **`ecd3f23b`** producer arxiv discovery — fetch+parse query URLs (was filtering wrong field)
 
-The NHL ingest crash on 2026-04-25 07:06 (psycopg2 missing) was the third drift incident in two weeks. Pattern: deploy.conf and pyproject.toml's prod extra disagreed → uv sync stripped required packages on every redeploy. Now: one place to edit (`prod` in pyproject.toml), one automated guard (`scripts/check-deploy-extras.sh`).
+End-to-end smoke test passed:
+- producer queued 10 AUDIT + 5 HYPOTHESIS (real arxiv papers) + 1 TOURNAMENT_RUN
+- tournament ran real 252-day walk-forward over 437 tickers, IC=0.065 in 7 seconds
+- digest delivered to Telegram via OpenClaw
 
-## Current state (2026-04-25 09:30)
+## Loop schedule (cron, ET)
 
-- 0 failed user systemd units on NucBox
-- 0 open Dependabot alerts (verified via `gh api .../dependabot/alerts`)
-- 16 runtime extras in prod, every one imported by ≥1 file under `src/sibyl/`
-- All exchange keys at restrictive perms (600/640)
-- OpenClaw chat-to-shell pipeline working end-to-end via Telegram
+| When | Routine | What |
+|---|---|---|
+| Sun 22:00 | 10-producer audit | drops 10 AUDIT tickets |
+| Mon 02:00 | 07-audit | drains AUDIT (claude → domain-auditor → auto-PR low-risk) |
+| Mon 06:00 | 10-producer hypothesis | drops ≤5 HYPOTHESIS tickets from arxiv-fin |
+| Tue/Thu 03:00 | 08-hypothesis | drains HYPOTHESIS (claude → feature-engineer → spawn TOURNAMENT_RUN) |
+| Sat 08:00 | 10-producer tournament | drops 1 TOURNAMENT_RUN per active challenger |
+| Sat 10:00 | 09-tournament | walks each challenger, computes real IC, updates leaderboard |
+| Daily 08:00 | 11-digest | Telegram digest of last 24h activity |
 
 ## Open issues for next session
 
-1. **Sudo `(ALL) NOPASSWD: ALL` for sibyl** — combined with OpenClaw + Telegram, a single Telegram credential = root on prod. Telegram 2FA strongly recommended; consider tightening sudo to a NOPASSWD allowlist for `systemctl`/`apt update`/etc only.
-2. **`sibyl-paper-equities` was SIGKILL'd 2026-04-24 10:24** after stop-timeout — service status reset but not auto-started. User should `systemctl --user start sibyl-paper-equities` if intended to run.
-3. **`sibyl-paper-weather` has zero journal entries** — never ran or no logs; investigate.
-4. **`sibyl-mlflow` Docker container reports unhealthy** but gunicorn is up and serving. Cosmetic healthcheck mismatch.
+1. **Sudo `(ALL) NOPASSWD: ALL`** combined with OpenClaw chat-to-shell = single-credential pipeline (Telegram → root). Telegram 2FA recommended.
+2. **`sibyl-paper-equities`** was SIGKILL'd 4/24 10:24, status reset but not restarted.
+3. **`sibyl-paper-weather`** has zero journal entries.
+4. **`sibyl-mlflow`** Docker container reports unhealthy (cosmetic).
+5. **Mutation engine for tournament** — all challengers currently reuse parent_model_id's model_dir, so all variants get the same IC initially. Real differentiation needs feature-additions to train modified models. Future PR.
+6. **Adversarial validation gate + Trader-Explainer** are designed in the plan but not implemented.
 
-## Tests
+## Stats (post-session)
 
-17,224 unit tests + 310 integration tests collected (17,534 total). Crypto suite has 2 pre-existing xdist-worker flakes (`test_har_model::test_params_are_positive`, `test_polymarket_wallet_monitor::test_seen_trade_ids_dedup`) — both pass in isolation, fail under parallel execution; not introduced this session.
+- 807 src files, ~256K LOC src, ~257K LOC tests
+- 17,375 unit tests + 310 integration (17,685 total), CI green
+- 80 registered models (7 prod / 1 shadow / 25 experimental / 47 deprecated)
+- 148 systemd units (91 services + 57 timers)
+- 0 open Dependabot alerts
+- 0 failed user systemd units on NucBox
 
 ## Key files changed this session
 
-- `pyproject.toml` — prod extra now bundles 16 extras (added `ops`)
-- `deploy/deploy.conf.example` — one-liner template
-- `scripts/check-deploy-extras.sh` — NEW, drift detector
-- `.gitignore` — added `.openclaw/`
-- `uv.lock` — refreshed prod resolution
-- (NucBox) `/etc/sibyl/deploy.conf` — rewrite
-- (NucBox) `~/.openclaw/openclaw.json` + `~/.config/systemd/user/openclaw-gateway.service*`
+- `src/sibyl/research/queue.py`, `tournament.py`, `digest_renderer.py` — NEW
+- `src/sibyl/cli/research_cli.py`, `cli/__init__.py` — added queue + promote subcommands
+- `migrations/versions/008_research_queue.py` — NEW
+- `deploy/claude-routines/07..11-research-*.sh` — NEW (5 routines)
+- `deploy/claude-routines/crontab.txt` — 5 new cron lines
+- `pyproject.toml` `prod` extra — bundle 16 runtime extras (was [nfl,claude])
+- `deploy/deploy.conf.example` — `EXTRAS=(--extra prod)` one-liner
+- `scripts/check-deploy-extras.sh` — NEW drift detector
+- `scripts/research_digest.py` — thin CLI wrapper
+- `~/.zshrc` (Mac) — `ulimit -n 65536`
+- (NucBox) `/etc/sibyl/deploy.conf`, `~/.openclaw/openclaw.json`, `~/.config/systemd/user/openclaw-gateway.service*`
+- Docker → OrbStack migration on Mac (12 volumes, 5 images, sibyl-db-1 healthy on port 5433)
+
+## Plan file
+
+`~/.claude/plans/make-a-plan-to-wondrous-lamport.md` — comprehensive 5-PR plan for the research loop. Approved + implemented this session.

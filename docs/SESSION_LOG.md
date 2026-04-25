@@ -790,3 +790,38 @@ Multi-round operator-triggered audit pass closing ~30 architecture/security/ops 
 
 **Stats:** 804 src files, ~254K LOC src, ~255K LOC tests, 17,224 unit + 310 integration tests collected (17,534 total), 148 deploy units (91 svc + 57 timer), 80 registered models (7 prod / 1 shadow_production / 25 experimental / 47 deprecated), 0 open Dependabot alerts, CI green
 
+
+---
+
+## Session 2026-04-25 (continued) — Idle-compute research loop closed end-to-end
+
+After the OpenClaw + deploy.conf work landed, same session closed the planned 5-PR research-loop factory plus the two deferrals from the original plan.
+
+**PR-by-PR**:
+- **`ed7b45ab`** PR1: queue substrate (`research_queue` PG table, migration 008, ResearchQueue class with 6 ticket kinds + FOR UPDATE SKIP LOCKED concurrency)
+- **`63f1931a`** PR2: 07-research-audit + 08-research-hypothesis routines + `sibyl research queue` CLI subcommands; routines invoke existing domain-auditor + feature-engineer subagents via `claude --print`
+- **`c45faca4`** PR3: tournament harness (EquityTournament + DSR + leaderboard JSON + 4-gate promotion check)
+- **`a782f40c`** PR4+5: 10-research-producer.sh (3 modes: audit/hypothesis/tournament) + 11-research-digest.sh (Telegram delivery via OpenClaw with direct-Bot-API fallback) + `sibyl research promote` CLI (Telegram-driven via OpenClaw shell access)
+- **`e879c9b5`** + **`eacf0bbf`**: cron line for daily digest + delivery flag fix (`--target` not `--to`)
+- **`c4b03b6d`**: real walk-forward IC in 09 — `score_round_for_challenger()` reuses ValueScorer + EquityDataStore for cross-sectional Spearman IC computation. Was deferred in original plan.
+- **`ecd3f23b`**: producer arxiv discovery — was filtering on `access_method` instead of `source.type`, plus needed inline httpx + `parse_arxiv_xml`. Now produces real paper tickets.
+
+**End-to-end smoke verified on NucBox** (2026-04-25 15:11 UTC):
+- Producer queued 5 real arxiv-fin papers as HYPOTHESIS tickets in 2s (Topological Risk Parity, The Virtue of Sparsity in Complexity, etc.)
+- Tournament ran real 252-day walk-forward over 437 tickers in 7s, IC=0.065 first round
+- Digest delivered to Telegram via OpenClaw
+
+**Cron lines installed on NucBox** (in addition to existing 5 routines):
+- 02:00 UTC weeknights → 07-research-audit
+- 03:00 UTC Tue/Thu → 08-research-hypothesis (concurrency=2 with audit)
+- 14:00 UTC Sat → 09-research-tournament
+- 02:00 UTC Mon → 10-producer audit
+- 10:00 UTC Mon → 10-producer hypothesis
+- 12:00 UTC Sat → 10-producer tournament
+- 12:00 UTC daily → 11-research-digest
+
+**Tests added**: 88 (31 queue + 18 CLI + 31 tournament + 8 digest/promote + 4 score_round_for_challenger). 393/393 in research suite green.
+
+**Known scope deferral**: mutation engine — challengers all reuse parent_model_id's model_dir for now. Real variant differentiation needs `feature_additions` to actually train modified models (future PR). Adversarial validation gate + Trader-Explainer remain Phase 2.
+
+**Stats** (post research-loop): 807 src files, ~256K LOC src, ~257K LOC tests, 17,375 unit + 310 integration tests collected (17,685 total), 148 deploy units (91 svc + 57 timer), 80 registered models (7 prod / 1 shadow_production / 25 experimental / 47 deprecated), 0 open Dependabot alerts, CI green

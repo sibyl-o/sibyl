@@ -119,6 +119,13 @@ Scripts for experimental analysis and model development:
 - **`daily_mlb_update.sh`** -- Daily MLB data ingestion cron job.
 - **`train_crypto_v14.sh`** -- Crypto v14 training wrapper (edge_residual + consensus flags).
 
+### Research-loop scripts (Apr 2026)
+
+| Script | Purpose | Used by |
+|--------|---------|---------|
+| `check-deploy-extras.sh` | Drift detector: enforces deploy.conf only references `--extra prod` and prod covers every imported extra | run pre-commit / in CI; manual after pyproject.toml prod edits |
+| `research_digest.py` | Render last-24h research-loop activity as Markdown/JSON; thin CLI over `sibyl.research.digest_renderer` | `deploy/claude-routines/11-research-digest.sh` (daily Telegram) |
+
 ### Safety
 
 The wallet scripts (`return_funds_to_ledger.py`, `swap_usdc_to_usdce.py`) default to **dry-run mode** and require explicit `--execute` to perform transactions.

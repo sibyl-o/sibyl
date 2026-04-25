@@ -413,3 +413,13 @@
 - `FestinaShadowPortfolio` (`trading/festina/shadow.py`) — run-recommendation ledger, get_positions, get_ticker_history
 - `FestinaStalenessCheck` (`trading/festina/staleness.py`) — source-freshness probe wired to SupervisorWatcher
 - `composite_rank_ic()`, `aggregate()`, `CompositeICRow`, `CompositeICSummary` (`backtesting/festina_ic_backtest.py`) — per-run cross-sectional Rank IC of the *composite* (autofit measures per-source); aggregates mean IC, IC IR, hit rate
+
+## Research Loop (idle-compute factory, Apr 2026)
+- `ResearchQueue` (`research/queue.py`) — PG-backed ticket queue with 6 kinds (AUDIT/HYPOTHESIS/TOURNAMENT_RUN/EXPLAIN/SENTIMENT_LABEL/ADVERSARIAL_VALIDATION). enqueue/claim_next (FOR UPDATE SKIP LOCKED, concurrency-safe)/complete/fail/cancel; read-side stats/recent_outcomes/list. Backed by migration 008.
+- `Ticket` (`research/queue.py`) — dataclass for queue rows; from_row deserializer handles dict-or-string JSONB
+- `ChallengerSpec`, `RoundResult`, `LeaderboardEntry`, `TournamentState` (`research/tournament.py`) — tournament data model
+- `EquityTournament` (`research/tournament.py`) — challenger management, round recording, leaderboard math, JSON state persistence with atomic writes; consecutive_lead_streak + 4-gate eligibility (mean IC > baseline+delta, streak >= required, DSR >= 0.5)
+- `deflated_sharpe_ratio()` (`research/tournament.py`) — Bailey & López de Prado (2014) DSR; pure-Python (math.erfc, no scipy); penalizes best-of-N selection bias
+- `score_round_for_challenger()` (`research/tournament.py`) — real walk-forward IC: ValueScorer × forward returns × Spearman rank correlation; reuses `EquityDataStore.load_prices` for PIT discipline
+- `render_digest()`, `render_json()` (`research/digest_renderer.py`) — Telegram-ready Markdown/JSON summary of 24h research-loop activity; fits in <4096 chars Telegram limit
+- `queue_*_impl` + `queue_promote_impl` (`cli/research_cli.py`) — CLI plumbing for `sibyl research queue ...` and `sibyl research promote <model>` (4-gate enforcement before model_registry.promote)
