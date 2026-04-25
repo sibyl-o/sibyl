@@ -19,27 +19,43 @@
         ...s,
         halted_str: s.halted ? "HALTED" : "ARMED",
       }));
+      // Field names align with StrategyPnL.to_dict() in
+      // src/sibyl/monitoring/strategy_attribution.py — there is no
+      // `domain` or `n_trades_7d` field; use n_filled as the fill count
+      // and infer domain by strategy-name prefix where unambiguous.
+      const inferDomain = (name) => {
+        const n = (name || "").toLowerCase();
+        if (n.startsWith("crypto") || n === "btc" || n === "eth") return "crypto";
+        if (n.startsWith("equit") || n.includes("v7") || n === "put_write" || n === "covered_call") return "equities";
+        if (n.startsWith("nfl")) return "nfl";
+        if (n.startsWith("nhl")) return "nhl";
+        if (n.startsWith("mlb")) return "mlb";
+        if (n.startsWith("weather")) return "weather";
+        if (n.startsWith("econ")) return "economics";
+        return "—";
+      };
       W.DenseTable.render(tbl, {
         rows,
         pageSize: 50,
         columns: [
           { key: "strategy", label: "Strategy" },
-          { key: "domain", label: "Domain" },
+          { key: "domain", label: "Domain", render: s => App.escapeHtml(s.domain || inferDomain(s.strategy)) },
           { key: "halted_str", label: "State", render: s => `<span class="pill ${s.halted ? 'halted' : 'armed'}">${App.escapeHtml(s.halted_str)}</span>` },
-          { key: "n_trades_7d", label: "Trades (7d)", num: true },
-          { key: "realized_pnl_cents_7d", label: "PnL 7d ($)", num: true,
+          { key: "n_filled", label: "Fills", num: true,
+            render: s => (s.n_filled != null ? s.n_filled : "—") },
+          { key: "realized_7d_cents", label: "PnL 7d ($)", num: true,
             render: s => {
-              const v = (s.realized_pnl_cents_7d || 0) / 100;
+              const v = (s.realized_7d_cents || 0) / 100;
               return `<span class="${v >= 0 ? 'pos' : 'neg'}">${App.fmtUSDDelta(v)}</span>`;
             } },
-          { key: "realized_pnl_cents_30d", label: "PnL 30d ($)", num: true,
+          { key: "realized_30d_cents", label: "PnL 30d ($)", num: true,
             render: s => {
-              const v = (s.realized_pnl_cents_30d || 0) / 100;
+              const v = (s.realized_30d_cents || 0) / 100;
               return `<span class="${v >= 0 ? 'pos' : 'neg'}">${App.fmtUSDDelta(v)}</span>`;
             } },
-          { key: "realized_pnl_cents_90d", label: "PnL 90d ($)", num: true,
+          { key: "realized_90d_cents", label: "PnL 90d ($)", num: true,
             render: s => {
-              const v = (s.realized_pnl_cents_90d || 0) / 100;
+              const v = (s.realized_90d_cents || 0) / 100;
               return `<span class="${v >= 0 ? 'pos' : 'neg'}">${App.fmtUSDDelta(v)}</span>`;
             } },
           { key: "sharpe_30d", label: "Sharpe 30d", num: true,

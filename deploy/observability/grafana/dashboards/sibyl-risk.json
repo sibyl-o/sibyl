@@ -348,7 +348,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "sibyl_reconciliation_drift_cents / 100",
-          "legendFormat": "{{account}}",
+          "legendFormat": "drift",
           "refId": "A"
         }
       ],
@@ -363,6 +363,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "currencyUSD",
+          "noValue": "—",
           "color": { "mode": "thresholds" },
           "thresholds": {
             "mode": "absolute",
@@ -388,6 +389,7 @@
           "fields": "",
           "values": false
         },
+        "text": { "valueSize": 28, "titleSize": 12 },
         "textMode": "auto"
       },
       "targets": [
@@ -413,6 +415,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "currencyUSD",
+          "noValue": "—",
           "color": { "mode": "thresholds" },
           "thresholds": {
             "mode": "absolute",
@@ -438,6 +441,7 @@
           "fields": "",
           "values": false
         },
+        "text": { "valueSize": 28, "titleSize": 12 },
         "textMode": "auto"
       },
       "targets": [

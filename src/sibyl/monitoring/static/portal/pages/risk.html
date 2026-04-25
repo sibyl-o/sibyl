@@ -68,11 +68,18 @@
         "risk-calibration": "emb-risk-calibration",
         "risk-brier": "emb-risk-brier",
       };
+      // Per-panel heights: equity curve + slippage decomp need legend room.
+      const heights = {
+        "risk-equity": 380,
+        "risk-slippage": 300,
+        "risk-recon": 280,
+        "risk-calibration": 280,
+      };
       for (const item of items) {
         const tid = map[item.id];
         if (!tid) continue;
         const el = document.getElementById(tid);
-        if (el) W.GrafanaEmbed.render(el, { url: item.url, title: item.title, height: 220 });
+        if (el) W.GrafanaEmbed.render(el, { url: item.url, title: item.title, height: heights[item.id] || 220 });
       }
     } catch (err) {
       console.warn("risk embeds:", err);

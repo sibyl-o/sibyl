@@ -98,7 +98,7 @@ def grafana_solo_url(
         "from": from_,
         "to": to,
         "theme": theme,
-        "kiosk": "tv",
+        "kiosk": "1",
     }
     if extra:
         qs.update(extra)
