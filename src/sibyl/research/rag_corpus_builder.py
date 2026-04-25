@@ -51,13 +51,22 @@ def _research_doc_text(item_id: str, item: dict) -> str:
     parts: list[str] = [str(item.get("title", item_id))]
     if item.get("notes"):
         parts.append(str(item["notes"]))
+    # Some research-registry entries store papers/code_targets as bare
+    # strings (paper title or file path) instead of {title, authors} /
+    # {notes, file} dicts. Tolerate both shapes.
     for paper in item.get("papers", []) or []:
+        if isinstance(paper, str):
+            parts.append(f"Paper: {paper}")
+            continue
         title = paper.get("title")
         if title:
             parts.append(f"Paper: {title}")
         if paper.get("authors"):
             parts.append(f"Authors: {paper['authors']}")
     for tgt in item.get("code_targets", []) or []:
+        if isinstance(tgt, str):
+            parts.append(tgt)
+            continue
         if tgt.get("notes"):
             parts.append(str(tgt["notes"]))
         if tgt.get("file"):
