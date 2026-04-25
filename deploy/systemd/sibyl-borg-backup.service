@@ -15,6 +15,10 @@ EnvironmentFile=/etc/sibyl/borg.env
 # a writable path inside the existing ReadWritePaths set instead.
 Environment=BORG_CONFIG_DIR=/home/sibyl/backups/borg-config
 Environment=BORG_CACHE_DIR=/home/sibyl/backups/borg-cache
+# After redirecting cache to a fresh path, borg sees the repo as "previously
+# unknown" and prompts for interactive confirmation — but systemd has no TTY,
+# so it aborts. This env var auto-confirms first access for unencrypted repos.
+Environment=BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes
 ExecStartPre=/bin/mkdir -p /home/sibyl/backups/borg-config /home/sibyl/backups/borg-cache
 ExecStart=/bin/bash /home/sibyl/sibyl/scripts/borg_backup.sh
 TimeoutStartSec=3600
