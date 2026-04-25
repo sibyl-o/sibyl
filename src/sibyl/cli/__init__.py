@@ -1718,6 +1718,91 @@ def chatops_consume() -> None:
     chatops_consume_impl()
 
 
+@chatops_app.command("poll")
+def chatops_poll(
+    forever: bool = typer.Option(
+        False,
+        "--forever",
+        help="Long-running mode for systemd. Default: one tick + exit.",
+    ),
+    idle_sleep_s: float = typer.Option(
+        1.0, "--idle-sleep-s", help="Backoff after empty long-poll iteration."
+    ),
+) -> None:
+    """Poll Telegram: deliver pending actions + drain callback presses."""
+    from sibyl.chat_ops.actions import ChatActions
+    from sibyl.chat_ops.telegram_poller import TelegramPoller
+
+    poller = TelegramPoller(ChatActions())
+    if forever:
+        poller.run_forever(idle_sleep_s=idle_sleep_s)
+        return
+    outcome = poller.run_once()
+    typer.echo(
+        f"delivered={outcome.delivered} failed={outcome.delivery_failures} "
+        f"callbacks={outcome.callbacks_processed} expired={outcome.expired} "
+        f"skipped={','.join(outcome.skipped) or '-'}"
+    )
+
+
+@chatops_app.command("bg")
+def chatops_bg(
+    slug: str = typer.Argument(
+        help="Telegram catalog slug (anything you can paste into t.me/bg/<slug>)"
+    ),
+    kind: str = typer.Option(
+        "bg",
+        "--kind",
+        help="'bg' for wallpaper, 'theme' for chat-theme palette",
+    ),
+    send: bool = typer.Option(
+        False,
+        "--send",
+        help="Send the apply-link as a Telegram message (default: just print).",
+    ),
+) -> None:
+    """Print or send the tg:// deep-link for a chat background or theme."""
+    from sibyl.chat_ops.chat_bg import (
+        CURATED_SLUGS,
+        background_link,
+        send_background_message,
+    )
+
+    if kind not in ("bg", "theme"):
+        typer.echo(f"--kind must be 'bg' or 'theme', got {kind!r}", err=True)
+        raise typer.Exit(code=2)
+
+    # Slug may be a curated alias (e.g. "ops-dark") that maps to a real
+    # Telegram catalog slug; resolve before composing the link.
+    resolved_kind = kind
+    if slug in CURATED_SLUGS:
+        curated = CURATED_SLUGS[slug]
+        slug = curated.slug
+        resolved_kind = curated.kind
+        typer.echo(f"# resolved curated alias → kind={resolved_kind} slug={slug}")
+
+    tg, web = background_link(slug, kind=resolved_kind)  # type: ignore[arg-type]
+    typer.echo(f"in-app:    {tg}")
+    typer.echo(f"universal: {web}")
+
+    if send:
+        result = send_background_message(slug, kind=resolved_kind)  # type: ignore[arg-type]
+        if result.ok:
+            typer.echo(f"sent (message_id={result.message_id})")
+        else:
+            typer.echo(f"send failed: {result.error}", err=True)
+            raise typer.Exit(code=1)
+
+
+@chatops_app.command("bg-list")
+def chatops_bg_list() -> None:
+    """List the curated background / theme aliases."""
+    from sibyl.chat_ops.chat_bg import CURATED_SLUGS
+
+    for alias, curated in sorted(CURATED_SLUGS.items()):
+        typer.echo(f"{alias:<10} {curated.kind:<6} {curated.description}")
+
+
 # ---------------------------------------------------------------------------
 # Risk sub-app
 # ---------------------------------------------------------------------------

@@ -291,6 +291,52 @@ class ChatActions:
             logger.info("chat-action %d consumed", action_id)
         self._emit(action_id=action_id, status="consumed")
 
+    def set_telegram_message_id(self, action_id: int, message_id: str) -> None:
+        """Stamp the Telegram message_id after a successful sendMessage.
+
+        Idempotent — only writes if the row currently has NULL, so a
+        retry after a partial failure (HTTP succeeded, DB write didn't)
+        won't overwrite the recorded id.
+        """
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE chat_actions SET telegram_message_id=%s "
+                "WHERE action_id=%s AND telegram_message_id IS NULL",
+                (str(message_id), action_id),
+            )
+            if cur.rowcount == 0:
+                logger.debug(
+                    "set_telegram_message_id: action %d already had a message_id "
+                    "(or doesn't exist) — skipping",
+                    action_id,
+                )
+
+    def undelivered_pending(
+        self,
+        *,
+        kinds: Iterable[str] | None = None,
+        limit: int = 50,
+    ) -> list[ChatAction]:
+        """Pending actions whose telegram_message_id is still NULL.
+
+        Drives the delivery side of the Telegram poller — once an action
+        has been sent and the message_id stamped, it falls out of this
+        feed. Same filtering rules as :meth:`pending`.
+        """
+        kind_filter = list(kinds) if kinds is not None else sorted(VALID_KINDS)
+        for k in kind_filter:
+            if k not in VALID_KINDS:
+                raise ValueError(f"invalid kind: {k!r}")
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"SELECT {_COLUMNS} FROM chat_actions "
+                f"WHERE status='pending' AND kind = ANY(%s) AND expires_at > now() "
+                f"AND telegram_message_id IS NULL "
+                f"ORDER BY requested_at ASC LIMIT %s",
+                (kind_filter, limit),
+            )
+            return [ChatAction.from_row(r) for r in cur.fetchall()]
+
     def expire_pending(self) -> int:
         """Sweep expired pending rows. Returns count of rows transitioned."""
         with self._db.transaction() as conn, conn.cursor() as cur:
