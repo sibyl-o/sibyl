@@ -35,7 +35,7 @@ def chatops_request_impl(
         console.print(f"[red]invalid JSON payload:[/] {e}")
         raise typer.Exit(2)
     if not isinstance(payload, dict):
-        console.print(f"[red]payload must be a JSON object[/]")
+        console.print("[red]payload must be a JSON object[/]")
         raise typer.Exit(2)
     aid = ChatActions().request(
         kind,
@@ -183,3 +183,37 @@ def chatops_session_total_impl(session_id: str, kind: str) -> None:
     total = ChatActions().session_cumulative_notional(session_id, kind=kind)
     console.print(f"[bold]{session_id}[/] cumulative {kind} notional: ${total:,.2f}")
     print(json.dumps({"session_id": session_id, "kind": kind, "total_usd": total}))
+
+
+def chatops_consume_impl() -> None:
+    """Run all consumers (currently HALT only). Idempotent."""
+    from sibyl.risk.halt_consumer import consume_pending_halts
+
+    counts = consume_pending_halts()
+    console.print(f"[green]consumer pass complete[/]: {counts}")
+    print(json.dumps(counts))
+
+
+def risk_halt_impl(reason: str, expires_in_seconds: int) -> None:
+    """Producer side: request a HALT with operator confirmation.
+
+    Writes a pending HALT action and prints its id. OpenClaw delivers
+    a Telegram message with CONFIRM/DENY; on confirmation, the
+    halt-consumer (running every 60s via cron) writes halt.json and
+    the trader halts on its next poll.
+    """
+    from sibyl.chat_ops.actions import ChatActions
+
+    if not reason or not reason.strip():
+        console.print("[red]--reason is required (audit-trail input)[/]")
+        raise typer.Exit(2)
+    aid = ChatActions().request(
+        "HALT",
+        {"reason": reason.strip()},
+        expires_in_seconds=expires_in_seconds,
+    )
+    console.print(
+        f"[bold red]HALT requested[/] (action {aid}). "
+        f"Confirm via Telegram within {expires_in_seconds}s."
+    )
+    print(json.dumps({"action_id": aid, "kind": "HALT", "reason": reason}))

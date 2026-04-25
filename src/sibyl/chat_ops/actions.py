@@ -24,7 +24,7 @@ import logging
 import os
 import socket
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -323,8 +323,7 @@ class ChatActions:
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         with self._db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
-                f"SELECT {_COLUMNS} FROM chat_actions {where} "
-                f"ORDER BY requested_at DESC LIMIT %s",
+                f"SELECT {_COLUMNS} FROM chat_actions {where} ORDER BY requested_at DESC LIMIT %s",
                 (*params, limit),
             )
             return [ChatAction.from_row(r) for r in cur.fetchall()]

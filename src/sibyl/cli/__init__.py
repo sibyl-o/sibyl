@@ -1638,6 +1638,34 @@ def chatops_session_total(
     chatops_session_total_impl(session_id, kind)
 
 
+@chatops_app.command("consume")
+def chatops_consume() -> None:
+    """Run all consumers (HALT now; GATE/TRADE/PROMOTE/DEPRECATE in later PRs)."""
+    from sibyl.cli.chatops_cli import chatops_consume_impl
+
+    chatops_consume_impl()
+
+
+# ---------------------------------------------------------------------------
+# Risk sub-app
+# ---------------------------------------------------------------------------
+risk_app = typer.Typer(help="Risk management: halt, status.")
+app.add_typer(risk_app, name="risk")
+
+
+@risk_app.command("halt")
+def risk_halt(
+    reason: str = typer.Argument(help="Halt reason (audit-trail input, required)"),
+    expires_in_seconds: int = typer.Option(
+        120, "--expires-in", help="Confirmation window in seconds (default 120)"
+    ),
+) -> None:
+    """Request a HALT via Telegram approval. Operator must confirm within window."""
+    from sibyl.cli.chatops_cli import risk_halt_impl
+
+    risk_halt_impl(reason, expires_in_seconds)
+
+
 # ---------------------------------------------------------------------------
 # Supervisor sub-app
 # ---------------------------------------------------------------------------
