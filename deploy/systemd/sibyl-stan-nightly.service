@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl nightly Stan model recompile + sample
+After=network-online.target
+Wants=network-online.target
+
+# Recompiles the 5 in-tree Stan models (cached via mtime), draws
+# 4 chains x 2000 iter, persists posterior summaries to
+# data/stan_posteriors/{model_name}_{date}.json, and webhooks if
+# any Rhat > 1.01 or ESS < 400.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+Environment=SIBYL_DATA_DIR=/home/sibyl/sibyl/data
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/uv run python scripts/stan_nightly_refit.py run
+
+TimeoutStartSec=3600
+MemoryMax=8G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-stan-nightly
+
+[Install]
+WantedBy=default.target
