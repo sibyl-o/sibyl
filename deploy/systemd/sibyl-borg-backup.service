@@ -10,6 +10,12 @@ ConditionACPower=true
 Type=oneshot
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/borg.env
+# Borg defaults to ~/.config/borg for its cache+nonces dir. Service runs
+# as root → HOME=/root → ProtectHome=read-only blocks it. Redirect to
+# a writable path inside the existing ReadWritePaths set instead.
+Environment=BORG_CONFIG_DIR=/home/sibyl/backups/borg-config
+Environment=BORG_CACHE_DIR=/home/sibyl/backups/borg-cache
+ExecStartPre=/bin/mkdir -p /home/sibyl/backups/borg-config /home/sibyl/backups/borg-cache
 ExecStart=/bin/bash /home/sibyl/sibyl/scripts/borg_backup.sh
 TimeoutStartSec=3600
 # Be a polite background job.

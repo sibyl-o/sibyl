@@ -5,6 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# Run as sibyl so `bash -lc` finds uv at ~/.local/bin/uv (not in root's PATH).
+User=sibyl
+Group=sibyl
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 ExecStart=/usr/bin/env bash -lc 'uv run sibyl autopilot canary --all --config configs/autopilot.toml'
