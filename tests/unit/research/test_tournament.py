@@ -291,3 +291,144 @@ class TestLeaderboard:
         rows = json.loads(out.read_text())
         assert len(rows) == 1
         assert rows[0]["challenger_name"] == "ch1"
+
+
+# ---- score_round_for_challenger (real backtest integration) ----------
+
+
+class TestScoreRoundForChallenger:
+    """Tests use heavy mocking — the real ValueScorer + DataStore are
+    integration-tested elsewhere; here we verify the IC computation path
+    + edge cases."""
+
+    def _patch_universe_and_store(
+        self,
+        tickers: list[str],
+        scores: dict[str, float | None],
+        as_of_prices: dict[str, float],
+        fwd_prices: dict[str, float],
+    ):
+        """Build mocks for ValueScorer + EquityDataStore + EquityUniverse."""
+        import pandas as pd
+        from unittest.mock import MagicMock, patch
+
+        # Mock universe
+        mock_universe = MagicMock()
+        mock_universe.get_tickers.return_value = tickers
+
+        # Mock ValueScorer
+        mock_scorer = MagicMock()
+        mock_scorer.score.side_effect = lambda t, *_args, **_kwargs: scores.get(t)
+
+        # Mock EquityDataStore — build a price frame per ticker
+        def _load_prices(ticker, _start, _end):
+            as_of_p = as_of_prices.get(ticker)
+            fwd_p = fwd_prices.get(ticker)
+            if as_of_p is None and fwd_p is None:
+                return pd.DataFrame()
+            rows = []
+            if as_of_p is not None:
+                rows.append({"date": pd.Timestamp("2024-01-01", tz="UTC"), "close": as_of_p})
+            if fwd_p is not None:
+                rows.append({"date": pd.Timestamp("2024-09-01", tz="UTC"), "close": fwd_p})
+            return pd.DataFrame(rows)
+
+        mock_store = MagicMock()
+        mock_store.load_prices.side_effect = _load_prices
+
+        return (
+            patch("sibyl.domains.equities.backtest.ValueScorer", return_value=mock_scorer),
+            patch("sibyl.domains.equities.data.store.EquityDataStore", return_value=mock_store),
+            patch("sibyl.domains.equities.data.universe.EquityUniverse", return_value=mock_universe),
+        )
+
+    def test_perfect_correlation_returns_ic_close_to_one(self) -> None:
+        from sibyl.research.tournament import score_round_for_challenger
+
+        # Three tickers — scores ranked same as forward returns
+        tickers = ["AAPL", "MSFT", "NVDA"]
+        scores = {"AAPL": 1.0, "MSFT": 2.0, "NVDA": 3.0}
+        as_of_prices = {"AAPL": 100.0, "MSFT": 100.0, "NVDA": 100.0}
+        fwd_prices = {"AAPL": 110.0, "MSFT": 120.0, "NVDA": 130.0}  # 10%, 20%, 30%
+
+        scorer_p, store_p, universe_p = self._patch_universe_and_store(
+            tickers, scores, as_of_prices, fwd_prices
+        )
+        with scorer_p, store_p, universe_p:
+            result = score_round_for_challenger(
+                challenger_name="ch1",
+                model_dir="models/equities_v7",
+                as_of="2024-01-15",
+                horizon_days=252,
+            )
+
+        assert result.challenger_name == "ch1"
+        assert result.ic is not None
+        assert result.ic > 0.99  # near-perfect rank correlation
+        assert result.n_observations == 3
+        assert result.n_tickers == 3
+
+    def test_anticorrelation_returns_negative_ic(self) -> None:
+        from sibyl.research.tournament import score_round_for_challenger
+
+        tickers = ["A", "B", "C"]
+        # Score order is A>B>C but realized order is C>B>A
+        scores = {"A": 3.0, "B": 2.0, "C": 1.0}
+        as_of_prices = {"A": 100.0, "B": 100.0, "C": 100.0}
+        fwd_prices = {"A": 90.0, "B": 100.0, "C": 130.0}
+
+        scorer_p, store_p, universe_p = self._patch_universe_and_store(
+            tickers, scores, as_of_prices, fwd_prices
+        )
+        with scorer_p, store_p, universe_p:
+            result = score_round_for_challenger(
+                challenger_name="ch1",
+                model_dir="models/equities_v7",
+                as_of="2024-01-15",
+            )
+
+        assert result.ic is not None and result.ic < -0.99
+
+    def test_skipped_tickers_excluded(self) -> None:
+        from sibyl.research.tournament import score_round_for_challenger
+
+        # AAPL has price data and a score; MSFT is missing forward data
+        tickers = ["AAPL", "MSFT", "NVDA"]
+        scores = {"AAPL": 1.0, "MSFT": 2.0, "NVDA": 3.0}
+        as_of_prices = {"AAPL": 100.0, "MSFT": 100.0, "NVDA": 100.0}
+        fwd_prices = {"AAPL": 110.0, "NVDA": 130.0}  # MSFT missing
+
+        scorer_p, store_p, universe_p = self._patch_universe_and_store(
+            tickers, scores, as_of_prices, fwd_prices
+        )
+        with scorer_p, store_p, universe_p:
+            result = score_round_for_challenger(
+                challenger_name="ch1",
+                model_dir="models/equities_v7",
+                as_of="2024-01-15",
+            )
+
+        assert result.n_observations == 2  # MSFT skipped
+        assert "skipped=1" in result.notes
+
+    def test_ic_none_when_universe_empty(self) -> None:
+        from sibyl.research.tournament import score_round_for_challenger
+
+        tickers = ["A"]  # Single ticker, can't compute correlation
+        scores = {"A": 1.0}
+        as_of_prices = {"A": 100.0}
+        fwd_prices = {"A": 110.0}
+
+        scorer_p, store_p, universe_p = self._patch_universe_and_store(
+            tickers, scores, as_of_prices, fwd_prices
+        )
+        with scorer_p, store_p, universe_p:
+            result = score_round_for_challenger(
+                challenger_name="ch1",
+                model_dir="models/equities_v7",
+                as_of="2024-01-15",
+            )
+
+        # n_obs=1 → rank_correlation returns None
+        assert result.ic is None
+        assert result.n_observations == 1

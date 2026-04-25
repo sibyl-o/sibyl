@@ -64,14 +64,20 @@ case "$MODE" in
         log "producing HYPOTHESIS tickets from recent arxiv-fin papers"
         # Cap arxiv tickets at 5/week to keep DSR penalty manageable.
         # Producer-picks: pull from ResearchScout's arxiv-fin sources, take 5 most recent.
+        # Try due-only first (respects scout TTL). If nothing's due (TTL
+        # not elapsed), fall back to all arxiv sources — produce-hypothesis
+        # runs once a week, so the per-source TTL doesn't really apply
+        # at our cadence. Without this fallback, the very first Monday
+        # after deploy would produce 0 hypothesis tickets.
         PAPERS=$(uv run python -c "
 import json
 from sibyl.research.scout import ResearchScout
 scout = ResearchScout()
+arxiv_due = [s for s in scout.sources_due() if s.access_method == 'arxiv']
+arxiv_all = [s for s in scout.sources if s.access_method == 'arxiv']
+sources = arxiv_due if arxiv_due else arxiv_all
 results = []
-for src in scout.sources_due():
-    if src.access_method != 'arxiv':
-        continue
+for src in sources:
     r = scout.scan_arxiv(src)
     for url, title in zip(r.urls, r.titles):
         results.append({'url': url, 'title': title, 'source': r.source})

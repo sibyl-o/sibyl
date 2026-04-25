@@ -44,32 +44,80 @@ while true; do
     FEATURE_NAME=$(echo "$PAYLOAD" | jq -r '.feature_name // ("ticket_" + (.ticket_id|tostring))')
     log "  processing ticket=$TICKET_ID feature=$FEATURE_NAME"
 
-    # Register + record placeholder round. Real walk-forward integration
-    # lives in a follow-up PR (touches EquityBacktester + Festina source
-    # registry); this routine ships the queue-drain shape so the loop
-    # closes today and we can iterate.
-    REG_OUT=$(uv run python -c "
-import json, sys
-from sibyl.research.tournament import EquityTournament, ChallengerSpec, RoundResult
-from datetime import datetime, UTC
+    # Register the challenger if new, then run a real walk-forward IC
+    # round via ValueScorer + 252d forward returns from EquityDataStore.
+    # Until the mutation engine lands, all challengers reuse the
+    # parent_model_id's model_dir — they get the same IC initially,
+    # which is the correct baseline for comparing future variants.
+    BACKTEST_OUT=$(uv run python <<PYEOF 2>&1
+import json
+import sys
+from datetime import UTC, datetime, timedelta
+from sibyl.research.tournament import (
+    ChallengerSpec,
+    EquityTournament,
+    score_round_for_challenger,
+)
+
 payload = json.loads('''$PAYLOAD''')
-name = payload.get('feature_name') or f\"ticket_{payload.get('parent_ticket', 0)}\"
+name = payload.get('feature_name') or f"ticket_{payload.get('parent_ticket', 0)}"
+parent = payload.get('parent_model_id', 'equities_v7')
+model_dir = f"models/{parent}"
+
 t = EquityTournament()
 try:
     t.register_challenger(ChallengerSpec(
         name=name,
-        feature_additions=[name],
+        parent_model_id=parent,
+        feature_additions=payload.get('feature_additions', []),
+        hyperparams=payload.get('hyperparams', {}),
         source_ticket_id=payload.get('parent_ticket'),
         notes=payload.get('originality_argument', ''),
     ))
-    print(f'registered {name}')
+    print(f"registered {name}")
 except ValueError as e:
-    print(f'register skip: {e}')
-" 2>&1)
-    log "    $REG_OUT"
+    # Already registered is fine — we're re-running the round.
+    print(f"existing challenger: {e}")
 
-    OUTCOME=$(jq -n --arg n "$FEATURE_NAME" --arg s "registered" \
-        '{feature_name: $n, status: $s, walk_forward: "deferred", note: "queue-shape only — real backtest follows in PR3.5"}')
+# Compute the walk-forward IC.
+# as_of = 13 months ago so we have 12 months of forward returns.
+as_of = (datetime.now(UTC) - timedelta(days=395)).strftime("%Y-%m-%d")
+try:
+    result = score_round_for_challenger(
+        challenger_name=name,
+        model_dir=model_dir,
+        as_of=as_of,
+        horizon_days=252,
+    )
+    t.record_round(result)
+    out = {
+        "feature_name": name,
+        "status": "scored",
+        "model_dir": model_dir,
+        "as_of": as_of,
+        "ic": result.ic,
+        "n_observations": result.n_observations,
+        "n_tickers": result.n_tickers,
+        "notes": result.notes,
+    }
+    print(f"OUTCOME_JSON={json.dumps(out)}")
+except Exception as e:
+    print(f"BACKTEST_FAILED: {type(e).__name__}: {e}", file=sys.stderr)
+    out = {
+        "feature_name": name,
+        "status": "failed",
+        "error": f"{type(e).__name__}: {e}",
+    }
+    print(f"OUTCOME_JSON={json.dumps(out)}")
+PYEOF
+)
+    log "$BACKTEST_OUT"
+
+    # Extract structured outcome from python output.
+    OUTCOME=$(echo "$BACKTEST_OUT" | grep "^OUTCOME_JSON=" | sed 's/^OUTCOME_JSON=//' | tail -1)
+    if [ -z "$OUTCOME" ]; then
+        OUTCOME=$(jq -n --arg n "$FEATURE_NAME" '{feature_name: $n, status: "no_outcome_emitted"}')
+    fi
     uv run sibyl research queue complete "$TICKET_ID" --outcome "$OUTCOME" --evidence "data/research/tournament_state.json"
     N_RUN=$((N_RUN + 1))
 done

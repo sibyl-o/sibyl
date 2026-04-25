@@ -389,3 +389,103 @@ class EquityTournament:
         if deflated_sharpe < 0.5:
             return False
         return True
+
+
+# ---------------------------------------------------------------------
+# Walk-forward IC scorer (real backtest integration)
+# ---------------------------------------------------------------------
+
+
+def score_round_for_challenger(
+    *,
+    challenger_name: str,
+    model_dir: str,
+    as_of: str,
+    horizon_days: int = 252,
+    data_dir: str = "data/equities",
+    cohort_label: str = "",
+) -> RoundResult:
+    """Compute one walk-forward round IC for a challenger.
+
+    Methodology:
+      1. ``ValueScorer`` scores every ticker in the equity universe at
+         the as_of date using its trained model.
+      2. Load realized return = (price[as_of + horizon_days] / price[as_of]) - 1
+         per ticker.
+      3. Spearman rank correlation of scores vs realized returns = round IC.
+
+    Returns a populated :class:`RoundResult`. ``ic`` is None if fewer
+    than 2 tickers had both a valid score and a horizon-end price.
+
+    All tickers without sufficient point-in-time data are silently
+    skipped — this matches Sibyl's existing PIT discipline (see
+    DataAccessor) and keeps the IC honest.
+    """
+    import pandas as pd
+
+    from sibyl.domains.equities.backtest import ValueScorer
+    from sibyl.domains.equities.data.store import EquityDataStore
+    from sibyl.domains.equities.data.universe import EquityUniverse
+
+    as_of_ts = pd.Timestamp(as_of, tz="UTC")
+    horizon_ts = as_of_ts + pd.Timedelta(days=horizon_days)
+    scorer = ValueScorer(model_dir, data_dir=data_dir)
+    store = EquityDataStore(data_dir)
+    universe = EquityUniverse()
+    tickers = universe.get_tickers()
+
+    scores: list[float] = []
+    realized: list[float] = []
+    n_skipped = 0
+
+    for ticker in tickers:
+        prices = store.load_prices(ticker, as_of_ts - pd.Timedelta(days=400), horizon_ts)
+        if prices.empty:
+            n_skipped += 1
+            continue
+        prices = prices.sort_values("date")
+        prices_pit = prices[prices["date"] <= as_of_ts]
+        if prices_pit.empty:
+            n_skipped += 1
+            continue
+
+        # As-of price for the realized-return denominator
+        as_of_price = float(prices_pit.iloc[-1]["close"])
+        # Forward price: last close at-or-before horizon_ts
+        prices_fwd = prices[(prices["date"] > as_of_ts) & (prices["date"] <= horizon_ts)]
+        if prices_fwd.empty:
+            n_skipped += 1
+            continue
+        fwd_price = float(prices_fwd.iloc[-1]["close"])
+        if as_of_price <= 0:
+            n_skipped += 1
+            continue
+        return_pct = (fwd_price / as_of_price) - 1.0
+
+        s = scorer.score(ticker, as_of_ts, prices_pit)
+        if s is None:
+            n_skipped += 1
+            continue
+        scores.append(s)
+        realized.append(return_pct)
+
+    n = len(scores)
+    ic = rank_correlation(scores, realized) if n >= 2 else None
+    logger.info(
+        "tournament round: challenger=%s as_of=%s horizon=%d n_obs=%d skipped=%d ic=%s",
+        challenger_name,
+        as_of,
+        horizon_days,
+        n,
+        n_skipped,
+        f"{ic:.4f}" if ic is not None else "None",
+    )
+    return RoundResult(
+        challenger_name=challenger_name,
+        round_at=as_of,
+        ic=ic,
+        n_observations=n,
+        n_tickers=len(tickers),
+        cohort_label=cohort_label,
+        notes=f"horizon={horizon_days}d skipped={n_skipped}",
+    )
