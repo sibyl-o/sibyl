@@ -1,0 +1,32 @@
+[Unit]
+Description=Sibyl RL execution agent — synthetic-data training (DISABLED BY DEFAULT)
+# This unit is provided as scaffolding. Operators must explicitly
+# `systemctl enable` it; no Install target is set on a boot-time
+# trigger. Pair with sibyl-rl-synthetic-train.timer for weekly runs.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Default: 5 epochs, 50 episodes, 500 ticks — finishes in well under
+# the 30-min timeout on the GMK box. Override via /etc/sibyl/env if
+# the operator wants different sizing.
+ExecStart=/usr/bin/env bash -lc 'uv run python scripts/rl_synthetic_train.py \
+    --epochs ${RL_SYNTH_EPOCHS:-5} \
+    --episodes ${RL_SYNTH_EPISODES:-50} \
+    --n-ticks ${RL_SYNTH_TICKS:-500} \
+    --output ${RL_SYNTH_OUTPUT:-models/rl_execution/synthetic_v1/weights.bin}'
+
+TimeoutStartSec=1800
+MemoryMax=2G
+Nice=10
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-rl-synthetic-train
+
+# NOTE: no [Install] section — this unit is intentionally NOT enabled
+# at boot. Operators run `systemctl enable sibyl-rl-synthetic-train.timer`
+# manually after reviewing the output of one ad-hoc run.
