@@ -64,6 +64,7 @@ rl = [
     "gymnasium>=0.28",
 ]
 dashboard = ["fastapi>=0.115", "uvicorn[standard]>=0.34", "prometheus-client>=0.20"]
+openclaw = ["mcp>=1.0"]
 ibkr = ["ib_async>=1.0"]
 # ~=0.1.10 allows 0.1.x patch updates (bugfix) but blocks 0.2.0 (pre-1.0
 # SDK, no semver contract — minor bumps can break our LiveTrader wiring).
@@ -102,6 +103,7 @@ dev = [
 
 [project.scripts]
 sibyl = "sibyl.cli:app"
+sibyl-mcp = "sibyl.mcp.server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sibyl"]

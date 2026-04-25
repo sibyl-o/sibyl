@@ -275,6 +275,13 @@ from sibyl.cli.autopilot_cli import autopilot_app  # noqa: E402
 
 app.add_typer(autopilot_app, name="autopilot")
 
+# `sibyl mcp` — operator visibility into the MCP server surface (list,
+# smoke, coverage). Lets you see what the agent will see without spawning
+# an OpenClaw/Claude session.
+from sibyl.cli.mcp_cli import mcp_app  # noqa: E402
+
+app.add_typer(mcp_app, name="mcp")
+
 
 @app.command("funding-harvest")
 def funding_harvest_run_once(

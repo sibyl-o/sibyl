@@ -1,0 +1,414 @@
+"""Sibyl MCP server.
+
+Wraps the ops-portal HTTP API at :8271 so OpenClaw sessions (and any other
+MCP-aware client) can read trading state and trigger approvals without
+scraping HTML.
+
+Auth: requires both
+  - ``SIBYL_DASHBOARD_TOKEN``        (Bearer perimeter token, shared)
+  - ``SIBYL_DASHBOARD_OPENCLAW_KEY`` (role key, ADMIN-scoped, OpenClaw-only)
+
+Transport: stdio. Register in ``openclaw.json`` under ``mcp.servers.sibyl`` as::
+
+    {
+      "command": "/home/sibyl/sibyl/.venv/bin/sibyl-mcp",
+      "env": {"SIBYL_MCP_BASE_URL": "http://localhost:8271"}
+    }
+
+The bearer token and OpenClaw key are read from the systemd EnvironmentFile
+``/etc/sibyl/env`` if not already present in the process environment.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+import httpx
+from mcp.server.fastmcp import FastMCP
+
+_ENV_FILE = Path("/etc/sibyl/env")
+
+
+def _load_env_file() -> None:
+    """Backfill SIBYL_DASHBOARD_TOKEN / OPENCLAW_KEY from /etc/sibyl/env.
+
+    OpenClaw spawns this server as a subprocess; depending on how the
+    parent's env is set up, the dashboard secrets may not be inherited.
+    Reading the systemd EnvironmentFile keeps the MCP server self-sufficient
+    without forcing the operator to duplicate secrets in openclaw.json.
+    """
+    if not _ENV_FILE.is_file():
+        return
+    try:
+        for line in _ENV_FILE.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key in {"SIBYL_DASHBOARD_TOKEN", "SIBYL_DASHBOARD_OPENCLAW_KEY"}:
+                os.environ.setdefault(key, value)
+    except PermissionError:
+        # Non-root users can't read /etc/sibyl/env. The operator must then
+        # provide secrets via openclaw.json env block instead — surfaced
+        # as a clear error at first request rather than silent 401.
+        pass
+
+
+_load_env_file()
+
+BASE_URL = os.environ.get("SIBYL_MCP_BASE_URL", "http://localhost:8271").rstrip("/")
+BEARER = os.environ.get("SIBYL_DASHBOARD_TOKEN", "")
+API_KEY = os.environ.get("SIBYL_DASHBOARD_OPENCLAW_KEY", "")
+TIMEOUT = float(os.environ.get("SIBYL_MCP_TIMEOUT", "10"))
+
+
+def _client() -> httpx.AsyncClient:
+    if not BEARER or not API_KEY:
+        raise RuntimeError(
+            "Sibyl MCP server is missing credentials: "
+            "SIBYL_DASHBOARD_TOKEN and SIBYL_DASHBOARD_OPENCLAW_KEY must be set "
+            "(directly in env, in /etc/sibyl/env, or in the openclaw.json env block)."
+        )
+    return httpx.AsyncClient(
+        base_url=BASE_URL,
+        headers={
+            "Authorization": f"Bearer {BEARER}",
+            "X-API-Key": API_KEY,
+            "User-Agent": "sibyl-mcp/0.1",
+        },
+        timeout=TIMEOUT,
+    )
+
+
+async def _get(path: str, params: dict[str, Any] | None = None) -> Any:
+    async with _client() as c:
+        r = await c.get(path, params=params)
+        r.raise_for_status()
+        return r.json()
+
+
+async def _post(path: str, body: dict[str, Any] | None = None) -> Any:
+    async with _client() as c:
+        r = await c.post(path, json=body or {})
+        r.raise_for_status()
+        return r.json()
+
+
+mcp = FastMCP("sibyl")
+
+
+# ─── READ TOOLS ──────────────────────────────────────────────────────────
+
+
+@mcp.tool()
+async def sibyl_status() -> Any:
+    """High-level NAV, day P&L, gross exposure, kill-switch summary, model counts.
+
+    The single most useful tool for "what's Sibyl doing right now". Returns
+    a flat dict including ``total_pnl_dollars``, ``active_positions``,
+    ``ipc_active``, ``ipc_stale``, and per-domain breakdowns under ``by_domain``.
+    """
+    return await _get("/api/status")
+
+
+@mcp.tool()
+async def sibyl_risk() -> Any:
+    """Kill-switch state, risk-gate layers, breach timeline.
+
+    Use this to check whether a strategy is currently halted or which
+    risk layer (position limit / liquidity / feature health / CVaR / drift)
+    has tripped. Pair with ``sibyl_request_halt`` or ``sibyl_clear_killswitch``.
+    """
+    return await _get("/api/risk")
+
+
+@mcp.tool()
+async def sibyl_risk_report() -> Any:
+    """Quantile VaR, CVaR, max drawdown, Sharpe — recent risk metrics."""
+    return await _get("/api/risk-report")
+
+
+@mcp.tool()
+async def sibyl_strategies() -> Any:
+    """Per-domain strategy status: which strategies are live, paper, halted."""
+    return await _get("/api/strategies")
+
+
+@mcp.tool()
+async def sibyl_recent_trades(limit: int = 50, domain: str | None = None) -> Any:
+    """Tail of the trade log.
+
+    Args:
+        limit: how many recent trades to return (default 50, max ~1000).
+        domain: optional filter, e.g. ``"crypto"``, ``"equities"``, ``"nfl"``.
+    """
+    params: dict[str, Any] = {"limit": limit}
+    if domain:
+        params["domain"] = domain
+    return await _get("/api/trades", params=params)
+
+
+@mcp.tool()
+async def sibyl_trading() -> Any:
+    """Recent fills and order-history snapshot."""
+    return await _get("/api/trading")
+
+
+@mcp.tool()
+async def sibyl_models() -> Any:
+    """Model registry: domain, version, AUC, Brier, production/canary state."""
+    return await _get("/api/models")
+
+
+@mcp.tool()
+async def sibyl_data_freshness() -> Any:
+    """Pipeline staleness for crypto OHLCV, equities fundamentals, FMP, VIX, etc."""
+    return await _get("/api/data-freshness")
+
+
+@mcp.tool()
+async def sibyl_research_queue() -> Any:
+    """Research queue status — pending tickets (AUDIT, HYPOTHESIS, TOURNAMENT_RUN, …)."""
+    return await _get("/api/research")
+
+
+@mcp.tool()
+async def sibyl_chatops_actions() -> Any:
+    """Pending chat-ops actions awaiting approval (HALT, GATE, TRADE, PROMOTE, DEPRECATE).
+
+    Each row has an ``action_id`` you can pass to ``sibyl_resolve_chatops_action``.
+    """
+    return await _get("/api/portal/chatops/actions")
+
+
+@mcp.tool()
+async def sibyl_recommendations() -> Any:
+    """Open / pending TradeRecommendations (each has a ``request_id``)."""
+    return await _get("/api/portal/recommendations")
+
+
+@mcp.tool()
+async def sibyl_risk_gates() -> Any:
+    """Current state of all 6 risk-gate layers."""
+    return await _get("/api/portal/risk-gates")
+
+
+@mcp.tool()
+async def sibyl_ipc() -> Any:
+    """IPC file freshness — contract_edges, halt.json, etc. Detect stale producers."""
+    return await _get("/api/ipc")
+
+
+@mcp.tool()
+async def sibyl_processes() -> Any:
+    """Systemd service status + memory usage for Sibyl-owned units."""
+    return await _get("/api/processes")
+
+
+@mcp.tool()
+async def sibyl_portfolio_greeks() -> Any:
+    """Live net portfolio greeks (delta/gamma/vega/theta) + position counts.
+
+    Hits the IPC ``portfolio_greeks.json`` produced by the options pipeline.
+    ``status`` is ``"fresh"`` / ``"stale"`` based on file age.
+    """
+    return await _get("/api/portfolio-greeks")
+
+
+@mcp.tool()
+async def sibyl_supervisor() -> Any:
+    """Supervisor state: pending refits, retraining queue, recent interventions.
+
+    Each intervention names the domain, trigger (e.g. ``emergency_drawdown``),
+    action (``pause_dry_run``), and outcome. Useful for spotting kill-switch
+    storms or stuck supervisor cycles.
+    """
+    return await _get("/api/supervisor")
+
+
+@mcp.tool()
+async def sibyl_audit_trail(limit: int = 50) -> Any:
+    """Recent risk-trail events (gate breaches, halt clears, parameter changes).
+
+    Args:
+        limit: how many recent events to return.
+    """
+    return await _get("/api/audit-trail", params={"limit": limit})
+
+
+@mcp.tool()
+async def sibyl_db_health() -> Any:
+    """Per-domain DB connection pool saturation (used / available / max)."""
+    return await _get("/api/db-health")
+
+
+@mcp.tool()
+async def sibyl_festina() -> Any:
+    """Festina (slow-research) pipeline status: latest run, staleness, override rate."""
+    return await _get("/api/festina")
+
+
+@mcp.tool()
+async def sibyl_autopilot() -> Any:
+    """Autopilot canary state: per-domain production + shadow models, recent decisions.
+
+    Tells you which domains have shadow models eligible for promotion and
+    why each canary cycle decided ``promote`` / ``hold`` / ``no_shadow``.
+    """
+    return await _get("/api/autopilot")
+
+
+@mcp.tool()
+async def sibyl_equities_performance() -> Any:
+    """Equities-domain performance: model metrics, equity curve, P&L%, position count."""
+    return await _get("/api/equities/performance")
+
+
+@mcp.tool()
+async def sibyl_crypto_performance() -> Any:
+    """Crypto-domain performance: model metrics, kill-switch flag, equity, trade count."""
+    return await _get("/api/crypto/performance")
+
+
+# ─── WRITE TOOLS (ADMIN-scoped) ─────────────────────────────────────────
+
+
+@mcp.tool()
+async def sibyl_resolve_chatops_action(
+    action_id: int,
+    verdict: str,
+    reason: str = "",
+    actor: str = "openclaw",
+) -> Any:
+    """Approve or deny a pending chat-ops action.
+
+    Args:
+        action_id: integer id from ``sibyl_chatops_actions``.
+        verdict: ``"confirm"`` or ``"deny"``.
+        reason: optional human-readable note recorded in the audit trail.
+        actor: who is approving — recorded as ``portal:admin:<actor>``.
+    """
+    if verdict not in {"confirm", "deny"}:
+        raise ValueError("verdict must be 'confirm' or 'deny'")
+    return await _post(
+        f"/api/portal/chatops/actions/{int(action_id)}/resolve",
+        {"verdict": verdict, "reason": reason, "actor": actor},
+    )
+
+
+@mcp.tool()
+async def sibyl_request_halt(strategy: str, reason: str = "") -> Any:
+    """Halt a strategy (writes the kill-switch file, audited).
+
+    Args:
+        strategy: strategy name as it appears in ``sibyl_strategies``.
+        reason: free-text reason; defaults to ``manual_halt_via_portal``.
+    """
+    if not strategy:
+        raise ValueError("strategy is required")
+    return await _post(
+        "/api/portal/halt-strategy",
+        {"strategy": strategy, "reason": reason or "halt_via_openclaw"},
+    )
+
+
+@mcp.tool()
+async def sibyl_clear_killswitch(strategy: str, reason: str = "") -> Any:
+    """Clear an active kill switch — operator override.
+
+    Args:
+        strategy: strategy name.
+        reason: free-text; recorded in audit trail as the override justification.
+    """
+    if not strategy:
+        raise ValueError("strategy is required")
+    return await _post(
+        "/api/portal/clear-killswitch",
+        {"strategy": strategy, "reason": reason or "cleared_via_openclaw"},
+    )
+
+
+@mcp.tool()
+async def sibyl_approve_recommendation(
+    request_id: str,
+    action: str = "approve",
+    notes: str = "",
+) -> Any:
+    """Approve or reject a pending TradeRecommendation.
+
+    Args:
+        request_id: id from ``sibyl_recommendations``.
+        action: ``"approve"`` or ``"reject"``.
+        notes: optional reasoning (audited).
+    """
+    if action not in {"approve", "reject"}:
+        raise ValueError("action must be 'approve' or 'reject'")
+    if not request_id:
+        raise ValueError("request_id is required")
+    return await _post(
+        "/api/portal/approve-rec",
+        {"request_id": request_id, "action": action, "notes": notes},
+    )
+
+
+# ─── ESCAPE HATCHES ─────────────────────────────────────────────────────
+# These are the dev-velocity safety valve: any new Sibyl endpoint is
+# reachable from the agent the moment it ships, without a corresponding
+# `@mcp.tool()` wrapper. First-class tools above stay for ergonomics
+# (good names + tight docstrings → better tool selection by the LLM);
+# the generic tools cover the long tail and any fresh routes.
+
+
+@mcp.tool()
+async def sibyl_get(path: str, params: dict[str, Any] | None = None) -> Any:
+    """Generic GET against any Sibyl ops-portal endpoint.
+
+    Use this for endpoints that don't yet have a first-class tool wrapper.
+    Pass the path including leading slash, e.g. ``"/api/portfolio-greeks"``.
+
+    Args:
+        path: HTTP path on the ops-portal (must start with ``/``).
+        params: optional query-string dict.
+    """
+    if not path.startswith("/"):
+        raise ValueError("path must start with '/'")
+    return await _get(path, params=params)
+
+
+@mcp.tool()
+async def sibyl_post(path: str, body: dict[str, Any] | None = None) -> Any:
+    """Generic POST against any Sibyl ops-portal endpoint (ADMIN-scoped).
+
+    Use sparingly — prefer the first-class write tools above when they exist.
+    The OpenClaw key has ADMIN role, so this can mutate state.
+
+    Args:
+        path: HTTP path on the ops-portal (must start with ``/``).
+        body: optional JSON body dict.
+    """
+    if not path.startswith("/"):
+        raise ValueError("path must start with '/'")
+    return await _post(path, body)
+
+
+@mcp.tool()
+async def sibyl_list_routes() -> Any:
+    """List all routes the ops-portal exposes (path + method + name).
+
+    Useful for the agent to discover what ``sibyl_get``/``sibyl_post`` can
+    reach. Returns ``{"routes": [{"path", "methods", "name"}, ...]}``.
+    """
+    return await _get("/openapi.json")
+
+
+def main() -> None:
+    """Console entry point — `sibyl-mcp` runs the server on stdio."""
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()
