@@ -34,19 +34,23 @@ log "digest written ($SIZE bytes) to $DIGEST_OUT"
 TELEGRAM_USER_ID="${SIBYL_TELEGRAM_USER_ID:-5528870359}"
 DELIVERED=0
 
+# Extract bot token from OpenClaw config (already configured + chmod 600 there).
+TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-$(jq -r '.channels.telegram.botToken // empty' /home/sibyl/.openclaw/openclaw.json 2>/dev/null)}"
+
 if curl -sS --max-time 5 "http://127.0.0.1:18789/health" >/dev/null 2>&1; then
-    # OpenClaw running — use its send-message
     log "delivering via OpenClaw gateway"
-    if /home/sibyl/.nvm/versions/node/v24.15.0/bin/openclaw message send \
-        --channel telegram --to "$TELEGRAM_USER_ID" \
-        --body "$(cat "$DIGEST_OUT")" \
-        --markdown >>"$LOG" 2>&1; then
+    # NOTE: openclaw message send needs node on PATH explicitly under cron
+    if PATH=/home/sibyl/.nvm/versions/node/v24.15.0/bin:$PATH \
+        /home/sibyl/.nvm/versions/node/v24.15.0/bin/openclaw message send \
+        --channel telegram --target "$TELEGRAM_USER_ID" \
+        --message "$(cat "$DIGEST_OUT")" \
+        --json >>"$LOG" 2>&1; then
         DELIVERED=1
         log "delivered via OpenClaw"
     fi
 fi
 
-if [ "$DELIVERED" = "0" ] && [ -n "${TELEGRAM_BOT_TOKEN:-}" ]; then
+if [ "$DELIVERED" = "0" ] && [ -n "$TELEGRAM_BOT_TOKEN" ]; then
     log "fallback: direct Telegram Bot API"
     HTTP=$(curl -sS -o "$LOG.tg-resp" -w '%{http_code}' \
         -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
@@ -57,7 +61,7 @@ if [ "$DELIVERED" = "0" ] && [ -n "${TELEGRAM_BOT_TOKEN:-}" ]; then
         DELIVERED=1
         log "delivered via direct Bot API"
     else
-        log "WARN: Telegram delivery failed (HTTP $HTTP)"
+        log "WARN: Telegram delivery failed (HTTP $HTTP); response: $(head -c 200 "$LOG.tg-resp" 2>/dev/null)"
     fi
 fi
 
