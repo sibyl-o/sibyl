@@ -654,13 +654,9 @@ def _chat_action_to_dict(action: Any) -> dict[str, Any]:
         ),
         "expires_at": action.expires_at.isoformat() if action.expires_at is not None else None,
         "status": action.status,
-        "resolved_at": (
-            action.resolved_at.isoformat() if action.resolved_at is not None else None
-        ),
+        "resolved_at": (action.resolved_at.isoformat() if action.resolved_at is not None else None),
         "resolved_by": action.resolved_by,
-        "consumed_at": (
-            action.consumed_at.isoformat() if action.consumed_at is not None else None
-        ),
+        "consumed_at": (action.consumed_at.isoformat() if action.consumed_at is not None else None),
         "consumed_outcome": action.consumed_outcome,
         "session_id": action.session_id,
     }
@@ -1295,9 +1291,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 kinds = [k.strip().upper() for k in kind.split(",") if k.strip()]
                 for k in kinds:
                     if k not in VALID_KINDS:
-                        raise HTTPException(
-                            status_code=400, detail=f"invalid kind: {k}"
-                        )
+                        raise HTTPException(status_code=400, detail=f"invalid kind: {k}")
             ca = ChatActions()
             if status == "pending":
                 rows = ca.pending(kinds=kinds, limit=limit)
@@ -1426,9 +1420,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         out.append(
                             {
                                 "name": name,
-                                "last_run_ts": datetime.fromtimestamp(
-                                    last_mtime, UTC
-                                ).isoformat(),
+                                "last_run_ts": datetime.fromtimestamp(last_mtime, UTC).isoformat(),
                                 "output_count": len(files),
                                 "latest_file": files[0].name,
                             }
@@ -1457,14 +1449,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             raise HTTPException(status_code=400, detail="bad source name")
         src_dir = project_root / "data" / "research" / "scrape" / source
         if not src_dir.is_dir():
-            raise HTTPException(
-                status_code=404, detail=f"no scrapes for source '{source}'"
-            )
+            raise HTTPException(status_code=404, detail=f"no scrapes for source '{source}'")
         files = sorted(src_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
         if not files:
-            raise HTTPException(
-                status_code=404, detail=f"no scrape files in {src_dir}"
-            )
+            raise HTTPException(status_code=404, detail=f"no scrape files in {src_dir}")
         latest = files[0]
         return {
             "source": source,
@@ -1489,9 +1477,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         now = time.time()
         if now - last < _SCRAPER_COOLDOWN_SEC:
             retry_in = int(_SCRAPER_COOLDOWN_SEC - (now - last))
-            raise HTTPException(
-                status_code=429, detail=f"rate-limited; retry in {retry_in}s"
-            )
+            raise HTTPException(status_code=429, detail=f"rate-limited; retry in {retry_in}s")
         _LAST_SCRAPER_RUN[source] = now
         try:
             from sibyl.research.browser_scrapers import scrape_source

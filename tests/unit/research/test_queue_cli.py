@@ -201,7 +201,9 @@ class TestFailCommand:
 class TestListCommand:
     def test_list_renders_table(self, runner: CliRunner) -> None:
         with patch("sibyl.research.queue.ResearchQueue") as mock_q:
-            mock_q.return_value.list_tickets.return_value = [_stub_ticket(ticket_id=i) for i in (1, 2, 3)]
+            mock_q.return_value.list_tickets.return_value = [
+                _stub_ticket(ticket_id=i) for i in (1, 2, 3)
+            ]
             result = runner.invoke(
                 app, ["research", "queue", "list", "--kind", "AUDIT", "--limit", "10"]
             )

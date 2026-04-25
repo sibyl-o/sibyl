@@ -37,9 +37,12 @@ def _read_registry() -> dict:
         return {}
 
 
-def status_equity_impl() -> None:
+def status_equity_impl(theme: str | None = None) -> None:
     """Show production model + shadow + last Festina conviction."""
-    out = ["*Sibyl equity status*\n"]
+    from sibyl.chat_ops.themes import get_theme
+
+    th = get_theme(theme)
+    out: list[str] = [th.header("Sibyl equity status"), ""]
     registry = _read_registry()
     prod_equities = [
         k
@@ -51,9 +54,10 @@ def status_equity_impl() -> None:
         for k, v in registry.items()
         if isinstance(v, dict) and v.get("status") == "shadow_production"
     ]
-    out.append(f"Production equities model: `{prod_equities[0] if prod_equities else 'NONE'}`")
+    prod_label = th.code(prod_equities[0]) if prod_equities else th.pill("crit", "NONE")
+    out.append(f"Production equities model: {prod_label}")
     if shadow:
-        out.append(f"Shadow soak: `{', '.join(shadow)}`")
+        out.append(f"Shadow soak: {th.code(', '.join(shadow))}")
     out.append("")
 
     festina_path = Path("data/festina/equities_v7.json")
@@ -63,7 +67,7 @@ def status_equity_impl() -> None:
             scores = data.get("scores", [])
             run_id = data.get("run_id", "?")
             run_at = data.get("run_at", "?")
-            out.append(f"*Last Festina run*: `{run_id}` at {run_at}")
+            out.append(th.subheader(f"Last Festina run: {th.code(run_id)} at {run_at}"))
             if scores:
                 top = sorted(scores, key=lambda s: -s.get("conviction", 0))[:5]
                 out.append("Top-5 by conviction:")
@@ -71,7 +75,7 @@ def status_equity_impl() -> None:
                     ticker = s.get("ticker", "?")
                     conv = s.get("conviction", 0)
                     verdict = s.get("verdict", "")
-                    out.append(f"  • `{ticker}` conviction={conv:.3f} {verdict}")
+                    out.append(th.bullet(f"{th.code(ticker)} conviction={conv:.3f} {verdict}"))
         except Exception as e:
             out.append(f"_festina state parse error: {e}_")
     else:
@@ -80,9 +84,12 @@ def status_equity_impl() -> None:
     _print_md("\n".join(out))
 
 
-def status_festina_impl() -> None:
+def status_festina_impl(theme: str | None = None) -> None:
     """Show last Festina run + IC stats."""
-    out = ["*Festina status*\n"]
+    from sibyl.chat_ops.themes import get_theme
+
+    th = get_theme(theme)
+    out: list[str] = [th.header("Festina status"), ""]
     festina_path = Path("data/festina/equities_v7.json")
     if not festina_path.exists():
         out.append("_no Festina state on disk_")
@@ -95,13 +102,13 @@ def status_festina_impl() -> None:
         _print_md("\n".join(out))
         return
 
-    out.append(f"Last run: `{data.get('run_id', '?')}` at {data.get('run_at', '?')}")
+    out.append(f"Last run: {th.code(data.get('run_id', '?'))} at {data.get('run_at', '?')}")
     out.append(f"Tickers scored: {data.get('n_tickers', '?')}")
     sources = data.get("source_weights", {})
     if sources:
-        out.append("Source weights:")
+        out.append(th.subheader("Source weights"))
         for src, w in sorted(sources.items(), key=lambda x: -x[1])[:10]:
-            out.append(f"  • `{src}`: {w:.3f}")
+            out.append(th.bullet(f"{th.code(src)}: {w:.3f}"))
     out.append("")
 
     # Festina source IC stats from PG (best-effort)
@@ -115,34 +122,44 @@ def status_festina_impl() -> None:
             )
             rows = cur.fetchall()
             if rows:
-                out.append("Top sources by IC IR (last autofit):")
+                out.append(th.subheader("Top sources by IC IR (last autofit)"))
                 for src, mean_ic, ic_ir, n_obs in rows:
                     mic = f"{mean_ic:.4f}" if mean_ic is not None else "?"
                     iir = f"{ic_ir:.3f}" if ic_ir is not None else "?"
-                    out.append(f"  • `{src}` mean_ic={mic} IR={iir} n={n_obs}")
+                    out.append(th.bullet(f"{th.code(src)} mean_ic={mic} IR={iir} n={n_obs}"))
     except Exception as e:
         out.append(f"_festina_source_stats unavailable: {type(e).__name__}_")
 
     _print_md("\n".join(out))
 
 
-def status_risk_impl() -> None:
+def status_risk_impl(theme: str | None = None) -> None:
     """Show kill_switch state + recent halt activity."""
-    out = ["*Risk status*\n"]
+    from sibyl.chat_ops.themes import get_theme
+
+    # Risk page is alert-leaning by default — use 'alert' when caller
+    # didn't specify so HALT messages get the loud treatment.
+    th = get_theme(theme or "alert")
+    out: list[str] = [th.header("Risk status"), ""]
 
     halt_file = Path("/tmp/sibyl-dx/halt.json")
     if halt_file.exists():
         try:
             halt = json.loads(halt_file.read_text())
             if halt.get("halted"):
-                out.append(f"🛑 *HALTED*: {halt.get('reason', '?')}")
-                out.append(f"  source: {halt.get('source', '?')} at {halt.get('halted_at', '?')}")
+                out.append(f"{th.pill('crit', 'HALTED')}: {halt.get('reason', '?')}")
+                out.append(
+                    th.bullet(f"source: {halt.get('source', '?')} at {halt.get('halted_at', '?')}")
+                )
             else:
-                out.append("✅ halt.json present but halted=false (cleared, not yet removed)")
+                out.append(
+                    f"{th.pill('ok', 'CLEARED')} halt.json present but halted=false "
+                    "(cleared, not yet removed)"
+                )
         except Exception as e:
             out.append(f"_halt.json parse error: {e}_")
     else:
-        out.append("✅ no halt sentinel — trading active")
+        out.append(f"{th.pill('ok', 'ARMED')} no halt sentinel — trading active")
 
     # Recent HALT chat-actions
     try:
@@ -151,27 +168,30 @@ def status_risk_impl() -> None:
         recent = ChatActions().list_recent(kind="HALT", limit=5)
         if recent:
             out.append("")
-            out.append("Recent HALT actions:")
+            out.append(th.subheader("Recent HALT actions"))
             for a in recent:
                 age_min = (datetime.now(UTC) - a.requested_at).total_seconds() / 60
                 reason = (a.payload or {}).get("reason", "?")[:40]
-                out.append(f"  • #{a.action_id} {a.status} ({age_min:.0f}m ago): {reason}")
+                out.append(th.bullet(f"#{a.action_id} {a.status} ({age_min:.0f}m ago): {reason}"))
     except Exception as e:
         out.append(f"_chat_actions unavailable: {type(e).__name__}_")
 
     _print_md("\n".join(out))
 
 
-def status_research_impl(window_hours: int) -> None:
+def status_research_impl(window_hours: int, theme: str | None = None) -> None:
     """Show research-loop digest. Reuses digest_renderer."""
     from sibyl.research.digest_renderer import render_digest
 
-    _print_md(render_digest(window_hours=window_hours))
+    _print_md(render_digest(window_hours=window_hours, theme=theme))
 
 
-def status_models_impl() -> None:
+def status_models_impl(theme: str | None = None) -> None:
     """Show production + shadow + recent promotions."""
-    out = ["*Models status*\n"]
+    from sibyl.chat_ops.themes import get_theme
+
+    th = get_theme(theme)
+    out: list[str] = [th.header("Models status"), ""]
     registry = _read_registry()
     if not registry:
         out.append("_registry not found or empty_")
@@ -188,24 +208,27 @@ def status_models_impl() -> None:
     exp = by_status.get("experimental", [])
     deprecated = by_status.get("deprecated", [])
     out.append(
-        f"`{len(prod)}` production · `{len(shadow)}` shadow · "
-        f"`{len(exp)}` experimental · `{len(deprecated)}` deprecated"
+        f"{th.code(str(len(prod)))} production · {th.code(str(len(shadow)))} shadow · "
+        f"{th.code(str(len(exp)))} experimental · {th.code(str(len(deprecated)))} deprecated"
     )
     out.append("")
-    out.append("Production:")
+    out.append(th.subheader("Production"))
     for m in sorted(prod):
-        out.append(f"  • `{m}`")
+        out.append(th.bullet(th.code(m)))
     if shadow:
         out.append("")
-        out.append("Shadow soak:")
+        out.append(th.subheader("Shadow soak"))
         for m in sorted(shadow):
-            out.append(f"  • `{m}`")
+            out.append(th.bullet(th.code(m)))
     _print_md("\n".join(out))
 
 
-def status_routines_impl() -> None:
+def status_routines_impl(theme: str | None = None) -> None:
     """Show last fire time of each claude-routine (from log dir mtimes)."""
-    out = ["*Claude-routines status*\n"]
+    from sibyl.chat_ops.themes import get_theme
+
+    th = get_theme(theme)
+    out: list[str] = [th.header("Claude-routines status"), ""]
     log_dir = Path(os.environ.get("CLAUDE_ROUTINES_LOG_DIR", "/home/sibyl/claude-routines/logs"))
     if not log_dir.exists():
         out.append(f"_log dir {log_dir} not found_")
@@ -237,5 +260,5 @@ def status_routines_impl() -> None:
     for routine in sorted(last_fire.keys()):
         when = last_fire[routine]
         age_h = (now - when).total_seconds() / 3600
-        out.append(f"  • `{routine}` last fired {age_h:.1f}h ago")
+        out.append(th.bullet(f"{th.code(routine)} last fired {age_h:.1f}h ago"))
     _print_md("\n".join(out))

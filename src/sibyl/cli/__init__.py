@@ -1511,9 +1511,7 @@ def intake_photo_cmd(
 def research_scrape(
     source: str = typer.Argument(help="Registered scraper name (e.g. sec_8k_recent)"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Skip the actual fetch"),
-    output_dir: str | None = typer.Option(
-        None, "--output-dir", help="Override default output dir"
-    ),
+    output_dir: str | None = typer.Option(None, "--output-dir", help="Override default output dir"),
 ) -> None:
     """Run a registered Playwright scraper via OpenClaw browser plugin."""
     import json as _json
@@ -1752,54 +1750,68 @@ status_app = typer.Typer(
 app.add_typer(status_app, name="status")
 
 
+_THEME_HELP = "Visual theme: bloomberg | digest | alert | compact (default: bloomberg)"
+
+
 @status_app.command("equity")
-def status_equity() -> None:
+def status_equity(
+    theme: str = typer.Option(None, "--theme", help=_THEME_HELP),
+) -> None:
     """Production equities model + last Festina conviction snapshot."""
     from sibyl.cli.status_cli import status_equity_impl
 
-    status_equity_impl()
+    status_equity_impl(theme=theme)
 
 
 @status_app.command("festina")
-def status_festina() -> None:
+def status_festina(
+    theme: str = typer.Option(None, "--theme", help=_THEME_HELP),
+) -> None:
     """Last Festina run + per-source IC stats."""
     from sibyl.cli.status_cli import status_festina_impl
 
-    status_festina_impl()
+    status_festina_impl(theme=theme)
 
 
 @status_app.command("risk")
-def status_risk() -> None:
+def status_risk(
+    theme: str = typer.Option(None, "--theme", help=_THEME_HELP),
+) -> None:
     """Kill-switch state + recent HALT activity."""
     from sibyl.cli.status_cli import status_risk_impl
 
-    status_risk_impl()
+    status_risk_impl(theme=theme)
 
 
 @status_app.command("research")
 def status_research(
     window_hours: int = typer.Option(24, help="Lookback window (default 24h)"),
+    theme: str = typer.Option(None, "--theme", help=_THEME_HELP),
 ) -> None:
     """Research-loop digest (alias for digest_renderer)."""
     from sibyl.cli.status_cli import status_research_impl
 
-    status_research_impl(window_hours)
+    status_research_impl(window_hours, theme=theme)
 
 
 @status_app.command("models")
-def status_models() -> None:
+def status_models(
+    theme: str = typer.Option(None, "--theme", help=_THEME_HELP),
+) -> None:
     """Production + shadow + experimental + deprecated counts and lists."""
     from sibyl.cli.status_cli import status_models_impl
 
-    status_models_impl()
+    status_models_impl(theme=theme)
 
 
 @status_app.command("routines")
-def status_routines() -> None:
+def status_routines(
+    theme: str = typer.Option(None, "--theme", help=_THEME_HELP),
+) -> None:
     """Last-fire times for claude-routines (from log directory mtimes)."""
     from sibyl.cli.status_cli import status_routines_impl
 
-    status_routines_impl()
+    status_routines_impl(theme=theme)
 
 
 # ---------------------------------------------------------------------------

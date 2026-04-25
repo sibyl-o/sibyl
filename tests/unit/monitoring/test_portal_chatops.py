@@ -311,14 +311,10 @@ class TestScraperEndpoints:
         # Path-traversal name fails the regex / safe-name check.
         assert r.status_code in (400, 404)
 
-    def test_run_invokes_scrape_source_and_publishes_event(
-        self, client, project_root: Path
-    ):
+    def test_run_invokes_scrape_source_and_publishes_event(self, client, project_root: Path):
         from sibyl.research.browser_scrapers.base import ScrapeResult
 
-        with patch(
-            "sibyl.research.browser_scrapers.scrape_source"
-        ) as mock_run:
+        with patch("sibyl.research.browser_scrapers.scrape_source") as mock_run:
             mock_run.return_value = ScrapeResult(
                 source="sec_8k_recent",
                 fetched_at="2026-04-25T00:00:00Z",
@@ -337,9 +333,7 @@ class TestScraperEndpoints:
     def test_run_rate_limited_after_first_call(self, client):
         from sibyl.research.browser_scrapers.base import ScrapeResult
 
-        with patch(
-            "sibyl.research.browser_scrapers.scrape_source"
-        ) as mock_run:
+        with patch("sibyl.research.browser_scrapers.scrape_source") as mock_run:
             mock_run.return_value = ScrapeResult(
                 source="sec_8k_recent",
                 fetched_at="2026-04-25T00:00:00Z",
@@ -394,8 +388,9 @@ class TestEventBusPublish:
         from sibyl.monitoring.portal_routes import get_event_bus
 
         bus = get_event_bus()
-        with patch.object(bus, "publish") as mock_publish, patch(
-            "sibyl.chat_ops.actions.ChatActions"
+        with (
+            patch.object(bus, "publish") as mock_publish,
+            patch("sibyl.chat_ops.actions.ChatActions"),
         ):
             r = client.post(
                 "/api/portal/chatops/actions/1/resolve",

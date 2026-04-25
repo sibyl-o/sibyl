@@ -18,17 +18,28 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
-def render_digest(window_hours: int = 24) -> str:
-    """Render the digest as Markdown.
+def render_digest(window_hours: int = 24, theme: str | None = None) -> str:
+    """Render the digest as Markdown for Telegram.
 
     Designed to be < 4096 chars (Telegram message limit). High-severity
     audit findings and top-5 leaderboard entries are surfaced; the rest
     is summarized.
+
+    Args:
+        window_hours: lookback window for queue activity.
+        theme: name of a chat-ops theme (``digest``, ``bloomberg``,
+            ``alert``, ``compact``). Default ``digest`` — calm bullets
+            with 📊 header prefix. Pass ``bloomberg`` for terminal
+            density.
     """
+    from sibyl.chat_ops.themes import get_theme
     from sibyl.research.queue import ResearchQueue
 
+    th = get_theme(theme or "digest")
+
     out: list[str] = []
-    out.append(f"*Sibyl research digest* — last {window_hours}h\n")
+    out.append(th.header(f"Sibyl research digest — last {window_hours}h"))
+    out.append("")
 
     q = ResearchQueue()
     try:
@@ -38,13 +49,11 @@ def render_digest(window_hours: int = 24) -> str:
         stats = {}
 
     if stats:
-        out.append("*Queue activity*")
+        out.append(th.subheader("Queue activity"))
         for kind in sorted(stats):
             kind_stats = stats[kind]
-            line = f"  • `{kind}`: " + ", ".join(
-                f"{st}={n}" for st, n in sorted(kind_stats.items())
-            )
-            out.append(line)
+            counts = ", ".join(f"{st}={n}" for st, n in sorted(kind_stats.items()))
+            out.append(th.bullet(f"{th.code(kind)}: {counts}"))
         out.append("")
     else:
         out.append("_no queue activity_\n")
@@ -67,8 +76,10 @@ def render_digest(window_hours: int = 24) -> str:
 
     if audits:
         out.append(
-            f"*Audit*: {len(audits)} ticket(s), {len(high_findings)} HIGH-severity finding(s), "
-            f"{pr_count} auto-PR(s) opened"
+            th.subheader(
+                f"Audit: {len(audits)} ticket(s), {len(high_findings)} HIGH finding(s), "
+                f"{pr_count} auto-PR(s)"
+            )
         )
         for tid, f in high_findings[:5]:
             sev = f.get("severity", "?")
@@ -77,7 +88,7 @@ def render_digest(window_hours: int = 24) -> str:
             line_no = f.get("line")
             desc = f.get("description", "")[:120]
             loc = f"{file_}:{line_no}" if line_no else file_
-            out.append(f"  • {sev} [{risk}] `{loc}` — {desc} (ticket {tid})")
+            out.append(th.bullet(f"{sev} [{risk}] {th.code(loc)} — {desc} (ticket {tid})"))
         out.append("")
 
     # Hypothesis activity
@@ -91,7 +102,10 @@ def render_digest(window_hours: int = 24) -> str:
             len((t.outcome or {}).get("child_tournament_features", []) or []) for t in hypos
         )
         out.append(
-            f"*Hypothesis*: {len(hypos)} paper(s) processed, {accepted} new tournament candidate(s)"
+            th.subheader(
+                f"Hypothesis: {len(hypos)} paper(s) processed, "
+                f"{accepted} new tournament candidate(s)"
+            )
         )
         for t in hypos[:3]:
             oc = t.outcome or {}
@@ -99,7 +113,9 @@ def render_digest(window_hours: int = 24) -> str:
             children = oc.get("child_tournament_features", []) or []
             kids = ", ".join(children[:3]) if children else "(none accepted)"
             out.append(
-                f"  • ticket {t.ticket_id}: {paper}{'…' if len(paper) >= 60 else ''} → {kids}"
+                th.bullet(
+                    f"ticket {t.ticket_id}: {paper}{'…' if len(paper) >= 60 else ''} → {kids}"
+                )
             )
         out.append("")
 
@@ -109,7 +125,7 @@ def render_digest(window_hours: int = 24) -> str:
         try:
             board = json.loads(leaderboard_path.read_text())
             if board:
-                out.append("*Tournament leaderboard* (top 5)")
+                out.append(th.subheader("Tournament leaderboard (top 5)"))
                 for entry in board[:5]:
                     name = entry.get("challenger_name", "?")
                     mean_ic = entry.get("mean_ic")
@@ -118,7 +134,11 @@ def render_digest(window_hours: int = 24) -> str:
                     eligible = "✓" if entry.get("eligible_for_shadow_soak") else " "
                     ic_str = f"IC={mean_ic:.4f}" if mean_ic is not None else "IC=?"
                     dsr_str = f"DSR={dsr:.2f}" if dsr is not None else "DSR=?"
-                    out.append(f"  {eligible} `{name}` — {ic_str}, {dsr_str}, streak={streak}")
+                    out.append(
+                        th.bullet(
+                            f"{eligible} {th.code(name)} — {ic_str}, {dsr_str}, streak={streak}"
+                        )
+                    )
                 out.append("")
         except Exception as exc:
             out.append(f"_leaderboard parse error: {exc}_\n")
@@ -138,9 +158,9 @@ def render_digest(window_hours: int = 24) -> str:
                 for k, v in registry.items()
                 if isinstance(v, dict) and v.get("status") == "production"
             ]
-            out.append(f"*Models*: {len(prod)} prod, {len(shadow)} in shadow soak")
+            out.append(th.subheader(f"Models: {len(prod)} prod, {len(shadow)} in shadow soak"))
             if shadow:
-                out.append(f"  shadow: {', '.join(shadow[:5])}")
+                out.append(th.bullet(f"shadow: {', '.join(shadow[:5])}"))
             out.append("")
         except Exception:
             pass

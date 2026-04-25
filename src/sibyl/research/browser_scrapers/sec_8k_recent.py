@@ -80,8 +80,8 @@ def scrape(
         )
 
     content_lines = [
-        f"### {i['company']} ({i.get('cik','?')}) — {i.get('filed_at','?')}\n"
-        f"  Form: {i.get('form','?')}  Accession: {i.get('accession','?')}\n"
+        f"### {i['company']} ({i.get('cik', '?')}) — {i.get('filed_at', '?')}\n"
+        f"  Form: {i.get('form', '?')}  Accession: {i.get('accession', '?')}\n"
         for i in items
     ]
     out_path = write_scrape_result(
