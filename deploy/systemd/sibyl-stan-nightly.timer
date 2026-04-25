@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl nightly Stan model recompile + sample timer
+
+[Timer]
+# 02:00 UTC nightly — runs after the heavy training jobs but before
+# the morning research/edge-scan cycle picks up posterior summaries.
+OnCalendar=*-*-* 02:00:00 UTC
+Persistent=true
+RandomizedDelaySec=180
+
+[Install]
+WantedBy=timers.target
