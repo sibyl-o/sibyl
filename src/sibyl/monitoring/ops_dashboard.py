@@ -1247,7 +1247,6 @@ def create_app(project_root: Path | None = None) -> Any:
     module importable even without the dashboard extra installed.
     """
     from fastapi import FastAPI, Query
-    from fastapi.responses import FileResponse, HTMLResponse
 
     from sibyl.monitoring.auth import Role, require_role
     from sibyl.monitoring.risk_analytics import PortfolioRiskAnalyzer
@@ -1258,7 +1257,6 @@ def create_app(project_root: Path | None = None) -> Any:
 
     reader = DashboardDataReader(project_root)
     risk_analyzer = PortfolioRiskAnalyzer()
-    static_dir = Path(__file__).resolve().parent / "static"
 
     app = FastAPI(
         title="Sibyl Ops Dashboard",
@@ -1278,11 +1276,13 @@ def create_app(project_root: Path | None = None) -> Any:
 
     _dashboard_token = os.environ.get("SIBYL_DASHBOARD_TOKEN", "")
     _auth_opt_out = os.environ.get("SIBYL_DASHBOARD_AUTH", "").lower() == "off"
-    # Exempt: "/" is just the static HTML shell (no data), "/health" for
-    # Cloudflare/systemd probes. Everything else (including /api/status)
+    # Exempt: "/health" for Cloudflare/systemd probes, "/metrics" for the
+    # localhost Prometheus scrape. Everything else (including /api/status)
     # requires auth. Dropped /docs, /redoc, /openapi.json from the exempt
     # list — we don't want the API surface published unauthenticated.
-    _AUTH_EXEMPT_PATHS = {"/", "/health", "/metrics"}
+    # The HTML surface ("/") was removed in Phase A; visibility lives on
+    # Grafana now and reads through the /api/* endpoints below.
+    _AUTH_EXEMPT_PATHS = {"/health", "/metrics"}
 
     if not _dashboard_token and not _auth_opt_out:
         logging.getLogger("sibyl.dashboard").error(
@@ -1345,10 +1345,6 @@ def create_app(project_root: Path | None = None) -> Any:
 
         body, content_type = render_metrics(reader, project_root)
         return Response(content=body, media_type=content_type)
-
-    @app.get("/", response_class=HTMLResponse)
-    async def index() -> FileResponse:
-        return FileResponse(static_dir / "dashboard.html", media_type="text/html")
 
     # -- RBAC-protected endpoints -----------------------------------------------
     # PUBLIC: /health (above), /api/status
@@ -1875,40 +1871,6 @@ def create_app(project_root: Path | None = None) -> Any:
         except Exception:
             result["timer_active"] = None
         return result
-
-    @app.get("/api/stream")
-    async def api_stream(_role: Role = require_role(Role.PUBLIC)):
-        """SSE endpoint for real-time P&L + kill switch updates."""
-        import asyncio
-
-        from starlette.responses import StreamingResponse
-
-        async def event_generator():
-            while True:
-                try:
-                    states = reader.read_paper_states()
-                    # Build compact status
-                    traders = []
-                    any_kill = False
-                    for s in states:
-                        label = s.get("label", s.get("domain", "?"))
-                        eq = s.get("equity_cents", 0)
-                        ks = s.get("kill_switch_active", False)
-                        if ks:
-                            any_kill = True
-                        traders.append(f"{label}:${eq / 100:.0f}")
-                    data = "|".join(traders)
-                    kill_str = "ACTIVE" if any_kill else "OFF"
-                    yield f"event: status\ndata: {data}|kill:{kill_str}\n\n"
-                except Exception:
-                    yield "event: error\ndata: read_failed\n\n"
-                await asyncio.sleep(5)
-
-        return StreamingResponse(
-            event_generator(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
 
     @app.get("/api/tournament")
     async def api_tournament(
