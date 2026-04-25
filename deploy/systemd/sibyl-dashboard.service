@@ -1,0 +1,23 @@
+[Unit]
+Description=Sibyl ops portal (FastAPI dashboard at sibyl.oldham.io)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sibyl
+Group=sibyl
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStart=/home/sibyl/sibyl/.venv/bin/uvicorn sibyl.monitoring.ops_dashboard:_bg_app_factory --factory --host 0.0.0.0 --port 8271
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=60
+Nice=0
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-dashboard
+
+[Install]
+WantedBy=default.target
