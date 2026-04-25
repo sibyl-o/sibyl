@@ -15,8 +15,8 @@ import json
 import logging
 import os
 import socket
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -34,9 +34,7 @@ VALID_KINDS = frozenset(
         "ADVERSARIAL_VALIDATION",
     }
 )
-VALID_STATUSES = frozenset(
-    {"queued", "claimed", "in_progress", "completed", "failed", "cancelled"}
-)
+VALID_STATUSES = frozenset({"queued", "claimed", "in_progress", "completed", "failed", "cancelled"})
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 
@@ -155,7 +153,9 @@ class ResearchQueue:
             ticket.status = "claimed"
             ticket.claimed_by = worker_id
             ticket.claimed_at = datetime.now(UTC)
-            logger.info("claimed ticket %d kind=%s worker=%s", ticket.ticket_id, ticket.kind, worker_id)
+            logger.info(
+                "claimed ticket %d kind=%s worker=%s", ticket.ticket_id, ticket.kind, worker_id
+            )
             return ticket
 
     def mark_in_progress(self, ticket_id: int) -> None:
@@ -255,8 +255,7 @@ class ResearchQueue:
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         with self._db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
-                f"SELECT {_COLUMNS} FROM research_queue {where} "
-                f"ORDER BY created_at DESC LIMIT %s",
+                f"SELECT {_COLUMNS} FROM research_queue {where} ORDER BY created_at DESC LIMIT %s",
                 (*params, limit),
             )
             return [Ticket.from_row(r) for r in cur.fetchall()]
@@ -293,8 +292,7 @@ class ResearchQueue:
         where = " AND ".join(clauses)
         with self._db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
-                f"SELECT {_COLUMNS} FROM research_queue WHERE {where} "
-                f"ORDER BY completed_at DESC",
+                f"SELECT {_COLUMNS} FROM research_queue WHERE {where} ORDER BY completed_at DESC",
                 tuple(params),
             )
             return [Ticket.from_row(r) for r in cur.fetchall()]

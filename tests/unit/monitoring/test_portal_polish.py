@@ -17,14 +17,8 @@ from pathlib import Path
 
 import pytest
 
-
 PORTAL_DIR = (
-    Path(__file__).resolve().parents[3]
-    / "src"
-    / "sibyl"
-    / "monitoring"
-    / "static"
-    / "portal"
+    Path(__file__).resolve().parents[3] / "src" / "sibyl" / "monitoring" / "static" / "portal"
 )
 
 
@@ -95,9 +89,7 @@ class TestJSHelperFiles:
         path = portal_root / "js" / name
         assert path.exists(), f"missing JS helper: {path}"
         text = path.read_text()
-        assert expected_symbol in text, (
-            f"{name} does not expose {expected_symbol}"
-        )
+        assert expected_symbol in text, f"{name} does not expose {expected_symbol}"
 
 
 class TestIndexScriptTags:
@@ -107,9 +99,7 @@ class TestIndexScriptTags:
             "index.html missing <script src=/static/js/decay_flash.js>"
         )
 
-    def test_index_html_includes_conditional_formatting(
-        self, portal_root: Path
-    ) -> None:
+    def test_index_html_includes_conditional_formatting(self, portal_root: Path) -> None:
         index_html = (portal_root / "index.html").read_text()
         assert "/static/js/conditional_formatting.js" in index_html, (
             "index.html missing <script src=/static/js/conditional_formatting.js>"
@@ -133,15 +123,13 @@ class TestWiring:
     def test_flash_if_changed_referenced(self, portal_root: Path) -> None:
         text = self._all_text(portal_root)
         assert "flashIfChanged" in text, (
-            "Expected at least one reference to flashIfChanged in "
-            "portal.js or a page fragment"
+            "Expected at least one reference to flashIfChanged in portal.js or a page fragment"
         )
 
     def test_apply_pnl_class_referenced(self, portal_root: Path) -> None:
         text = self._all_text(portal_root)
         assert "applyPnLClass" in text, (
-            "Expected at least one reference to applyPnLClass in "
-            "portal.js or a page fragment"
+            "Expected at least one reference to applyPnLClass in portal.js or a page fragment"
         )
 
     def test_dev_mode_toggle_present(self, portal_root: Path) -> None:

@@ -376,7 +376,7 @@ def queue_complete_impl(
         console.print(f"[red]invalid JSON outcome:[/] {e}")
         raise typer.Exit(2)
     if not isinstance(outcome, dict):
-        console.print(f"[red]outcome must be a JSON object[/]")
+        console.print("[red]outcome must be a JSON object[/]")
         raise typer.Exit(2)
     ResearchQueue().complete(ticket_id, outcome, evidence_uri=evidence_uri)
     console.print(f"[green]completed ticket {ticket_id}[/]")
@@ -529,7 +529,7 @@ def queue_promote_impl(
 
     failures: list[str] = []
     if entry_lb.mean_ic is None:
-        failures.append(f"Gate 2 FAIL: mean_ic is None (insufficient rounds)")
+        failures.append("Gate 2 FAIL: mean_ic is None (insufficient rounds)")
     else:
         baseline = tournament.baseline_ic + tournament.promotion_ic_delta
         if entry_lb.mean_ic <= baseline:
@@ -548,23 +548,17 @@ def queue_promote_impl(
                 f"required={tournament.promotion_streak_required}"
             )
         else:
-            console.print(
-                f"[green]Gate 3 PASS[/]: streak={entry_lb.consecutive_lead_rounds}"
-            )
+            console.print(f"[green]Gate 3 PASS[/]: streak={entry_lb.consecutive_lead_rounds}")
     else:
         console.print("[yellow]--skip-streak: bypassing Gate 3[/]")
 
     if entry_lb.deflated_sharpe is None or entry_lb.deflated_sharpe < 0.5:
         dsr_str = (
-            f"{entry_lb.deflated_sharpe:.3f}"
-            if entry_lb.deflated_sharpe is not None
-            else "None"
+            f"{entry_lb.deflated_sharpe:.3f}" if entry_lb.deflated_sharpe is not None else "None"
         )
         failures.append(f"Gate 4 FAIL: deflated_sharpe={dsr_str} < 0.5")
     else:
-        console.print(
-            f"[green]Gate 4 PASS[/]: deflated_sharpe={entry_lb.deflated_sharpe:.3f}"
-        )
+        console.print(f"[green]Gate 4 PASS[/]: deflated_sharpe={entry_lb.deflated_sharpe:.3f}")
 
     if failures:
         for f in failures:

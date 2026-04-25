@@ -63,9 +63,7 @@ class _FakeMessagesProxy:
         for key, resp in self.scripted.items():
             if key in content:
                 return _FakeResponse(content=[_FakeTextBlock(text=resp)])
-        return _FakeResponse(
-            content=[_FakeTextBlock(text='{"primary_cluster": "noise"}')]
-        )
+        return _FakeResponse(content=[_FakeTextBlock(text='{"primary_cluster": "noise"}')])
 
 
 class _FakeClient:

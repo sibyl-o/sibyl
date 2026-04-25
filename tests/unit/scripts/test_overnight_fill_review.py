@@ -6,7 +6,7 @@ import importlib.util
 import json
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -63,7 +63,7 @@ def _write_paper_state(dir_: Path, domain: str, state: dict) -> Path:
 
 
 def test_extract_fills_windowing(fill_review_mod, tmp_path) -> None:
-    now = datetime(2026, 4, 24, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 4, 24, 12, 0, tzinfo=UTC)
     within = (now - timedelta(hours=5)).isoformat()
     outside = (now - timedelta(hours=30)).isoformat()
     state = {
@@ -96,7 +96,7 @@ def test_run_fill_review_no_fills_writes_placeholder(fill_review_mod, tmp_path) 
 
 
 def test_run_fill_review_happy_path(fill_review_mod, tmp_path) -> None:
-    now = datetime(2026, 4, 24, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 4, 24, 12, 0, tzinfo=UTC)
     paper = tmp_path / "paper"
     paper.mkdir()
     recent_ts = (now - timedelta(hours=2)).isoformat()
@@ -140,7 +140,7 @@ def test_run_fill_review_happy_path(fill_review_mod, tmp_path) -> None:
 
 
 def test_run_fill_review_parse_error_row(fill_review_mod, tmp_path) -> None:
-    now = datetime(2026, 4, 24, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 4, 24, 12, 0, tzinfo=UTC)
     paper = tmp_path / "paper"
     paper.mkdir()
     _write_paper_state(
@@ -166,11 +166,19 @@ def test_run_fill_review_parse_error_row(fill_review_mod, tmp_path) -> None:
 
 
 def test_tracked_orders_filled_extracted(fill_review_mod, tmp_path) -> None:
-    now = datetime(2026, 4, 24, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 4, 24, 12, 0, tzinfo=UTC)
     state = {
         "tracked_orders": [
-            {"order_id": "f1", "status": "filled", "filled_at": (now - timedelta(hours=1)).isoformat()},
-            {"order_id": "p1", "status": "placed", "filled_at": (now - timedelta(hours=1)).isoformat()},
+            {
+                "order_id": "f1",
+                "status": "filled",
+                "filled_at": (now - timedelta(hours=1)).isoformat(),
+            },
+            {
+                "order_id": "p1",
+                "status": "placed",
+                "filled_at": (now - timedelta(hours=1)).isoformat(),
+            },
         ]
     }
     fills = fill_review_mod._extract_fills_from_state(

@@ -25,7 +25,6 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -233,15 +232,39 @@ def test_clear_shutdown_halt_helper_referenced() -> None:
 def test_full_writer_to_consumer_chain(ipc_dir: Path) -> None:
     """End-to-end happy path: write 3 edges, consumer filters by divergence."""
     edges_in = [
-        {"asset": "BTC", "strike": 90_000, "spot": 95_000, "model_prob": 0.30,
-         "options_prob": 0.31, "divergence_pct": 1.0, "direction": "short",
-         "n_methods": 2, "scan_cycle": 1},
-        {"asset": "BTC", "strike": 100_000, "spot": 95_000, "model_prob": 0.55,
-         "options_prob": 0.40, "divergence_pct": 15.0, "direction": "long",
-         "n_methods": 3, "scan_cycle": 1},
-        {"asset": "ETH", "strike": 3_500, "spot": 3_300, "model_prob": 0.50,
-         "options_prob": 0.40, "divergence_pct": 10.0, "direction": "long",
-         "n_methods": 3, "scan_cycle": 1},
+        {
+            "asset": "BTC",
+            "strike": 90_000,
+            "spot": 95_000,
+            "model_prob": 0.30,
+            "options_prob": 0.31,
+            "divergence_pct": 1.0,
+            "direction": "short",
+            "n_methods": 2,
+            "scan_cycle": 1,
+        },
+        {
+            "asset": "BTC",
+            "strike": 100_000,
+            "spot": 95_000,
+            "model_prob": 0.55,
+            "options_prob": 0.40,
+            "divergence_pct": 15.0,
+            "direction": "long",
+            "n_methods": 3,
+            "scan_cycle": 1,
+        },
+        {
+            "asset": "ETH",
+            "strike": 3_500,
+            "spot": 3_300,
+            "model_prob": 0.50,
+            "options_prob": 0.40,
+            "divergence_pct": 10.0,
+            "direction": "long",
+            "n_methods": 3,
+            "scan_cycle": 1,
+        },
     ]
     _write_stub_deribit_edges(ipc_dir, edges_in)
 

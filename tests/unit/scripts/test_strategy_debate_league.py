@@ -138,9 +138,7 @@ def test_extract_fills_from_rec_queue_only_filled(debate_mod, tmp_path) -> None:
     ]
     snapshot.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
-    out = debate_mod._extract_fills_from_rec_queue(
-        rec_dir, since=now - timedelta(hours=24)
-    )
+    out = debate_mod._extract_fills_from_rec_queue(rec_dir, since=now - timedelta(hours=24))
     assert len(out) == 1
     assert out[0]["request_id"] == "r1"
     assert out[0]["fill_id"] == "r1"
@@ -365,7 +363,9 @@ def test_run_strategy_debate_max_fills_truncates_to_newest(debate_mod, tmp_path)
     ]
     _write_paper_state(paper, "mlb", {"fills": fills})
 
-    judge = json.dumps({"winner": "TIE", "pro_strength": 0, "con_strength": 0, "would_repeat_score": 0})
+    judge = json.dumps(
+        {"winner": "TIE", "pro_strength": 0, "con_strength": 0, "would_repeat_score": 0}
+    )
     # 2 fills * 3 turns each = 6 responses needed.
     client = _FakeClient(["p", "c", judge, "p", "c", judge])
     out = debate_mod.run_strategy_debate(

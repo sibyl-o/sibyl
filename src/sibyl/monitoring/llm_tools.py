@@ -52,9 +52,7 @@ _ALLOWED_PREFIXES = ("sibyl_", "node_")
 # Pathological-cardinality heuristic: ``count(...{job=~".+"})`` without a
 # more specific filter (e.g., a metric name + label predicate) tends to
 # hammer Prometheus when the index is large.
-_PATHOLOGICAL_CARDINALITY_RE = re.compile(
-    r"\bcount\s*\(\s*\{\s*[^}]*job\s*=~\s*\".+\"[^}]*\}\s*\)"
-)
+_PATHOLOGICAL_CARDINALITY_RE = re.compile(r"\bcount\s*\(\s*\{\s*[^}]*job\s*=~\s*\".+\"[^}]*\}\s*\)")
 
 # Bare metric-name extractor for the regex fallback when prometheus_api_client
 # isn't available. Matches identifiers that look like Prom metric names —
@@ -152,9 +150,7 @@ def _whitelist_promql(expr: str) -> str | None:
         return "no metric names found in expression"
     for name in metrics:
         if not name.startswith(_ALLOWED_PREFIXES):
-            return (
-                f"metric not in sibyl_*/node_* namespace: {name}"
-            )
+            return f"metric not in sibyl_*/node_* namespace: {name}"
     return None
 
 
@@ -588,11 +584,7 @@ def _open_position_count(state: dict[str, Any]) -> int:
     positions = state.get("positions") or {}
     if not isinstance(positions, dict):
         return 0
-    return sum(
-        1
-        for p in positions.values()
-        if isinstance(p, dict) and p.get("quantity")
-    )
+    return sum(1 for p in positions.values() if isinstance(p, dict) and p.get("quantity"))
 
 
 def _day_pnl_usd(state: dict[str, Any]) -> float:
@@ -639,6 +631,7 @@ def list_active_strategies() -> list[dict[str, Any]]:
     try:
         from sibyl.monitoring.strategy_kill_switch import is_halted
     except Exception:  # noqa: BLE001
+
         def is_halted(_name: str) -> bool:  # type: ignore[misc]
             return False
 
@@ -686,8 +679,7 @@ def list_active_strategies() -> list[dict[str, Any]]:
                             "name": name,
                             "domain": str(row.get("domain") or ""),
                             "armed": not is_halted(name),
-                            "day_pnl_usd": float(row.get("realized_7d_cents", 0) or 0)
-                            / 100.0,
+                            "day_pnl_usd": float(row.get("realized_7d_cents", 0) or 0) / 100.0,
                             "open_positions": int(row.get("n_filled", 0) or 0),
                         }
                     )

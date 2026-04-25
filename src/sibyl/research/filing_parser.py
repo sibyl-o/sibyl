@@ -288,23 +288,16 @@ def parse_form4(xml_text: str | bytes) -> Form4Filing:
 
     owner_name = _find_text(root, "reportingOwner", "reportingOwnerId", "rptOwnerName")
     owner_cik = _find_text(root, "reportingOwner", "reportingOwnerId", "rptOwnerCik").lstrip("0")
-    is_director = (
-        _find_text(root, "reportingOwner", "reportingOwnerRelationship", "isDirector").lower()
-        in ("1", "true")
-    )
-    is_officer = (
-        _find_text(root, "reportingOwner", "reportingOwnerRelationship", "isOfficer").lower()
-        in ("1", "true")
-    )
-    officer_title = _find_text(
-        root, "reportingOwner", "reportingOwnerRelationship", "officerTitle"
-    )
-    is_ten_pct = (
-        _find_text(
-            root, "reportingOwner", "reportingOwnerRelationship", "isTenPercentOwner"
-        ).lower()
-        in ("1", "true")
-    )
+    is_director = _find_text(
+        root, "reportingOwner", "reportingOwnerRelationship", "isDirector"
+    ).lower() in ("1", "true")
+    is_officer = _find_text(
+        root, "reportingOwner", "reportingOwnerRelationship", "isOfficer"
+    ).lower() in ("1", "true")
+    officer_title = _find_text(root, "reportingOwner", "reportingOwnerRelationship", "officerTitle")
+    is_ten_pct = _find_text(
+        root, "reportingOwner", "reportingOwnerRelationship", "isTenPercentOwner"
+    ).lower() in ("1", "true")
 
     transactions: list[Form4Transaction] = []
     for is_deriv, container_tag, txn_tag in (
@@ -415,23 +408,22 @@ _SHARES_RE = re.compile(
 )
 
 
-def parse_schedule_13(
-    text_or_html: str | bytes, form_type: str = "SC 13D"
-) -> Schedule13Filing:
+def parse_schedule_13(text_or_html: str | bytes, form_type: str = "SC 13D") -> Schedule13Filing:
     """Extract a summary of a 13D / 13G filing.
 
     13D/G filings are HTML/plaintext tables, not XML.  We pull the
     reporter name, percent of class, aggregate shares owned, and the
     Item 4 ("Purpose of Transaction") narrative.
     """
-    text = html_to_text(text_or_html) if not isinstance(text_or_html, str) or "<" in (
-        text_or_html[:500] if isinstance(text_or_html, str) else ""
-    ) else text_or_html
+    text = (
+        html_to_text(text_or_html)
+        if not isinstance(text_or_html, str)
+        or "<" in (text_or_html[:500] if isinstance(text_or_html, str) else "")
+        else text_or_html
+    )
 
     # Subject company — "Name of Issuer" or bold header.
-    subject_match = re.search(
-        r"name\s+of\s+issuer[^:\n]*[:\n]\s*([^\n]+)", text, re.IGNORECASE
-    )
+    subject_match = re.search(r"name\s+of\s+issuer[^:\n]*[:\n]\s*([^\n]+)", text, re.IGNORECASE)
     subject = subject_match.group(1).strip() if subject_match else ""
 
     # Reporter — "Name of Reporting Person"
@@ -495,13 +487,15 @@ class LateFilingNotice:
     reason: str
 
 
-def parse_late_filing(
-    text_or_html: str | bytes, form_type: str = "NT 10-K"
-) -> LateFilingNotice:
-    text = html_to_text(text_or_html) if (
-        isinstance(text_or_html, bytes)
-        or (isinstance(text_or_html, str) and "<" in text_or_html[:500])
-    ) else text_or_html
+def parse_late_filing(text_or_html: str | bytes, form_type: str = "NT 10-K") -> LateFilingNotice:
+    text = (
+        html_to_text(text_or_html)
+        if (
+            isinstance(text_or_html, bytes)
+            or (isinstance(text_or_html, str) and "<" in text_or_html[:500])
+        )
+        else text_or_html
+    )
     # Look for Part III / Part IV narrative explaining the delay.
     reason = ""
     reason_match = re.search(
@@ -530,8 +524,11 @@ def parse_filing(form_type: str, body: str | bytes) -> Any:
         return parse_10k_sections(body)
     if ft == "4" or ft.startswith("FORM 4"):
         return parse_form4(body)
-    if ft.startswith("SC 13D") or ft.startswith("SC 13G") or ft.startswith("13D") or ft.startswith(
-        "13G"
+    if (
+        ft.startswith("SC 13D")
+        or ft.startswith("SC 13G")
+        or ft.startswith("13D")
+        or ft.startswith("13G")
     ):
         return parse_schedule_13(body, form_type=form_type)
     if ft.startswith("NT "):

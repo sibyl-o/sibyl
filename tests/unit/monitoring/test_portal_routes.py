@@ -363,16 +363,12 @@ class TestAdminRequired:
         return c
 
     def test_analyst_blocked_from_halt(self, analyst_client):
-        r = analyst_client.post(
-            "/api/portal/halt-strategy", json={"strategy": "x"}
-        )
+        r = analyst_client.post("/api/portal/halt-strategy", json={"strategy": "x"})
         assert r.status_code == 403
 
     def test_admin_can_halt(self, analyst_client):
         analyst_client.headers["X-API-Key"] = "ad-key"
-        r = analyst_client.post(
-            "/api/portal/halt-strategy", json={"strategy": "x"}
-        )
+        r = analyst_client.post("/api/portal/halt-strategy", json={"strategy": "x"})
         assert r.status_code == 200
 
     def test_analyst_can_read_audit(self, analyst_client):

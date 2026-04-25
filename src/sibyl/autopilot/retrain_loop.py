@@ -114,6 +114,7 @@ def _log_mlflow(
     except Exception:  # noqa: BLE001 — tracking is never load-bearing
         logger.debug("MLflow hook failed for %s; continuing", outcome.domain, exc_info=True)
 
+
 logger = logging.getLogger(__name__)
 
 

@@ -17,7 +17,6 @@ from sibyl.research.queue import (
     _default_worker_id,
 )
 
-
 # ---------- helpers ---------------------------------------------------
 
 

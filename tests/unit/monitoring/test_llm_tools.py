@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -34,9 +34,7 @@ class TestPromQLWhitelist:
         assert llm_tools_module._whitelist_promql("sibyl_drawdown_pct") is None
 
     def test_allows_node_metric(self, llm_tools_module):
-        assert (
-            llm_tools_module._whitelist_promql('node_load1{instance="x"}') is None
-        )
+        assert llm_tools_module._whitelist_promql('node_load1{instance="x"}') is None
 
     def test_allows_aggregations_over_sibyl(self, llm_tools_module):
         expr = "sum by (strategy) (rate(sibyl_realized_pnl_usd_total[5m]))"
@@ -86,7 +84,9 @@ class _FakeResp:
             import httpx
 
             raise httpx.HTTPStatusError(
-                "boom", request=None, response=None  # type: ignore[arg-type]
+                "boom",
+                request=None,
+                response=None,  # type: ignore[arg-type]
             )
 
     def json(self) -> dict:
@@ -177,7 +177,9 @@ class TestPromQuery:
 
         def fake_get(url, params, timeout):
             seen["url"] = url
-            return _FakeResp(200, {"status": "success", "data": {"resultType": "vector", "result": []}})
+            return _FakeResp(
+                200, {"status": "success", "data": {"resultType": "vector", "result": []}}
+            )
 
         with patch("httpx.get", side_effect=fake_get):
             llm_tools_module.prom_query("sibyl_drawdown_pct")
@@ -262,9 +264,7 @@ class TestAuditTrailWindow:
             ],
         )
         # Window covers only the middle row.
-        out = llm_tools_module.audit_trail_window(
-            "2026-04-24T00:00:00Z", "2026-04-24T23:59:59Z"
-        )
+        out = llm_tools_module.audit_trail_window("2026-04-24T00:00:00Z", "2026-04-24T23:59:59Z")
         assert len(out) == 1
         assert out[0]["event_type"] == "order_fill"
 
@@ -292,21 +292,15 @@ class TestAuditTrailWindow:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w", encoding="utf-8") as fh:
             fh.write("not json\n")
-            fh.write(
-                json.dumps({"event_type": "x", "ts": "2026-04-25T05:00:00.000000Z"}) + "\n"
-            )
+            fh.write(json.dumps({"event_type": "x", "ts": "2026-04-25T05:00:00.000000Z"}) + "\n")
             fh.write("\n")
-        out = llm_tools_module.audit_trail_window(
-            "2026-04-25T00:00:00Z", "2026-04-25T23:59:59Z"
-        )
+        out = llm_tools_module.audit_trail_window("2026-04-25T00:00:00Z", "2026-04-25T23:59:59Z")
         assert len(out) == 1
 
     def test_invalid_window_returns_empty(self, llm_tools_module):
         # end before start
         assert (
-            llm_tools_module.audit_trail_window(
-                "2026-04-25T10:00:00Z", "2026-04-25T09:00:00Z"
-            )
+            llm_tools_module.audit_trail_window("2026-04-25T10:00:00Z", "2026-04-25T09:00:00Z")
             == []
         )
 

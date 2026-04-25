@@ -91,9 +91,7 @@ class TestParseShowOutput:
 
     def test_parses_failed_but_not_in_loop(self) -> None:
         """failed != activating; should NOT count as a restart loop."""
-        state = mod.parse_show_output(
-            SAMPLE_SHOW_OUTPUT_FAILED_BUT_NOT_LOOPING, "sibyl-x.service"
-        )
+        state = mod.parse_show_output(SAMPLE_SHOW_OUTPUT_FAILED_BUT_NOT_LOOPING, "sibyl-x.service")
         assert state.active_state == "failed"
         assert state.is_restart_loop(threshold=5) is False
 

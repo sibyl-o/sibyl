@@ -279,8 +279,18 @@ class TestSections:
         _write_jsonl(
             tmp_path / "research" / "alerts" / f"{date}.jsonl",
             [
-                {"ticker": "TSLA", "form_type": "10-Q", "anomaly_score": 30, "llm": {"summary": "low"}},
-                {"ticker": "AAPL", "form_type": "8-K", "anomaly_score": 90, "llm": {"summary": "high"}},
+                {
+                    "ticker": "TSLA",
+                    "form_type": "10-Q",
+                    "anomaly_score": 30,
+                    "llm": {"summary": "low"},
+                },
+                {
+                    "ticker": "AAPL",
+                    "form_type": "8-K",
+                    "anomaly_score": 90,
+                    "llm": {"summary": "high"},
+                },
             ],
         )
         lines = brief_mod.section_sec_alerts(tmp_path, date)
@@ -373,8 +383,18 @@ class TestSections:
         (tmp_path / "tournament" / "leaderboard_latest.json").write_text(
             json.dumps(
                 {
-                    "loser": {"name": "loser", "domain": "x", "realized_30d_cents": 100, "sharpe_30d": 0.1},
-                    "winner": {"name": "winner", "domain": "x", "realized_30d_cents": 5000, "sharpe_30d": 2.5},
+                    "loser": {
+                        "name": "loser",
+                        "domain": "x",
+                        "realized_30d_cents": 100,
+                        "sharpe_30d": 0.1,
+                    },
+                    "winner": {
+                        "name": "winner",
+                        "domain": "x",
+                        "realized_30d_cents": 5000,
+                        "sharpe_30d": 2.5,
+                    },
                 }
             )
         )
@@ -408,7 +428,7 @@ class TestBuildBrief:
         assert "Sources: 12 jobs aggregated" in markdown
         # Spot-check content from synthetic data.
         assert "AAPL" in markdown  # SEC
-        assert "F-1" in markdown   # fill / debate
+        assert "F-1" in markdown  # fill / debate
         assert "OOM-killer" in markdown  # log anomaly
         assert "Kill switch" in markdown  # headline (audit kill_switch)
         assert "Equities v7" in markdown  # PM letter excerpt

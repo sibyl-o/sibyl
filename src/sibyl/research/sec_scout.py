@@ -199,9 +199,7 @@ def score_filing(
         for it in items:
             if it.item in weights:
                 score = max(score, weights[it.item])
-        summary["high_priority"] = [
-            it.item for it in items if it.item in HIGH_PRIORITY_8K_ITEMS
-        ]
+        summary["high_priority"] = [it.item for it in items if it.item in HIGH_PRIORITY_8K_ITEMS]
 
     elif ft == "4" and isinstance(parsed, Form4Filing):
         summary["owner"] = parsed.reporting_owner_name
@@ -430,9 +428,7 @@ class SECScout:
             filing.cik, filing.accession, filing.primary_document
         )
         if resp.status_code != 200:
-            logger.warning(
-                "filing fetch for %s returned %d", filing.accession, resp.status_code
-            )
+            logger.warning("filing fetch for %s returned %d", filing.accession, resp.status_code)
             return b""
         cache.write_bytes(resp.content)
         return resp.content
@@ -475,9 +471,7 @@ class SECScout:
         try:
             body = await self.fetch_and_cache_body(filing)
         except Exception as exc:  # noqa: BLE001
-            return ScoutResult(
-                filing=filing, anomaly_score=0, alert_fired=False, error=str(exc)
-            )
+            return ScoutResult(filing=filing, anomaly_score=0, alert_fired=False, error=str(exc))
         if not body:
             return ScoutResult(
                 filing=filing,
@@ -511,9 +505,7 @@ class SECScout:
                 extraction = {"error": str(exc)}
 
         alert_fired = False
-        if score >= self.watchlist.anomaly_threshold or self._is_watched_ticker(
-            filing.ticker
-        ):
+        if score >= self.watchlist.anomaly_threshold or self._is_watched_ticker(filing.ticker):
             alert_fired = await self._alert(filing, score, summary, extraction)
 
         return ScoutResult(
@@ -541,9 +533,7 @@ class SECScout:
         self._llm = get_llm_client()
         return self._llm
 
-    async def llm_extract(
-        self, filing: FilingRef, parsed: Any, body: bytes
-    ) -> dict[str, Any]:
+    async def llm_extract(self, filing: FilingRef, parsed: Any, body: bytes) -> dict[str, Any]:
         """Call the LLM backend and return a parsed JSON extraction.
 
         Cached on disk by ``(accession, prompt_hash)`` so re-runs
@@ -682,9 +672,7 @@ def _build_body_excerpt(form_type: str, parsed: Any, body: bytes) -> str:
         for it in parsed[:4]:
             if not isinstance(it, EightKItem):
                 continue
-            chunks.append(
-                f"[Item {it.item}] {it.title}\n{it.body[:1500]}"
-            )
+            chunks.append(f"[Item {it.item}] {it.title}\n{it.body[:1500]}")
         if chunks:
             return "\n\n".join(chunks)
     if ft == "4" and isinstance(parsed, Form4Filing):

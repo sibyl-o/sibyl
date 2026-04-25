@@ -1421,7 +1421,9 @@ def queue_complete(
 def queue_fail(
     ticket_id: int = typer.Argument(help="Ticket ID to mark failed"),
     error_message: str = typer.Option(..., "--error", help="Error message"),
-    retry: bool = typer.Option(False, "--retry", help="Requeue with retry_count+1 instead of terminal failure"),
+    retry: bool = typer.Option(
+        False, "--retry", help="Requeue with retry_count+1 instead of terminal failure"
+    ),
 ) -> None:
     """Mark a ticket failed (or requeue with retry counter)."""
     from sibyl.cli.research_cli import queue_fail_impl
@@ -1472,9 +1474,7 @@ def research_promote(
         help="Target status (shadow_production | production | deprecated)",
     ),
     force: bool = typer.Option(False, "--force", help="Bypass tournament gates 2-4 (admin)"),
-    skip_streak: bool = typer.Option(
-        False, "--skip-streak", help="Bypass Gate 3 (streak) only"
-    ),
+    skip_streak: bool = typer.Option(False, "--skip-streak", help="Bypass Gate 3 (streak) only"),
 ) -> None:
     """Promote a tournament challenger after the 4-gate check.
 

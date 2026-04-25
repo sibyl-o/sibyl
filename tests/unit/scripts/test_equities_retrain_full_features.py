@@ -67,9 +67,7 @@ def test_build_lite_feature_command(tmp_path, retrain_module):
 
 def test_build_rejects_bad_feature_set(tmp_path, retrain_module):
     with pytest.raises(ValueError, match="feature_set"):
-        retrain_module.build_train_command(
-            output_dir=tmp_path, horizon=252, feature_set="xxl"
-        )
+        retrain_module.build_train_command(output_dir=tmp_path, horizon=252, feature_set="xxl")
 
 
 # ----------------------------------------------------------- dry-run path
@@ -113,8 +111,7 @@ def test_diff_feature_importance_added_and_dropped(tmp_path, retrain_module):
     )
     (cand / "feature_importance.json").write_text(
         json.dumps(
-            {f"f_shared_{i}": 11 - i for i in range(10)}
-            | {f"f_new_{i}": 8 - i for i in range(5)}
+            {f"f_shared_{i}": 11 - i for i in range(10)} | {f"f_new_{i}": 8 - i for i in range(5)}
         )
     )
 

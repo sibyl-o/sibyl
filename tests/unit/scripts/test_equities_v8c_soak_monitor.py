@@ -232,9 +232,7 @@ def test_check_early_stop_trips_after_two_bad_weeks(tmp_path, soak_module):
         rows.append(((base + timedelta(days=i)).date().isoformat(), 0.02))
     _seed_soak_parquet(parquet, soak_module, variant="equities_v8c_shadow", ic_values=rows)
 
-    tripped, reason = soak_module.check_early_stop(
-        parquet, variant="equities_v8c_shadow"
-    )
+    tripped, reason = soak_module.check_early_stop(parquet, variant="equities_v8c_shadow")
     assert tripped is True
     assert "below" in reason.lower() or "0.08" in reason
 

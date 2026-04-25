@@ -67,6 +67,7 @@ DASHBOARD_ALLOWLIST = frozenset({"live", "risk", "domain", "infra"})
 # pattern in docs/research/grafana_slack_ops_design.md §4c.
 REC_ACTION_RE = re.compile(r"^rec_(approve|reject)$")
 
+
 # Where the audit trail JSONL lives — same convention as recommendations.py.
 def _audit_trail_path() -> Path:
     """Resolve ``data/audit_trail.jsonl`` robustly relative to the repo root.
@@ -741,9 +742,7 @@ async def async_main() -> None:
     try:
         from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
     except ImportError as exc:
-        raise RuntimeError(
-            "slack_bolt is not installed. pip install 'sibyl[ops]'."
-        ) from exc
+        raise RuntimeError("slack_bolt is not installed. pip install 'sibyl[ops]'.") from exc
 
     bolt = build_app()
     handler = AsyncSocketModeHandler(bolt, os.environ["SLACK_APP_TOKEN"])

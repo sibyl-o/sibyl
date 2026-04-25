@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 from pathlib import Path
 
 import pytest
@@ -12,14 +11,12 @@ from sibyl.research.tournament import (
     MAX_ACTIVE_CHALLENGERS,
     ChallengerSpec,
     EquityTournament,
-    LeaderboardEntry,
     RoundResult,
     TournamentState,
     aggregate_rounds,
     compute_round_ic,
     deflated_sharpe_ratio,
 )
-
 
 # ---- ChallengerSpec validation ---------------------------------------
 
@@ -97,7 +94,9 @@ class TestComputeRoundIc:
 
 class TestAggregateRounds:
     def _round(self, ic: float | None, name: str = "ch1", at: str = "2026-01-01") -> RoundResult:
-        return RoundResult(challenger_name=name, round_at=at, ic=ic, n_observations=400, n_tickers=400)
+        return RoundResult(
+            challenger_name=name, round_at=at, ic=ic, n_observations=400, n_tickers=400
+        )
 
     def test_all_none_when_fewer_than_2_valid(self) -> None:
         mean, std, ir = aggregate_rounds([self._round(None), self._round(0.1)])
@@ -129,7 +128,17 @@ class TestTournamentState:
         path = tmp_path / "tournament.json"
         state = TournamentState(
             challengers={"ch1": {"name": "ch1", "parent_model_id": "equities_v7"}},
-            rounds=[{"challenger_name": "ch1", "round_at": "2026-01-01", "ic": 0.15, "n_observations": 400, "n_tickers": 400, "cohort_label": "", "notes": ""}],
+            rounds=[
+                {
+                    "challenger_name": "ch1",
+                    "round_at": "2026-01-01",
+                    "ic": 0.15,
+                    "n_observations": 400,
+                    "n_tickers": 400,
+                    "cohort_label": "",
+                    "notes": "",
+                }
+            ],
         )
         state.save(path)
         loaded = TournamentState.load(path)
@@ -186,14 +195,26 @@ class TestRegisterChallenger:
 
 class TestRoundRecording:
     def test_record_for_unknown_challenger_raises(self, tourney: EquityTournament) -> None:
-        r = RoundResult(challenger_name="ghost", round_at="2026-01-01", ic=0.1, n_observations=100, n_tickers=100)
+        r = RoundResult(
+            challenger_name="ghost",
+            round_at="2026-01-01",
+            ic=0.1,
+            n_observations=100,
+            n_tickers=100,
+        )
         with pytest.raises(KeyError, match="unknown challenger"):
             tourney.record_round(r)
 
     def test_record_persists(self, tourney: EquityTournament) -> None:
         tourney.register_challenger(ChallengerSpec(name="ch1"))
         tourney.record_round(
-            RoundResult(challenger_name="ch1", round_at="2026-01-01", ic=0.15, n_observations=400, n_tickers=400)
+            RoundResult(
+                challenger_name="ch1",
+                round_at="2026-01-01",
+                ic=0.15,
+                n_observations=400,
+                n_tickers=400,
+            )
         )
         # Reload from disk to verify persistence
         fresh = EquityTournament(state_path=tourney.state_path)
@@ -207,7 +228,7 @@ class TestLeaderboard:
             tourney.record_round(
                 RoundResult(
                     challenger_name=name,
-                    round_at=f"2026-01-{i+1:02d}",
+                    round_at=f"2026-01-{i + 1:02d}",
                     ic=ic,
                     n_observations=400,
                     n_tickers=400,
@@ -222,9 +243,7 @@ class TestLeaderboard:
         names = [e.challenger_name for e in board]
         assert names == ["high", "mid", "low"]
 
-    def test_promotion_eligibility_requires_ic_above_baseline(
-        self, tmp_path: Path
-    ) -> None:
+    def test_promotion_eligibility_requires_ic_above_baseline(self, tmp_path: Path) -> None:
         t = EquityTournament(
             state_path=tmp_path / "s.json",
             baseline_ic=0.10,
@@ -238,7 +257,7 @@ class TestLeaderboard:
             t.record_round(
                 RoundResult(
                     challenger_name="winner",
-                    round_at=f"2026-01-{i+1:02d}",
+                    round_at=f"2026-01-{i + 1:02d}",
                     ic=0.15,
                     n_observations=400,
                     n_tickers=400,
@@ -259,15 +278,33 @@ class TestLeaderboard:
         t.register_challenger(ChallengerSpec(name="leader"))
         # Round 1: leads
         t.record_round(
-            RoundResult(challenger_name="leader", round_at="2026-01-01", ic=0.20, n_observations=400, n_tickers=400)
+            RoundResult(
+                challenger_name="leader",
+                round_at="2026-01-01",
+                ic=0.20,
+                n_observations=400,
+                n_tickers=400,
+            )
         )
         # Round 2: drops below baseline+delta — breaks streak
         t.record_round(
-            RoundResult(challenger_name="leader", round_at="2026-01-02", ic=0.05, n_observations=400, n_tickers=400)
+            RoundResult(
+                challenger_name="leader",
+                round_at="2026-01-02",
+                ic=0.05,
+                n_observations=400,
+                n_tickers=400,
+            )
         )
         # Round 3: leads again
         t.record_round(
-            RoundResult(challenger_name="leader", round_at="2026-01-03", ic=0.20, n_observations=400, n_tickers=400)
+            RoundResult(
+                challenger_name="leader",
+                round_at="2026-01-03",
+                ic=0.20,
+                n_observations=400,
+                n_tickers=400,
+            )
         )
         board = t.compute_leaderboard()
         # Most-recent-streak from round 3 backward = 1 (round 2 broke it)
@@ -309,8 +346,9 @@ class TestScoreRoundForChallenger:
         fwd_prices: dict[str, float],
     ):
         """Build mocks for ValueScorer + EquityDataStore + EquityUniverse."""
-        import pandas as pd
         from unittest.mock import MagicMock, patch
+
+        import pandas as pd
 
         # Mock universe
         mock_universe = MagicMock()
@@ -339,7 +377,9 @@ class TestScoreRoundForChallenger:
         return (
             patch("sibyl.domains.equities.backtest.ValueScorer", return_value=mock_scorer),
             patch("sibyl.domains.equities.data.store.EquityDataStore", return_value=mock_store),
-            patch("sibyl.domains.equities.data.universe.EquityUniverse", return_value=mock_universe),
+            patch(
+                "sibyl.domains.equities.data.universe.EquityUniverse", return_value=mock_universe
+            ),
         )
 
     def test_perfect_correlation_returns_ic_close_to_one(self) -> None:

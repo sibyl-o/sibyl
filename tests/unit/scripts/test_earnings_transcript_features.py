@@ -178,9 +178,7 @@ class TestNormalizeFeatures:
 
 
 class TestRunEarningsFeatures:
-    def test_no_credentials_writes_placeholder(
-        self, features_mod, tmp_path: Path
-    ) -> None:
+    def test_no_credentials_writes_placeholder(self, features_mod, tmp_path: Path) -> None:
         fetcher = _FakeFetcher({}, has_creds=False)
         paths = features_mod.run_earnings_features(
             output_dir=tmp_path,
@@ -195,9 +193,7 @@ class TestRunEarningsFeatures:
         assert payload["status"] == "empty"
         assert payload["reason"] == "no_api_keys"
 
-    def test_no_transcripts_writes_placeholder(
-        self, features_mod, tmp_path: Path
-    ) -> None:
+    def test_no_transcripts_writes_placeholder(self, features_mod, tmp_path: Path) -> None:
         fetcher = _FakeFetcher({"AAPL": [], "MSFT": []}, has_creds=True)
         paths = features_mod.run_earnings_features(
             output_dir=tmp_path,
@@ -210,9 +206,7 @@ class TestRunEarningsFeatures:
         assert payload["status"] == "empty"
         assert payload["reason"] == "no_transcripts_in_window"
 
-    def test_extracts_features_from_transcript(
-        self, features_mod, tmp_path: Path
-    ) -> None:
+    def test_extracts_features_from_transcript(self, features_mod, tmp_path: Path) -> None:
         tr = _make_transcript(features_mod, ticker="AAPL", date="2026-04-22")
         fetcher = _FakeFetcher({"AAPL": [tr]}, has_creds=True)
         client = _FakeClient(
@@ -245,9 +239,7 @@ class TestRunEarningsFeatures:
         # LLM was called exactly once.
         assert len(client.messages.calls) == 1
 
-    def test_metadata_only_transcript_writes_stub(
-        self, features_mod, tmp_path: Path
-    ) -> None:
+    def test_metadata_only_transcript_writes_stub(self, features_mod, tmp_path: Path) -> None:
         """Empty-text transcripts should still emit a record with default features."""
         tr = _make_transcript(features_mod, ticker="MSFT", date="2026-04-21", text="")
         fetcher = _FakeFetcher({"MSFT": [tr]}, has_creds=True)
@@ -266,9 +258,7 @@ class TestRunEarningsFeatures:
         # No LLM call for metadata-only.
         assert len(client.messages.calls) == 0
 
-    def test_invalid_llm_response_normalizes(
-        self, features_mod, tmp_path: Path
-    ) -> None:
+    def test_invalid_llm_response_normalizes(self, features_mod, tmp_path: Path) -> None:
         tr = _make_transcript(features_mod, ticker="NVDA", date="2026-04-20")
         fetcher = _FakeFetcher({"NVDA": [tr]}, has_creds=True)
         # Garbage JSON — run_batch parses returns parsed=None.
@@ -288,9 +278,7 @@ class TestRunEarningsFeatures:
         assert payload["features"]["tone_shift"] == "neutral"
         assert payload["features"]["key_risk_factors"] == []
 
-    def test_unknown_enum_value_normalized(
-        self, features_mod, tmp_path: Path
-    ) -> None:
+    def test_unknown_enum_value_normalized(self, features_mod, tmp_path: Path) -> None:
         tr = _make_transcript(features_mod, ticker="AMZN", date="2026-04-19")
         fetcher = _FakeFetcher({"AMZN": [tr]}, has_creds=True)
         client = _FakeClient(
@@ -317,8 +305,14 @@ class TestRunEarningsFeatures:
     def test_multiple_tickers(self, features_mod, tmp_path: Path) -> None:
         trs = {
             "AAPL": [_make_transcript(features_mod, ticker="AAPL", date="2026-04-22")],
-            "MSFT": [_make_transcript(features_mod, ticker="MSFT", date="2026-04-23",
-                                      text="Strong cloud demand drove the quarter.")],
+            "MSFT": [
+                _make_transcript(
+                    features_mod,
+                    ticker="MSFT",
+                    date="2026-04-23",
+                    text="Strong cloud demand drove the quarter.",
+                )
+            ],
         }
         fetcher = _FakeFetcher(trs, has_creds=True)
         client = _FakeClient(
@@ -344,8 +338,7 @@ class TestRunEarningsFeatures:
 
     def test_truncates_long_text(self, features_mod, tmp_path: Path) -> None:
         long_text = "x" * 50_000 + " RAISED outlook ENDING."
-        tr = _make_transcript(features_mod, ticker="AAPL",
-                              date="2026-04-22", text=long_text)
+        tr = _make_transcript(features_mod, ticker="AAPL", date="2026-04-22", text=long_text)
         fetcher = _FakeFetcher({"AAPL": [tr]}, has_creds=True)
         client = _FakeClient(
             json.dumps(

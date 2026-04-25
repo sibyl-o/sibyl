@@ -19,9 +19,7 @@ _SCRIPT = _ROOT / "scripts" / "directional_converter_stress.py"
 
 
 def _load_script_module():
-    spec = importlib.util.spec_from_file_location(
-        "directional_converter_stress", _SCRIPT
-    )
+    spec = importlib.util.spec_from_file_location("directional_converter_stress", _SCRIPT)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules["directional_converter_stress"] = mod

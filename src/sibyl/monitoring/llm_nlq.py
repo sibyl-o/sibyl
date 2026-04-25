@@ -398,7 +398,13 @@ async def answer(
                 # Otherwise dispatch each tool and append results.
                 # First, append the assistant turn carrying the tool calls
                 # so Ollama can correlate the responses.
-                messages.append({"role": "assistant", "content": content or "", "tool_calls": message.get("tool_calls")})
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": content or "",
+                        "tool_calls": message.get("tool_calls"),
+                    }
+                )
 
                 for call in tool_calls:
                     name = call["name"]

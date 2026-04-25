@@ -130,12 +130,20 @@ class TestHoverCardEndpoint:
 
     def test_model_handles_dict_registry_format(self, client, project_root):
         path = project_root / "models" / "registry.json"
-        path.write_text(json.dumps({
-            "models": [
-                {"model_id": "crypto_v16b", "status": "production", "domain": "crypto",
-                 "metrics": {"rank_ic": 0.2}}
-            ]
-        }))
+        path.write_text(
+            json.dumps(
+                {
+                    "models": [
+                        {
+                            "model_id": "crypto_v16b",
+                            "status": "production",
+                            "domain": "crypto",
+                            "metrics": {"rank_ic": 0.2},
+                        }
+                    ]
+                }
+            )
+        )
         r = client.get("/api/portal/hover-card?type=model&id=crypto_v16b")
         assert r.status_code == 200
         d = r.json()
@@ -330,8 +338,7 @@ class TestHoverCardDispatcher:
     def test_returns_dict_for_known_model(self, project_root):
         _seed_models(
             project_root,
-            [{"model_id": "demo_v1", "status": "experimental",
-              "metrics": {"rank_ic": 0.05}}],
+            [{"model_id": "demo_v1", "status": "experimental", "metrics": {"rank_ic": 0.05}}],
         )
         from sibyl.monitoring.portal_routes import _build_hover_card
 

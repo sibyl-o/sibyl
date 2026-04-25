@@ -6,7 +6,7 @@ import importlib.util
 import json
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +56,7 @@ class _FakeClient:
 
 
 def test_build_digest_aggregates_paper_state(pm_letter_mod, tmp_path) -> None:
-    now = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
     paper = tmp_path / "paper"
     paper.mkdir()
     reports = tmp_path / "reports"
@@ -77,9 +77,7 @@ def test_build_digest_aggregates_paper_state(pm_letter_mod, tmp_path) -> None:
         )
     )
 
-    digest = pm_letter_mod.build_digest(
-        paper_dir=paper, reports_dir=reports, now=now, days=7
-    )
+    digest = pm_letter_mod.build_digest(paper_dir=paper, reports_dir=reports, now=now, days=7)
     assert "mlb" in digest["pnl_by_domain"]
     assert digest["pnl_by_domain"]["mlb"]["realized_pnl_cents"] == 5_500
     assert digest["pnl_by_domain"]["mlb"]["weekly_equity_change_cents"] == 5_500
@@ -92,7 +90,7 @@ def test_run_weekly_letter_empty_writes_stub(pm_letter_mod, tmp_path) -> None:
     reports.mkdir()
     out_dir = tmp_path / "out"
     client = _FakeClient(response="should not be called")
-    now = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
 
     out = pm_letter_mod.run_weekly_letter(
         paper_dir=paper,
@@ -110,7 +108,7 @@ def test_run_weekly_letter_empty_writes_stub(pm_letter_mod, tmp_path) -> None:
 
 
 def test_run_weekly_letter_full_digest(pm_letter_mod, tmp_path) -> None:
-    now = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
     paper = tmp_path / "paper"
     paper.mkdir()
     reports = tmp_path / "reports"
@@ -146,7 +144,12 @@ def test_run_weekly_letter_full_digest(pm_letter_mod, tmp_path) -> None:
     # Log review alert
     (reports / f"log_review_{date_tag}.jsonl").write_text(
         json.dumps(
-            {"service": "sibyl-x", "anomaly_score": 85, "summary": "boom", "action_recommended": "page"}
+            {
+                "service": "sibyl-x",
+                "anomaly_score": 85,
+                "summary": "boom",
+                "action_recommended": "page",
+            }
         )
     )
 
@@ -169,7 +172,7 @@ def test_run_weekly_letter_full_digest(pm_letter_mod, tmp_path) -> None:
 
 
 def test_run_weekly_letter_empty_llm_response_still_writes(pm_letter_mod, tmp_path) -> None:
-    now = datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 4, 26, 12, 0, tzinfo=UTC)
     paper = tmp_path / "paper"
     paper.mkdir()
     reports = tmp_path / "reports"

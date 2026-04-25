@@ -202,10 +202,7 @@ def _read_page_fragment(name: str) -> str:
         return f"<div class='page-error'>unknown page '{name}'</div>"
     path = PAGES_DIR / fname
     if not path.is_file():
-        return (
-            f"<div class='page-error'>page fragment missing: {fname} "
-            f"(expected at {path})</div>"
-        )
+        return f"<div class='page-error'>page fragment missing: {fname} (expected at {path})</div>"
     try:
         return path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -376,12 +373,8 @@ def list_workspaces(project_root: Path) -> list[dict[str, Any]]:
                     {
                         "name": r["name"],
                         "state": r["state"],
-                        "created_at": r["created_at"].isoformat()
-                        if r.get("created_at")
-                        else None,
-                        "updated_at": r["updated_at"].isoformat()
-                        if r.get("updated_at")
-                        else None,
+                        "created_at": r["created_at"].isoformat() if r.get("created_at") else None,
+                        "updated_at": r["updated_at"].isoformat() if r.get("updated_at") else None,
                     }
                 )
             return out
@@ -399,8 +392,7 @@ def get_workspace(project_root: Path, name: str) -> dict[str, Any] | None:
     if db is not None:
         try:
             row = db.fetch_one_dict(
-                "SELECT name, state, created_at, updated_at "
-                "FROM portal_workspaces WHERE name = %s",
+                "SELECT name, state, created_at, updated_at FROM portal_workspaces WHERE name = %s",
                 (name,),
             )
             if row is None:
@@ -408,12 +400,8 @@ def get_workspace(project_root: Path, name: str) -> dict[str, Any] | None:
             return {
                 "name": row["name"],
                 "state": row["state"],
-                "created_at": row["created_at"].isoformat()
-                if row.get("created_at")
-                else None,
-                "updated_at": row["updated_at"].isoformat()
-                if row.get("updated_at")
-                else None,
+                "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
+                "updated_at": row["updated_at"].isoformat() if row.get("updated_at") else None,
             }
         except Exception as exc:  # noqa: BLE001
             logger.warning("portal_routes: workspace get pg failed: %s", exc)
@@ -466,9 +454,7 @@ def delete_workspace(project_root: Path, name: str) -> bool:
     db = _try_pg()
     if db is not None:
         try:
-            existed = db.fetch_one(
-                "SELECT 1 FROM portal_workspaces WHERE name = %s", (name,)
-            )
+            existed = db.fetch_one("SELECT 1 FROM portal_workspaces WHERE name = %s", (name,))
             db.execute("DELETE FROM portal_workspaces WHERE name = %s", (name,))
             return existed is not None
         except Exception as exc:  # noqa: BLE001
@@ -548,9 +534,7 @@ def _widget_render_histogram() -> Any | None:
     existing = None
     try:
         # prometheus_client >= 0.17 exposes _names_to_collectors (private).
-        existing = getattr(REGISTRY, "_names_to_collectors", {}).get(
-            "sibyl_widget_render_seconds"
-        )
+        existing = getattr(REGISTRY, "_names_to_collectors", {}).get("sibyl_widget_render_seconds")
     except Exception:  # noqa: BLE001
         existing = None
     if existing is not None:
@@ -583,9 +567,7 @@ def _detached_widget_shell(widget_id: str) -> str:
     bootstraps a single named widget. The widget's own JS subscribes
     to live updates over the existing /ws/live and /api/* endpoints.
     """
-    safe_id = "".join(
-        c for c in widget_id if c.isalnum() or c in ("-", "_", ".")
-    )[:64]
+    safe_id = "".join(c for c in widget_id if c.isalnum() or c in ("-", "_", "."))[:64]
     if not safe_id:
         safe_id = "unknown"
     return (
@@ -595,16 +577,16 @@ def _detached_widget_shell(widget_id: str) -> str:
         '<meta name="viewport" content="width=640, initial-scale=1" />\n'
         f"<title>Sibyl · {safe_id} [detached]</title>\n"
         '<link rel="stylesheet" href="/static/css/portal.css" />\n'
-        "</head><body class=\"portal-detached\">\n"
+        '</head><body class="portal-detached">\n'
         f'<div class="detached-shell" data-widget-id="{safe_id}">\n'
         '  <div class="detached-bar">\n'
         f'    <span class="detached-title">{safe_id}</span>\n'
         '    <span class="detached-tag">[detached]</span>\n'
-        '  </div>\n'
+        "  </div>\n"
         f'  <div class="detached-body" id="detached-mount" data-widget-id="{safe_id}">\n'
         '    <div class="page-section">Loading widget…</div>\n'
-        '  </div>\n'
-        '</div>\n'
+        "  </div>\n"
+        "</div>\n"
         '<script src="/static/js/widgets/stat-card.js"></script>\n'
         '<script src="/static/js/widgets/table.js"></script>\n'
         '<script src="/static/js/widgets/embed.js"></script>\n'
@@ -1096,11 +1078,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 widget_id=wid,
                 render_ms=ms,
                 ts=ts if isinstance(ts, str) else None,
-                extra={
-                    k: v
-                    for k, v in obs.items()
-                    if k in ("p50_render_ms", "samples", "page")
-                },
+                extra={k: v for k, v in obs.items() if k in ("p50_render_ms", "samples", "page")},
             )
             accepted += 1
         return {"ok": True, "accepted": accepted, "received": len(observations)}
@@ -1249,7 +1227,11 @@ def _hover_strategy(strategy: str, project_root: Path) -> dict[str, Any] | None:
     sparkline: list[float] = []
     try:
         recs = sorted(
-            (r for r in q.current_state().values() if r.strategy == strategy and r.status == "filled"),
+            (
+                r
+                for r in q.current_state().values()
+                if r.strategy == strategy and r.status == "filled"
+            ),
             key=lambda r: getattr(r, "filled_at", "") or r.created_at,
         )
         cum = 0.0
@@ -1410,9 +1392,7 @@ def register_ws_routes(app) -> None:  # type: ignore[no-untyped-def]
 
         if auth_enabled():
             api_key = (
-                websocket.headers.get("x-api-key")
-                or websocket.query_params.get("api_key")
-                or ""
+                websocket.headers.get("x-api-key") or websocket.query_params.get("api_key") or ""
             )
             role = resolve_role(api_key)
             if role is None or role < Role.ANALYST:

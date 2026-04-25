@@ -52,13 +52,13 @@ query-parameter alias and every request returns 422.
 import logging
 import os
 from collections.abc import AsyncIterator
-from typing import Any, Optional
+from typing import Any
 
 import httpx
-from fastapi import APIRouter, Depends, Request, WebSocket
+from fastapi import APIRouter, Request, WebSocket
 from fastapi.responses import StreamingResponse
 
-from sibyl.monitoring.auth import Role, require_role
+from sibyl.monitoring.auth import Role
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +121,7 @@ async def _err_body(body: bytes) -> AsyncIterator[bytes]:
 
 
 def GrafanaProxyRouter(  # noqa: N802 - factory returning APIRouter, capitalised by convention
-    upstream_url: Optional[str] = None,
+    upstream_url: str | None = None,
     *,
     timeout_s: float = 30.0,
 ) -> APIRouter:
@@ -261,9 +261,7 @@ def GrafanaProxyRouter(  # noqa: N802 - factory returning APIRouter, capitalised
 
         if auth_enabled():
             api_key = (
-                websocket.headers.get("x-api-key")
-                or websocket.query_params.get("api_key")
-                or ""
+                websocket.headers.get("x-api-key") or websocket.query_params.get("api_key") or ""
             )
             role = resolve_role(api_key)
             if role is None or role < Role.ANALYST:

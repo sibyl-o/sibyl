@@ -225,12 +225,13 @@ def run_batch(
             text = ""
         parsed = _extract_json(text)
         coerced = _coerce_to_schema(parsed, schema)
-        results.append(
-            BatchResult(item=item, raw=text, parsed=coerced, elapsed_s=elapsed)
-        )
+        results.append(BatchResult(item=item, raw=text, parsed=coerced, elapsed_s=elapsed))
         logger.info(
             "batch item %d/%d done in %.1fs (parsed=%s)",
-            idx, total, elapsed, coerced is not None,
+            idx,
+            total,
+            elapsed,
+            coerced is not None,
         )
 
     return results

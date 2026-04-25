@@ -269,11 +269,11 @@ def test_parse_json_loose_plain():
 
 
 def test_parse_json_loose_fenced():
-    assert _parse_json_loose("```json\n{\"a\": 2}\n```") == {"a": 2}
+    assert _parse_json_loose('```json\n{"a": 2}\n```') == {"a": 2}
 
 
 def test_parse_json_loose_prose_then_json():
-    out = _parse_json_loose("Sure, here you go: {\"a\": 3, \"b\": \"hi\"}")
+    out = _parse_json_loose('Sure, here you go: {"a": 3, "b": "hi"}')
     assert out["a"] == 3
 
 
@@ -322,9 +322,7 @@ class _StubEdgarClient:
     async def get_submissions(self, cik: str) -> dict[str, Any]:
         return self._submissions.get(str(cik).zfill(10), {})
 
-    async def get_filing_document(
-        self, cik: str, accession: str, filename: str
-    ) -> EdgarResponse:
+    async def get_filing_document(self, cik: str, accession: str, filename: str) -> EdgarResponse:
         body = self._docs.get(accession, b"")
         return EdgarResponse(
             url=f"stub://{accession}/{filename}",
@@ -482,9 +480,7 @@ def test_list_new_filings_filters_by_form(tmp_path):
 
     from datetime import UTC, datetime, timedelta
 
-    filings = asyncio.run(
-        scout.list_new_filings(since=datetime.now(UTC) - timedelta(days=5))
-    )
+    filings = asyncio.run(scout.list_new_filings(since=datetime.now(UTC) - timedelta(days=5)))
     forms = sorted(f.form_type for f in filings)
     # 13F-HR is NOT in watchlist form_types.
     assert "13F-HR" not in forms

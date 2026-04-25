@@ -156,9 +156,7 @@ def _embed_one(
                 )
                 time.sleep(sleep_s)
 
-    raise RuntimeError(
-        f"Failed to embed text via Ollama after {max_retries} attempts: {last_err}"
-    )
+    raise RuntimeError(f"Failed to embed text via Ollama after {max_retries} attempts: {last_err}")
 
 
 class RAGIndex:
@@ -378,9 +376,7 @@ class RAGIndex:
             payload = pickle.load(fh)
         idx = cls(model=payload.get("model", DEFAULT_EMBED_MODEL))
         embeddings = payload.get("embeddings")
-        idx._embeddings = (
-            None if embeddings is None else np.asarray(embeddings, dtype=np.float32)
-        )
+        idx._embeddings = None if embeddings is None else np.asarray(embeddings, dtype=np.float32)
         for d in payload.get("docs", []):
             doc = Document(**d)
             idx._id_index[doc.id] = len(idx._docs)

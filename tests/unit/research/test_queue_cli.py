@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from typer.testing import CliRunner
@@ -51,9 +51,13 @@ class TestEnqueueCommand:
             result = runner.invoke(
                 app,
                 [
-                    "research", "queue", "enqueue",
-                    "AUDIT", '{"path": "src/sibyl/risk/"}',
-                    "--priority", "7",
+                    "research",
+                    "queue",
+                    "enqueue",
+                    "AUDIT",
+                    '{"path": "src/sibyl/risk/"}',
+                    "--priority",
+                    "7",
                 ],
             )
         assert result.exit_code == 0, result.output
@@ -91,9 +95,7 @@ class TestClaimCommand:
     def test_claim_returns_json_on_stdout(self, runner: CliRunner) -> None:
         with patch("sibyl.research.queue.ResearchQueue") as mock_q:
             mock_q.return_value.claim_next.return_value = _stub_ticket()
-            result = runner.invoke(
-                app, ["research", "queue", "claim", "--kind", "AUDIT"]
-            )
+            result = runner.invoke(app, ["research", "queue", "claim", "--kind", "AUDIT"])
         assert result.exit_code == 0, result.output
         # First non-status line should be parseable JSON
         json_line = next(
@@ -106,9 +108,7 @@ class TestClaimCommand:
     def test_claim_empty_exits_99(self, runner: CliRunner) -> None:
         with patch("sibyl.research.queue.ResearchQueue") as mock_q:
             mock_q.return_value.claim_next.return_value = None
-            result = runner.invoke(
-                app, ["research", "queue", "claim", "--kind", "AUDIT"]
-            )
+            result = runner.invoke(app, ["research", "queue", "claim", "--kind", "AUDIT"])
         assert result.exit_code == 99
         # JSON output mode emits an "empty" sentinel
         json_line = next(
@@ -119,9 +119,7 @@ class TestClaimCommand:
         assert json.loads(json_line)["empty"] is True
 
     def test_claim_invalid_kind_exits_2(self, runner: CliRunner) -> None:
-        result = runner.invoke(
-            app, ["research", "queue", "claim", "--kind", "BOGUS"]
-        )
+        result = runner.invoke(app, ["research", "queue", "claim", "--kind", "BOGUS"])
         assert result.exit_code == 2
 
     def test_claim_no_kind_uses_all(self, runner: CliRunner) -> None:
@@ -144,9 +142,14 @@ class TestCompleteCommand:
             result = runner.invoke(
                 app,
                 [
-                    "research", "queue", "complete", "7",
-                    "--outcome", '{"status": "PASS"}',
-                    "--evidence", "data/research/7.json",
+                    "research",
+                    "queue",
+                    "complete",
+                    "7",
+                    "--outcome",
+                    '{"status": "PASS"}',
+                    "--evidence",
+                    "data/research/7.json",
                 ],
             )
         assert result.exit_code == 0, result.output
@@ -158,8 +161,12 @@ class TestCompleteCommand:
         result = runner.invoke(
             app,
             [
-                "research", "queue", "complete", "7",
-                "--outcome", "not-json",
+                "research",
+                "queue",
+                "complete",
+                "7",
+                "--outcome",
+                "not-json",
             ],
         )
         assert result.exit_code == 2

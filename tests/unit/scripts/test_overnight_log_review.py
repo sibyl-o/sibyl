@@ -77,10 +77,7 @@ def test_chunk_by_service_splits_units(log_review_mod) -> None:
 
 def test_chunk_by_service_truncates_to_tail(log_review_mod) -> None:
     # Build 30k chars of lines for one unit.
-    lines = [
-        f"2026-04-24T05:00:{i:02d}+00:00 gmk sibyl-alpha[1]: {'x' * 200}"
-        for i in range(200)
-    ]
+    lines = [f"2026-04-24T05:00:{i:02d}+00:00 gmk sibyl-alpha[1]: {'x' * 200}" for i in range(200)]
     raw = "\n".join(lines)
     chunks = log_review_mod._chunk_by_service(raw, max_chars=5_000)
     assert len(chunks["sibyl-alpha"]) <= 5_000
@@ -139,7 +136,9 @@ def test_run_log_review_no_alerts_skips_webhook(log_review_mod, tmp_path) -> Non
         "sibyl-beta": '{"service": "sibyl-beta", "anomaly_score": 20, "summary": "fine", "action_recommended": "none"}',
     }
     webhook_calls: list[dict] = []
-    with patch.object(log_review_mod, "_post_webhook", lambda u, p: webhook_calls.append({"u": u, "p": p}) or True):
+    with patch.object(
+        log_review_mod, "_post_webhook", lambda u, p: webhook_calls.append({"u": u, "p": p}) or True
+    ):
         log_review_mod.run_log_review(
             since="24 hours ago",
             output_dir=tmp_path,
@@ -157,7 +156,11 @@ def test_run_log_review_non_sibyl_lines_filtered(log_review_mod, tmp_path) -> No
         since="24 hours ago",
         output_dir=tmp_path,
         journalctl_impl=lambda *a, **kw: mixed,
-        client=_FakeClient({"sibyl-": '{"service": "x", "anomaly_score": 0, "summary": "s", "action_recommended": "n"}'}),
+        client=_FakeClient(
+            {
+                "sibyl-": '{"service": "x", "anomaly_score": 0, "summary": "s", "action_recommended": "n"}'
+            }
+        ),
     )
     rows = [json.loads(line) for line in out.read_text().splitlines() if line]
     services = {r["service"] for r in rows}

@@ -180,8 +180,7 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
         # -- Regime -----------------------------------------------------------
         "regime_state": Gauge(
             "sibyl_regime_state",
-            "Regime label per domain encoded as int "
-            "(0=unknown, 1=low_vol, 2=high_vol, 3=crisis).",
+            "Regime label per domain encoded as int (0=unknown, 1=low_vol, 2=high_vol, 3=crisis).",
             labelnames=("domain",),
             registry=registry,
         ),
@@ -194,8 +193,7 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
         ),
         "recommendation_queue_depth": Gauge(
             "sibyl_recommendation_queue_depth",
-            "Pending recommendation count per strategy "
-            "(from data/recommendations/pending.jsonl).",
+            "Pending recommendation count per strategy (from data/recommendations/pending.jsonl).",
             labelnames=("strategy",),
             registry=registry,
         ),
@@ -349,9 +347,7 @@ def _collect_heartbeat_ages(metrics: dict[str, Any], project_root: Path) -> None
             path = project_root / "data" / filename
             if not path.is_file():
                 continue
-            metrics["heartbeat_age_seconds"].labels(domain=domain).set(
-                now - path.stat().st_mtime
-            )
+            metrics["heartbeat_age_seconds"].labels(domain=domain).set(now - path.stat().st_mtime)
         except OSError as exc:
             logger.warning("metrics: heartbeat stat failed for domain=%s: %s", domain, exc)
 
@@ -373,9 +369,7 @@ def _collect_open_positions(metrics: dict[str, Any], reader: Any) -> None:
                 positions = state.get("positions") or {}
                 if isinstance(positions, dict):
                     total += sum(
-                        1
-                        for p in positions.values()
-                        if isinstance(p, dict) and p.get("quantity")
+                        1 for p in positions.values() if isinstance(p, dict) and p.get("quantity")
                     )
         except (TypeError, ValueError) as exc:
             logger.warning("metrics: open_positions accumulate failed: %s", exc)
@@ -621,9 +615,9 @@ def _collect_slippage(metrics: dict[str, Any], project_root: Path) -> None:
                 if val is None:
                     continue
                 try:
-                    metrics["slippage_bps"].labels(
-                        strategy=str(name), decomp=bucket
-                    ).set(float(val))
+                    metrics["slippage_bps"].labels(strategy=str(name), decomp=bucket).set(
+                        float(val)
+                    )
                 except (TypeError, ValueError):
                     continue
 

@@ -11,7 +11,7 @@ import json
 import sys
 import urllib.parse
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -143,7 +143,12 @@ class TestAnswerLoop:
             }
         }
         # 3 tool-emitting iterations + 1 forced-text iteration on the cap pass.
-        scripted = [loop_response, loop_response, loop_response, {"message": {"content": "Forced final text."}}]
+        scripted = [
+            loop_response,
+            loop_response,
+            loop_response,
+            {"message": {"content": "Forced final text."}},
+        ]
         client = _FakeClient(scripted)
         with patch("httpx.AsyncClient", return_value=client):
             with patch(
@@ -190,7 +195,7 @@ class TestAnswerLoop:
 
     @pytest.mark.asyncio
     async def test_grafana_link_generation(self, llm_nlq):
-        expr = 'sum(rate(sibyl_realized_pnl_usd_total[5m]))'
+        expr = "sum(rate(sibyl_realized_pnl_usd_total[5m]))"
         scripted = [
             {
                 "message": {
@@ -296,9 +301,7 @@ class TestAnswerLoop:
 class TestExtractToolCalls:
     def test_extracts_tool_calls(self, llm_nlq):
         message = {
-            "tool_calls": [
-                {"function": {"name": "rag_search", "arguments": {"query": "x"}}}
-            ]
+            "tool_calls": [{"function": {"name": "rag_search", "arguments": {"query": "x"}}}]
         }
         out = llm_nlq._extract_tool_calls(message)
         assert out == [{"name": "rag_search", "arguments": {"query": "x"}}]
@@ -306,9 +309,7 @@ class TestExtractToolCalls:
     def test_handles_string_arguments(self, llm_nlq):
         # Some Ollama versions return arguments as a JSON string.
         message = {
-            "tool_calls": [
-                {"function": {"name": "rag_search", "arguments": '{"query": "y"}'}}
-            ]
+            "tool_calls": [{"function": {"name": "rag_search", "arguments": '{"query": "y"}'}}]
         }
         out = llm_nlq._extract_tool_calls(message)
         assert out == [{"name": "rag_search", "arguments": {"query": "y"}}]

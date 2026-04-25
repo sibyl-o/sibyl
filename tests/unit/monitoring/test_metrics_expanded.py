@@ -21,7 +21,6 @@ import pytest
 
 from sibyl.monitoring import metrics as metrics_mod
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -196,9 +195,7 @@ class TestSlippage:
                 }
             }
         }
-        (project_root / "data" / "transaction_cost_2026-04-24.json").write_text(
-            json.dumps(payload)
-        )
+        (project_root / "data" / "transaction_cost_2026-04-24.json").write_text(json.dumps(payload))
         body = _render(stub_reader, project_root)
         assert (
             'sibyl_slippage_bps{decomp="adverse_selection",strategy="momo_v3"}' in body
@@ -210,7 +207,7 @@ class TestSlippage:
 
     def test_no_file_no_metric(self, stub_reader, project_root: Path):
         body = _render(stub_reader, project_root)
-        assert 'sibyl_slippage_bps{' not in body
+        assert "sibyl_slippage_bps{" not in body
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +231,7 @@ class TestCalibrationPSI:
 
     def test_no_files_no_samples(self, stub_reader, project_root: Path):
         body = _render(stub_reader, project_root)
-        assert 'sibyl_model_calibration_psi{model=' not in body
+        assert "sibyl_model_calibration_psi{model=" not in body
 
 
 # ---------------------------------------------------------------------------
@@ -260,7 +257,7 @@ class TestRegimeState:
 
     def test_missing_file_no_crash(self, stub_reader, project_root: Path):
         body = _render(stub_reader, project_root)
-        assert 'sibyl_regime_state{domain=' not in body
+        assert "sibyl_regime_state{domain=" not in body
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +289,7 @@ class TestRecommendationQueue:
 
     def test_no_file_no_samples(self, stub_reader, project_root: Path):
         body = _render(stub_reader, project_root)
-        assert 'sibyl_recommendation_queue_depth{strategy=' not in body
+        assert "sibyl_recommendation_queue_depth{strategy=" not in body
 
 
 # ---------------------------------------------------------------------------
@@ -324,7 +321,7 @@ class TestAuditEvents:
 
     def test_no_file_no_samples(self, stub_reader, project_root: Path):
         body = _render(stub_reader, project_root)
-        assert 'sibyl_audit_trail_event_total{' not in body
+        assert "sibyl_audit_trail_event_total{" not in body
 
 
 # ---------------------------------------------------------------------------
@@ -400,7 +397,7 @@ class TestSortino:
 class TestTimerStatus:
     def test_no_config_no_metric(self, stub_reader, project_root: Path):
         body = _render(stub_reader, project_root)
-        assert 'sibyl_timer_last_run_status{unit=' not in body
+        assert "sibyl_timer_last_run_status{unit=" not in body
 
     def test_systemctl_failure_silent(self, stub_reader, project_root: Path, monkeypatch):
         # Configure a unit; force the systemctl call to raise.
@@ -413,7 +410,7 @@ class TestTimerStatus:
         monkeypatch.setattr(metrics_mod.subprocess, "run", _boom)
         body = _render(stub_reader, project_root)
         # No sample emitted, no exception.
-        assert 'sibyl_timer_last_run_status{unit=' not in body
+        assert "sibyl_timer_last_run_status{unit=" not in body
 
     def test_zero_exit_recorded_as_ok(self, stub_reader, project_root: Path, monkeypatch):
         cfg = project_root / "data" / "monitored_units.json"

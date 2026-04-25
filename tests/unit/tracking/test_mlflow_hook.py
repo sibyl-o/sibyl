@@ -146,9 +146,7 @@ def test_log_walkforward_run_missing_mlflow(monkeypatch, tracking_uri: str) -> N
     assert run_id == ""
 
 
-def test_log_walkforward_run_swallows_internal_errors(
-    monkeypatch, tracking_uri: str
-) -> None:
+def test_log_walkforward_run_swallows_internal_errors(monkeypatch, tracking_uri: str) -> None:
     """Any exception inside the hook returns '' instead of raising."""
     import sibyl.tracking.mlflow_hook as hook
 

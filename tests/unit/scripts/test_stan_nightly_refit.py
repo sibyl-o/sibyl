@@ -8,9 +8,10 @@ from pathlib import Path
 
 import pytest
 
-
 SCRIPT_PATH = Path(__file__).resolve().parents[3] / "scripts" / "stan_nightly_refit.py"
-FIXTURE_STAN = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "stan" / "tiny_normal.stan"
+FIXTURE_STAN = (
+    Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "stan" / "tiny_normal.stan"
+)
 
 
 def _load_module():
@@ -57,7 +58,6 @@ def test_recompile_cache_check(tmp_path: Path) -> None:
     binary = tmp_path / "model"
     binary.write_text("")
     import os
-    import time
 
     # Force the binary mtime ahead of the source.
     new_mtime = stan.stat().st_mtime + 100
@@ -83,7 +83,6 @@ def test_run_nightly_with_tiny_fixture(tmp_path: Path) -> None:
     mod = _load_module()
 
     # Add a one-off data builder for the fixture model.
-    import numpy as np
 
     def _tiny_data(rng):
         return {"N": 50, "y": rng.normal(0.0, 1.0, size=50).tolist()}

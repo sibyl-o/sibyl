@@ -82,9 +82,7 @@ class TestDigestRenderer:
         assert "src/sibyl/risk/foo.py:42" in md
         assert "1 auto-PR(s)" in md
 
-    def test_with_leaderboard_file(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_with_leaderboard_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         from sibyl.research.digest_renderer import render_digest
 
         leaderboard_dir = tmp_path / "data" / "research"
@@ -139,7 +137,7 @@ def _setup_tournament(tmp_path: Path, name: str, ics: list[float]) -> EquityTour
         t.record_round(
             RoundResult(
                 challenger_name=name,
-                round_at=f"2026-01-{i+1:02d}",
+                round_at=f"2026-01-{i + 1:02d}",
                 ic=ic,
                 n_observations=400,
                 n_tickers=400,
@@ -161,9 +159,7 @@ class TestPromoteCommand:
         assert "Gate 1 FAIL" in result.output
 
     def test_invalid_target_status_exits_2(self, runner: CliRunner) -> None:
-        result = runner.invoke(
-            app, ["research", "promote", "anything", "--to", "bogus_status"]
-        )
+        result = runner.invoke(app, ["research", "promote", "anything", "--to", "bogus_status"])
         assert result.exit_code == 2
         assert "invalid target status" in result.output
 
@@ -175,8 +171,12 @@ class TestPromoteCommand:
             result = runner.invoke(
                 app,
                 [
-                    "research", "promote", "any-model",
-                    "--to", "shadow_production", "--force",
+                    "research",
+                    "promote",
+                    "any-model",
+                    "--to",
+                    "shadow_production",
+                    "--force",
                 ],
             )
         assert result.exit_code == 0, result.output
@@ -185,13 +185,12 @@ class TestPromoteCommand:
             "any-model", to_status="shadow_production"
         )
 
-    def test_promote_succeeds_when_all_gates_pass(
-        self, runner: CliRunner, tmp_path: Path
-    ) -> None:
+    def test_promote_succeeds_when_all_gates_pass(self, runner: CliRunner, tmp_path: Path) -> None:
         t = _setup_tournament(tmp_path, "winner", [0.20, 0.21, 0.19])
         mock_entry = MagicMock(status="experimental")
-        with patch("sibyl.models.registry.ModelRegistry") as mock_reg, patch(
-            "sibyl.research.tournament.EquityTournament", return_value=t
+        with (
+            patch("sibyl.models.registry.ModelRegistry") as mock_reg,
+            patch("sibyl.research.tournament.EquityTournament", return_value=t),
         ):
             mock_reg.return_value._entries = {"winner": mock_entry}
             mock_reg.return_value.get = MagicMock(return_value=mock_entry)
@@ -211,16 +210,20 @@ class TestPromoteCommand:
         # Tournament has a different challenger; the promoted model_id isn't in board
         t = _setup_tournament(tmp_path, "other-model", [0.20, 0.21])
         mock_entry = MagicMock(status="experimental")
-        with patch("sibyl.models.registry.ModelRegistry") as mock_reg, patch(
-            "sibyl.research.tournament.EquityTournament", return_value=t
+        with (
+            patch("sibyl.models.registry.ModelRegistry") as mock_reg,
+            patch("sibyl.research.tournament.EquityTournament", return_value=t),
         ):
             mock_reg.return_value._entries = {"unknown-challenger": mock_entry}
             mock_reg.return_value.get = MagicMock(return_value=mock_entry)
             result = runner.invoke(
                 app,
                 [
-                    "research", "promote", "unknown-challenger",
-                    "--to", "shadow_production",
+                    "research",
+                    "promote",
+                    "unknown-challenger",
+                    "--to",
+                    "shadow_production",
                 ],
             )
         assert result.exit_code == 4

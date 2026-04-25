@@ -23,8 +23,7 @@ import json
 import logging
 import math
 import statistics
-from collections.abc import Iterable
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -133,9 +132,7 @@ def deflated_sharpe_ratio(
     return 0.5 * math.erfc(-z / math.sqrt(2.0))
 
 
-def compute_round_ic(
-    predictions: list[float], realized: list[float]
-) -> tuple[float | None, int]:
+def compute_round_ic(predictions: list[float], realized: list[float]) -> tuple[float | None, int]:
     """Spearman rank IC + observation count for a single round."""
     if len(predictions) != len(realized):
         raise ValueError(
@@ -260,11 +257,7 @@ class EquityTournament:
         for raw in self.state.challengers.values():
             if active_only and not raw.get("active", True):
                 continue
-            spec_kwargs = {
-                k: raw[k]
-                for k in raw
-                if k in ChallengerSpec.__dataclass_fields__
-            }
+            spec_kwargs = {k: raw[k] for k in raw if k in ChallengerSpec.__dataclass_fields__}
             out.append(ChallengerSpec(**spec_kwargs))
         return out
 
@@ -273,8 +266,7 @@ class EquityTournament:
     def record_round(self, result: RoundResult) -> None:
         if result.challenger_name not in self.state.challengers:
             raise KeyError(
-                f"unknown challenger {result.challenger_name!r}; "
-                f"call register_challenger() first"
+                f"unknown challenger {result.challenger_name!r}; call register_challenger() first"
             )
         self.state.rounds.append(asdict(result))
         self.state.save(self.state_path)
@@ -329,7 +321,7 @@ class EquityTournament:
                 )
             )
         entries.sort(
-            key=lambda e: (e.mean_ic if e.mean_ic is not None else float("-inf")),
+            key=lambda e: e.mean_ic if e.mean_ic is not None else float("-inf"),
             reverse=True,
         )
         return entries
@@ -364,9 +356,8 @@ class EquityTournament:
                 default=None,
             )
             # Lead iff IC > baseline + delta AND > all other challengers
-            if (
-                this_r.ic > self.baseline_ic + self.promotion_ic_delta
-                and (best_other is None or this_r.ic > best_other)
+            if this_r.ic > self.baseline_ic + self.promotion_ic_delta and (
+                best_other is None or this_r.ic > best_other
             ):
                 streak += 1
             else:

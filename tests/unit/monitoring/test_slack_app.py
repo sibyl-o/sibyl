@@ -105,9 +105,7 @@ class TestRenderStatus:
         blocks = slack_app_module.render_status_blocks({})
         actions = next(b for b in blocks if b["type"] == "actions")
         assert any("Open Live Ops" in e["text"]["text"] for e in actions["elements"])
-        assert any(
-            e.get("url", "").endswith("/d/sibyl-live") for e in actions["elements"]
-        )
+        assert any(e.get("url", "").endswith("/d/sibyl-live") for e in actions["elements"])
 
     @pytest.mark.asyncio()
     async def test_status_fetches_three_endpoints(self, slack_app_module):
@@ -195,9 +193,7 @@ class TestHaltResume:
         assert result["ok"] is True
         halt_file = isolated_data_dir / "kill_switches" / "momo_v3.halted"
         assert not halt_file.exists()
-        audit_lines = (
-            (isolated_data_dir / "audit_trail.jsonl").read_text().splitlines()
-        )
+        audit_lines = (isolated_data_dir / "audit_trail.jsonl").read_text().splitlines()
         # Last line should be the resume audit row.
         last = json.loads(audit_lines[-1])
         assert last["action"] == "resume"
@@ -244,9 +240,7 @@ class TestResolveRecommendation:
         assert rec is not None
         assert rec.status == "approved"
         # Audit
-        audit = (
-            (isolated_data_dir / "audit_trail.jsonl").read_text().splitlines()
-        )
+        audit = (isolated_data_dir / "audit_trail.jsonl").read_text().splitlines()
         entry = json.loads(audit[-1])
         assert entry["action"] == "approve"
         assert entry["target"] == rec_id
@@ -261,15 +255,11 @@ class TestResolveRecommendation:
         assert rec.status == "rejected"
 
     def test_unknown_rec_id(self, slack_app_module, isolated_data_dir):
-        result = slack_app_module.resolve_recommendation(
-            "rec-nonexistent", "approve", actor="U0OP"
-        )
+        result = slack_app_module.resolve_recommendation("rec-nonexistent", "approve", actor="U0OP")
         assert result["ok"] is False
 
     def test_unknown_decision(self, slack_app_module, isolated_data_dir):
-        result = slack_app_module.resolve_recommendation(
-            "rec-anything", "yolo", actor="U0OP"
-        )
+        result = slack_app_module.resolve_recommendation("rec-anything", "yolo", actor="U0OP")
         assert result["ok"] is False
 
 

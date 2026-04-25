@@ -146,42 +146,35 @@ class TestWalletPct:
 class TestFilterSignificant:
     def test_filters_below_thresholds(self, narrator_mod) -> None:
         # 10k shares * $0.10 = $1k, well below $1M and 5%.
-        small = _make_signal(leader_size=10_000, leader_price_cents=10,
-                             leader_confidence=0.01)
+        small = _make_signal(leader_size=10_000, leader_price_cents=10, leader_confidence=0.01)
         out = narrator_mod.filter_significant({"signals": [small]})
         assert out == []
 
     def test_keeps_high_usd(self, narrator_mod) -> None:
-        big = _make_signal(leader_size=2_000_000, leader_price_cents=60,
-                           leader_confidence=0.01)
+        big = _make_signal(leader_size=2_000_000, leader_price_cents=60, leader_confidence=0.01)
         out = narrator_mod.filter_significant({"signals": [big]})
         assert len(out) == 1
         assert out[0]["_usd_value"] == pytest.approx(1_200_000.0)
 
     def test_keeps_high_pct(self, narrator_mod) -> None:
         # Small dollar amount but >5% of wallet.
-        sig = _make_signal(leader_size=1_000, leader_price_cents=10,
-                           leader_confidence=0.10)
+        sig = _make_signal(leader_size=1_000, leader_price_cents=10, leader_confidence=0.10)
         out = narrator_mod.filter_significant({"signals": [sig]})
         assert len(out) == 1
         assert out[0]["_wallet_pct"] == 0.10
 
     def test_top_n_truncation(self, narrator_mod) -> None:
         sigs = [
-            _make_signal(leader_size=1_500_000, leader_price_cents=70,
-                         leader_name=f"W{i}")
+            _make_signal(leader_size=1_500_000, leader_price_cents=70, leader_name=f"W{i}")
             for i in range(15)
         ]
         out = narrator_mod.filter_significant({"signals": sigs}, top_n=5)
         assert len(out) == 5
 
     def test_sorts_by_usd_desc(self, narrator_mod) -> None:
-        a = _make_signal(leader_size=1_500_000, leader_price_cents=50,
-                         leader_name="A")
-        b = _make_signal(leader_size=3_000_000, leader_price_cents=80,
-                         leader_name="B")
-        c = _make_signal(leader_size=2_000_000, leader_price_cents=60,
-                         leader_name="C")
+        a = _make_signal(leader_size=1_500_000, leader_price_cents=50, leader_name="A")
+        b = _make_signal(leader_size=3_000_000, leader_price_cents=80, leader_name="B")
+        c = _make_signal(leader_size=2_000_000, leader_price_cents=60, leader_name="C")
         out = narrator_mod.filter_significant({"signals": [a, b, c]})
         names = [s["leader_name"] for s in out]
         assert names == ["B", "C", "A"]
@@ -268,11 +261,8 @@ class TestRunWhaleNarrator:
         assert records[0]["status"] == "empty"
         assert "No significant movements" in md.read_text()
 
-    def test_below_threshold_writes_placeholder(
-        self, narrator_mod, tmp_path: Path
-    ) -> None:
-        small = _make_signal(leader_size=1_000, leader_price_cents=10,
-                             leader_confidence=0.001)
+    def test_below_threshold_writes_placeholder(self, narrator_mod, tmp_path: Path) -> None:
+        small = _make_signal(leader_size=1_000, leader_price_cents=10, leader_confidence=0.001)
         jsonl, _ = narrator_mod.run_whale_narrator(
             ipc_path=tmp_path / "x",
             output_dir=tmp_path,
@@ -331,10 +321,7 @@ class TestRunWhaleNarrator:
             for i in range(20)
         ]
         responses = [
-            json.dumps(
-                {"narrative": f"narr {i}", "significance": 50 + i,
-                 "sentiment": "neutral"}
-            )
+            json.dumps({"narrative": f"narr {i}", "significance": 50 + i, "sentiment": "neutral"})
             for i in range(20)
         ]
         client = _FakeClient(responses)
@@ -349,9 +336,7 @@ class TestRunWhaleNarrator:
         assert len(records) == 4
         assert len(client.messages.calls) == 4
 
-    def test_invalid_llm_response_records_parse_error(
-        self, narrator_mod, tmp_path: Path
-    ) -> None:
+    def test_invalid_llm_response_records_parse_error(self, narrator_mod, tmp_path: Path) -> None:
         big = _make_signal(leader_size=2_000_000, leader_price_cents=60)
         client = _FakeClient(["not json"])
         jsonl, _ = narrator_mod.run_whale_narrator(
@@ -368,12 +353,9 @@ class TestRunWhaleNarrator:
         assert rec["significance"] == 0
         assert rec["sentiment"] == "neutral"
 
-    def test_records_sorted_by_significance_desc(
-        self, narrator_mod, tmp_path: Path
-    ) -> None:
+    def test_records_sorted_by_significance_desc(self, narrator_mod, tmp_path: Path) -> None:
         sigs = [
-            _make_signal(leader_size=2_000_000, leader_price_cents=60,
-                         leader_name=f"W{i}")
+            _make_signal(leader_size=2_000_000, leader_price_cents=60, leader_name=f"W{i}")
             for i in range(3)
         ]
         responses = [
@@ -395,9 +377,7 @@ class TestRunWhaleNarrator:
     def test_writes_both_files(self, narrator_mod, tmp_path: Path) -> None:
         big = _make_signal(leader_size=2_000_000, leader_price_cents=60)
         client = _FakeClient(
-            [json.dumps(
-                {"narrative": "x", "significance": 50, "sentiment": "neutral"}
-            )]
+            [json.dumps({"narrative": "x", "significance": 50, "sentiment": "neutral"})]
         )
         jsonl, md = narrator_mod.run_whale_narrator(
             ipc_path=tmp_path / "x",
@@ -417,8 +397,12 @@ class TestRunWhaleNarrator:
 
 class TestBuildContext:
     def test_includes_key_fields(self, narrator_mod) -> None:
-        sig = _make_signal(leader_name="Bob", leader_size=2_000_000,
-                           leader_price_cents=60, market_title="Will Y happen?")
+        sig = _make_signal(
+            leader_name="Bob",
+            leader_size=2_000_000,
+            leader_price_cents=60,
+            market_title="Will Y happen?",
+        )
         sig["_usd_value"] = 1_200_000.0
         sig["_wallet_pct"] = 0.10
         ctx = narrator_mod._build_context(sig)

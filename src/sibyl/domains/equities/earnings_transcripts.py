@@ -190,9 +190,7 @@ class EarningsTranscriptFetcher:
                 parts.append(speeches)
         return "\n".join(parts).strip()
 
-    async def _fmp_recent(
-        self, ticker: str, since_days: int
-    ) -> list[dict[str, Any]]:
+    async def _fmp_recent(self, ticker: str, since_days: int) -> list[dict[str, Any]]:
         """FMP fallback: probe recent quarters via per-quarter endpoint."""
         if not self.fmp_api_key:
             return []
@@ -253,8 +251,7 @@ class EarningsTranscriptFetcher:
         """
         if not self.has_credentials:
             logger.info(
-                "EarningsTranscriptFetcher: no FINNHUB_API_KEY/FMP_API_KEY set; "
-                "skipping %s",
+                "EarningsTranscriptFetcher: no FINNHUB_API_KEY/FMP_API_KEY set; skipping %s",
                 ticker,
             )
             return []

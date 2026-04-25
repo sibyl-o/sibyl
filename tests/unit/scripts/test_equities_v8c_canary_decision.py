@@ -55,7 +55,7 @@ def _synth_soak_parquet(
     rows = []
     base = date(2026, 5, 14)
     for i in range(n_days):
-        day = (base.toordinal() + i)
+        day = base.toordinal() + i
         as_of = date.fromordinal(day).isoformat()
         rows.append(
             {
@@ -223,9 +223,9 @@ def test_run_promote_invokes_autopilot_canary(tmp_path, canary_module):
     rec = json.loads(decisions.read_text().strip().splitlines()[-1])
     assert rec["decision"] == "PROMOTE"
     # autopilot canary was invoked
-    assert any(
-        "autopilot" in c and "canary" in c and "equities" in " ".join(c) for c in calls
-    ), f"expected autopilot canary invocation, got: {calls}"
+    assert any("autopilot" in c and "canary" in c and "equities" in " ".join(c) for c in calls), (
+        f"expected autopilot canary invocation, got: {calls}"
+    )
 
 
 def test_run_reject_does_not_invoke_autopilot(tmp_path, canary_module, monkeypatch):
@@ -261,9 +261,9 @@ def test_run_reject_does_not_invoke_autopilot(tmp_path, canary_module, monkeypat
     # Ensure we did NOT invoke autopilot canary
     assert not any("autopilot" in c for c in calls)
     # Did invoke model deprecate
-    assert any(
-        "model" in c and "deprecate" in c and "equities_v8c" in c for c in calls
-    ), f"expected deprecate invocation, got: {calls}"
+    assert any("model" in c and "deprecate" in c and "equities_v8c" in c for c in calls), (
+        f"expected deprecate invocation, got: {calls}"
+    )
 
 
 def test_run_insufficient_data(tmp_path, canary_module):

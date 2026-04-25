@@ -113,9 +113,7 @@ class TestBuildBlockKitDigest:
         blocks = brief_mod.build_block_kit_digest(brief)
         # All non-Headline section headers should appear in some section block text.
         rendered_text = "\n".join(
-            b.get("text", {}).get("text", "")
-            for b in blocks
-            if b.get("type") == "section"
+            b.get("text", {}).get("text", "") for b in blocks if b.get("type") == "section"
         )
         for header, _ in brief.sections:
             if header == "Headline":
@@ -142,9 +140,7 @@ class TestBuildBlockKitDigest:
         blocks = brief_mod.build_block_kit_digest(brief)
         _validate_blocks(blocks)
         rendered = "\n".join(
-            b.get("text", {}).get("text", "")
-            for b in blocks
-            if b.get("type") == "section"
+            b.get("text", {}).get("text", "") for b in blocks if b.get("type") == "section"
         )
         assert "_no data_" in rendered
 
@@ -163,9 +159,7 @@ class TestBuildBlockKitDigest:
 
         # Truncation marker should be present somewhere in the section blocks.
         rendered = "\n".join(
-            b.get("text", {}).get("text", "")
-            for b in blocks
-            if b.get("type") == "section"
+            b.get("text", {}).get("text", "") for b in blocks if b.get("type") == "section"
         )
         assert "truncated" in rendered
 
@@ -185,11 +179,7 @@ class TestBuildBlockKitDigest:
         blocks = brief_mod.build_block_kit_digest(brief)
         _validate_blocks(blocks)
         # At least one block should advertise itself as a continuation.
-        cont_text = "\n".join(
-            b["text"]["text"]
-            for b in blocks
-            if b.get("type") == "section"
-        )
+        cont_text = "\n".join(b["text"]["text"] for b in blocks if b.get("type") == "section")
         assert "(cont.)" in cont_text
 
 
@@ -237,9 +227,7 @@ class TestLLMHeadline:
             messages = _Messages()
 
         # Fake the import path used inside ``llm_headline``.
-        fake_factory = type(
-            "Mod", (), {"get_llm_client": staticmethod(lambda *a, **k: _Boom())}
-        )()
+        fake_factory = type("Mod", (), {"get_llm_client": staticmethod(lambda *a, **k: _Boom())})()
         # Stub both ``sibyl`` and ``sibyl.llm.factory`` so the import chain
         # inside llm_headline finds our stub.
         sibyl_pkg = sys.modules.get("sibyl") or type("Pkg", (), {})()
@@ -268,9 +256,7 @@ class TestLLMHeadline:
 
             messages = _Messages()
 
-        fake_factory = type(
-            "Mod", (), {"get_llm_client": staticmethod(lambda *a, **k: _OK())}
-        )()
+        fake_factory = type("Mod", (), {"get_llm_client": staticmethod(lambda *a, **k: _OK())})()
         sibyl_pkg = sys.modules.get("sibyl") or type("Pkg", (), {})()
         llm_pkg = type("Pkg", (), {})()
         monkeypatch.setitem(sys.modules, "sibyl", sibyl_pkg)
@@ -339,9 +325,7 @@ class TestPushWebhookSeverity:
         assert ok is False
         assert notifier.calls == []
 
-    def test_push_no_urls_but_channel_set_proceeds(
-        self, brief_mod, monkeypatch
-    ) -> None:
+    def test_push_no_urls_but_channel_set_proceeds(self, brief_mod, monkeypatch) -> None:
         # Phase C: even with no legacy URLs, if the digest channel + bot
         # token are configured, the push should proceed and call notify_sync.
         notifier = _SeverityCapturingNotifier(urls=[])

@@ -85,12 +85,10 @@ def render_digest(window_hours: int = 24) -> str:
         hypos = []
     if hypos:
         accepted = sum(
-            len((t.outcome or {}).get("child_tournament_features", []) or [])
-            for t in hypos
+            len((t.outcome or {}).get("child_tournament_features", []) or []) for t in hypos
         )
         out.append(
-            f"*Hypothesis*: {len(hypos)} paper(s) processed, "
-            f"{accepted} new tournament candidate(s)"
+            f"*Hypothesis*: {len(hypos)} paper(s) processed, {accepted} new tournament candidate(s)"
         )
         for t in hypos[:3]:
             oc = t.outcome or {}
@@ -158,9 +156,7 @@ def render_json(window_hours: int = 24) -> str:
     except Exception as e:
         stats = {"_error": f"{type(e).__name__}: {e}"}
     leaderboard_path = Path("data/research/tournament_leaderboard.json")
-    leaderboard = (
-        json.loads(leaderboard_path.read_text()) if leaderboard_path.exists() else []
-    )
+    leaderboard = json.loads(leaderboard_path.read_text()) if leaderboard_path.exists() else []
     return json.dumps(
         {
             "window_hours": window_hours,

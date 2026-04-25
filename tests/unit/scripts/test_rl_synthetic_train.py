@@ -18,7 +18,6 @@ import sys
 import types
 from pathlib import Path
 
-import numpy as np
 import pytest
 from typer.testing import CliRunner
 
@@ -29,9 +28,7 @@ SCRIPT_PATH = REPO_ROOT / "scripts" / "rl_synthetic_train.py"
 @pytest.fixture(scope="module")
 def synth_module() -> types.ModuleType:
     """Import scripts/rl_synthetic_train.py as a module for direct access."""
-    spec = importlib.util.spec_from_file_location(
-        "rl_synthetic_train", SCRIPT_PATH
-    )
+    spec = importlib.util.spec_from_file_location("rl_synthetic_train", SCRIPT_PATH)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules["rl_synthetic_train"] = mod
@@ -68,9 +65,7 @@ def test_synthetic_snapshots_are_chronological(synth_module) -> None:
 
 def test_synthetic_snapshots_spreads_within_bounds(synth_module) -> None:
     """Top-of-book spreads must fall within the configured uniform range."""
-    cfg = synth_module.SyntheticLOBConfig(
-        n_ticks=200, seed=11, spread_min=0.5, spread_max=2.5
-    )
+    cfg = synth_module.SyntheticLOBConfig(n_ticks=200, seed=11, spread_min=0.5, spread_max=2.5)
     snaps = synth_module.generate_synthetic_snapshots(cfg)
     spreads = [s.asks[0][0] - s.bids[0][0] for s in snaps]
     assert min(spreads) >= 0.4  # tiny float slack
@@ -82,9 +77,7 @@ def test_synthetic_seed_is_deterministic(synth_module) -> None:
     cfg = synth_module.SyntheticLOBConfig(n_ticks=30, seed=123)
     a = synth_module.generate_synthetic_snapshots(cfg)
     b = synth_module.generate_synthetic_snapshots(cfg)
-    assert [round(s.last_trade_price, 6) for s in a] == [
-        round(s.last_trade_price, 6) for s in b
-    ]
+    assert [round(s.last_trade_price, 6) for s in a] == [round(s.last_trade_price, 6) for s in b]
 
 
 def test_hawkes_intensity_is_positive(synth_module) -> None:
@@ -115,12 +108,18 @@ def test_tiny_train_writes_sbdh_weights(synth_module, tmp_path: Path) -> None:
     result = runner.invoke(
         synth_module.app,
         [
-            "--epochs", "1",
-            "--episodes", "2",
-            "--n-ticks", "20",
-            "--output", str(output),
-            "--seed", "0",
-            "--log-level", "WARNING",
+            "--epochs",
+            "1",
+            "--episodes",
+            "2",
+            "--n-ticks",
+            "20",
+            "--output",
+            str(output),
+            "--seed",
+            "0",
+            "--log-level",
+            "WARNING",
         ],
     )
     assert result.exit_code == 0, result.output
@@ -144,12 +143,18 @@ def test_tiny_train_layer_dims_chain(synth_module, tmp_path: Path) -> None:
     result = runner.invoke(
         synth_module.app,
         [
-            "--epochs", "1",
-            "--episodes", "1",
-            "--n-ticks", "10",
-            "--output", str(output),
-            "--seed", "0",
-            "--log-level", "WARNING",
+            "--epochs",
+            "1",
+            "--episodes",
+            "1",
+            "--n-ticks",
+            "10",
+            "--output",
+            str(output),
+            "--seed",
+            "0",
+            "--log-level",
+            "WARNING",
         ],
     )
     assert result.exit_code == 0, result.output
@@ -176,8 +181,8 @@ def test_tiny_train_layer_dims_chain(synth_module, tmp_path: Path) -> None:
 
 def test_synthetic_trainer_subclass_iter_episodes(synth_module) -> None:
     """_SyntheticTrainer.iter_episodes yields the configured episode count."""
-    from sibyl.execution.rl_execution import RLExecutionAgent, RLExecutionConfig
     from sibyl.autopilot.rl_trainer import RLTrainConfig
+    from sibyl.execution.rl_execution import RLExecutionAgent, RLExecutionConfig
 
     train_cfg = RLTrainConfig(
         corpus_dir=Path("/tmp/_doesnt_matter"),

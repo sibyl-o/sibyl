@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 import httpx
 import pytest
@@ -14,7 +13,6 @@ from sibyl.domains.equities.earnings_transcripts import (
     _parse_iso_date,
     _quarter_for_date,
 )
-
 
 # ----------------------------------------------------------------------
 # helpers
@@ -120,9 +118,7 @@ class TestInit:
 
 class TestFetchRecentFinnhub:
     @pytest.mark.asyncio
-    async def test_no_credentials_returns_empty(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_no_credentials_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
         monkeypatch.delenv("FMP_API_KEY", raising=False)
         f = EarningsTranscriptFetcher()
@@ -200,15 +196,11 @@ class TestFetchRecentFinnhub:
                 200,
                 json={
                     "symbol": "MSFT",
-                    "transcripts": [
-                        {"id": "z", "year": 2026, "quarter": 2, "time": date}
-                    ],
+                    "transcripts": [{"id": "z", "year": 2026, "quarter": 2, "time": date}],
                 },
             )
 
-        f = _make_fetcher(
-            finnhub_key="k", handler=httpx.MockTransport(handler)
-        )
+        f = _make_fetcher(finnhub_key="k", handler=httpx.MockTransport(handler))
         out = await f.fetch_recent("MSFT", since_days=30)
         await f.close()
         assert len(out) == 1
@@ -219,9 +211,7 @@ class TestFetchRecentFinnhub:
         def handler(req: httpx.Request) -> httpx.Response:
             return httpx.Response(403, text="forbidden")
 
-        f = _make_fetcher(
-            finnhub_key="k", handler=httpx.MockTransport(handler)
-        )
+        f = _make_fetcher(finnhub_key="k", handler=httpx.MockTransport(handler))
         out = await f.fetch_recent("AAPL")
         await f.close()
         assert out == []
@@ -237,9 +227,7 @@ class TestFetchRecentFinnhub:
                 json=[{"year": 2026, "quarter": 1, "time": date, "title": "X"}],
             )
 
-        f = _make_fetcher(
-            finnhub_key="k", handler=httpx.MockTransport(handler)
-        )
+        f = _make_fetcher(finnhub_key="k", handler=httpx.MockTransport(handler))
         out = await f.fetch_recent("AAPL", since_days=10)
         await f.close()
         assert len(out) == 1
@@ -265,9 +253,7 @@ class TestFetchRecentFinnhub:
                 ],
             )
 
-        f = _make_fetcher(
-            finnhub_key="k", handler=httpx.MockTransport(handler)
-        )
+        f = _make_fetcher(finnhub_key="k", handler=httpx.MockTransport(handler))
         out = await f.fetch_recent("AAPL", since_days=20)
         await f.close()
         assert [t.date for t in out] == [d1, d2, d3]
@@ -342,9 +328,7 @@ class TestFetchRecentFMP:
         def handler(req: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=[{"date": old, "content": "stale"}])
 
-        f = _make_fetcher(
-            fmp_key="fmp", handler=httpx.MockTransport(handler)
-        )
+        f = _make_fetcher(fmp_key="fmp", handler=httpx.MockTransport(handler))
         out = await f.fetch_recent("AAPL", since_days=14)
         await f.close()
         assert out == []
@@ -354,9 +338,7 @@ class TestFetchRecentFMP:
         def handler(req: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=[])
 
-        f = _make_fetcher(
-            fmp_key="fmp", handler=httpx.MockTransport(handler)
-        )
+        f = _make_fetcher(fmp_key="fmp", handler=httpx.MockTransport(handler))
         out = await f.fetch_recent("AAPL", since_days=14)
         await f.close()
         assert out == []

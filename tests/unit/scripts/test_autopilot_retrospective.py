@@ -128,9 +128,7 @@ def test_summarize_audit_groups_by_domain(retro_mod) -> None:
 
 def test_build_digest_shape(retro_mod) -> None:
     digest = retro_mod.build_digest(
-        audit_events=[
-            {"timestamp": "x", "domain": "crypto", "decision": "promoted_to_shadow"}
-        ],
+        audit_events=[{"timestamp": "x", "domain": "crypto", "decision": "promoted_to_shadow"}],
         mlflow_runs={"crypto": [{"run_id": "abc", "metrics": {"ic": 0.12}}]},
         git_lines=["abc1234 fix: thing"],
         days=7,
@@ -291,9 +289,7 @@ def test_run_retrospective_llm_failure_writes_fallback(retro_mod, tmp_path) -> N
     assert "LLM call failed" in body or "ollama unreachable" in body
 
 
-def test_load_mlflow_runs_returns_empty_when_mlflow_missing(
-    retro_mod, monkeypatch
-) -> None:
+def test_load_mlflow_runs_returns_empty_when_mlflow_missing(retro_mod, monkeypatch) -> None:
     """When ``mlflow`` cannot be imported, the loader returns an empty dict."""
     import builtins
 

@@ -15,11 +15,7 @@ from pathlib import Path
 import pytest
 
 DASHBOARDS_DIR = (
-    Path(__file__).resolve().parents[3]
-    / "deploy"
-    / "observability"
-    / "grafana"
-    / "dashboards"
+    Path(__file__).resolve().parents[3] / "deploy" / "observability" / "grafana" / "dashboards"
 )
 
 NEW_DASHBOARDS = [
@@ -64,14 +60,10 @@ def test_panels_have_required_fields(filename: str) -> None:
         assert "datasource" in panel, f"{filename}:{title} missing 'datasource'"
         # gridPos must declare h, w, x, y
         for key in ("h", "w", "x", "y"):
-            assert key in panel["gridPos"], (
-                f"{filename}:{title} gridPos missing '{key}'"
-            )
+            assert key in panel["gridPos"], f"{filename}:{title} gridPos missing '{key}'"
         # at least one target
         assert isinstance(panel["targets"], list)
-        assert len(panel["targets"]) >= 1, (
-            f"{filename}:{title} has empty 'targets'"
-        )
+        assert len(panel["targets"]) >= 1, f"{filename}:{title} has empty 'targets'"
 
 
 @pytest.mark.parametrize("filename", NEW_DASHBOARDS)
@@ -127,12 +119,6 @@ def test_dashboard_inputs(filename: str) -> None:
     with (DASHBOARDS_DIR / filename).open() as fh:
         data = json.load(fh)
     inputs = data.get("__inputs")
-    assert isinstance(inputs, list) and len(inputs) >= 1, (
-        f"{filename} missing __inputs"
-    )
-    prom_input = next(
-        (inp for inp in inputs if inp.get("pluginId") == "prometheus"), None
-    )
-    assert prom_input is not None, (
-        f"{filename} __inputs must include a Prometheus datasource entry"
-    )
+    assert isinstance(inputs, list) and len(inputs) >= 1, f"{filename} missing __inputs"
+    prom_input = next((inp for inp in inputs if inp.get("pluginId") == "prometheus"), None)
+    assert prom_input is not None, f"{filename} __inputs must include a Prometheus datasource entry"

@@ -33,12 +33,8 @@ from sibyl.research.rag_index import RAGIndex
 
 console = Console()
 
-DEFAULT_INDEX_PATH = (
-    Path(__file__).resolve().parents[3] / "data" / "rag_index" / "v1.pkl"
-)
-REBUILD_SCRIPT = (
-    Path(__file__).resolve().parents[3] / "scripts" / "rag_index_rebuild.py"
-)
+DEFAULT_INDEX_PATH = Path(__file__).resolve().parents[3] / "data" / "rag_index" / "v1.pkl"
+REBUILD_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "rag_index_rebuild.py"
 
 rag_app = typer.Typer(
     help="Semantic search across research, commits, and audit history.",

@@ -14,7 +14,6 @@ from sibyl.research.rag_index import (
     RAGIndex,
 )
 
-
 # ---------------------------------------------------------------------------
 # Synthetic embedder
 # ---------------------------------------------------------------------------
@@ -92,14 +91,18 @@ def test_topk_retrieval_orders_by_cosine_similarity() -> None:
     """The doc most lexically overlapping with the query should rank first."""
     idx = RAGIndex()
     docs = [
-        Document(id="cpcv", source_type="research",
-                 text="combinatorial purged cross validation backtesting"),
-        Document(id="kelly", source_type="research",
-                 text="kelly criterion position sizing"),
-        Document(id="vpin", source_type="research",
-                 text="volume synchronized probability informed trading"),
-        Document(id="ot", source_type="commit",
-                 text="fix unrelated typo in README"),
+        Document(
+            id="cpcv",
+            source_type="research",
+            text="combinatorial purged cross validation backtesting",
+        ),
+        Document(id="kelly", source_type="research", text="kelly criterion position sizing"),
+        Document(
+            id="vpin",
+            source_type="research",
+            text="volume synchronized probability informed trading",
+        ),
+        Document(id="ot", source_type="commit", text="fix unrelated typo in README"),
     ]
     idx.add_documents(docs, embed_fn=_bag_of_chars_embed)
 
@@ -127,8 +130,7 @@ def test_search_filters_by_source_type() -> None:
         ],
         embed_fn=_bag_of_chars_embed,
     )
-    hits = idx.search("alpha", k=10, embed_fn=_bag_of_chars_embed,
-                      source_types=["commit"])
+    hits = idx.search("alpha", k=10, embed_fn=_bag_of_chars_embed, source_types=["commit"])
     assert [doc.source_type for _, doc in hits] == ["commit"]
 
 

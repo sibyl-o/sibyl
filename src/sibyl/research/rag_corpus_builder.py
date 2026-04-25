@@ -148,9 +148,7 @@ def load_commit_documents(
     keeps working in unusual contexts (e.g. CI checkouts without
     history).
     """
-    fmt = (
-        f"%H{_GIT_DELIM}%ai{_GIT_DELIM}%an{_GIT_DELIM}%s{_GIT_DELIM}%b{_GIT_RECORD}"
-    )
+    fmt = f"%H{_GIT_DELIM}%ai{_GIT_DELIM}%an{_GIT_DELIM}%s{_GIT_DELIM}%b{_GIT_RECORD}"
     try:
         completed = runner(
             ["git", "log", f"--since={since}", f"--pretty=format:{fmt}"],
@@ -229,11 +227,7 @@ def load_audit_documents(audit_path: Path) -> list[Document]:
             except json.JSONDecodeError:
                 logger.warning("Bad JSON on %s:%d", audit_path, lineno)
                 continue
-            event_id = (
-                event.get("event_id")
-                or event.get("id")
-                or f"{audit_path.name}:{lineno}"
-            )
+            event_id = event.get("event_id") or event.get("id") or f"{audit_path.name}:{lineno}"
             event_type = event.get("event_type") or event.get("type") or "audit"
             text_parts = [event_type]
             for key in ("description", "message", "summary", "details", "reason"):

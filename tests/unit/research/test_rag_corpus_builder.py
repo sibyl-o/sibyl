@@ -27,7 +27,6 @@ from sibyl.research.rag_corpus_builder import (
     load_research_documents,
 )
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -39,41 +38,47 @@ def fake_repo(tmp_path: Path) -> Path:
     cats = tmp_path / "research" / "categories"
     cats.mkdir(parents=True)
     (cats / "backtesting.json").write_text(
-        json.dumps({
-            "cpcv-backtest": {
-                "title": "Combinatorial Purged Cross-Validation",
-                "category": "backtesting",
-                "status": "implemented",
-                "priority": 2,
-                "effort": "medium",
-                "ev_impact": "significant",
-                "notes": "CPCV with purging and embargo periods.",
-                "papers": [
-                    {"title": "Backtest Overfitting in the ML Era", "authors": "Various"},
-                ],
-                "code_targets": [
-                    {"file": "src/sibyl/domains/shared/cpcv.py",
-                     "notes": "Temporal-aware combinatorial splits"},
-                ],
-                "domains": ["crypto", "nfl"],
-                "updated_at": "2026-04-01T00:00:00+00:00",
-            },
-        })
+        json.dumps(
+            {
+                "cpcv-backtest": {
+                    "title": "Combinatorial Purged Cross-Validation",
+                    "category": "backtesting",
+                    "status": "implemented",
+                    "priority": 2,
+                    "effort": "medium",
+                    "ev_impact": "significant",
+                    "notes": "CPCV with purging and embargo periods.",
+                    "papers": [
+                        {"title": "Backtest Overfitting in the ML Era", "authors": "Various"},
+                    ],
+                    "code_targets": [
+                        {
+                            "file": "src/sibyl/domains/shared/cpcv.py",
+                            "notes": "Temporal-aware combinatorial splits",
+                        },
+                    ],
+                    "domains": ["crypto", "nfl"],
+                    "updated_at": "2026-04-01T00:00:00+00:00",
+                },
+            }
+        )
     )
     (cats / "sizing.json").write_text(
-        json.dumps({
-            "kelly-sizing": {
-                "title": "Kelly Criterion Position Sizing",
-                "category": "sizing",
-                "status": "implemented",
-                "priority": 1,
-                "effort": "low",
-                "ev_impact": "significant",
-                "notes": "Fractional Kelly with vol scaling.",
-                "domains": ["crypto"],
-                "updated_at": "2026-03-15T00:00:00+00:00",
-            },
-        })
+        json.dumps(
+            {
+                "kelly-sizing": {
+                    "title": "Kelly Criterion Position Sizing",
+                    "category": "sizing",
+                    "status": "implemented",
+                    "priority": 1,
+                    "effort": "low",
+                    "ev_impact": "significant",
+                    "notes": "Fractional Kelly with vol scaling.",
+                    "domains": ["crypto"],
+                    "updated_at": "2026-03-15T00:00:00+00:00",
+                },
+            }
+        )
     )
 
     audit = tmp_path / "data" / "audit_trail.jsonl"
@@ -81,20 +86,24 @@ def fake_repo(tmp_path: Path) -> Path:
     audit.write_text(
         "\n".join(
             [
-                json.dumps({
-                    "event_id": "e1",
-                    "event_type": "kill_switch_tripped",
-                    "actor": "risk",
-                    "description": "vol velocity exceeded 3x",
-                    "timestamp": "2026-04-10T11:22:33+00:00",
-                }),
-                json.dumps({
-                    "event_id": "e2",
-                    "event_type": "model_promoted",
-                    "actor": "supervisor",
-                    "details": "equities v8c -> shadow_production",
-                    "timestamp": "2026-04-23T18:00:00+00:00",
-                }),
+                json.dumps(
+                    {
+                        "event_id": "e1",
+                        "event_type": "kill_switch_tripped",
+                        "actor": "risk",
+                        "description": "vol velocity exceeded 3x",
+                        "timestamp": "2026-04-10T11:22:33+00:00",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "event_id": "e2",
+                        "event_type": "model_promoted",
+                        "actor": "supervisor",
+                        "details": "equities v8c -> shadow_production",
+                        "timestamp": "2026-04-23T18:00:00+00:00",
+                    }
+                ),
                 # A malformed line should be skipped, not fatal.
                 "{not valid json",
             ]
@@ -161,27 +170,29 @@ def test_load_commit_documents_with_fake_runner() -> None:
     from sibyl.research.rag_corpus_builder import _GIT_DELIM, _GIT_RECORD
 
     payload_records = [
-        _GIT_DELIM.join([
-            "abc123",
-            "2026-04-20 10:00:00 +0000",
-            "dro",
-            "implement Kelly sizing",
-            "Adds vol-scaled Kelly across crypto and equities.",
-        ]),
-        _GIT_DELIM.join([
-            "def456",
-            "2026-04-21 12:00:00 +0000",
-            "dro",
-            "wire CPCV into trainers",
-            "",
-        ]),
+        _GIT_DELIM.join(
+            [
+                "abc123",
+                "2026-04-20 10:00:00 +0000",
+                "dro",
+                "implement Kelly sizing",
+                "Adds vol-scaled Kelly across crypto and equities.",
+            ]
+        ),
+        _GIT_DELIM.join(
+            [
+                "def456",
+                "2026-04-21 12:00:00 +0000",
+                "dro",
+                "wire CPCV into trainers",
+                "",
+            ]
+        ),
     ]
     fake_stdout = _GIT_RECORD.join(payload_records) + _GIT_RECORD
 
     def fake_runner(*args, **kwargs):
-        return subprocess.CompletedProcess(
-            args=args, returncode=0, stdout=fake_stdout, stderr=""
-        )
+        return subprocess.CompletedProcess(args=args, returncode=0, stdout=fake_stdout, stderr="")
 
     docs = load_commit_documents(Path("/tmp"), runner=fake_runner)
     assert len(docs) == 2
@@ -230,20 +241,20 @@ def test_build_corpus_ingests_all_source_types(
     from sibyl.research.rag_corpus_builder import _GIT_DELIM, _GIT_RECORD
 
     fake_stdout = (
-        _GIT_DELIM.join([
-            "abcdef",
-            "2026-04-22 09:00:00 +0000",
-            "dro",
-            "tighten kill switch",
-            "Velocity trigger now uses 3x EWMA.",
-        ])
+        _GIT_DELIM.join(
+            [
+                "abcdef",
+                "2026-04-22 09:00:00 +0000",
+                "dro",
+                "tighten kill switch",
+                "Velocity trigger now uses 3x EWMA.",
+            ]
+        )
         + _GIT_RECORD
     )
 
     def fake_runner(*args, **kwargs):
-        return subprocess.CompletedProcess(
-            args=args, returncode=0, stdout=fake_stdout, stderr=""
-        )
+        return subprocess.CompletedProcess(args=args, returncode=0, stdout=fake_stdout, stderr="")
 
     # Patch the default subprocess.run binding at module scope.
     monkeypatch.setattr(rag_corpus_builder, "subprocess", subprocess)

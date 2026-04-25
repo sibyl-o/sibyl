@@ -133,7 +133,9 @@ def test_idempotent_skip_on_unchanged_hash(reindex_mod, tmp_path) -> None:
 def test_changed_content_reruns(reindex_mod, tmp_path) -> None:
     markets_v1 = [_market("KXFOO", title="Foo v1")]
     markets_v2 = [_market("KXFOO", title="Foo v2 (rules updated)")]
-    responses = {"KXFOO": '{"event_ticker": "KXFOO", "resolution_criteria": "updated", "settlement_source": "X"}'}
+    responses = {
+        "KXFOO": '{"event_ticker": "KXFOO", "resolution_criteria": "updated", "settlement_source": "X"}'
+    }
     reindex_mod.run_kalshi_reindex(
         output_dir=tmp_path, markets_override=markets_v1, llm_client=_FakeClient(responses)
     )
@@ -146,7 +148,9 @@ def test_changed_content_reruns(reindex_mod, tmp_path) -> None:
 
 def test_force_flag_reprocesses(reindex_mod, tmp_path) -> None:
     markets = [_market("KXFOO", title="Foo")]
-    responses = {"KXFOO": '{"event_ticker": "KXFOO", "resolution_criteria": "x", "settlement_source": "y"}'}
+    responses = {
+        "KXFOO": '{"event_ticker": "KXFOO", "resolution_criteria": "x", "settlement_source": "y"}'
+    }
     reindex_mod.run_kalshi_reindex(
         output_dir=tmp_path, markets_override=markets, llm_client=_FakeClient(responses)
     )
