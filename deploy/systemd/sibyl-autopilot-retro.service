@@ -1,0 +1,31 @@
+[Unit]
+Description=Sibyl autopilot weekly retrospective — 70B summary of the retrain run
+After=network-online.target sibyl-autopilot-retrain.service
+Wants=network-online.target
+# Fires after the weekly retrain has had time to finish; not blocking.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Sundays 04:00 UTC, two hours after sibyl-autopilot-retrain.timer at
+# 02:00 UTC. Reads the past 7d of audit_trail.jsonl, MLflow runs in
+# every sibyl-autopilot-<domain> experiment, and recent commits, then
+# asks the local 70B for a 1-paragraph retrospective. Output:
+# data/llm_reports/autopilot_retro_{date}.md.
+Environment=SIBYL_LLM_BACKEND=ollama
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/autopilot_retrospective.py \
+    --audit-path /home/sibyl/sibyl/data/audit_trail.jsonl \
+    --repo-dir /home/sibyl/sibyl \
+    --output-dir /home/sibyl/sibyl/data/llm_reports \
+    --days 7
+TimeoutStartSec=3600
+MemoryMax=2G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-autopilot-retro
+
+[Install]
+WantedBy=default.target

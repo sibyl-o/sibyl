@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl autopilot weekly retrospective (Sundays 04:00 UTC)
+
+[Timer]
+# Sunday 04:00 UTC — 2h after sibyl-autopilot-retrain.timer (02:00),
+# so the per-domain trainers have had a full window to finish. The
+# retrain itself can take up to 6h on a slow week, in which case the
+# retro digest will pick up partial results and the next run catches
+# the rest; gracefully no-ops if zero events are found.
+OnCalendar=Sun 04:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target
