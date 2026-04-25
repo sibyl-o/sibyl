@@ -1,0 +1,109 @@
+<div class="page-title">Markets · Per-domain freshness &amp; ingestion</div>
+
+<div class="tabs" id="market-tabs">
+  <span class="tab active" data-domain="all">All</span>
+  <span class="tab" data-domain="crypto">Crypto</span>
+  <span class="tab" data-domain="equities">Equities</span>
+  <span class="tab" data-domain="nfl">NFL</span>
+  <span class="tab" data-domain="nhl">NHL</span>
+  <span class="tab" data-domain="mlb">MLB</span>
+  <span class="tab" data-domain="weather">Weather</span>
+  <span class="tab" data-domain="economics">Economics</span>
+  <span class="tab" data-domain="options">Options</span>
+</div>
+
+<div class="grid cols-12">
+  <div class="span-6">
+    <div class="widget">
+      <div class="widget-header"><span class="title">Data freshness</span></div>
+      <div class="widget-body"><div id="freshness-grid"></div></div>
+    </div>
+  </div>
+  <div class="span-6">
+    <div class="widget">
+      <div class="widget-header"><span class="title">IPC files</span></div>
+      <div class="widget-body"><div id="ipc-grid"></div></div>
+    </div>
+  </div>
+  <div class="span-6">
+    <div class="widget">
+      <div class="widget-header"><span class="title">Ingestion timer</span></div>
+      <div class="widget-body"><pre id="ingestion-status" style="font-size:11px"></pre></div>
+    </div>
+  </div>
+  <div class="span-6">
+    <div class="widget">
+      <div class="widget-header"><span class="title">Options proxy</span></div>
+      <div class="widget-body"><pre id="options-status" style="font-size:11px"></pre></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  let domain = "all";
+  let allFreshness = [];
+
+  App.pages.markets = async function () {
+    document.querySelectorAll("#market-tabs .tab").forEach(t => {
+      t.addEventListener("click", () => {
+        document.querySelectorAll("#market-tabs .tab").forEach(x => x.classList.remove("active"));
+        t.classList.add("active");
+        domain = t.dataset.domain;
+        renderFresh();
+      });
+    });
+
+    try {
+      const fresh = await App.fetchJSON("/api/data-freshness");
+      allFreshness = Array.isArray(fresh) ? fresh : (fresh.sources || []);
+      renderFresh();
+    } catch (err) {
+      document.getElementById("freshness-grid").innerHTML = `<div class="page-error">${err}</div>`;
+    }
+    try {
+      const ipc = await App.fetchJSON("/api/ipc");
+      const files = (ipc.files || []).slice(0, 30);
+      document.getElementById("ipc-grid").innerHTML = files.map(f => `
+        <div class="heartbeat-cell ${f.stale ? 'stale' : 'fresh'}">
+          <span class="name">${App.escapeHtml(f.name || f.path)}</span>
+          <span class="age">${App.fmtAge(f.age_s || f.age_seconds || 0)}</span>
+        </div>
+      `).join("") || `<div class="muted">no IPC files</div>`;
+    } catch (err) {
+      document.getElementById("ipc-grid").innerHTML = `<div class="page-error">${err}</div>`;
+    }
+    try {
+      const ing = await App.fetchJSON("/api/ingestion/status");
+      document.getElementById("ingestion-status").textContent = JSON.stringify(ing, null, 2);
+    } catch (err) {
+      document.getElementById("ingestion-status").textContent = String(err);
+    }
+    try {
+      const opt = await App.fetchJSON("/api/options/status");
+      document.getElementById("options-status").textContent = JSON.stringify(opt, null, 2);
+    } catch (err) {
+      document.getElementById("options-status").textContent = String(err);
+    }
+  };
+
+  function renderFresh() {
+    const root = document.getElementById("freshness-grid");
+    const filtered = domain === "all" ? allFreshness : allFreshness.filter(s => {
+      const name = (s.label || s.name || s.path || "").toLowerCase();
+      return name.includes(domain);
+    });
+    root.innerHTML = filtered.slice(0, 60).map(s => {
+      const name = s.label || s.name || s.path || "?";
+      const age = s.age_s || 0;
+      const stale = s.stale ?? false;
+      const cls = stale ? "stale" : (age > 1800 ? "warn" : "fresh");
+      return `<div class="heartbeat-cell ${cls}">
+        <span class="name">${App.escapeHtml(name)}</span>
+        <span class="age">${App.fmtAge(age)}</span>
+      </div>`;
+    }).join("") || `<div class="muted">no data</div>`;
+  }
+})();
+</script>

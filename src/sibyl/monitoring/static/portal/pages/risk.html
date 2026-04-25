@@ -1,0 +1,82 @@
+<div class="page-title">Risk · VaR · Drawdown · Calibration · Reconciliation</div>
+
+<div class="stat-strip" id="risk-strip"></div>
+
+<div class="page-section">Risk dashboards</div>
+<div class="grid cols-12">
+  <div class="span-6" id="emb-risk-equity"></div>
+  <div class="span-6" id="emb-risk-drawdown"></div>
+  <div class="span-4" id="emb-risk-sortino"></div>
+  <div class="span-4" id="emb-risk-var"></div>
+  <div class="span-4" id="emb-risk-es"></div>
+  <div class="span-6" id="emb-risk-slippage"></div>
+  <div class="span-6" id="emb-risk-recon"></div>
+  <div class="span-6" id="emb-risk-calibration"></div>
+  <div class="span-6" id="emb-risk-brier"></div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets;
+
+  App.pages.risk = async function (root) {
+    bootStrip();
+    bootEmbeds();
+  };
+
+  async function bootStrip() {
+    try {
+      const r = await App.fetchJSON("/api/risk-report");
+      const strip = document.getElementById("risk-strip");
+      const card = (k, title, cls) => `<div data-stat="${k}"></div>`;
+      strip.innerHTML = card("var") + card("es") + card("conc") + card("dd");
+      W.StatCard.render(strip.querySelector("[data-stat=var]"), {
+        title: "VaR-95",
+        value: App.fmtUSD(((r.var_95_cents) || 0) / 100),
+      });
+      W.StatCard.render(strip.querySelector("[data-stat=es]"), {
+        title: "ES-95",
+        value: App.fmtUSD(((r.es_95_cents) || 0) / 100),
+      });
+      W.StatCard.render(strip.querySelector("[data-stat=conc]"), {
+        title: "Concentration HHI",
+        value: (r.hhi != null ? r.hhi.toFixed(3) : "—"),
+      });
+      W.StatCard.render(strip.querySelector("[data-stat=dd]"), {
+        title: "Worst stress",
+        value: App.fmtUSD(((r.stress_worst_cents) || 0) / 100),
+        valueClass: "neg",
+      });
+    } catch (err) {
+      console.warn("risk strip:", err);
+    }
+  }
+
+  async function bootEmbeds() {
+    try {
+      const data = await App.fetchJSON("/api/portal/grafana-embeds");
+      const items = (data.panels && data.panels.risk) || [];
+      const map = {
+        "risk-equity": "emb-risk-equity",
+        "risk-drawdown": "emb-risk-drawdown",
+        "risk-sortino": "emb-risk-sortino",
+        "risk-var": "emb-risk-var",
+        "risk-es": "emb-risk-es",
+        "risk-slippage": "emb-risk-slippage",
+        "risk-recon": "emb-risk-recon",
+        "risk-calibration": "emb-risk-calibration",
+        "risk-brier": "emb-risk-brier",
+      };
+      for (const item of items) {
+        const tid = map[item.id];
+        if (!tid) continue;
+        const el = document.getElementById(tid);
+        if (el) W.GrafanaEmbed.render(el, { url: item.url, title: item.title, height: 220 });
+      }
+    } catch (err) {
+      console.warn("risk embeds:", err);
+    }
+  }
+})();
+</script>

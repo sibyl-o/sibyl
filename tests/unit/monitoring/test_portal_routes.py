@@ -1,0 +1,480 @@
+"""Tests for the Phase F Ops Portal routes.
+
+Covers:
+  * Each new page route under /pages/<name> returns 200 + sane HTML.
+  * GET / returns the portal shell.
+  * /static asset mounting.
+  * /api/audit-trail event filtering.
+  * /api/portal/recommendations shape.
+  * /api/portal/grafana-embeds shape.
+  * /api/portal/risk-gates shape.
+  * /api/llm/ask request validation + monkeypatched answer().
+  * ADMIN-required /api/portal/halt-strategy & /clear-killswitch.
+  * /api/portal/approve-rec.
+  * /ws/live websocket subscription.
+
+These tests opt out of bearer-middleware auth (SIBYL_DASHBOARD_AUTH=off)
+so they exercise the same code path as the existing /api/* test suite.
+ADMIN-vs-non-ADMIN behavior is covered by an explicit RBAC test that
+flips SIBYL_AUTH_DISABLED off + sets ADMIN/ANALYST keys.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture()
+def project_root(tmp_path: Path) -> Path:
+    """Minimal project tree."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "audit").mkdir()
+    (tmp_path / "data" / "kill_switches").mkdir()
+    (tmp_path / "data" / "recommendations").mkdir()
+    (tmp_path / "models").mkdir()
+    (tmp_path / "research" / "categories").mkdir(parents=True)
+    return tmp_path
+
+
+@pytest.fixture()
+def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
+    try:
+        from fastapi.testclient import TestClient
+    except ImportError:
+        pytest.skip("fastapi not installed")
+
+    # Bearer middleware off + RBAC opt-out so the dependency grants ADMIN.
+    monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
+    monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
+
+    # Reset auth key cache so SIBYL_AUTH_DISABLED takes effect.
+    from sibyl.monitoring.auth import reload_keys
+
+    reload_keys()
+
+    from sibyl.monitoring.ops_dashboard import create_app
+    from sibyl.monitoring.portal_routes import reset_event_bus
+
+    reset_event_bus()
+    app = create_app(project_root)
+    return TestClient(app)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Shell + page fragments
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestShellAndPages:
+    def test_portal_shell_returns_html(self, client):
+        r = client.get("/")
+        assert r.status_code == 200
+        assert "html" in r.headers["content-type"].lower()
+        # Either the real shell or the fallback scaffold — both contain a
+        # mountable <div id="app"> or the link to the CSS bundle.
+        body = r.text.lower()
+        assert "sibyl" in body
+
+    @pytest.mark.parametrize(
+        "page",
+        [
+            "live",
+            "strategies",
+            "risk",
+            "models",
+            "markets",
+            "audit",
+            "chatops",
+            "architect",
+            "settings",
+        ],
+    )
+    def test_each_page_fragment_returns_200(self, client, page: str):
+        r = client.get(f"/pages/{page}")
+        assert r.status_code == 200, r.text
+        assert "html" in r.headers["content-type"].lower()
+        # Fragments are non-empty and contain at least a page-title.
+        assert "page-title" in r.text or "page-error" in r.text
+
+    def test_unknown_page_returns_404(self, client):
+        r = client.get("/pages/does-not-exist")
+        assert r.status_code == 404
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Audit trail endpoint
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestAuditTrail:
+    def _seed_audit(self, project_root: Path) -> None:
+        path = project_root / "data" / "audit" / "trading_audit.jsonl"
+        rows = [
+            {
+                "timestamp": "2026-04-24T10:00:00.000000+00:00",
+                "event_type": "SIGNAL",
+                "contract_id": "BTC-21",
+                "side": "BUY",
+                "quantity": 5,
+                "strategy": "crypto_bs",
+            },
+            {
+                "timestamp": "2026-04-24T10:05:00.000000+00:00",
+                "event_type": "RISK_CHECK",
+                "contract_id": "BTC-21",
+                "approved": False,
+                "layer": "CVaRGate",
+                "reason": "es_breach",
+                "strategy": "crypto_bs",
+            },
+            {
+                "timestamp": "2026-04-24T11:00:00.000000+00:00",
+                "event_type": "OPERATOR_OVERRIDE",
+                "contract_id": "",
+                "override_type": "kill_switch_manual",
+                "reason": "halt put_write: dry_run",
+            },
+        ]
+        with path.open("w") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+
+    def test_returns_all_events(self, client, project_root):
+        self._seed_audit(project_root)
+        r = client.get("/api/audit-trail?limit=100")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["count"] == 3
+        # newest-first
+        assert data["events"][0]["event_type"] == "OPERATOR_OVERRIDE"
+
+    def test_filter_event_type(self, client, project_root):
+        self._seed_audit(project_root)
+        r = client.get("/api/audit-trail?event_type=SIGNAL")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["count"] == 1
+        assert data["events"][0]["contract_id"] == "BTC-21"
+
+    def test_overrides_only(self, client, project_root):
+        self._seed_audit(project_root)
+        r = client.get("/api/audit-trail?overrides_only=true")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["count"] == 1
+        assert data["events"][0]["event_type"] == "OPERATOR_OVERRIDE"
+
+    def test_empty_when_file_missing(self, client, project_root):
+        r = client.get("/api/audit-trail")
+        assert r.status_code == 200
+        assert r.json()["count"] == 0
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Recommendations + Risk gates + Grafana embeds
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestPortalDataEndpoints:
+    def test_recommendations_endpoint_returns_shape(self, client):
+        # The rec queue lives under the worktree's data/recommendations/
+        # by default. We don't assert empty (other tests may populate it
+        # in parallel) — only that the endpoint returns the expected
+        # shape with non-negative counts.
+        r = client.get("/api/portal/recommendations")
+        assert r.status_code == 200
+        data = r.json()
+        assert "count" in data
+        assert isinstance(data["recommendations"], list)
+        assert data["count"] == len(data["recommendations"])
+
+    def test_grafana_embeds_shape(self, client, monkeypatch):
+        monkeypatch.setenv("SIBYL_GRAFANA_PUBLIC_URL", "https://grafana.example.com")
+        r = client.get("/api/portal/grafana-embeds")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["base_url_set"] is True
+        assert "live" in data["panels"]
+        assert "risk" in data["panels"]
+        assert "infra" in data["panels"]
+        # Each panel has a non-empty URL when base is set.
+        for item in data["panels"]["live"]:
+            assert item["url"].startswith("https://grafana.example.com/d-solo/")
+
+    def test_grafana_embeds_no_base(self, client, monkeypatch):
+        monkeypatch.delenv("SIBYL_GRAFANA_PUBLIC_URL", raising=False)
+        r = client.get("/api/portal/grafana-embeds")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["base_url_set"] is False
+        # URL is empty so the front-end shows a 'not configured' placeholder.
+        for item in data["panels"]["live"]:
+            assert item["url"] == ""
+
+    def test_risk_gates_returns_six_layers(self, client):
+        r = client.get("/api/portal/risk-gates")
+        assert r.status_code == 200
+        data = r.json()
+        names = [layer["name"] for layer in data["layers"]]
+        assert names == [
+            "KillSwitch",
+            "PositionLimits",
+            "LiquidityGate",
+            "FeatureHealth",
+            "CVaRGate",
+            "DriftGate",
+        ]
+
+
+# ─────────────────────────────────────────────────────────────────────
+# LLM ask
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestLLMAsk:
+    def test_question_required(self, client):
+        r = client.post("/api/llm/ask", json={})
+        assert r.status_code == 400
+
+    def test_calls_answer(self, client, monkeypatch):
+        # Monkey-patch sibyl.monitoring.llm_nlq.answer so the test never
+        # touches Ollama.
+        from sibyl.monitoring import llm_nlq
+
+        async def _fake_answer(q, **kwargs):
+            return llm_nlq.Answer(
+                text=f"echo: {q}",
+                citations=[{"tool": "prom_query", "args": {}, "result_summary": "ok"}],
+                grafana_link="https://grafana.example/explore?x=1",
+                tool_call_count=1,
+            )
+
+        monkeypatch.setattr(llm_nlq, "answer", _fake_answer)
+
+        r = client.post("/api/llm/ask", json={"question": "what is up?"})
+        assert r.status_code == 200
+        data = r.json()
+        assert data["text"].startswith("echo:")
+        assert data["tool_call_count"] == 1
+        assert data["grafana_link"]
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Mutating endpoints (auth disabled grants ADMIN)
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestMutatingEndpoints:
+    def test_halt_strategy(self, client):
+        r = client.post("/api/portal/halt-strategy", json={"strategy": "test_strat"})
+        assert r.status_code == 200
+        data = r.json()
+        assert data["ok"] is True
+        assert data["halted"] is True
+
+    def test_clear_killswitch(self, client):
+        # Halt then clear.
+        client.post("/api/portal/halt-strategy", json={"strategy": "test_strat2"})
+        r = client.post("/api/portal/clear-killswitch", json={"strategy": "test_strat2"})
+        assert r.status_code == 200
+        data = r.json()
+        assert data["ok"] is True
+
+    def test_halt_requires_strategy(self, client):
+        r = client.post("/api/portal/halt-strategy", json={})
+        assert r.status_code == 400
+
+    def test_approve_rec_missing(self, client):
+        r = client.post(
+            "/api/portal/approve-rec",
+            json={"request_id": "nonexistent", "action": "approve"},
+        )
+        # 200 + ok=False with not-found message; never crashes.
+        assert r.status_code == 200
+        assert r.json()["ok"] is False
+
+    def test_approve_rec_bad_action(self, client):
+        r = client.post(
+            "/api/portal/approve-rec",
+            json={"request_id": "rec-x-1", "action": "garbage"},
+        )
+        assert r.status_code == 400
+
+    def test_approve_rec_round_trip(self, client):
+        from sibyl.monitoring.recommendations import RecommendationQueue, TradeRecommendation
+
+        q = RecommendationQueue()
+        rec = TradeRecommendation.create(
+            strategy="put_write",
+            ticker="AAPL",
+            side="SELL_TO_OPEN",
+            qty=1.0,
+            est_price=180.0,
+            reason="iv-rich",
+            confidence=0.65,
+            risk_cents=20000,
+        )
+        q.append(rec)
+
+        r = client.post(
+            "/api/portal/approve-rec",
+            json={"request_id": rec.request_id, "action": "approve", "notes": "looks good"},
+        )
+        assert r.status_code == 200
+        data = r.json()
+        assert data["ok"] is True
+        assert data["status"] == "approved"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# RBAC: ADMIN required for mutating ops
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestAdminRequired:
+    @pytest.fixture()
+    def analyst_client(self, project_root: Path, monkeypatch: pytest.MonkeyPatch):
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi not installed")
+
+        monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
+        monkeypatch.setenv("SIBYL_DASHBOARD_ANALYST_KEY", "an-key")
+        monkeypatch.setenv("SIBYL_DASHBOARD_ADMIN_KEY", "ad-key")
+        monkeypatch.delenv("SIBYL_AUTH_DISABLED", raising=False)
+        monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
+
+        from sibyl.monitoring.auth import reload_keys
+
+        reload_keys()
+
+        from sibyl.monitoring.ops_dashboard import create_app
+        from sibyl.monitoring.portal_routes import reset_event_bus
+
+        reset_event_bus()
+        app = create_app(project_root)
+        c = TestClient(app)
+        c.headers["X-API-Key"] = "an-key"
+        return c
+
+    def test_analyst_blocked_from_halt(self, analyst_client):
+        r = analyst_client.post(
+            "/api/portal/halt-strategy", json={"strategy": "x"}
+        )
+        assert r.status_code == 403
+
+    def test_admin_can_halt(self, analyst_client):
+        analyst_client.headers["X-API-Key"] = "ad-key"
+        r = analyst_client.post(
+            "/api/portal/halt-strategy", json={"strategy": "x"}
+        )
+        assert r.status_code == 200
+
+    def test_analyst_can_read_audit(self, analyst_client):
+        r = analyst_client.get("/api/audit-trail")
+        assert r.status_code == 200
+
+
+# ─────────────────────────────────────────────────────────────────────
+# WebSocket /ws/live
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestWebSocket:
+    def test_subscribe_receives_hello(self, client):
+        with client.websocket_connect("/ws/live") as ws:
+            evt = ws.receive_json()
+            assert evt.get("event") == "hello"
+            assert "ts" in evt
+
+    def test_publish_event_propagates(self, client):
+        # Drive the bus indirectly via the HTTP halt-strategy endpoint —
+        # that path calls get_event_bus().publish() inside the same loop
+        # the WebSocket lives on, dodging the cross-loop issue we'd hit
+        # if we awaited publish() from a fresh asyncio loop in the test.
+        with client.websocket_connect("/ws/live") as ws:
+            # Drain hello.
+            ws.receive_json()
+            r = client.post(
+                "/api/portal/halt-strategy",
+                json={"strategy": "ws-test-strat", "reason": "ws-flow"},
+            )
+            assert r.status_code == 200
+            evt = ws.receive_json()
+            assert evt["event"] == "kill_switch_change"
+            assert evt["strategy"] == "ws-test-strat"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Static asset mount
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestStaticAssets:
+    def test_css_served(self, client):
+        r = client.get("/static/css/portal.css")
+        assert r.status_code == 200
+        assert "css" in r.headers["content-type"].lower()
+        # Sanity: contains the Bloomberg-feel color tokens.
+        assert "--green" in r.text and "--red" in r.text
+
+    def test_portal_js_served(self, client):
+        r = client.get("/static/js/portal.js")
+        assert r.status_code == 200
+        # Avoid asserting specific implementation detail; just confirm
+        # it's the right file.
+        assert "SibylPortal" in r.text
+
+
+# ─────────────────────────────────────────────────────────────────────
+# read_audit_trail unit (no FastAPI)
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestReadAuditTrailUnit:
+    def test_filters_strategy_substring(self, project_root: Path):
+        path = project_root / "data" / "audit" / "trading_audit.jsonl"
+        rows = [
+            {
+                "timestamp": "2026-04-24T10:00:00",
+                "event_type": "SIGNAL",
+                "contract_id": "X",
+                "strategy": "festina",
+            },
+            {
+                "timestamp": "2026-04-24T10:01:00",
+                "event_type": "SIGNAL",
+                "contract_id": "Y",
+                "strategy": "put_write",
+            },
+        ]
+        with path.open("w") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+
+        from sibyl.monitoring.portal_routes import read_audit_trail
+
+        out = read_audit_trail(project_root, strategy="festina")
+        assert len(out) == 1
+        assert out[0]["strategy"] == "festina"
+
+    def test_grafana_solo_url_no_base(self, monkeypatch):
+        monkeypatch.delenv("SIBYL_GRAFANA_PUBLIC_URL", raising=False)
+        from sibyl.monitoring.portal_routes import grafana_solo_url
+
+        assert grafana_solo_url(dashboard_uid="sibyl-live", panel_id=1) == ""
+
+    def test_grafana_solo_url_with_base(self, monkeypatch):
+        monkeypatch.setenv("SIBYL_GRAFANA_PUBLIC_URL", "https://g.example.com/")
+        from sibyl.monitoring.portal_routes import grafana_solo_url
+
+        url = grafana_solo_url(dashboard_uid="sibyl-live", panel_id=4, from_="now-1h")
+        assert url.startswith("https://g.example.com/d-solo/sibyl-live?")
+        assert "panelId=4" in url
+        assert "from=now-1h" in url
+        assert "theme=dark" in url

@@ -1,0 +1,425 @@
+/* Sibyl Ops Portal — top-level shell.
+ *
+ * Responsibilities:
+ *   - SPA-ish hash-based routing across the 9 pages
+ *   - Fetch page fragment HTML from /pages/<name> and inject
+ *   - Initialize per-page widgets after fragment is mounted
+ *   - WebSocket /ws/live client with auto-reconnect (backoff + jitter)
+ *   - Top-bar live stats (refreshed every 5s + on WS events)
+ *   - Cmd-K command palette + keyboard shortcuts
+ */
+(function () {
+  "use strict";
+
+  const PAGES = ["live", "strategies", "risk", "models", "markets", "audit", "chatops", "architect", "settings"];
+  const PAGE_KEYS = { "1": "live", "2": "strategies", "3": "risk", "4": "models", "5": "markets",
+                       "6": "audit", "7": "chatops", "8": "architect", "9": "settings" };
+  const G_PAGE_KEYS = { "l": "live", "s": "strategies", "r": "risk", "m": "models",
+                         "k": "markets", "a": "audit", "c": "chatops", "x": "architect", ",": "settings" };
+
+  const App = window.SibylPortal = {
+    state: {
+      page: "live",
+      ws: null,
+      wsConnected: false,
+      wsBackoffMs: 1000,
+      grafana: null,        // cached grafana embed map
+      lastTopbarFetch: 0,
+      eventListeners: {},   // event_type -> [handler, ...]
+      gPrefix: false,       // g-prefix for jump shortcuts (vim-style)
+    },
+
+    /* ─────── Initialization ─────── */
+    init() {
+      this.initNav();
+      this.initKeyboard();
+      this.initCmdK();
+      this.connectWs();
+      this.refreshTopbar();
+      setInterval(() => this.refreshTopbar(), 5000);
+      setInterval(() => this.tickClock(), 1000);
+      this.tickClock();
+
+      // Initial route from hash or default to live
+      const initial = location.hash.replace("#", "") || "live";
+      this.navigate(PAGES.includes(initial) ? initial : "live", { replace: true });
+      window.addEventListener("hashchange", () => {
+        const p = location.hash.replace("#", "");
+        if (PAGES.includes(p) && p !== this.state.page) this.navigate(p, { fromHash: true });
+      });
+    },
+
+    /* ─────── Navigation ─────── */
+    initNav() {
+      document.querySelectorAll(".nav-link").forEach(a => {
+        a.addEventListener("click", e => {
+          e.preventDefault();
+          const page = a.dataset.page;
+          if (page) this.navigate(page);
+        });
+      });
+    },
+
+    async navigate(page, opts) {
+      opts = opts || {};
+      this.state.page = page;
+      // Update active style
+      document.querySelectorAll(".nav-link").forEach(a => {
+        a.classList.toggle("active", a.dataset.page === page);
+      });
+      if (!opts.fromHash && !opts.replace) location.hash = page;
+      else if (opts.replace) history.replaceState(null, "", "#" + page);
+
+      const root = document.getElementById("page-root");
+      root.innerHTML = `<div class="page-section">Loading ${page}…</div>`;
+      try {
+        const res = await fetch(`/pages/${page}`, { headers: this.authHeaders() });
+        if (!res.ok) {
+          root.innerHTML = `<div class="page-error">Failed to load page: HTTP ${res.status}</div>`;
+          return;
+        }
+        const html = await res.text();
+        root.innerHTML = html;
+        // innerHTML does not execute <script> nodes. Walk and re-inject
+        // them so per-page initializers register their handlers on
+        // App.pages before bootPage() fires.
+        root.querySelectorAll("script").forEach(orig => {
+          const s = document.createElement("script");
+          for (const a of orig.attributes) s.setAttribute(a.name, a.value);
+          s.text = orig.textContent;
+          orig.parentNode.replaceChild(s, orig);
+        });
+        this.bootPage(page);
+      } catch (err) {
+        root.innerHTML = `<div class="page-error">Network error: ${err}</div>`;
+      }
+    },
+
+    /* ─────── Page wiring — call out to per-page initializers ─────── */
+    bootPage(page) {
+      // Each page fragment can declare a global initializer like
+      //   window.SibylPortal.pages.live(root)
+      // We tolerate missing initializers — pages with no JS still render
+      // server-side HTML.
+      const fn = (App.pages || {})[page];
+      if (typeof fn === "function") {
+        try {
+          fn(document.getElementById("page-root"));
+        } catch (err) {
+          console.error("page init failed:", page, err);
+        }
+      }
+    },
+    pages: {},
+
+    /* ─────── Auth header — API-key from localStorage if present ─────── */
+    authHeaders() {
+      const key = localStorage.getItem("sibyl-api-key") || "";
+      const h = { "Accept": "text/html, application/json" };
+      if (key) h["X-API-Key"] = key;
+      return h;
+    },
+
+    apiHeaders(extra) {
+      const key = localStorage.getItem("sibyl-api-key") || "";
+      const h = Object.assign({ "Content-Type": "application/json" }, extra || {});
+      if (key) h["X-API-Key"] = key;
+      return h;
+    },
+
+    async fetchJSON(url, opts) {
+      opts = opts || {};
+      opts.headers = this.apiHeaders(opts.headers);
+      const res = await fetch(url, opts);
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try { const j = await res.json(); msg = j.detail || j.error || msg; } catch (_) {}
+        throw new Error(msg);
+      }
+      return await res.json();
+    },
+
+    /* ─────── WebSocket /ws/live ─────── */
+    connectWs() {
+      try {
+        const proto = location.protocol === "https:" ? "wss:" : "ws:";
+        const url = `${proto}//${location.host}/ws/live`;
+        const ws = new WebSocket(url);
+        this.state.ws = ws;
+
+        ws.onopen = () => {
+          this.state.wsConnected = true;
+          this.state.wsBackoffMs = 1000;
+          this.markWsState(true);
+        };
+        ws.onmessage = ev => {
+          try {
+            const evt = JSON.parse(ev.data);
+            this.dispatchEvent(evt);
+          } catch (_) {}
+        };
+        ws.onerror = () => { /* let onclose handle reconnect */ };
+        ws.onclose = () => {
+          this.state.wsConnected = false;
+          this.markWsState(false);
+          // Backoff with jitter: cap 30s
+          const jitter = Math.random() * 500;
+          const delay = Math.min(this.state.wsBackoffMs + jitter, 30000);
+          this.state.wsBackoffMs = Math.min(this.state.wsBackoffMs * 2, 30000);
+          setTimeout(() => this.connectWs(), delay);
+        };
+      } catch (err) {
+        console.warn("ws connect failed:", err);
+        setTimeout(() => this.connectWs(), 5000);
+      }
+    },
+
+    markWsState(live) {
+      const dot = document.getElementById("ws-dot");
+      const txt = document.getElementById("ws-state");
+      if (dot) {
+        dot.classList.toggle("live", live);
+        dot.classList.toggle("dead", !live);
+      }
+      if (txt) txt.textContent = live ? "live" : "offline";
+    },
+
+    /* ─────── Event-bus ─────── */
+    on(eventType, handler) {
+      const list = this.state.eventListeners[eventType] || [];
+      list.push(handler);
+      this.state.eventListeners[eventType] = list;
+    },
+
+    dispatchEvent(evt) {
+      const handlers = this.state.eventListeners[evt.event] || [];
+      handlers.forEach(h => { try { h(evt); } catch (e) { console.error("handler err:", e); } });
+      // Also dispatch to "*" listeners
+      const all = this.state.eventListeners["*"] || [];
+      all.forEach(h => { try { h(evt); } catch (e) { console.error("handler err:", e); } });
+    },
+
+    /* ─────── Top-bar refresh ─────── */
+    async refreshTopbar() {
+      try {
+        const [trading, kill, recs] = await Promise.all([
+          this.fetchJSON("/api/trading").catch(() => []),
+          this.fetchJSON("/api/strategies").catch(() => ({ strategies: [] })),
+          this.fetchJSON("/api/portal/recommendations?status=pending").catch(() => ({ count: 0 })),
+        ]);
+        let nav = 0, dayPnl = 0;
+        if (Array.isArray(trading)) {
+          for (const s of trading) {
+            nav += s.equity_cents || 0;
+            // best effort day pnl: total minus initial realised today; we don't have a per-day delta
+            // so use unrealized today as a proxy.
+            dayPnl += (s.unrealized_pnl_cents || 0);
+          }
+        }
+        const halted = (kill.strategies || []).filter(s => s.halted).length;
+        document.getElementById("topbar-nav").textContent = this.fmtUSD(nav / 100);
+        const pnlEl = document.getElementById("topbar-day-pnl");
+        pnlEl.textContent = this.fmtUSDDelta(dayPnl / 100);
+        pnlEl.classList.toggle("pos", dayPnl > 0);
+        pnlEl.classList.toggle("neg", dayPnl < 0);
+        document.getElementById("topbar-halts").textContent = halted;
+        document.getElementById("topbar-halts").classList.toggle("warn", halted > 0);
+        document.getElementById("topbar-recs").textContent = recs.count || 0;
+      } catch (err) {
+        // Fail soft — topbar shouldn't error-page the whole shell
+        console.debug("topbar refresh failed:", err);
+      }
+    },
+
+    tickClock() {
+      const d = new Date();
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      const ss = String(d.getSeconds()).padStart(2, "0");
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+      const el = document.getElementById("clock");
+      if (el) el.textContent = `${hh}:${mm}:${ss} ${tz.split("/").pop() || ""}`;
+    },
+
+    /* ─────── Cmd-K command palette ─────── */
+    initCmdK() {
+      const trigger = document.getElementById("cmdk-trigger");
+      const backdrop = document.getElementById("cmdk");
+      const input = document.getElementById("cmdk-input");
+      const results = document.getElementById("cmdk-results");
+      let focusedIdx = 0;
+      let entries = [];
+
+      const open = () => {
+        backdrop.classList.add("open");
+        input.value = "";
+        focusedIdx = 0;
+        this.refreshCmdKEntries().then(es => {
+          entries = es;
+          this.renderCmdKResults(es, "", focusedIdx);
+        });
+        setTimeout(() => input.focus(), 10);
+      };
+      const close = () => backdrop.classList.remove("open");
+
+      trigger.addEventListener("click", open);
+      backdrop.addEventListener("click", e => {
+        if (e.target === backdrop) close();
+      });
+      input.addEventListener("input", () => {
+        const q = input.value.toLowerCase();
+        const filtered = q
+          ? entries.filter(e => (e.label + " " + e.group).toLowerCase().includes(q))
+          : entries;
+        focusedIdx = 0;
+        this.renderCmdKResults(filtered, q, focusedIdx);
+      });
+      input.addEventListener("keydown", e => {
+        const filtered = entries.filter(en => {
+          const q = input.value.toLowerCase();
+          return !q || (en.label + " " + en.group).toLowerCase().includes(q);
+        });
+        if (e.key === "Escape") { close(); }
+        else if (e.key === "ArrowDown") { focusedIdx = Math.min(focusedIdx + 1, filtered.length - 1); this.renderCmdKResults(filtered, input.value, focusedIdx); e.preventDefault(); }
+        else if (e.key === "ArrowUp") { focusedIdx = Math.max(focusedIdx - 1, 0); this.renderCmdKResults(filtered, input.value, focusedIdx); e.preventDefault(); }
+        else if (e.key === "Enter") { const target = filtered[focusedIdx]; if (target) { close(); target.action(); } }
+      });
+      App._cmdk = { open, close };
+    },
+
+    async refreshCmdKEntries() {
+      const entries = PAGES.map(p => ({
+        label: p.charAt(0).toUpperCase() + p.slice(1),
+        group: "page",
+        action: () => this.navigate(p),
+      }));
+      // Best-effort enrich with strategies and models
+      try {
+        const s = await this.fetchJSON("/api/strategies");
+        for (const st of (s.strategies || []).slice(0, 50)) {
+          entries.push({
+            label: st.strategy,
+            group: "strategy",
+            action: () => this.navigate("strategies"),
+          });
+        }
+      } catch (_) {}
+      try {
+        const m = await this.fetchJSON("/api/models");
+        if (Array.isArray(m)) {
+          for (const md of m.slice(0, 80)) {
+            entries.push({
+              label: md.model_id,
+              group: "model · " + (md.status || "?"),
+              action: () => this.navigate("models"),
+            });
+          }
+        }
+      } catch (_) {}
+      return entries;
+    },
+
+    renderCmdKResults(items, _q, focusedIdx) {
+      const results = document.getElementById("cmdk-results");
+      results.innerHTML = items.slice(0, 40).map((e, i) => `
+        <div class="cmdk-result ${i === focusedIdx ? 'focused' : ''}" data-i="${i}">
+          <span>${this.escapeHtml(e.label)}</span>
+          <span class="group">${this.escapeHtml(e.group)}</span>
+        </div>
+      `).join("");
+      results.querySelectorAll(".cmdk-result").forEach(el => {
+        el.addEventListener("click", () => {
+          const i = parseInt(el.dataset.i, 10);
+          const target = items[i];
+          if (target) { App._cmdk.close(); target.action(); }
+        });
+      });
+    },
+
+    /* ─────── Keyboard shortcuts ─────── */
+    initKeyboard() {
+      document.addEventListener("keydown", e => {
+        const tag = (e.target && e.target.tagName) || "";
+        const editing = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
+
+        // cmd/ctrl+K opens palette regardless
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+          e.preventDefault();
+          App._cmdk.open();
+          return;
+        }
+        if (editing) return;
+
+        // Numbers 1-9 jump to numbered page
+        if (PAGE_KEYS[e.key]) {
+          this.navigate(PAGE_KEYS[e.key]);
+          return;
+        }
+
+        // g-prefix: g l, g s, g r etc
+        if (e.key === "g") {
+          this.state.gPrefix = true;
+          setTimeout(() => { this.state.gPrefix = false; }, 800);
+          return;
+        }
+        if (this.state.gPrefix) {
+          this.state.gPrefix = false;
+          if (G_PAGE_KEYS[e.key]) {
+            this.navigate(G_PAGE_KEYS[e.key]);
+            return;
+          }
+        }
+
+        // / focuses first input on page
+        if (e.key === "/") {
+          const inp = document.querySelector("#page-root input[type=text], #page-root input[type=search]");
+          if (inp) { inp.focus(); e.preventDefault(); }
+        }
+      });
+    },
+
+    /* ─────── Formatting helpers ─────── */
+    fmtUSD(usd) {
+      if (usd === null || usd === undefined || isNaN(usd)) return "—";
+      const sign = usd < 0 ? "-" : "";
+      const abs = Math.abs(usd);
+      if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+      if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}k`;
+      return `${sign}$${abs.toFixed(2)}`;
+    },
+    fmtUSDDelta(usd) {
+      if (usd === null || usd === undefined || isNaN(usd)) return "—";
+      const sign = usd >= 0 ? "+" : "−";
+      const abs = Math.abs(usd);
+      if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+      if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}k`;
+      return `${sign}$${abs.toFixed(2)}`;
+    },
+    fmtPct(pct, digits) {
+      if (pct === null || pct === undefined || isNaN(pct)) return "—";
+      digits = digits == null ? 2 : digits;
+      const sign = pct >= 0 ? "+" : "";
+      return `${sign}${pct.toFixed(digits)}%`;
+    },
+    fmtAge(seconds) {
+      if (seconds === null || seconds === undefined) return "—";
+      if (seconds < 60) return `${Math.floor(seconds)}s`;
+      if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+      if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
+      return `${Math.floor(seconds / 86400)}d`;
+    },
+    escapeHtml(s) {
+      if (s === null || s === undefined) return "";
+      return String(s).replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    },
+    flash(el) {
+      if (!el) return;
+      el.classList.add("pulse-update");
+      setTimeout(() => el.classList.remove("pulse-update"), 450);
+    },
+  };
+
+  document.addEventListener("DOMContentLoaded", () => App.init());
+})();
