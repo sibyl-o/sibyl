@@ -1667,6 +1667,65 @@ def risk_halt(
 
 
 # ---------------------------------------------------------------------------
+# Status sub-app (read-only chat-friendly summaries)
+# ---------------------------------------------------------------------------
+status_app = typer.Typer(
+    help="Read-only Markdown status summaries (Telegram-friendly): equity, festina, risk, research, models, routines."
+)
+app.add_typer(status_app, name="status")
+
+
+@status_app.command("equity")
+def status_equity() -> None:
+    """Production equities model + last Festina conviction snapshot."""
+    from sibyl.cli.status_cli import status_equity_impl
+
+    status_equity_impl()
+
+
+@status_app.command("festina")
+def status_festina() -> None:
+    """Last Festina run + per-source IC stats."""
+    from sibyl.cli.status_cli import status_festina_impl
+
+    status_festina_impl()
+
+
+@status_app.command("risk")
+def status_risk() -> None:
+    """Kill-switch state + recent HALT activity."""
+    from sibyl.cli.status_cli import status_risk_impl
+
+    status_risk_impl()
+
+
+@status_app.command("research")
+def status_research(
+    window_hours: int = typer.Option(24, help="Lookback window (default 24h)"),
+) -> None:
+    """Research-loop digest (alias for digest_renderer)."""
+    from sibyl.cli.status_cli import status_research_impl
+
+    status_research_impl(window_hours)
+
+
+@status_app.command("models")
+def status_models() -> None:
+    """Production + shadow + experimental + deprecated counts and lists."""
+    from sibyl.cli.status_cli import status_models_impl
+
+    status_models_impl()
+
+
+@status_app.command("routines")
+def status_routines() -> None:
+    """Last-fire times for claude-routines (from log directory mtimes)."""
+    from sibyl.cli.status_cli import status_routines_impl
+
+    status_routines_impl()
+
+
+# ---------------------------------------------------------------------------
 # Supervisor sub-app
 # ---------------------------------------------------------------------------
 supervisor_app = typer.Typer(help="Autonomous supervisor: watch, retrain, digest, status.")
