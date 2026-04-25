@@ -31,7 +31,7 @@ import tempfile
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 # Reuse the existing trainer dispatcher so the autopilot stays in sync
 # with whatever the supervisor invokes for refits. If the import fails
@@ -333,9 +333,14 @@ def _run_training_subprocess(
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
+        # exc.stdout may be bytes if capture_output=True without text=True;
+        # since we set text=True it's str, but mypy can't see that.
+        timeout_stdout = exc.stdout or ""
+        if isinstance(timeout_stdout, bytes):
+            timeout_stdout = timeout_stdout.decode("utf-8", errors="replace")
         return _TrainResult(
             returncode=124,
-            stdout=exc.stdout or "",
+            stdout=timeout_stdout,
             stderr=f"Training timed out after {timeout_seconds}s",
             output_dir=output_dir,
         )
@@ -372,8 +377,9 @@ def _detect_new_model_id(
          return the first new entry that matches the domain.
     """
     for match in _MODEL_ID_RE.findall(train_output):
-        if match.startswith(f"{domain}_v") and registry.get(match) is not None:
-            return match
+        match_str: str = match
+        if match_str.startswith(f"{domain}_v") and registry.get(match_str) is not None:
+            return match_str
 
     for entry in registry.list_all(domain=domain):
         if entry.model_id not in pre_known_ids:
@@ -441,7 +447,10 @@ def _run_walk_forward(
     backtester. When None, we import + call ``WalkForwardLiveBacktester``.
     """
     if config_runner is not None:
-        return config_runner(domain, model_dir, backtest_window_days)
+        runner_result: dict[str, float] = config_runner(
+            domain, model_dir, backtest_window_days
+        )
+        return runner_result
 
     from sibyl.backtesting.walk_forward_live import (
         LiveBacktestConfig,
@@ -621,7 +630,15 @@ def run_once(
     outcome.cand_metrics = cand_metrics
 
     # ── Step 5: gate decision + registry mutation ─────────────────
-    decision = decide(prod_metrics, cand_metrics, domain_cfg)
+    # decide() expects dict[str, float | int | None] | None (invariant)
+    # and AutopilotConfig; we pass dict[str, float] and the per-domain
+    # _DomainConfig (which is structurally compatible with AutopilotConfig
+    # for the fields decide() touches). cast to bridge the typecheck.
+    decision = decide(
+        cast("dict[str, float | int | None] | None", prod_metrics),
+        cast("dict[str, float | int | None] | None", cand_metrics),
+        cast("Any", domain_cfg),
+    )
     outcome.reason = decision.reason
     if decision.promote:
         outcome.decision = "promoted_to_shadow"

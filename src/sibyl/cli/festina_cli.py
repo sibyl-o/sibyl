@@ -802,14 +802,15 @@ def _make_broker_client(*, paper: bool):
                 "Paper mode requires ALPACA_API_KEY + ALPACA_API_SECRET in env. "
                 "Get a free paper-trading key at https://alpaca.markets — no funding required."
             )
-        auth = AlpacaAuth(api_key=api_key, api_secret=api_secret, paper=True)
-        return AlpacaClient(auth), "alpaca-paper"
+        return (
+            AlpacaClient(AlpacaAuth(api_key=api_key, api_secret=api_secret, paper=True)),
+            "alpaca-paper",
+        )
     else:
         from sibyl.exchanges.public.auth import PublicAuth
         from sibyl.exchanges.public.client import PublicClient
 
-        auth = PublicAuth.from_env()
-        return PublicClient(auth=auth), "public-live"
+        return PublicClient(auth=PublicAuth.from_env()), "public-live"
 
 
 async def _execute_async(
@@ -1553,7 +1554,8 @@ def gate() -> None:
     # typer.prompt rejects empty input by default; wrap to allow "" as
     # "accept engine verdict" — that's the documented gate semantic.
     def _prompt_allow_empty(text: str) -> str:
-        return typer.prompt(text, default="", show_default=False)
+        result: str = typer.prompt(text, default="", show_default=False)
+        return result
 
     overrides = prompt_overrides(positions, prompt_fn=_prompt_allow_empty)
 

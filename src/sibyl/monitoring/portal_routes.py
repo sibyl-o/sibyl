@@ -39,7 +39,14 @@ import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    # Static-type-only imports. The actual symbols are hoisted into
+    # module globals at runtime by `_register_websocket_routes` (see
+    # below) so the optional FastAPI dependency stays lazy.
+    from fastapi import WebSocket
+    from starlette.websockets import WebSocketDisconnect
 
 logger = logging.getLogger(__name__)
 

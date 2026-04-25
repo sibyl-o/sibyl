@@ -46,6 +46,13 @@ DEFAULT_OLLAMA_URL = "http://localhost:11434"
 DEFAULT_MODEL = "claude-sonnet-4-5-20250929"
 DEFAULT_GRAFANA_URL = "https://grafana.sibyl.local"
 
+# Lazy-initialized prometheus_client metric singletons. Declared at module
+# scope so mypy can resolve the `global` statements in the helpers below
+# (otherwise it can't see through the in-function lazy-create pattern).
+_COUNTER: Any = None
+_HISTOGRAM: Any = None
+_RESPONSE_HIST: Any = None
+
 SYSTEM_PROMPT = (
     "You are Sibyl's operations assistant. Answer questions about the "
     "live trading system using the four tools available: prom_query, "
@@ -193,7 +200,7 @@ def _record_tool_call(tool: str, elapsed_s: float) -> None:
         # Use module-level singletons keyed by name to avoid double-
         # registering on hot-reload.
         global _COUNTER, _HISTOGRAM
-        if "_COUNTER" not in globals() or _COUNTER is None:
+        if _COUNTER is None:
             try:
                 _COUNTER = Counter(
                     "sibyl_llm_tool_calls_total",
@@ -205,7 +212,7 @@ def _record_tool_call(tool: str, elapsed_s: float) -> None:
                 # via the default registry's collect call. Just no-op the
                 # increment in that case to stay safe.
                 _COUNTER = None
-        if "_HISTOGRAM" not in globals() or _HISTOGRAM is None:
+        if _HISTOGRAM is None:
             try:
                 _HISTOGRAM = Histogram(
                     "sibyl_llm_tool_call_seconds",
@@ -227,7 +234,7 @@ def _record_response_seconds(elapsed_s: float) -> None:
         from prometheus_client import Histogram
 
         global _RESPONSE_HIST
-        if "_RESPONSE_HIST" not in globals() or _RESPONSE_HIST is None:
+        if _RESPONSE_HIST is None:
             try:
                 _RESPONSE_HIST = Histogram(
                     "sibyl_llm_response_seconds",
@@ -267,7 +274,8 @@ async def _post_chat(
 
     resp = await client.post(f"{url}/api/chat", json=payload, timeout=float(timeout_s))
     resp.raise_for_status()
-    return resp.json()
+    body: dict[str, Any] = resp.json()
+    return body
 
 
 def _extract_tool_calls(message: dict[str, Any]) -> list[dict[str, Any]]:

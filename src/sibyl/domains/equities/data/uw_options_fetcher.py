@@ -176,10 +176,10 @@ class UWOIChangeFetcher:
         if not records:
             return out
 
-        total_oi_change = 0
-        call_oi = 0
-        put_oi = 0
-        max_change = 0
+        total_oi_change: float = 0.0
+        call_oi: float = 0.0
+        put_oi: float = 0.0
+        max_change: float = 0.0
 
         for r in records:
             oi_chg = _sf(r.get("curr_oi", 0))
@@ -361,8 +361,8 @@ class UWInstitutionalOwnershipFetcher:
         if not records:
             return out
 
-        total_units = 0
-        net_change = 0
+        total_units: float = 0.0
+        net_change: float = 0.0
         activist_count = 0
         value_count = 0
 

@@ -24,7 +24,6 @@ from __future__ import annotations
 import hmac
 import logging
 import os
-from collections.abc import Callable
 from enum import IntEnum
 from typing import Any
 
@@ -106,7 +105,12 @@ def resolve_role(api_key: str | None) -> Role | None:
 # ---------------------------------------------------------------------------
 
 
-def require_role(min_role: Role) -> Callable[..., Any]:
+def require_role(min_role: Role) -> Any:
+    # Returns ``fastapi.Depends(...)`` which is a runtime sentinel, not
+    # something mypy can model. Annotated as ``Any`` so route handlers
+    # can write ``_role: Role = require_role(Role.X)`` without a
+    # type-check assignment error (FastAPI substitutes the resolved
+    # ``Role`` at request time).
     """FastAPI dependency factory that enforces a minimum role.
 
     If no API keys are configured (backward-compatible mode), all requests

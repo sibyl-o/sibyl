@@ -30,7 +30,7 @@ Not implemented yet — see ADR-002 Session 2 work items.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Protocol, runtime_checkable
+from typing import ClassVar, Protocol, runtime_checkable
 
 from sibyl.trading.festina import SignalValue
 
@@ -55,8 +55,12 @@ class SignalSource(Protocol):
             signal physics.
     """
 
-    name: str
-    halflife_days: float
+    # Declared as ClassVar so concrete adapters can satisfy this Protocol
+    # with a class-level constant (`name = "equities_v7"`) instead of an
+    # instance attribute. Without ClassVar mypy rejects the assignment as
+    # an instance-vs-class-variable contract violation.
+    name: ClassVar[str]
+    halflife_days: ClassVar[float]
 
     def fetch(
         self,

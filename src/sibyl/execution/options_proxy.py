@@ -53,8 +53,11 @@ class OptionsOrderProxy:
         self._orders_executed = 0
         self._daily_order_count = 0
         self._daily_order_date = datetime.now(UTC).date()
-        self._fill_tracker = None  # initialized in run() (eager)
-        self._fill_tracker_task = None  # asyncio.Task handle, set in run()
+        # Initialized in run(); typed Any to avoid forward-import cycle on
+        # FillTracker / asyncio.Task (the latter would also force a generic
+        # parameter that mypy can't infer here).
+        self._fill_tracker: Any = None
+        self._fill_tracker_task: Any = None
         # Persistent order ledger for idempotency + crash recovery
         from sibyl.execution.order_ledger import OrderLedger
 
@@ -118,9 +121,9 @@ class OptionsOrderProxy:
         self._running = True
 
         # systemd watchdog integration
-        _sd_notify = None
+        _sd_notify: Any = None
         try:
-            from systemd.daemon import notify as _sd_notify
+            from systemd.daemon import notify as _sd_notify  # type: ignore[no-redef]
         except ImportError:
             pass
 
@@ -690,27 +693,32 @@ class OptionsOrderProxy:
                 from public_api_sdk.models import MultilegOrderRequest
                 from public_api_sdk.models.order import OrderLeg as PubLeg
 
-                pub_legs = []
+                # The PubLeg / MultilegOrderRequest constructors below take
+                # SDK-defined kwargs whose schema mypy can't see (the
+                # ``public_api_sdk.models`` module is private and shipped
+                # without py.typed). Wrap in type: ignore so the typechecker
+                # doesn't reject what the SDK actually accepts at runtime.
+                pub_legs: list[Any] = []
                 for leg in req.legs:
-                    pub_legs.append(
-                        PubLeg(
-                            symbol=leg.symbol,
-                            side="buy" if leg.side == "BUY" else "sell",
-                            quantity=leg.quantity,
-                        )
-                    )
+                    pub_leg_kwargs: dict[str, Any] = {
+                        "symbol": leg.symbol,
+                        "side": "buy" if leg.side == "BUY" else "sell",
+                        "quantity": leg.quantity,
+                    }
+                    pub_legs.append(PubLeg(**pub_leg_kwargs))
 
                 net_price = sum(
                     (leg.limit_price_cents if leg.side == "BUY" else -leg.limit_price_cents)
                     for leg in req.legs
                 )
 
-                ml_request = MultilegOrderRequest(
-                    legs=pub_legs,
-                    order_type="limit",
-                    limit_price=abs(net_price) / 100.0,
-                    time_in_force="day",
-                )
+                ml_request_kwargs: dict[str, Any] = {
+                    "legs": pub_legs,
+                    "order_type": "limit",
+                    "limit_price": abs(net_price) / 100.0,
+                    "time_in_force": "day",
+                }
+                ml_request = MultilegOrderRequest(**ml_request_kwargs)
 
                 result = await client.place_multileg_order(ml_request)
                 return OrderResponse(

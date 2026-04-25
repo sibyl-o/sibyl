@@ -13,6 +13,7 @@ import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +50,11 @@ def render_digest(window_hours: int = 24) -> str:
         out.append("_no queue activity_\n")
 
     # Recent audit findings
+    audits: list = []
     try:
         audits = q.recent_outcomes(kind="AUDIT", hours=window_hours)
     except Exception:
-        audits = []
+        pass
     high_findings: list[tuple[int, dict]] = []
     pr_count = 0
     for t in audits:
@@ -72,17 +74,18 @@ def render_digest(window_hours: int = 24) -> str:
             sev = f.get("severity", "?")
             risk = f.get("risk_class", "")
             file_ = f.get("file", "?")
-            line = f.get("line")
+            line_no = f.get("line")
             desc = f.get("description", "")[:120]
-            loc = f"{file_}:{line}" if line else file_
+            loc = f"{file_}:{line_no}" if line_no else file_
             out.append(f"  • {sev} [{risk}] `{loc}` — {desc} (ticket {tid})")
         out.append("")
 
     # Hypothesis activity
+    hypos: list = []
     try:
         hypos = q.recent_outcomes(kind="HYPOTHESIS", hours=window_hours)
     except Exception:
-        hypos = []
+        pass
     if hypos:
         accepted = sum(
             len((t.outcome or {}).get("child_tournament_features", []) or []) for t in hypos
@@ -107,18 +110,18 @@ def render_digest(window_hours: int = 24) -> str:
             board = json.loads(leaderboard_path.read_text())
             if board:
                 out.append("*Tournament leaderboard* (top 5)")
-                for e in board[:5]:
-                    name = e.get("challenger_name", "?")
-                    mean_ic = e.get("mean_ic")
-                    dsr = e.get("deflated_sharpe")
-                    streak = e.get("consecutive_lead_rounds", 0)
-                    eligible = "✓" if e.get("eligible_for_shadow_soak") else " "
+                for entry in board[:5]:
+                    name = entry.get("challenger_name", "?")
+                    mean_ic = entry.get("mean_ic")
+                    dsr = entry.get("deflated_sharpe")
+                    streak = entry.get("consecutive_lead_rounds", 0)
+                    eligible = "✓" if entry.get("eligible_for_shadow_soak") else " "
                     ic_str = f"IC={mean_ic:.4f}" if mean_ic is not None else "IC=?"
                     dsr_str = f"DSR={dsr:.2f}" if dsr is not None else "DSR=?"
                     out.append(f"  {eligible} `{name}` — {ic_str}, {dsr_str}, streak={streak}")
                 out.append("")
-        except Exception as e:
-            out.append(f"_leaderboard parse error: {e}_\n")
+        except Exception as exc:
+            out.append(f"_leaderboard parse error: {exc}_\n")
 
     # Production model status
     registry_path = Path("models/registry.json")
@@ -151,10 +154,11 @@ def render_json(window_hours: int = 24) -> str:
     from sibyl.research.queue import ResearchQueue
 
     q = ResearchQueue()
+    stats: dict[str, Any] = {}
     try:
         stats = q.stats(window_hours=window_hours)
-    except Exception as e:
-        stats = {"_error": f"{type(e).__name__}: {e}"}
+    except Exception as exc:
+        stats = {"_error": f"{type(exc).__name__}: {exc}"}
     leaderboard_path = Path("data/research/tournament_leaderboard.json")
     leaderboard = json.loads(leaderboard_path.read_text()) if leaderboard_path.exists() else []
     return json.dumps(
