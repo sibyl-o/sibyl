@@ -1,0 +1,15 @@
+<!--
+  Sibyl Ops Portal — workspace switcher fragment.
+  Loaded inline by index.html into the topbar. Behaviour is wired up
+  by js/workspaces.js, which fetches /api/portal/workspaces on init
+  and populates #workspace-dropdown-list.
+
+  Ctrl+1..9: switch to workspace by index
+  Ctrl+Shift+S: save current as new workspace
+-->
+<div class="workspace-dropdown" id="workspace-dropdown">
+  <button id="workspace-dropdown-trigger" title="Workspaces (Ctrl+1..9 to switch, Ctrl+Shift+S to save)">
+    <span id="workspace-dropdown-label">Workspace</span>
+  </button>
+  <div id="workspace-dropdown-list" role="menu"></div>
+</div>

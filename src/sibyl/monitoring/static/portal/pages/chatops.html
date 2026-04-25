@@ -2,25 +2,25 @@
 
 <div class="grid cols-12">
   <div class="span-8">
-    <div class="widget">
+    <div class="widget" data-widget-id="chatops-ask">
       <div class="widget-header"><span class="title">/sibyl ask</span></div>
       <div class="widget-body" id="llm-chat-mount"></div>
     </div>
   </div>
   <div class="span-4">
-    <div class="widget">
+    <div class="widget" data-widget-id="chatops-llm-cost">
       <div class="widget-header"><span class="title">LLM cost (today)</span></div>
       <div class="widget-body">
         <div class="muted" style="font-size:11px">Budget tracking via <code>sibyl_llm_budget_used_usd</code> Prometheus counter. View live in Grafana.</div>
       </div>
     </div>
-    <div class="widget" style="margin-top:6px">
+    <div class="widget" style="margin-top:6px" data-widget-id="chatops-digests">
       <div class="widget-header"><span class="title">Recent digests</span></div>
       <div class="widget-body" id="digest-list"></div>
     </div>
   </div>
   <div class="span-12">
-    <div class="widget">
+    <div class="widget" data-widget-id="chatops-debate">
       <div class="widget-header"><span class="title">Strategy debate league (latest)</span></div>
       <div class="widget-body"><pre id="debate-output" style="font-size:11px"></pre></div>
     </div>

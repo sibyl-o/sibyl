@@ -17,6 +17,13 @@
       <span class="stat"><span class="stat-label">Halts</span><span class="stat-value" id="topbar-halts">—</span></span>
       <span class="stat"><span class="stat-label">Recs</span><span class="stat-value" id="topbar-recs">—</span></span>
       <span class="spacer"></span>
+      <!-- Workspace switcher (Launchpad-lite) -->
+      <div class="workspace-dropdown" id="workspace-dropdown">
+        <button id="workspace-dropdown-trigger" title="Workspaces (Ctrl+1..9 to switch, Ctrl+Shift+S to save)">
+          <span id="workspace-dropdown-label">Workspace</span>
+        </button>
+        <div id="workspace-dropdown-list" role="menu"></div>
+      </div>
       <span class="stat"><span class="conn-dot" id="ws-dot"></span><span class="stat-label" id="ws-state">offline</span></span>
       <span class="clock" id="clock">—</span>
       <button id="cmdk-trigger" title="Open command palette">⌘K</button>
@@ -60,5 +67,9 @@
   <script src="/static/js/widgets/llm-chat.js"></script>
   <script src="/static/js/widgets/graph.js"></script>
   <script src="/static/js/portal.js"></script>
+  <!-- Phase F-UX-B: workspaces, multi-monitor pop-out, latency audit -->
+  <script src="/static/js/workspaces.js"></script>
+  <script src="/static/js/portal_popout.js"></script>
+  <script src="/static/js/latency_audit.js"></script>
 </body>
 </html>

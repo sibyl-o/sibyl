@@ -14,6 +14,13 @@ every existing ``/api/*`` reader. This module owns:
 * ``POST /api/portal/halt-strategy`` (ADMIN)
 * ``POST /api/portal/clear-killswitch`` (ADMIN)
 * ``POST /api/portal/approve-rec`` (ADMIN)
+* ``GET /api/portal/workspaces`` (ANALYST) — list saved workspaces
+* ``GET /api/portal/workspaces/{name}`` (ANALYST) — fetch state JSON
+* ``PUT /api/portal/workspaces/{name}`` (ADMIN) — save/update
+* ``DELETE /api/portal/workspaces/{name}`` (ADMIN) — delete
+* ``GET /portal/widget/{widget_id}`` (ANALYST) — detached pop-out shell
+* ``POST /api/portal/latency-stats`` (ANALYST) — widget render latency
+  observations (logs JSONL + Prometheus histogram).
 * ``WebSocket /ws/live`` — process-local event fan-out.
 
 The module is import-light. FastAPI / Starlette types are imported
@@ -293,6 +300,323 @@ def read_audit_trail(
             continue
         out.append(evt)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Workspace storage — persistent named layouts (Phase F-UX-B "Launchpad-lite")
+# ---------------------------------------------------------------------------
+#
+# Workspaces persist to the ``portal_workspaces`` Postgres table created by
+# ``deploy/postgres/init_portal_workspaces.sql``. We use the shared
+# ``sibyl.db`` pool so we don't add another connection budget. The functions
+# below also gracefully fall back to a JSON file under
+# ``data/portal/workspaces.json`` when Postgres is unavailable (offline dev,
+# unit tests, fresh dev box) — same contract as model/research registries
+# which switch on ``SIBYL_REGISTRY_BACKEND``.
+
+
+def _workspace_fallback_path(project_root: Path) -> Path:
+    return project_root / "data" / "portal" / "workspaces.json"
+
+
+def _workspace_fallback_load(project_root: Path) -> dict[str, dict[str, Any]]:
+    path = _workspace_fallback_path(project_root)
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)}
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("portal_routes: workspace fallback read failed: %s", exc)
+        return {}
+
+
+def _workspace_fallback_save(
+    project_root: Path,
+    table: dict[str, dict[str, Any]],
+) -> None:
+    path = _workspace_fallback_path(project_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(table, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _try_pg() -> Any | None:
+    """Return the SibylDatabase singleton if Postgres is reachable, else None.
+
+    Workspaces are nice-to-have; never block portal traffic on PG outage.
+    """
+    try:
+        from sibyl.db import get_db
+
+        db = get_db()
+        # Probe quickly — don't keep a connection open.
+        db.fetch_one("SELECT 1")
+        return db
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("portal_routes: PG not available, falling back to JSON: %s", exc)
+        return None
+
+
+def list_workspaces(project_root: Path) -> list[dict[str, Any]]:
+    """Return all saved workspaces (most recently updated first)."""
+    db = _try_pg()
+    if db is not None:
+        try:
+            rows = db.fetch_all_dicts(
+                "SELECT name, state, created_at, updated_at "
+                "FROM portal_workspaces ORDER BY updated_at DESC"
+            )
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                out.append(
+                    {
+                        "name": r["name"],
+                        "state": r["state"],
+                        "created_at": r["created_at"].isoformat()
+                        if r.get("created_at")
+                        else None,
+                        "updated_at": r["updated_at"].isoformat()
+                        if r.get("updated_at")
+                        else None,
+                    }
+                )
+            return out
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("portal_routes: workspace list pg failed: %s", exc)
+    table = _workspace_fallback_load(project_root)
+    out = list(table.values())
+    out.sort(key=lambda w: w.get("updated_at", ""), reverse=True)
+    return out
+
+
+def get_workspace(project_root: Path, name: str) -> dict[str, Any] | None:
+    """Fetch a single workspace by name."""
+    db = _try_pg()
+    if db is not None:
+        try:
+            row = db.fetch_one_dict(
+                "SELECT name, state, created_at, updated_at "
+                "FROM portal_workspaces WHERE name = %s",
+                (name,),
+            )
+            if row is None:
+                return None
+            return {
+                "name": row["name"],
+                "state": row["state"],
+                "created_at": row["created_at"].isoformat()
+                if row.get("created_at")
+                else None,
+                "updated_at": row["updated_at"].isoformat()
+                if row.get("updated_at")
+                else None,
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("portal_routes: workspace get pg failed: %s", exc)
+    table = _workspace_fallback_load(project_root)
+    return table.get(name)
+
+
+def put_workspace(
+    project_root: Path,
+    name: str,
+    state: Any,
+) -> dict[str, Any]:
+    """Insert or update a workspace. Returns the stored row."""
+    state_json = json.dumps(state)
+    db = _try_pg()
+    now = datetime.now(UTC).isoformat()
+    if db is not None:
+        try:
+            db.execute(
+                "INSERT INTO portal_workspaces (name, state, created_at, updated_at) "
+                "VALUES (%s, %s::jsonb, now(), now()) "
+                "ON CONFLICT (name) DO UPDATE SET state = EXCLUDED.state, "
+                "updated_at = now()",
+                (name, state_json),
+            )
+            return get_workspace(project_root, name) or {
+                "name": name,
+                "state": state,
+                "created_at": now,
+                "updated_at": now,
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("portal_routes: workspace put pg failed: %s", exc)
+    # Fallback path
+    table = _workspace_fallback_load(project_root)
+    existing = table.get(name)
+    record = {
+        "name": name,
+        "state": state,
+        "created_at": (existing or {}).get("created_at") or now,
+        "updated_at": now,
+    }
+    table[name] = record
+    _workspace_fallback_save(project_root, table)
+    return record
+
+
+def delete_workspace(project_root: Path, name: str) -> bool:
+    """Delete a workspace. Returns True if a row was removed."""
+    db = _try_pg()
+    if db is not None:
+        try:
+            existed = db.fetch_one(
+                "SELECT 1 FROM portal_workspaces WHERE name = %s", (name,)
+            )
+            db.execute("DELETE FROM portal_workspaces WHERE name = %s", (name,))
+            return existed is not None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("portal_routes: workspace delete pg failed: %s", exc)
+    table = _workspace_fallback_load(project_root)
+    if name not in table:
+        return False
+    table.pop(name)
+    _workspace_fallback_save(project_root, table)
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Latency log — JSONL append for ad-hoc analysis
+# ---------------------------------------------------------------------------
+
+
+def _latency_log_path(project_root: Path) -> Path:
+    """One file per UTC date so daily rotations are obvious."""
+    day = datetime.now(UTC).strftime("%Y-%m-%d")
+    return project_root / "data" / "llm_reports" / f"latency_{day}.jsonl"
+
+
+def append_latency_log(
+    project_root: Path,
+    *,
+    widget_id: str,
+    render_ms: float,
+    ts: str | None = None,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    """Append one JSONL row to the daily latency log.
+
+    Best-effort — silently swallows IO errors. The dashboard should
+    never error-page because it can't write a perf log.
+    """
+    try:
+        path = _latency_log_path(project_root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        row: dict[str, Any] = {
+            "ts": ts or datetime.now(UTC).isoformat(timespec="milliseconds"),
+            "widget_id": widget_id,
+            "render_ms": float(render_ms),
+        }
+        if extra:
+            row.update({k: v for k, v in extra.items() if isinstance(k, str)})
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("portal_routes: latency log append failed: %s", exc)
+
+
+# Process-local Prometheus histogram for widget render latency. The
+# spec calls this "already declared in metrics.py", but the metrics
+# module currently re-builds its registry per scrape — that pattern
+# resets observations every time. To make latency aggregation actually
+# useful we keep a long-lived Histogram here, registered with the
+# default registry the dashboard's /metrics endpoint exposes (or, if
+# unavailable, a private registry that's still observable in tests).
+
+_WIDGET_RENDER_HIST: Any | None = None
+
+
+def _widget_render_histogram() -> Any | None:
+    """Return (and lazily build) a Prometheus Histogram for widget render time."""
+    global _WIDGET_RENDER_HIST
+    if _WIDGET_RENDER_HIST is not None:
+        return _WIDGET_RENDER_HIST
+    try:
+        from prometheus_client import REGISTRY, Histogram
+    except ImportError:
+        return None
+    # Buckets in seconds matching the operator-visible 100ms p50 budget.
+    buckets = (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0)
+    # If a pre-existing collector with the same name exists in the default
+    # registry we reuse it; otherwise we register a fresh one.
+    existing = None
+    try:
+        # prometheus_client >= 0.17 exposes _names_to_collectors (private).
+        existing = getattr(REGISTRY, "_names_to_collectors", {}).get(
+            "sibyl_widget_render_seconds"
+        )
+    except Exception:  # noqa: BLE001
+        existing = None
+    if existing is not None:
+        _WIDGET_RENDER_HIST = existing
+        return _WIDGET_RENDER_HIST
+    try:
+        _WIDGET_RENDER_HIST = Histogram(
+            "sibyl_widget_render_seconds",
+            "Per-widget render time observed by the portal (seconds).",
+            labelnames=("widget_id",),
+            buckets=buckets,
+        )
+    except ValueError:
+        # Race: another importer registered it first. Look it up again.
+        _WIDGET_RENDER_HIST = getattr(REGISTRY, "_names_to_collectors", {}).get(
+            "sibyl_widget_render_seconds"
+        )
+    return _WIDGET_RENDER_HIST
+
+
+# ---------------------------------------------------------------------------
+# Detached pop-out widget HTML — minimal shell with no sidebar/topbar
+# ---------------------------------------------------------------------------
+
+
+def _detached_widget_shell(widget_id: str) -> str:
+    """Return the HTML for ``GET /portal/widget/{widget_id}``.
+
+    The shell loads the same static bundle as the main portal but
+    bootstraps a single named widget. The widget's own JS subscribes
+    to live updates over the existing /ws/live and /api/* endpoints.
+    """
+    safe_id = "".join(
+        c for c in widget_id if c.isalnum() or c in ("-", "_", ".")
+    )[:64]
+    if not safe_id:
+        safe_id = "unknown"
+    return (
+        "<!doctype html>\n"
+        '<html lang="en"><head>\n'
+        '<meta charset="utf-8" />\n'
+        '<meta name="viewport" content="width=640, initial-scale=1" />\n'
+        f"<title>Sibyl · {safe_id} [detached]</title>\n"
+        '<link rel="stylesheet" href="/static/css/portal.css" />\n'
+        "</head><body class=\"portal-detached\">\n"
+        f'<div class="detached-shell" data-widget-id="{safe_id}">\n'
+        '  <div class="detached-bar">\n'
+        f'    <span class="detached-title">{safe_id}</span>\n'
+        '    <span class="detached-tag">[detached]</span>\n'
+        '  </div>\n'
+        f'  <div class="detached-body" id="detached-mount" data-widget-id="{safe_id}">\n'
+        '    <div class="page-section">Loading widget…</div>\n'
+        '  </div>\n'
+        '</div>\n'
+        '<script src="/static/js/widgets/stat-card.js"></script>\n'
+        '<script src="/static/js/widgets/table.js"></script>\n'
+        '<script src="/static/js/widgets/embed.js"></script>\n'
+        '<script src="/static/js/widgets/livefeed.js"></script>\n'
+        '<script src="/static/js/widgets/action-panel.js"></script>\n'
+        '<script src="/static/js/widgets/llm-chat.js"></script>\n'
+        '<script src="/static/js/widgets/graph.js"></script>\n'
+        '<script src="/static/js/portal.js"></script>\n'
+        '<script src="/static/js/portal_popout.js"></script>\n'
+        '<script src="/static/js/latency_audit.js"></script>\n'
+        "</body></html>\n"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -639,6 +963,148 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.exception("portal recommendations failed")
             return {"count": 0, "recommendations": [], "error": str(exc)}
 
+    # -- Workspaces (Launchpad-lite) ----------------------------------------
+
+    @router.get("/api/portal/workspaces")
+    async def api_list_workspaces(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """List all saved portal workspaces."""
+        try:
+            items = list_workspaces(project_root)
+            return {"workspaces": items, "count": len(items)}
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("workspace list failed")
+            return {"workspaces": [], "count": 0, "error": str(exc)}
+
+    @router.get("/api/portal/workspaces/{name}")
+    async def api_get_workspace(
+        name: str,
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Return a workspace's saved JSON state."""
+        if not name or len(name) > 128:
+            raise HTTPException(status_code=400, detail="bad name")
+        ws = get_workspace(project_root, name)
+        if ws is None:
+            raise HTTPException(status_code=404, detail=f"unknown workspace '{name}'")
+        return ws
+
+    @router.put("/api/portal/workspaces/{name}")
+    async def api_put_workspace(
+        name: str,
+        body: dict[str, Any] = Body(default_factory=dict),
+        _role: Role = require_role(Role.ADMIN),
+    ) -> dict[str, Any]:
+        """Save (insert or update) a workspace."""
+        if not name or len(name) > 128:
+            raise HTTPException(status_code=400, detail="bad name")
+        # Reject names that look like injection attempts; allow the same
+        # alphabet as filenames so we can show them in lists.
+        if any(c in name for c in "/\\\n\r"):
+            raise HTTPException(status_code=400, detail="bad name")
+        state = body.get("state")
+        if state is None:
+            # Allow whole-body PUTs too (state at top level).
+            state = body
+        # Validate JSON-serializable
+        try:
+            json.dumps(state)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400, detail=f"state must be JSON-serializable: {exc}"
+            ) from exc
+        record = put_workspace(project_root, name, state)
+        return {"ok": True, "workspace": record}
+
+    @router.delete("/api/portal/workspaces/{name}")
+    async def api_delete_workspace(
+        name: str,
+        _role: Role = require_role(Role.ADMIN),
+    ) -> dict[str, Any]:
+        """Delete a saved workspace."""
+        if not name or len(name) > 128:
+            raise HTTPException(status_code=400, detail="bad name")
+        deleted = delete_workspace(project_root, name)
+        return {"ok": True, "deleted": deleted, "name": name}
+
+    # -- Detached pop-out widget shell --------------------------------------
+
+    @router.get("/portal/widget/{widget_id}", response_class=HTMLResponse)
+    async def portal_widget_detached(
+        widget_id: str,
+        _role: Role = require_role(Role.ANALYST),
+    ) -> Any:
+        """Serve a minimal HTML shell containing a single widget.
+
+        Used by ``window.open`` to host a widget on a second monitor.
+        Auth gates apply via the standard portal middleware (Cloudflare
+        Access in production; RBAC ANALYST in tests).
+        """
+        if not widget_id or len(widget_id) > 64:
+            raise HTTPException(status_code=400, detail="bad widget_id")
+        return HTMLResponse(content=_detached_widget_shell(widget_id))
+
+    # -- Latency audit telemetry --------------------------------------------
+
+    @router.post("/api/portal/latency-stats")
+    async def api_latency_stats(
+        body: dict[str, Any] = Body(default_factory=dict),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Accept widget-render timing observations from the portal JS.
+
+        Body shape (single):
+          ``{"widget_id": "...", "render_ms": 12.4, "ts": "..."}``
+        Body shape (batch):
+          ``{"observations": [{"widget_id": "...", "render_ms": ...}, ...]}``
+
+        Each observation increments the
+        ``sibyl_widget_render_seconds`` Prometheus histogram and is
+        appended to ``data/llm_reports/latency_<date>.jsonl`` for ad-hoc
+        analysis. We tolerate noisy clients — bad rows are silently
+        dropped, never error-page the dashboard.
+        """
+        observations: list[dict[str, Any]] = []
+        if isinstance(body.get("observations"), list):
+            observations = [o for o in body["observations"] if isinstance(o, dict)]
+        elif body.get("widget_id") is not None:
+            observations = [body]
+        if not observations:
+            raise HTTPException(status_code=400, detail="no observations")
+
+        hist = _widget_render_histogram()
+        accepted = 0
+        for obs in observations:
+            wid = str(obs.get("widget_id") or "").strip()[:64]
+            if not wid:
+                continue
+            try:
+                ms = float(obs.get("render_ms", 0))
+            except (TypeError, ValueError):
+                continue
+            if ms < 0 or ms > 600_000:  # 10 min sanity cap
+                continue
+            ts = obs.get("ts")
+            if hist is not None:
+                try:
+                    hist.labels(widget_id=wid).observe(ms / 1000.0)
+                except Exception:  # noqa: BLE001
+                    pass
+            append_latency_log(
+                project_root,
+                widget_id=wid,
+                render_ms=ms,
+                ts=ts if isinstance(ts, str) else None,
+                extra={
+                    k: v
+                    for k, v in obs.items()
+                    if k in ("p50_render_ms", "samples", "page")
+                },
+            )
+            accepted += 1
+        return {"ok": True, "accepted": accepted, "received": len(observations)}
+
     # -- Risk-gates state panel ---------------------------------------------
 
     @router.get("/api/portal/risk-gates")
@@ -768,4 +1234,9 @@ __all__ = [
     "read_audit_trail",
     "grafana_solo_url",
     "_read_index_html",
+    "list_workspaces",
+    "get_workspace",
+    "put_workspace",
+    "delete_workspace",
+    "append_latency_log",
 ]
