@@ -9,10 +9,14 @@ User=sibyl
 Group=sibyl
 WorkingDirectory=/home/sibyl/sibyl
 EnvironmentFile=/etc/sibyl/env
-# Bind 127.0.0.1 only — cloudflared runs on the same host and connects to
-# loopback. Tailscale + LAN access still works via Tailscale Funnel or via
-# the operator's ssh tunnel; we don't want this listening on every interface.
-ExecStart=/home/sibyl/sibyl/.venv/bin/uvicorn sibyl.monitoring.ops_dashboard:_bg_app_factory --factory --host 127.0.0.1 --port 8271
+# Bind 0.0.0.0 — three trusted networks need this listener:
+#   1. cloudflared on this host → public surface (CF Access gates entry)
+#   2. Docker bridge gateway (172.17.0.1) → Prometheus container scrapes /metrics
+#      via host.docker.internal:8271. 127.0.0.1 binding broke this.
+#   3. Tailscale (100.x) → operator can hit it from another machine on tailnet.
+# CF Access is the perimeter for external traffic; everything reaching this
+# port is already inside one of the three trusted overlays.
+ExecStart=/home/sibyl/sibyl/.venv/bin/uvicorn sibyl.monitoring.ops_dashboard:_bg_app_factory --factory --host 0.0.0.0 --port 8271
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=60
