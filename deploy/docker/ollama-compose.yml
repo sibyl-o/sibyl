@@ -1,0 +1,38 @@
+# Ollama on GMK with AMD Radeon 780M (gfx1103) ROCm support.
+# Headless, tokens/s not a priority — bias for capability (larger models).
+services:
+  ollama:
+    image: ollama/ollama:rocm
+    container_name: ollama
+    restart: unless-stopped
+    # ROCm device passthrough for AMD iGPU
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - video
+    # Radeon 780M is gfx1103; official ROCm lists 1100/1101/1102 only.
+    # HSA_OVERRIDE forces Ollama to treat it as gfx1100-equivalent.
+    environment:
+      HSA_OVERRIDE_GFX_VERSION: "11.0.0"
+      # Keep 2 models hot (primary + embed). Unload rest on demand.
+      OLLAMA_MAX_LOADED_MODELS: "2"
+      # Serialize to save RAM (tokens/s irrelevant, as per operator).
+      OLLAMA_NUM_PARALLEL: "1"
+      # Give inference all the context we can afford.
+      OLLAMA_CONTEXT_LENGTH: "32768"
+      # Keep models loaded for longer — overnight batch runs reuse the same load.
+      OLLAMA_KEEP_ALIVE: "24h"
+    volumes:
+      - /home/sibyl/ollama-models:/root/.ollama
+    # Bind to localhost only (Tailscale/CF Access at the edge).
+    ports:
+      - "127.0.0.1:11434:11434"
+    healthcheck:
+      # Ollama image doesn't ship curl. Use bash /dev/tcp to probe TCP-listen
+      # without external tools. (Plain "curl" reports "executable file not found".)
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/11434 && echo ok || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
