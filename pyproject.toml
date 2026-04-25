@@ -82,7 +82,12 @@ ops = [
 serving = ["grpcio>=1.60", "grpcio-tools>=1.60", "protobuf>=4.25"]
 rag = ["faiss-cpu>=1.7", "sentence-transformers>=2.2"]
 prod = [
-    "sibyl[nfl,claude]",
+    # Single source of truth for production extras on NucBox.
+    # /etc/sibyl/deploy.conf references only `--extra prod` so this list
+    # cannot drift from what the deploy hook actually installs.
+    # Audit before adding/removing: every extra below is imported by at
+    # least one file under src/sibyl/.
+    "sibyl[claude,nfl,mlb,fomc-nlp,dashboard,crypto-ml,deep,ibkr,public,db,duckdb,rl,serving,rag,prefect]",
 ]
 dev = [
     "pytest>=8.0",

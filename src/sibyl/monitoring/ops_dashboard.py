@@ -1394,6 +1394,16 @@ def create_app(project_root: Path | None = None) -> Any:
     except ImportError as _exc:
         logger.warning("portal_routes not available: %s", _exc)
 
+    # Mount Grafana reverse proxy at /grafana/* — lets the portal embed
+    # Grafana panels via same-origin iframes (Cloudflare Access cookie covers
+    # both surfaces). Falls back gracefully if the proxy module isn't importable.
+    try:
+        from sibyl.monitoring.portal_grafana_proxy import GrafanaProxyRouter
+
+        app.include_router(GrafanaProxyRouter(), prefix="/grafana")
+    except ImportError as _exc:
+        logger.warning("portal_grafana_proxy not available: %s", _exc)
+
     # -- RBAC-protected endpoints -----------------------------------------------
     # PUBLIC: /health (above), /api/status
     # ANALYST: all data-read endpoints
