@@ -57,6 +57,54 @@ ALL_EVENT_TYPES = frozenset(
     }
 )
 
+# ---------------------------------------------------------------------------
+# Severity routing (Phase C — Sibyl Ops Console)
+# ---------------------------------------------------------------------------
+
+SEVERITY_CRITICAL = "critical"
+SEVERITY_WARNING = "warning"
+SEVERITY_INFO = "info"
+
+ALL_SEVERITIES = frozenset({SEVERITY_CRITICAL, SEVERITY_WARNING, SEVERITY_INFO})
+
+# Default severity per event type. Callers can override via ``severity=`` kwarg.
+DEFAULT_SEVERITY: dict[str, str] = {
+    EVENT_KILL_SWITCH: SEVERITY_CRITICAL,
+    EVENT_CIRCUIT_BREAKER: SEVERITY_CRITICAL,
+    EVENT_RISK_BREACH: SEVERITY_CRITICAL,
+    EVENT_DRAWDOWN: SEVERITY_CRITICAL,
+    EVENT_MODEL_DEGRADATION: SEVERITY_WARNING,
+    EVENT_LARGE_TRADE: SEVERITY_WARNING,
+    EVENT_SYSTEM: SEVERITY_INFO,
+}
+
+
+def severity_for(event_type: str) -> str:
+    """Return the default severity for an event type (warning if unknown)."""
+    return DEFAULT_SEVERITY.get(event_type, SEVERITY_WARNING)
+
+
+def channel_for_severity(severity: str) -> str | None:
+    """Resolve a severity to a Slack channel ID via env vars.
+
+    Looks up:
+      - ``SLACK_CHANNEL_PAGES``  for ``critical``
+      - ``SLACK_CHANNEL_OPS``    for ``warning``
+      - ``SLACK_CHANNEL_DIGEST`` for ``info``
+
+    Returns ``None`` when the env var is unset (caller should fall back to
+    the legacy single-URL behavior).
+    """
+    env_var = {
+        SEVERITY_CRITICAL: "SLACK_CHANNEL_PAGES",
+        SEVERITY_WARNING: "SLACK_CHANNEL_OPS",
+        SEVERITY_INFO: "SLACK_CHANNEL_DIGEST",
+    }.get(severity)
+    if env_var is None:
+        return None
+    val = os.environ.get(env_var, "").strip()
+    return val or None
+
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -238,21 +286,68 @@ class WebhookNotifier:
         event_type: str,
         message: str,
         details: dict[str, Any] | None = None,
+        *,
+        severity: str | None = None,
     ) -> bool:
         """Send notification to all configured webhooks.
 
-        Returns True if at least one webhook succeeded (or if notifications
+        Phase C — when ``SLACK_CHANNEL_*`` env vars are set the notification
+        is routed via ``chat.postMessage`` to the channel matching the
+        severity:
+
+        - ``critical`` → ``SLACK_CHANNEL_PAGES`` + ``<@OPERATOR_USER_ID>`` mention
+        - ``warning``  → ``SLACK_CHANNEL_OPS`` (no mention)
+        - ``info``     → ``SLACK_CHANNEL_DIGEST`` (no mention)
+
+        If no channel env var is set for the resolved severity, falls back
+        to the legacy single-URL webhook behavior. ``severity=None`` (the
+        default) maps event types to their default severity via
+        :func:`severity_for` so existing callers keep working.
+
+        Returns True if at least one delivery succeeded (or if notifications
         are disabled/no URLs configured).  Never raises.
         """
         if not self.config.enabled:
-            return True
-        if not self.config.urls:
             return True
         if event_type not in self.config.notify_events:
             logger.debug("Event type %s not in notify_events, skipping", event_type)
             return True
 
         details = details or {}
+
+        # Resolve severity → channel. If the env var is set, prefer that
+        # routing path over the legacy webhook URLs. This is intentionally
+        # backwards compatible: callers that pass no severity get the
+        # default-by-event-type, and absent SLACK_CHANNEL_* env vars fall
+        # back to the existing URL list so existing deployments keep working.
+        sev = severity or severity_for(event_type)
+        if sev not in ALL_SEVERITIES:
+            sev = SEVERITY_WARNING
+        channel = channel_for_severity(sev)
+        bot_token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
+        channel_send_ok = False
+
+        if channel and bot_token:
+            channel_send_ok = await self._send_to_channel(
+                channel=channel,
+                bot_token=bot_token,
+                event_type=event_type,
+                message=message,
+                details=details,
+                severity=sev,
+            )
+            if channel_send_ok:
+                self._total_sent += 1
+                return True
+            self._total_failed += 1
+            self._persist_failed(f"slack-channel:{channel}", event_type, message, details)
+            # Fall through to webhook URLs as a backup if any are configured.
+
+        if not self.config.urls:
+            # No URLs configured — preserve legacy "no-op success" behavior
+            # so existing callers without any Slack config don't see False.
+            return True
+
         any_success = False
 
         # Fire all webhooks concurrently, don't wait for slow ones
@@ -273,20 +368,97 @@ class WebhookNotifier:
 
         return any_success
 
+    async def _send_to_channel(
+        self,
+        *,
+        channel: str,
+        bot_token: str,
+        event_type: str,
+        message: str,
+        details: dict[str, Any],
+        severity: str,
+    ) -> bool:
+        """POST to ``slack.com/api/chat.postMessage`` for severity-routed alerts.
+
+        Critical alerts prepend an ``<@OPERATOR_USER_ID>`` mention so the
+        on-call operator gets a push notification on their phone.
+        """
+        try:
+            import httpx
+        except ImportError:
+            logger.warning("httpx not installed, cannot send to slack channel")
+            return False
+
+        text = _format_slack(event_type, message, details)["text"]
+        if severity == SEVERITY_CRITICAL:
+            operator = os.environ.get("OPERATOR_USER_ID", "").strip()
+            if operator:
+                text = f"<@{operator}> {text}"
+
+        payload = {
+            "channel": channel,
+            "text": text,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=self.config.timeout_s) as client:
+                resp = await client.post(
+                    "https://slack.com/api/chat.postMessage",
+                    json=payload,
+                    headers={
+                        "Authorization": f"Bearer {bot_token}",
+                        "Content-Type": "application/json; charset=utf-8",
+                    },
+                )
+                if resp.status_code >= 400:
+                    logger.warning(
+                        "chat.postMessage to %s returned %d: %s",
+                        channel,
+                        resp.status_code,
+                        resp.text[:200],
+                    )
+                    return False
+                # Slack returns 200 even for application errors — check ok flag.
+                try:
+                    body = resp.json()
+                except ValueError:
+                    body = {}
+                if not body.get("ok", False):
+                    logger.warning(
+                        "chat.postMessage to %s rejected: %s",
+                        channel,
+                        body.get("error", "unknown"),
+                    )
+                    return False
+                return True
+        except Exception as exc:
+            logger.warning("chat.postMessage to %s failed: %s", channel, exc)
+            return False
+
     def notify_sync(
         self,
         event_type: str,
         message: str,
         details: dict[str, Any] | None = None,
+        *,
+        severity: str | None = None,
     ) -> bool:
         """Synchronous wrapper for ``notify()``.
 
         Creates a new event loop if none is running (safe for non-async
         callers like the heartbeat monitor).  If an event loop IS running,
         schedules the coroutine as a fire-and-forget task.
+
+        ``severity`` follows the same routing rules as :meth:`notify`.
         """
-        if not self.config.enabled or not self.config.urls:
+        if not self.config.enabled:
             return True
+        # If there are no webhook URLs AND no severity-routed channel
+        # available, there is nothing to do — preserve the original
+        # short-circuit so callers without any Slack config remain free.
+        if not self.config.urls:
+            sev = severity or severity_for(event_type)
+            if not (channel_for_severity(sev) and os.environ.get("SLACK_BOT_TOKEN", "").strip()):
+                return True
 
         try:
             loop = asyncio.get_running_loop()
@@ -295,11 +467,11 @@ class WebhookNotifier:
 
         if loop is not None and loop.is_running():
             # We're inside an async context — schedule but don't block
-            loop.create_task(self.notify(event_type, message, details))
+            loop.create_task(self.notify(event_type, message, details, severity=severity))
             return True
 
         # No running loop — run synchronously
-        return asyncio.run(self.notify(event_type, message, details))
+        return asyncio.run(self.notify(event_type, message, details, severity=severity))
 
     # -- Internal -----------------------------------------------------------
 

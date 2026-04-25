@@ -1,0 +1,23 @@
+[Unit]
+Description=Sibyl Slack ops bot (Socket Mode)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sibyl
+Group=sibyl
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStart=/usr/bin/env bash -lc 'uv run python -m sibyl.monitoring.slack_app'
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=60
+Nice=5
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-slack-app
+
+[Install]
+WantedBy=default.target
