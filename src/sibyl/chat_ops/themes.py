@@ -254,12 +254,32 @@ COMPACT = Theme(
     },
 )
 
+HTML = Theme(
+    name="html",
+    parse_mode="HTML",
+    header_prefix="▸ ",
+    subheader_prefix="  ",
+    bullet_prefix="  · ",
+    rule="",
+    status_pill={
+        # HTML clients (e.g. embedded WebViews, the Telegram desktop
+        # client when rendering bot messages with parse_mode=HTML) get
+        # the same traffic-light palette as bloomberg, but bold via
+        # ``<b>`` instead of ``*…*``.
+        "ok": ("🟢", True),
+        "warn": ("🟡", True),
+        "crit": ("🔴", True),
+        "idle": ("⚪", True),
+    },
+)
+
 
 THEMES: dict[str, Theme] = {
     BLOOMBERG.name: BLOOMBERG,
     ALERT.name: ALERT,
     DIGEST.name: DIGEST,
     COMPACT.name: COMPACT,
+    HTML.name: HTML,
 }
 
 
@@ -286,6 +306,7 @@ __all__ = [
     "COMPACT",
     "DEFAULT_THEME_NAME",
     "DIGEST",
+    "HTML",
     "ParseMode",
     "StatusKind",
     "THEMES",

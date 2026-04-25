@@ -1,0 +1,274 @@
+"""Telegram sender for chat-action approval messages.
+
+OpenClaw (the chat-actions poller, see ``actions.py``) uses this module
+to deliver pending :class:`ChatAction` rows to the operator with an
+inline keyboard (Approve / Deny / per-kind variants). User taps a
+button → Telegram POSTs a callback to OpenClaw → OpenClaw shells out
+``sibyl chatops resolve <action_id> --confirm/--deny``.
+
+The sender is deliberately small:
+
+* No persistent client — each call opens an httpx Client. Volume is
+  low (operator-facing approvals, not market data).
+* Best-effort delivery — returns ``(ok, message_id)``; never raises.
+  The caller is expected to log + move on.
+* Theme-aware — message body and button labels render through a
+  :class:`Theme` so callers can re-skin with one kwarg.
+* Token + chat_id default to env vars matching the existing
+  ``deploy/claude-routines/11-research-digest.sh`` convention
+  (``TELEGRAM_BOT_TOKEN`` + ``TELEGRAM_USER_ID``) so existing
+  systemd units don't need re-config.
+
+Wire-protocol notes
+-------------------
+
+* Telegram's ``sendMessage`` accepts ``parse_mode`` ∈
+  {``Markdown``, ``MarkdownV2``, ``HTML``, omitted}; ``compact`` theme
+  has ``parse_mode=""`` and we omit the field rather than sending the
+  empty string (Bot API rejects it).
+* Inline keyboards are JSON-encoded as
+  ``{"inline_keyboard": [[{"text": "...", "callback_data": "..."}]]}``.
+  ``callback_data`` is opaque to Telegram (≤ 64 bytes) — we use
+  ``"<action_id>:<verb>"`` so the OpenClaw poller can parse it back.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import httpx
+
+from sibyl.chat_ops.themes import Theme, get_theme
+
+if TYPE_CHECKING:
+    from sibyl.chat_ops.actions import ChatAction
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Per-kind keyboard layouts
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Button:
+    """One inline-keyboard button. Verb feeds back to the OpenClaw poller."""
+
+    text: str
+    verb: str  # encoded into callback_data as "<action_id>:<verb>"
+
+
+# Default rows per ChatAction.kind. Each list is a row; nested lists make
+# multiple rows (Telegram caps at 8 buttons per row, ~100 total).
+# Verbs are stable strings — the OpenClaw resolver maps them to
+# ``--confirm`` / ``--deny`` / etc.
+KIND_KEYBOARDS: dict[str, list[list[Button]]] = {
+    "HALT": [
+        [Button("✅ Confirm halt", "confirm"), Button("❌ Cancel", "deny")],
+    ],
+    "TRADE": [
+        [Button("✅ Approve", "confirm"), Button("❌ Reject", "deny")],
+        [Button("⏭ Skip", "skip")],
+    ],
+    "GATE": [
+        [Button("HOLD", "hold"), Button("WATCH", "watch")],
+        [Button("TRIM", "trim"), Button("EXIT", "exit")],
+    ],
+    "PROMOTE": [
+        [Button("⬆ Promote", "confirm"), Button("⏸ Hold", "hold")],
+        [Button("❌ Reject", "deny")],
+    ],
+    "DEPRECATE": [
+        [Button("⬇ Deprecate", "confirm"), Button("✋ Keep", "deny")],
+    ],
+}
+
+
+def keyboard_for_kind(kind: str) -> list[list[Button]]:
+    """Look up the inline-keyboard layout for an action kind.
+
+    Unknown kinds get a generic ``confirm/deny`` pair so the operator can
+    always resolve a stuck action — never returns an empty layout.
+    """
+    return KIND_KEYBOARDS.get(
+        kind,
+        [[Button("✅ Confirm", "confirm"), Button("❌ Deny", "deny")]],
+    )
+
+
+def build_inline_keyboard(action_id: int, kind: str) -> dict[str, Any]:
+    """Build the Telegram inline-keyboard JSON payload.
+
+    callback_data format: ``"<action_id>:<verb>"`` (e.g. ``"42:confirm"``).
+    OpenClaw's poller parses it into the resolve-CLI invocation.
+    """
+    rows = keyboard_for_kind(kind)
+    keyboard: list[list[dict[str, str]]] = [
+        [{"text": btn.text, "callback_data": f"{action_id}:{btn.verb}"} for btn in row]
+        for row in rows
+    ]
+    return {"inline_keyboard": keyboard}
+
+
+# ---------------------------------------------------------------------------
+# Message-body composer
+# ---------------------------------------------------------------------------
+
+
+def render_action_body(action: ChatAction, theme: Theme) -> str:
+    """Render a :class:`ChatAction` as a themed Telegram message body.
+
+    Layout (Markdown-ish; the theme picks decorators):
+
+        ▸ <KIND> #<id>
+          requested at <ts> by <actor>
+          expires <expires_at>
+          ── (raw payload as bullets) ──
+    """
+    lines: list[str] = []
+    title = f"{action.kind} #{action.action_id}"
+    lines.append(theme.header(title))
+    lines.append(theme.bullet(f"requested by {theme.code(action.requested_by)}"))
+    lines.append(theme.bullet(f"expires at {action.expires_at.isoformat(timespec='seconds')}"))
+    if action.payload:
+        lines.append("")
+        lines.append(theme.subheader("Payload"))
+        for k in sorted(action.payload):
+            v = action.payload[k]
+            v_str = json.dumps(v, default=str) if not isinstance(v, str) else v
+            # Truncate so total body stays well under Telegram's 4096-char limit.
+            if len(v_str) > 200:
+                v_str = v_str[:200] + "…"
+            lines.append(theme.bullet(f"{theme.code(k)}: {theme.escape_input(v_str)}"))
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Telegram API — sendMessage
+# ---------------------------------------------------------------------------
+
+
+TELEGRAM_API_BASE = "https://api.telegram.org"
+
+
+@dataclass(frozen=True)
+class SendResult:
+    """Outcome of a sendMessage call. ``ok=False`` → see ``error``."""
+
+    ok: bool
+    message_id: int | None = None
+    error: str | None = None
+
+
+def _resolve_token(explicit: str | None) -> str | None:
+    """Token precedence: explicit arg → ``TELEGRAM_BOT_TOKEN`` env."""
+    return explicit or os.environ.get("TELEGRAM_BOT_TOKEN") or None
+
+
+def _resolve_chat_id(explicit: str | int | None) -> str | None:
+    """Chat-id precedence: explicit arg → ``TELEGRAM_USER_ID`` env."""
+    if explicit is not None:
+        return str(explicit)
+    return os.environ.get("TELEGRAM_USER_ID") or None
+
+
+def send_telegram_with_inline_kb(
+    action: ChatAction,
+    *,
+    theme: str | None = None,
+    chat_id: str | int | None = None,
+    bot_token: str | None = None,
+    timeout_s: float = 10.0,
+    api_base: str = TELEGRAM_API_BASE,
+) -> SendResult:
+    """Send a chat-action approval message with theme-styled inline keyboard.
+
+    Args:
+        action: a pending :class:`ChatAction` row (from
+            ``ChatActions().pending()``).
+        theme: theme name. Defaults to ``"alert"`` for HALT actions
+            (loud) and ``"bloomberg"`` for everything else.
+        chat_id: Telegram chat id. Falls back to ``TELEGRAM_USER_ID``.
+        bot_token: Bot token. Falls back to ``TELEGRAM_BOT_TOKEN``.
+        timeout_s: per-call HTTP timeout.
+        api_base: base URL — overridable for tests.
+
+    Returns:
+        :class:`SendResult` — ``ok`` is False on missing token / chat-id
+        or any HTTP / network failure. The function never raises.
+
+    Best-effort. Telegram rate limits at ~30 messages/sec; for the
+    operator-approval workflow that's well above demand. If you need
+    high-volume sends, batch upstream and call this once per action.
+    """
+    token = _resolve_token(bot_token)
+    cid = _resolve_chat_id(chat_id)
+    if not token:
+        return SendResult(ok=False, error="missing TELEGRAM_BOT_TOKEN")
+    if not cid:
+        return SendResult(ok=False, error="missing TELEGRAM_USER_ID")
+
+    # Theme default depends on severity. HALT is paged → alert.
+    default_theme = "alert" if action.kind == "HALT" else None
+    th = get_theme(theme or default_theme)
+    body = render_action_body(action, th)
+    keyboard = build_inline_keyboard(action.action_id, action.kind)
+
+    payload: dict[str, Any] = {
+        "chat_id": cid,
+        "text": body,
+        "reply_markup": json.dumps(keyboard),
+    }
+    if th.parse_mode:
+        # Telegram rejects empty parse_mode; only set when the theme
+        # specifies one.
+        payload["parse_mode"] = th.parse_mode
+
+    url = f"{api_base.rstrip('/')}/bot{token}/sendMessage"
+    try:
+        with httpx.Client(timeout=timeout_s) as client:
+            resp = client.post(url, data=payload)
+    except httpx.HTTPError as exc:
+        logger.warning(
+            "telegram sendMessage transport error for action=%s: %s",
+            action.action_id,
+            exc,
+        )
+        return SendResult(ok=False, error=f"transport: {exc}")
+
+    if resp.status_code != 200:
+        body_preview = resp.text[:200]
+        logger.warning(
+            "telegram sendMessage HTTP %d for action=%s: %s",
+            resp.status_code,
+            action.action_id,
+            body_preview,
+        )
+        return SendResult(ok=False, error=f"http {resp.status_code}: {body_preview}")
+
+    try:
+        body_json = resp.json()
+    except ValueError as exc:
+        return SendResult(ok=False, error=f"non-JSON response: {exc}")
+    if not body_json.get("ok"):
+        return SendResult(ok=False, error=str(body_json.get("description", "unknown")))
+
+    message_id = body_json.get("result", {}).get("message_id")
+    return SendResult(ok=True, message_id=message_id)
+
+
+__all__ = [
+    "Button",
+    "KIND_KEYBOARDS",
+    "SendResult",
+    "TELEGRAM_API_BASE",
+    "build_inline_keyboard",
+    "keyboard_for_kind",
+    "render_action_body",
+    "send_telegram_with_inline_kb",
+]

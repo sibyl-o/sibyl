@@ -10,6 +10,7 @@ from sibyl.chat_ops.themes import (
     COMPACT,
     DEFAULT_THEME_NAME,
     DIGEST,
+    HTML,
     THEMES,
     Theme,
     _md_escape,
@@ -22,8 +23,8 @@ from sibyl.chat_ops.themes import (
 
 
 class TestRegistry:
-    def test_all_four_themes_registered(self) -> None:
-        assert set(THEMES) == {"bloomberg", "alert", "digest", "compact"}
+    def test_all_themes_registered(self) -> None:
+        assert set(THEMES) == {"bloomberg", "alert", "digest", "compact", "html"}
 
     def test_default_is_bloomberg(self) -> None:
         assert DEFAULT_THEME_NAME == "bloomberg"
@@ -37,6 +38,7 @@ class TestRegistry:
         assert get_theme("alert") is ALERT
         assert get_theme("digest") is DIGEST
         assert get_theme("compact") is COMPACT
+        assert get_theme("html") is HTML
 
     def test_themes_are_frozen(self) -> None:
         with pytest.raises(Exception):
@@ -211,3 +213,41 @@ class TestCustomTheme:
         assert custom.bullet("x") == "* x"
         # Status pill defaults still apply.
         assert custom.pill("ok", "armed") == "🟢 ARMED"
+
+
+# ---------------------------------------------------------------------------
+# HTML theme — for clients that prefer parse_mode=HTML
+# ---------------------------------------------------------------------------
+
+
+class TestHtmlTheme:
+    def test_parse_mode_is_html(self) -> None:
+        assert HTML.parse_mode == "HTML"
+
+    def test_header_uses_b_tag(self) -> None:
+        out = HTML.header("Status")
+        assert "<b>Status</b>" in out
+        # Same arrow prefix as bloomberg for visual continuity.
+        assert out.startswith("▸ ")
+
+    def test_pill_uses_b_tag(self) -> None:
+        out = HTML.pill("ok", "armed")
+        assert "🟢" in out
+        assert "<b>ARMED</b>" in out
+
+    def test_pill_escapes_html_chars_in_label(self) -> None:
+        # `<script>` would be a real injection vector if not escaped.
+        # Pill uppercases the label first, then escapes — both stages
+        # required for safe rendering.
+        out = HTML.pill("warn", "<script>")
+        assert "<script>" not in out
+        assert "&lt;SCRIPT&gt;" in out
+
+    def test_code_uses_code_tag(self) -> None:
+        # ``<code>`` is the HTML equivalent of Markdown backticks.
+        assert HTML.code("AAPL") == "<code>AAPL</code>"
+
+    def test_bullet_keeps_markdown_style_prefix(self) -> None:
+        # HTML in Telegram still uses the prefix convention (no <ul>/<li>
+        # — Telegram's HTML mode is intentionally limited).
+        assert HTML.bullet("x").startswith("  · ")
