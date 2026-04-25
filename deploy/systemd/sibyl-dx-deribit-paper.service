@@ -1,0 +1,35 @@
+[Unit]
+Description=Sibyl-DX OCaml derivatives engine (paper, Deribit vol arb)
+After=network-online.target sibyl-edge-scanner.service
+Wants=network-online.target sibyl-edge-scanner.service
+
+# Paper-only Deribit vol arb. Reads /tmp/sibyl-dx/deribit_edges.json
+# (written by edge_scanner_service.py --deribit) and executes via the
+# OCaml vol_arb strategy. Without DERIBIT_CLIENT_ID/SECRET in /etc/sibyl/env
+# the OCaml binary stays in pure-paper mode (no exchange connection),
+# which is the intended starting posture.
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+EnvironmentFile=/etc/sibyl/env
+ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
+# Auto-clear halt.json that was set by a prior operator shutdown so
+# restarts don't get stuck on a stale halt sentinel (matches sibyl-dx-paper).
+ExecStartPre=/home/sibyl/sibyl/scripts/clear_shutdown_halt.sh
+ExecStart=/home/sibyl/sibyl/ocaml/_build/default/bin/main.exe \
+    paper \
+    -config ocaml/configs/paper_vol_arb.toml
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Restart=on-failure
+RestartSec=30
+RestartMaxDelaySec=120
+RestartSteps=5
+MemoryMax=1G
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-dx-deribit-paper
+
+[Install]
+WantedBy=default.target

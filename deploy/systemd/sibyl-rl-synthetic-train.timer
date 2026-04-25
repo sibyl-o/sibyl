@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl RL execution agent weekly synthetic retrain (Sat 04:00 UTC)
+# DISABLED BY DEFAULT — this timer file is shipped but not enabled on
+# install. Operators run `systemctl enable --now sibyl-rl-synthetic-train.timer`
+# after they want weekly synthetic retrains.
+
+[Timer]
+OnCalendar=Sat 04:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+Unit=sibyl-rl-synthetic-train.service
+
+# NOTE: no [Install] section. The timer is a manual opt-in.
