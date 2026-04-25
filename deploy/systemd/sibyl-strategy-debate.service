@@ -1,0 +1,32 @@
+[Unit]
+Description=Sibyl strategy debate league — overnight 70B PRO/CON/JUDGE on yesterday's fills
+After=network-online.target sibyl-overnight-fill-review.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Daily 06:00 UTC. Reads yesterday's fills from data/paper_*_state.json
+# and the rec queue, then runs three fresh-context 70B turns per fill
+# (PRO advocate, CON advocate, JUDGE) and writes
+# data/llm_reports/strategy_debate_{date}.jsonl.
+Environment=SIBYL_LLM_BACKEND=ollama
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/strategy_debate_league.py \
+    --paper-dir /home/sibyl/sibyl/data \
+    --rec-dir /home/sibyl/sibyl/data/rec_queue \
+    --output-dir /home/sibyl/sibyl/data/llm_reports \
+    --hours 24 \
+    --max-fills 50
+# Three 70B turns/fill * 50 fills can take a while on the local box; budget
+# 6h and let it cap itself with --max-fills.
+TimeoutStartSec=21600
+MemoryMax=4G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-strategy-debate
+
+[Install]
+WantedBy=default.target

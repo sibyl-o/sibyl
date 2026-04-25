@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl strategy debate league — daily 06:00 UTC
+
+[Timer]
+# 06:00 UTC daily — runs 30 min after the overnight fill review (05:30)
+# so the debate has fresh fill rationale data alongside paper state.
+OnCalendar=*-*-* 06:00:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
