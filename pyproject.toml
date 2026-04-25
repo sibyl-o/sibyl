@@ -69,6 +69,16 @@ ibkr = ["ib_async>=1.0"]
 # SDK, no semver contract — minor bumps can break our LiveTrader wiring).
 public = ["publicdotcom-py~=0.1.10"]
 db = ["alembic>=1.13", "sqlalchemy>=2.0"]
+ops = [
+    # slack_bolt async + Socket Mode for the operator console (Phase C).
+    # The bot opens an outbound WebSocket to Slack, no public URL needed.
+    # Note: 1.28+ ships AsyncApp + AsyncSocketModeHandler with no separate
+    # `[async]` extra (older docs reference one that no longer exists in
+    # the published package metadata).
+    "slack_bolt>=1.18.0",
+    # PromQL whitelist + query plumbing for the Phase D NLQ agent.
+    "prometheus-api-client>=0.5.0",
+]
 serving = ["grpcio>=1.60", "grpcio-tools>=1.60", "protobuf>=4.25"]
 rag = ["faiss-cpu>=1.7", "sentence-transformers>=2.2"]
 prod = [

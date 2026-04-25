@@ -1,0 +1,557 @@
+"""Sibyl Slack ops bot — interactive operator console (Phase C).
+
+Runs as a standalone systemd service (``deploy/systemd/sibyl-slack-app.service``).
+The bot connects to Slack in **Socket Mode** — an outbound WebSocket — so no
+public URL or webhook ingress is needed; it can run on the same single-host
+deployment as the rest of Sibyl.
+
+Slash commands handled (see :func:`_register_handlers`):
+
+- ``/sibyl status`` — render NAV / day PnL / gross expo / open recs / kill
+  switch summary by querying the dashboard API.
+- ``/sibyl halt <strategy>`` — open a confirmation modal; on submit, halt the
+  strategy via :mod:`sibyl.monitoring.strategy_kill_switch` and broadcast.
+- ``/sibyl resume <strategy>`` — same flow, clears the halt.
+- ``/sibyl approve <rec_id>`` / ``/sibyl reject <rec_id>`` — resolve a
+  pending recommendation in :mod:`sibyl.monitoring.recommendations` and
+  edit the original Slack message.
+- ``/sibyl dashboard <name>`` — return a Grafana deep-link, validated
+  against an allowlist.
+- ``/sibyl ask <question>`` — placeholder until Phase D wires Ollama.
+
+Block Kit button actions ``rec_approve`` / ``rec_reject`` share the same
+code path as the slash commands so an operator can resolve a rec by
+clicking the button or by typing the slash command.
+
+Every actuating command writes a ``OPERATOR_OVERRIDE``-shaped row to
+``data/audit_trail.jsonl`` for compliance.
+
+The module degrades gracefully when ``slack_bolt`` is not installed
+(optional ``[ops]`` extra). Importing the module always succeeds; running
+``async_main`` raises a clear error if the dependency is missing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+# Local ops-dashboard read API. Phase A and B own the routes; we only
+# query the read endpoints here.
+DASHBOARD_BASE_URL = os.environ.get("SIBYL_DASHBOARD_URL", "http://localhost:8271").rstrip("/")
+GRAFANA_BASE_URL = os.environ.get("SIBYL_GRAFANA_URL", "https://grafana.sibyl.local").rstrip("/")
+
+# Allowlist for /sibyl dashboard <name>. Anything not in this set is
+# rejected to prevent the LLM (Phase D) or a malicious user from passing
+# arbitrary slugs that could be used for SSRF or for path injection in the
+# Grafana URL.
+DASHBOARD_ALLOWLIST = frozenset({"live", "risk", "domain", "infra"})
+
+# Block Kit action_ids for the rec approve/reject buttons. Match the
+# pattern in docs/research/grafana_slack_ops_design.md §4c.
+REC_ACTION_RE = re.compile(r"^rec_(approve|reject)$")
+
+# Where the audit trail JSONL lives — same convention as recommendations.py.
+def _audit_trail_path() -> Path:
+    """Resolve ``data/audit_trail.jsonl`` robustly relative to the repo root.
+
+    Mirrors :func:`sibyl.monitoring.recommendations._default_queue_dir` so
+    the slack bot writes to the same audit log regardless of cwd.
+    """
+    env = os.environ.get("SIBYL_DATA_DIR", "").strip()
+    if env:
+        return Path(env) / "audit_trail.jsonl"
+    cur = Path(__file__).resolve()
+    for _ in range(6):
+        if (cur.parent / "pyproject.toml").exists():
+            return cur.parent / "data" / "audit_trail.jsonl"
+        cur = cur.parent
+    return Path.cwd() / "data" / "audit_trail.jsonl"
+
+
+# ---------------------------------------------------------------------------
+# Audit logging helper
+# ---------------------------------------------------------------------------
+
+
+def write_audit(
+    *,
+    actor: str,
+    action: str,
+    target: str,
+    request_id: str | None = None,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    """Append an ``operator_override`` row to ``data/audit_trail.jsonl``.
+
+    Schema (per the Phase C plan):
+        {event_type, actor, action, target, source, ts, request_id, ...}
+
+    Best-effort; never raises. The slack handler will already have ack'd
+    the slash command before this is called.
+    """
+    path = _audit_trail_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        entry: dict[str, Any] = {
+            "event_type": "operator_override",
+            "actor": actor,
+            "action": action,
+            "target": target,
+            "source": "slack",
+            "ts": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "request_id": request_id or uuid.uuid4().hex[:16],
+        }
+        if extra:
+            entry.update(extra)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, separators=(",", ":")) + "\n")
+    except OSError as exc:
+        logger.warning("audit write failed: %s", exc)
+
+
+# ---------------------------------------------------------------------------
+# Block Kit renderers
+# ---------------------------------------------------------------------------
+
+
+def render_status_blocks(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Render ``/sibyl status`` Block Kit blocks from the dashboard payloads.
+
+    ``payload`` is a merged view: {"status": ..., "trading": ..., "risk": ...}.
+    Missing fields render as ``n/a`` rather than raising — operators get a
+    partial answer when one endpoint is down.
+    """
+    status = payload.get("status") or {}
+    risk = payload.get("risk") or {}
+    trading = payload.get("trading") or []
+
+    nav = status.get("nav_usd") or status.get("nav") or "n/a"
+    day_pnl = status.get("day_pnl_usd") or status.get("day_pnl") or "n/a"
+    gross_expo = status.get("gross_exposure_usd") or status.get("gross_exposure") or "n/a"
+
+    open_recs = 0
+    if isinstance(trading, list):
+        open_recs = sum(1 for r in trading if r.get("status") == "pending")
+    elif isinstance(trading, dict):
+        open_recs = int(trading.get("open_recs", 0) or 0)
+
+    kill = risk.get("kill_switch") or {}
+    if isinstance(kill, dict):
+        kill_armed = kill.get("triggered") or kill.get("halted") or False
+    else:
+        kill_armed = bool(kill)
+
+    grafana_link = f"{GRAFANA_BASE_URL}/d/sibyl-live"
+
+    return [
+        {
+            "type": "header",
+            "text": {"type": "plain_text", "text": "Sibyl status"},
+        },
+        {
+            "type": "section",
+            "fields": [
+                {"type": "mrkdwn", "text": f"*NAV*\n{nav}"},
+                {"type": "mrkdwn", "text": f"*Day PnL*\n{day_pnl}"},
+                {"type": "mrkdwn", "text": f"*Gross exposure*\n{gross_expo}"},
+                {"type": "mrkdwn", "text": f"*Open recs*\n{open_recs}"},
+                {
+                    "type": "mrkdwn",
+                    "text": (
+                        "*Kill switch*\n"
+                        + (":rotating_light: TRIPPED" if kill_armed else ":white_check_mark: armed")
+                    ),
+                },
+            ],
+        },
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {"type": "plain_text", "text": "Open Live Ops"},
+                    "url": grafana_link,
+                    "action_id": "open_live_ops",
+                }
+            ],
+        },
+    ]
+
+
+def render_confirm_modal(
+    *,
+    action: str,
+    strategy: str,
+    callback_id: str,
+) -> dict[str, Any]:
+    """Build a Block Kit ``views.open`` payload for halt/resume confirmation.
+
+    Returns a Slack ``view`` dict suitable for ``client.views_open`` —
+    private_metadata carries the strategy name through to the
+    ``view_submission`` handler.
+    """
+    return {
+        "type": "modal",
+        "callback_id": callback_id,
+        "private_metadata": json.dumps({"strategy": strategy, "action": action}),
+        "title": {"type": "plain_text", "text": f"Confirm {action}"},
+        "submit": {"type": "plain_text", "text": "Confirm"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "blocks": [
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"*Action:* `{action}`\n"
+                        f"*Strategy:* `{strategy}`\n\n"
+                        "This will be broadcast to `#sibyl-ops` and recorded in "
+                        "`data/audit_trail.jsonl`. Proceed?"
+                    ),
+                },
+            }
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Action implementations (factored out so they're testable without slack_bolt)
+# ---------------------------------------------------------------------------
+
+
+async def fetch_status_payload() -> dict[str, Any]:
+    """Pull /api/status, /api/trading, /api/risk into a single dict.
+
+    Each request is independently best-effort. A failed sub-request maps
+    to an empty dict so :func:`render_status_blocks` can still render.
+    """
+    try:
+        import httpx
+    except ImportError:
+        logger.warning("httpx not installed; /sibyl status returning empty payload")
+        return {}
+
+    out: dict[str, Any] = {}
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        for key, route in (
+            ("status", "/api/status"),
+            ("trading", "/api/trading"),
+            ("risk", "/api/risk"),
+        ):
+            try:
+                resp = await client.get(f"{DASHBOARD_BASE_URL}{route}")
+                resp.raise_for_status()
+                out[key] = resp.json()
+            except Exception as exc:
+                logger.warning("dashboard %s fetch failed: %s", route, exc)
+                out[key] = {}
+    return out
+
+
+def parse_command(raw: str) -> tuple[str, str]:
+    """Split ``/sibyl status foo bar`` into ``("status", "foo bar")``.
+
+    Tolerant: empty input → ``("", "")``. Whitespace-stripped on both sides.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return "", ""
+    sub, _, rest = text.partition(" ")
+    return sub.strip(), rest.strip()
+
+
+def validate_dashboard_name(name: str) -> str | None:
+    """Return the validated slug or ``None`` when not in the allowlist."""
+    slug = re.sub(r"[^a-z0-9-]", "", (name or "").lower())
+    if slug in DASHBOARD_ALLOWLIST:
+        return slug
+    return None
+
+
+def dashboard_url(slug: str) -> str:
+    """Compose the Grafana deep-link for a dashboard slug."""
+    return f"{GRAFANA_BASE_URL}/d/{slug}"
+
+
+def halt_strategy(strategy: str, *, actor: str) -> dict[str, Any]:
+    """Trip the per-strategy kill switch + write audit. Returns a result dict."""
+    from sibyl.monitoring import strategy_kill_switch as sks
+
+    reason = f"manual via slack actor={actor}"
+    sks.halt_file(strategy, reason)
+    write_audit(actor=actor, action="halt", target=strategy, extra={"reason": reason})
+    return {
+        "ok": True,
+        "strategy": strategy,
+        "halted": True,
+        "reason": reason,
+    }
+
+
+def resume_strategy(strategy: str, *, actor: str) -> dict[str, Any]:
+    """Clear the per-strategy halt + write audit."""
+    from sibyl.monitoring import strategy_kill_switch as sks
+
+    cleared = sks.clear_halt(strategy, reason=f"manual via slack actor={actor}")
+    write_audit(
+        actor=actor,
+        action="resume",
+        target=strategy,
+        extra={"cleared": cleared},
+    )
+    return {"ok": cleared, "strategy": strategy, "halted": False}
+
+
+def resolve_recommendation(rec_id: str, decision: str, *, actor: str) -> dict[str, Any]:
+    """Approve or reject a recommendation by id; write audit; return result."""
+    from sibyl.monitoring.recommendations import RecommendationQueue
+
+    if decision not in {"approve", "reject"}:
+        return {"ok": False, "error": f"unknown decision: {decision}"}
+
+    queue = RecommendationQueue()
+    new_status = "approved" if decision == "approve" else "rejected"
+    rec = queue.mark(
+        rec_id,
+        new_status,
+        notes=f"slack:{decision} actor={actor}",
+    )
+    if rec is None:
+        return {"ok": False, "error": f"rec {rec_id} not found"}
+
+    write_audit(
+        actor=actor,
+        action=decision,
+        target=rec_id,
+        request_id=rec_id,
+        extra={"strategy": rec.strategy, "ticker": rec.ticker},
+    )
+    return {"ok": True, "rec_id": rec_id, "decision": decision, "strategy": rec.strategy}
+
+
+# ---------------------------------------------------------------------------
+# slack_bolt wiring
+# ---------------------------------------------------------------------------
+
+
+REQUIRED_ENV_VARS = (
+    "SLACK_BOT_TOKEN",
+    "SLACK_APP_TOKEN",
+    "SLACK_SIGNING_SECRET",
+)
+
+
+def _check_env() -> list[str]:
+    """Return the list of missing required env vars (empty == OK)."""
+    return [v for v in REQUIRED_ENV_VARS if not os.environ.get(v, "").strip()]
+
+
+def build_app() -> Any:
+    """Construct the ``AsyncApp`` and register every handler.
+
+    Raises ``RuntimeError`` if ``slack_bolt`` is missing or required env
+    vars are unset. Kept separate from :func:`async_main` so tests can
+    construct the app with patched env + mocked slack_bolt.
+    """
+    missing = _check_env()
+    if missing:
+        raise RuntimeError(
+            "Sibyl Slack app missing required env vars: "
+            + ", ".join(missing)
+            + ". Set them in /etc/sibyl/env before launching the systemd unit."
+        )
+
+    try:
+        from slack_bolt.async_app import AsyncApp
+    except ImportError as exc:
+        raise RuntimeError(
+            "slack_bolt is not installed. Install the optional [ops] extra: "
+            "pip install 'sibyl[ops]'."
+        ) from exc
+
+    bolt = AsyncApp(
+        token=os.environ["SLACK_BOT_TOKEN"],
+        signing_secret=os.environ["SLACK_SIGNING_SECRET"],
+    )
+    _register_handlers(bolt)
+    return bolt
+
+
+def _register_handlers(bolt: Any) -> None:
+    """Attach every slash command, action, and view-submission handler."""
+
+    @bolt.command("/sibyl")
+    async def sibyl_cmd(ack, command, respond, client) -> None:  # noqa: ANN001
+        await ack()  # MUST ack within 3s — Slack will time out otherwise.
+        sub, rest = parse_command(command.get("text", ""))
+        user_id = command.get("user_id", "unknown")
+        trigger_id = command.get("trigger_id")
+
+        try:
+            if sub == "status":
+                payload = await fetch_status_payload()
+                await respond(blocks=render_status_blocks(payload))
+            elif sub in ("halt", "resume"):
+                strategy = rest.strip() or ""
+                if not strategy:
+                    await respond(text=f"usage: /sibyl {sub} <strategy>")
+                    return
+                view = render_confirm_modal(
+                    action=sub,
+                    strategy=strategy,
+                    callback_id=f"sibyl_confirm_{sub}",
+                )
+                # views.open is the canonical "ask the operator to confirm"
+                # gesture per the Phase C plan §4. We don't mutate state
+                # until the view_submission fires.
+                await client.views_open(trigger_id=trigger_id, view=view)
+            elif sub == "approve":
+                rec_id = rest.strip()
+                result = resolve_recommendation(rec_id, "approve", actor=user_id)
+                if result.get("ok"):
+                    await respond(
+                        text=f":white_check_mark: approved `{rec_id}` "
+                        f"({result.get('strategy', '?')}) by <@{user_id}>"
+                    )
+                else:
+                    await respond(text=f":x: {result.get('error', 'failed')}")
+            elif sub == "reject":
+                rec_id = rest.strip()
+                result = resolve_recommendation(rec_id, "reject", actor=user_id)
+                if result.get("ok"):
+                    await respond(
+                        text=f":no_entry: rejected `{rec_id}` "
+                        f"({result.get('strategy', '?')}) by <@{user_id}>"
+                    )
+                else:
+                    await respond(text=f":x: {result.get('error', 'failed')}")
+            elif sub == "dashboard":
+                slug = validate_dashboard_name(rest)
+                if slug is None:
+                    await respond(
+                        text=(
+                            f":x: unknown dashboard `{rest}`. "
+                            f"Allowed: {sorted(DASHBOARD_ALLOWLIST)}"
+                        )
+                    )
+                else:
+                    await respond(text=f"<{dashboard_url(slug)}|Open {slug}>")
+            elif sub == "ask":
+                # Phase D will replace this stub with the Ollama tool-calling
+                # router (see docs/research/grafana_slack_ops_design.md §5).
+                await respond(text=":hourglass_flowing_sand: Phase D not yet wired")
+            else:
+                await respond(
+                    text=(
+                        "usage: status | halt <s> | resume <s> | "
+                        "approve <id> | reject <id> | dashboard <name> | ask <q>"
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001 — slash handler must not crash
+            logger.exception("slash handler error: %s", exc)
+            await respond(text=f":warning: error: {exc}")
+
+    @bolt.view("sibyl_confirm_halt")
+    async def confirm_halt(ack, body, client) -> None:  # noqa: ANN001
+        await ack()
+        meta = json.loads(body["view"]["private_metadata"])
+        strategy = meta["strategy"]
+        actor = body["user"]["id"]
+        result = halt_strategy(strategy, actor=actor)
+        channel = os.environ.get("SLACK_CHANNEL_OPS", "").strip()
+        if channel:
+            try:
+                await client.chat_postMessage(
+                    channel=channel,
+                    text=(
+                        f":rotating_light: <@{actor}> halted strategy "
+                        f"`{strategy}` (reason: {result.get('reason')})"
+                    ),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("ops channel post failed: %s", exc)
+
+    @bolt.view("sibyl_confirm_resume")
+    async def confirm_resume(ack, body, client) -> None:  # noqa: ANN001
+        await ack()
+        meta = json.loads(body["view"]["private_metadata"])
+        strategy = meta["strategy"]
+        actor = body["user"]["id"]
+        resume_strategy(strategy, actor=actor)
+        channel = os.environ.get("SLACK_CHANNEL_OPS", "").strip()
+        if channel:
+            try:
+                await client.chat_postMessage(
+                    channel=channel,
+                    text=f":white_check_mark: <@{actor}> resumed strategy `{strategy}`",
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("ops channel post failed: %s", exc)
+
+    @bolt.action(REC_ACTION_RE)
+    async def rec_decision(ack, body, action, respond) -> None:  # noqa: ANN001
+        await ack()
+        rec_id = action.get("value", "")
+        decision_match = REC_ACTION_RE.match(action.get("action_id", ""))
+        if not decision_match:
+            await respond(text=":x: malformed action_id")
+            return
+        decision = decision_match.group(1)
+        actor = body["user"]["id"]
+        result = resolve_recommendation(rec_id, decision, actor=actor)
+        if result.get("ok"):
+            emoji = ":white_check_mark:" if decision == "approve" else ":no_entry:"
+            await respond(
+                text=f"{emoji} {decision} on `{rec_id}` by <@{actor}>",
+                replace_original=True,
+            )
+        else:
+            await respond(text=f":x: {result.get('error', 'failed')}")
+
+
+# ---------------------------------------------------------------------------
+# Entrypoint
+# ---------------------------------------------------------------------------
+
+
+async def async_main() -> None:
+    """Launch the Socket Mode handler. Blocks until the process is killed."""
+    try:
+        from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
+    except ImportError as exc:
+        raise RuntimeError(
+            "slack_bolt is not installed. pip install 'sibyl[ops]'."
+        ) from exc
+
+    bolt = build_app()
+    handler = AsyncSocketModeHandler(bolt, os.environ["SLACK_APP_TOKEN"])
+    logger.info(
+        "sibyl-slack-app starting; dashboard=%s grafana=%s",
+        DASHBOARD_BASE_URL,
+        GRAFANA_BASE_URL,
+    )
+    await handler.start_async()
+
+
+def main() -> None:
+    """Synchronous entrypoint for ``python -m sibyl.monitoring.slack_app``."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    asyncio.run(async_main())
+
+
+if __name__ == "__main__":
+    main()
