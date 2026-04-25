@@ -1465,6 +1465,48 @@ def queue_cancel(
     queue_cancel_impl(ticket_id)
 
 
+intake_app = typer.Typer(help="Voice / photo intake: classify and queue research tickets.")
+research_app.add_typer(intake_app, name="intake")
+
+
+@intake_app.command("voice")
+def intake_voice_cmd(
+    audio_path: str = typer.Argument(help="Path to audio file (m4a, mp3, ogg, wav, ...)"),
+    output_dir: str = typer.Option(
+        "data/research/voice_notes",
+        "--output-dir",
+        help="Where to save transcribed notes (default data/research/voice_notes)",
+    ),
+) -> None:
+    """Transcribe + classify a voice note. Drops HYPOTHESIS/AUDIT ticket on classification."""
+    import json as _json
+    from pathlib import Path
+
+    from sibyl.research.voice_intake import intake_voice
+
+    outcome = intake_voice(Path(audio_path), output_dir=output_dir)
+    print(_json.dumps(outcome, indent=2))
+
+
+@intake_app.command("photo")
+def intake_photo_cmd(
+    image_path: str = typer.Argument(help="Path to image file (jpg, png, heic, ...)"),
+    output_dir: str = typer.Option(
+        "data/research/photo_notes",
+        "--output-dir",
+        help="Where to save extraction markdown (default data/research/photo_notes)",
+    ),
+) -> None:
+    """OCR + extract from a photo. Drops HYPOTHESIS ticket if it's a paper page."""
+    import json as _json
+    from pathlib import Path
+
+    from sibyl.research.photo_intake import intake_photo
+
+    outcome = intake_photo(Path(image_path), output_dir=output_dir)
+    print(_json.dumps(outcome, indent=2))
+
+
 @research_app.command("promote")
 def research_promote(
     model_id: str = typer.Argument(help="Challenger model_id (must be in tournament)"),
