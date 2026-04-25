@@ -7,6 +7,20 @@
   "use strict";
   window.SibylWidgets = window.SibylWidgets || {};
 
+  /* Iframes + same-origin links can't set Authorization or X-API-Key
+   * headers — only cookies and query params. The portal proxies Grafana
+   * under /grafana/* and accepts ?api_key= as a fallback (matches the
+   * WebSocket pattern). withAuth() appends the operator's localStorage
+   * key so the iframe authenticates the same as fetch() calls. Same
+   * origin, so the key never leaves Cloudflare's TLS terminator. */
+  function withAuth(url) {
+    if (!url) return url;
+    const key = localStorage.getItem("sibyl-api-key") || "";
+    if (!key) return url;
+    const sep = url.includes("?") ? "&" : "?";
+    return `${url}${sep}api_key=${encodeURIComponent(key)}`;
+  }
+
   function render(root, opts) {
     if (!root) return;
     opts = opts || {};
@@ -14,15 +28,16 @@
     const height = opts.height || 240;
     root.classList.add("widget");
     if (opts.url) {
+      const authedUrl = withAuth(opts.url);
       root.innerHTML = `
         <div class="widget-header">
           <span class="title">${title}</span>
           <span class="actions">
-            <a href="${opts.url}" target="_blank" rel="noopener">↗</a>
+            <a href="${authedUrl}" target="_blank" rel="noopener">↗</a>
           </span>
         </div>
         <div class="widget-body no-pad">
-          <iframe class="embed-frame" src="${opts.url}" style="height:${height}px" loading="lazy" referrerpolicy="no-referrer"></iframe>
+          <iframe class="embed-frame" src="${authedUrl}" style="height:${height}px" loading="lazy" referrerpolicy="no-referrer"></iframe>
         </div>
       `;
     } else {

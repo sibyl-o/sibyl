@@ -120,15 +120,20 @@ def require_role(min_role: Role) -> Callable[..., Any]:
         async def positions(_role: Role = Depends(require_role(Role.ANALYST))):
             ...
     """
-    from fastapi import Depends, HTTPException, Request, Security
-    from fastapi.security import APIKeyHeader
+    from fastapi import Depends, HTTPException, Security
+    from fastapi.security import APIKeyHeader, APIKeyQuery
 
     _header = APIKeyHeader(name="X-API-Key", auto_error=False)
+    # Query-param fallback for iframes + WS — browsers can't set custom
+    # headers on those, so the portal JS appends ?api_key=<key> instead.
+    _query = APIKeyQuery(name="api_key", auto_error=False)
 
     async def _check_role(
-        request: Request,
-        api_key: str | None = Security(_header),
+        api_key_header: str | None = Security(_header),
+        api_key_query: str | None = Security(_query),
     ) -> Role:
+        api_key = api_key_header or api_key_query
+
         # No keys configured: check for explicit opt-out
         if not auth_enabled():
             if os.environ.get("SIBYL_AUTH_DISABLED") == "1":
@@ -144,12 +149,6 @@ def require_role(min_role: Role) -> Callable[..., Any]:
                     "set SIBYL_AUTH_DISABLED=1 to allow open access."
                 ),
             )
-
-        # Iframe / browser-link fallback: same-origin <iframe src> can't
-        # set custom headers, but it can carry a query param. The portal
-        # JS appends ?api_key=<key> to Grafana embed URLs.
-        if not api_key:
-            api_key = request.query_params.get("api_key")
 
         role = resolve_role(api_key)
         if role is None:
