@@ -113,17 +113,27 @@
     pages: {},
 
     /* ─────── Auth header — API-key from localStorage if present ─────── */
+    /* The dashboard runs two auth layers: a legacy Bearer middleware
+     * (rejects everything without `Authorization: Bearer <token>`) AND
+     * the new RBAC `X-API-Key` header. We send the same token in both
+     * so a single operator-pasted key satisfies both layers. */
     authHeaders() {
       const key = localStorage.getItem("sibyl-api-key") || "";
       const h = { "Accept": "text/html, application/json" };
-      if (key) h["X-API-Key"] = key;
+      if (key) {
+        h["X-API-Key"] = key;
+        h["Authorization"] = `Bearer ${key}`;
+      }
       return h;
     },
 
     apiHeaders(extra) {
       const key = localStorage.getItem("sibyl-api-key") || "";
       const h = Object.assign({ "Content-Type": "application/json" }, extra || {});
-      if (key) h["X-API-Key"] = key;
+      if (key) {
+        h["X-API-Key"] = key;
+        h["Authorization"] = `Bearer ${key}`;
+      }
       return h;
     },
 
