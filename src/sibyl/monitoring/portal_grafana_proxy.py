@@ -165,9 +165,13 @@ def GrafanaProxyRouter(  # noqa: N802 - factory returning APIRouter, capitalised
     router.state_client = client  # type: ignore[attr-defined]
 
     async def _proxy(request: Request, path: str) -> StreamingResponse:
-        """Forward ``request`` to ``base + /path`` and stream the response."""
-        # Build upstream URL — preserve query string verbatim.
-        upstream_path = f"/{path}" if path else "/"
+        """Forward ``request`` to ``base + /grafana/path`` and stream the response."""
+        # Grafana runs with serve_from_sub_path=true + root_url=.../grafana/,
+        # so it expects the /grafana/ prefix INSIDE its own URL routing too.
+        # FastAPI's APIRouter prefix=/grafana strips that off before this
+        # handler fires; we re-add it so Grafana's router matches and stops
+        # issuing 301 redirects-to-itself (infinite loop seen 2026-04-25).
+        upstream_path = f"/grafana/{path}" if path else "/grafana/"
         url = httpx.URL(upstream_path, params=dict(request.query_params))
 
         # Forward body as a stream — supports large dashboard JSON

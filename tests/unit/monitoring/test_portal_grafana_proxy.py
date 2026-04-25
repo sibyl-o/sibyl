@@ -78,16 +78,16 @@ class TestProxyRequest:
 
         assert r.status_code == 200
         assert captured["method"] == "GET"
-        assert captured["path"] == "/d-solo/foo"
+        assert captured["path"] == "/grafana/d-solo/foo"
         # Query may be re-encoded; just check both params survived.
         assert "theme=dark" in captured["query"]
         assert "panelId=2" in captured["query"]
 
     def test_root_path_proxies_to_slash(self, monkeypatch):
-        """`/grafana/` (trailing slash) hits upstream `/`."""
+        """`/grafana/` (trailing slash) hits upstream `/grafana/` (prefix preserved)."""
 
         def handler(request: httpx.Request) -> httpx.Response:
-            assert request.url.path == "/"
+            assert request.url.path == "/grafana/"
             return httpx.Response(200, content=b"home")
 
         app = _make_app_via_patch(monkeypatch, handler)
