@@ -1,0 +1,63 @@
+<div class="page-title">Models · 80 registered · production / shadow / experimental / deprecated</div>
+
+<div class="chips" id="model-chips">
+  <span class="chip active" data-filter="all">all</span>
+  <span class="chip" data-filter="production">production</span>
+  <span class="chip" data-filter="shadow_production">shadow</span>
+  <span class="chip" data-filter="experimental">experimental</span>
+  <span class="chip" data-filter="deprecated">deprecated</span>
+</div>
+
+<div class="widget">
+  <div class="widget-header"><span class="title">Model registry</span></div>
+  <div class="widget-body"><div id="models-table"></div></div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets;
+  let allModels = [];
+  let filter = "all";
+
+  App.pages.models = async function () {
+    document.querySelectorAll("#model-chips .chip").forEach(c => {
+      c.addEventListener("click", () => {
+        document.querySelectorAll("#model-chips .chip").forEach(x => x.classList.remove("active"));
+        c.classList.add("active");
+        filter = c.dataset.filter;
+        renderTable();
+      });
+    });
+    try {
+      allModels = await App.fetchJSON("/api/models");
+      if (!Array.isArray(allModels)) allModels = [];
+      renderTable();
+    } catch (err) {
+      document.getElementById("models-table").innerHTML = `<div class="page-error">${err}</div>`;
+    }
+  };
+
+  function renderTable() {
+    const rows = filter === "all" ? allModels : allModels.filter(m => m.status === filter);
+    W.DenseTable.render(document.getElementById("models-table"), {
+      rows,
+      pageSize: 50,
+      columns: [
+        { key: "model_id", label: "Model" },
+        { key: "domain", label: "Domain" },
+        { key: "status", label: "Status",
+          render: m => `<span class="pill ${m.status || ''}">${App.escapeHtml(m.status || '?')}</span>` },
+        { key: "n_features", label: "Features", num: true },
+        { key: "accuracy", label: "Acc", num: true,
+          render: m => m.accuracy != null ? (m.accuracy * 100).toFixed(1) + "%" : "—" },
+        { key: "auc", label: "AUC", num: true,
+          render: m => m.auc != null ? m.auc.toFixed(3) : "—" },
+        { key: "brier", label: "Brier", num: true,
+          render: m => m.brier != null ? m.brier.toFixed(3) : "—" },
+        { key: "trained_at", label: "Trained" },
+      ],
+    });
+  }
+})();
+</script>

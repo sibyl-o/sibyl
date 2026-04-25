@@ -1,0 +1,130 @@
+/* DenseTable — searchable, sortable, paginated.
+ * Usage: SibylWidgets.DenseTable.render(rootEl, {
+ *   columns: [{ key, label, render?(row), num?:bool, sortKey?(row) }],
+ *   rows: [...], pageSize: 25, search: true,
+ * });
+ */
+(function () {
+  "use strict";
+  window.SibylWidgets = window.SibylWidgets || {};
+
+  function render(root, opts) {
+    if (!root) return;
+    opts = opts || {};
+    const columns = opts.columns || [];
+    const all = opts.rows || [];
+    const pageSize = opts.pageSize || 50;
+    let page = 0;
+    let sortKey = null;
+    let sortDir = 0;       // 1 asc, -1 desc
+    let query = "";
+
+    root.innerHTML = `
+      ${opts.search === false ? "" : `
+      <div class="table-toolbar">
+        <input type="search" placeholder="Search… (${all.length})" />
+        <span class="muted" data-count></span>
+        <span class="muted" data-paginator></span>
+      </div>`}
+      <table class="dense">
+        <thead><tr></tr></thead>
+        <tbody></tbody>
+      </table>
+    `;
+
+    const headRow = root.querySelector("thead tr");
+    columns.forEach((col, i) => {
+      const th = document.createElement("th");
+      th.textContent = col.label || col.key;
+      if (col.num) th.classList.add("num");
+      th.addEventListener("click", () => {
+        if (sortKey === col.key) sortDir = sortDir === 1 ? -1 : 1;
+        else { sortKey = col.key; sortDir = 1; }
+        page = 0;
+        renderRows();
+      });
+      headRow.appendChild(th);
+    });
+
+    const search = root.querySelector("input[type=search]");
+    if (search) {
+      search.addEventListener("input", () => {
+        query = search.value.toLowerCase();
+        page = 0;
+        renderRows();
+      });
+    }
+
+    function filtered() {
+      let xs = all;
+      if (query) {
+        xs = xs.filter(r => columns.some(c => {
+          const v = r[c.key];
+          return v != null && String(v).toLowerCase().includes(query);
+        }));
+      }
+      if (sortKey) {
+        const col = columns.find(c => c.key === sortKey);
+        const fn = col && col.sortKey ? col.sortKey : (r => r[sortKey]);
+        xs = xs.slice().sort((a, b) => {
+          const av = fn(a), bv = fn(b);
+          if (av == null && bv == null) return 0;
+          if (av == null) return 1;
+          if (bv == null) return -1;
+          if (typeof av === "number" && typeof bv === "number") return (av - bv) * sortDir;
+          return String(av).localeCompare(String(bv)) * sortDir;
+        });
+      }
+      return xs;
+    }
+
+    function renderRows() {
+      // Update sort indicators
+      headRow.querySelectorAll("th").forEach((th, i) => {
+        th.classList.remove("sort-asc", "sort-desc");
+        if (columns[i].key === sortKey) {
+          th.classList.add(sortDir === 1 ? "sort-asc" : "sort-desc");
+        }
+      });
+      const rows = filtered();
+      const start = page * pageSize;
+      const slice = rows.slice(start, start + pageSize);
+      const tbody = root.querySelector("tbody");
+      tbody.innerHTML = slice.map((r, i) => `
+        <tr class="${i % 2 ? 'alt' : ''}">
+          ${columns.map(c => {
+            const cls = c.num ? "num" : "";
+            const v = c.render ? c.render(r) : (r[c.key] == null ? "" : r[c.key]);
+            return `<td class="${cls}">${v}</td>`;
+          }).join("")}
+        </tr>
+      `).join("");
+      const counter = root.querySelector("[data-count]");
+      if (counter) counter.textContent = `${rows.length}/${all.length}`;
+      const pag = root.querySelector("[data-paginator]");
+      if (pag) {
+        const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+        pag.innerHTML = totalPages > 1
+          ? `<button data-prev>‹</button> ${page + 1}/${totalPages} <button data-next>›</button>`
+          : "";
+        const prev = pag.querySelector("[data-prev]");
+        const next = pag.querySelector("[data-next]");
+        if (prev) prev.addEventListener("click", () => { page = Math.max(0, page - 1); renderRows(); });
+        if (next) next.addEventListener("click", () => { page = Math.min(totalPages - 1, page + 1); renderRows(); });
+      }
+    }
+
+    renderRows();
+
+    return {
+      update(rows) {
+        opts.rows = rows;
+        all.length = 0;
+        Array.prototype.push.apply(all, rows);
+        renderRows();
+      }
+    };
+  }
+
+  window.SibylWidgets.DenseTable = { render };
+})();

@@ -1,0 +1,106 @@
+<div class="page-title">Settings · ADMIN-only configuration</div>
+
+<div class="grid cols-12">
+  <div class="span-6">
+    <div class="widget">
+      <div class="widget-header"><span class="title">API key (browser-local)</span></div>
+      <div class="widget-body">
+        <div class="muted" style="font-size:11px; margin-bottom:6px">
+          Stored in <code>localStorage</code> as <code>sibyl-api-key</code> and sent as <code>X-API-Key</code> on every API call.
+          Cloudflare Access protects the public surface; this header drives the role-based <code>require_role</code> dependency for ADMIN endpoints.
+        </div>
+        <div class="chat-input">
+          <input type="password" id="api-key-input" placeholder="paste API key" />
+          <button class="primary" id="api-key-save">save</button>
+          <button id="api-key-clear">clear</button>
+        </div>
+        <div id="api-key-msg" class="muted" style="font-size:11px; margin-top:4px"></div>
+      </div>
+    </div>
+  </div>
+  <div class="span-6">
+    <div class="widget">
+      <div class="widget-header"><span class="title">RBAC roles</span></div>
+      <div class="widget-body">
+        <table class="dense">
+          <thead><tr><th>Role</th><th>Env var</th><th>Configured?</th></tr></thead>
+          <tbody>
+            <tr><td>ADMIN</td><td>SIBYL_DASHBOARD_ADMIN_KEY</td><td class="muted">server-side only</td></tr>
+            <tr><td>ANALYST</td><td>SIBYL_DASHBOARD_ANALYST_KEY</td><td class="muted">server-side only</td></tr>
+            <tr><td>PUBLIC</td><td>SIBYL_DASHBOARD_PUBLIC_KEY</td><td class="muted">server-side only</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="span-12">
+    <div class="widget">
+      <div class="widget-header"><span class="title">Manual kill-switch overrides</span></div>
+      <div class="widget-body">
+        <div class="muted" style="font-size:11px; margin-bottom:6px">
+          Operator-initiated halts are written to audit trail with <code>OPERATOR_OVERRIDE / kill_switch_manual</code>.
+          Cleared halts are renamed to <code>{strategy}.cleared.&lt;ts&gt;</code> rather than deleted, so history is preserved.
+        </div>
+        <div id="settings-strategies-table"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets;
+
+  App.pages.settings = async function () {
+    const cur = localStorage.getItem("sibyl-api-key") || "";
+    const inp = document.getElementById("api-key-input");
+    if (cur) inp.value = "•".repeat(Math.min(cur.length, 16));
+    document.getElementById("api-key-save").addEventListener("click", () => {
+      const v = inp.value.trim();
+      if (v && !v.startsWith("•")) {
+        localStorage.setItem("sibyl-api-key", v);
+        document.getElementById("api-key-msg").textContent = "saved · reload to apply";
+      }
+    });
+    document.getElementById("api-key-clear").addEventListener("click", () => {
+      localStorage.removeItem("sibyl-api-key");
+      inp.value = "";
+      document.getElementById("api-key-msg").textContent = "cleared";
+    });
+
+    try {
+      const data = await App.fetchJSON("/api/strategies");
+      const rows = data.strategies || [];
+      W.DenseTable.render(document.getElementById("settings-strategies-table"), {
+        rows,
+        pageSize: 50,
+        columns: [
+          { key: "strategy", label: "Strategy" },
+          { key: "halted", label: "Halted",
+            render: r => `<span class="pill ${r.halted ? 'halted' : 'armed'}">${r.halted ? 'HALTED' : 'ARMED'}</span>` },
+          { key: "actions", label: "",
+            render: r => r.halted
+              ? `<button class="success" onclick="window.__sibylClearHalt('${App.escapeHtml(r.strategy)}')">clear</button>`
+              : `<button class="danger" onclick="window.__sibylHalt('${App.escapeHtml(r.strategy)}')">halt</button>` },
+        ],
+      });
+    } catch (err) {
+      document.getElementById("settings-strategies-table").innerHTML = `<div class="page-error">${err}</div>`;
+    }
+  };
+
+  // Reuse handlers from strategies page if present
+  window.__sibylHalt = window.__sibylHalt || (async function (strategy) {
+    const reason = window.prompt("Halt reason for " + strategy + ":", "manual_halt_via_portal");
+    if (reason === null) return;
+    await W.ActionPanel.callApi("/api/portal/halt-strategy", { strategy, reason }, null);
+    App.navigate("settings");
+  });
+  window.__sibylClearHalt = window.__sibylClearHalt || (async function (strategy) {
+    if (!W.ActionPanel.confirm("Clear halt for " + strategy + "?")) return;
+    await W.ActionPanel.callApi("/api/portal/clear-killswitch", { strategy }, null);
+    App.navigate("settings");
+  });
+})();
+</script>

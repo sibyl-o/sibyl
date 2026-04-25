@@ -1,0 +1,71 @@
+<div class="page-title">Strategies · Per-strategy attribution &amp; halts</div>
+<div class="widget">
+  <div class="widget-header"><span class="title">All strategies</span></div>
+  <div class="widget-body">
+    <div id="strategies-table"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets;
+
+  App.pages.strategies = async function (root) {
+    const tbl = document.getElementById("strategies-table");
+    try {
+      const data = await App.fetchJSON("/api/strategies");
+      const rows = (data.strategies || []).map(s => ({
+        ...s,
+        halted_str: s.halted ? "HALTED" : "ARMED",
+      }));
+      W.DenseTable.render(tbl, {
+        rows,
+        pageSize: 50,
+        columns: [
+          { key: "strategy", label: "Strategy" },
+          { key: "domain", label: "Domain" },
+          { key: "halted_str", label: "State", render: s => `<span class="pill ${s.halted ? 'halted' : 'armed'}">${App.escapeHtml(s.halted_str)}</span>` },
+          { key: "n_trades_7d", label: "Trades (7d)", num: true },
+          { key: "realized_pnl_cents_7d", label: "PnL 7d ($)", num: true,
+            render: s => {
+              const v = (s.realized_pnl_cents_7d || 0) / 100;
+              return `<span class="${v >= 0 ? 'pos' : 'neg'}">${App.fmtUSDDelta(v)}</span>`;
+            } },
+          { key: "realized_pnl_cents_30d", label: "PnL 30d ($)", num: true,
+            render: s => {
+              const v = (s.realized_pnl_cents_30d || 0) / 100;
+              return `<span class="${v >= 0 ? 'pos' : 'neg'}">${App.fmtUSDDelta(v)}</span>`;
+            } },
+          { key: "realized_pnl_cents_90d", label: "PnL 90d ($)", num: true,
+            render: s => {
+              const v = (s.realized_pnl_cents_90d || 0) / 100;
+              return `<span class="${v >= 0 ? 'pos' : 'neg'}">${App.fmtUSDDelta(v)}</span>`;
+            } },
+          { key: "sharpe_30d", label: "Sharpe 30d", num: true,
+            render: s => (s.sharpe_30d == null ? "—" : s.sharpe_30d.toFixed(2)) },
+          { key: "actions", label: "",
+            render: s => s.halted
+              ? `<button class="success" onclick="window.__sibylClearHalt('${App.escapeHtml(s.strategy)}')">resume</button>`
+              : `<button class="danger" onclick="window.__sibylHalt('${App.escapeHtml(s.strategy)}')">halt</button>`
+          },
+        ],
+      });
+    } catch (err) {
+      tbl.innerHTML = `<div class="page-error">${err}</div>`;
+    }
+  };
+
+  window.__sibylHalt = async function (strategy) {
+    const reason = window.prompt("Halt reason for " + strategy + ":", "manual_halt_via_portal");
+    if (reason === null) return;
+    await W.ActionPanel.callApi("/api/portal/halt-strategy", { strategy, reason }, null);
+    App.navigate("strategies");
+  };
+  window.__sibylClearHalt = async function (strategy) {
+    if (!W.ActionPanel.confirm("Clear halt for " + strategy + "?")) return;
+    await W.ActionPanel.callApi("/api/portal/clear-killswitch", { strategy }, null);
+    App.navigate("strategies");
+  };
+})();
+</script>

@@ -1,0 +1,93 @@
+<div class="page-title">Audit · Append-only compliance log</div>
+
+<div class="widget">
+  <div class="widget-header"><span class="title">Filters</span></div>
+  <div class="widget-body">
+    <div class="table-toolbar" style="margin: 0">
+      <select id="audit-event">
+        <option value="">all events</option>
+        <option>SIGNAL</option>
+        <option>RISK_CHECK</option>
+        <option>ORDER_SENT</option>
+        <option>ORDER_FILL</option>
+        <option>ORDER_REJECTED</option>
+        <option>SETTLEMENT</option>
+        <option>KILL_SWITCH</option>
+        <option>OPERATOR_OVERRIDE</option>
+        <option>MARKET_SNAPSHOT</option>
+      </select>
+      <input type="text" id="audit-strategy" placeholder="strategy filter" />
+      <input type="text" id="audit-contract" placeholder="contract id filter" />
+      <input type="text" id="audit-start" placeholder="start (ISO ts)" />
+      <input type="text" id="audit-end" placeholder="end (ISO ts)" />
+      <label style="font-size:11px">
+        <input type="checkbox" id="audit-overrides" /> overrides only
+      </label>
+      <button id="audit-run" class="primary">Apply</button>
+    </div>
+  </div>
+</div>
+
+<div class="widget" style="margin-top: 6px">
+  <div class="widget-header"><span class="title">Events</span></div>
+  <div class="widget-body"><div id="audit-results"></div></div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets;
+
+  App.pages.audit = function () {
+    document.getElementById("audit-run").addEventListener("click", run);
+    run();
+  };
+
+  async function run() {
+    const params = new URLSearchParams();
+    const et = document.getElementById("audit-event").value.trim();
+    const strat = document.getElementById("audit-strategy").value.trim();
+    const contract = document.getElementById("audit-contract").value.trim();
+    const start = document.getElementById("audit-start").value.trim();
+    const end = document.getElementById("audit-end").value.trim();
+    const overrides = document.getElementById("audit-overrides").checked;
+    if (et) params.set("event_type", et);
+    if (strat) params.set("strategy", strat);
+    if (contract) params.set("contract", contract);
+    if (start) params.set("start", start);
+    if (end) params.set("end", end);
+    if (overrides) params.set("overrides_only", "true");
+    params.set("limit", "500");
+
+    const root = document.getElementById("audit-results");
+    root.innerHTML = `<div class="muted">querying…</div>`;
+    try {
+      const data = await App.fetchJSON("/api/audit-trail?" + params.toString());
+      const rows = data.events || [];
+      W.DenseTable.render(root, {
+        rows,
+        pageSize: 100,
+        columns: [
+          { key: "timestamp", label: "TS",
+            render: r => `<span class="muted">${App.escapeHtml((r.timestamp || '').slice(0, 23))}</span>` },
+          { key: "event_type", label: "Event",
+            render: r => {
+              const cls = r.event_type === "OPERATOR_OVERRIDE" ? "warn" : "info";
+              return `<span class="${cls}">${App.escapeHtml(r.event_type || "")}</span>`;
+            } },
+          { key: "contract_id", label: "Contract" },
+          { key: "strategy", label: "Strategy" },
+          { key: "side", label: "Side" },
+          { key: "quantity", label: "Qty", num: true },
+          { key: "price_cents", label: "$¢", num: true,
+            render: r => r.price_cents != null ? r.price_cents : (r.fill_price != null ? r.fill_price : "") },
+          { key: "details", label: "",
+            render: r => `<span class="truncate" title="${App.escapeHtml(JSON.stringify(r))}">${App.escapeHtml(r.reason || r.layer || "")}</span>` },
+        ],
+      });
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">${err}</div>`;
+    }
+  }
+})();
+</script>

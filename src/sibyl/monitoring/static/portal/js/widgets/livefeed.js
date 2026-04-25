@@ -1,0 +1,67 @@
+/* LiveFeed — NYSE-style horizontal scrolling tape of recent fills.
+ *
+ * Usage: SibylWidgets.LiveFeed.mount(rootEl, { maxItems: 30 });
+ *   - subscribes to "fill_filled" events on App bus
+ *   - bootstraps from /api/trades?limit=30
+ */
+(function () {
+  "use strict";
+  window.SibylWidgets = window.SibylWidgets || {};
+
+  function mount(root, opts) {
+    if (!root) return null;
+    opts = opts || {};
+    const maxItems = opts.maxItems || 30;
+    root.innerHTML = `
+      <div class="trade-tape">
+        <span class="tape-label">FILLS</span>
+        <div class="tape-stream"></div>
+      </div>
+    `;
+    const stream = root.querySelector(".tape-stream");
+    const items = [];
+
+    function fmtTick(t) {
+      const side = (t.side || t.action || "").toUpperCase();
+      const sideCls = side.startsWith("BUY") ? "pos" : (side.startsWith("SELL") ? "neg" : "muted");
+      const ticker = t.ticker || t.contract_id || t.symbol || "?";
+      const price = t.fill_price != null ? t.fill_price : (t.price != null ? t.price : t.price_cents);
+      const qty = t.fill_qty != null ? t.fill_qty : t.qty || t.quantity || "";
+      const priceStr = (typeof price === "number" && price > 1)
+        ? `$${(price > 100 ? price / 100 : price).toFixed(2)}`
+        : (price != null ? price + "¢" : "—");
+      return `
+        <span class="tape-tick">
+          <span class="ticker">${App.escapeHtml(ticker)}</span>
+          <span class="${sideCls}">${App.escapeHtml(side)}</span>
+          <span>${App.escapeHtml(qty)}</span>
+          <span class="muted">@</span>
+          <span>${priceStr}</span>
+        </span>
+      `;
+    }
+
+    function addItem(t, prepend) {
+      if (prepend) items.unshift(t);
+      else items.push(t);
+      if (items.length > maxItems) items.length = maxItems;
+      stream.innerHTML = items.map(fmtTick).join("");
+      App.flash(stream.firstElementChild);
+    }
+
+    // Bootstrap from /api/trades
+    App.fetchJSON("/api/trades?limit=30").then(rows => {
+      if (Array.isArray(rows)) {
+        for (const r of rows.slice().reverse()) addItem(r, false);
+      }
+    }).catch(() => {});
+
+    // Subscribe to fill events
+    App.on("fill_filled", evt => addItem(evt, true));
+
+    return { addItem };
+  }
+
+  const App = window.SibylPortal || (window.SibylPortal = {});
+  window.SibylWidgets.LiveFeed = { mount };
+})();

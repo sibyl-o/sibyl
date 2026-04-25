@@ -1,0 +1,76 @@
+<div class="page-title">Architect · Knowledge graph &amp; recent decisions</div>
+
+<div class="grid cols-12">
+  <div class="span-4">
+    <div class="widget">
+      <div class="widget-header"><span class="title">Daemon state</span></div>
+      <div class="widget-body"><pre id="architect-state" style="font-size:11px"></pre></div>
+    </div>
+  </div>
+  <div class="span-8">
+    <div class="widget">
+      <div class="widget-header"><span class="title">Cross-domain dependency graph</span></div>
+      <div class="widget-body no-pad"><div id="architect-graph"></div></div>
+    </div>
+  </div>
+  <div class="span-12">
+    <div class="widget">
+      <div class="widget-header"><span class="title">Recent decisions</span></div>
+      <div class="widget-body"><div id="architect-decisions"></div></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets;
+
+  App.pages.architect = async function () {
+    try {
+      const state = await App.fetchJSON("/api/architect/state");
+      document.getElementById("architect-state").textContent = JSON.stringify(state, null, 2);
+    } catch (err) {
+      document.getElementById("architect-state").textContent = String(err);
+    }
+
+    try {
+      const decisions = await App.fetchJSON("/api/architect/decisions?limit=50");
+      const rows = Array.isArray(decisions) ? decisions : (decisions.decisions || []);
+      W.DenseTable.render(document.getElementById("architect-decisions"), {
+        rows,
+        pageSize: 50,
+        columns: [
+          { key: "timestamp", label: "TS" },
+          { key: "decision_type", label: "Type" },
+          { key: "domain", label: "Domain" },
+          { key: "rationale", label: "Rationale",
+            render: r => `<span class="truncate">${App.escapeHtml(r.rationale || r.summary || "")}</span>` },
+        ],
+      });
+    } catch (err) {
+      document.getElementById("architect-decisions").innerHTML = `<div class="page-error">${err}</div>`;
+    }
+
+    try {
+      const g = await App.fetchJSON("/api/architect/graph");
+      const corr = g.correlations || [];
+      // Build node + edge lists from correlations: each correlation has src/dst/strength
+      const nodeIds = new Set();
+      const edges = corr.slice(0, 60).map(c => {
+        nodeIds.add(c.source || c.src || "?");
+        nodeIds.add(c.target || c.dst || "?");
+        return {
+          source: c.source || c.src || "?",
+          target: c.target || c.dst || "?",
+          weight: Math.abs(c.correlation || c.strength || 0.5),
+        };
+      });
+      const nodes = Array.from(nodeIds).map(id => ({ id, label: id }));
+      W.DependencyGraph.render(document.getElementById("architect-graph"), { nodes, edges });
+    } catch (err) {
+      document.getElementById("architect-graph").innerHTML = `<div class="embed-empty">${err}</div>`;
+    }
+  };
+})();
+</script>

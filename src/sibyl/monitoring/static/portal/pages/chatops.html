@@ -1,0 +1,48 @@
+<div class="page-title">ChatOps · Ask Sibyl · Debate league · Daily digests</div>
+
+<div class="grid cols-12">
+  <div class="span-8">
+    <div class="widget">
+      <div class="widget-header"><span class="title">/sibyl ask</span></div>
+      <div class="widget-body" id="llm-chat-mount"></div>
+    </div>
+  </div>
+  <div class="span-4">
+    <div class="widget">
+      <div class="widget-header"><span class="title">LLM cost (today)</span></div>
+      <div class="widget-body">
+        <div class="muted" style="font-size:11px">Budget tracking via <code>sibyl_llm_budget_used_usd</code> Prometheus counter. View live in Grafana.</div>
+      </div>
+    </div>
+    <div class="widget" style="margin-top:6px">
+      <div class="widget-header"><span class="title">Recent digests</span></div>
+      <div class="widget-body" id="digest-list"></div>
+    </div>
+  </div>
+  <div class="span-12">
+    <div class="widget">
+      <div class="widget-header"><span class="title">Strategy debate league (latest)</span></div>
+      <div class="widget-body"><pre id="debate-output" style="font-size:11px"></pre></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets;
+
+  App.pages.chatops = function () {
+    W.LLMChat.mount(document.getElementById("llm-chat-mount"));
+    document.getElementById("digest-list").innerHTML = `
+      <div class="muted" style="font-size:11px">
+        Daily digests live in <code>data/llm_reports/operator_brief_&lt;date&gt;.md</code>.
+        Filesystem-direct surface for now — future iteration: list + render here.
+      </div>
+    `;
+    document.getElementById("debate-output").textContent =
+      "Debate league output reads from data/llm_reports/strategy_debate_<date>.jsonl. " +
+      "Wire-up pending — add a /api/portal/debates endpoint to surface.";
+  };
+})();
+</script>

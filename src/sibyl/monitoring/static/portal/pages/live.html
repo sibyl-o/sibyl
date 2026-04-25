@@ -1,0 +1,225 @@
+<div class="page-title">Live · Production Pulse</div>
+
+<!-- Stat strip — top row of stat cards -->
+<div class="stat-strip" id="live-stat-strip">
+  <div data-stat="nav"></div>
+  <div data-stat="day-pnl"></div>
+  <div data-stat="positions"></div>
+  <div data-stat="halts"></div>
+  <div data-stat="recs"></div>
+</div>
+
+<!-- Trade tape (NYSE-style) -->
+<div id="live-tape"></div>
+
+<!-- Risk gates strip -->
+<div class="page-section">Risk gates</div>
+<div class="gates" id="live-risk-gates"></div>
+
+<!-- Heartbeats grid -->
+<div class="page-section">Heartbeats</div>
+<div class="heartbeats" id="live-heartbeats"></div>
+
+<!-- Grafana embeds row 1 -->
+<div class="page-section">Charts</div>
+<div class="grid cols-12">
+  <div class="span-6" id="emb-stacked-pnl"></div>
+  <div class="span-6" id="emb-regime"></div>
+  <div class="span-6" id="emb-latency"></div>
+  <div class="span-6" id="emb-audit-rate"></div>
+</div>
+
+<!-- Pending recommendations table -->
+<div class="page-section">Pending recommendations</div>
+<div class="widget">
+  <div class="widget-header"><span class="title">Operator review queue</span></div>
+  <div class="widget-body">
+    <div id="live-recs-table"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets;
+
+  App.pages.live = function (root) {
+    bootStats();
+    bootTape();
+    bootGates();
+    bootHeartbeats();
+    bootEmbeds();
+    bootRecs();
+    // Listen to relevant WS events for visual flashes
+    App.on("kill_switch_change", () => { bootGates(); });
+    App.on("recommendation_decided", () => { bootRecs(); });
+    App.on("recommendation_pending", () => { bootRecs(); });
+  };
+
+  async function bootStats() {
+    try {
+      const [trading, kill, recs] = await Promise.all([
+        App.fetchJSON("/api/trading"),
+        App.fetchJSON("/api/strategies"),
+        App.fetchJSON("/api/portal/recommendations?status=pending"),
+      ]);
+      let nav = 0, posCount = 0, dayPnl = 0;
+      const sparkData = [];
+      if (Array.isArray(trading)) {
+        for (const s of trading) {
+          nav += (s.equity_cents || 0);
+          posCount += (s.open_positions || 0);
+          dayPnl += (s.unrealized_pnl_cents || 0);
+          // Get pnl history for sparkline (use first state with one)
+          if (sparkData.length === 0 && Array.isArray(s.pnl_history) && s.pnl_history.length) {
+            for (const h of s.pnl_history.slice(-30)) {
+              sparkData.push((h.equity_cents || 0) / 100);
+            }
+          }
+        }
+      }
+      const halted = (kill.strategies || []).filter(s => s.halted).length;
+
+      W.StatCard.render(document.querySelector("[data-stat=nav]"), {
+        title: "NAV",
+        value: App.fmtUSD(nav / 100),
+        delta: "tracking",
+        sparkData,
+      });
+      W.StatCard.render(document.querySelector("[data-stat=day-pnl]"), {
+        title: "Day P&L (proxy)",
+        value: App.fmtUSDDelta(dayPnl / 100),
+        valueClass: dayPnl >= 0 ? "pos" : "neg",
+      });
+      W.StatCard.render(document.querySelector("[data-stat=positions]"), {
+        title: "Open positions",
+        value: posCount,
+      });
+      W.StatCard.render(document.querySelector("[data-stat=halts]"), {
+        title: "Halted strategies",
+        value: halted,
+        valueClass: halted > 0 ? "warn" : "muted",
+      });
+      W.StatCard.render(document.querySelector("[data-stat=recs]"), {
+        title: "Pending recs",
+        value: recs.count || 0,
+        valueClass: (recs.count || 0) > 0 ? "info" : "muted",
+      });
+    } catch (err) {
+      console.warn("live stats err:", err);
+    }
+  }
+
+  function bootTape() {
+    W.LiveFeed.mount(document.getElementById("live-tape"), { maxItems: 30 });
+  }
+
+  async function bootGates() {
+    const root = document.getElementById("live-risk-gates");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/risk-gates");
+      root.innerHTML = (data.layers || []).map(l => {
+        const cls = l.last_trip_ts && l.trips_recent > 0 ? "tripped" : "healthy";
+        return `
+          <div class="gate ${cls}">
+            <div class="gate-name">${App.escapeHtml(l.name)}</div>
+            <div class="gate-state">${l.trips_recent > 0 ? "TRIPPED" : "OK"}</div>
+            <div class="gate-meta">${l.trips_recent || 0} recent</div>
+          </div>
+        `;
+      }).join("");
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">${err}</div>`;
+    }
+  }
+
+  async function bootHeartbeats() {
+    const root = document.getElementById("live-heartbeats");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/data-freshness");
+      const sources = data.sources || data || [];
+      root.innerHTML = (Array.isArray(sources) ? sources : []).slice(0, 24).map(s => {
+        const name = s.label || s.name || s.source || s.path || "?";
+        const age = s.age_s || s.age_seconds || 0;
+        const stale = s.stale ?? (age > (s.threshold_s || 86400));
+        const cls = stale ? "stale" : (age > 1800 ? "warn" : "fresh");
+        return `
+          <div class="heartbeat-cell ${cls}">
+            <span class="name">${App.escapeHtml(name)}</span>
+            <span class="age">${App.fmtAge(age)}</span>
+          </div>
+        `;
+      }).join("");
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">${err}</div>`;
+    }
+  }
+
+  async function bootEmbeds() {
+    try {
+      const data = await App.fetchJSON("/api/portal/grafana-embeds");
+      const live = (data.panels && data.panels.live) || [];
+      const map = {
+        "live-stacked-pnl": "emb-stacked-pnl",
+        "live-regime": "emb-regime",
+        "live-latency": "emb-latency",
+        "live-audit-rate": "emb-audit-rate",
+      };
+      for (const item of live) {
+        const targetId = map[item.id];
+        if (!targetId) continue;
+        const el = document.getElementById(targetId);
+        if (!el) continue;
+        W.GrafanaEmbed.render(el, { url: item.url, title: item.title, height: 220 });
+      }
+    } catch (err) {
+      console.warn("embeds err:", err);
+    }
+  }
+
+  async function bootRecs() {
+    const root = document.getElementById("live-recs-table");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/recommendations?status=pending&limit=50");
+      const recs = data.recommendations || [];
+      W.DenseTable.render(root, {
+        rows: recs,
+        pageSize: 25,
+        columns: [
+          { key: "request_id", label: "ID", render: r => `<span class="muted">${App.escapeHtml(r.request_id.slice(-8))}</span>` },
+          { key: "strategy", label: "Strategy", render: r => `<span class="pill ${r.strategy}">${App.escapeHtml(r.strategy)}</span>` },
+          { key: "ticker", label: "Ticker" },
+          { key: "side", label: "Side", render: r => `<span class="${r.side.startsWith('BUY') ? 'pos' : 'neg'}">${App.escapeHtml(r.side)}</span>` },
+          { key: "qty", label: "Qty", num: true },
+          { key: "est_price", label: "Est$", num: true, render: r => "$" + (r.est_price || 0).toFixed(2) },
+          { key: "confidence", label: "Conf", num: true, render: r => ((r.confidence || 0) * 100).toFixed(0) + "%" },
+          { key: "reason", label: "Reason", render: r => `<span class="truncate" title="${App.escapeHtml(r.reason)}">${App.escapeHtml(r.reason)}</span>` },
+          {
+            key: "actions", label: "", render: r => `
+              <button class="success" onclick="window.__sibylApprove('${r.request_id}')">✓</button>
+              <button class="danger" onclick="window.__sibylReject('${r.request_id}')">✗</button>
+            `
+          },
+        ],
+      });
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">${err}</div>`;
+    }
+  }
+
+  // Bind handlers used by inline buttons
+  window.__sibylApprove = async function (rid) {
+    if (!W.ActionPanel.confirm("Approve recommendation " + rid + "?")) return;
+    await W.ActionPanel.callApi("/api/portal/approve-rec", { request_id: rid, action: "approve" }, null);
+    await bootRecs();
+  };
+  window.__sibylReject = async function (rid) {
+    if (!W.ActionPanel.confirm("Reject recommendation " + rid + "?")) return;
+    await W.ActionPanel.callApi("/api/portal/approve-rec", { request_id: rid, action: "reject" }, null);
+    await bootRecs();
+  };
+})();
+</script>

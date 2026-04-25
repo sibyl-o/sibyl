@@ -1280,9 +1280,16 @@ def create_app(project_root: Path | None = None) -> Any:
     # localhost Prometheus scrape. Everything else (including /api/status)
     # requires auth. Dropped /docs, /redoc, /openapi.json from the exempt
     # list — we don't want the API surface published unauthenticated.
-    # The HTML surface ("/") was removed in Phase A; visibility lives on
-    # Grafana now and reads through the /api/* endpoints below.
-    _AUTH_EXEMPT_PATHS = {"/health", "/metrics"}
+    #
+    # Phase F (Apr 2026): the HTML surface comes back as the Bloomberg-
+    # density Ops Portal at "/", with assets under "/static/". Cloudflare
+    # Access gates the public hostname, so the bearer middleware is
+    # redundant for the static shell — exempt the HTML and the static
+    # asset prefix so a browser tab can render without baking an API key
+    # into JS. The /api/* and /pages/* endpoints still pass through the
+    # role-based dependency in require_role().
+    _AUTH_EXEMPT_PATHS = {"/health", "/metrics", "/", "/index.html"}
+    _AUTH_EXEMPT_PREFIXES = ("/static/",)
 
     if not _dashboard_token and not _auth_opt_out:
         logging.getLogger("sibyl.dashboard").error(
@@ -1297,7 +1304,10 @@ def create_app(project_root: Path | None = None) -> Any:
 
     class _BearerAuthMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Request, call_next):  # type: ignore[override]
-            if request.url.path in _AUTH_EXEMPT_PATHS:
+            path = request.url.path
+            if path in _AUTH_EXEMPT_PATHS:
+                return await call_next(request)
+            if any(path.startswith(p) for p in _AUTH_EXEMPT_PREFIXES):
                 return await call_next(request)
             if not _dashboard_token:
                 if _auth_opt_out:
@@ -1345,6 +1355,44 @@ def create_app(project_root: Path | None = None) -> Any:
 
         body, content_type = render_metrics(reader, project_root)
         return Response(content=body, media_type=content_type)
+
+    # -- Ops Portal shell + static assets (Phase F) ---------------------------
+    #
+    # Bloomberg-density single-page portal. The shell HTML is server-rendered
+    # at "/" (auth-exempt — Cloudflare Access does access control at the edge);
+    # individual page fragments live under "/pages/<name>" and require
+    # ANALYST role via portal_routes.build_router. Static CSS/JS is mounted
+    # at "/static" so the relative imports in the shell resolve.
+    try:
+        from fastapi.responses import HTMLResponse
+        from fastapi.staticfiles import StaticFiles
+
+        from sibyl.monitoring.portal_routes import (
+            PORTAL_DIR,
+            _read_index_html,
+        )
+        from sibyl.monitoring.portal_routes import (
+            build_router as _build_portal_router,
+        )
+        from sibyl.monitoring.portal_routes import (
+            register_ws_routes as _register_portal_ws,
+        )
+
+        @app.get("/", response_class=HTMLResponse)
+        async def portal_index() -> Any:
+            """Serve the portal shell. Auth-exempt — gate via Cloudflare Access."""
+            return HTMLResponse(content=_read_index_html())
+
+        if PORTAL_DIR.is_dir():
+            app.mount(
+                "/static",
+                StaticFiles(directory=str(PORTAL_DIR), check_dir=False),
+                name="static",
+            )
+        app.include_router(_build_portal_router(project_root=project_root))
+        _register_portal_ws(app)
+    except ImportError as _exc:
+        logger.warning("portal_routes not available: %s", _exc)
 
     # -- RBAC-protected endpoints -----------------------------------------------
     # PUBLIC: /health (above), /api/status

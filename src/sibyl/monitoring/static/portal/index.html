@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=1280, initial-scale=1" />
+  <title>Sibyl — Ops Portal</title>
+  <link rel="stylesheet" href="/static/css/portal.css" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2314141a'/%3E%3Ctext x='8' y='12' text-anchor='middle' fill='%233b82f6' font-family='monospace' font-size='12' font-weight='bold'%3ES%3C/text%3E%3C/svg%3E" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ───────── TOP BAR ───────── -->
+    <header class="topbar">
+      <span class="brand">SIBYL</span>
+      <span class="stat"><span class="stat-label">NAV</span><span class="stat-value" id="topbar-nav">—</span></span>
+      <span class="stat"><span class="stat-label">Day P&amp;L</span><span class="stat-value" id="topbar-day-pnl">—</span></span>
+      <span class="stat"><span class="stat-label">Halts</span><span class="stat-value" id="topbar-halts">—</span></span>
+      <span class="stat"><span class="stat-label">Recs</span><span class="stat-value" id="topbar-recs">—</span></span>
+      <span class="spacer"></span>
+      <span class="stat"><span class="conn-dot" id="ws-dot"></span><span class="stat-label" id="ws-state">offline</span></span>
+      <span class="clock" id="clock">—</span>
+      <button id="cmdk-trigger" title="Open command palette">⌘K</button>
+    </header>
+
+    <!-- ───────── SIDEBAR ───────── -->
+    <aside class="sidebar">
+      <nav id="nav">
+        <a class="nav-link" data-page="live" href="#live"><span>1 · Live</span><span class="nav-key">g l</span></a>
+        <a class="nav-link" data-page="strategies" href="#strategies"><span>2 · Strategies</span><span class="nav-key">g s</span></a>
+        <a class="nav-link" data-page="risk" href="#risk"><span>3 · Risk</span><span class="nav-key">g r</span></a>
+        <a class="nav-link" data-page="models" href="#models"><span>4 · Models</span><span class="nav-key">g m</span></a>
+        <a class="nav-link" data-page="markets" href="#markets"><span>5 · Markets</span><span class="nav-key">g k</span></a>
+        <a class="nav-link" data-page="audit" href="#audit"><span>6 · Audit</span><span class="nav-key">g a</span></a>
+        <a class="nav-link" data-page="chatops" href="#chatops"><span>7 · ChatOps</span><span class="nav-key">g c</span></a>
+        <a class="nav-link" data-page="architect" href="#architect"><span>8 · Architect</span><span class="nav-key">g x</span></a>
+        <a class="nav-link" data-page="settings" href="#settings"><span>9 · Settings</span><span class="nav-key">g ,</span></a>
+      </nav>
+    </aside>
+
+    <!-- ───────── MAIN ───────── -->
+    <main class="main" id="page-root">
+      <div class="page-section">Loading…</div>
+    </main>
+  </div>
+
+  <!-- Command palette -->
+  <div class="cmdk-backdrop" id="cmdk">
+    <div class="cmdk">
+      <input id="cmdk-input" placeholder="Jump to page, strategy, model, or contract…" autocomplete="off" />
+      <div class="cmdk-results" id="cmdk-results"></div>
+    </div>
+  </div>
+
+  <!-- App scripts. Plain ES modules from CDN; no bundler. -->
+  <script src="/static/js/widgets/stat-card.js"></script>
+  <script src="/static/js/widgets/table.js"></script>
+  <script src="/static/js/widgets/embed.js"></script>
+  <script src="/static/js/widgets/livefeed.js"></script>
+  <script src="/static/js/widgets/action-panel.js"></script>
+  <script src="/static/js/widgets/llm-chat.js"></script>
+  <script src="/static/js/widgets/graph.js"></script>
+  <script src="/static/js/portal.js"></script>
+</body>
+</html>
