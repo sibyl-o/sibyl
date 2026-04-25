@@ -538,7 +538,8 @@ def queue_promote_impl(
             )
         else:
             console.print(
-                f"[green]Gate 2 PASS[/]: mean_ic={entry_lb.mean_ic:.4f} > baseline+delta={baseline:.4f}"
+                f"[green]Gate 2 PASS[/]: mean_ic={entry_lb.mean_ic:.4f}"
+                f" > baseline+delta={baseline:.4f}"
             )
 
     if not skip_streak:

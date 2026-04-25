@@ -130,8 +130,10 @@ line-length = 100
 select = ["E", "F", "I", "W", "UP", "BLE"]
 
 [tool.ruff.lint.per-file-ignores]
-# Test files may catch broadly in teardown / fixtures
-"tests/**/*.py" = ["BLE001"]
+# Test files may catch broadly in teardown / fixtures and embed long fixture
+# strings (mock LLM responses, JSON payloads, audit_trail rows) where ruff
+# format can't auto-wrap.
+"tests/**/*.py" = ["BLE001", "E501"]
 # CLI and service layers: legitimate broad catches around subprocess / network
 "src/sibyl/cli/**/*.py" = ["BLE001"]
 "src/sibyl/execution/**/*.py" = ["BLE001"]
@@ -144,6 +146,8 @@ select = ["E", "F", "I", "W", "UP", "BLE"]
 "src/sibyl/architect/**/*.py" = ["BLE001"]
 "src/sibyl/serving/**/*.py" = ["BLE001"]
 "src/sibyl/agents/**/*.py" = ["BLE001"]
+"src/sibyl/research/**/*.py" = ["BLE001"]
+"src/sibyl/tracking/**/*.py" = ["BLE001"]
 "src/sibyl/supervisor/**/*.py" = ["BLE001"]
 "src/sibyl/domains/**/*.py" = ["BLE001"]
 "src/sibyl/backtesting/**/*.py" = ["BLE001"]

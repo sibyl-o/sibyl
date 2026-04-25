@@ -728,7 +728,9 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "audit_trail_window",
-            "description": "Read audit_trail rows in a time window, optionally filtered by event_type.",
+            "description": (
+                "Read audit_trail rows in a time window, optionally filtered by event_type."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {

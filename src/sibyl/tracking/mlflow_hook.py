@@ -21,10 +21,14 @@ The deployed Sibyl server (``deploy/docker/mlflow-compose.yml``) runs on
 
 Example:
     >>> from sibyl.tracking import log_walkforward_run
+    >>> cand = {"model_id": "crypto_v17",
+    ...         "metrics": {"ic": 0.12, "sharpe": 1.4, "hit_rate": 0.58}}
+    >>> prod = {"model_id": "crypto_v16b",
+    ...         "metrics": {"ic": 0.10, "sharpe": 1.2, "hit_rate": 0.55}}
     >>> run_id = log_walkforward_run(
     ...     domain="crypto",
-    ...     candidate={"model_id": "crypto_v17", "metrics": {"ic": 0.12, "sharpe": 1.4, "hit_rate": 0.58}},
-    ...     production={"model_id": "crypto_v16b", "metrics": {"ic": 0.10, "sharpe": 1.2, "hit_rate": 0.55}},
+    ...     candidate=cand,
+    ...     production=prod,
     ...     decision="promoted_to_shadow",
     ...     promoted_to="shadow_production",
     ... )
