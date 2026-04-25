@@ -1361,6 +1361,14 @@ def create_app(project_root: Path | None = None) -> Any:
             response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
             response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+            # Cloudflare's edge will cache /static/* for a year by default
+            # if origin doesn't say otherwise — so portal JS/CSS deploys
+            # silently fail to propagate. Force revalidate on every fetch.
+            # Cost: edge revalidation per asset; benefit: fixes silent
+            # cache-staleness on every portal deploy.
+            path = request.url.path
+            if path.startswith("/static/") or path == "/" or path.startswith("/pages/"):
+                response.headers["Cache-Control"] = "no-cache, must-revalidate"
             return response
 
     app.add_middleware(_SecurityHeadersMiddleware)
