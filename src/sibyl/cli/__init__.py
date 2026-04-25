@@ -1370,6 +1370,100 @@ def research_scout(
 
 
 # ---------------------------------------------------------------------------
+# Research queue sub-app (idle-compute research loop)
+# ---------------------------------------------------------------------------
+queue_app = typer.Typer(help="Research queue: enqueue, claim, complete, fail, list, stats")
+research_app.add_typer(queue_app, name="queue")
+
+
+@queue_app.command("enqueue")
+def queue_enqueue(
+    kind: str = typer.Argument(help="Ticket kind (AUDIT, HYPOTHESIS, TOURNAMENT_RUN, etc.)"),
+    payload_json: str = typer.Argument(help="JSON object payload"),
+    priority: int = typer.Option(5, help="Priority (higher = sooner; default 5)"),
+) -> None:
+    """Enqueue a new research ticket."""
+    from sibyl.cli.research_cli import queue_enqueue_impl
+
+    queue_enqueue_impl(kind, payload_json, priority)
+
+
+@queue_app.command("claim")
+def queue_claim(
+    kind: list[str] = typer.Option(
+        None,
+        "--kind",
+        help="Restrict to these kinds (repeatable). Defaults to all valid kinds.",
+    ),
+    json_out: bool = typer.Option(True, "--json/--no-json", help="Output JSON to stdout"),
+) -> None:
+    """Atomically claim the next queued ticket. Exit 99 if queue is empty."""
+    from sibyl.cli.research_cli import queue_claim_impl
+
+    queue_claim_impl(kind, json_out)
+
+
+@queue_app.command("complete")
+def queue_complete(
+    ticket_id: int = typer.Argument(help="Ticket ID to mark completed"),
+    outcome_json: str = typer.Option(..., "--outcome", help="JSON object with structured outcome"),
+    evidence_uri: str | None = typer.Option(
+        None, "--evidence", help="Optional pointer to evidence (PR URL, file path)"
+    ),
+) -> None:
+    """Mark a ticket completed with structured outcome."""
+    from sibyl.cli.research_cli import queue_complete_impl
+
+    queue_complete_impl(ticket_id, outcome_json, evidence_uri)
+
+
+@queue_app.command("fail")
+def queue_fail(
+    ticket_id: int = typer.Argument(help="Ticket ID to mark failed"),
+    error_message: str = typer.Option(..., "--error", help="Error message"),
+    retry: bool = typer.Option(False, "--retry", help="Requeue with retry_count+1 instead of terminal failure"),
+) -> None:
+    """Mark a ticket failed (or requeue with retry counter)."""
+    from sibyl.cli.research_cli import queue_fail_impl
+
+    queue_fail_impl(ticket_id, error_message, retry)
+
+
+@queue_app.command("list")
+def queue_list(
+    status: str | None = typer.Option(None, help="Filter by status"),
+    kind: str | None = typer.Option(None, help="Filter by kind"),
+    limit: int = typer.Option(50, help="Max rows to return"),
+    json_out: bool = typer.Option(False, "--json", help="Output JSON instead of table"),
+) -> None:
+    """List recent tickets."""
+    from sibyl.cli.research_cli import queue_list_impl
+
+    queue_list_impl(status, kind, limit, json_out)
+
+
+@queue_app.command("stats")
+def queue_stats(
+    window_hours: int = typer.Option(168, help="Time window (hours, default 168 = 7d)"),
+    json_out: bool = typer.Option(False, "--json", help="Output JSON instead of table"),
+) -> None:
+    """Counts per kind+status over the time window."""
+    from sibyl.cli.research_cli import queue_stats_impl
+
+    queue_stats_impl(window_hours, json_out)
+
+
+@queue_app.command("cancel")
+def queue_cancel(
+    ticket_id: int = typer.Argument(help="Ticket ID to cancel"),
+) -> None:
+    """Cancel a ticket (terminal)."""
+    from sibyl.cli.research_cli import queue_cancel_impl
+
+    queue_cancel_impl(ticket_id)
+
+
+# ---------------------------------------------------------------------------
 # Model sub-app
 # ---------------------------------------------------------------------------
 model_app = typer.Typer(help="Model registry: list, show, compare, promote, scan")

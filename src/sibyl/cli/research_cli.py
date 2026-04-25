@@ -297,3 +297,172 @@ def research_scout_impl(run: bool, status: bool, sources: bool) -> None:
         return
 
     console.print("[yellow]Use --run, --status, or --sources. See --help.[/]")
+
+
+# ---- research_queue commands (idle-compute research loop) -------------
+
+
+def queue_enqueue_impl(kind: str, payload_json: str, priority: int) -> None:
+    """sibyl research queue enqueue <kind> <payload-json> --priority N."""
+    import json
+
+    from sibyl.research.queue import VALID_KINDS, ResearchQueue
+
+    if kind not in VALID_KINDS:
+        console.print(f"[red]invalid kind: {kind}[/] (valid: {sorted(VALID_KINDS)})")
+        raise typer.Exit(2)
+    try:
+        payload = json.loads(payload_json)
+    except json.JSONDecodeError as e:
+        console.print(f"[red]invalid JSON payload:[/] {e}")
+        raise typer.Exit(2)
+    if not isinstance(payload, dict):
+        console.print(f"[red]payload must be a JSON object, got {type(payload).__name__}[/]")
+        raise typer.Exit(2)
+    tid = ResearchQueue().enqueue(kind, payload, priority=priority)
+    console.print(f"[green]enqueued ticket {tid}[/] kind={kind} priority={priority}")
+
+
+def queue_claim_impl(kinds: list[str] | None, json_out: bool) -> None:
+    """sibyl research queue claim --kind AUDIT [--kind HYPO] --json.
+
+    Exits 0 with claimed-ticket JSON on stdout. Exits 99 (no-content) when
+    queue is empty for the requested kinds — shell scripts use this to
+    short-circuit cleanly.
+    """
+    import json
+    from dataclasses import asdict
+
+    from sibyl.research.queue import VALID_KINDS, ResearchQueue
+
+    selected = list(kinds) if kinds else sorted(VALID_KINDS)
+    for k in selected:
+        if k not in VALID_KINDS:
+            console.print(f"[red]invalid kind: {k}[/]")
+            raise typer.Exit(2)
+    ticket = ResearchQueue().claim_next(kinds=selected)
+    if ticket is None:
+        if json_out:
+            print(json.dumps({"empty": True, "kinds": selected}))
+        else:
+            console.print(f"[yellow]no queued tickets for kinds={selected}[/]")
+        raise typer.Exit(99)
+    payload = asdict(ticket)
+    # Convert datetimes to ISO strings for JSON serialization.
+    for k in ("created_at", "claimed_at", "completed_at"):
+        if payload.get(k) is not None:
+            payload[k] = payload[k].isoformat()
+    if json_out:
+        print(json.dumps(payload, default=str))
+    else:
+        console.print(f"[green]claimed ticket {ticket.ticket_id}[/] kind={ticket.kind}")
+        console.print(f"  payload: {ticket.payload}")
+        console.print(f"  worker: {ticket.claimed_by}")
+
+
+def queue_complete_impl(
+    ticket_id: int,
+    outcome_json: str,
+    evidence_uri: str | None,
+) -> None:
+    """sibyl research queue complete <ticket_id> --outcome <json> [--evidence URI]."""
+    import json
+
+    from sibyl.research.queue import ResearchQueue
+
+    try:
+        outcome = json.loads(outcome_json)
+    except json.JSONDecodeError as e:
+        console.print(f"[red]invalid JSON outcome:[/] {e}")
+        raise typer.Exit(2)
+    if not isinstance(outcome, dict):
+        console.print(f"[red]outcome must be a JSON object[/]")
+        raise typer.Exit(2)
+    ResearchQueue().complete(ticket_id, outcome, evidence_uri=evidence_uri)
+    console.print(f"[green]completed ticket {ticket_id}[/]")
+
+
+def queue_fail_impl(ticket_id: int, error_message: str, retry: bool) -> None:
+    """sibyl research queue fail <ticket_id> --error MSG [--retry]."""
+    from sibyl.research.queue import ResearchQueue
+
+    ResearchQueue().fail(ticket_id, error_message, retry=retry)
+    label = "retried" if retry else "failed"
+    console.print(f"[yellow]{label} ticket {ticket_id}[/]: {error_message}")
+
+
+def queue_list_impl(
+    status: str | None,
+    kind: str | None,
+    limit: int,
+    json_out: bool,
+) -> None:
+    """sibyl research queue list [--status S] [--kind K] [--limit N]."""
+    import json
+    from dataclasses import asdict
+
+    from sibyl.research.queue import ResearchQueue
+
+    tickets = ResearchQueue().list(status=status, kind=kind, limit=limit)
+    if json_out:
+        rows = []
+        for t in tickets:
+            r = asdict(t)
+            for k in ("created_at", "claimed_at", "completed_at"):
+                if r.get(k) is not None:
+                    r[k] = r[k].isoformat()
+            rows.append(r)
+        print(json.dumps(rows, default=str))
+        return
+    if not tickets:
+        console.print(f"[yellow]no tickets matching status={status} kind={kind}[/]")
+        return
+    table = Table(title=f"Research Queue (last {len(tickets)})")
+    table.add_column("ID", justify="right", style="cyan")
+    table.add_column("Kind")
+    table.add_column("Status", style="bold")
+    table.add_column("Priority", justify="right")
+    table.add_column("Created")
+    table.add_column("Worker")
+    for t in tickets:
+        table.add_row(
+            str(t.ticket_id),
+            t.kind,
+            t.status,
+            str(t.priority),
+            t.created_at.strftime("%Y-%m-%d %H:%M") if t.created_at else "",
+            (t.claimed_by or "-")[:30],
+        )
+    console.print(table)
+
+
+def queue_stats_impl(window_hours: int, json_out: bool) -> None:
+    """sibyl research queue stats [--window-hours N]."""
+    import json
+
+    from sibyl.research.queue import ResearchQueue
+
+    s = ResearchQueue().stats(window_hours=window_hours)
+    if json_out:
+        print(json.dumps(s))
+        return
+    if not s:
+        console.print(f"[yellow]no tickets in last {window_hours}h[/]")
+        return
+    table = Table(title=f"Queue Stats — last {window_hours}h")
+    table.add_column("Kind", style="cyan")
+    statuses = sorted({st for kind_stats in s.values() for st in kind_stats})
+    for st in statuses:
+        table.add_column(st, justify="right")
+    for kind in sorted(s):
+        row = [kind] + [str(s[kind].get(st, 0)) for st in statuses]
+        table.add_row(*row)
+    console.print(table)
+
+
+def queue_cancel_impl(ticket_id: int) -> None:
+    """sibyl research queue cancel <ticket_id>."""
+    from sibyl.research.queue import ResearchQueue
+
+    ResearchQueue().cancel(ticket_id)
+    console.print(f"[yellow]cancelled ticket {ticket_id}[/]")

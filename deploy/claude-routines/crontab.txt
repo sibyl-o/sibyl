@@ -37,6 +37,16 @@ MAILTO=""
 # candidates. Shell-only, no LLM cost.
 0 22 * * 1-5  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/06-online-learning-eval.sh
 
+# ─── Research-loop routines (idle compute, claude-driven) ────────────
+# Each routine drains ONE ticket and exits. Skip-locked queue means
+# concurrency=2 on overlap nights (Tue/Thu 02:00 + 03:00) is safe.
+
+# 22:00 ET (02:00 UTC, EDT) — drain one AUDIT ticket, weeknights
+0 2 * * 1-5  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/07-research-audit.sh
+
+# 23:00 ET (03:00 UTC, EDT) — drain one HYPOTHESIS ticket, Tue/Thu
+0 3 * * 2,4  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/08-research-hypothesis.sh
+
 # DST notes:
 # All times are in UTC for cron compatibility (cron doesn't honor TZ
 # changes well on Debian). The EDT offsets are +4 from CT/-4 from UTC.
