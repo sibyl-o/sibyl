@@ -1,0 +1,114 @@
+/* Hover-cards — context popovers for strategies / models / tickers. */
+
+.hover-card {
+  position: fixed;
+  z-index: 900;
+  background: var(--panel, #14141a);
+  border: 1px solid var(--border-hi, #3a3a48);
+  border-radius: 4px;
+  padding: 8px 10px 6px 10px;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+  font-size: 11.5px;
+  color: var(--text, #d0d0d8);
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.7);
+  min-width: 220px;
+  max-width: 320px;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.hover-card.visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.hover-card .hover-type {
+  font-family: var(--font-mono, "JetBrains Mono", monospace);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted, #707080);
+  margin-bottom: 4px;
+}
+
+.hover-card .hover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.hover-card .hover-title {
+  font-family: var(--font-mono, monospace);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text, #d0d0d8);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 200px;
+}
+
+.hover-card .hover-pill {
+  display: inline-block;
+  font-family: var(--font-mono, monospace);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  padding: 1px 5px;
+  border: 1px solid var(--border, #2a2a35);
+  border-radius: 8px;
+  text-transform: uppercase;
+  color: var(--muted, #707080);
+}
+.hover-card .hover-pill.armed       { color: var(--accent-green, #00d68f); border-color: var(--accent-green, #00d68f); }
+.hover-card .hover-pill.halted      { color: var(--accent-red, #ff3d71);   border-color: var(--accent-red, #ff3d71); }
+.hover-card .hover-pill.production  { color: var(--accent-green, #00d68f); border-color: var(--accent-green, #00d68f); }
+.hover-card .hover-pill.shadow_production,
+.hover-card .hover-pill.shadow      { color: var(--accent-blue, #3b82f6);  border-color: var(--accent-blue, #3b82f6); }
+.hover-card .hover-pill.experimental{ color: var(--accent-amber, #ffaa00); border-color: var(--accent-amber, #ffaa00); }
+.hover-card .hover-pill.deprecated,
+.hover-card .hover-pill.muted       { color: var(--muted, #707080);        border-color: var(--border, #2a2a35); }
+.hover-card .hover-pill.warn        { color: var(--accent-amber, #ffaa00); border-color: var(--accent-amber, #ffaa00); }
+
+.hover-card .hover-rows {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2px;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+}
+.hover-card .hover-rows > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.hover-card .hover-rows span {
+  color: var(--muted, #707080);
+  text-transform: uppercase;
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
+}
+.hover-card .hover-rows b {
+  font-weight: 600;
+  color: var(--text, #d0d0d8);
+}
+.hover-card .hover-rows b.pos { color: var(--accent-green, #00d68f); }
+.hover-card .hover-rows b.neg { color: var(--accent-red, #ff3d71); }
+
+.hover-card .hover-spark {
+  display: block;
+  margin: 6px 0 2px 0;
+  width: 100%;
+  height: 28px;
+}
+
+.hover-card .hover-error {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--accent-red, #ff3d71);
+  white-space: pre-wrap;
+}
