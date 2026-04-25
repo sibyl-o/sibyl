@@ -20,11 +20,24 @@ its section, never a hard error. The output is a single Markdown blob
 written to ``data/llm_reports/operator_brief_<date>.md`` and (optionally)
 posted via :class:`sibyl.monitoring.webhooks.WebhookNotifier`.
 
+Phase E (Sibyl Ops Console) extends this with:
+
+  * :func:`build_block_kit_digest` — converts the same structured digest
+    into Slack Block Kit blocks (header / divider / sections / context).
+  * :func:`llm_headline` — feeds the structured summary to the local 70B
+    model (via ``sibyl.llm.factory.get_llm_client``) for a 6-bullet
+    overnight summary, prepended at the top of the digest.
+  * ``--coverage-days`` flag controls how many trailing days are
+    aggregated (default 1 = yesterday; use 3 on Mondays for weekends).
+  * ``--push-webhook`` now passes ``severity="info"`` so the digest
+    routes to ``SLACK_CHANNEL_DIGEST`` (Phase C channel routing).
+
 Usage::
 
     uv run python scripts/operator_brief.py run                       # stdout
     uv run python scripts/operator_brief.py run --date 2026-04-23     # specific date
     uv run python scripts/operator_brief.py run --push-webhook        # send + persist
+    uv run python scripts/operator_brief.py run --coverage-days 3     # Monday weekend catch-up
 """
 
 from __future__ import annotations
@@ -33,11 +46,17 @@ import json
 import logging
 import os
 import sys
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
 import typer
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover
+    ZoneInfo = None  # type: ignore[assignment]
 
 logger = logging.getLogger("sibyl.operator_brief")
 
@@ -62,6 +81,27 @@ app = typer.Typer(
 
 
 SOURCE_COUNT = 12  # number of distinct sources we attempt to aggregate
+
+# Slack Block Kit hard limits (per
+# https://api.slack.com/reference/block-kit/blocks).
+BLOCK_KIT_MAX_BLOCKS = 50
+BLOCK_KIT_MAX_TEXT_CHARS = 3000  # mrkdwn ``text`` field; below the 4000 ceiling.
+
+
+@dataclass
+class Brief:
+    """Structured operator brief.
+
+    The Markdown renderer and the Block Kit renderer both consume this
+    same structure so they cannot drift. ``llm_headline`` is a separate
+    list of bullets prepended on top of the deterministic ``headline``.
+    """
+
+    date: str
+    now: datetime
+    headline: str
+    sections: list[tuple[str, list[str]]] = field(default_factory=list)
+    llm_headline: list[str] = field(default_factory=list)
 
 
 def _data_dir() -> Path:
@@ -531,40 +571,56 @@ def build_headline(
 # ---------------------------------------------------------------------------
 
 
-def build_brief(
+def build_brief_struct(
     *,
     date: str,
     data_dir: Path | None = None,
     now: datetime | None = None,
-) -> str:
-    """Return the assembled Markdown brief."""
+    coverage_days: int = 1,
+) -> Brief:
+    """Assemble the structured brief used by both renderers.
+
+    ``coverage_days`` controls how many trailing dates are scanned for
+    daily-keyed JSONL files (SEC alerts, fills, log review, debates,
+    commit review, whale narratives, active-learner queries). Defaults
+    to 1 (just ``date``); pass 3 on Mondays to cover the weekend.
+    """
     data_dir = data_dir or _data_dir()
     now = now or datetime.now(UTC)
 
+    dates = _coverage_dates(date, coverage_days)
+
     # Pre-load the few sources used for the headline so we don't re-read.
-    sec_rows = _read_jsonl(data_dir / "research" / "alerts" / f"{date}.jsonl")
-    log_rows = _read_jsonl(data_dir / "llm_reports" / f"log_review_{date}.jsonl")
+    sec_rows: list[dict[str, Any]] = []
+    log_rows: list[dict[str, Any]] = []
+    for d in dates:
+        sec_rows.extend(_read_jsonl(data_dir / "research" / "alerts" / f"{d}.jsonl"))
+        log_rows.extend(_read_jsonl(data_dir / "llm_reports" / f"log_review_{d}.jsonl"))
     log_rows = [r for r in log_rows if r.get("service") and r.get("service") != "__meta__"]
     audit_rows: list[dict[str, Any]] = []
     for cand in (data_dir / "audit_trail.jsonl", data_dir / "audit" / "trading_audit.jsonl"):
         if cand.exists():
             audit_rows.extend(_read_jsonl(cand))
 
+    headline = build_headline(
+        sec_rows=sec_rows, log_rows=log_rows, audit_rows=audit_rows,
+    )
+
     # Sections (order is the contract).
     sections: list[tuple[str, list[str]]] = []
-    sections.append(("Headline", [build_headline(
-        sec_rows=sec_rows, log_rows=log_rows, audit_rows=audit_rows,
-    )]))
-    sections.append(("SEC Alerts", section_sec_alerts(data_dir, date)))
-    sections.append(("Notable Fills", section_fills(data_dir, date)))
+    sections.append(("Headline", [headline]))
+    sections.append(("SEC Alerts", _multi_day(section_sec_alerts, data_dir, dates)))
+    sections.append(("Notable Fills", _multi_day(section_fills, data_dir, dates)))
     sections.append(("Regime", section_regime(data_dir)))
-    sections.append(("Anomalies", section_log_anomalies(data_dir, date)))
-    sections.append(("Top Debate Verdicts", section_debate_verdicts(data_dir, date)))
+    sections.append(("Anomalies", _multi_day(section_log_anomalies, data_dir, dates)))
+    sections.append(
+        ("Top Debate Verdicts", _multi_day(section_debate_verdicts, data_dir, dates))
+    )
 
-    # Optional sections — only include when they have content (commit / whale / tournament).
+    # Optional sections — only include when they have content.
     extras = [
-        ("Commit Review", section_commit_review(data_dir, date)),
-        ("Whale Narratives", section_whales(data_dir, date)),
+        ("Commit Review", _multi_day(section_commit_review, data_dir, dates)),
+        ("Whale Narratives", _multi_day(section_whales, data_dir, dates)),
         ("Tournament", section_tournament(data_dir)),
         ("Audit (24h)", section_audit(data_dir)),
     ]
@@ -573,22 +629,337 @@ def build_brief(
             sections.append((header, lines))
 
     sections.append(("This Week's PM Letter Excerpt", section_pm_letter(data_dir)))
-    sections.append(("Open Questions", section_open_questions(data_dir, date)))
+    sections.append(
+        ("Open Questions", _multi_day(section_open_questions, data_dir, dates))
+    )
 
-    # Render.
+    return Brief(date=date, now=now, headline=headline, sections=sections)
+
+
+def _coverage_dates(date: str, coverage_days: int) -> list[str]:
+    """Return ``coverage_days`` dates ending at (and including) ``date``."""
+    coverage_days = max(1, int(coverage_days))
+    try:
+        end = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=UTC)
+    except ValueError:
+        return [date]
+    dates = [(end - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(coverage_days)]
+    return list(reversed(dates))
+
+
+def _multi_day(fn: Any, data_dir: Path, dates: list[str], **kwargs: Any) -> list[str]:
+    """Combine per-date section output, dropping placeholder rows when at least
+    one real bullet was produced. Best-effort: any date that yields a real
+    bullet wins; only when every date produced placeholders do we keep one.
+    """
+    real: list[str] = []
+    placeholders: list[str] = []
+    for d in dates:
+        try:
+            lines = fn(data_dir, d, **kwargs)
+        except TypeError:
+            # Section function with no `date` param (defensive).
+            lines = fn(data_dir, **kwargs)
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("- _") and stripped.endswith("_"):
+                placeholders.append(line)
+            else:
+                real.append(line)
+    if real:
+        return real
+    return placeholders[:1] if placeholders else []
+
+
+def build_brief(
+    *,
+    date: str,
+    data_dir: Path | None = None,
+    now: datetime | None = None,
+    coverage_days: int = 1,
+) -> str:
+    """Return the assembled Markdown brief."""
+    brief = build_brief_struct(
+        date=date, data_dir=data_dir, now=now, coverage_days=coverage_days
+    )
+    return render_markdown(brief)
+
+
+def render_markdown(brief: Brief) -> str:
+    """Render a :class:`Brief` to Markdown."""
     parts: list[str] = []
-    parts.append(f"# Sibyl Operator Brief — {date}")
+    parts.append(f"# Sibyl Operator Brief — {brief.date}")
     parts.append("")
-    for header, lines in sections:
+    for header, lines in brief.sections:
         parts.append(f"## {header}")
         parts.extend(lines)
         parts.append("")
 
     parts.append(
-        f"_Generated by Sibyl operator-brief at {now.strftime('%Y-%m-%dT%H:%M:%SZ')} "
-        f"UTC. Sources: {SOURCE_COUNT} jobs aggregated._"
+        f"_Generated by Sibyl operator-brief at "
+        f"{brief.now.strftime('%Y-%m-%dT%H:%M:%SZ')} UTC. "
+        f"Sources: {SOURCE_COUNT} jobs aggregated._"
     )
     return "\n".join(parts).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Block Kit rendering
+# ---------------------------------------------------------------------------
+
+
+def _operator_tz() -> Any:
+    """Resolve the operator-local timezone, falling back to UTC."""
+    name = os.environ.get("OPERATOR_TZ", "America/New_York").strip() or "America/New_York"
+    if ZoneInfo is None:
+        return UTC
+    try:
+        return ZoneInfo(name)
+    except Exception:  # noqa: BLE001 — fall back, never raise from a renderer.
+        return UTC
+
+
+def _local_date_str(date: str, tz: Any) -> str:
+    """Format ``date`` with the day-of-week in the operator-local tz."""
+    try:
+        d = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=tz)
+    except ValueError:
+        return date
+    # %a %b %d, %Y → "Fri Apr 24, 2026". Cross-platform safe (no %-d).
+    return d.strftime("%a %b %d, %Y")
+
+
+def _section_block(header: str, lines: list[str]) -> dict[str, Any]:
+    """Build a single mrkdwn section block from ``(header, lines)``."""
+    body = "\n".join(lines) if lines else "_no data_"
+    text = f"*{header}*\n{body}"
+    return {
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": text},
+    }
+
+
+def _chunk_text_for_section(header: str, lines: list[str]) -> list[dict[str, Any]]:
+    """Split a section into multiple Block Kit blocks if its text exceeds
+    ``BLOCK_KIT_MAX_TEXT_CHARS``. Continuation blocks repeat the header
+    with a ``(cont.)`` marker so context isn't lost.
+    """
+    blocks: list[dict[str, Any]] = []
+    if not lines:
+        blocks.append(_section_block(header, []))
+        return blocks
+
+    # Try the simple case first.
+    candidate = _section_block(header, lines)
+    if len(candidate["text"]["text"]) <= BLOCK_KIT_MAX_TEXT_CHARS:
+        return [candidate]
+
+    # Greedy chunk by lines.
+    current: list[str] = []
+    label = header
+    base_overhead = len(f"*{label}*\n")
+    for line in lines:
+        prospective_len = base_overhead + sum(len(x) + 1 for x in current) + len(line) + 1
+        if current and prospective_len > BLOCK_KIT_MAX_TEXT_CHARS:
+            blocks.append(_section_block(label, current))
+            current = []
+            label = f"{header} (cont.)"
+            base_overhead = len(f"*{label}*\n")
+        # If a single line is itself oversized, hard-truncate it.
+        if len(line) > BLOCK_KIT_MAX_TEXT_CHARS - base_overhead:
+            line = line[: BLOCK_KIT_MAX_TEXT_CHARS - base_overhead - 1] + "…"
+        current.append(line)
+    if current:
+        blocks.append(_section_block(label, current))
+    return blocks
+
+
+def build_block_kit_digest(brief: Brief) -> list[dict[str, Any]]:
+    """Convert a :class:`Brief` to Slack Block Kit blocks.
+
+    Layout (per Phase E plan):
+
+    1. (optional) LLM headline section block at the very top
+    2. Header block — newspaper emoji + date in operator-local tz
+    3. Headline section block
+    4. Divider
+    5. One section block per :attr:`Brief.sections` entry (chunked if
+       the text would exceed the 3000-char mrkdwn limit)
+    6. Divider
+    7. Context block — generation timestamp + source count
+
+    Slack hard-caps a message at 50 blocks; if the combined render would
+    exceed that, trailing sections are dropped and a ``(truncated…)``
+    marker is appended to the last section instead.
+    """
+    blocks: list[dict[str, Any]] = []
+
+    # 1. LLM headline (optional).
+    if brief.llm_headline:
+        llm_text = "\n".join(brief.llm_headline)
+        # Header for clarity in Slack.
+        llm_section_text = f"*:robot_face: LLM Overnight Summary*\n{llm_text}"
+        if len(llm_section_text) > BLOCK_KIT_MAX_TEXT_CHARS:
+            llm_section_text = llm_section_text[: BLOCK_KIT_MAX_TEXT_CHARS - 1] + "…"
+        blocks.append(
+            {
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": llm_section_text},
+            }
+        )
+
+    # 2. Header block.
+    tz = _operator_tz()
+    local_date = _local_date_str(brief.date, tz)
+    blocks.append(
+        {
+            "type": "header",
+            "text": {
+                "type": "plain_text",
+                "text": f":newspaper: Sibyl Operator Brief — {local_date}",
+                "emoji": True,
+            },
+        }
+    )
+
+    # 3. Headline section.
+    headline_text = brief.headline.strip() or "Nothing screaming overnight."
+    if len(headline_text) > BLOCK_KIT_MAX_TEXT_CHARS:
+        headline_text = headline_text[: BLOCK_KIT_MAX_TEXT_CHARS - 1] + "…"
+    blocks.append(
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": headline_text},
+        }
+    )
+
+    # 4. Divider.
+    blocks.append({"type": "divider"})
+
+    # 5. Sections (skip the synthesized "Headline" section since we
+    # already rendered it as a top-level callout).
+    section_blocks: list[dict[str, Any]] = []
+    for header, lines in brief.sections:
+        if header == "Headline":
+            continue
+        section_blocks.extend(_chunk_text_for_section(header, lines))
+
+    # 6. Divider.
+    # 7. Context block.
+    context_text = (
+        f"Generated by Sibyl operator-brief at "
+        f"{brief.now.strftime('%Y-%m-%dT%H:%M:%SZ')} UTC. "
+        f"Sources: {SOURCE_COUNT} jobs aggregated."
+    )
+    closing_blocks = [
+        {"type": "divider"},
+        {
+            "type": "context",
+            "elements": [
+                {"type": "mrkdwn", "text": context_text},
+            ],
+        },
+    ]
+
+    # Apply the 50-block cap.
+    overhead = len(blocks) + len(closing_blocks)
+    available = BLOCK_KIT_MAX_BLOCKS - overhead
+    if available < 0:
+        # Pathological: no room even for closing blocks. Trim closing
+        # but keep at least the head + one section, never raise.
+        return (blocks + closing_blocks)[:BLOCK_KIT_MAX_BLOCKS]
+
+    if len(section_blocks) > available:
+        kept = section_blocks[: max(available - 1, 0)]
+        # Append a marker block so the operator sees something was
+        # truncated (counts toward `available`).
+        marker = {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": (
+                    "_…(brief truncated; full markdown on disk at "
+                    "`data/llm_reports/operator_brief_<date>.md`)_"
+                ),
+            },
+        }
+        section_blocks = kept + [marker] if available > 0 else []
+
+    blocks.extend(section_blocks)
+    blocks.extend(closing_blocks)
+    return blocks
+
+
+# ---------------------------------------------------------------------------
+# LLM headline hook
+# ---------------------------------------------------------------------------
+
+
+def _structured_summary(brief: Brief) -> dict[str, Any]:
+    """Compress a :class:`Brief` to a small dict suitable for an LLM prompt."""
+    summary: dict[str, Any] = {
+        "date": brief.date,
+        "headline": brief.headline,
+        "sections": [],
+    }
+    for header, lines in brief.sections:
+        # Skip the synthesized headline section in the summary.
+        if header == "Headline":
+            continue
+        # Trim each line and cap at 5 per section to keep the prompt small.
+        cleaned = [ln.lstrip("- ").strip() for ln in lines if ln.strip()]
+        summary["sections"].append({"header": header, "items": cleaned[:5]})
+    return summary
+
+
+def llm_headline(structured_summary: dict[str, Any]) -> str:
+    """Return 6 short bullets summarizing the operator's overnight.
+
+    Each bullet must cite which source it came from. Falls back to a
+    deterministic ``"no LLM available"`` headline on any error.
+    """
+    fallback = "- _LLM headline unavailable; review sections below._"
+    try:
+        from sibyl.llm.factory import get_llm_client
+    except ImportError:
+        logger.info("sibyl.llm.factory unavailable; skipping LLM headline")
+        return fallback
+
+    sections_for_prompt = json.dumps(structured_summary.get("sections", []), default=str)
+    prompt = (
+        "You are Sibyl's morning operator briefing assistant. Below is a "
+        "structured summary of overnight LLM/monitoring jobs. Produce "
+        "EXACTLY 6 short bullets (one per line, dash-prefixed) summarizing "
+        "the operator's overnight. Flag anything needing attention. Each "
+        "bullet MUST cite the source it came from in parentheses (e.g. "
+        "'(SEC alerts)', '(fill review)', '(debate league)'). Be terse.\n\n"
+        f"Date: {structured_summary.get('date', '?')}\n"
+        f"Deterministic headline: {structured_summary.get('headline', '')}\n"
+        f"Sections (JSON): {sections_for_prompt}\n"
+    )
+
+    try:
+        client = get_llm_client()
+        resp = client.messages.create(
+            model="claude-sonnet-4-5-20250929",
+            max_tokens=400,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+        )
+    except Exception as exc:  # noqa: BLE001 — best-effort, never block the brief.
+        logger.warning("LLM headline call failed: %s", exc)
+        return fallback
+
+    try:
+        text = resp.content[0].text  # type: ignore[index, union-attr]
+    except (AttributeError, IndexError, TypeError) as exc:
+        logger.warning("LLM headline returned an unparseable response: %s", exc)
+        return fallback
+
+    text = (text or "").strip()
+    if not text:
+        return fallback
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -605,8 +976,19 @@ def write_brief(markdown: str, *, data_dir: Path, date: str) -> Path:
     return out_path
 
 
-def push_to_webhook(markdown: str, *, notifier: Any | None = None) -> bool:
-    """Send the brief via :class:`WebhookNotifier`. Returns True on success."""
+def push_to_webhook(
+    markdown: str,
+    *,
+    notifier: Any | None = None,
+    severity: str = "info",
+) -> bool:
+    """Send the brief via :class:`WebhookNotifier`. Returns True on success.
+
+    ``severity`` is forwarded to :meth:`WebhookNotifier.notify_sync`. The
+    default ``"info"`` routes to ``SLACK_CHANNEL_DIGEST`` when the env
+    var is set (Phase C); otherwise the notifier falls through to its
+    legacy single-URL behavior.
+    """
     if notifier is None:
         try:
             from sibyl.monitoring.webhooks import WebhookNotifier
@@ -615,8 +997,14 @@ def push_to_webhook(markdown: str, *, notifier: Any | None = None) -> bool:
             return False
         notifier = WebhookNotifier.from_env()
 
-    if not getattr(notifier.config, "urls", None):
-        logger.info("no webhook URLs configured; skipping push")
+    has_urls = bool(getattr(notifier.config, "urls", None))
+    has_channel = bool(os.environ.get("SLACK_CHANNEL_DIGEST", "").strip()) and bool(
+        os.environ.get("SLACK_BOT_TOKEN", "").strip()
+    )
+    if not has_urls and not has_channel:
+        logger.info(
+            "no webhook URLs or SLACK_CHANNEL_DIGEST configured; skipping push"
+        )
         return False
 
     # Discord/Matrix bodies have a 2k-char-ish ceiling — chunk if needed.
@@ -625,7 +1013,25 @@ def push_to_webhook(markdown: str, *, notifier: Any | None = None) -> bool:
         body = body[:1850].rstrip() + "\n\n…(truncated; full brief on disk)"
 
     try:
-        return bool(notifier.notify_sync("system", body, {"source": "operator_brief"}))
+        return bool(
+            notifier.notify_sync(
+                "system",
+                body,
+                {"source": "operator_brief"},
+                severity=severity,
+            )
+        )
+    except TypeError:
+        # Older notifier signatures don't accept ``severity``. Fall back so
+        # tests with stub notifiers continue to work, and warn so we know.
+        logger.debug("notifier.notify_sync does not accept severity kwarg")
+        try:
+            return bool(
+                notifier.notify_sync("system", body, {"source": "operator_brief"})
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("webhook push failed: %s", exc)
+            return False
     except Exception as exc:  # noqa: BLE001
         logger.warning("webhook push failed: %s", exc)
         return False
@@ -654,20 +1060,44 @@ def run(
     no_persist: bool = typer.Option(
         False, "--no-persist", help="Skip writing the markdown to disk (debug)."
     ),
+    coverage_days: int = typer.Option(
+        1,
+        "--coverage-days",
+        help=(
+            "How many trailing days of daily-keyed sources to aggregate. "
+            "Default 1 (just --date); use 3 on Mondays to cover the weekend."
+        ),
+    ),
+    no_llm_headline: bool = typer.Option(
+        False,
+        "--no-llm-headline",
+        help="Skip the LLM headline call (deterministic-only mode).",
+    ),
 ) -> None:
     """Build the daily operator brief and print/push it."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     date = date or _yesterday_utc()
     data_dir = data_dir or _data_dir()
 
-    markdown = build_brief(date=date, data_dir=data_dir)
+    brief = build_brief_struct(date=date, data_dir=data_dir, coverage_days=coverage_days)
+
+    if not no_llm_headline:
+        try:
+            text = llm_headline(_structured_summary(brief))
+            brief.llm_headline = [
+                ln.rstrip() for ln in text.splitlines() if ln.strip()
+            ]
+        except Exception as exc:  # noqa: BLE001 — never block the brief.
+            logger.warning("LLM headline injection failed: %s", exc)
+
+    markdown = render_markdown(brief)
 
     if not no_persist:
         out_path = write_brief(markdown, data_dir=data_dir, date=date)
         logger.info("wrote operator brief to %s", out_path)
 
     if push_webhook:
-        ok = push_to_webhook(markdown)
+        ok = push_to_webhook(markdown, severity="info")
         logger.info("webhook push: %s", "ok" if ok else "skipped/failed")
     else:
         typer.echo(markdown)
