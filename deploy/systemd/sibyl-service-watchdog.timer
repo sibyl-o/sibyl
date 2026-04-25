@@ -1,0 +1,17 @@
+[Unit]
+Description=Sibyl service watchdog timer (every 15 min)
+
+[Timer]
+# Fires every 15 minutes — fast enough to catch a service that just
+# entered an auto-restart loop within a short blast radius (max 15 min
+# of pointless restart churn before the watchdog steps in), slow enough
+# that the LLM call cost (one 70B postmortem per failing unit) stays
+# negligible. ``Persistent=true`` ensures we don't miss runs across
+# host reboots.
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
