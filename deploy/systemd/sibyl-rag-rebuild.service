@@ -5,6 +5,10 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+# Run as sibyl so $HOME=/home/sibyl and the venv at .venv/bin/python is
+# resolvable + executable. (Default-root + ProtectHome=yes hid the venv.)
+User=sibyl
+Group=sibyl
 EnvironmentFile=-/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
 # Default Ollama URL — override in /etc/sibyl/env if nomic-embed-text
@@ -17,10 +21,11 @@ TimeoutStartSec=3600
 MemoryMax=4G
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
+# read-only (not "yes" — "yes" blocked the service from seeing the venv).
+# ReadWritePaths below grants the few subdirs the script needs to write to.
+ProtectHome=read-only
 PrivateTmp=yes
 ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
-ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-rag-rebuild
