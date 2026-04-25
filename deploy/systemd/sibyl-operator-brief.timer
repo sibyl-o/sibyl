@@ -1,0 +1,13 @@
+[Unit]
+Description=Sibyl daily operator brief — daily 12:00 UTC
+
+[Timer]
+# 12:00 UTC daily. Runs after the overnight LLM batch (regime/fill/log/
+# debate/commit/whale/SEC) has had time to finalize so the brief
+# captures everything from the previous 24h.
+OnCalendar=*-*-* 12:00:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
