@@ -1,0 +1,79 @@
+/* Recap Bar — single-row strip pinned above the topbar.
+ *
+ * Reserves 22 px above the existing 32 px topbar. To keep the underlying
+ * grid layout simple we don't rewrite portal.css's grid; instead we
+ * insert the bar as a sibling of .app-shell and shrink the shell's
+ * height by 22 px when the bar is present (.with-recap-bar).
+ */
+
+.recap-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 22px;
+  font-family: var(--font-mono, "JetBrains Mono", "SF Mono", monospace);
+  font-size: 11px;
+  background: linear-gradient(180deg, #0e0e14 0%, #08080c 100%);
+  border-bottom: 1px solid var(--border, #2a2a35);
+  padding: 0 12px;
+  color: var(--muted, #707080);
+  letter-spacing: 0.02em;
+  user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.app-shell.with-recap-bar {
+  height: calc(100vh - 22px);
+}
+
+.recap-bar .recap-label {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #555562;
+}
+
+.recap-bar .recap-verb {
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text, #d0d0d8);
+}
+.recap-bar .recap-verb.verb-halt { color: var(--accent-red, #ff3d71); }
+.recap-bar .recap-verb.verb-ok   { color: var(--accent-green, #00d68f); }
+.recap-bar .recap-verb.verb-info { color: var(--accent-blue, #3b82f6); }
+.recap-bar .recap-verb.verb-warn { color: var(--accent-amber, #ffaa00); }
+
+.recap-bar .recap-target {
+  color: var(--text, #d0d0d8);
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recap-bar .recap-lat {
+  font-size: 10.5px;
+  color: var(--muted, #707080);
+}
+.recap-bar .recap-lat.lat-ok   { color: var(--accent-green, #00d68f); }
+.recap-bar .recap-lat.lat-warn { color: var(--accent-amber, #ffaa00); }
+.recap-bar .recap-lat.lat-crit { color: var(--accent-red, #ff3d71); }
+
+.recap-bar .recap-time {
+  font-size: 10.5px;
+  color: var(--muted, #707080);
+  font-style: italic;
+}
+
+.recap-bar .recap-spacer { flex: 1; }
+
+.recap-bar .recap-history {
+  display: flex;
+  gap: 12px;
+  font-size: 10px;
+  color: #4a4a55;
+  overflow: hidden;
+}
+.recap-bar .recap-history .recap-prev {
+  white-space: nowrap;
+}

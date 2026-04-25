@@ -689,7 +689,221 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             ],
         }
 
+    # -- Hover-card popover data --------------------------------------------
+
+    @router.get("/api/portal/hover-card")
+    async def api_portal_hover_card(
+        type: str = Query(..., pattern=r"^(strategy|model|ticker)$"),
+        id: str = Query(..., min_length=1, max_length=128),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Return a small structured summary for hover-card popovers.
+
+        Type-specific shapes:
+            strategy → {strategy, halted, day_pnl_usd, last_fill_at,
+                        sparkline:[..], fills_30d, total_realized_usd}
+            model    → {model_id, status, rank_ic, ic_ir, last_retrain, domain}
+            ticker   → {ticker, last_close, day_change_pct,
+                        sec_alerts_count}
+
+        All endpoints fail soft — never raise; if the underlying lookup
+        misses, return 404 so the front-end can surface "no data".
+        """
+        return _build_hover_card(project_root, type, id)
+
     return router
+
+
+# ---------------------------------------------------------------------------
+# Hover-card data builders
+# ---------------------------------------------------------------------------
+
+
+def _build_hover_card(project_root: Path, type_: str, id_: str) -> dict[str, Any]:
+    """Pure dispatcher for ``/api/portal/hover-card``. Importable for tests.
+
+    Raises ``HTTPException(404)`` if the entity does not exist. Always
+    returns a small flat dict otherwise.
+    """
+    from fastapi import HTTPException
+
+    if type_ == "strategy":
+        return _hover_strategy(id_, project_root) or _miss(HTTPException, type_, id_)
+    if type_ == "model":
+        return _hover_model(id_, project_root) or _miss(HTTPException, type_, id_)
+    if type_ == "ticker":
+        return _hover_ticker(id_, project_root) or _miss(HTTPException, type_, id_)
+    raise HTTPException(status_code=400, detail=f"unknown hover-card type: {type_}")
+
+
+def _miss(exc_cls, type_: str, id_: str):  # type: ignore[no-untyped-def]
+    raise exc_cls(status_code=404, detail=f"{type_} not found: {id_}")
+
+
+def _hover_strategy(strategy: str, project_root: Path) -> dict[str, Any] | None:
+    """Build a hover-card payload for a strategy."""
+    try:
+        from sibyl.monitoring.recommendations import RecommendationQueue
+        from sibyl.monitoring.strategy_attribution import compute_attribution
+        from sibyl.monitoring.strategy_kill_switch import is_halted
+    except Exception:  # noqa: BLE001 — dependencies missing in tests
+        return None
+
+    try:
+        q = RecommendationQueue()
+        rollups = compute_attribution(queue=q)
+    except Exception:  # noqa: BLE001
+        rollups = {}
+
+    rollup = rollups.get(strategy)
+    if rollup is None:
+        # Not in attribution rollup — could still be a known halted strategy
+        try:
+            halted_now = bool(is_halted(strategy))
+        except Exception:  # noqa: BLE001
+            halted_now = False
+        if not halted_now:
+            return None
+        return {
+            "strategy": strategy,
+            "halted": halted_now,
+            "day_pnl_usd": None,
+            "last_fill_at": "",
+            "sparkline": [],
+            "fills_30d": 0,
+            "total_realized_usd": 0.0,
+        }
+
+    try:
+        halted_now = bool(is_halted(strategy))
+    except Exception:  # noqa: BLE001
+        halted_now = False
+
+    # Sparkline: per-fill realized PnL stream (oldest → newest), best-effort.
+    sparkline: list[float] = []
+    try:
+        recs = sorted(
+            (r for r in q.current_state().values() if r.strategy == strategy and r.status == "filled"),
+            key=lambda r: getattr(r, "filled_at", "") or r.created_at,
+        )
+        cum = 0.0
+        for rec in recs[-30:]:
+            pnl_cents = float(getattr(rec, "realized_pnl_cents", 0) or 0)
+            cum += pnl_cents / 100.0
+            sparkline.append(round(cum, 2))
+    except Exception:  # noqa: BLE001
+        sparkline = []
+
+    return {
+        "strategy": strategy,
+        "halted": halted_now,
+        "day_pnl_usd": round((rollup.realized_7d_cents or 0) / 100.0, 2),
+        "last_fill_at": rollup.last_fill_at or "",
+        "sparkline": sparkline,
+        "fills_30d": int(rollup.n_filled),
+        "total_realized_usd": round((rollup.total_realized_cents or 0) / 100.0, 2),
+    }
+
+
+def _hover_model(model_id: str, project_root: Path) -> dict[str, Any] | None:
+    """Build a hover-card payload for a model."""
+    registry_path = project_root / "models" / "registry.json"
+    rows: list[dict[str, Any]] = []
+    if registry_path.is_file():
+        try:
+            data = json.loads(registry_path.read_text())
+            if isinstance(data, list):
+                rows = data
+            elif isinstance(data, dict):
+                rows = list(data.get("models", []))
+        except (json.JSONDecodeError, OSError):
+            rows = []
+
+    match: dict[str, Any] | None = None
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        if r.get("model_id") == model_id:
+            match = r
+            break
+    if match is None:
+        return None
+
+    metrics = match.get("metrics") or {}
+    if not isinstance(metrics, dict):
+        metrics = {}
+
+    def _fnum(*keys: str) -> float | None:
+        for k in keys:
+            v = metrics.get(k)
+            if v is None:
+                v = match.get(k) if isinstance(match, dict) else None
+            if v is None:
+                continue
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                continue
+        return None
+
+    return {
+        "model_id": match.get("model_id", model_id),
+        "status": match.get("status", "?"),
+        "domain": match.get("domain", ""),
+        "rank_ic": _fnum("rank_ic", "ic"),
+        "ic_ir": _fnum("ic_ir", "icir"),
+        "last_retrain": match.get("trained_at") or match.get("last_retrain") or "",
+    }
+
+
+def _hover_ticker(ticker: str, project_root: Path) -> dict[str, Any] | None:
+    """Build a hover-card payload for a ticker."""
+    ticker = ticker.upper()
+    last_close: float | None = None
+    day_change_pct: float | None = None
+
+    # Best-effort: read last cached price snapshot if present.
+    snapshot = project_root / "data" / "equities" / "ticker_snapshots.json"
+    if snapshot.is_file():
+        try:
+            data = json.loads(snapshot.read_text())
+            if isinstance(data, dict):
+                row = data.get(ticker) or data.get(ticker.lower())
+                if isinstance(row, dict):
+                    lc = row.get("last_close") or row.get("close")
+                    if lc is not None:
+                        last_close = float(lc)
+                    dc = row.get("day_change_pct") or row.get("change_pct")
+                    if dc is not None:
+                        day_change_pct = float(dc)
+        except (json.JSONDecodeError, OSError, TypeError, ValueError):
+            pass
+
+    # Count recent SEC alerts from audit trail.
+    alerts = 0
+    try:
+        evts = read_audit_trail(
+            project_root,
+            event_type="sec_alert",
+            limit=200,
+        )
+        for evt in evts:
+            tk = (evt.get("ticker") or evt.get("contract_id") or "").upper()
+            if tk == ticker:
+                alerts += 1
+    except Exception:  # noqa: BLE001
+        alerts = 0
+
+    if last_close is None and alerts == 0:
+        # Treat completely-unknown ticker as 404 so the UI says "no data".
+        return None
+
+    return {
+        "ticker": ticker,
+        "last_close": last_close,
+        "day_change_pct": day_change_pct,
+        "sec_alerts_count": alerts,
+    }
 
 
 def register_ws_routes(app) -> None:  # type: ignore[no-untyped-def]
@@ -768,4 +982,5 @@ __all__ = [
     "read_audit_trail",
     "grafana_solo_url",
     "_read_index_html",
+    "_build_hover_card",
 ]
