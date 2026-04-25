@@ -1289,7 +1289,11 @@ def create_app(project_root: Path | None = None) -> Any:
     # into JS. The /api/* and /pages/* endpoints still pass through the
     # role-based dependency in require_role().
     _AUTH_EXEMPT_PATHS = {"/health", "/metrics", "/", "/index.html"}
-    _AUTH_EXEMPT_PREFIXES = ("/static/",)
+    # /grafana/* is gated by the proxy's own require_role(ANALYST) — exempt
+    # from the legacy Bearer middleware so iframes (which can't set custom
+    # headers) reach the proxy's `?api_key=` query-param fallback. /ws/live
+    # similarly hand-checks X-API-Key; HTTP middleware never runs on WS.
+    _AUTH_EXEMPT_PREFIXES = ("/static/", "/grafana/", "/ws/")
 
     if not _dashboard_token and not _auth_opt_out:
         logging.getLogger("sibyl.dashboard").error(
