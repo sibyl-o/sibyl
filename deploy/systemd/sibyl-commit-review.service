@@ -1,0 +1,31 @@
+[Unit]
+Description=Sibyl daily commit review — LLM risk scan of last 24h commits
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Runs daily at 09:30 UTC (see .timer). Lists every commit landed in
+# the last 24h, fetches stat+diff (truncated to ~5000 chars per commit),
+# feeds each one to the local Ollama 70B, writes
+# data/llm_reports/commit_review_{date}.jsonl, and posts a webhook
+# alert if any commit scores risk_score >= 70.
+Environment=SIBYL_LLM_BACKEND=ollama
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/daily_commit_review.py \
+    --since "24 hours ago" \
+    --repo-dir /home/sibyl/sibyl \
+    --output-dir /home/sibyl/sibyl/data/llm_reports \
+    --alert-threshold 70 \
+    --max-diff-chars 5000
+TimeoutStartSec=3600
+MemoryMax=2G
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-commit-review
+
+[Install]
+WantedBy=default.target
