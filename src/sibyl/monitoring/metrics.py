@@ -14,31 +14,66 @@ The `/metrics` endpoint is exempt from the dashboard's Bearer auth
 middleware — Prometheus scrapes over localhost (127.0.0.1:8271) with no
 token. External exposure must continue to go through the Cloudflare Tunnel
 path, which does not include `/metrics` in its public ACL.
+
+Phase A expansion (2026-04): grew the registry from 8 metric families to
+~25 to feed the new Grafana dashboards (live / risk / domain / infra). All
+new collectors follow the same defensive contract — file-not-found,
+parse-error, or unexpected schema simply omits the corresponding series.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
-from prometheus_client import CollectorRegistry, Gauge, generate_latest
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
 from prometheus_client.exposition import CONTENT_TYPE_LATEST
 
 logger = logging.getLogger(__name__)
 
 
-def _build_registry() -> tuple[CollectorRegistry, dict[str, Gauge]]:
+# ---------------------------------------------------------------------------
+# Per-domain paper-state filename → domain key. Mirrors ops_dashboard.py's
+# _PAPER_STATE_REGISTRY but kept local to avoid an import cycle.
+# ---------------------------------------------------------------------------
+
+_PAPER_STATE_FILES: dict[str, str] = {
+    "economics": "paper_economics_state.json",
+    "crypto": "paper_crypto_state.json",
+    "nfl": "paper_nfl_state.json",
+    "nhl": "paper_nhl_state.json",
+    "mlb": "paper_mlb_state.json",
+    "equities": "paper_equities_state.json",
+    "weather": "paper_weather_fx_state.json",
+    "vrp": "paper_vrp_state.json",
+}
+
+
+# Histogram buckets for fill latency (seconds). Matches plan spec.
+_FILL_LATENCY_BUCKETS = (0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0)
+
+# Histogram buckets for LLM end-to-end response time (seconds). Wider tail
+# than fill latency — `/sibyl ask` routinely takes seconds.
+_LLM_RESPONSE_BUCKETS = (0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0)
+
+
+def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
     """Create a fresh CollectorRegistry + all Sibyl metric families.
 
     A new registry per scrape keeps the endpoint stateless: we never
     accumulate stale label series when a strategy is retired, and we
     never race against another thread updating the same gauge.
+
+    Returns a dict of metric handles keyed by short name. Mixed types —
+    Gauge / Counter / Histogram — are differentiated by call site.
     """
     registry = CollectorRegistry()
-    gauges: dict[str, Gauge] = {
+    metrics: dict[str, Any] = {
+        # -- Existing 8 families (preserve names + signatures) ---------------
         "strategy_realized_pnl_cents": Gauge(
             "sibyl_strategy_realized_pnl_cents",
             "Trailing 30d realized P&L per strategy, in cents.",
@@ -84,8 +119,156 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Gauge]]:
             "Latest reconciliation balance drift (|exchange - internal|) in cents.",
             registry=registry,
         ),
+        # -- PnL family -------------------------------------------------------
+        "realized_pnl_usd_total": Counter(
+            "sibyl_realized_pnl_usd_total",
+            "Cumulative realized P&L per strategy in USD (signed).",
+            labelnames=("strategy",),
+            registry=registry,
+        ),
+        "drawdown_pct": Gauge(
+            "sibyl_drawdown_pct",
+            "Current drawdown as a fraction of peak equity (0..1) per strategy.",
+            labelnames=("strategy",),
+            registry=registry,
+        ),
+        "drawdown_usd": Gauge(
+            "sibyl_drawdown_usd",
+            "Current drawdown in USD (peak_equity - current_equity) per strategy.",
+            labelnames=("strategy",),
+            registry=registry,
+        ),
+        "sortino_30d": Gauge(
+            "sibyl_sortino_30d",
+            "Trailing 30d Sortino ratio per strategy (computed nightly).",
+            labelnames=("strategy",),
+            registry=registry,
+        ),
+        # -- Position + exposure ---------------------------------------------
+        "open_positions_count": Gauge(
+            "sibyl_open_positions_count",
+            "Open position count per domain (positions dict size).",
+            labelnames=("domain",),
+            registry=registry,
+        ),
+        "gross_exposure_usd": Gauge(
+            "sibyl_gross_exposure_usd",
+            "Sum of |position notional| per domain in USD.",
+            labelnames=("domain",),
+            registry=registry,
+        ),
+        # -- Execution quality ------------------------------------------------
+        "fill_latency_seconds": Histogram(
+            "sibyl_fill_latency_seconds",
+            "Order-to-fill latency in seconds (observed from trades.jsonl deltas).",
+            buckets=_FILL_LATENCY_BUCKETS,
+            registry=registry,
+        ),
+        "slippage_bps": Gauge(
+            "sibyl_slippage_bps",
+            "Slippage in basis points per strategy decomposed by source.",
+            labelnames=("strategy", "decomp"),
+            registry=registry,
+        ),
+        # -- Model health -----------------------------------------------------
+        "model_calibration_psi": Gauge(
+            "sibyl_model_calibration_psi",
+            "Population stability index per model (calibration drift signal).",
+            labelnames=("model",),
+            registry=registry,
+        ),
+        # -- Regime -----------------------------------------------------------
+        "regime_state": Gauge(
+            "sibyl_regime_state",
+            "Regime label per domain encoded as int "
+            "(0=unknown, 1=low_vol, 2=high_vol, 3=crisis).",
+            labelnames=("domain",),
+            registry=registry,
+        ),
+        # -- Ops --------------------------------------------------------------
+        "timer_last_run_status": Gauge(
+            "sibyl_timer_last_run_status",
+            "Last-run exit status per systemd unit (0=ok, 1=failed).",
+            labelnames=("unit",),
+            registry=registry,
+        ),
+        "recommendation_queue_depth": Gauge(
+            "sibyl_recommendation_queue_depth",
+            "Pending recommendation count per strategy "
+            "(from data/recommendations/pending.jsonl).",
+            labelnames=("strategy",),
+            registry=registry,
+        ),
+        "audit_trail_event_total": Counter(
+            "sibyl_audit_trail_event_total",
+            "Audit-trail event count by event_type (rolling window).",
+            labelnames=("event_type",),
+            registry=registry,
+        ),
+        # -- LLM tooling (wired in Phase D) -----------------------------------
+        "llm_tool_calls_total": Counter(
+            "sibyl_llm_tool_calls_total",
+            "Tool-call counter per tool name (used by /sibyl ask).",
+            labelnames=("tool",),
+            registry=registry,
+        ),
+        "llm_response_seconds": Histogram(
+            "sibyl_llm_response_seconds",
+            "End-to-end /sibyl ask response time in seconds.",
+            buckets=_LLM_RESPONSE_BUCKETS,
+            registry=registry,
+        ),
     }
-    return registry, gauges
+    return registry, metrics
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _safe_load_json(path: Path) -> Any | None:
+    """Best-effort JSON load: return None on missing/parse-error, never raise."""
+    try:
+        if not path.is_file():
+            return None
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.debug("metrics: json load failed (%s): %s", path, exc)
+        return None
+
+
+def _read_paper_state(project_root: Path, domain: str) -> dict[str, Any] | None:
+    filename = _PAPER_STATE_FILES.get(domain)
+    if filename is None:
+        return None
+    raw = _safe_load_json(project_root / "data" / filename)
+    return raw if isinstance(raw, dict) else None
+
+
+def _drawdown_from_pnl_history(history: list[dict[str, Any]]) -> tuple[float, float]:
+    """Return (drawdown_pct, drawdown_usd) from a pnl_history snapshot list.
+
+    pnl_history rows are ``{"ts": ..., "equity_cents": int}``. Drawdown is
+    computed against the running max equity. Empty / single-point history
+    returns (0, 0).
+    """
+    peak = 0
+    current = 0
+    for row in history:
+        try:
+            eq = int(row.get("equity_cents") or 0)
+        except (TypeError, ValueError):
+            continue
+        if eq > peak:
+            peak = eq
+        current = eq
+    if peak <= 0:
+        return 0.0, 0.0
+    drawdown_cents = peak - current
+    if drawdown_cents <= 0:
+        return 0.0, 0.0
+    return drawdown_cents / peak, drawdown_cents / 100.0
 
 
 # ---------------------------------------------------------------------------
@@ -94,7 +277,7 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Gauge]]:
 # ---------------------------------------------------------------------------
 
 
-def _collect_strategy_metrics(gauges: dict[str, Gauge]) -> None:
+def _collect_strategy_metrics(metrics: dict[str, Any]) -> None:
     """Per-strategy realized PnL, pending/filled counts, kill-switch flag."""
     try:
         from sibyl.monitoring.recommendations import RecommendationQueue
@@ -108,92 +291,73 @@ def _collect_strategy_metrics(gauges: dict[str, Gauge]) -> None:
 
     for strategy, rollup in rollups.items():
         try:
-            gauges["strategy_realized_pnl_cents"].labels(strategy=strategy).set(
+            metrics["strategy_realized_pnl_cents"].labels(strategy=strategy).set(
                 rollup.realized_30d_cents
             )
-            gauges["strategy_filled_total"].labels(strategy=strategy).set(rollup.n_filled)
-            gauges["strategy_pending"].labels(strategy=strategy).set(rollup.n_pending)
-            gauges["kill_switch_halted"].labels(strategy=strategy).set(
+            metrics["strategy_filled_total"].labels(strategy=strategy).set(rollup.n_filled)
+            metrics["strategy_pending"].labels(strategy=strategy).set(rollup.n_pending)
+            metrics["kill_switch_halted"].labels(strategy=strategy).set(
                 1 if is_halted(strategy) else 0
             )
+            # New: realized PnL counter in USD. Counter accepts only positive
+            # increments, so we only emit the absolute USD when the strategy
+            # is in the green; signed presentation lives on the gauge above
+            # (kept for backward compatibility with sibyl-overview.json).
+            usd = rollup.realized_30d_cents / 100.0
+            if usd > 0:
+                metrics["realized_pnl_usd_total"].labels(strategy=strategy).inc(usd)
         except Exception as exc:
             logger.warning("metrics: failed to set gauge for strategy=%s: %s", strategy, exc)
 
 
-def _collect_llm_budget(gauges: dict[str, Gauge], project_root: Path) -> None:
-    """LLM spend — read from data/llm_budget.json if the budget tracker writes it.
-
-    The canonical budget tracker (if any) exports a JSON document of the form
-    ``{"used_usd": <float>, "limit_usd": <float>, ...}`` under the data dir.
-    We treat its absence as a non-error (no gauge emitted) — this is still a
-    nascent subsystem. See T1.1 (Ollama backend) for the budget writer.
-    """
+def _collect_llm_budget(metrics: dict[str, Any], project_root: Path) -> None:
+    """LLM spend — read from data/llm_budget.json if the budget tracker writes it."""
     candidates = [
         project_root / "data" / "llm_budget.json",
         project_root / "data" / "llm" / "budget.json",
     ]
     for path in candidates:
-        try:
-            if not path.is_file():
-                continue
-            raw = json.loads(path.read_text())
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.warning("metrics: llm budget read failed (%s): %s", path, exc)
+        raw = _safe_load_json(path)
+        if not isinstance(raw, dict):
             continue
-
         used = raw.get("used_usd")
         if used is None:
             used = raw.get("total_usd")
         if used is None:
             continue
         try:
-            gauges["llm_budget_used_usd"].set(float(used))
+            metrics["llm_budget_used_usd"].set(float(used))
             return
         except (TypeError, ValueError) as exc:
             logger.warning("metrics: llm budget value invalid: %s", exc)
             return
 
 
-def _collect_heartbeat_ages(gauges: dict[str, Gauge], project_root: Path) -> None:
-    """Heartbeat age in seconds per monitored domain.
-
-    Sources:
-      - `/tmp/sibyl-heartbeat` (canonical LiveTrader pulse, single file)
-      - `data/paper_{domain}_state.json` mtime (per-domain staleness proxy)
-    """
-    # Canonical pulse file — HeartbeatMonitor.DEFAULT_HEARTBEAT_PATH.
+def _collect_heartbeat_ages(metrics: dict[str, Any], project_root: Path) -> None:
+    """Heartbeat age in seconds per monitored domain."""
     pulse_path = Path("/tmp/sibyl-heartbeat")
     try:
         if pulse_path.is_file():
             age = time.time() - pulse_path.stat().st_mtime
-            gauges["heartbeat_age_seconds"].labels(domain="live_trader").set(age)
+            metrics["heartbeat_age_seconds"].labels(domain="live_trader").set(age)
     except OSError as exc:
         logger.warning("metrics: heartbeat pulse stat failed: %s", exc)
 
-    # Per-domain paper state age.
-    state_files = {
-        "economics": "paper_economics_state.json",
-        "crypto": "paper_crypto_state.json",
-        "nfl": "paper_nfl_state.json",
-        "nhl": "paper_nhl_state.json",
-        "mlb": "paper_mlb_state.json",
-        "equities": "paper_equities_state.json",
-        "weather": "paper_weather_fx_state.json",
-        "vrp": "paper_vrp_state.json",
-    }
     now = time.time()
-    for domain, filename in state_files.items():
+    for domain, filename in _PAPER_STATE_FILES.items():
         try:
             path = project_root / "data" / filename
             if not path.is_file():
                 continue
-            gauges["heartbeat_age_seconds"].labels(domain=domain).set(now - path.stat().st_mtime)
+            metrics["heartbeat_age_seconds"].labels(domain=domain).set(
+                now - path.stat().st_mtime
+            )
         except OSError as exc:
             logger.warning("metrics: heartbeat stat failed for domain=%s: %s", domain, exc)
 
 
-def _collect_open_positions(gauges: dict[str, Gauge], reader: Any) -> None:
-    """Total open positions across all non-deprecated paper states."""
+def _collect_open_positions(metrics: dict[str, Any], reader: Any) -> None:
+    """Total open positions across all non-deprecated paper states (legacy gauge)."""
     try:
         states = reader.read_paper_states()
     except Exception as exc:
@@ -203,27 +367,23 @@ def _collect_open_positions(gauges: dict[str, Gauge], reader: Any) -> None:
     total = 0
     for state in states:
         try:
-            # read_paper_states computes open_positions via _parse_paper_state;
-            # fall back to counting the positions dict directly if absent.
             if "open_positions" in state:
                 total += int(state.get("open_positions") or 0)
             else:
                 positions = state.get("positions") or {}
                 if isinstance(positions, dict):
                     total += sum(
-                        1 for p in positions.values() if isinstance(p, dict) and p.get("quantity")
+                        1
+                        for p in positions.values()
+                        if isinstance(p, dict) and p.get("quantity")
                     )
         except (TypeError, ValueError) as exc:
             logger.warning("metrics: open_positions accumulate failed: %s", exc)
-    gauges["open_positions"].set(total)
+    metrics["open_positions"].set(total)
 
 
-def _collect_reconciliation_drift(gauges: dict[str, Gauge], project_root: Path) -> None:
-    """Latest reconciliation balance drift in cents.
-
-    DailyReconciler writes ``data/reconciliation/YYYY-MM-DD.json``. We read
-    the newest file, take |balance_diff_cents|, emit as a single gauge value.
-    """
+def _collect_reconciliation_drift(metrics: dict[str, Any], project_root: Path) -> None:
+    """Latest reconciliation balance drift in cents."""
     try:
         recon_dir = project_root / "data" / "reconciliation"
         if not recon_dir.is_dir():
@@ -234,9 +394,436 @@ def _collect_reconciliation_drift(gauges: dict[str, Gauge], project_root: Path) 
         latest = files[-1]
         raw = json.loads(latest.read_text())
         drift = raw.get("balance_diff_cents", 0)
-        gauges["reconciliation_drift_cents"].set(abs(int(drift)))
+        metrics["reconciliation_drift_cents"].set(abs(int(drift)))
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
         logger.warning("metrics: reconciliation drift read failed: %s", exc)
+
+
+# ---- New collectors (Phase A expansion) -----------------------------------
+
+
+def _collect_pnl_family(metrics: dict[str, Any], project_root: Path) -> None:
+    """Realized PnL counter (per strategy) + drawdown gauges (per domain).
+
+    Reads ``data/paper_<domain>_state.json``. ``total_pnl_cents`` is
+    historical naming; current schema exposes ``realized_pnl_cents`` —
+    we accept either. Drawdown is computed from the ``pnl_history`` array.
+    """
+    for domain in _PAPER_STATE_FILES:
+        state = _read_paper_state(project_root, domain)
+        if state is None:
+            continue
+
+        # Realized PnL counter — keyed by domain (treated as the strategy
+        # name for paper-trading rollups). Only emit a positive increment;
+        # Counter rejects negative deltas.
+        try:
+            cents = state.get("total_pnl_cents")
+            if cents is None:
+                cents = state.get("realized_pnl_cents")
+            if cents is not None:
+                usd = float(cents) / 100.0
+                if usd > 0:
+                    metrics["realized_pnl_usd_total"].labels(strategy=domain).inc(usd)
+        except (TypeError, ValueError) as exc:
+            logger.debug("metrics: realized_pnl skip for %s: %s", domain, exc)
+
+        # Drawdown — computed from pnl_history.
+        history = state.get("pnl_history")
+        if isinstance(history, list):
+            try:
+                pct, usd_dd = _drawdown_from_pnl_history(history)
+                metrics["drawdown_pct"].labels(strategy=domain).set(pct)
+                metrics["drawdown_usd"].labels(strategy=domain).set(usd_dd)
+            except Exception as exc:
+                logger.debug("metrics: drawdown calc failed for %s: %s", domain, exc)
+
+
+def _collect_sortino(metrics: dict[str, Any], project_root: Path) -> None:
+    """30d Sortino ratios from the most recent ``data/risk/nightly_*.parquet``.
+
+    The nightly risk job writes one parquet per recompute. We pick the
+    newest file by name and read a `strategy` / `sortino_30d` schema if
+    pyarrow is available. Missing dir / no files / no pyarrow = silent skip.
+    """
+    risk_dir = project_root / "data" / "risk"
+    try:
+        if not risk_dir.is_dir():
+            return
+        files = sorted(risk_dir.glob("nightly_*.parquet"))
+        if not files:
+            return
+        latest = files[-1]
+    except OSError:
+        return
+
+    try:
+        import pyarrow.parquet as pq  # type: ignore[import-not-found]
+    except ImportError:
+        logger.debug("metrics: pyarrow unavailable; skipping sortino")
+        return
+
+    try:
+        table = pq.read_table(latest, columns=["strategy", "sortino_30d"])
+    except Exception as exc:
+        logger.debug("metrics: sortino parquet read failed (%s): %s", latest, exc)
+        return
+
+    try:
+        col_strategy = table.column("strategy").to_pylist()
+        col_sortino = table.column("sortino_30d").to_pylist()
+    except Exception as exc:
+        logger.debug("metrics: sortino column extract failed: %s", exc)
+        return
+
+    for strategy, val in zip(col_strategy, col_sortino, strict=False):
+        if strategy is None or val is None:
+            continue
+        try:
+            metrics["sortino_30d"].labels(strategy=str(strategy)).set(float(val))
+        except (TypeError, ValueError) as exc:
+            logger.debug("metrics: sortino set failed for %s: %s", strategy, exc)
+
+
+def _collect_open_positions_per_domain(metrics: dict[str, Any], project_root: Path) -> None:
+    """Per-domain open position counts and gross USD exposure.
+
+    Position notional comes from ``quantity * price_cents / 100`` if both
+    are present; otherwise we fall back to ``notional_cents`` if exported.
+    """
+    for domain in _PAPER_STATE_FILES:
+        state = _read_paper_state(project_root, domain)
+        if state is None:
+            continue
+        positions = state.get("positions")
+        if not isinstance(positions, dict):
+            continue
+
+        count = 0
+        gross_cents = 0.0
+        for pos in positions.values():
+            if not isinstance(pos, dict):
+                continue
+            qty = pos.get("quantity")
+            if not qty:
+                continue
+            count += 1
+            # Best-effort notional. Different domains write different schemas;
+            # try the common ones.
+            notional = pos.get("notional_cents")
+            if notional is None:
+                price = (
+                    pos.get("avg_price_cents")
+                    or pos.get("entry_price_cents")
+                    or pos.get("price_cents")
+                )
+                if price is not None:
+                    try:
+                        notional = abs(float(qty)) * abs(float(price))
+                    except (TypeError, ValueError):
+                        notional = None
+            if notional is not None:
+                try:
+                    gross_cents += abs(float(notional))
+                except (TypeError, ValueError):
+                    pass
+
+        try:
+            metrics["open_positions_count"].labels(domain=domain).set(count)
+            metrics["gross_exposure_usd"].labels(domain=domain).set(gross_cents / 100.0)
+        except Exception as exc:
+            logger.debug("metrics: per-domain position set failed for %s: %s", domain, exc)
+
+
+def _collect_fill_latency(metrics: dict[str, Any], project_root: Path) -> None:
+    """Fill latency histogram from logs/trading/trades.jsonl.
+
+    Each row carries (at least) a ``submitted_ts`` and ``filled_ts`` in
+    ISO-8601. We observe the delta in seconds. Rows missing either field
+    are skipped silently. We tail at most the last 500 rows to keep the
+    scrape O(constant).
+    """
+    path = project_root / "logs" / "trading" / "trades.jsonl"
+    try:
+        if not path.is_file():
+            return
+        with path.open("r", encoding="utf-8") as fh:
+            lines = fh.readlines()[-500:]
+    except OSError:
+        return
+
+    from datetime import datetime
+
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        submitted = row.get("submitted_ts") or row.get("submit_ts") or row.get("placed_ts")
+        filled = row.get("filled_ts") or row.get("fill_ts")
+        if not submitted or not filled:
+            # Fall back to a numeric latency_seconds field if present.
+            ls = row.get("fill_latency_seconds") or row.get("latency_seconds")
+            if ls is None:
+                continue
+            try:
+                metrics["fill_latency_seconds"].observe(max(0.0, float(ls)))
+            except (TypeError, ValueError):
+                pass
+            continue
+        try:
+            t0 = datetime.fromisoformat(str(submitted).replace("Z", "+00:00"))
+            t1 = datetime.fromisoformat(str(filled).replace("Z", "+00:00"))
+            delta = (t1 - t0).total_seconds()
+        except (TypeError, ValueError):
+            continue
+        if delta < 0:
+            continue
+        try:
+            metrics["fill_latency_seconds"].observe(delta)
+        except Exception:
+            pass
+
+
+def _collect_slippage(metrics: dict[str, Any], project_root: Path) -> None:
+    """Slippage decomposition (bps) per strategy, three buckets.
+
+    Reads any ``data/transaction_cost_*.json`` file and, for each top-level
+    strategy entry, exposes ``adverse_selection`` / ``impact`` /
+    ``opportunity`` keyed slippage values. Missing buckets default to 0.
+    """
+    data_dir = project_root / "data"
+    try:
+        if not data_dir.is_dir():
+            return
+        files = list(data_dir.glob("transaction_cost_*.json"))
+    except OSError:
+        return
+    if not files:
+        return
+
+    for path in files:
+        raw = _safe_load_json(path)
+        if not isinstance(raw, dict):
+            continue
+        # Schema option A: {"strategies": {"<name>": {"adverse_selection": x, ...}}}
+        strategies = raw.get("strategies") if isinstance(raw.get("strategies"), dict) else raw
+        if not isinstance(strategies, dict):
+            continue
+        for name, decomp in strategies.items():
+            if not isinstance(decomp, dict):
+                continue
+            for bucket in ("adverse_selection", "impact", "opportunity"):
+                val = decomp.get(bucket)
+                if val is None:
+                    continue
+                try:
+                    metrics["slippage_bps"].labels(
+                        strategy=str(name), decomp=bucket
+                    ).set(float(val))
+                except (TypeError, ValueError):
+                    continue
+
+
+def _collect_calibration_psi(metrics: dict[str, Any], project_root: Path) -> None:
+    """Per-model calibration PSI from data/model_calibration_*.json."""
+    data_dir = project_root / "data"
+    try:
+        if not data_dir.is_dir():
+            return
+        files = list(data_dir.glob("model_calibration_*.json"))
+    except OSError:
+        return
+    if not files:
+        return
+
+    for path in files:
+        raw = _safe_load_json(path)
+        if not isinstance(raw, dict):
+            continue
+        # Schema: {"models": {"<id>": {"psi": x}}} or flat {"<id>": {"psi": x}}.
+        models = raw.get("models") if isinstance(raw.get("models"), dict) else raw
+        if not isinstance(models, dict):
+            continue
+        for model_id, body in models.items():
+            psi: Any = None
+            if isinstance(body, dict):
+                psi = body.get("psi")
+            elif isinstance(body, (int, float)):
+                psi = body
+            if psi is None:
+                continue
+            try:
+                metrics["model_calibration_psi"].labels(model=str(model_id)).set(float(psi))
+            except (TypeError, ValueError):
+                continue
+
+
+_REGIME_STATE_MAP = {
+    "unknown": 0,
+    "low_vol": 1,
+    "high_vol": 2,
+    "crisis": 3,
+}
+
+
+def _collect_regime_state(metrics: dict[str, Any], project_root: Path) -> None:
+    """Per-domain regime state (categorical → int)."""
+    raw = _safe_load_json(project_root / "data" / "regime" / "state.json")
+    if not isinstance(raw, dict):
+        return
+    # Two acceptable schemas:
+    #   { "<domain>": "low_vol", ... }
+    #   { "domains": { "<domain>": {"state": "low_vol"} } }
+    body = raw.get("domains") if isinstance(raw.get("domains"), dict) else raw
+    if not isinstance(body, dict):
+        return
+    for domain, val in body.items():
+        if isinstance(val, dict):
+            label = val.get("state") or val.get("regime")
+        else:
+            label = val
+        if label is None:
+            continue
+        encoded = _REGIME_STATE_MAP.get(str(label).lower())
+        if encoded is None:
+            continue
+        try:
+            metrics["regime_state"].labels(domain=str(domain)).set(encoded)
+        except Exception:
+            continue
+
+
+def _collect_timer_status(metrics: dict[str, Any], project_root: Path) -> None:
+    """Last-run exit status of the configured systemd timers.
+
+    Uses ``systemctl show <unit> --property=ExecMainStatus``. Catches the
+    common failure modes (binary missing, unit unknown, permission denied)
+    and silently omits the corresponding gauge sample.
+
+    The list of units is read from ``data/monitored_units.json`` if
+    present; otherwise we use a small built-in default.
+    """
+    config = _safe_load_json(project_root / "data" / "monitored_units.json")
+    units: list[str]
+    if isinstance(config, dict) and isinstance(config.get("units"), list):
+        units = [str(u) for u in config["units"]]
+    elif isinstance(config, list):
+        units = [str(u) for u in config]
+    else:
+        units = []
+    if not units:
+        return
+
+    for unit in units:
+        try:
+            proc = subprocess.run(  # noqa: S603 — caller-controlled unit list
+                [
+                    "systemctl",
+                    "show",
+                    unit,
+                    "--property=ExecMainStatus",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+        except (FileNotFoundError, subprocess.SubprocessError, OSError) as exc:
+            logger.debug("metrics: systemctl show failed for %s: %s", unit, exc)
+            continue
+
+        out = (proc.stdout or "").strip()
+        if "=" not in out:
+            continue
+        _, _, val = out.partition("=")
+        try:
+            exit_code = int(val.strip())
+        except (TypeError, ValueError):
+            continue
+        try:
+            metrics["timer_last_run_status"].labels(unit=unit).set(0 if exit_code == 0 else 1)
+        except Exception:
+            continue
+
+
+def _collect_recommendation_queue(metrics: dict[str, Any], project_root: Path) -> None:
+    """Pending recommendation depth per strategy."""
+    path = project_root / "data" / "recommendations" / "pending.jsonl"
+    try:
+        if not path.is_file():
+            return
+        with path.open("r", encoding="utf-8") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return
+
+    counts: dict[str, int] = {}
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        strategy = str(row.get("strategy") or row.get("strategy_id") or "unknown")
+        counts[strategy] = counts.get(strategy, 0) + 1
+
+    for strategy, n in counts.items():
+        try:
+            metrics["recommendation_queue_depth"].labels(strategy=strategy).set(n)
+        except Exception:
+            continue
+
+
+def _collect_audit_events(metrics: dict[str, Any], project_root: Path) -> None:
+    """Audit-trail event counts keyed by event_type.
+
+    Reads at most the last ``window`` rows of ``data/audit_trail.jsonl`` so
+    a long-running daemon does not have its scrape latency dominated by
+    file size. The counter is emitted as a snapshot — Counter only goes
+    up across scrapes, but we recreate the registry on every scrape so this
+    is effectively a per-scrape totalization (same pattern as
+    ``realized_pnl_usd_total``).
+    """
+    path = project_root / "data" / "audit_trail.jsonl"
+    try:
+        if not path.is_file():
+            return
+        with path.open("r", encoding="utf-8") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return
+
+    window = 5000
+    if len(lines) > window:
+        lines = lines[-window:]
+
+    counts: dict[str, int] = {}
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        event_type = str(row.get("event_type") or row.get("event") or "unknown")
+        counts[event_type] = counts.get(event_type, 0) + 1
+
+    for event_type, n in counts.items():
+        try:
+            metrics["audit_trail_event_total"].labels(event_type=event_type).inc(n)
+        except Exception:
+            continue
 
 
 # ---------------------------------------------------------------------------
@@ -248,14 +835,28 @@ def render_metrics(reader: Any, project_root: Path) -> tuple[bytes, str]:
     """Build a Prometheus exposition payload for the current Sibyl state.
 
     Returns ``(body, content_type)``. Always returns 200-worthy output — if a
-    data source fails, the corresponding gauges are simply absent.
+    data source fails, the corresponding metrics are simply absent.
     """
-    registry, gauges = _build_registry()
-    _collect_strategy_metrics(gauges)
-    _collect_llm_budget(gauges, project_root)
-    _collect_heartbeat_ages(gauges, project_root)
-    _collect_open_positions(gauges, reader)
-    _collect_reconciliation_drift(gauges, project_root)
+    registry, metrics = _build_registry()
+
+    # -- existing collectors --------------------------------------------------
+    _collect_strategy_metrics(metrics)
+    _collect_llm_budget(metrics, project_root)
+    _collect_heartbeat_ages(metrics, project_root)
+    _collect_open_positions(metrics, reader)
+    _collect_reconciliation_drift(metrics, project_root)
+
+    # -- Phase A expansion ----------------------------------------------------
+    _collect_pnl_family(metrics, project_root)
+    _collect_sortino(metrics, project_root)
+    _collect_open_positions_per_domain(metrics, project_root)
+    _collect_fill_latency(metrics, project_root)
+    _collect_slippage(metrics, project_root)
+    _collect_calibration_psi(metrics, project_root)
+    _collect_regime_state(metrics, project_root)
+    _collect_timer_status(metrics, project_root)
+    _collect_recommendation_queue(metrics, project_root)
+    _collect_audit_events(metrics, project_root)
 
     body = generate_latest(registry)
     return body, CONTENT_TYPE_LATEST

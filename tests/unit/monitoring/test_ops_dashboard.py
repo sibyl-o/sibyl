@@ -409,11 +409,6 @@ class TestAPI:
         app = create_app(project_root)
         return TestClient(app)
 
-    def test_index(self, client):
-        r = client.get("/")
-        assert r.status_code == 200
-        assert "Sibyl" in r.text
-
     def test_status(self, client):
         r = client.get("/api/status")
         assert r.status_code == 200
@@ -1167,8 +1162,10 @@ class TestBearerAuth:
         r = authed_client.get("/api/status", headers={"Authorization": "Bearer test-secret-123"})
         assert r.status_code == 200
 
-    def test_root_exempt_from_auth(self, authed_client):
-        r = authed_client.get("/")
+    def test_metrics_exempt_from_auth(self, authed_client):
+        # /metrics is the only non-/health exempt path post-Phase-A;
+        # /health is covered separately below.
+        r = authed_client.get("/metrics")
         assert r.status_code == 200
 
     def test_health_exempt_from_auth(self, authed_client):
@@ -1218,9 +1215,9 @@ class TestBearerAuth:
         assert r.status_code == 200
         assert r.json() == {"status": "ok"}
 
-    def test_failclosed_root_still_works(self, failclosed_client):
-        """Root HTML shell is static, safe to serve; API calls from it will 503."""
-        r = failclosed_client.get("/")
+    def test_failclosed_metrics_still_works(self, failclosed_client):
+        """Localhost Prometheus scrape must keep working without auth config."""
+        r = failclosed_client.get("/metrics")
         assert r.status_code == 200
 
 

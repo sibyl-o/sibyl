@@ -1,0 +1,471 @@
+"""Tests for the Phase A expansion of the Prometheus exposition.
+
+Each new metric family is exercised against:
+  * a "happy" fixture that populates the source file in tmp_path,
+    asserting the metric appears in the registry with expected labels +
+    value;
+  * a "missing source" path, asserting no exception bubbles up and the
+    family is either absent or zero-valued — never a 500.
+
+The existing ``test_metrics_endpoint.py`` covers the original 8 metric
+families; this module strictly covers the additions.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from sibyl.monitoring import metrics as metrics_mod
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def project_root(tmp_path: Path) -> Path:
+    """A clean tmp project root with the directory shape the collectors expect."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "recommendations").mkdir()
+    (tmp_path / "data" / "regime").mkdir()
+    (tmp_path / "data" / "risk").mkdir()
+    (tmp_path / "logs" / "trading").mkdir(parents=True)
+    return tmp_path
+
+
+@pytest.fixture()
+def stub_reader():
+    """A reader stub that returns no paper states (legacy gauge no-op)."""
+    reader = MagicMock()
+    reader.read_paper_states.return_value = []
+    return reader
+
+
+def _render(reader, project_root: Path) -> str:
+    body, _ = metrics_mod.render_metrics(reader, project_root)
+    return body.decode("utf-8")
+
+
+def _line_for(body: str, name: str) -> str | None:
+    """Return the first non-comment line containing ``name`` (or None)."""
+    for raw in body.splitlines():
+        if raw.startswith("#"):
+            continue
+        if name in raw:
+            return raw
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Family declarations always present (HELP/TYPE)
+# ---------------------------------------------------------------------------
+
+
+class TestFamiliesDeclared:
+    """Even without data, every Phase A family must declare HELP/TYPE."""
+
+    def test_all_new_families_declared(self, stub_reader, project_root: Path):
+        body = _render(stub_reader, project_root)
+        expected = [
+            "sibyl_realized_pnl_usd_total",
+            "sibyl_drawdown_pct",
+            "sibyl_drawdown_usd",
+            "sibyl_sortino_30d",
+            "sibyl_open_positions_count",
+            "sibyl_gross_exposure_usd",
+            "sibyl_fill_latency_seconds",
+            "sibyl_slippage_bps",
+            "sibyl_model_calibration_psi",
+            "sibyl_regime_state",
+            "sibyl_timer_last_run_status",
+            "sibyl_recommendation_queue_depth",
+            "sibyl_audit_trail_event_total",
+            "sibyl_llm_tool_calls_total",
+            "sibyl_llm_response_seconds",
+        ]
+        for name in expected:
+            assert f"# HELP {name}" in body or f"# HELP {name}_total" in body, (
+                f"missing HELP for {name}"
+            )
+
+    def test_no_exception_on_empty_project(self, stub_reader, project_root: Path):
+        # Should not raise.
+        body, content_type = metrics_mod.render_metrics(stub_reader, project_root)
+        assert body
+        assert content_type.startswith("text/plain")
+
+
+# ---------------------------------------------------------------------------
+# PnL family
+# ---------------------------------------------------------------------------
+
+
+class TestPnLFamily:
+    def test_drawdown_from_pnl_history(self, stub_reader, project_root: Path):
+        # peak = 110_000, current = 95_000 → drawdown = 15_000 cents = $150,
+        # pct = 15_000/110_000 ≈ 0.1363636
+        state = {
+            "realized_pnl_cents": 5_000,
+            "positions": {},
+            "pnl_history": [
+                {"ts": "2026-04-01", "equity_cents": 100_000},
+                {"ts": "2026-04-02", "equity_cents": 110_000},
+                {"ts": "2026-04-03", "equity_cents": 95_000},
+            ],
+        }
+        (project_root / "data" / "paper_crypto_state.json").write_text(json.dumps(state))
+        body = _render(stub_reader, project_root)
+        # drawdown_usd is exactly 150
+        assert 'sibyl_drawdown_usd{strategy="crypto"} 150' in body
+        line = _line_for(body, 'sibyl_drawdown_pct{strategy="crypto"}')
+        assert line is not None
+        # parse trailing number; expect ~0.1363636
+        val = float(line.rsplit(" ", 1)[-1])
+        assert 0.13 < val < 0.14
+
+    def test_realized_pnl_counter_emitted_on_positive(self, stub_reader, project_root: Path):
+        state = {
+            "realized_pnl_cents": 7_500,  # = $75
+            "positions": {},
+            "pnl_history": [],
+        }
+        (project_root / "data" / "paper_nfl_state.json").write_text(json.dumps(state))
+        body = _render(stub_reader, project_root)
+        # Counter exposition uses the _total suffix in the sample line.
+        line = _line_for(body, 'sibyl_realized_pnl_usd_total{strategy="nfl"}')
+        assert line is not None
+        assert "75" in line.split(" ")[-1]
+
+    def test_drawdown_zero_when_history_empty(self, stub_reader, project_root: Path):
+        state = {"positions": {}, "pnl_history": []}
+        (project_root / "data" / "paper_mlb_state.json").write_text(json.dumps(state))
+        body = _render(stub_reader, project_root)
+        # Either the family is declared without a sample, or the sample is 0.
+        line = _line_for(body, 'sibyl_drawdown_usd{strategy="mlb"}')
+        if line is not None:
+            assert line.endswith(" 0.0") or line.endswith(" 0")
+
+
+# ---------------------------------------------------------------------------
+# Open positions / exposure
+# ---------------------------------------------------------------------------
+
+
+class TestOpenPositions:
+    def test_per_domain_counts_and_exposure(self, stub_reader, project_root: Path):
+        state = {
+            "positions": {
+                "CID-A": {"quantity": 100, "avg_price_cents": 50},
+                "CID-B": {"quantity": 25, "avg_price_cents": 80},
+                "CID-EMPTY": {"quantity": 0, "avg_price_cents": 50},  # skipped
+            },
+            "pnl_history": [],
+        }
+        (project_root / "data" / "paper_crypto_state.json").write_text(json.dumps(state))
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_open_positions_count{domain="crypto"} 2' in body
+        # 100*50 + 25*80 = 5000 + 2000 = 7000 cents → $70
+        line = _line_for(body, 'sibyl_gross_exposure_usd{domain="crypto"}')
+        assert line is not None
+        assert line.endswith(" 70.0") or line.endswith(" 70")
+
+    def test_missing_paper_state_omits_metric(self, stub_reader, project_root: Path):
+        body = _render(stub_reader, project_root)
+        # No paper state → no domain-labeled samples.
+        assert 'sibyl_open_positions_count{domain="crypto"}' not in body
+
+
+# ---------------------------------------------------------------------------
+# Slippage decomposition
+# ---------------------------------------------------------------------------
+
+
+class TestSlippage:
+    def test_three_decomp_buckets_emitted(self, stub_reader, project_root: Path):
+        payload = {
+            "strategies": {
+                "momo_v3": {
+                    "adverse_selection": 1.2,
+                    "impact": 0.8,
+                    "opportunity": 0.4,
+                }
+            }
+        }
+        (project_root / "data" / "transaction_cost_2026-04-24.json").write_text(
+            json.dumps(payload)
+        )
+        body = _render(stub_reader, project_root)
+        assert (
+            'sibyl_slippage_bps{decomp="adverse_selection",strategy="momo_v3"}' in body
+            or 'sibyl_slippage_bps{strategy="momo_v3",decomp="adverse_selection"}' in body
+        )
+        # All three buckets should be present.
+        for bucket in ("adverse_selection", "impact", "opportunity"):
+            assert bucket in body
+
+    def test_no_file_no_metric(self, stub_reader, project_root: Path):
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_slippage_bps{' not in body
+
+
+# ---------------------------------------------------------------------------
+# Model calibration PSI
+# ---------------------------------------------------------------------------
+
+
+class TestCalibrationPSI:
+    def test_psi_per_model(self, stub_reader, project_root: Path):
+        payload = {"models": {"crypto_v16b": {"psi": 0.07}, "equities_v7": {"psi": 0.21}}}
+        (project_root / "data" / "model_calibration_2026-04-24.json").write_text(
+            json.dumps(payload)
+        )
+        body = _render(stub_reader, project_root)
+        line_crypto = _line_for(body, 'sibyl_model_calibration_psi{model="crypto_v16b"}')
+        assert line_crypto is not None
+        assert "0.07" in line_crypto
+        line_eq = _line_for(body, 'sibyl_model_calibration_psi{model="equities_v7"}')
+        assert line_eq is not None
+        assert "0.21" in line_eq
+
+    def test_no_files_no_samples(self, stub_reader, project_root: Path):
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_model_calibration_psi{model=' not in body
+
+
+# ---------------------------------------------------------------------------
+# Regime state
+# ---------------------------------------------------------------------------
+
+
+class TestRegimeState:
+    def test_state_encoded(self, stub_reader, project_root: Path):
+        payload = {"crypto": "high_vol", "equities": "low_vol", "nfl": "crisis"}
+        (project_root / "data" / "regime" / "state.json").write_text(json.dumps(payload))
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_regime_state{domain="crypto"} 2' in body
+        assert 'sibyl_regime_state{domain="equities"} 1' in body
+        assert 'sibyl_regime_state{domain="nfl"} 3' in body
+
+    def test_unknown_label_skipped(self, stub_reader, project_root: Path):
+        payload = {"crypto": "weirdo_state"}
+        (project_root / "data" / "regime" / "state.json").write_text(json.dumps(payload))
+        body = _render(stub_reader, project_root)
+        # No mapping exists → no sample.
+        assert 'sibyl_regime_state{domain="crypto"}' not in body
+
+    def test_missing_file_no_crash(self, stub_reader, project_root: Path):
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_regime_state{domain=' not in body
+
+
+# ---------------------------------------------------------------------------
+# Recommendation queue depth
+# ---------------------------------------------------------------------------
+
+
+class TestRecommendationQueue:
+    def test_per_strategy_count(self, stub_reader, project_root: Path):
+        path = project_root / "data" / "recommendations" / "pending.jsonl"
+        path.write_text(
+            "\n".join(
+                [
+                    json.dumps({"strategy": "momo_v3", "rec_id": "A"}),
+                    json.dumps({"strategy": "momo_v3", "rec_id": "B"}),
+                    json.dumps({"strategy": "value_v1", "rec_id": "C"}),
+                ]
+            )
+        )
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_recommendation_queue_depth{strategy="momo_v3"} 2' in body
+        assert 'sibyl_recommendation_queue_depth{strategy="value_v1"} 1' in body
+
+    def test_unknown_strategy_falls_back(self, stub_reader, project_root: Path):
+        path = project_root / "data" / "recommendations" / "pending.jsonl"
+        path.write_text(json.dumps({"rec_id": "Z"}))
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_recommendation_queue_depth{strategy="unknown"} 1' in body
+
+    def test_no_file_no_samples(self, stub_reader, project_root: Path):
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_recommendation_queue_depth{strategy=' not in body
+
+
+# ---------------------------------------------------------------------------
+# Audit trail event totals
+# ---------------------------------------------------------------------------
+
+
+class TestAuditEvents:
+    def test_event_counts_by_type(self, stub_reader, project_root: Path):
+        path = project_root / "data" / "audit_trail.jsonl"
+        path.write_text(
+            "\n".join(
+                [
+                    json.dumps({"event_type": "kill_switch", "ts": "..."}),
+                    json.dumps({"event_type": "kill_switch", "ts": "..."}),
+                    json.dumps({"event_type": "order_fill", "ts": "..."}),
+                    json.dumps({"event_type": "operator_override", "ts": "..."}),
+                ]
+            )
+        )
+        body = _render(stub_reader, project_root)
+        # Counter exposition writes _total suffix.
+        line_kill = _line_for(body, 'sibyl_audit_trail_event_total{event_type="kill_switch"}')
+        assert line_kill is not None
+        assert line_kill.endswith(" 2.0") or line_kill.endswith(" 2")
+        line_fill = _line_for(body, 'sibyl_audit_trail_event_total{event_type="order_fill"}')
+        assert line_fill is not None
+        assert line_fill.endswith(" 1.0") or line_fill.endswith(" 1")
+
+    def test_no_file_no_samples(self, stub_reader, project_root: Path):
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_audit_trail_event_total{' not in body
+
+
+# ---------------------------------------------------------------------------
+# Fill latency histogram
+# ---------------------------------------------------------------------------
+
+
+class TestFillLatency:
+    def test_buckets_increase_monotonically(self, stub_reader, project_root: Path):
+        # 5 fills each at 0.2s → all fall into the 0.5/1/5/10 buckets.
+        path = project_root / "logs" / "trading" / "trades.jsonl"
+        rows = [
+            {
+                "submitted_ts": "2026-04-24T12:00:00+00:00",
+                "filled_ts": "2026-04-24T12:00:00.200000+00:00",
+            }
+            for _ in range(5)
+        ]
+        path.write_text("\n".join(json.dumps(r) for r in rows))
+        body = _render(stub_reader, project_root)
+        # All five observations land in the 0.5s bucket.
+        line = _line_for(body, 'sibyl_fill_latency_seconds_bucket{le="0.5"}')
+        assert line is not None
+        # 5.0 (counts are floats).
+        assert line.endswith(" 5.0") or line.endswith(" 5")
+        # The 0.1s bucket is below the 0.2 observation → must be 0.
+        line_low = _line_for(body, 'sibyl_fill_latency_seconds_bucket{le="0.1"}')
+        assert line_low is not None
+        assert line_low.endswith(" 0.0") or line_low.endswith(" 0")
+        # +Inf is total count.
+        line_inf = _line_for(body, 'sibyl_fill_latency_seconds_bucket{le="+Inf"}')
+        assert line_inf is not None
+        assert line_inf.endswith(" 5.0") or line_inf.endswith(" 5")
+
+    def test_zero_observations_when_file_missing(self, stub_reader, project_root: Path):
+        body = _render(stub_reader, project_root)
+        # Histogram family is always declared. With no input the count is 0.
+        line_inf = _line_for(body, 'sibyl_fill_latency_seconds_bucket{le="+Inf"}')
+        assert line_inf is not None
+        assert line_inf.endswith(" 0.0") or line_inf.endswith(" 0")
+
+    def test_numeric_latency_field_fallback(self, stub_reader, project_root: Path):
+        """When ``submitted_ts``/``filled_ts`` aren't present we fall back to
+        the precomputed ``fill_latency_seconds`` field.
+        """
+        path = project_root / "logs" / "trading" / "trades.jsonl"
+        path.write_text(json.dumps({"fill_latency_seconds": 0.03}) + "\n")
+        body = _render(stub_reader, project_root)
+        # 0.03 < 0.05 bucket → all "le >= 0.05" buckets are 1.
+        line = _line_for(body, 'sibyl_fill_latency_seconds_bucket{le="0.05"}')
+        assert line is not None
+        assert line.endswith(" 1.0") or line.endswith(" 1")
+
+
+# ---------------------------------------------------------------------------
+# Sortino — present-but-no-pyarrow path is the realistic dev box state.
+# ---------------------------------------------------------------------------
+
+
+class TestSortino:
+    def test_missing_dir_no_metric(self, stub_reader, tmp_path: Path):
+        # Use a fresh tmp_path without data/risk to stress the missing-dir branch.
+        (tmp_path / "data").mkdir()
+        body, _ = metrics_mod.render_metrics(stub_reader, tmp_path)
+        assert b"sibyl_sortino_30d{" not in body
+
+
+# ---------------------------------------------------------------------------
+# Timer status
+# ---------------------------------------------------------------------------
+
+
+class TestTimerStatus:
+    def test_no_config_no_metric(self, stub_reader, project_root: Path):
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_timer_last_run_status{unit=' not in body
+
+    def test_systemctl_failure_silent(self, stub_reader, project_root: Path, monkeypatch):
+        # Configure a unit; force the systemctl call to raise.
+        cfg = project_root / "data" / "monitored_units.json"
+        cfg.write_text(json.dumps({"units": ["sibyl-fake.timer"]}))
+
+        def _boom(*_a, **_kw):
+            raise FileNotFoundError("systemctl not on PATH")
+
+        monkeypatch.setattr(metrics_mod.subprocess, "run", _boom)
+        body = _render(stub_reader, project_root)
+        # No sample emitted, no exception.
+        assert 'sibyl_timer_last_run_status{unit=' not in body
+
+    def test_zero_exit_recorded_as_ok(self, stub_reader, project_root: Path, monkeypatch):
+        cfg = project_root / "data" / "monitored_units.json"
+        cfg.write_text(json.dumps({"units": ["sibyl-good.timer"]}))
+
+        class _Proc:
+            stdout = "ExecMainStatus=0\n"
+            stderr = ""
+
+        monkeypatch.setattr(metrics_mod.subprocess, "run", lambda *_a, **_kw: _Proc())
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_timer_last_run_status{unit="sibyl-good.timer"} 0' in body
+
+    def test_nonzero_exit_recorded_as_failed(self, stub_reader, project_root: Path, monkeypatch):
+        cfg = project_root / "data" / "monitored_units.json"
+        cfg.write_text(json.dumps({"units": ["sibyl-bad.timer"]}))
+
+        class _Proc:
+            stdout = "ExecMainStatus=203\n"
+            stderr = ""
+
+        monkeypatch.setattr(metrics_mod.subprocess, "run", lambda *_a, **_kw: _Proc())
+        body = _render(stub_reader, project_root)
+        assert 'sibyl_timer_last_run_status{unit="sibyl-bad.timer"} 1' in body
+
+
+# ---------------------------------------------------------------------------
+# Drawdown helper unit test (exercises the pure function directly)
+# ---------------------------------------------------------------------------
+
+
+class TestDrawdownHelper:
+    def test_drawdown_from_pnl_history(self):
+        history = [
+            {"equity_cents": 100_000},
+            {"equity_cents": 120_000},
+            {"equity_cents": 90_000},
+        ]
+        pct, usd = metrics_mod._drawdown_from_pnl_history(history)
+        assert usd == pytest.approx(300.0)  # (120k-90k)/100
+        assert pct == pytest.approx((120_000 - 90_000) / 120_000)
+
+    def test_empty_history_returns_zero(self):
+        pct, usd = metrics_mod._drawdown_from_pnl_history([])
+        assert (pct, usd) == (0.0, 0.0)
+
+    def test_recovered_history_returns_zero_drawdown(self):
+        # Equity makes a new high — no current drawdown.
+        history = [
+            {"equity_cents": 100_000},
+            {"equity_cents": 90_000},
+            {"equity_cents": 110_000},
+        ]
+        pct, usd = metrics_mod._drawdown_from_pnl_history(history)
+        assert (pct, usd) == (0.0, 0.0)
