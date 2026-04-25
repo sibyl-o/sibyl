@@ -60,6 +60,7 @@ declare -A markers=(
   [serving]=grpc
   [rag]=faiss
   [prefect]=prefect
+  [ops]=slack_bolt
 )
 
 missing=0

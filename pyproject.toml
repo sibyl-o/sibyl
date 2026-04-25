@@ -87,7 +87,7 @@ prod = [
     # cannot drift from what the deploy hook actually installs.
     # Audit before adding/removing: every extra below is imported by at
     # least one file under src/sibyl/.
-    "sibyl[claude,nfl,mlb,fomc-nlp,dashboard,crypto-ml,deep,ibkr,public,db,duckdb,rl,serving,rag,prefect]",
+    "sibyl[claude,nfl,mlb,fomc-nlp,dashboard,crypto-ml,deep,ibkr,public,db,duckdb,rl,serving,rag,prefect,ops]",
 ]
 dev = [
     "pytest>=8.0",
