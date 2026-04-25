@@ -44,10 +44,33 @@ services:
       # See deploy/README.md "Observability" section for bootstrap steps.
       GF_SECURITY_ADMIN_PASSWORD: "${GF_SECURITY_ADMIN_PASSWORD:?GF_SECURITY_ADMIN_PASSWORD must be set before starting Grafana}"
       GF_SECURITY_ADMIN_USER: "${GF_SECURITY_ADMIN_USER:-admin}"
-      GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      # ----------------------------------------------------------------------
+      # Phase F embedding configuration
+      # ----------------------------------------------------------------------
+      # Allow <iframe src="…/d-solo/…"> from the Bloomberg-density ops portal.
+      # Authentication is gated upstream by Cloudflare Access on
+      # sibyl.oldham.io — anonymous Viewer is safe behind that gate.
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
+      GF_SECURITY_COOKIE_SAMESITE: "lax"
+      # Anonymous read-only auth for embed-only panels.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_NAME: "Main Org."
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
+      GF_AUTH_ANONYMOUS_HIDE_VERSION: "true"
+      # Operator can still log in for editing — leave the login form enabled.
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      # Restrict frame ancestors to the public portal hostname. Browsers will
+      # refuse to render Grafana inside any other origin's iframe.
+      GF_SECURITY_CONTENT_SECURITY_POLICY: "true"
+      GF_SECURITY_CONTENT_SECURITY_POLICY_TEMPLATE: "frame-ancestors 'self' https://sibyl.oldham.io"
+      # Reverse-proxy under /grafana/ on the same Cloudflare Tunnel as the
+      # FastAPI ops portal. See src/sibyl/monitoring/portal_grafana_proxy.py
+      # and docs/runbooks/cloudflare_access_sibyl_portal.md.
+      GF_SERVER_ROOT_URL: "https://sibyl.oldham.io/grafana/"
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
     volumes:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
