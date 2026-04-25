@@ -100,7 +100,14 @@ def _build_configs(spec: dict[str, Any], *, default_output_dir: Path | None) -> 
 
 
 def _cmd_from_yaml(args: argparse.Namespace) -> int:
-    yaml_path = Path(args.config_yaml)
+    raw = getattr(args, "config_yaml", None) or getattr(args, "config_flag", None)
+    if not raw:
+        print(
+            "[sweep] config YAML required (positional CONFIG_YAML or --config PATH)",
+            file=sys.stderr,
+        )
+        return 2
+    yaml_path = Path(raw)
     if not yaml_path.is_file():
         print(f"[sweep] config file not found: {yaml_path}", file=sys.stderr)
         return 2
@@ -181,7 +188,16 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_yaml = sub.add_parser("from-yaml", help="Run a sweep defined by a YAML grid.")
-    p_yaml.add_argument("config_yaml", help="Path to sweep YAML spec.")
+    # Positional + --config alias: callers (incl. systemd wrappers) can use
+    # whichever fits. Exactly one must be supplied; they collide on _cmd_from_yaml.
+    p_yaml.add_argument("config_yaml", nargs="?", default=None, help="Path to sweep YAML spec.")
+    p_yaml.add_argument(
+        "--config",
+        "-c",
+        dest="config_flag",
+        default=None,
+        help="Path to sweep YAML spec (alias for the positional argument).",
+    )
     p_yaml.add_argument("--workers", type=int, default=4, help="Max parallel worker processes.")
     p_yaml.add_argument("--output-dir", default=None, help="Override output directory.")
     p_yaml.add_argument(

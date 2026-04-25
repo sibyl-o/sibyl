@@ -1,0 +1,36 @@
+[Unit]
+Description=Sibyl Twitter KOL monitor — daily KOL sentiment scrape + IPC signal
+After=network-online.target
+Wants=network-online.target
+
+# Single-pass execution of the TwitterKOLMonitor: scrapes recent tweets
+# from the configured KOL roster (configs/twitter_kol.toml), computes
+# per-KOL sentiment via keyword fallback (LLM analyzer optional),
+# detects regime shifts vs the previous day, and writes the consensus
+# signal atomically to ${IPC_BASE_DIR}/kol_signals.json.
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+
+# IPC defaults to /tmp/sibyl-dx (sibyl.constants.IPC_BASE_DIR). Override
+# via /etc/sibyl/env if needed (the runner reads from configs TOML).
+
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/twitter_kol_daily.py \
+    --config /home/sibyl/sibyl/configs/twitter_kol.toml
+
+TimeoutStartSec=900
+MemoryMax=1G
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data /tmp/sibyl-dx
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-twitter-kol
+
+[Install]
+WantedBy=default.target

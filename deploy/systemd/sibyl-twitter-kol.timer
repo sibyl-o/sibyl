@@ -1,0 +1,16 @@
+[Unit]
+Description=Sibyl Twitter KOL monitor — daily 04:00 UTC
+
+[Timer]
+# Daily at 04:00 UTC — after equities ingest finishes, before US morning
+# trading hours. Persistent=true backfills missed runs (laptop sleep,
+# powered-off box). RandomizedDelaySec spreads scrape load to avoid
+# hammering the TwStalker mirror at the top of the hour.
+OnCalendar=*-*-* 04:00:00 UTC
+Timezone=UTC
+Persistent=true
+RandomizedDelaySec=300
+Unit=sibyl-twitter-kol.service
+
+[Install]
+WantedBy=timers.target

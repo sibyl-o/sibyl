@@ -1,0 +1,15 @@
+[Unit]
+Description=Sibyl active learner — daily 06:00 UTC
+
+[Timer]
+# Daily at 06:00 UTC — after the 04:00 KOL monitor and 04:15 risk
+# nightly, so the labeling queue lands fresh at the start of the
+# operator's morning.
+OnCalendar=*-*-* 06:00:00 UTC
+Timezone=UTC
+Persistent=true
+RandomizedDelaySec=180
+Unit=sibyl-active-learner.service
+
+[Install]
+WantedBy=timers.target

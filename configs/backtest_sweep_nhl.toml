@@ -1,0 +1,28 @@
+# NHL walk-forward sweep — varies min_edge × kelly_cap × rebalance.
+#
+# YAML twin at ``configs/sweeps/nhl_min_edge_kelly.yaml`` (driver).
+# Keep in sync.
+#
+# 3 × 3 × 2 = 18 cells. NHL paper trader cadence is daily during the
+# regular season, so the walk-forward backtester replays the production
+# code path against historical games.
+
+name = "nhl_min_edge_kelly"
+backtester = "walk_forward"
+output_dir = "sweeps/nhl_min_edge_kelly"
+
+[base_params]
+domain = "nhl"
+model_dir = "models/nhl_v1"
+start_date = "2024-10-01"        # NHL regular season opener
+end_date = "2025-04-15"          # regular-season finale
+initial_capital_cents = 1_000_000
+max_position_pct = 0.05
+max_exposure_pct = 0.40
+max_daily_loss_pct = 0.05
+max_drawdown_pct = 0.20
+
+[grid]
+min_edge_cents = [3, 5, 8]
+kelly_fraction_cap = [0.10, 0.20, 0.30]
+rebalance_interval_days = [1, 2]
