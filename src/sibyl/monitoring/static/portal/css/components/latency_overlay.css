@@ -1,0 +1,56 @@
+/* Latency annotation overlay — small per-widget [N ms] badge.
+ *
+ * Hidden by default; visible when body has `.dev-mode` class (toggled
+ * by the `?` keyboard shortcut). Lets the operator debug their own UI
+ * without opening DevTools.
+ */
+
+.latency-badge {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  letter-spacing: 0.02em;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+  display: none;
+  z-index: 5;
+  line-height: 1.4;
+}
+
+/* Color tiers by latency. */
+.latency-badge.fast { color: #00d68f; }     /* <100ms */
+.latency-badge.mid  { color: #ffaa00; }     /* 100-500ms */
+.latency-badge.slow { color: #ff3d71; }     /* >500ms */
+
+/* Show only in dev mode (operator presses `?` to toggle). */
+body.dev-mode .latency-badge { display: inline-block; }
+
+/* Make widget-frames a positioning context for the absolute badge. */
+.widget,
+.stat-card {
+  position: relative;
+}
+
+/* Optional: full overlay banner shown across the top of the page in dev mode. */
+.dev-mode-banner {
+  display: none;
+  position: fixed;
+  bottom: 4px;
+  right: 8px;
+  background: rgba(255, 170, 0, 0.15);
+  border: 1px solid var(--amber, #ffaa00);
+  color: var(--amber, #ffaa00);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 2px;
+  z-index: 200;
+  pointer-events: none;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+body.dev-mode .dev-mode-banner { display: block; }

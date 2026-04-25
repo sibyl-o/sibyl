@@ -211,6 +211,8 @@
 
     /* ─────── Top-bar refresh ─────── */
     async refreshTopbar() {
+      const t0 = (typeof performance !== "undefined" && performance.now)
+        ? performance.now() : Date.now();
       try {
         const [trading, kill, recs] = await Promise.all([
           this.fetchJSON("/api/trading").catch(() => []),
@@ -227,18 +229,74 @@
           }
         }
         const halted = (kill.strategies || []).filter(s => s.halted).length;
-        document.getElementById("topbar-nav").textContent = this.fmtUSD(nav / 100);
+        const recsCount = recs.count || 0;
+
+        // NAV — flash on change, format, write text.
+        const navEl = document.getElementById("topbar-nav");
+        if (this.flashIfChanged) this.flashIfChanged(navEl, nav);
+        navEl.textContent = this.fmtUSD(nav / 100);
+
+        // Day P&L — flash on change + apply PnL conditional class + sign tint.
         const pnlEl = document.getElementById("topbar-day-pnl");
+        if (this.flashIfChanged) this.flashIfChanged(pnlEl, dayPnl);
         pnlEl.textContent = this.fmtUSDDelta(dayPnl / 100);
         pnlEl.classList.toggle("pos", dayPnl > 0);
         pnlEl.classList.toggle("neg", dayPnl < 0);
-        document.getElementById("topbar-halts").textContent = halted;
-        document.getElementById("topbar-halts").classList.toggle("warn", halted > 0);
-        document.getElementById("topbar-recs").textContent = recs.count || 0;
+        if (this.applyPnLClass) {
+          this.applyPnLClass(pnlEl, dayPnl / 100);
+        }
+
+        // Halts — flash on change + warn-tint when nonzero.
+        const haltsEl = document.getElementById("topbar-halts");
+        if (this.flashIfChanged) this.flashIfChanged(haltsEl, halted);
+        haltsEl.textContent = halted;
+        haltsEl.classList.toggle("warn", halted > 0);
+
+        // Recs pending — flash on change.
+        const recsEl = document.getElementById("topbar-recs");
+        if (this.flashIfChanged) this.flashIfChanged(recsEl, recsCount);
+        recsEl.textContent = recsCount;
       } catch (err) {
         // Fail soft — topbar shouldn't error-page the whole shell
         console.debug("topbar refresh failed:", err);
+      } finally {
+        try {
+          const t1 = (typeof performance !== "undefined" && performance.now)
+            ? performance.now() : Date.now();
+          this.markLatency("topbar", t1 - t0);
+        } catch (_) {}
       }
+    },
+
+    /* ─────── Latency annotation badges (dev-mode `?`) ─────── */
+    markLatency(scope, ms) {
+      // Find or create a latency badge in the topbar by default; per-page
+      // initializers can pass a different scope and supply their own badge
+      // host via data-latency-host="<scope>".
+      let host;
+      if (scope === "topbar") {
+        host = document.querySelector(".topbar");
+      } else {
+        host = document.querySelector(`[data-latency-host="${scope}"]`);
+      }
+      if (!host) return;
+      let badge = host.querySelector(`:scope > .latency-badge[data-scope="${scope}"]`);
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "latency-badge";
+        badge.dataset.scope = scope;
+        host.appendChild(badge);
+      }
+      const rounded = Math.round(ms);
+      badge.textContent = `[${rounded} ms]`;
+      badge.classList.remove("fast", "mid", "slow");
+      if (rounded < 100) badge.classList.add("fast");
+      else if (rounded < 500) badge.classList.add("mid");
+      else badge.classList.add("slow");
+    },
+
+    toggleDevMode() {
+      document.body.classList.toggle("dev-mode");
     },
 
     tickClock() {
@@ -384,6 +442,12 @@
         if (e.key === "/") {
           const inp = document.querySelector("#page-root input[type=text], #page-root input[type=search]");
           if (inp) { inp.focus(); e.preventDefault(); }
+        }
+
+        // ? toggles dev-mode (latency badge overlay).
+        if (e.key === "?") {
+          App.toggleDevMode();
+          e.preventDefault();
         }
       });
     },

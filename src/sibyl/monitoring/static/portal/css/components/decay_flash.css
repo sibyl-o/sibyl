@@ -1,0 +1,32 @@
+/* Decay-flash — Bloomberg-style tick highlight on numeric updates.
+ *
+ * When a value changes, briefly tint the cell green (up) or red (down).
+ * 50ms strong fade-in, 1.5s smooth fade-out so the operator's eye
+ * catches state changes without being annoyed by constant motion.
+ */
+
+@keyframes flash-up {
+  0%   { background-color: rgba(0, 214, 143, 0.30); color: var(--accent-green, var(--green, #00d68f)); }
+  50%  { background-color: rgba(0, 214, 143, 0.15); }
+  100% { background-color: transparent; color: var(--text); }
+}
+
+@keyframes flash-down {
+  0%   { background-color: rgba(255, 61, 113, 0.30); color: var(--accent-red, var(--red, #ff3d71)); }
+  50%  { background-color: rgba(255, 61, 113, 0.15); }
+  100% { background-color: transparent; color: var(--text); }
+}
+
+@keyframes flash-neutral {
+  0%   { background-color: rgba(59, 130, 246, 0.22); }
+  100% { background-color: transparent; }
+}
+
+.flash-up      { animation: flash-up      1.5s ease-out 1; }
+.flash-down    { animation: flash-down    1.5s ease-out 1; }
+.flash-neutral { animation: flash-neutral 1.0s ease-out 1; }
+
+/* Respect reduced-motion preferences. */
+@media (prefers-reduced-motion: reduce) {
+  .flash-up, .flash-down, .flash-neutral { animation: none; }
+}

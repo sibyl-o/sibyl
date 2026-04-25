@@ -1,0 +1,38 @@
+/* Conditional formatting — sign + magnitude tiering for numeric cells.
+ *
+ * Bloomberg pattern: PnL cells get colored by sign + magnitude tier.
+ * Risk cells get colored by closeness to limit. Stale data dims.
+ */
+
+/* PnL tiers ─────────────────────────────────────────────────────── */
+.pnl-strong-positive { color: #00d68f; font-weight: 600; }
+.pnl-positive        { color: #2dd4a4; }
+.pnl-flat            { color: #707080; }
+.pnl-negative        { color: #ff8d75; }
+.pnl-strong-negative { color: #ff3d71; font-weight: 600; }
+
+/* Risk gauge tiers ──────────────────────────────────────────────── */
+.risk-cell--ok       { color: #00d68f; }
+.risk-cell--warning  { color: #ffaa00; }
+.risk-cell--critical { color: #ff3d71; font-weight: 600; }
+.risk-cell--breached {
+  color: #ff3d71;
+  font-weight: 700;
+  background: rgba(255, 61, 113, 0.15);
+}
+
+/* Stale data — opacity decay by age ──────────────────────────────── */
+.stale     { opacity: 0.40; }
+.stale-30s { opacity: 0.85; }
+.stale-1h  { opacity: 0.60; }
+.stale-1d  { opacity: 0.40; text-decoration: line-through; }
+
+/* Heartbeat health ──────────────────────────────────────────────── */
+.heartbeat--fresh { color: #00d68f; }
+.heartbeat--warm  { color: #ffaa00; }
+.heartbeat--stale { color: #ff3d71; }
+
+/* Confidence tiers (e.g., model probability) ────────────────────── */
+.confidence--high    { color: #00d68f; font-weight: 600; }
+.confidence--medium  { color: #d0d0d8; }
+.confidence--low     { color: #707080; }

@@ -1,0 +1,87 @@
+/* Empty + error states — graceful placeholders for widgets without data.
+ *
+ * Replaces ad-hoc "No data" and "Error loading X" strings with consistent
+ * styled containers including optional next-update hints + retry button.
+ */
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px 12px;
+  color: var(--muted);
+  font-size: 11.5px;
+  text-align: center;
+  font-family: var(--font-mono);
+}
+.empty-state .icon {
+  font-size: 18px;
+  opacity: 0.6;
+  line-height: 1;
+}
+.empty-state .title {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.empty-state .hint {
+  font-size: 10.5px;
+  color: var(--muted);
+  opacity: 0.85;
+}
+
+.error-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 16px 12px;
+  border: 1px solid var(--red, #ff3d71);
+  background: rgba(255, 61, 113, 0.05);
+  color: var(--red, #ff3d71);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  border-radius: 2px;
+}
+.error-state .title {
+  color: var(--red, #ff3d71);
+  font-weight: 600;
+  font-size: 12px;
+}
+.error-state .detail {
+  color: var(--muted);
+  font-size: 10.5px;
+  max-width: 360px;
+  word-break: break-word;
+}
+.error-state .btn-retry {
+  margin-top: 4px;
+  background: transparent;
+  border: 1px solid var(--red, #ff3d71);
+  color: var(--red, #ff3d71);
+  padding: 3px 10px;
+  font-size: 11px;
+  cursor: pointer;
+  border-radius: 2px;
+  font-family: inherit;
+}
+.error-state .btn-retry:hover {
+  background: rgba(255, 61, 113, 0.10);
+}
+
+/* Compact inline variant — when a full block is overkill. */
+.empty-inline {
+  color: var(--muted);
+  font-size: 11px;
+  font-style: italic;
+  padding: 6px;
+}
+.error-inline {
+  color: var(--red, #ff3d71);
+  font-size: 11px;
+  padding: 6px;
+  font-family: var(--font-mono);
+}
