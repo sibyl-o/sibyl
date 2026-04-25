@@ -91,3 +91,6 @@ tools/*/uv.lock
 
 # OpenClaw workspace state (created on NucBox when ~/.openclaw points workspace at this repo)
 .openclaw/
+
+# Subagent worktrees (transient, recreated per agent dispatch)
+.claude/worktrees/
