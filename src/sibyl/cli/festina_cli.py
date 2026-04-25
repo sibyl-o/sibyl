@@ -1501,13 +1501,32 @@ def _try_construct_event_bus() -> object | None:
 
 
 @festina_app.command()
-def gate() -> None:
+def gate(
+    via_chat: bool = typer.Option(
+        False,
+        "--via-chat",
+        help=(
+            "Drive the gate over Telegram via OpenClaw chat-actions instead of the "
+            "terminal prompt. Drops one GATE chat-action per ticker, blocks until "
+            "all are resolved or the 2h timeout fires. Default is terminal mode."
+        ),
+    ),
+    timeout_seconds: int = typer.Option(
+        7200,
+        "--timeout",
+        help="Chat-mode timeout (default 2h = 7200s). Unconsumed actions default to engine verdict.",
+    ),
+) -> None:
     """Interactive HOLD/WATCH/TRIM/EXIT review of the latest Festina run.
 
     For each recommended ticker, asks the operator to accept the engine's
     verdict or override it. Overrides are persisted to
     festina_runs.operator_override so execution-alpha analysis knows
     what the operator diverged from.
+
+    Two modes:
+      • terminal (default) — typer.prompt for each ticker, blocks on stdin
+      • --via-chat — drops chat-actions and waits for Telegram resolutions
     """
     try:
         from sibyl.trading.festina.gate import prompt_overrides
@@ -1546,18 +1565,37 @@ def gate() -> None:
         )
         raise typer.Exit(code=1)
 
-    console.print(
-        f"[bold]Festina gate[/] — run_id={run_id}  run_at={run['run_at']}\n"
-        f"Reviewing {len(positions)} positions. Empty response = accept engine."
-    )
+    if via_chat:
+        from sibyl.trading.festina.gate_chat import (
+            build_overrides,
+            collect_resolved,
+            request_gate_actions,
+        )
 
-    # typer.prompt rejects empty input by default; wrap to allow "" as
-    # "accept engine verdict" — that's the documented gate semantic.
-    def _prompt_allow_empty(text: str) -> str:
-        result: str = typer.prompt(text, default="", show_default=False)
-        return result
+        console.print(
+            f"[bold]Festina gate (chat mode)[/] — run_id={run_id} run_at={run['run_at']}\n"
+            f"Queuing {len(positions)} GATE actions; timeout {timeout_seconds}s "
+            f"(unresolved → engine verdict)."
+        )
+        action_ids = request_gate_actions(
+            positions, run_id=run_id, expires_in_seconds=timeout_seconds
+        )
+        console.print(f"[dim]Waiting for Telegram resolutions on {len(action_ids)} ticker(s)…[/]")
+        resolved = collect_resolved(action_ids, timeout_seconds=timeout_seconds)
+        overrides = build_overrides(positions, resolved)
+    else:
+        console.print(
+            f"[bold]Festina gate[/] — run_id={run_id}  run_at={run['run_at']}\n"
+            f"Reviewing {len(positions)} positions. Empty response = accept engine."
+        )
 
-    overrides = prompt_overrides(positions, prompt_fn=_prompt_allow_empty)
+        # typer.prompt rejects empty input by default; wrap to allow "" as
+        # "accept engine verdict" — that's the documented gate semantic.
+        def _prompt_allow_empty(text: str) -> str:
+            result: str = typer.prompt(text, default="", show_default=False)
+            return result
+
+        overrides = prompt_overrides(positions, prompt_fn=_prompt_allow_empty)
 
     if not overrides:
         console.print("[green]No overrides — engine verdict accepted in full.[/]")
