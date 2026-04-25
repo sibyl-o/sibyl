@@ -1,0 +1,83 @@
+/* Density refinements — tighter, denser, more terminal-like.
+ *
+ * Goals:
+ *  - Tabular numerals everywhere (column alignment without grid wobble)
+ *  - Tighter table padding (2px 6px)
+ *  - Sparkline alignment helpers
+ *  - Header weight hierarchy
+ *  - Consistent dark-theme focus rings
+ *  - Optional gridlines toggle
+ */
+
+/* Tabular numerals — tight column alignment for numeric data. */
+.numeric,
+.stat-value,
+.stat-num,
+td.amount,
+td.num,
+table.dense td.num,
+table.dense td.amount,
+.tabular {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "calt" 0;
+}
+
+/* Tighten table padding when density mode is requested. */
+table.dense.tight thead th,
+table.dense.tight tbody td,
+table.tight thead th,
+table.tight tbody td {
+  padding: 2px 6px;
+}
+
+/* Sparkline alignment — inline with numeric cells. */
+.sparkline {
+  width: 60px;
+  height: 16px;
+  vertical-align: middle;
+  display: inline-block;
+}
+.sparkline--wide  { width: 96px; }
+.sparkline--tall  { height: 24px; }
+
+/* Header weight hierarchy ───────────────────────────────────────── */
+.h-1 { font-size: 13px; font-weight: 600; letter-spacing: 0.02em; color: var(--text); }
+.h-2 { font-size: 12px; font-weight: 600; letter-spacing: 0.03em; color: var(--text); }
+.h-3 { font-size: 11px; font-weight: 400; letter-spacing: 0.04em; color: var(--text); opacity: 0.85; }
+.h-section {
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+/* Replace browser default focus ring with subtle accent on dark theme. */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 1px solid var(--accent-blue, var(--blue, #3b82f6));
+  outline-offset: 1px;
+}
+
+/* Subtle row borders for tables — almost imperceptible but help scan. */
+table.dense tbody tr {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+/* Optional gridlines toggle — for very dense tables. */
+.table--gridlines td,
+table.dense.table--gridlines td {
+  border-right: 1px solid rgba(255, 255, 255, 0.04);
+}
+.table--gridlines td:last-child,
+table.dense.table--gridlines td:last-child {
+  border-right: none;
+}
+
+/* Tight stat strip — for high-density top rows. */
+.stat-strip.tight { gap: 4px; }
+.stat-strip.tight .stat-card { padding: 3px 6px; }

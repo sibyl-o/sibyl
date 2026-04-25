@@ -51,6 +51,9 @@
     </div>
   </div>
 
+  <!-- Dev-mode banner — visible only when body.dev-mode is set (toggled by `?`). -->
+  <div class="dev-mode-banner">DEV MODE — latency badges visible</div>
+
   <!-- App scripts. Plain ES modules from CDN; no bundler. -->
   <script src="/static/js/widgets/stat-card.js"></script>
   <script src="/static/js/widgets/table.js"></script>
@@ -59,6 +62,8 @@
   <script src="/static/js/widgets/action-panel.js"></script>
   <script src="/static/js/widgets/llm-chat.js"></script>
   <script src="/static/js/widgets/graph.js"></script>
+  <script src="/static/js/decay_flash.js" defer></script>
+  <script src="/static/js/conditional_formatting.js" defer></script>
   <script src="/static/js/portal.js"></script>
 </body>
 </html>
