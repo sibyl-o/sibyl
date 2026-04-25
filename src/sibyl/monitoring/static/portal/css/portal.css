@@ -8,26 +8,24 @@
  *  - color semantics: green = positive/healthy, red = negative/halted,
  *    amber = warning, blue = info/links
  */
+/* Phase F-UX-B layer — workspaces + multi-monitor pop-out. */
 @import "components/workspaces.css";
 @import "components/popout.css";
 
-<<<<<<< HEAD
-/* Phase F-UX-C polish layer — must come before the rest so .pnl-*, etc.
- * can be re-overridden by component-specific selectors when needed. */
+/* Phase F-UX-C polish layer — visual primitives. Loaded first so
+ * component-level selectors can override when needed. */
 @import "components/decay_flash.css";
 @import "components/conditional_formatting.css";
 @import "components/density.css";
 @import "components/empty_states.css";
 @import "components/latency_overlay.css";
 
-||||||| 71844fcc
-=======
+/* Phase F-UX-A interaction layer — palette, recap, hover, audio. */
 @import "components/command_palette.css";
 @import "components/recap_bar.css";
 @import "components/hover_cards.css";
 @import "components/audio_cues.css";
 
->>>>>>> origin/worktree-agent-ab328336ec8c5c35e
 :root {
   --bg: #0a0a0e;
   --panel: #14141a;
