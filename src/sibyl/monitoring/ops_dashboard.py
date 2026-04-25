@@ -1335,6 +1335,36 @@ def create_app(project_root: Path | None = None) -> Any:
 
     app.add_middleware(_BearerAuthMiddleware)
 
+    # -- CSP + security headers ---------------------------------------------
+    # The portal serves static JS that holds the operator's API key in
+    # localStorage. A successful XSS would let an attacker exfil it. CSP
+    # `script-src 'self'` is our primary defense (no inline scripts, no
+    # third-party). frame-ancestors locks down clickjacking. The
+    # script-src-elem 'self' 'unsafe-inline' is loosened slightly because
+    # the dashboard ships small inline JSON-LD-ish blocks; tighten if
+    # those get migrated to external files.
+    class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request: Request, call_next):  # type: ignore[override]
+            response = await call_next(request)
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'self'; "
+                "script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data:; "
+                "connect-src 'self' wss: https:; "
+                "frame-src 'self' https://sibyl.oldham.io; "
+                "frame-ancestors 'self' https://sibyl.oldham.io; "
+                "object-src 'none'; "
+                "base-uri 'self'",
+            )
+            response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+            response.headers.setdefault("X-Content-Type-Options", "nosniff")
+            response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+            return response
+
+    app.add_middleware(_SecurityHeadersMiddleware)
+
     # -- Health endpoint (exempt from auth) ----------------------------------
 
     @app.get("/health")

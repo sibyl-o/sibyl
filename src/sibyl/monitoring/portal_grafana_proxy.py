@@ -55,8 +55,10 @@ from collections.abc import AsyncIterator
 from typing import Any, Optional
 
 import httpx
-from fastapi import APIRouter, Request, WebSocket
+from fastapi import APIRouter, Depends, Request, WebSocket
 from fastapi.responses import StreamingResponse
+
+from sibyl.monitoring.auth import Role, require_role
 
 logger = logging.getLogger(__name__)
 
@@ -231,14 +233,31 @@ def GrafanaProxyRouter(  # noqa: N802 - factory returning APIRouter, capitalised
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
         include_in_schema=False,
     )
-    async def proxy_endpoint(request: Request, path: str) -> StreamingResponse:
+    async def proxy_endpoint(
+        request: Request,
+        path: str,
+        _role: Role = require_role(Role.ANALYST),
+    ) -> StreamingResponse:
         return await _proxy(request, path)
 
     # ------------------------------------------------------------------
     # WebSocket — Grafana Live (panel auto-refresh, alerting feed).
+    # Hand-checked X-API-Key — Bearer middleware doesn't run on WS.
     # ------------------------------------------------------------------
     @router.websocket("/{path:path}")
     async def proxy_websocket(websocket: WebSocket, path: str) -> None:
+        from sibyl.monitoring.auth import auth_enabled, resolve_role
+
+        if auth_enabled():
+            api_key = (
+                websocket.headers.get("x-api-key")
+                or websocket.query_params.get("api_key")
+                or ""
+            )
+            role = resolve_role(api_key)
+            if role is None or role < Role.ANALYST:
+                await websocket.close(code=4401)
+                return
         await _proxy_websocket(websocket, path, base)
 
     return router

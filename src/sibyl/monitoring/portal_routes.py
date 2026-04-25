@@ -371,7 +371,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         if not question:
             raise HTTPException(status_code=400, detail="question is required")
         model = body.get("model")
-        max_calls = int(body.get("max_tool_calls") or 3)
+        # Server-side cap on tool-call rounds: prevents an authenticated
+        # ANALYST from tying up the local Ollama with N nested tool calls.
+        # Default 3, max 5.
+        max_calls = max(1, min(int(body.get("max_tool_calls") or 3), 5))
 
         try:
             from sibyl.monitoring.llm_nlq import DEFAULT_MODEL, answer
@@ -714,13 +717,27 @@ def register_ws_routes(app) -> None:  # type: ignore[no-untyped-def]
     async def ws_live(websocket: WebSocket) -> None:  # noqa: F821 — see hoist above
         """Live event stream — fan-out from :class:`LiveEventBus`.
 
-        Auth: the existing ``_BearerAuthMiddleware`` runs on HTTP only;
-        WebSocket frames bypass it. We do a soft check for the API key
-        in the ``X-API-Key`` header / first frame so a bare browser tab
-        can still subscribe when SIBYL_AUTH_DISABLED=1 is set (dev),
-        but production deployments behind Cloudflare Access will gate
-        the upgrade at the edge before the request reaches us.
+        Auth: HTTP middleware does NOT run on WebSocket upgrades, so we
+        hand-check ``X-API-Key`` (or `?api_key=` query param for browser
+        clients that can't set custom headers) against the same RBAC
+        table HTTP routes use. Refused connections close with code 4401
+        BEFORE accept() — unauthenticated callers cannot subscribe to
+        kill-switch / fill / operator-action events. The bus broadcasts
+        every operator override; without this gate a public Cloudflare
+        Tunnel would leak real-time trading decisions.
         """
+        from sibyl.monitoring.auth import Role, auth_enabled, resolve_role
+
+        if auth_enabled():
+            api_key = (
+                websocket.headers.get("x-api-key")
+                or websocket.query_params.get("api_key")
+                or ""
+            )
+            role = resolve_role(api_key)
+            if role is None or role < Role.ANALYST:
+                await websocket.close(code=4401)
+                return
         await websocket.accept()
         bus = get_event_bus()
         sub = await bus.subscribe()
