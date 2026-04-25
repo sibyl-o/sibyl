@@ -74,6 +74,14 @@
       root.innerHTML = `<div class="page-section">Loading ${page}…</div>`;
       try {
         const res = await fetch(`/pages/${page}`, { headers: this.authHeaders() });
+        if (res.status === 401) {
+          // No key set, or key rejected. Render inline paste-form so the
+          // operator can authenticate without bouncing through Settings
+          // (which is itself behind auth — chicken-and-egg).
+          root.innerHTML = this.authPromptHTML();
+          this.bindAuthPrompt();
+          return;
+        }
         if (!res.ok) {
           root.innerHTML = `<div class="page-error">Failed to load page: HTTP ${res.status}</div>`;
           return;
@@ -149,11 +157,75 @@
       return await res.json();
     },
 
+    /* ─────── Auth prompt — shown when /pages/<x> returns 401 ─────── */
+    authPromptHTML() {
+      return `
+        <div class="page-section" style="max-width: 520px; margin: 64px auto; padding: 24px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel);">
+          <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">Sibyl Ops Portal — authenticate</div>
+          <div style="font-size: 11px; color: var(--muted); margin-bottom: 16px;">
+            Paste your dashboard API key. The key is stored locally in your browser
+            (<code>localStorage["sibyl-api-key"]</code>) and sent on every request.
+            Get yours from <code>/etc/sibyl/env</code> on GMK
+            (<code>SIBYL_DASHBOARD_ADMIN_KEY</code> or <code>_ANALYST_KEY</code>).
+          </div>
+          <input id="auth-prompt-input" type="password" autocomplete="off"
+                 placeholder="Bearer token (64 hex chars)"
+                 style="width: 100%; padding: 8px; background: var(--bg); color: var(--text); border: 1px solid var(--border); font-family: 'SF Mono', monospace; font-size: 11px; margin-bottom: 12px;" />
+          <button id="auth-prompt-submit" style="background: var(--blue); color: white; border: 0; padding: 8px 16px; cursor: pointer; font-size: 12px; font-weight: 600;">
+            Authenticate
+          </button>
+          <div id="auth-prompt-error" style="color: var(--red); font-size: 11px; margin-top: 12px; display: none;"></div>
+        </div>
+      `;
+    },
+
+    bindAuthPrompt() {
+      const input = document.getElementById("auth-prompt-input");
+      const btn = document.getElementById("auth-prompt-submit");
+      const err = document.getElementById("auth-prompt-error");
+      if (!input || !btn) return;
+      input.focus();
+      const submit = async () => {
+        const key = (input.value || "").trim();
+        if (!key) {
+          err.textContent = "key required";
+          err.style.display = "block";
+          return;
+        }
+        // Probe the key by hitting an endpoint that requires auth
+        try {
+          const probe = await fetch("/api/status", {
+            headers: { "X-API-Key": key, "Authorization": `Bearer ${key}` },
+          });
+          if (!probe.ok) {
+            err.textContent = `key rejected: HTTP ${probe.status}`;
+            err.style.display = "block";
+            return;
+          }
+          localStorage.setItem("sibyl-api-key", key);
+          // reconnect WS with the key + reload current page
+          if (this.state.ws) try { this.state.ws.close(); } catch (_) {}
+          this.connectWs();
+          this.navigate(this.state.page, { replace: true });
+        } catch (e) {
+          err.textContent = `network: ${e}`;
+          err.style.display = "block";
+        }
+      };
+      btn.addEventListener("click", submit);
+      input.addEventListener("keydown", e => { if (e.key === "Enter") submit(); });
+    },
+
     /* ─────── WebSocket /ws/live ─────── */
     connectWs() {
       try {
         const proto = location.protocol === "https:" ? "wss:" : "ws:";
-        const url = `${proto}//${location.host}/ws/live`;
+        // Pass the API key as a query param — browsers can't set custom
+        // headers on WebSocket constructor; the server-side auth gate
+        // (portal_routes.py:ws_live) reads `?api_key=` as fallback.
+        const key = localStorage.getItem("sibyl-api-key") || "";
+        const qs = key ? `?api_key=${encodeURIComponent(key)}` : "";
+        const url = `${proto}//${location.host}/ws/live${qs}`;
         const ws = new WebSocket(url);
         this.state.ws = ws;
 
