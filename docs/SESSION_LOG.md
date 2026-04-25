@@ -769,3 +769,24 @@ Multi-round operator-triggered audit pass closing ~30 architecture/security/ops 
 
 **Stats:** 745 src files, ~236K LOC src, ~234K LOC tests, 12,897 unit tests collected (core trading stack), 57 deploy units (39 svc + 18 timer), 80 registered models (7 prod / 1 shadow_production / 25 experimental / 47 deprecated), CI green
 
+---
+
+## Session 2026-04-25 — OpenClaw on NucBox + box audit + deploy.conf single-source-of-truth
+
+**OpenClaw deployment (gmk operational state, no repo commits)**: Installed Node 24.15.0 via nvm git-clone (auditable, not curl-bash). `npm i -g @anthropic-ai/claude-code openclaw` under sibyl user. Configured `--auth-choice anthropic-cli` so OpenClaw routes to local `claude` CLI (Max plan auth, no API charges); model `claude-cli/claude-opus-4-7` (1M ctx). Telegram bot `@sibyl_gmk_bot` polling, `allowFrom=[5528870359]`, `dmPolicy=pairing`, `groupPolicy=allowlist`. Workspace = `/home/sibyl/sibyl` (full repo + auto-loads CLAUDE.md). Systemd user unit + drop-in `ipv4-only.conf` (NucBox IPv6 → api.telegram.org times out otherwise). Trust chain: Telegram → bot → shell as sibyl → NOPASSWD sudo → root.
+
+**NucBox audit + immediate fixes (host state)**: `chmod 600` on `/home/sibyl/sibyl/.env` (was 644 — exchange API keys exposed); `chmod 640 root:sibyl` on 6 `/etc/sibyl/*.toml`/conf files; `chmod 600` on gh-runner credentials; `systemctl --user reset-failed` on 3 stuck units; manually triggered `sibyl-ingest-nhl` (1426 games + 1907 players ingested). Final state: 0 failed user units, 0 open Dependabot alerts.
+
+**Deploy.conf consolidation (commits)**: NHL ingest crashed at 07:06 today on missing psycopg2 — third drift incident in 2 weeks. Closed the loop:
+- **`f1f52fa4`** (parallel session) — `prod` extra in pyproject.toml now bundles all 15 runtime extras Sibyl source imports
+- **`6539c67b`** — `scripts/check-deploy-extras.sh` drift detector + `.gitignore` add `.openclaw/`
+- **`1c0a0c3f`** — added `ops` extra to prod (slack_bolt imported by `monitoring/slack_app.py`); 16 total
+- **`72f2e4b4`** — `uv lock` refresh so `--frozen` actually installs the new ops deps
+- NucBox: rewrote `/etc/sibyl/deploy.conf` to `EXTRAS=(--extra prod)`. Drift check passes; all 16 marker imports verified.
+
+**Open issues for next session**: sudo NOPASSWD policy combined with OpenClaw chat-to-shell is single-credential (Telegram 2FA recommended); `sibyl-paper-equities` was SIGKILL'd 4/24, status reset but not restarted; `sibyl-paper-weather` has zero journal entries; `sibyl-mlflow` healthcheck cosmetic.
+
+**Key commits:** 08aae642, f1f52fa4, 6539c67b, 1c0a0c3f, 72f2e4b4
+
+**Stats:** 804 src files, ~254K LOC src, ~255K LOC tests, 17,224 unit + 310 integration tests collected (17,534 total), 148 deploy units (91 svc + 57 timer), 80 registered models (7 prod / 1 shadow_production / 25 experimental / 47 deprecated), 0 open Dependabot alerts, CI green
+

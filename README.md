@@ -531,7 +531,7 @@ configs/
 
 ### Deployment
 
-27 systemd units (20 services + 7 timers) manage ingestion, monitoring, paper trading, and live trading.
+148 systemd units (91 services + 57 timers) manage ingestion, monitoring, paper trading, and live trading.
 
 ```
 deploy/systemd/

@@ -1,63 +1,63 @@
-# Session Handoff — 2026-04-23 (Rounds 9-11 + GMK soak audit)
+# Session Handoff — 2026-04-25 (OpenClaw deploy + GMK audit + deploy.conf consolidation)
 
 ## Context
 
-Picked up after 4 days of GMK soak since 2026-04-19 session (11 rounds of audit-driven cleanup). Session continued the approved 3-round plan (Round 9: active bugs + ops fixes, Round 10: observability gaps, Round 11: model lifecycle) + did a full audit of GMK state after user flagged "Alpaca paper trading is losing money".
+Picked up after 4/23 rounds-9-11 audit + GMK soak. Session was operator-driven: deploy OpenClaw on NucBox alongside Sibyl, comprehensive box audit, then close the deploy.conf footgun that crashed `sibyl-ingest-nhl` at 07:06 today. Three commits on origin/main, plus extensive non-tracked operational state on NucBox.
 
-## What shipped (5 commits on main, HEAD=f9536c60)
+## What shipped
 
-### Round 9 — active bugs + 1-line ops fixes
-- **`23f4621f`** halt.json auto-clear via `clear_shutdown_halt.sh` ExecStartPre + Festina After= chain + 2 test fixes (HAR params, Polymarket OrderedDict) + bonus EquityDataStore kwarg fix (discovered during GMK audit — broke Tuesday's autofit-backfill silently)
-- **`ab9346f2`** Round 9 fix-up: halt auto-clear moved from inline ExecStartPre to helper script (systemd quote escaping was broken). Verified live on GMK.
+### OpenClaw on NucBox (operational state on gmk only — no repo commits)
+- Installed Node 24.15.0 via nvm (git-clone path not curl-bash; auditable)
+- `npm i -g @anthropic-ai/claude-code openclaw` under sibyl user
+- Configured Claude CLI provider (`--auth-choice anthropic-cli`, model `claude-cli/claude-opus-4-7`, 1M ctx, Max plan auth — no API charges)
+- Telegram bot `@sibyl_gmk_bot` polling, `allowFrom=[5528870359]`, `dmPolicy=pairing`, `groupPolicy=allowlist`
+- Workspace = `/home/sibyl/sibyl` (full repo access, auto-loads CLAUDE.md)
+- systemd user unit `openclaw-gateway.service` + drop-in `ipv4-only.conf` (NucBox IPv6 → api.telegram.org times out otherwise; 15s startup penalty)
+- **Critical gotcha**: when changing `agents.defaults.workspace`, must clear `~/.openclaw/agents/<agent>/sessions/sessions.json` — claude `--resume <id>` fails silently when session metadata cwd differs from current workspace
 
-### Round 10 — operator/observability gaps
-- **`507c2a8f`** Festina `--skip-gate` audit log — new `AuditTrail.log_operator_override()` event type; `--skip-gate` now REQUIRES `--skip-gate-reason "<text>"` or refuses with exit 1
-- **`ccd44d28`** Alpaca fill reconciler: `scripts/alpaca_fill_reconciler.py` + 10-min systemd timer. First run on GMK reconciled 9 orders (7 filled, 2 expired) that had been `placed` for 4 days. NHL futures predict path verified end-to-end via direct probe: cup 26.66% / conference 40.88% / known model_type.
+### NucBox audit + immediate fixes (host state only)
+- `chmod 600` on `/home/sibyl/sibyl/.env` (was 644 — exchange API keys exposed to any local process)
+- `chmod 640 root:sibyl` on 6 files in `/etc/sibyl/` that were 644 (paper_equities, paper_mlb, paper_nhl, paper_weather, paper_copy_trader, deploy.conf)
+- `chmod 600` on gh-runner `.credentials` + `.env` (were 664)
+- `systemctl --user reset-failed` on 3 stuck units (festina-backfill, paper-equities, paper-weather)
+- Triggered `sibyl-ingest-nhl` manually (1426 games + 1907 players ingested) after psycopg2 was reinstalled
 
-### Round 11 — model lifecycle + history retention
-- **`f9536c60`** equities_v8c → `shadow_production` status flag (4-week soak vs v7); deprecated v8 + v8a as clear losers; NHL standings ingest now narrow-deletes (season, as_of_date) instead of wiping full-season history — enables standings-trajectory backtests.
+### deploy.conf consolidation (commits)
+- **`f1f52fa4`** (parallel session, earlier today) — `prod = ["sibyl[claude,nfl,mlb,fomc-nlp,dashboard,crypto-ml,deep,ibkr,public,db,duckdb,rl,serving,rag,prefect]"]` in pyproject.toml; deploy.conf.example → `EXTRAS=(--extra prod)`
+- **`6539c67b deploy: consolidate prod extra`** — `scripts/check-deploy-extras.sh` drift detector. Also `.gitignore` adds `.openclaw/`.
+- **`1c0a0c3f deploy: add ops extra to prod`** — slack_bolt imported by `monitoring/slack_app.py`; ops extra added to prod (16 total)
+- **`72f2e4b4 uv.lock: refresh prod extras list`** — regenerate lockfile so `uv sync --frozen --extra prod` actually installs ops deps
+- **NucBox**: rewrote `/etc/sibyl/deploy.conf` to `EXTRAS=(--extra prod)`. Sync installed prometheus-api-client, slack-bolt, slack-sdk. All 16 marker imports verified.
 
-## Current Alpaca paper state (2026-04-23)
+## Why deploy consolidation matters
 
-**Equity: $98,343 (−$1,657 from $100k)**
+The NHL ingest crash on 2026-04-25 07:06 (psycopg2 missing) was the third drift incident in two weeks. Pattern: deploy.conf and pyproject.toml's prod extra disagreed → uv sync stripped required packages on every redeploy. Now: one place to edit (`prod` in pyproject.toml), one automated guard (`scripts/check-deploy-extras.sh`).
 
-Loss composition — entirely from 3 short-put CSPs:
-- AXON 260529 P350: −$880 (−61.5% UPL)
-- VRSK 260515 P165: −$475 (−60.5%)
-- ZTS 260515 P115: −$265 (−112.8% — premium doubled)
+## Current state (2026-04-25 09:30)
 
-Equity longs (BAX, DRI, FOXA, SYK, TJX, CPRT, VRSK): ~flat, small losses.
+- 0 failed user systemd units on NucBox
+- 0 open Dependabot alerts (verified via `gh api .../dependabot/alerts`)
+- 16 runtime extras in prod, every one imported by ≥1 file under `src/sibyl/`
+- All exchange keys at restrictive perms (600/640)
+- OpenClaw chat-to-shell pipeline working end-to-end via Telegram
 
-**Not a bug; expected IV-expansion behavior on short puts when underlyings drop.**
+## Open issues for next session
 
-## GMK state summary
-
-**12 services active**: dashboard, dx-paper, edge-scanner, options-{chain,data,proxy}, paper-{copy-trader,crypto,economics,equities,nhl} + cloudflared.
-
-**13+ timers** incl. fill-reconciler (new), festina-run (After= chain now), ingest-nhl (daily), ingest-equities (daily 6:00).
-
-**Failed services**: sibyl-paper-weather (shutdown hang — disabled per focus list; not a priority) and sibyl-festina-backfill (fixed in Round 9 via EquityDataStore kwarg patch; next Tuesday run should recover).
-
-## Outstanding carry-over (small)
-
-1. NHL standings stale-warning fires indefinitely post-regular-season since NHL API stops updating after Apr 15 playoffs start. Make the warning season-aware.
-2. dx-paper keeps failing cycles with "insufficient options buying power" — it wants to write MORE CSPs despite 3 losers outstanding. Needs a max-active-CSPs gate or position-aware sizing.
-3. `data/paper_equities_state.json` shows PnL=$+88,585 — clearly a state-file math bug (realized + unrealized cents accumulation with unit mismatch). Worth investigating.
-4. NHL Division contract pattern requires 2-4 char division codes (ATL/MET/CEN/PAC); single-char standings codes (A/M/C/P) won't match. May need parser broadening if Kalshi ever emits short codes.
-
-## Key files changed this session
-
-- `deploy/systemd/sibyl-dx-paper.service` — ExecStartPre hook
-- `deploy/systemd/sibyl-festina-run.service` — After= chain
-- `deploy/systemd/sibyl-fill-reconciler.{service,timer}` — NEW
-- `scripts/clear_shutdown_halt.sh` — NEW
-- `scripts/alpaca_fill_reconciler.py` — NEW
-- `src/sibyl/cli/festina_cli.py` — skip_gate_reason required
-- `src/sibyl/cli/equities_cli.py`, `src/sibyl/cli/festina_cli.py` — EquityDataStore kwarg fix
-- `src/sibyl/monitoring/audit_trail.py` — OPERATOR_OVERRIDE event
-- `src/sibyl/domains/nhl/data/ingestion.py` — narrower standings delete
-- `models/registry.json` — v8c shadow_production; v8, v8a deprecated
+1. **Sudo `(ALL) NOPASSWD: ALL` for sibyl** — combined with OpenClaw + Telegram, a single Telegram credential = root on prod. Telegram 2FA strongly recommended; consider tightening sudo to a NOPASSWD allowlist for `systemctl`/`apt update`/etc only.
+2. **`sibyl-paper-equities` was SIGKILL'd 2026-04-24 10:24** after stop-timeout — service status reset but not auto-started. User should `systemctl --user start sibyl-paper-equities` if intended to run.
+3. **`sibyl-paper-weather` has zero journal entries** — never ran or no logs; investigate.
+4. **`sibyl-mlflow` Docker container reports unhealthy** but gunicorn is up and serving. Cosmetic healthcheck mismatch.
 
 ## Tests
 
-12,897 unit tests pass across domains/risk/trading/cli/monitoring/execution. No new failures from this session; the 2 pre-existing HAR + Polymarket failures are now fixed.
+17,224 unit tests + 310 integration tests collected (17,534 total). Crypto suite has 2 pre-existing xdist-worker flakes (`test_har_model::test_params_are_positive`, `test_polymarket_wallet_monitor::test_seen_trade_ids_dedup`) — both pass in isolation, fail under parallel execution; not introduced this session.
+
+## Key files changed this session
+
+- `pyproject.toml` — prod extra now bundles 16 extras (added `ops`)
+- `deploy/deploy.conf.example` — one-liner template
+- `scripts/check-deploy-extras.sh` — NEW, drift detector
+- `.gitignore` — added `.openclaw/`
+- `uv.lock` — refreshed prod resolution
+- (NucBox) `/etc/sibyl/deploy.conf` — rewrite
+- (NucBox) `~/.openclaw/openclaw.json` + `~/.config/systemd/user/openclaw-gateway.service*`
