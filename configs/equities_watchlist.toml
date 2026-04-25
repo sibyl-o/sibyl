@@ -1,0 +1,65 @@
+# Equities Watchlist for the LLM batch jobs (earnings transcripts,
+# overnight feature extraction). Synced ~loosely with the top-50
+# S&P 500 weights — mega-cap, liquid names where transcripts and
+# news coverage are reliable.
+#
+# Used by:
+#   scripts/earnings_transcript_features.py
+#
+# If this file is missing, the script falls back to a hard-coded
+# top-50 list compiled into the script itself.
+
+since_days = 14
+
+tickers = [
+  "AAPL",
+  "MSFT",
+  "NVDA",
+  "GOOGL",
+  "GOOG",
+  "AMZN",
+  "META",
+  "AVGO",
+  "TSLA",
+  "BRK-B",
+  "LLY",
+  "JPM",
+  "V",
+  "UNH",
+  "XOM",
+  "MA",
+  "JNJ",
+  "PG",
+  "HD",
+  "COST",
+  "MRK",
+  "ABBV",
+  "ORCL",
+  "CVX",
+  "BAC",
+  "KO",
+  "WMT",
+  "ADBE",
+  "CRM",
+  "NFLX",
+  "AMD",
+  "PEP",
+  "TMO",
+  "LIN",
+  "ACN",
+  "MCD",
+  "CSCO",
+  "ABT",
+  "WFC",
+  "DHR",
+  "INTU",
+  "DIS",
+  "TXN",
+  "QCOM",
+  "IBM",
+  "CMCSA",
+  "VZ",
+  "GE",
+  "AMGN",
+  "PFE",
+]
