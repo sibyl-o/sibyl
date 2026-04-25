@@ -50,10 +50,11 @@ def html_to_text(html: str | bytes) -> str:
     regex so tests and offline environments still work.
     """
     if isinstance(html, bytes):
+        raw = html
         try:
-            html = html.decode("utf-8", errors="replace")
+            html = raw.decode("utf-8", errors="replace")
         except Exception:  # noqa: BLE001
-            html = html.decode("latin-1", errors="replace")
+            html = raw.decode("latin-1", errors="replace")
 
     try:
         from bs4 import BeautifulSoup  # type: ignore[import-untyped]

@@ -1514,7 +1514,9 @@ def gate(
     timeout_seconds: int = typer.Option(
         7200,
         "--timeout",
-        help="Chat-mode timeout (default 2h = 7200s). Unconsumed actions default to engine verdict.",
+        help=(
+            "Chat-mode timeout (default 2h = 7200s). Unconsumed actions default to engine verdict."
+        ),
     ),
 ) -> None:
     """Interactive HOLD/WATCH/TRIM/EXIT review of the latest Festina run.

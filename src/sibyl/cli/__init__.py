@@ -1507,6 +1507,38 @@ def intake_photo_cmd(
     print(_json.dumps(outcome, indent=2))
 
 
+@research_app.command("scrape")
+def research_scrape(
+    source: str = typer.Argument(help="Registered scraper name (e.g. sec_8k_recent)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Skip the actual fetch"),
+    output_dir: str | None = typer.Option(
+        None, "--output-dir", help="Override default output dir"
+    ),
+) -> None:
+    """Run a registered Playwright scraper via OpenClaw browser plugin."""
+    import json as _json
+
+    from sibyl.research.browser_scrapers import scrape_source
+
+    try:
+        result = scrape_source(source, dry_run=dry_run, output_dir=output_dir)
+    except KeyError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(2)
+    print(
+        _json.dumps(
+            {
+                "source": result.source,
+                "status": result.status,
+                "n_items": result.n_items,
+                "output_path": result.output_path,
+                "error": result.error,
+            },
+            indent=2,
+        )
+    )
+
+
 @research_app.command("promote")
 def research_promote(
     model_id: str = typer.Argument(help="Challenger model_id (must be in tournament)"),
@@ -1712,7 +1744,10 @@ def risk_halt(
 # Status sub-app (read-only chat-friendly summaries)
 # ---------------------------------------------------------------------------
 status_app = typer.Typer(
-    help="Read-only Markdown status summaries (Telegram-friendly): equity, festina, risk, research, models, routines."
+    help=(
+        "Read-only Markdown status summaries (Telegram-friendly): "
+        "equity, festina, risk, research, models, routines."
+    )
 )
 app.add_typer(status_app, name="status")
 

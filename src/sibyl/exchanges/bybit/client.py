@@ -205,7 +205,7 @@ class BybitClient:
         last_exc: Exception | None = None
         for attempt in range(self._max_retries):
             try:
-                r = await method(*args, **kwargs)
+                r: httpx.Response = await method(*args, **kwargs)
                 if r.status_code == 429:
                     # Rate-limited — back off exponentially.
                     await asyncio.sleep(2**attempt)

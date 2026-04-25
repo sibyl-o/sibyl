@@ -216,6 +216,10 @@ def _score_uw_impl(
         # Lazy-import the fetchers so --stub mode works without the UW
         # SDK installed.
         try:
+            # Each branch wires a different (fetcher_cls, compute_fn) pair;
+            # compute_fn signatures vary across sources, so annotate as the
+            # widest callable shape that satisfies the call site below.
+            compute_fn: Callable[..., dict[str, float]]
             if source == "insider":
                 from sibyl.domains.equities.data.uw_insider_fetcher import UWInsiderFetcher
 

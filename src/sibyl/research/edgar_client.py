@@ -251,7 +251,8 @@ class EdgarClient:
             logger.warning("submissions for CIK %s returned %d", cik_padded, resp.status_code)
             return {}
         try:
-            return resp.json()
+            body: dict[str, Any] = resp.json()
+            return body
         except Exception:  # noqa: BLE001
             return {}
 

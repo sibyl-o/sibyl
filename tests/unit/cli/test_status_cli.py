@@ -10,8 +10,8 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
-from sibyl.cli import app
 from sibyl.chat_ops.actions import ChatAction
+from sibyl.cli import app
 
 
 @pytest.fixture
@@ -29,7 +29,9 @@ def _mock_registry(tmp_path: Path, registry: dict) -> None:
 
 
 class TestStatusEquity:
-    def test_no_data(self, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def test_no_data(
+        self, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
         monkeypatch.chdir(tmp_path)
         result = runner.invoke(app, ["status", "equity"])
         assert result.exit_code == 0
@@ -113,7 +115,9 @@ class TestStatusRisk:
 
 
 class TestStatusModels:
-    def test_basic(self, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def test_basic(
+        self, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
         monkeypatch.chdir(tmp_path)
         _mock_registry(
             tmp_path,

@@ -447,9 +447,7 @@ def _run_walk_forward(
     backtester. When None, we import + call ``WalkForwardLiveBacktester``.
     """
     if config_runner is not None:
-        runner_result: dict[str, float] = config_runner(
-            domain, model_dir, backtest_window_days
-        )
+        runner_result: dict[str, float] = config_runner(domain, model_dir, backtest_window_days)
         return runner_result
 
     from sibyl.backtesting.walk_forward_live import (

@@ -5,8 +5,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
-import pytest
-
 from sibyl.chat_ops.actions import ChatAction
 from sibyl.trading.festina.gate_chat import (
     build_overrides,

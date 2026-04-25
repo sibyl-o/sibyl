@@ -66,7 +66,8 @@ def _format_prompt(template: str, item: Any) -> str:
       - Callable template: ``template(item)``
     """
     if callable(template):
-        return template(item)
+        result: str = template(item)
+        return result
     if isinstance(item, Mapping):
         try:
             return template.format(**item)

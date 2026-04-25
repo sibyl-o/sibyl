@@ -295,7 +295,7 @@ def post_to_slack(rec: TradeRecommendation, webhook_url: str | None = None) -> b
             headers={"Content-Type": "application/json"},
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
-            ok = resp.status == 200
+            ok: bool = resp.status == 200
         if not ok:
             logger.warning("slack post %s returned %s", rec.request_id, resp.status)
         return ok

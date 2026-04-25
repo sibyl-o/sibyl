@@ -44,7 +44,7 @@ import re
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -508,7 +508,10 @@ def resolve_recommendation(rec_id: str, decision: str, *, actor: str) -> dict[st
         return {"ok": False, "error": f"unknown decision: {decision}"}
 
     queue = RecommendationQueue()
-    new_status = "approved" if decision == "approve" else "rejected"
+    # Literal narrowing: pick a typed pair so RecStatus matches at the call.
+    new_status: Literal["approved", "rejected"] = (
+        "approved" if decision == "approve" else "rejected"
+    )
     rec = queue.mark(
         rec_id,
         new_status,

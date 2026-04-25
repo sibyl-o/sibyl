@@ -287,7 +287,10 @@ def copy_run_impl(
         from sibyl.trading.signal import Signal
 
         risk_cfg = load_config(None).risk  # walks the standard cascade
-        risk_manager = RiskManager(config=risk_cfg)
+        # config: RiskConfig is duck-compatible with RiskManagerConfig at
+        # runtime; bankroll_cents default applied via TOML cascade. mypy
+        # can't see this — silence the strict-arg-type check here.
+        risk_manager = RiskManager(config=risk_cfg)  # type: ignore[call-arg,arg-type]
 
         def _adapt(d: dict) -> tuple[bool, str]:
             s = Signal(

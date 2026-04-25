@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ class _PriceStore(Protocol):
     full OHLCV isn't needed for excess-return math.
     """
 
-    def load_prices(self, ticker: str) -> object:  # pandas DataFrame at runtime
+    def load_prices(self, ticker: str) -> Any:  # pandas DataFrame at runtime
         ...
 
 

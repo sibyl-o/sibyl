@@ -379,12 +379,12 @@ class LOBCapturer:
                 buf.clear()
             except Exception:
                 logger.exception("Book flush failed for %s → %s", symbol, target)
-        for symbol, buf in list(self._buffers.trade.items()):
-            if not buf:
+        for symbol, trade_buf in list(self._buffers.trade.items()):
+            if not trade_buf:
                 continue
             target = self.config.output_dir / f"{symbol}_{date_str}_trades.parquet"
             try:
-                _atomic_write_table(_trade_events_to_table(buf), target)
-                buf.clear()
+                _atomic_write_table(_trade_events_to_table(trade_buf), target)
+                trade_buf.clear()
             except Exception:
                 logger.exception("Trade flush failed for %s → %s", symbol, target)

@@ -171,9 +171,7 @@ def build_overrides(
     the terminal-prompt gate's semantics.
     """
     overrides: dict[str, str] = {}
-    engine_by_ticker = {
-        p.get("ticker"): (p.get("verdict") or "HOLD").upper() for p in positions
-    }
+    engine_by_ticker = {p.get("ticker"): (p.get("verdict") or "HOLD").upper() for p in positions}
     for ticker, chosen in resolved.items():
         if chosen is None:
             continue

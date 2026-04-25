@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+from typing import Any
 
 import httpx
 
@@ -45,7 +46,8 @@ class FMPExtendedFetcher:
             resp = await self._client.get(path, params=params)
             resp.raise_for_status()
             await asyncio.sleep(self._delay)
-            return resp.json()
+            body: list[Any] | dict[Any, Any] = resp.json()
+            return body
         except Exception as exc:
             logger.debug("FMP %s failed: %s", path, exc)
             await asyncio.sleep(self._delay)

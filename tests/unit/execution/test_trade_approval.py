@@ -61,9 +61,7 @@ class TestConstruction:
 
     def test_explicit_overrides_env(self, monkeypatch) -> None:
         monkeypatch.setenv("SIBYL_TRADE_APPROVAL_THRESHOLD_USD", "10000")
-        gate = TradeApprovalGate(
-            "session-x", chat_actions=MagicMock(), threshold_usd=500.0
-        )
+        gate = TradeApprovalGate("session-x", chat_actions=MagicMock(), threshold_usd=500.0)
         assert gate.threshold_usd == 500.0
 
 
@@ -223,9 +221,7 @@ class TestCumulativeBookkeeping:
         ca.session_cumulative_notional.assert_called_with("s", kind="TRADE")
         ca.request.assert_called_once()  # gate fired
 
-    def test_first_trade_in_session_below_threshold_no_gate(
-        self, fake_clock
-    ) -> None:
+    def test_first_trade_in_session_below_threshold_no_gate(self, fake_clock) -> None:
         """Trades sized 1.5x the threshold individually still hit the gate
         on the first trade — projected cumulative includes this trade."""
         now, sleep = fake_clock

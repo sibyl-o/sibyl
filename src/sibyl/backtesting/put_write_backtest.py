@@ -390,9 +390,11 @@ def simulate(
                 if worst_dd > cfg.max_drawdown_pct:
                     continue
         spot = float(row["close"])
-        sigma = (
-            iv_by_date.get(d)
-            if iv_by_date.get(d) is not None and iv_by_date.get(d) == iv_by_date.get(d)
+        # Coerce IV → float; the dict may carry NaN sentinels and Nones.
+        iv_raw = iv_by_date.get(d)
+        sigma: float = (
+            float(iv_raw)
+            if iv_raw is not None and iv_raw == iv_raw  # NaN check
             else float(vix_level) / 100.0
         )
         expiry = third_friday_next_month(d)

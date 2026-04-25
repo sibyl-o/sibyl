@@ -207,7 +207,8 @@ class NHLPredictionModel(PredictionModel):
             if futures is None:
                 return {"probability": 0.5, "confidence": 0.0}
             try:
-                return futures.predict_full(contract_id, metadata, **context)
+                pred: dict[str, Any] = futures.predict_full(contract_id, metadata, **context)
+                return pred
             except Exception as exc:
                 logger.warning("NHL futures prediction failed: %s", exc)
                 return {"probability": 0.5, "confidence": 0.0}

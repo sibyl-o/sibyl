@@ -201,7 +201,7 @@ class TestFailCommand:
 class TestListCommand:
     def test_list_renders_table(self, runner: CliRunner) -> None:
         with patch("sibyl.research.queue.ResearchQueue") as mock_q:
-            mock_q.return_value.list.return_value = [_stub_ticket(ticket_id=i) for i in (1, 2, 3)]
+            mock_q.return_value.list_tickets.return_value = [_stub_ticket(ticket_id=i) for i in (1, 2, 3)]
             result = runner.invoke(
                 app, ["research", "queue", "list", "--kind", "AUDIT", "--limit", "10"]
             )
@@ -210,14 +210,14 @@ class TestListCommand:
 
     def test_list_empty_message(self, runner: CliRunner) -> None:
         with patch("sibyl.research.queue.ResearchQueue") as mock_q:
-            mock_q.return_value.list.return_value = []
+            mock_q.return_value.list_tickets.return_value = []
             result = runner.invoke(app, ["research", "queue", "list"])
         assert result.exit_code == 0
         assert "no tickets" in result.output
 
     def test_list_json_output(self, runner: CliRunner) -> None:
         with patch("sibyl.research.queue.ResearchQueue") as mock_q:
-            mock_q.return_value.list.return_value = [_stub_ticket()]
+            mock_q.return_value.list_tickets.return_value = [_stub_ticket()]
             result = runner.invoke(app, ["research", "queue", "list", "--json"])
         assert result.exit_code == 0
         # Last lines are JSON array

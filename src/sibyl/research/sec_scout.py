@@ -549,7 +549,8 @@ class SECScout:
         cache_path = self._cache_path_extraction(filing, phash)
         if cache_path.exists():
             try:
-                return json.loads(cache_path.read_text())
+                cached: dict[str, Any] = json.loads(cache_path.read_text())
+                return cached
             except Exception:  # noqa: BLE001
                 pass
 
@@ -709,7 +710,8 @@ def _parse_json_loose(text: str) -> dict[str, Any]:
         if m:
             s = m.group(0)
     try:
-        return json.loads(s)
+        parsed: dict[str, Any] = json.loads(s)
+        return parsed
     except json.JSONDecodeError:
         return {"raw_text": text[:2000]}
 

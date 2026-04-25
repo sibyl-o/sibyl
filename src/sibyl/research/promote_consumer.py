@@ -89,6 +89,4 @@ def _process_promote(action: ChatAction, registry: Any) -> dict[str, Any]:
             "resolved_by": action.resolved_by,
         }
 
-    raise RuntimeError(
-        f"unexpected status {action.status!r} for action {action.action_id}"
-    )
+    raise RuntimeError(f"unexpected status {action.status!r} for action {action.action_id}")

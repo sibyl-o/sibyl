@@ -83,6 +83,9 @@ class HorizonEnsemble:
                 with open(model_path, "rb") as _hdr:
                     _head = _hdr.read(20)
 
+                # `model` may hold either XGBRegressor or lgb.Booster — typed
+                # Any so the conditional reassignment below typechecks.
+                model: Any
                 if _head.startswith(b"{"):
                     import xgboost as xgb
 

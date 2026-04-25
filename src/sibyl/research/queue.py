@@ -233,7 +233,7 @@ class ResearchQueue:
             row = cur.fetchone()
             return Ticket.from_row(row) if row else None
 
-    def list(
+    def list_tickets(
         self,
         *,
         status: str | None = None,

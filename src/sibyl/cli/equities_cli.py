@@ -553,9 +553,13 @@ def score_equities_v7_impl(
     # a model incompatible with batch calls degrades rather than losing
     # the full universe.
     if batch_rows:
+        # EquitiesPredictionModel.predict overloads the ABC's signature to
+        # accept a DataFrame directly (returns np.ndarray); mypy can't see
+        # this overload, so cast to Any for the batch predict path.
+        predict: Any = model.predict
         try:
             stacked = pd.DataFrame(batch_rows, columns=list(feature_names))
-            predictions = model.predict(stacked)
+            predictions = predict(stacked)
             for ticker, raw in zip(batch_tickers, predictions, strict=True):
                 scores[ticker] = float(raw)
         except (KeyError, ValueError, RuntimeError, TypeError) as exc:
@@ -563,7 +567,7 @@ def score_equities_v7_impl(
             for ticker, row in zip(batch_tickers, batch_rows, strict=True):
                 try:
                     feature_vec = pd.DataFrame([row], columns=list(feature_names))
-                    scores[ticker] = float(model.predict(feature_vec)[0])
+                    scores[ticker] = float(predict(feature_vec)[0])
                 except (KeyError, ValueError, RuntimeError) as inner_exc:
                     logger.debug("Predict failed for %s: %s", ticker, inner_exc, exc_info=True)
                     predict_errors.append(ticker)

@@ -30,6 +30,7 @@ from rich.table import Table
 
 from sibyl.monitoring.recommendations import (
     RecommendationQueue,
+    RecStatus,
 )
 
 console = Console()
@@ -95,8 +96,18 @@ def status_cmd() -> None:
     t = Table(title="Recommendation status counts")
     t.add_column("status")
     t.add_column("count", justify="right")
-    for s in ["pending", "approved", "filled", "rejected", "expired", "failed"]:
-        t.add_row(s, str(counts.get(s, 0)))
+    # Counter is keyed by RecStatus Literal; cast each known status so the
+    # index typecheck passes.
+    statuses: list[RecStatus] = [
+        "pending",
+        "approved",
+        "filled",
+        "rejected",
+        "expired",
+        "failed",
+    ]
+    for s in statuses:
+        t.add_row(s, str(counts[s]))
     console.print(t)
 
 

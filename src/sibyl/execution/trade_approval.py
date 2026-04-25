@@ -126,9 +126,7 @@ class TradeApprovalGate:
         """
         if notional_usd < 0:
             raise ValueError(f"notional_usd must be >= 0, got {notional_usd}")
-        cumulative = self._chat_actions.session_cumulative_notional(
-            self.session_id, kind="TRADE"
-        )
+        cumulative = self._chat_actions.session_cumulative_notional(self.session_id, kind="TRADE")
         projected = cumulative + notional_usd
         if projected <= self.threshold_usd:
             logger.info(

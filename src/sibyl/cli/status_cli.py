@@ -15,8 +15,6 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
-import typer
-
 logger = logging.getLogger(__name__)
 
 
@@ -33,7 +31,8 @@ def _read_registry() -> dict:
     if not _registry_path().exists():
         return {}
     try:
-        return json.loads(_registry_path().read_text())
+        registry: dict = json.loads(_registry_path().read_text())
+        return registry
     except Exception:
         return {}
 
@@ -45,9 +44,7 @@ def status_equity_impl() -> None:
     prod_equities = [
         k
         for k, v in registry.items()
-        if isinstance(v, dict)
-        and v.get("status") == "production"
-        and "equit" in k.lower()
+        if isinstance(v, dict) and v.get("status") == "production" and "equit" in k.lower()
     ]
     shadow = [
         k
@@ -69,7 +66,7 @@ def status_equity_impl() -> None:
             out.append(f"*Last Festina run*: `{run_id}` at {run_at}")
             if scores:
                 top = sorted(scores, key=lambda s: -s.get("conviction", 0))[:5]
-                out.append(f"Top-5 by conviction:")
+                out.append("Top-5 by conviction:")
                 for s in top:
                     ticker = s.get("ticker", "?")
                     conv = s.get("conviction", 0)

@@ -20,6 +20,7 @@ import random
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import cast
 
 from ..ratings import NHLEloRatings
 
@@ -228,13 +229,19 @@ class PlayoffSimulator:
         **kwargs,
     ) -> PlayoffSimulator:
         """Convenience constructor from four 4-tuples in seed order."""
-        atl = tuple(atlantic)
-        met = tuple(metropolitan)
-        cen = tuple(central)
-        pac = tuple(pacific)
-        for label, seeds in (("ATL", atl), ("MET", met), ("CEN", cen), ("PAC", pac)):
+        atl_t = tuple(atlantic)
+        met_t = tuple(metropolitan)
+        cen_t = tuple(central)
+        pac_t = tuple(pacific)
+        for label, seeds in (("ATL", atl_t), ("MET", met_t), ("CEN", cen_t), ("PAC", pac_t)):
             if len(seeds) != 4:
                 raise ValueError(f"Division {label} needs exactly 4 seeds, got {len(seeds)}")
+        # Cast to the fixed-arity tuple shape PlayoffBracket requires; the
+        # length check above guarantees this is sound at runtime.
+        atl = cast("tuple[str, str, str, str]", atl_t)
+        met = cast("tuple[str, str, str, str]", met_t)
+        cen = cast("tuple[str, str, str, str]", cen_t)
+        pac = cast("tuple[str, str, str, str]", pac_t)
         bracket = PlayoffBracket(
             east_atlantic=atl,
             east_metropolitan=met,

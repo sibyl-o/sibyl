@@ -149,7 +149,8 @@ class FileBackedSource:
         if not self._previous_predictions_path or not self._previous_predictions_path.exists():
             return {}
         payload = json.loads(self._previous_predictions_path.read_text())
-        return payload.get("scores", {})
+        scores: dict[str, float] = payload.get("scores", {})
+        return scores
 
     def _normalize(self, raw_scores: dict[str, float]) -> dict[str, float]:
         """Default normalization: min-max across the artifact universe then

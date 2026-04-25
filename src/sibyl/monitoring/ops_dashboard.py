@@ -1859,7 +1859,7 @@ def create_app(project_root: Path | None = None) -> Any:
             }
         age_s = _time.time() - greeks_path.stat().st_mtime
         try:
-            data = json.loads(greeks_path.read_text())
+            data: dict[str, Any] = json.loads(greeks_path.read_text())
             data["status"] = "stale" if age_s > 120 else "fresh"
             data["age_s"] = age_s
             return data

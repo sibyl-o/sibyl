@@ -1968,8 +1968,10 @@ def create_live_trader(
         local_balance_cents=bankroll,
     )
 
-    # Paper price feeds — crypto uses BS from spot, others use real Kalshi prices
-    price_feed = None
+    # Paper price feeds — crypto uses BS from spot, others use real Kalshi prices.
+    # Typed Any so the variable can hold PaperPriceFeed, KalshiPriceFeed, or
+    # CompositePriceFeed across the conditional reassignments below.
+    price_feed: Any = None
     if paper:
         from sibyl.markets.paper_client import PaperMarketClient as _PaperClient
 

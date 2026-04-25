@@ -170,7 +170,8 @@ class FestinaRunRepository:
                 notes,
             ),
         )
-        return cur.fetchone()[0]  # type: ignore[attr-defined]
+        run_id: int = cur.fetchone()[0]  # type: ignore[attr-defined]
+        return run_id
 
     def _publish_run_completed(self, run_id: int, result: FestinaRunResult) -> None:
         """Emit a cross-domain `festina.run_completed` event. Best-effort —

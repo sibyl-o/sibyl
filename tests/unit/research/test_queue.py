@@ -291,7 +291,7 @@ class TestReadSide:
         mock_cursor.fetchall.return_value = [_ticket_row(ticket_id=i) for i in range(1, 4)]
         with patch("sibyl.research.queue.get_db", return_value=mock_db):
             q = ResearchQueue()
-            results = q.list(status="queued", kind="AUDIT", limit=10)
+            results = q.list_tickets(status="queued", kind="AUDIT", limit=10)
         assert len(results) == 3
         sql, args = mock_cursor.execute.call_args[0]
         assert "WHERE status = %s AND kind = %s" in sql
@@ -302,7 +302,7 @@ class TestReadSide:
         with patch("sibyl.research.queue.get_db", return_value=mock_db):
             q = ResearchQueue()
             with pytest.raises(ValueError, match="invalid status"):
-                q.list(status="bogus")
+                q.list_tickets(status="bogus")
 
     def test_stats_groups_by_kind_status(self, fake_db) -> None:
         mock_db, mock_cursor = fake_db

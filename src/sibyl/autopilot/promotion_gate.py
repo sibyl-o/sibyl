@@ -20,7 +20,7 @@ to read well in an operator-facing audit log.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from sibyl.autopilot.retrain_loop import AutopilotConfig
@@ -51,7 +51,10 @@ def _coerce_float(value: object) -> float | None:
     if value is None:
         return None
     try:
-        f = float(value)
+        # value is `object`; float() on a generic object can fail at runtime
+        # (the except below handles that). The cast silences mypy's stricter
+        # arg-type check on the float() call itself.
+        f = float(cast("Any", value))
     except (TypeError, ValueError):
         return None
     if f != f or f in (float("inf"), float("-inf")):  # NaN / inf guard
