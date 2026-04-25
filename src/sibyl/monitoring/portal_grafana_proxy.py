@@ -240,8 +240,15 @@ def GrafanaProxyRouter(  # noqa: N802 - factory returning APIRouter, capitalised
     async def proxy_endpoint(
         request: Request,
         path: str,
-        _role: Role = require_role(Role.ANALYST),
     ) -> StreamingResponse:
+        # Auth note: NO require_role here. The browser fetches Grafana
+        # sub-resources (CSS, JS, fonts, /api/datasources, /api/live)
+        # without any custom header — same-origin iframes can only carry
+        # cookies + query params, and we can't append ?api_key= to every
+        # asset URL Grafana generates. The auth perimeter for the public
+        # surface is Cloudflare Access (operator email PIN); Grafana's
+        # own anonymous-Viewer config makes everything read-only at the
+        # origin. Adding require_role here broke iframe loading entirely.
         return await _proxy(request, path)
 
     # ------------------------------------------------------------------
