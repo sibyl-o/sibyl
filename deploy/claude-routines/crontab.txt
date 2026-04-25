@@ -60,6 +60,10 @@ MAILTO=""
 # 08:00 ET Sat (12:00 UTC, EDT) — drop one TOURNAMENT_RUN per active challenger
 0 12 * * 6  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/10-research-producer.sh produce-tournament
 
+# Digest (zero LLM cost) — daily Telegram summary of last 24h research-loop activity.
+# 08:00 ET daily (12:00 UTC, EDT). Posts to @sibyl_gmk_bot.
+0 12 * * *  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/11-research-digest.sh
+
 # DST notes:
 # All times are in UTC for cron compatibility (cron doesn't honor TZ
 # changes well on Debian). The EDT offsets are +4 from CT/-4 from UTC.
