@@ -62,31 +62,51 @@ case "$MODE" in
 
     produce-hypothesis)
         log "producing HYPOTHESIS tickets from recent arxiv-fin papers"
-        # Cap arxiv tickets at 5/week to keep DSR penalty manageable.
-        # Producer-picks: pull from ResearchScout's arxiv-fin sources, take 5 most recent.
-        # Try due-only first (respects scout TTL). If nothing's due (TTL
-        # not elapsed), fall back to all arxiv sources — produce-hypothesis
-        # runs once a week, so the per-source TTL doesn't really apply
-        # at our cadence. Without this fallback, the very first Monday
-        # after deploy would produce 0 hypothesis tickets.
-        PAPERS=$(uv run python -c "
+        # Filter on source.type=="arxiv" (NOT access_method) — that's the
+        # field scan_source uses to dispatch to scan_arxiv. Each arxiv
+        # source returns a query URL; we then fetch + parse the XML
+        # response inline to get actual paper titles + abs URLs.
+        # Cap at 5 papers/week to keep DSR penalty manageable.
+        PAPERS=$(uv run python <<PYEOF 2>"$LOG.scout-stderr"
 import json
+import httpx
 from sibyl.research.scout import ResearchScout
+
 scout = ResearchScout()
-arxiv_due = [s for s in scout.sources_due() if s.access_method == 'arxiv']
-arxiv_all = [s for s in scout.sources if s.access_method == 'arxiv']
-sources = arxiv_due if arxiv_due else arxiv_all
-results = []
-for src in sources:
+arxiv_sources = [s for s in scout.sources if s.type == "arxiv"]
+papers = []
+seen_ids = set()
+for src in arxiv_sources:
     r = scout.scan_arxiv(src)
-    for url, title in zip(r.urls, r.titles):
-        results.append({'url': url, 'title': title, 'source': r.source})
-        if len(results) >= 5:
+    if not r.urls:
+        continue
+    query_url = r.urls[0]
+    try:
+        resp = httpx.get(query_url, timeout=30.0)
+        if resp.status_code != 200:
+            continue
+        parsed = scout.parse_arxiv_xml(resp.text)
+    except Exception:
+        continue
+    for entry in parsed:
+        arxiv_id = entry.get("arxiv_id", "")
+        if not arxiv_id or arxiv_id in seen_ids:
+            continue
+        seen_ids.add(arxiv_id)
+        papers.append({
+            "url": entry.get("url", ""),
+            "title": entry.get("title", "").strip().replace("\n", " "),
+            "source": r.source,
+            "arxiv_id": arxiv_id,
+            "summary": entry.get("summary", "").strip().replace("\n", " ")[:500],
+        })
+        if len(papers) >= 5:
             break
-    if len(results) >= 5:
+    if len(papers) >= 5:
         break
-print(json.dumps(results))
-" 2>"$LOG.scout-stderr") || true
+print(json.dumps(papers))
+PYEOF
+) || true
 
         if [ -z "$PAPERS" ] || [ "$PAPERS" = "[]" ]; then
             log "no fresh arxiv papers (sources may have just been scanned)"
