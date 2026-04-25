@@ -1,0 +1,26 @@
+[Unit]
+Description=Sibyl daily operator brief — single-message aggregator for the past 24h
+After=network-online.target sibyl-overnight-log-review.service sibyl-overnight-fill-review.service sibyl-strategy-debate.service sibyl-commit-review.service sibyl-whale-narrator.service sibyl-sec-scout-primary.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Fires daily at 12:00 UTC (see .timer) — well after the overnight LLM
+# pipeline (regime refresh 00:30, fill review 03:00, log review 05:00,
+# debate league 06:00, commit review 07:00, whale narrator 08:00, SEC
+# scout 04:00 ET) has had time to finalize. Aggregates 24h of output
+# from every LLM/monitoring job into one Discord/Matrix-friendly post.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/operator_brief.py run \
+    --push-webhook
+TimeoutStartSec=600
+MemoryMax=512M
+NoNewPrivileges=yes
+PrivateTmp=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-operator-brief
+
+[Install]
+WantedBy=default.target
