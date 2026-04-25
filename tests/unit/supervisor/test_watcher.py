@@ -188,6 +188,60 @@ class TestSupervisorWatcher:
         assert state.interventions[0].trigger == "emergency_drawdown"
         assert "dry_run" in state.interventions[0].action
 
+    def test_emergency_dedup_within_cooldown_window(self, tmp_path):
+        """A second cycle inside the cooldown window must NOT record a duplicate."""
+        state_path = tmp_path / "state.json"
+        log_path = tmp_path / "log.jsonl"
+
+        config = SupervisorConfig(
+            state_path=str(state_path),
+            log_path=str(log_path),
+            emergency_drawdown_pct=0.10,
+            emergency_intervention_cooldown_hours=1.0,
+            dry_run=True,
+        )
+        _write_paper_state(tmp_path, "paper_crypto_state.json", equity=80_000, initial=100_000)
+
+        watcher = SupervisorWatcher(config=config, data_dir=str(tmp_path))
+        watcher.run_cycle()
+        watcher.run_cycle()
+        watcher.run_cycle()
+
+        state = SupervisorState.load(state_path)
+        # Three cycles, one drawdown, one intervention.
+        assert len(state.interventions) == 1, (
+            f"expected dedup, got {len(state.interventions)} interventions"
+        )
+
+    def test_emergency_re_records_after_cooldown_expires(self, tmp_path):
+        """Once the cooldown elapses, the next cycle records a fresh intervention."""
+        from datetime import UTC, datetime, timedelta
+
+        state_path = tmp_path / "state.json"
+        log_path = tmp_path / "log.jsonl"
+
+        config = SupervisorConfig(
+            state_path=str(state_path),
+            log_path=str(log_path),
+            emergency_drawdown_pct=0.10,
+            emergency_intervention_cooldown_hours=1.0,
+            dry_run=True,
+        )
+        _write_paper_state(tmp_path, "paper_crypto_state.json", equity=80_000, initial=100_000)
+
+        watcher = SupervisorWatcher(config=config, data_dir=str(tmp_path))
+        watcher.run_cycle()
+
+        # Backdate the existing intervention past the cooldown window.
+        state = SupervisorState.load(state_path)
+        old_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+        state.interventions[0].timestamp = old_ts
+        state.save(state_path)
+
+        watcher.run_cycle()
+        state = SupervisorState.load(state_path)
+        assert len(state.interventions) == 2
+
     def test_no_domains_is_clean(self, tmp_path):
         """Empty data directory produces clean cycle."""
         state_path = tmp_path / "state.json"

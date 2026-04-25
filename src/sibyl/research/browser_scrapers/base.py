@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_OPENCLAW_BIN = os.environ.get("OPENCLAW_BIN", "openclaw")
 DEFAULT_BROWSER_BASE = os.environ.get("OPENCLAW_BROWSER_URL", "http://127.0.0.1:18791")
 
-REGISTRY: dict[str, Callable[..., "ScrapeResult"]] = {}
+REGISTRY: dict[str, Callable[..., ScrapeResult]] = {}
 
 
 @dataclass

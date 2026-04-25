@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -372,6 +372,33 @@ class SupervisorWatcher:
             "message": report.message,
         }
 
+    def _emergency_recently_recorded(
+        self,
+        domain: str,
+        state: SupervisorState,
+        trigger: str = "emergency_drawdown",
+    ) -> bool:
+        """True iff the most recent matching intervention is still inside the dedup window.
+
+        Walks interventions newest → oldest until it finds one for ``domain`` +
+        ``trigger``. If that match is within ``emergency_intervention_cooldown_hours``,
+        the caller should suppress recording. Without this check, a sustained
+        drawdown emits an identical intervention every 5-min watch cycle, which
+        floods supervisor_log.jsonl and the audit trail.
+        """
+        cutoff = datetime.now(UTC) - timedelta(
+            hours=self._config.emergency_intervention_cooldown_hours
+        )
+        for prev in reversed(state.interventions):
+            if prev.domain != domain or prev.trigger != trigger:
+                continue
+            try:
+                prev_time = datetime.fromisoformat(prev.timestamp)
+            except ValueError:
+                return False
+            return prev_time > cutoff
+        return False
+
     def _handle_emergency(
         self,
         domain: str,
@@ -380,6 +407,14 @@ class SupervisorWatcher:
     ) -> None:
         """Handle emergency drawdown — pause trading via ConfigAdjuster."""
         from sibyl.monitoring.config_adjuster import ConfigAdjuster
+
+        if self._emergency_recently_recorded(domain, state):
+            logger.debug(
+                "Suppressing duplicate emergency for %s (within %.1fh cooldown)",
+                domain,
+                self._config.emergency_intervention_cooldown_hours,
+            )
+            return
 
         logger.warning(
             "EMERGENCY: %s drawdown %.1f%% > %.1f%% threshold",

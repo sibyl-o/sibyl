@@ -44,6 +44,10 @@ class SupervisorConfig:
         }
     )
     emergency_drawdown_pct: float = 0.15
+    # Suppress duplicate emergency interventions for the same (domain, trigger)
+    # within this window. Keeps supervisor_log + audit trail readable when a
+    # drawdown persists across many 5-min watch cycles.
+    emergency_intervention_cooldown_hours: float = 1.0
     dry_run: bool = True  # Default safe — no actions until explicitly enabled
     state_path: str = "data/supervisor_state.json"
     log_path: str = "data/supervisor_log.jsonl"
