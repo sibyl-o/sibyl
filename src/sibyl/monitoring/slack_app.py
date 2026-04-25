@@ -17,7 +17,10 @@ Slash commands handled (see :func:`_register_handlers`):
   edit the original Slack message.
 - ``/sibyl dashboard <name>`` — return a Grafana deep-link, validated
   against an allowlist.
-- ``/sibyl ask <question>`` — placeholder until Phase D wires Ollama.
+- ``/sibyl ask <question>`` — Ollama tool-calling NLQ. Acks within 3s
+  with a "thinking..." Block Kit message, then a background task fans
+  through :func:`sibyl.monitoring.llm_nlq.answer` and edits the Slack
+  message with the final answer + cited tool calls + thumbs feedback.
 
 Block Kit button actions ``rec_approve`` / ``rec_reject`` share the same
 code path as the slash commands so an operator can resolve a rec by
@@ -190,6 +193,186 @@ def render_status_blocks(payload: dict[str, Any]) -> list[dict[str, Any]]:
             ],
         },
     ]
+
+
+def render_ask_thinking_blocks(question: str) -> list[dict[str, Any]]:
+    """Initial response while ``/sibyl ask`` is computing.
+
+    Slack's three-second slash-command ack contract means we can't block
+    on Ollama; we post this immediately and replace it once the LLM
+    returns. ``question`` is echoed so the operator sees what they sent
+    even if their client truncates the slash command.
+    """
+    truncated = (question or "").strip()
+    if len(truncated) > 250:
+        truncated = truncated[:247] + "..."
+    return [
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": f":hourglass_flowing_sand: thinking about: _{truncated}_",
+            },
+        }
+    ]
+
+
+def render_ask_answer_blocks(answer: Any) -> list[dict[str, Any]]:
+    """Final Block Kit blocks for ``/sibyl ask``.
+
+    ``answer`` is an :class:`sibyl.monitoring.llm_nlq.Answer`. Layout:
+
+    1. Section — the model's text reply.
+    2. Section — "Cited tool calls:" + each call as a code-block bullet.
+    3. (optional) Actions row with "Open in Grafana" deep-link button.
+    4. Actions row with thumbs-up / thumbs-down feedback buttons.
+    """
+    blocks: list[dict[str, Any]] = []
+
+    text = getattr(answer, "text", "") or "(no response)"
+    blocks.append(
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": text},
+        }
+    )
+
+    citations = getattr(answer, "citations", []) or []
+    if citations:
+        lines: list[str] = ["*Cited tool calls:*"]
+        for c in citations:
+            tool = c.get("tool", "?")
+            args = c.get("args") or {}
+            arg_str = ", ".join(f"{k}={v!r}" for k, v in args.items())
+            summary = c.get("result_summary") or ""
+            lines.append(f"`{tool}({arg_str})` — {summary}")
+        blocks.append(
+            {
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": "\n".join(lines)},
+            }
+        )
+
+    grafana_link = getattr(answer, "grafana_link", None)
+    if grafana_link:
+        blocks.append(
+            {
+                "type": "actions",
+                "elements": [
+                    {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": "Open in Grafana"},
+                        "url": grafana_link,
+                        "action_id": "open_grafana_explore",
+                    }
+                ],
+            }
+        )
+
+    # Feedback row — recorded to data/llm_nlq/feedback.jsonl by the
+    # ask_thumbs_up / ask_thumbs_down handlers below.
+    blocks.append(
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {"type": "plain_text", "text": ":thumbsup:"},
+                    "action_id": "ask_thumbs_up",
+                    "value": "up",
+                },
+                {
+                    "type": "button",
+                    "text": {"type": "plain_text", "text": ":thumbsdown:"},
+                    "action_id": "ask_thumbs_down",
+                    "value": "down",
+                },
+            ],
+        }
+    )
+
+    return blocks
+
+
+def _ask_feedback_path() -> Path:
+    """Resolve ``data/llm_nlq/feedback.jsonl`` for thumbs handlers."""
+    env = os.environ.get("SIBYL_DATA_DIR", "").strip()
+    if env:
+        return Path(env) / "llm_nlq" / "feedback.jsonl"
+    cur = Path(__file__).resolve()
+    for _ in range(6):
+        if (cur.parent / "pyproject.toml").exists():
+            return cur.parent / "data" / "llm_nlq" / "feedback.jsonl"
+        cur = cur.parent
+    return Path.cwd() / "data" / "llm_nlq" / "feedback.jsonl"
+
+
+def write_ask_feedback(*, actor: str, vote: str, body: dict[str, Any]) -> None:
+    """Append a thumbs vote row to ``data/llm_nlq/feedback.jsonl``.
+
+    Captures the message ts + channel from the click payload so we can
+    correlate the feedback to the original question on session-replay.
+    """
+    path = _ask_feedback_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        message = body.get("message") or {}
+        container = body.get("container") or {}
+        entry = {
+            "ts": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "actor": actor,
+            "vote": vote,
+            "message_ts": container.get("message_ts") or message.get("ts"),
+            "channel_id": container.get("channel_id") or (body.get("channel") or {}).get("id"),
+        }
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, separators=(",", ":")) + "\n")
+    except OSError as exc:
+        logger.warning("ask feedback write failed: %s", exc)
+
+
+async def run_ask(
+    question: str,
+    *,
+    response_url: str | None,
+    actor: str,
+) -> dict[str, Any]:
+    """Background task: call llm_nlq.answer and edit the Slack message.
+
+    Slack delivers slash commands with a ``response_url`` good for ~30
+    minutes; POSTing to it replaces the original "thinking..." message
+    that we sent during the synchronous ``ack``. Returns the merged
+    payload (so tests can introspect without mocking httpx).
+    """
+    from sibyl.monitoring.llm_nlq import answer as nlq_answer
+
+    try:
+        result = await nlq_answer(question)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("ask: nlq_answer failed: %s", exc)
+        text = f":warning: ask failed: {exc}"
+        blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
+    else:
+        blocks = render_ask_answer_blocks(result)
+
+    payload = {"replace_original": True, "blocks": blocks}
+
+    if response_url:
+        try:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=10.0) as http:
+                await http.post(response_url, json=payload)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("ask: response_url POST failed: %s", exc)
+
+    write_audit(
+        actor=actor,
+        action="ask",
+        target=question[:200],
+        extra={"tool_call_count": getattr(locals().get("result"), "tool_call_count", 0)},
+    )
+    return payload
 
 
 def render_confirm_modal(
@@ -451,9 +634,22 @@ def _register_handlers(bolt: Any) -> None:
                 else:
                     await respond(text=f"<{dashboard_url(slug)}|Open {slug}>")
             elif sub == "ask":
-                # Phase D will replace this stub with the Ollama tool-calling
-                # router (see docs/research/grafana_slack_ops_design.md §5).
-                await respond(text=":hourglass_flowing_sand: Phase D not yet wired")
+                question = rest.strip()
+                if not question:
+                    await respond(text="usage: /sibyl ask <question>")
+                    return
+                # Initial "thinking..." Block Kit message — must land
+                # before the LLM call to satisfy Slack's three-second
+                # ack contract (we already ack'd above; this is the
+                # body of the initial response).
+                await respond(blocks=render_ask_thinking_blocks(question))
+                response_url = command.get("response_url")
+                # Background task replaces the message via response_url
+                # once Ollama returns. Ignored by linters: asyncio.create_task
+                # without await is intentional fire-and-forget.
+                asyncio.create_task(  # noqa: RUF006
+                    run_ask(question, response_url=response_url, actor=user_id)
+                )
             else:
                 await respond(
                     text=(
@@ -501,6 +697,18 @@ def _register_handlers(bolt: Any) -> None:
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("ops channel post failed: %s", exc)
+
+    @bolt.action("ask_thumbs_up")
+    async def thumbs_up(ack, action, body, respond) -> None:  # noqa: ANN001
+        await ack()
+        actor = body.get("user", {}).get("id", "unknown")
+        write_ask_feedback(actor=actor, vote="up", body=body)
+
+    @bolt.action("ask_thumbs_down")
+    async def thumbs_down(ack, action, body, respond) -> None:  # noqa: ANN001
+        await ack()
+        actor = body.get("user", {}).get("id", "unknown")
+        write_ask_feedback(actor=actor, vote="down", body=body)
 
     @bolt.action(REC_ACTION_RE)
     async def rec_decision(ack, body, action, respond) -> None:  # noqa: ANN001
