@@ -27,12 +27,15 @@ ok()   { echo "OK: $*"; }
 [ -r "$DEPLOY_CONF" ] || { warn "$DEPLOY_CONF not readable (skip if running outside deploy host)"; }
 
 # 2. deploy.conf only uses --extra prod (after stripping comments/blanks)
-if [ -r "$DEPLOY_CONF" ]; then
-  declared=$(grep -E "^\s*--extra\s+\S+" "$DEPLOY_CONF" | awk '{print $NF}' | sort -u)
-  if [ "$declared" != "prod" ]; then
-    fail "$DEPLOY_CONF declares extras [$declared] — should be only 'prod'. Run: sed -i 's/EXTRAS=.*/EXTRAS=(--extra prod)/' $DEPLOY_CONF"
+if [ -r "$DEPLOY_CONF" ] && [ -s "$DEPLOY_CONF" ]; then
+  declared=$(grep -E "^\s*--extra\s+\S+" "$DEPLOY_CONF" | awk '{print $NF}' | sort -u || true)
+  if [ -z "$declared" ]; then
+    warn "$DEPLOY_CONF has no --extra lines — deploy will install base deps only"
+  elif [ "$declared" != "prod" ]; then
+    fail "$DEPLOY_CONF declares extras [$(echo "$declared" | tr '\n' ',')] — should be only 'prod'. Edit $DEPLOY_CONF so EXTRAS=(--extra prod)"
+  else
+    ok "$DEPLOY_CONF references only --extra prod"
   fi
-  ok "$DEPLOY_CONF references only --extra prod"
 fi
 
 # 3. Extract prod's bundle from pyproject.toml
@@ -50,7 +53,7 @@ declare -A markers=(
   [crypto-ml]=lightgbm
   [deep]=torch
   [ibkr]=ib_async
-  [public]=publicdotcom
+  [public]=public_api_sdk
   [db]=alembic
   [duckdb]=duckdb
   [rl]=stable_baselines3
