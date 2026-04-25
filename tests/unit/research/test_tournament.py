@@ -1,0 +1,293 @@
+"""Tests for EquityTournament + DSR + leaderboard math."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import pytest
+
+from sibyl.research.tournament import (
+    MAX_ACTIVE_CHALLENGERS,
+    ChallengerSpec,
+    EquityTournament,
+    LeaderboardEntry,
+    RoundResult,
+    TournamentState,
+    aggregate_rounds,
+    compute_round_ic,
+    deflated_sharpe_ratio,
+)
+
+
+# ---- ChallengerSpec validation ---------------------------------------
+
+
+class TestChallengerSpec:
+    def test_basic_spec(self) -> None:
+        spec = ChallengerSpec(name="v7-mom12-no-decay")
+        assert spec.parent_model_id == "equities_v7"
+
+    def test_empty_name_rejected(self) -> None:
+        with pytest.raises(ValueError, match="name is required"):
+            ChallengerSpec(name="")
+
+    def test_invalid_chars_rejected(self) -> None:
+        with pytest.raises(ValueError, match="invalid challenger name"):
+            ChallengerSpec(name="bad name with spaces")
+
+    def test_underscores_and_hyphens_allowed(self) -> None:
+        ChallengerSpec(name="v7_alt_features-2026q2")  # should not raise
+
+
+# ---- DSR math --------------------------------------------------------
+
+
+class TestDeflatedSharpeRatio:
+    def test_single_trial_recovers_normal_sharpe(self) -> None:
+        # With n_trials=1, sr_zero=0; DSR is the prob the true Sharpe > 0.
+        # Sample SR=2 with 100 obs should give DSR very near 1.0.
+        dsr = deflated_sharpe_ratio(sample_sharpe=2.0, n_observations=100, n_trials=1)
+        assert 0.99 < dsr <= 1.0
+
+    def test_negative_sharpe_low_dsr(self) -> None:
+        dsr = deflated_sharpe_ratio(sample_sharpe=-1.0, n_observations=100, n_trials=1)
+        assert dsr < 0.05
+
+    def test_more_trials_reduces_dsr(self) -> None:
+        """Same sample SR, more trials → DSR drops (selection-bias penalty)."""
+        dsr_1 = deflated_sharpe_ratio(sample_sharpe=1.5, n_observations=50, n_trials=1)
+        dsr_100 = deflated_sharpe_ratio(sample_sharpe=1.5, n_observations=50, n_trials=100)
+        assert dsr_100 < dsr_1
+
+    def test_degenerate_n_obs(self) -> None:
+        assert deflated_sharpe_ratio(sample_sharpe=2.0, n_observations=1, n_trials=1) == 0.0
+
+    def test_zero_n_trials(self) -> None:
+        assert deflated_sharpe_ratio(sample_sharpe=2.0, n_observations=100, n_trials=0) == 0.0
+
+
+# ---- IC computation --------------------------------------------------
+
+
+class TestComputeRoundIc:
+    def test_perfect_correlation(self) -> None:
+        ic, n = compute_round_ic([1, 2, 3, 4, 5], [10, 20, 30, 40, 50])
+        assert ic is not None
+        assert 0.999 <= ic <= 1.001
+        assert n == 5
+
+    def test_perfect_anticorrelation(self) -> None:
+        ic, _ = compute_round_ic([1, 2, 3, 4, 5], [50, 40, 30, 20, 10])
+        assert ic is not None
+        assert -1.001 <= ic <= -0.999
+
+    def test_length_mismatch_raises(self) -> None:
+        with pytest.raises(ValueError, match="length mismatch"):
+            compute_round_ic([1, 2], [1, 2, 3])
+
+    def test_degenerate_returns_none(self) -> None:
+        ic, _ = compute_round_ic([1.0], [2.0])
+        assert ic is None  # n<2
+
+
+# ---- aggregate_rounds ------------------------------------------------
+
+
+class TestAggregateRounds:
+    def _round(self, ic: float | None, name: str = "ch1", at: str = "2026-01-01") -> RoundResult:
+        return RoundResult(challenger_name=name, round_at=at, ic=ic, n_observations=400, n_tickers=400)
+
+    def test_all_none_when_fewer_than_2_valid(self) -> None:
+        mean, std, ir = aggregate_rounds([self._round(None), self._round(0.1)])
+        assert mean is None and std is None and ir is None
+
+    def test_basic_aggregation(self) -> None:
+        rounds = [self._round(0.10), self._round(0.12), self._round(0.14)]
+        mean, std, ir = aggregate_rounds(rounds)
+        assert mean is not None and abs(mean - 0.12) < 1e-9
+        assert std is not None and std > 0
+        assert ir is not None and ir > 0
+
+    def test_skips_none_ic_rounds(self) -> None:
+        rounds = [self._round(0.10), self._round(None), self._round(0.20)]
+        mean, _, _ = aggregate_rounds(rounds)
+        assert mean is not None and abs(mean - 0.15) < 1e-9
+
+
+# ---- TournamentState persistence -------------------------------------
+
+
+class TestTournamentState:
+    def test_load_returns_empty_when_missing(self, tmp_path: Path) -> None:
+        state = TournamentState.load(tmp_path / "missing.json")
+        assert state.challengers == {}
+        assert state.rounds == []
+
+    def test_save_then_load_roundtrip(self, tmp_path: Path) -> None:
+        path = tmp_path / "tournament.json"
+        state = TournamentState(
+            challengers={"ch1": {"name": "ch1", "parent_model_id": "equities_v7"}},
+            rounds=[{"challenger_name": "ch1", "round_at": "2026-01-01", "ic": 0.15, "n_observations": 400, "n_tickers": 400, "cohort_label": "", "notes": ""}],
+        )
+        state.save(path)
+        loaded = TournamentState.load(path)
+        assert loaded.challengers == state.challengers
+        assert loaded.rounds == state.rounds
+
+    def test_save_atomic_via_tempfile(self, tmp_path: Path) -> None:
+        path = tmp_path / "atomic.json"
+        TournamentState().save(path)
+        # No leftover .tmp file
+        assert not (path.with_suffix(path.suffix + ".tmp")).exists()
+
+
+# ---- EquityTournament ------------------------------------------------
+
+
+@pytest.fixture
+def tourney(tmp_path: Path) -> EquityTournament:
+    return EquityTournament(state_path=tmp_path / "state.json")
+
+
+class TestRegisterChallenger:
+    def test_basic_registration(self, tourney: EquityTournament) -> None:
+        tourney.register_challenger(ChallengerSpec(name="ch1"))
+        challengers = tourney.list_challengers()
+        assert len(challengers) == 1
+        assert challengers[0].name == "ch1"
+
+    def test_duplicate_rejected(self, tourney: EquityTournament) -> None:
+        tourney.register_challenger(ChallengerSpec(name="ch1"))
+        with pytest.raises(ValueError, match="already registered"):
+            tourney.register_challenger(ChallengerSpec(name="ch1"))
+
+    def test_max_active_enforced(self, tmp_path: Path) -> None:
+        t = EquityTournament(state_path=tmp_path / "s.json", max_active=3)
+        for i in range(3):
+            t.register_challenger(ChallengerSpec(name=f"ch{i}"))
+        with pytest.raises(ValueError, match="max_active=3"):
+            t.register_challenger(ChallengerSpec(name="ch3"))
+
+    def test_default_max_active_is_10(self) -> None:
+        assert MAX_ACTIVE_CHALLENGERS == 10
+
+    def test_deactivate_frees_slot(self, tmp_path: Path) -> None:
+        t = EquityTournament(state_path=tmp_path / "s.json", max_active=2)
+        t.register_challenger(ChallengerSpec(name="ch1"))
+        t.register_challenger(ChallengerSpec(name="ch2"))
+        t.deactivate_challenger("ch1")
+        # Should now be able to register a third
+        t.register_challenger(ChallengerSpec(name="ch3"))
+        assert len(t.list_challengers(active_only=True)) == 2
+        assert len(t.list_challengers(active_only=False)) == 3
+
+
+class TestRoundRecording:
+    def test_record_for_unknown_challenger_raises(self, tourney: EquityTournament) -> None:
+        r = RoundResult(challenger_name="ghost", round_at="2026-01-01", ic=0.1, n_observations=100, n_tickers=100)
+        with pytest.raises(KeyError, match="unknown challenger"):
+            tourney.record_round(r)
+
+    def test_record_persists(self, tourney: EquityTournament) -> None:
+        tourney.register_challenger(ChallengerSpec(name="ch1"))
+        tourney.record_round(
+            RoundResult(challenger_name="ch1", round_at="2026-01-01", ic=0.15, n_observations=400, n_tickers=400)
+        )
+        # Reload from disk to verify persistence
+        fresh = EquityTournament(state_path=tourney.state_path)
+        assert len(fresh.rounds_for("ch1")) == 1
+
+
+class TestLeaderboard:
+    def _setup_3_rounds(self, tourney: EquityTournament, name: str, ics: list[float]) -> None:
+        tourney.register_challenger(ChallengerSpec(name=name))
+        for i, ic in enumerate(ics):
+            tourney.record_round(
+                RoundResult(
+                    challenger_name=name,
+                    round_at=f"2026-01-{i+1:02d}",
+                    ic=ic,
+                    n_observations=400,
+                    n_tickers=400,
+                )
+            )
+
+    def test_leaderboard_sorted_by_mean_ic_desc(self, tourney: EquityTournament) -> None:
+        self._setup_3_rounds(tourney, "low", [0.05, 0.06, 0.07])
+        self._setup_3_rounds(tourney, "high", [0.20, 0.18, 0.22])
+        self._setup_3_rounds(tourney, "mid", [0.12, 0.13, 0.11])
+        board = tourney.compute_leaderboard()
+        names = [e.challenger_name for e in board]
+        assert names == ["high", "mid", "low"]
+
+    def test_promotion_eligibility_requires_ic_above_baseline(
+        self, tmp_path: Path
+    ) -> None:
+        t = EquityTournament(
+            state_path=tmp_path / "s.json",
+            baseline_ic=0.10,
+            promotion_ic_delta=0.02,
+            promotion_streak_required=2,
+        )
+        # Mean IC = 0.12, exactly baseline+delta — should NOT be eligible (strict >).
+        # But we'll bump to 0.15 to clearly pass.
+        t.register_challenger(ChallengerSpec(name="winner"))
+        for i in range(3):
+            t.record_round(
+                RoundResult(
+                    challenger_name="winner",
+                    round_at=f"2026-01-{i+1:02d}",
+                    ic=0.15,
+                    n_observations=400,
+                    n_tickers=400,
+                )
+            )
+        board = t.compute_leaderboard()
+        winner = board[0]
+        # Should be eligible: mean IC=0.15 > 0.10+0.02, streak=3>=2
+        assert winner.eligible_for_shadow_soak is True
+
+    def test_streak_resets_on_below_baseline_round(self, tmp_path: Path) -> None:
+        t = EquityTournament(
+            state_path=tmp_path / "s.json",
+            baseline_ic=0.10,
+            promotion_ic_delta=0.02,
+            promotion_streak_required=2,
+        )
+        t.register_challenger(ChallengerSpec(name="leader"))
+        # Round 1: leads
+        t.record_round(
+            RoundResult(challenger_name="leader", round_at="2026-01-01", ic=0.20, n_observations=400, n_tickers=400)
+        )
+        # Round 2: drops below baseline+delta — breaks streak
+        t.record_round(
+            RoundResult(challenger_name="leader", round_at="2026-01-02", ic=0.05, n_observations=400, n_tickers=400)
+        )
+        # Round 3: leads again
+        t.record_round(
+            RoundResult(challenger_name="leader", round_at="2026-01-03", ic=0.20, n_observations=400, n_tickers=400)
+        )
+        board = t.compute_leaderboard()
+        # Most-recent-streak from round 3 backward = 1 (round 2 broke it)
+        assert board[0].consecutive_lead_rounds == 1
+        assert board[0].eligible_for_shadow_soak is False  # streak < 2
+
+    def test_deflated_sharpe_present_when_enough_obs(self, tourney: EquityTournament) -> None:
+        self._setup_3_rounds(tourney, "ch1", [0.10, 0.12, 0.14])
+        board = tourney.compute_leaderboard()
+        assert board[0].deflated_sharpe is not None
+        assert 0.0 <= board[0].deflated_sharpe <= 1.0
+
+    def test_write_leaderboard_creates_file(
+        self, tourney: EquityTournament, tmp_path: Path
+    ) -> None:
+        self._setup_3_rounds(tourney, "ch1", [0.10, 0.12, 0.14])
+        board = tourney.compute_leaderboard()
+        out = tmp_path / "leaderboard.json"
+        tourney.write_leaderboard(board, out)
+        assert out.exists()
+        rows = json.loads(out.read_text())
+        assert len(rows) == 1
+        assert rows[0]["challenger_name"] == "ch1"

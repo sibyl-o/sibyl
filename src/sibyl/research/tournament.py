@@ -1,0 +1,391 @@
+"""Equity challenger tournament — N variants competing on weekly walk-forward IC.
+
+Closes the loop with the research_queue: HYPOTHESIS tickets that survive
+the feature-engineer screen become TOURNAMENT_RUN tickets, which the
+weekly tournament routine drains. Each round computes IC + DSR + cohort
+stats per challenger and writes a leaderboard.
+
+Promotion eligibility (separate concern, evaluated in the routine):
+    1. Walk-forward IC > v7 baseline + 0.01
+    2. Sustained ≥ 4 consecutive weeks
+    3. PBO < 0.10
+    4. Adversarial validation AUC < 0.65 (no distribution shift exploit)
+    5. Human Telegram /promote sign-off
+
+This module owns the *spec management* + *IC/DSR math* + *leaderboard
+persistence*. It does **not** allocate paper $$$ (that's a separate PR
+that touches LiveTrader).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import statistics
+from collections.abc import Iterable
+from dataclasses import dataclass, field, asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sibyl.trading.festina._stats import rank_correlation
+
+logger = logging.getLogger(__name__)
+
+# Default leaderboard location — under data/research/ which is gitignored
+# for runtime state files (matches existing patterns like data/festina/).
+DEFAULT_STATE_PATH = Path("data/research/tournament_state.json")
+MAX_ACTIVE_CHALLENGERS = 10
+
+
+@dataclass
+class ChallengerSpec:
+    """Spec for one v7 variant. Inherits v7 base; only mutations differ."""
+
+    name: str  # e.g., "v7-mom12-no-decay"
+    parent_model_id: str = "equities_v7"
+    feature_subset: list[str] | None = None  # None = inherit all v7 features
+    feature_additions: list[str] = field(default_factory=list)
+    hyperparams: dict[str, Any] = field(default_factory=dict)
+    source_ticket_id: int | None = None  # HYPOTHESIS ticket that spawned this
+    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("ChallengerSpec.name is required")
+        # Allow underscores, hyphens, alphanumerics — matches the model_id convention
+        if not all(c.isalnum() or c in "-_" for c in self.name):
+            raise ValueError(f"invalid challenger name: {self.name!r}")
+
+
+@dataclass
+class RoundResult:
+    """One walk-forward round for one challenger."""
+
+    challenger_name: str
+    round_at: str  # ISO timestamp (round date)
+    ic: float | None  # Spearman rank IC; None if degenerate input
+    n_observations: int
+    n_tickers: int
+    cohort_label: str = ""  # e.g., "2026-Q1", "earnings-week"
+    notes: str = ""
+
+
+@dataclass
+class LeaderboardEntry:
+    """Aggregated multi-round metrics per challenger."""
+
+    challenger_name: str
+    n_rounds: int
+    mean_ic: float | None
+    std_ic: float | None
+    ic_ir: float | None  # mean_ic / std_ic (Sharpe-like)
+    deflated_sharpe: float | None  # DSR-adjusted, see deflated_sharpe_ratio()
+    last_ic: float | None
+    consecutive_lead_rounds: int
+    eligible_for_shadow_soak: bool
+    last_updated: str
+
+
+# ---------------------------------------------------------------------
+# Statistics
+# ---------------------------------------------------------------------
+
+
+def deflated_sharpe_ratio(
+    sample_sharpe: float,
+    n_observations: int,
+    n_trials: int,
+    skew: float = 0.0,
+    kurtosis: float = 3.0,
+) -> float:
+    """Bailey & Lopez de Prado (2014) Deflated Sharpe Ratio.
+
+    Penalizes the best-of-N-trials selection bias. Returns the
+    probability that the *true* Sharpe exceeds 0 given the observed
+    sample Sharpe and the trial count. Rule of thumb: DSR < 0.5 is
+    "selection bias eats this", DSR > 0.95 is "real signal".
+
+    Pure Python (no scipy) so it stays in the festina/research layer
+    without bumping the layer's dependency footprint.
+    """
+    if n_observations < 2 or n_trials < 1:
+        return 0.0
+    # Expected max-of-N standard normals (Bailey & López de Prado eq. 6).
+    # Approximation: sqrt(2 ln N) - (gamma + ln ln N) / (2 sqrt(2 ln N))
+    if n_trials == 1:
+        sr_zero = 0.0
+    else:
+        ln_n = math.log(n_trials)
+        gamma = 0.5772156649  # Euler-Mascheroni
+        denom = 2.0 * math.sqrt(2.0 * ln_n) if ln_n > 0 else 1.0
+        sr_zero = math.sqrt(2.0 * ln_n) - (gamma + math.log(max(ln_n, 1e-9))) / denom
+    # Variance of the sharpe estimator (eq. 7), w/ skew + kurtosis correction
+    var_sr = (1.0 - skew * sample_sharpe + (kurtosis - 1) / 4.0 * sample_sharpe**2) / (
+        n_observations - 1
+    )
+    if var_sr <= 0:
+        return 1.0 if sample_sharpe > sr_zero else 0.0
+    z = (sample_sharpe - sr_zero) / math.sqrt(var_sr)
+    # Standard normal CDF via erfc (no scipy needed)
+    return 0.5 * math.erfc(-z / math.sqrt(2.0))
+
+
+def compute_round_ic(
+    predictions: list[float], realized: list[float]
+) -> tuple[float | None, int]:
+    """Spearman rank IC + observation count for a single round."""
+    if len(predictions) != len(realized):
+        raise ValueError(
+            f"length mismatch: predictions={len(predictions)} realized={len(realized)}"
+        )
+    return rank_correlation(predictions, realized), len(predictions)
+
+
+def aggregate_rounds(rounds: list[RoundResult]) -> tuple[float | None, float | None, float | None]:
+    """Compute (mean_ic, std_ic, ic_ir) over a list of rounds.
+
+    Skips rounds with `ic is None` (degenerate). Returns all-None if
+    fewer than 2 valid rounds remain.
+    """
+    valid = [r.ic for r in rounds if r.ic is not None]
+    if len(valid) < 2:
+        return (None, None, None)
+    mean_ic = statistics.fmean(valid)
+    std_ic = statistics.stdev(valid)
+    ic_ir = mean_ic / std_ic if std_ic > 0 else None
+    return mean_ic, std_ic, ic_ir
+
+
+# ---------------------------------------------------------------------
+# Tournament state persistence
+# ---------------------------------------------------------------------
+
+
+@dataclass
+class TournamentState:
+    """JSON-persisted state. One file per tournament instance."""
+
+    challengers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    rounds: list[dict[str, Any]] = field(default_factory=list)
+    last_updated: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    schema_version: int = 1
+
+    @classmethod
+    def load(cls, path: Path) -> TournamentState:
+        if not path.exists():
+            return cls()
+        raw = json.loads(path.read_text())
+        return cls(
+            challengers=raw.get("challengers", {}),
+            rounds=raw.get("rounds", []),
+            last_updated=raw.get("last_updated", datetime.now(UTC).isoformat()),
+            schema_version=raw.get("schema_version", 1),
+        )
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.last_updated = datetime.now(UTC).isoformat()
+        # Atomic write via rename
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(asdict(self), indent=2, default=str))
+        tmp.rename(path)
+
+
+# ---------------------------------------------------------------------
+# Tournament class
+# ---------------------------------------------------------------------
+
+
+class EquityTournament:
+    """Lightweight tournament harness for v7 challengers.
+
+    Backed by a single JSON file at `state_path`. No DB tables added
+    (so no extra migrations) — promotion-relevant rows go to
+    `model_registry.json` via the existing registry once a challenger
+    graduates to shadow_production.
+
+    Workflow per round (driven by `09-research-tournament.sh`):
+        1. EquityBacktester runs each challenger's spec against the
+           week's walk-forward fold.
+        2. Per challenger, caller invokes `record_round()` with
+           predictions + realized.
+        3. Caller invokes `compute_leaderboard()` to write JSON +
+           identify promotion-eligible challengers.
+    """
+
+    def __init__(
+        self,
+        *,
+        state_path: Path | str = DEFAULT_STATE_PATH,
+        baseline_ic: float = 0.139,  # equities_v7 reference
+        promotion_ic_delta: float = 0.01,
+        promotion_streak_required: int = 4,
+        max_active: int = MAX_ACTIVE_CHALLENGERS,
+    ) -> None:
+        self.state_path = Path(state_path)
+        self.baseline_ic = baseline_ic
+        self.promotion_ic_delta = promotion_ic_delta
+        self.promotion_streak_required = promotion_streak_required
+        self.max_active = max_active
+        self.state = TournamentState.load(self.state_path)
+
+    # ---- spec management ---------------------------------------------
+
+    def register_challenger(self, spec: ChallengerSpec) -> None:
+        """Add a challenger; raise if already exists or capacity exceeded."""
+        if spec.name in self.state.challengers:
+            raise ValueError(f"challenger {spec.name!r} already registered")
+        active = sum(1 for c in self.state.challengers.values() if c.get("active", True))
+        if active >= self.max_active:
+            raise ValueError(
+                f"max_active={self.max_active} challengers already registered "
+                f"(use deactivate first or raise the cap)"
+            )
+        self.state.challengers[spec.name] = asdict(spec) | {"active": True}
+        self.state.save(self.state_path)
+        logger.info("registered challenger %s (active=%d)", spec.name, active + 1)
+
+    def deactivate_challenger(self, name: str) -> None:
+        if name not in self.state.challengers:
+            raise KeyError(name)
+        self.state.challengers[name]["active"] = False
+        self.state.save(self.state_path)
+        logger.info("deactivated challenger %s", name)
+
+    def list_challengers(self, *, active_only: bool = True) -> list[ChallengerSpec]:
+        out = []
+        for raw in self.state.challengers.values():
+            if active_only and not raw.get("active", True):
+                continue
+            spec_kwargs = {
+                k: raw[k]
+                for k in raw
+                if k in ChallengerSpec.__dataclass_fields__
+            }
+            out.append(ChallengerSpec(**spec_kwargs))
+        return out
+
+    # ---- rounds ------------------------------------------------------
+
+    def record_round(self, result: RoundResult) -> None:
+        if result.challenger_name not in self.state.challengers:
+            raise KeyError(
+                f"unknown challenger {result.challenger_name!r}; "
+                f"call register_challenger() first"
+            )
+        self.state.rounds.append(asdict(result))
+        self.state.save(self.state_path)
+        logger.info(
+            "recorded round for %s: ic=%s n_obs=%d",
+            result.challenger_name,
+            f"{result.ic:.4f}" if result.ic is not None else "None",
+            result.n_observations,
+        )
+
+    def rounds_for(self, challenger_name: str) -> list[RoundResult]:
+        return [
+            RoundResult(**{k: r[k] for k in r if k in RoundResult.__dataclass_fields__})
+            for r in self.state.rounds
+            if r["challenger_name"] == challenger_name
+        ]
+
+    # ---- leaderboard -------------------------------------------------
+
+    def compute_leaderboard(self) -> list[LeaderboardEntry]:
+        """Aggregate metrics per active challenger; sort by mean IC desc."""
+        entries: list[LeaderboardEntry] = []
+        n_active = sum(1 for c in self.state.challengers.values() if c.get("active", True))
+        for spec in self.list_challengers(active_only=True):
+            rounds = self.rounds_for(spec.name)
+            mean_ic, std_ic, ic_ir = aggregate_rounds(rounds)
+            sample_sharpe = ic_ir if ic_ir is not None else 0.0
+            n_obs_total = sum(r.n_observations for r in rounds if r.ic is not None)
+            dsr = deflated_sharpe_ratio(
+                sample_sharpe=sample_sharpe,
+                n_observations=max(n_obs_total, 2),
+                n_trials=max(n_active, 1),
+            )
+            consecutive = self._consecutive_lead_streak(spec.name)
+            eligible = self._is_promotion_eligible(
+                mean_ic=mean_ic,
+                consecutive=consecutive,
+                deflated_sharpe=dsr,
+            )
+            entries.append(
+                LeaderboardEntry(
+                    challenger_name=spec.name,
+                    n_rounds=len(rounds),
+                    mean_ic=mean_ic,
+                    std_ic=std_ic,
+                    ic_ir=ic_ir,
+                    deflated_sharpe=dsr,
+                    last_ic=rounds[-1].ic if rounds else None,
+                    consecutive_lead_rounds=consecutive,
+                    eligible_for_shadow_soak=eligible,
+                    last_updated=datetime.now(UTC).isoformat(),
+                )
+            )
+        entries.sort(
+            key=lambda e: (e.mean_ic if e.mean_ic is not None else float("-inf")),
+            reverse=True,
+        )
+        return entries
+
+    def write_leaderboard(self, leaderboard: list[LeaderboardEntry], out_path: Path | str) -> None:
+        out = Path(out_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        rows = [asdict(e) for e in leaderboard]
+        tmp = out.with_suffix(out.suffix + ".tmp")
+        tmp.write_text(json.dumps(rows, indent=2, default=str))
+        tmp.rename(out)
+        logger.info("wrote leaderboard with %d entries to %s", len(rows), out)
+
+    # ---- internal ----------------------------------------------------
+
+    def _consecutive_lead_streak(self, challenger_name: str) -> int:
+        """How many of the most-recent rounds did this challenger lead by ≥promotion_ic_delta?"""
+        # Walk rounds chronologically newest-first per round_at timestamp.
+        rounds_by_at: dict[str, dict[str, RoundResult]] = {}
+        for raw in self.state.rounds:
+            r = RoundResult(**{k: raw[k] for k in raw if k in RoundResult.__dataclass_fields__})
+            rounds_by_at.setdefault(r.round_at, {})[r.challenger_name] = r
+        sorted_ats = sorted(rounds_by_at.keys(), reverse=True)
+        streak = 0
+        for at in sorted_ats:
+            cohort = rounds_by_at[at]
+            this_r = cohort.get(challenger_name)
+            if this_r is None or this_r.ic is None:
+                break
+            best_other = max(
+                (r.ic for n, r in cohort.items() if n != challenger_name and r.ic is not None),
+                default=None,
+            )
+            # Lead iff IC > baseline + delta AND > all other challengers
+            if (
+                this_r.ic > self.baseline_ic + self.promotion_ic_delta
+                and (best_other is None or this_r.ic > best_other)
+            ):
+                streak += 1
+            else:
+                break
+        return streak
+
+    def _is_promotion_eligible(
+        self,
+        *,
+        mean_ic: float | None,
+        consecutive: int,
+        deflated_sharpe: float,
+    ) -> bool:
+        if mean_ic is None:
+            return False
+        if mean_ic < self.baseline_ic + self.promotion_ic_delta:
+            return False
+        if consecutive < self.promotion_streak_required:
+            return False
+        if deflated_sharpe < 0.5:
+            return False
+        return True

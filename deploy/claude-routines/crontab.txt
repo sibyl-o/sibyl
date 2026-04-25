@@ -47,6 +47,11 @@ MAILTO=""
 # 23:00 ET (03:00 UTC, EDT) — drain one HYPOTHESIS ticket, Tue/Thu
 0 3 * * 2,4  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/08-research-hypothesis.sh
 
+# 10:00 ET Sat (14:00 UTC, EDT) — drain TOURNAMENT_RUN tickets + write leaderboard
+# Pure ML compute; CLAUDE_TOURNAMENT_NARRATIVE=1 in /etc/sibyl/env unlocks the optional
+# 3-bullet narrative claude pass (otherwise this is shell-only, zero LLM cost).
+0 14 * * 6  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/09-research-tournament.sh
+
 # DST notes:
 # All times are in UTC for cron compatibility (cron doesn't honor TZ
 # changes well on Debian). The EDT offsets are +4 from CT/-4 from UTC.
