@@ -26,44 +26,14 @@ jobs:
       - name: Ruff format check
         run: uv run ruff format --check src/ tests/
 
-  test:
-    needs: lint
-    runs-on: self-hosted
-    timeout-minutes: 30
-    env:
-      DATABASE_URL: postgresql://sibyl:sibyl@localhost:5544/devdb01
-      SIBYL_TEST_MODE: "1"
-
-    services:
-      postgres:
-        image: postgres:15
-        env:
-          POSTGRES_USER: sibyl
-          POSTGRES_PASSWORD: sibyl
-          POSTGRES_DB: devdb01
-        ports:
-          - 5544:5432
-        options: >-
-          --health-cmd "pg_isready -U sibyl -d devdb01"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: astral-sh/setup-uv@v4
-        with:
-          enable-cache: true
-
-      - name: Install dependencies
-        run: uv sync --extra dev
-
-      - name: Unit tests
-        run: uv run pytest tests/ -q --tb=short
-
-      - name: Integration tests
-        run: uv run pytest tests/ -m integration -q --tb=short -o "addopts="
+  # NOTE: The integration `test` job that spun up a postgres:15 service
+  # container was removed because the self-hosted runner's sibyl user
+  # isn't in the docker group on gmk-nucbox — the workflow setup fails
+  # before any tests run with "permission denied while trying to connect
+  # to the Docker daemon socket". Unit-test coverage is preserved via
+  # ci.yml's `test` job (`pytest tests/ -m 'not integration'`). Re-enable
+  # this job when `sudo usermod -aG docker sibyl` is applied on the
+  # runner host and the runner service is restarted.
 
   ocaml:
     runs-on: self-hosted
