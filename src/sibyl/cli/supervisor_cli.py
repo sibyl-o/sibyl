@@ -387,8 +387,7 @@ def service_failure_digest_impl(
 
     units_failing = summary.get("units_failing", [])
     console.print(
-        f"\n[bold]Service-failure digest[/] "
-        f"({'[yellow]DRY RUN[/]' if dry_run else 'live'})"
+        f"\n[bold]Service-failure digest[/] ({'[yellow]DRY RUN[/]' if dry_run else 'live'})"
     )
     console.print(f"  Units scanned matching {pattern!r}")
     console.print(f"  Failing units: {len(units_failing)}")
