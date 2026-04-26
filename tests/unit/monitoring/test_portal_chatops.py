@@ -383,6 +383,121 @@ class TestDigestEndpoint:
 # ─────────────────────────────────────────────────────────────────────
 
 
+class TestRoutineLog:
+    """Phase 2 of the flywheel: portal endpoint that tails claude-routines logs."""
+
+    def _seed_log(self, log_dir: Path, name: str, lines: list[str]) -> None:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / name).write_text("\n".join(lines) + "\n")
+
+    def test_returns_empty_when_dir_missing(self, client, monkeypatch, tmp_path):
+        monkeypatch.setenv("CLAUDE_ROUTINES_LOG_DIR", str(tmp_path / "missing"))
+        r = client.get("/api/portal/chatops/routine-log")
+        assert r.status_code == 200
+        assert r.json()["logs"] == []
+        assert r.json()["count"] == 0
+
+    def test_parses_iso_timestamped_lines(self, client, monkeypatch, tmp_path):
+        log_dir = tmp_path / "routines-logs"
+        self._seed_log(
+            log_dir,
+            "11-research-digest-2026-04-26T12.log",
+            [
+                "[2026-04-26T12:00:01Z] starting digest",
+                "[2026-04-26T12:00:05Z] delivered to telegram",
+            ],
+        )
+        monkeypatch.setenv("CLAUDE_ROUTINES_LOG_DIR", str(log_dir))
+        r = client.get("/api/portal/chatops/routine-log?hours=24")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["count"] == 2
+        # Newest-first ordering
+        assert data["logs"][0]["msg"] == "delivered to telegram"
+        assert data["logs"][0]["ts"] == "2026-04-26T12:00:05Z"
+        assert data["logs"][0]["routine"] == "11-research-digest"
+        assert data["logs"][0]["level"] == "info"
+
+    def test_routine_filter(self, client, monkeypatch, tmp_path):
+        log_dir = tmp_path / "logs"
+        self._seed_log(log_dir, "11-digest-2026-04-26T12.log", ["[2026-04-26T12:00:00Z] a"])
+        self._seed_log(log_dir, "07-audit-2026-04-26T12.log", ["[2026-04-26T12:00:00Z] b"])
+        monkeypatch.setenv("CLAUDE_ROUTINES_LOG_DIR", str(log_dir))
+        r = client.get("/api/portal/chatops/routine-log?routine=07-audit")
+        assert r.status_code == 200
+        names = {e["msg"] for e in r.json()["logs"]}
+        assert names == {"b"}
+
+    def test_level_filter_warn(self, client, monkeypatch, tmp_path):
+        log_dir = tmp_path / "logs"
+        self._seed_log(
+            log_dir,
+            "08-hypothesis-2026-04-26T12.log",
+            [
+                "[2026-04-26T12:00:00Z] normal info",
+                "[2026-04-26T12:00:01Z] WARNING something off",
+                "[2026-04-26T12:00:02Z] ERROR claude exited 1",
+            ],
+        )
+        monkeypatch.setenv("CLAUDE_ROUTINES_LOG_DIR", str(log_dir))
+        r = client.get("/api/portal/chatops/routine-log?level=warn")
+        body = r.json()
+        assert r.status_code == 200
+        assert body["count"] == 1
+        assert body["logs"][0]["level"] == "warn"
+
+    def test_level_filter_error(self, client, monkeypatch, tmp_path):
+        log_dir = tmp_path / "logs"
+        self._seed_log(
+            log_dir,
+            "08-hypothesis-2026-04-26T12.log",
+            [
+                "[2026-04-26T12:00:00Z] normal info",
+                "[2026-04-26T12:00:01Z] WARNING something off",
+                "[2026-04-26T12:00:02Z] ERROR claude exited 1",
+            ],
+        )
+        monkeypatch.setenv("CLAUDE_ROUTINES_LOG_DIR", str(log_dir))
+        r = client.get("/api/portal/chatops/routine-log?level=error")
+        body = r.json()
+        assert body["count"] == 1
+        assert body["logs"][0]["msg"].startswith("ERROR")
+
+    def test_invalid_level_returns_422(self, client):
+        r = client.get("/api/portal/chatops/routine-log?level=bogus")
+        assert r.status_code == 422
+
+    def test_unparseable_line_kept_with_null_ts(self, client, monkeypatch, tmp_path):
+        log_dir = tmp_path / "logs"
+        self._seed_log(
+            log_dir,
+            "06-online-eval-2026-04-26T12.log",
+            ["plain line, no timestamp", "[2026-04-26T12:00:00Z] proper line"],
+        )
+        monkeypatch.setenv("CLAUDE_ROUTINES_LOG_DIR", str(log_dir))
+        r = client.get("/api/portal/chatops/routine-log")
+        body = r.json()
+        assert body["count"] == 2
+        # Newest-first: the proper line is last in file, so first in result.
+        assert body["logs"][0]["ts"] == "2026-04-26T12:00:00Z"
+        # The unparseable line has ts=None.
+        plain = [e for e in body["logs"] if e["ts"] is None]
+        assert len(plain) == 1
+        assert plain[0]["msg"] == "plain line, no timestamp"
+
+    def test_limit_caps_results(self, client, monkeypatch, tmp_path):
+        log_dir = tmp_path / "logs"
+        # 30 lines, ask for limit=10
+        self._seed_log(
+            log_dir,
+            "12-chatops-2026-04-26T12.log",
+            [f"[2026-04-26T12:00:{i:02d}Z] msg{i}" for i in range(30)],
+        )
+        monkeypatch.setenv("CLAUDE_ROUTINES_LOG_DIR", str(log_dir))
+        r = client.get("/api/portal/chatops/routine-log?limit=10")
+        assert r.json()["count"] == 10
+
+
 class TestEventBusPublish:
     def test_resolve_publishes_chat_action_state_change(self, client):
         from sibyl.monitoring.portal_routes import get_event_bus

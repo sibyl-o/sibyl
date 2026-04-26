@@ -1506,6 +1506,110 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.exception("scraper run failed: %s", source)
             return {"ok": False, "error": str(exc)}
 
+    @router.get("/api/portal/chatops/routine-log")
+    async def api_chatops_routine_log(
+        hours: int = Query(default=24, ge=1, le=168),
+        routine: str | None = Query(default=None, max_length=64),
+        level: str | None = Query(default=None, pattern=r"^(info|warn|error)$"),
+        limit: int = Query(default=500, ge=1, le=2000),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Tail recent claude-routines log entries.
+
+        Reads ``$CLAUDE_ROUTINES_LOG_DIR`` (default
+        ``/home/sibyl/claude-routines/logs``), parses ISO-timestamp-prefixed
+        lines, returns newest-first. Lets Mac-side Claude Code (and any
+        operator browsing the portal) see what cron jobs did on gmk
+        without SSH.
+
+        Each log line is expected to look like
+        ``[2026-04-26T12:34:56Z] msg``; lines without a leading
+        ``[<iso>]`` token are kept with ``ts=None`` so partial output
+        from in-flight scripts is still visible.
+        """
+        import re
+
+        log_dir = Path(
+            os.environ.get("CLAUDE_ROUTINES_LOG_DIR", "/home/sibyl/claude-routines/logs")
+        )
+        if not log_dir.is_dir():
+            return {"logs": [], "count": 0, "log_dir": str(log_dir)}
+
+        cutoff_ts = datetime.now(UTC).timestamp() - hours * 3600
+        # Routine filename pattern: `<routine_name>-<utc_hour>.log`
+        # (e.g. `11-research-digest-2026-04-26T12.log`). We prefilter
+        # by mtime so we don't open files older than the window.
+        try:
+            candidates = sorted(
+                (f for f in log_dir.iterdir() if f.is_file() and f.name.endswith(".log")),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError as exc:
+            logger.warning("routine-log list failed: %s", exc)
+            return {"logs": [], "count": 0, "error": str(exc)}
+
+        ts_re = re.compile(r"^\[([0-9TZ:.\-+]+)\]\s+(.*)$")
+        # Crude level inference from message content — claude-routines
+        # don't enforce a level convention. ERROR/WARN/WARNING tokens
+        # in the message escalate; everything else is info.
+        warn_re = re.compile(r"\b(WARN|WARNING)\b", re.IGNORECASE)
+        error_re = re.compile(r"\bERROR\b", re.IGNORECASE)
+
+        entries: list[dict[str, Any]] = []
+        for f in candidates:
+            if len(entries) >= limit:
+                break
+            try:
+                if f.stat().st_mtime < cutoff_ts:
+                    break
+            except OSError:
+                continue
+            # Filename starts with the routine name; allow filter to be a
+            # prefix substring match.
+            if routine and routine not in f.name:
+                continue
+            try:
+                # Read at most 50k lines per file — old logs may be huge.
+                text_lines = f.read_text(encoding="utf-8", errors="replace").splitlines()[-50_000:]
+            except OSError:
+                continue
+            # Routine name = filename minus trailing '-<utc-hour>.log'.
+            stem = f.name
+            for suffix in (".log",):
+                if stem.endswith(suffix):
+                    stem = stem[: -len(suffix)]
+            # Strip the trailing UTC-hour stamp if present (e.g. -2026-04-26T12).
+            stem_clean = re.sub(r"-\d{4}-\d{2}-\d{2}T\d{2}$", "", stem)
+            for line in reversed(text_lines):  # newest line first
+                if len(entries) >= limit:
+                    break
+                line = line.rstrip()
+                if not line:
+                    continue
+                m = ts_re.match(line)
+                if m:
+                    ts_str, msg = m.group(1), m.group(2)
+                else:
+                    ts_str, msg = None, line
+                if error_re.search(msg):
+                    line_level = "error"
+                elif warn_re.search(msg):
+                    line_level = "warn"
+                else:
+                    line_level = "info"
+                if level and line_level != level:
+                    continue
+                entries.append(
+                    {
+                        "ts": ts_str,
+                        "routine": stem_clean,
+                        "level": line_level,
+                        "msg": msg,
+                    }
+                )
+        return {"logs": entries, "count": len(entries), "log_dir": str(log_dir)}
+
     @router.get("/api/portal/chatops/digests")
     async def api_chatops_digests(
         days: int = Query(default=7, ge=1, le=90),
