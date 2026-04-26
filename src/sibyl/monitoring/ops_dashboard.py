@@ -2075,6 +2075,57 @@ def create_app(project_root: Path | None = None) -> Any:
         except Exception:  # noqa: BLE001
             pass
 
+    # -- Anomaly → ticket auto-producer (self-improving flywheel) -----------
+    # Phase 1 of the flywheel plan: subscribe an AnomalyToTicketSubscriber
+    # to the in-process PgEventBus so settlement losses (and, when wired,
+    # drift / flash crash / alpha decay / regime change events) auto-enqueue
+    # research_queue tickets. Best-effort: PG missing → subscriber ready but
+    # never fires; ResearchQueue missing → enqueue silently dropped.
+    #
+    # The bus instance is owned by this app (not a singleton) so a dashboard
+    # restart cleanly tears it down. The subscriber's dedup window is
+    # in-memory; restart re-evaluates the last 24h of replayed settlements
+    # — the per-day dedup_key prevents duplicate tickets for the same
+    # contract on the same UTC date.
+    _anomaly_bus_holder: dict[str, Any] = {}
+
+    @app.on_event("startup")
+    async def _start_anomaly_subscriber() -> None:
+        try:
+            import asyncio
+
+            from sibyl.learning.anomaly_to_ticket import (
+                AnomalyToTicketSubscriber,
+                set_subscriber,
+            )
+            from sibyl.learning.pg_event_bus import PgEventBus
+
+            sub = AnomalyToTicketSubscriber()
+            bus = PgEventBus()
+            bus.subscribe(sub)
+            bus.start(loop=asyncio.get_running_loop())
+            set_subscriber(sub)
+            _anomaly_bus_holder["bus"] = bus
+            logging.getLogger("sibyl.dashboard").info(
+                "AnomalyToTicketSubscriber started (auto research-ticket producer)"
+            )
+        except Exception:  # noqa: BLE001 — never block app startup on this
+            logging.getLogger("sibyl.dashboard").warning(
+                "AnomalyToTicketSubscriber startup failed", exc_info=True
+            )
+
+    @app.on_event("shutdown")
+    async def _stop_anomaly_subscriber() -> None:
+        try:
+            from sibyl.learning.anomaly_to_ticket import set_subscriber
+
+            bus = _anomaly_bus_holder.pop("bus", None)
+            if bus is not None and hasattr(bus, "stop"):
+                bus.stop()
+            set_subscriber(None)
+        except Exception:  # noqa: BLE001
+            pass
+
     return app
 
 

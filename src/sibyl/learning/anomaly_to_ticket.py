@@ -1,0 +1,225 @@
+"""Subscriber that turns anomaly events into ``research_queue`` tickets.
+
+Listens to the in-process settlement bus (and, in the future, any other
+anomaly publishers) and forwards qualifying events through the pure
+:mod:`sibyl.learning.anomaly_router` to enqueue research-loop work.
+
+Closed loop the subscriber participates in:
+
+    1. Trader settles a contract; loss > $10 → settlement_bus emits
+       ``SettlementEvent``.
+    2. ``AnomalyToTicketSubscriber.on_settlement`` calls
+       ``route_anomaly("settlement", payload)`` → :class:`RouteDecision`.
+    3. Subscriber gates the decision against:
+         - the per-day dedup window (one ticket per ``dedup_key`` per UTC day)
+         - the global daily rate cap (default 50/day; configurable)
+    4. Surviving decisions hit ``ResearchQueue.enqueue(...)`` and are
+       logged to the audit trail with ``actor='auto:anomaly_subscriber'``.
+
+The dedup + rate-limit state is in-memory; restarting the dashboard
+clears it. That's a feature, not a bug — a fresh start re-evaluates
+recent anomalies against a clean budget. Production volume is low
+enough (<50/day cap) that lost dedup is cheap.
+
+Other anomaly publishers (drift detector, flash crash composite, alpha
+decay analyzer, regime detector) don't yet emit through any bus — when
+they're wired up they'll call :meth:`AnomalyToTicketSubscriber.handle`
+directly, sharing the same dedup/rate-limit budget.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import deque
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sibyl.learning.anomaly_router import (
+    DEFAULT_DAILY_CAP,
+    RouteDecision,
+    route_anomaly,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _settlement_event_to_payload(event: Any) -> dict[str, Any]:
+    """Coerce a SettlementEvent dataclass to the router's payload dict shape."""
+    return {
+        "contract_id": getattr(event, "contract_id", None),
+        "realized_pnl_cents": getattr(event, "realized_pnl_cents", None),
+        "predicted_prob": getattr(event, "predicted_prob", None),
+        "outcome": getattr(event, "outcome", None),
+        "side": getattr(event, "side", None),
+        "domain": getattr(event, "domain", None),
+        "settled_at": (
+            event.settled_at.isoformat()
+            if hasattr(event, "settled_at")
+            and isinstance(getattr(event, "settled_at", None), datetime)
+            else None
+        ),
+    }
+
+
+class AnomalyToTicketSubscriber:
+    """Anomaly bus subscriber that forwards qualifying events to the queue.
+
+    Two state machines:
+
+    * **Dedup window**: the last ``_DEDUP_WINDOW_S`` seconds of dispatched
+      ``dedup_key``s — same key inside the window is suppressed.
+    * **Rate limit**: a sliding 24h count of enqueues. Past the cap,
+      decisions are dropped with a warning until the window slides.
+    """
+
+    _DEDUP_WINDOW_S = 24 * 3600  # 24 hours
+    _RATE_WINDOW_S = 24 * 3600
+
+    def __init__(
+        self,
+        *,
+        queue: Any | None = None,
+        audit: Any | None = None,
+        daily_cap: int = DEFAULT_DAILY_CAP,
+    ) -> None:
+        self._queue = queue
+        self._audit = audit
+        self._daily_cap = daily_cap
+
+        # dedup_key → ts when last enqueued.
+        self._dedup: dict[str, datetime] = {}
+        # ts of each enqueue in the rolling 24h window.
+        self._rate_window: deque[datetime] = deque()
+
+        # Stats — exposed for the portal Auto-actions pane to surface.
+        self.dispatched_count = 0
+        self.deduped_count = 0
+        self.rate_limited_count = 0
+
+    # ── SettlementSubscriber Protocol implementation ────────────────
+
+    def on_settlement(self, event: Any) -> None:
+        """Settlement bus calls this for every settled contract."""
+        self.handle("settlement", _settlement_event_to_payload(event))
+
+    # ── Generic anomaly handler ─────────────────────────────────────
+
+    def handle(self, event_type: str, payload: dict[str, Any]) -> int | None:
+        """Route, gate, enqueue.
+
+        Returns the new ticket_id on success; None if the event was
+        no-routed, deduped, or rate-limited.
+        """
+        try:
+            decision = route_anomaly(event_type, payload)
+        except Exception:  # noqa: BLE001 — never break the publisher
+            logger.warning("anomaly_router raised on %s", event_type, exc_info=True)
+            return None
+
+        if decision is None:
+            return None  # below threshold or unknown event_type
+
+        now = datetime.now(UTC)
+        if self._is_deduped(decision.dedup_key, now):
+            self.deduped_count += 1
+            logger.debug("anomaly deduped: %s", decision.dedup_key)
+            return None
+        if self._is_rate_limited(now):
+            self.rate_limited_count += 1
+            logger.warning(
+                "anomaly rate-limited (%d/%d in 24h)",
+                len(self._rate_window),
+                self._daily_cap,
+            )
+            return None
+
+        ticket_id = self._enqueue(decision)
+        if ticket_id is not None:
+            self._dedup[decision.dedup_key] = now
+            self._rate_window.append(now)
+            self.dispatched_count += 1
+            logger.info(
+                "anomaly→ticket: kind=%s dedup_key=%s ticket_id=%d",
+                decision.kind,
+                decision.dedup_key,
+                ticket_id,
+            )
+        return ticket_id
+
+    # ── Internal ────────────────────────────────────────────────────
+
+    def _is_deduped(self, key: str, now: datetime) -> bool:
+        last = self._dedup.get(key)
+        if last is None:
+            return False
+        if (now - last).total_seconds() >= self._DEDUP_WINDOW_S:
+            # Window expired; the next enqueue will overwrite.
+            return False
+        return True
+
+    def _is_rate_limited(self, now: datetime) -> bool:
+        cutoff = now - timedelta(seconds=self._RATE_WINDOW_S)
+        # Drop expired entries from the front.
+        while self._rate_window and self._rate_window[0] < cutoff:
+            self._rate_window.popleft()
+        return len(self._rate_window) >= self._daily_cap
+
+    def _enqueue(self, decision: RouteDecision) -> int | None:
+        if self._queue is None:
+            try:
+                from sibyl.research.queue import ResearchQueue
+
+                self._queue = ResearchQueue()
+            except Exception:  # noqa: BLE001
+                logger.warning("ResearchQueue unavailable; anomaly dropped")
+                return None
+        try:
+            ticket_id = int(self._queue.enqueue(decision.kind, decision.payload))
+        except Exception:  # noqa: BLE001
+            logger.warning("queue.enqueue failed for kind=%s", decision.kind, exc_info=True)
+            return None
+
+        # Best-effort audit log entry. Failures here never break the path.
+        if self._audit is None:
+            try:
+                from sibyl.monitoring.audit_trail import AuditTrail
+
+                self._audit = AuditTrail.get_instance()
+            except Exception:  # noqa: BLE001
+                self._audit = None
+        if self._audit is not None:
+            try:
+                self._audit.log_operator_override(
+                    override_type="anomaly_to_ticket",
+                    reason=f"auto-enqueued {decision.kind} ticket {ticket_id}",
+                    context={
+                        "actor": "auto:anomaly_subscriber",
+                        "ticket_id": ticket_id,
+                        "kind": decision.kind,
+                        "dedup_key": decision.dedup_key,
+                        "origin": decision.payload.get("origin"),
+                    },
+                )
+            except Exception:  # noqa: BLE001
+                logger.debug("audit_trail log failed", exc_info=True)
+        return ticket_id
+
+
+# ── Module singleton helpers ─────────────────────────────────────────
+
+_SUBSCRIBER: AnomalyToTicketSubscriber | None = None
+
+
+def get_subscriber() -> AnomalyToTicketSubscriber | None:
+    return _SUBSCRIBER
+
+
+def set_subscriber(s: AnomalyToTicketSubscriber | None) -> None:
+    global _SUBSCRIBER  # noqa: PLW0603
+    _SUBSCRIBER = s
+
+
+def reset_subscriber() -> None:
+    """Drop the singleton (test-only)."""
+    global _SUBSCRIBER  # noqa: PLW0603
+    _SUBSCRIBER = None
