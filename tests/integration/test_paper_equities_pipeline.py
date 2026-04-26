@@ -516,8 +516,23 @@ class TestDashboardAPISchemas:
     """Verify API endpoint responses match what the frontend JS expects."""
 
     @pytest.fixture
-    def app_client(self, tmp_path):
+    def app_client(self, tmp_path, monkeypatch):
         """Create a test FastAPI client with mock data."""
+        # Disable both auth layers in tests — these are schema assertions,
+        # not auth tests. Without this:
+        #   - Bearer middleware: 503 (token unset, no explicit opt-out) OR
+        #     401 (token set, no Authorization header).
+        #     SIBYL_DASHBOARD_AUTH=off + token unset → bypass.
+        #   - X-API-Key dependency: 503 (no keys configured).
+        #     SIBYL_AUTH_DISABLED=1 → ADMIN granted.
+        monkeypatch.delenv("SIBYL_DASHBOARD_TOKEN", raising=False)
+        monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
+        monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
+
+        from sibyl.monitoring.auth import reload_keys
+
+        reload_keys()
+
         data_dir = tmp_path / "data"
         data_dir.mkdir()
         state = pe.build_state(
@@ -1021,7 +1036,11 @@ class TestRetryLogic:
     """Test _request_with_retry handles rate limits and server errors."""
 
     @pytest.mark.asyncio
-    async def test_retries_on_429(self):
+    async def test_retries_on_429(self, monkeypatch):
+        # paper_equities.py reads ALPACA_API_KEY/SECRET at header-build time;
+        # the retry helper invokes that path internally even with mocked client.
+        monkeypatch.setenv("ALPACA_API_KEY", "test-key")
+        monkeypatch.setenv("ALPACA_API_SECRET", "test-secret")
         import httpx
 
         call_count = 0
@@ -1044,7 +1063,9 @@ class TestRetryLogic:
         assert call_count == 3
 
     @pytest.mark.asyncio
-    async def test_retries_on_500(self):
+    async def test_retries_on_500(self, monkeypatch):
+        monkeypatch.setenv("ALPACA_API_KEY", "test-key")
+        monkeypatch.setenv("ALPACA_API_SECRET", "test-secret")
         import httpx
 
         call_count = 0
