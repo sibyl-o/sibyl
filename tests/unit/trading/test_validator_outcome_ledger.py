@@ -1,0 +1,286 @@
+"""Tests for the validator decision/outcome SSL ledger."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from sibyl.learning.settlement_bus import SettlementEvent
+from sibyl.markets.base import Side
+from sibyl.trading.claude_signal_validator import (
+    ClaudeSignalValidator,
+    ClaudeValidationResult,
+    ClaudeValidatorConfig,
+    ValidationDecision,
+)
+from sibyl.trading.signal import Signal
+from sibyl.trading.validator_outcome_ledger import (
+    ValidatorOutcomeRecorder,
+    load_outcomes,
+    record_decision,
+    summarize,
+)
+
+
+def _signal(contract_id: str = "KXNFL-26-KC", side: Side = Side.YES) -> Signal:
+    return Signal(
+        contract_id=contract_id,
+        side=side,
+        quantity=10,
+        price_cents=55,
+        edge_cents=7,
+        model_prob=0.62,
+        confidence=0.85,
+        strategy="directional",
+    )
+
+
+def _result(
+    decision: ValidationDecision = ValidationDecision.APPROVE,
+    *,
+    reasoning: str = "looks good",
+    suggested_quantity: int | None = None,
+    from_cache: bool = False,
+) -> ClaudeValidationResult:
+    return ClaudeValidationResult(
+        decision=decision,
+        confidence=0.7,
+        reasoning=reasoning,
+        suggested_quantity=suggested_quantity,
+        from_cache=from_cache,
+        api_latency_ms=12.3,
+    )
+
+
+def _settlement(
+    contract_id: str = "KXNFL-26-KC",
+    *,
+    outcome: bool = True,
+    pnl: int = 350,
+    domain: str = "nfl",
+) -> SettlementEvent:
+    return SettlementEvent(
+        contract_id=contract_id,
+        predicted_prob=0.62,
+        outcome=outcome,
+        realized_pnl_cents=pnl,
+        side="yes",
+        domain=domain,
+        settled_at=datetime.now(UTC),
+    )
+
+
+class TestRecordDecision:
+    def test_writes_one_row(self, tmp_path: Path):
+        ledger = tmp_path / "decisions.jsonl"
+        record_decision(_signal(), _result(), decisions_path=ledger)
+        rows = [json.loads(line) for line in ledger.read_text().strip().splitlines()]
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["contract_id"] == "KXNFL-26-KC"
+        assert row["decision"] == "approve"
+        assert row["confidence"] == 0.7
+        assert row["signal"]["quantity"] == 10
+        assert row["signal"]["model_prob"] == 0.62
+
+    def test_appends_multiple(self, tmp_path: Path):
+        ledger = tmp_path / "decisions.jsonl"
+        record_decision(_signal(), _result(), decisions_path=ledger)
+        record_decision(_signal(), _result(ValidationDecision.REJECT), decisions_path=ledger)
+        rows = [json.loads(line) for line in ledger.read_text().strip().splitlines()]
+        assert [r["decision"] for r in rows] == ["approve", "reject"]
+
+    def test_reduce_with_suggested_quantity(self, tmp_path: Path):
+        ledger = tmp_path / "decisions.jsonl"
+        record_decision(
+            _signal(),
+            _result(ValidationDecision.REDUCE, suggested_quantity=5),
+            decisions_path=ledger,
+        )
+        row = json.loads(ledger.read_text().strip().splitlines()[0])
+        assert row["decision"] == "reduce"
+        assert row["suggested_quantity"] == 5
+
+    def test_creates_parent_dir(self, tmp_path: Path):
+        ledger = tmp_path / "deep" / "nested" / "decisions.jsonl"
+        record_decision(_signal(), _result(), decisions_path=ledger)
+        assert ledger.exists()
+
+
+class TestValidatorOutcomeRecorder:
+    def test_emits_outcome_on_settlement_match(self, tmp_path: Path):
+        decisions = tmp_path / "decisions.jsonl"
+        outcomes = tmp_path / "outcomes.jsonl"
+        record_decision(_signal(), _result(), decisions_path=decisions)
+
+        recorder = ValidatorOutcomeRecorder(
+            decisions_path=decisions,
+            outcomes_path=outcomes,
+        )
+        recorder.on_settlement(_settlement())
+
+        rows = load_outcomes(outcomes)
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["contract_id"] == "KXNFL-26-KC"
+        assert row["decision"] == "approve"
+        assert row["outcome_correct"] is True  # side=yes + outcome=True
+        assert row["realized_pnl_cents"] == 350
+        assert row["domain"] == "nfl"
+
+    def test_no_match_no_write(self, tmp_path: Path):
+        decisions = tmp_path / "decisions.jsonl"
+        outcomes = tmp_path / "outcomes.jsonl"
+        record_decision(_signal("KXOTHER-1"), _result(), decisions_path=decisions)
+
+        recorder = ValidatorOutcomeRecorder(
+            decisions_path=decisions,
+            outcomes_path=outcomes,
+        )
+        recorder.on_settlement(_settlement("KXNFL-26-KC"))
+
+        assert load_outcomes(outcomes) == []
+
+    def test_outcome_correct_yes_wrong(self, tmp_path: Path):
+        # YES bet but contract settled NO → outcome_correct should be False.
+        decisions = tmp_path / "decisions.jsonl"
+        outcomes = tmp_path / "outcomes.jsonl"
+        record_decision(_signal(), _result(), decisions_path=decisions)
+
+        recorder = ValidatorOutcomeRecorder(
+            decisions_path=decisions,
+            outcomes_path=outcomes,
+        )
+        recorder.on_settlement(_settlement(outcome=False, pnl=-300))
+
+        row = load_outcomes(outcomes)[0]
+        assert row["outcome_correct"] is False
+        assert row["realized_pnl_cents"] == -300
+
+    def test_multiple_decisions_for_same_contract_all_emit(self, tmp_path: Path):
+        # Same contract validated twice (e.g. signal updated mid-game) →
+        # both decisions get an outcome row.
+        decisions = tmp_path / "decisions.jsonl"
+        outcomes = tmp_path / "outcomes.jsonl"
+        record_decision(_signal(), _result(ValidationDecision.APPROVE), decisions_path=decisions)
+        record_decision(_signal(), _result(ValidationDecision.REJECT), decisions_path=decisions)
+
+        recorder = ValidatorOutcomeRecorder(
+            decisions_path=decisions,
+            outcomes_path=outcomes,
+        )
+        recorder.on_settlement(_settlement())
+
+        rows = load_outcomes(outcomes)
+        assert [r["decision"] for r in rows] == ["approve", "reject"]
+
+    def test_index_refresh_on_append(self, tmp_path: Path):
+        # Record one decision, settle, record another decision, settle.
+        # The recorder watches (mtime, size) so even appends within the
+        # filesystem's mtime resolution are picked up via size delta.
+        decisions = tmp_path / "decisions.jsonl"
+        outcomes = tmp_path / "outcomes.jsonl"
+        record_decision(_signal(), _result(), decisions_path=decisions)
+
+        recorder = ValidatorOutcomeRecorder(
+            decisions_path=decisions,
+            outcomes_path=outcomes,
+        )
+        recorder.on_settlement(_settlement())  # 1 outcome row (approve)
+        record_decision(_signal(), _result(ValidationDecision.REDUCE), decisions_path=decisions)
+        recorder.on_settlement(_settlement())  # 2 more rows (approve + reduce)
+
+        rows = load_outcomes(outcomes)
+        assert len(rows) == 3
+        assert sorted(r["decision"] for r in rows) == ["approve", "approve", "reduce"]
+
+
+class TestSummarize:
+    def test_per_decision_aggregation(self, tmp_path: Path):
+        outcomes = tmp_path / "outcomes.jsonl"
+        rows = [
+            {
+                "decision": "approve",
+                "outcome_correct": True,
+                "realized_pnl_cents": 200,
+                "from_cache": False,
+            },
+            {
+                "decision": "approve",
+                "outcome_correct": True,
+                "realized_pnl_cents": 100,
+                "from_cache": True,
+            },
+            {
+                "decision": "approve",
+                "outcome_correct": False,
+                "realized_pnl_cents": -300,
+                "from_cache": False,
+            },
+            {
+                "decision": "reject",
+                "outcome_correct": True,
+                "realized_pnl_cents": 0,
+                "from_cache": False,
+            },
+            {
+                "decision": "reject",
+                "outcome_correct": False,
+                "realized_pnl_cents": 0,
+                "from_cache": False,
+            },
+        ]
+        outcomes.write_text("\n".join(json.dumps(r) for r in rows))
+        s = summarize(load_outcomes(outcomes))
+
+        assert s["approve"]["n"] == 3
+        assert s["approve"]["correct"] == 2
+        assert s["approve"]["incorrect"] == 1
+        assert s["approve"]["win_rate"] == 2 / 3
+        assert s["approve"]["total_pnl_cents"] == 0  # +200 +100 -300
+        assert s["approve"]["from_cache_pct"] == 1 / 3
+
+        assert s["reject"]["n"] == 2
+        assert s["reject"]["win_rate"] == 0.5
+
+    def test_empty(self):
+        assert summarize([]) == {}
+
+
+class TestValidatorIntegrationLedgerWrite:
+    """Validator.validate() should write a ledger row on every code path."""
+
+    def test_disabled_passthrough_writes_ledger(self, tmp_path: Path):
+        ledger = tmp_path / "decisions.jsonl"
+        config = ClaudeValidatorConfig(enabled=False, api_key="")
+        v = ClaudeSignalValidator(config, ledger_path=str(ledger))
+        result = v.validate(_signal())
+        assert result.decision == ValidationDecision.APPROVE
+        rows = load_outcomes(ledger)
+        assert len(rows) == 1
+        assert rows[0]["decision"] == "approve"
+        assert rows[0]["reasoning"] == "validator_disabled"
+
+    def test_ledger_disabled_no_write(self, tmp_path: Path):
+        ledger = tmp_path / "decisions.jsonl"
+        config = ClaudeValidatorConfig(enabled=False, api_key="")
+        v = ClaudeSignalValidator(config, ledger_enabled=False, ledger_path=str(ledger))
+        v.validate(_signal())
+        assert not ledger.exists()
+
+    def test_api_error_path_writes_ledger(self, tmp_path: Path):
+        ledger = tmp_path / "decisions.jsonl"
+        config = ClaudeValidatorConfig(enabled=True, api_key="sk-ant-test")
+        # Stub the client so messages.create raises.
+        v = ClaudeSignalValidator(config, ledger_path=str(ledger))
+        v._client = MagicMock()
+        v._client.messages.create.side_effect = TimeoutError("boom")
+
+        result = v.validate(_signal())
+        assert result.decision == ValidationDecision.APPROVE
+        assert "api_error" in result.reasoning
+        rows = load_outcomes(ledger)
+        assert len(rows) == 1
+        assert "api_error" in rows[0]["reasoning"]

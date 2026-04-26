@@ -1998,6 +1998,56 @@ def supervisor_backfill_outcomes(
     backfill_outcomes_impl(dry_run)
 
 
+@app.command("validator-outcomes")
+def validator_outcomes(
+    ledger: str = typer.Option(
+        "data/validator_outcomes.jsonl",
+        "--ledger",
+        help="Path to the validator outcomes JSONL ledger.",
+    ),
+) -> None:
+    """Show the SSL ledger of (validator decision → settled outcome) joins.
+
+    Each row pairs a ClaudeSignalValidator decision (APPROVE/REDUCE/REJECT)
+    with the realized P&L of the settled contract. Aggregated per decision:
+    win rate, total P&L, mean P&L, cache-hit rate. Daily Claude digest
+    reads this to evaluate whether the validator is helping or hurting.
+    """
+    from rich.console import Console
+    from rich.table import Table
+
+    from sibyl.trading.validator_outcome_ledger import load_outcomes, summarize
+
+    console = Console()
+    rows = load_outcomes(ledger)
+    if not rows:
+        console.print(f"[yellow]No rows in ledger at {ledger}[/]")
+        return
+
+    summary = summarize(rows)
+    table = Table(title=f"Validator Outcomes — {len(rows)} rows from {ledger}")
+    table.add_column("Decision", style="cyan")
+    table.add_column("N", justify="right")
+    table.add_column("Correct", style="green", justify="right")
+    table.add_column("Wrong", style="red", justify="right")
+    table.add_column("Win %", justify="right")
+    table.add_column("Total P&L ($)", justify="right")
+    table.add_column("Mean P&L ($)", justify="right")
+    table.add_column("Cache %", justify="right")
+    for decision, b in sorted(summary.items()):
+        table.add_row(
+            decision,
+            str(b["n"]),
+            str(b["correct"]),
+            str(b["incorrect"]),
+            f"{b['win_rate'] * 100:5.1f}",
+            f"{b['total_pnl_cents'] / 100:+9.2f}",
+            f"{b['mean_pnl_cents'] / 100:+8.2f}",
+            f"{b['from_cache_pct'] * 100:5.1f}",
+        )
+    console.print(table)
+
+
 # ---------------------------------------------------------------------------
 # Copy trader sub-app
 # ---------------------------------------------------------------------------

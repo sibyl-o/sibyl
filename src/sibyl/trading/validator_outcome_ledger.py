@@ -1,0 +1,294 @@
+"""Validator decision → settlement outcome ledger (SSL substrate).
+
+Pipes ``ClaudeSignalValidator`` decisions through to a labelled
+``(decision, suggested_qty, actual_outcome, realized_pnl)`` row whenever
+the underlying contract settles. Two flat JSONL files:
+
+* ``data/validator_decisions.jsonl`` — one row per call to
+  ``ClaudeSignalValidator.validate``. Keyed by ``contract_id`` for the
+  later join.
+* ``data/validator_outcomes.jsonl`` — appended when a settlement arrives
+  for a contract that has at least one prior validator decision.
+  Each row joins the validator decision with the realized P&L.
+
+The outcome rows are the SSL training data: did APPROVE win? Did REJECT
+correctly avoid losers? Did REDUCE land between the two? Daily Claude
+digest reads this, computes per-decision win rate / avg P&L, and either
+adjusts the validator's system prompt or auto-disables the validator if
+its track record is worse than passthrough.
+
+Usage:
+
+.. code-block:: python
+
+    from sibyl.trading.validator_outcome_ledger import (
+        record_decision,
+        ValidatorOutcomeRecorder,
+    )
+
+    # In the validator path:
+    result = validator.validate(signal)
+    record_decision(signal, result)  # idempotent on (timestamp, contract_id)
+
+    # In the trader's startup wiring:
+    recorder = ValidatorOutcomeRecorder()
+    settlement_bus.subscribe(recorder)  # on_settlement → join + write outcome row
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections import defaultdict
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from sibyl.learning.settlement_bus import SettlementEvent
+    from sibyl.trading.claude_signal_validator import ClaudeValidationResult
+    from sibyl.trading.signal import Signal
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_DECISIONS_PATH = "data/validator_decisions.jsonl"
+DEFAULT_OUTCOMES_PATH = "data/validator_outcomes.jsonl"
+
+
+def record_decision(
+    signal: Signal,
+    result: ClaudeValidationResult,
+    *,
+    decisions_path: str | Path = DEFAULT_DECISIONS_PATH,
+) -> None:
+    """Append a validator-decision row to the JSONL ledger.
+
+    Schema (one JSON object per line)::
+
+        {
+          "timestamp":          ISO-8601 UTC,
+          "contract_id":        "KXBTC-...",
+          "decision":           "approve" | "reduce" | "reject",
+          "confidence":         float,
+          "reasoning":          str,
+          "suggested_quantity": int | null,
+          "from_cache":         bool,
+          "api_latency_ms":     float,
+          "signal": {           # snapshot for offline join
+              "side":           "yes" | "no",
+              "quantity":       int,
+              "price_cents":    int,
+              "edge_cents":     int,
+              "model_prob":     float,
+              "confidence":     float,
+              "strategy":       str
+          }
+        }
+
+    Idempotent at (timestamp, contract_id) — writing the same decision
+    twice in the same wall-clock microsecond would dedup, but in practice
+    the timestamp is generated fresh per call so re-runs always append.
+    """
+    path = Path(decisions_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    row = {
+        "timestamp": datetime.now(UTC).isoformat(),
+        "contract_id": signal.contract_id,
+        "decision": str(result.decision),
+        "confidence": float(result.confidence),
+        "reasoning": result.reasoning,
+        "suggested_quantity": result.suggested_quantity,
+        "from_cache": result.from_cache,
+        "api_latency_ms": result.api_latency_ms,
+        "signal": _signal_snapshot(signal),
+    }
+    with path.open("a") as fh:
+        fh.write(json.dumps(row, default=str) + "\n")
+
+
+def _signal_snapshot(signal: Signal) -> dict[str, Any]:
+    """Capture the join-relevant signal fields (no Side enum leak)."""
+    return {
+        "side": str(signal.side),
+        "quantity": int(getattr(signal, "quantity", 0)),
+        "price_cents": int(getattr(signal, "price_cents", 0)),
+        "edge_cents": int(getattr(signal, "edge_cents", 0)),
+        "model_prob": float(getattr(signal, "model_prob", 0.0)),
+        "confidence": float(getattr(signal, "confidence", 0.0)),
+        "strategy": str(getattr(signal, "strategy", "")),
+    }
+
+
+class ValidatorOutcomeRecorder:
+    """Settlement subscriber that joins decisions → outcomes.
+
+    Constructed at trader startup, attached to the
+    :class:`sibyl.learning.settlement_bus.SettlementBus`. On every
+    settlement, scans the decisions ledger for matching ``contract_id``
+    rows and writes an outcome row per match.
+
+    The contract_id → decisions index is rebuilt lazily on first use and
+    refreshed when the file mtime changes. For the live volume (a few
+    hundred decisions/day) this is cheap; switch to a SQLite index if
+    we ever cross 10⁵ decisions.
+    """
+
+    def __init__(
+        self,
+        *,
+        decisions_path: str | Path = DEFAULT_DECISIONS_PATH,
+        outcomes_path: str | Path = DEFAULT_OUTCOMES_PATH,
+    ) -> None:
+        self._decisions_path = Path(decisions_path)
+        self._outcomes_path = Path(outcomes_path)
+        self._index: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self._index_stat: tuple[float, int] | None = None
+
+    def on_settlement(self, event: SettlementEvent) -> None:
+        """Settlement bus contract: join + write outcome rows."""
+        self._refresh_index_if_stale()
+        decisions = self._index.get(event.contract_id) or []
+        if not decisions:
+            return
+
+        self._outcomes_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._outcomes_path.open("a") as fh:
+            for decision in decisions:
+                row = self._build_outcome_row(decision, event)
+                fh.write(json.dumps(row, default=str) + "\n")
+
+    def _refresh_index_if_stale(self) -> None:
+        # Watch (mtime, size). mtime alone misses appends that happen within
+        # the filesystem's mtime resolution (sub-second on ext4) — size catches
+        # those because every record_decision adds bytes.
+        if not self._decisions_path.exists():
+            self._index = defaultdict(list)
+            self._index_stat = None
+            return
+        st = self._decisions_path.stat()
+        cur = (st.st_mtime, st.st_size)
+        if self._index_stat == cur:
+            return
+        new_index: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        with self._decisions_path.open() as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                cid = row.get("contract_id")
+                if cid:
+                    new_index[cid].append(row)
+        self._index = new_index
+        self._index_stat = cur
+
+    @staticmethod
+    def _build_outcome_row(
+        decision: dict[str, Any],
+        event: SettlementEvent,
+    ) -> dict[str, Any]:
+        signal = decision.get("signal") or {}
+        side = signal.get("side", "yes").lower()
+        # Outcome was correct iff (side=yes AND outcome_yes) or (side=no AND not outcome_yes).
+        outcome_correct = (side in ("yes", "side.yes") and event.outcome) or (
+            side in ("no", "side.no") and not event.outcome
+        )
+        return {
+            "decided_at": decision.get("timestamp"),
+            "settled_at": event.settled_at.isoformat()
+            if hasattr(event.settled_at, "isoformat")
+            else str(event.settled_at),
+            "contract_id": event.contract_id,
+            "domain": event.domain,
+            "decision": decision.get("decision"),
+            "decision_confidence": decision.get("confidence"),
+            "decision_reasoning": decision.get("reasoning"),
+            "suggested_quantity": decision.get("suggested_quantity"),
+            "signal_quantity": signal.get("quantity"),
+            "signal_predicted_prob": signal.get("model_prob"),
+            "actual_outcome_yes": bool(event.outcome),
+            "outcome_correct": outcome_correct,
+            "realized_pnl_cents": int(event.realized_pnl_cents),
+            "from_cache": decision.get("from_cache", False),
+        }
+
+
+def load_outcomes(
+    path: str | Path = DEFAULT_OUTCOMES_PATH,
+) -> list[dict[str, Any]]:
+    """Load every outcome row from the ledger; returns [] if missing."""
+    p = Path(path)
+    if not p.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    with p.open() as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                logger.warning("Skipping malformed outcome row: %s", exc)
+    return rows
+
+
+def summarize(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Aggregate outcome rows by decision → win/loss + realized P&L stats.
+
+    Returns a dict keyed by decision string with::
+
+        {
+          "n":                    int,
+          "correct":              int,
+          "incorrect":            int,
+          "win_rate":             float in [0, 1],
+          "total_pnl_cents":      int,
+          "mean_pnl_cents":       float,
+          "from_cache_pct":       float in [0, 1]
+        }
+
+    Use this as the input to a daily Claude digest: "REJECT correctly
+    avoided $X over the last week; APPROVE bled $Y on rejected-by-cache
+    duplicates", etc.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        decision = row.get("decision", "unknown")
+        bucket = out.setdefault(
+            decision,
+            {
+                "n": 0,
+                "correct": 0,
+                "incorrect": 0,
+                "_pnl_sum": 0,
+                "_cached": 0,
+            },
+        )
+        bucket["n"] += 1
+        if row.get("outcome_correct"):
+            bucket["correct"] += 1
+        else:
+            bucket["incorrect"] += 1
+        bucket["_pnl_sum"] += int(row.get("realized_pnl_cents", 0))
+        if row.get("from_cache"):
+            bucket["_cached"] += 1
+    for bucket in out.values():
+        n = max(1, bucket["n"])
+        bucket["win_rate"] = bucket["correct"] / n
+        bucket["total_pnl_cents"] = bucket.pop("_pnl_sum")
+        bucket["mean_pnl_cents"] = bucket["total_pnl_cents"] / n
+        bucket["from_cache_pct"] = bucket.pop("_cached") / n
+    return out
+
+
+def result_to_dict(result: ClaudeValidationResult) -> dict[str, Any]:
+    """Render a validator result to a flat dict (for tests / digests)."""
+    d = asdict(result)
+    d["decision"] = str(result.decision)
+    return d

@@ -115,11 +115,16 @@ class ClaudeSignalValidator:
         self,
         config: ClaudeValidatorConfig | None = None,
         budget: LLMBudgetTracker | None = None,
+        *,
+        ledger_enabled: bool = True,
+        ledger_path: str | None = None,
     ) -> None:
         self._config = config or ClaudeValidatorConfig()
         self._budget = budget
         self._client: Any = None
         self._cache: dict[str, tuple[ClaudeValidationResult, float]] = {}
+        self._ledger_enabled = ledger_enabled
+        self._ledger_path = ledger_path
 
         # Stats counters
         self._total: int = 0
@@ -174,6 +179,7 @@ class ClaudeSignalValidator:
 
         if self._client is None:
             self._approved += 1
+            self._emit_ledger(signal, _PASSTHROUGH_DISABLED)
             return _PASSTHROUGH_DISABLED
 
         # Check cache
@@ -182,11 +188,13 @@ class ClaudeSignalValidator:
         if cached is not None:
             self._cache_hits += 1
             self._record_decision(cached)
+            self._emit_ledger(signal, cached)
             return cached
 
         # Budget check
         if self._budget and not self._budget.can_spend(0.005):
             self._approved += 1
+            self._emit_ledger(signal, _PASSTHROUGH_DISABLED)
             return _PASSTHROUGH_DISABLED
 
         # Call Claude API
@@ -228,6 +236,7 @@ class ClaudeSignalValidator:
             # Cache and track
             self._cache[key] = (result, time.monotonic())
             self._record_decision(result)
+            self._emit_ledger(signal, result)
             logger.info(
                 "Claude validation: %s (conf=%.2f, latency=%.0fms) — %s",
                 result.decision.value,
@@ -247,11 +256,13 @@ class ClaudeSignalValidator:
             self._api_errors += 1
             self._approved += 1
             logger.warning("Claude API error, passing signal through: %s", e)
-            return ClaudeValidationResult(
+            err_result = ClaudeValidationResult(
                 decision=ValidationDecision.APPROVE,
                 confidence=0.0,
                 reasoning=f"api_error: {e}",
             )
+            self._emit_ledger(signal, err_result)
+            return err_result
 
     @property
     def stats(self) -> dict[str, Any]:
@@ -362,3 +373,25 @@ class ClaudeSignalValidator:
             self._reduced += 1
         elif result.decision == ValidationDecision.REJECT:
             self._rejected += 1
+
+    def _emit_ledger(self, signal: Signal, result: ClaudeValidationResult) -> None:
+        """Write a row to the validator decisions ledger (best-effort).
+
+        Failures are logged at debug — the SSL ledger is downstream of
+        live trading and must never raise into the trade path.
+        """
+        if not self._ledger_enabled:
+            return
+        try:
+            from sibyl.trading.validator_outcome_ledger import (
+                DEFAULT_DECISIONS_PATH,
+                record_decision,
+            )
+
+            record_decision(
+                signal,
+                result,
+                decisions_path=self._ledger_path or DEFAULT_DECISIONS_PATH,
+            )
+        except Exception as exc:  # noqa: BLE001 — never poison the trade path
+            logger.debug("Validator ledger write failed (suppressed): %s", exc)

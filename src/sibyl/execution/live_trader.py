@@ -172,6 +172,21 @@ class LiveTrader:
         self._settlement_bus = settlement_bus
         self._vpin_estimator = vpin_estimator
 
+        # SSL substrate: ValidatorOutcomeRecorder subscribes to the bus and
+        # joins ClaudeSignalValidator decisions to settlements, writing
+        # data/validator_outcomes.jsonl. Best-effort wiring — if the
+        # ledger module is missing or import fails, we silently skip so
+        # trader startup never depends on the SSL plumbing.
+        if self._settlement_bus is not None:
+            try:
+                from sibyl.trading.validator_outcome_ledger import (
+                    ValidatorOutcomeRecorder,
+                )
+
+                self._settlement_bus.subscribe(ValidatorOutcomeRecorder())
+            except Exception as exc:  # noqa: BLE001 — never block trader startup
+                logger.debug("ValidatorOutcomeRecorder wiring skipped: %s", exc)
+
         # DXBridge IPC (OCaml derivatives engine)
         self._dx_bridge: DXBridge | None = None
         self._dx_signal_instruments: list[str] = []
