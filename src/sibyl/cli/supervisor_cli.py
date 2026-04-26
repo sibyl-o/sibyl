@@ -183,6 +183,93 @@ def supervisor_status_impl() -> None:
         console.print(table)
 
 
+def outcomes_impl(ledger_path: str) -> None:
+    """Render the per (domain, trigger) outcome ledger summary."""
+    from sibyl.supervisor.outcome_ledger import load_ledger, summarize
+
+    rows = load_ledger(ledger_path)
+    if not rows:
+        console.print(f"[yellow]No rows in ledger at {ledger_path}[/]")
+        return
+
+    summary = summarize(rows)
+    table = Table(title=f"Intervention Outcomes — {len(rows)} rows from {ledger_path}")
+    table.add_column("Domain", style="cyan")
+    table.add_column("Trigger")
+    table.add_column("N", justify="right")
+    table.add_column("Improved", style="green", justify="right")
+    table.add_column("Worsened", style="red", justify="right")
+    table.add_column("Neutral", justify="right")
+    table.add_column("Improve %", justify="right")
+    table.add_column("ΔDD", justify="right")
+    table.add_column("ΔEquity ($)", justify="right")
+    for key, b in sorted(summary.items()):
+        domain, trigger = key.split(":", 1)
+        table.add_row(
+            domain,
+            trigger,
+            str(b["n"]),
+            str(b["improved"]),
+            str(b["worsened"]),
+            str(b["neutral"]),
+            f"{b['improve_rate'] * 100:5.1f}",
+            f"{b['mean_dd_delta'] * 100:+5.2f}%",
+            f"{b['mean_equity_delta_cents'] / 100:+9.2f}",
+        )
+    console.print(table)
+
+
+def backfill_outcomes_impl(dry_run: bool) -> None:
+    """Re-evaluate every pending intervention against the current watcher cycle.
+
+    Loads the current per-domain metrics straight from the paper-state files
+    (without running a full watch cycle, which would also record new
+    interventions), then calls ``InterventionTracker.evaluate_pending`` —
+    which writes ledger rows for every pending intervention whose
+    per-trigger horizon has elapsed. Idempotent on the natural key.
+    """
+    from sibyl.supervisor.intervention_tracker import InterventionTracker
+    from sibyl.supervisor.state import locked_state
+    from sibyl.supervisor.watcher import _load_paper_states
+
+    config = _load_supervisor_config()
+    metrics = _load_paper_states(Path(config.state_path).parent)
+    tracker = InterventionTracker()
+
+    if dry_run:
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.supervisor.outcome_ledger import horizon_hours_for
+        from sibyl.supervisor.state import SupervisorState
+
+        state_ro = SupervisorState.load(config.state_path)
+        now = datetime.now(UTC)
+        eligible = 0
+        for iv in state_ro.interventions:
+            if iv.outcome != "pending":
+                continue
+            try:
+                age = now - datetime.fromisoformat(iv.timestamp)
+            except ValueError:
+                eligible += 1
+                continue
+            if age >= timedelta(hours=horizon_hours_for(iv.trigger)):
+                eligible += 1
+        console.print(
+            f"[yellow]DRY RUN:[/] {eligible} pending interventions ready for evaluation"
+            f" ({len(state_ro.interventions)} total in state)"
+        )
+        return
+
+    with locked_state(config.state_path) as state:
+        n = tracker.evaluate_pending(state, metrics)
+
+    console.print(
+        f"[green]Backfill complete:[/] evaluated {n} interventions; "
+        f"ledger at data/intervention_outcomes.jsonl"
+    )
+
+
 def retrain_impl(dry_run: bool) -> None:
     from sibyl.supervisor.retrainer import SupervisorRetrainer
 

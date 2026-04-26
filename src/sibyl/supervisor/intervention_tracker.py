@@ -1,9 +1,15 @@
 """Intervention tracker — meta-learning from supervisor actions.
 
-Every watch cycle, evaluates pending interventions older than 7 days
-by comparing pre-metrics to current metrics.  Classifies outcomes as
-"improved", "worsened", or "neutral" to build a track record of which
-actions actually help.
+Every watch cycle, evaluates pending interventions whose per-trigger
+horizon has elapsed by comparing pre-metrics to current metrics. Classifies
+outcomes as "improved", "worsened", or "neutral" and appends a row to the
+``intervention_outcomes.jsonl`` ledger that downstream SSL pipelines
+(daily Claude digest, Beta-posterior auto-threshold, RLAIF labels) consume
+without needing to walk the in-memory ``Intervention`` dataclasses.
+
+Horizons are per-trigger because the relevant feedback latency varies:
+emergency_drawdown should resolve within a day; refit_accuracy needs a
+full settlement cycle. See ``outcome_ledger.EVALUATION_HORIZONS_HOURS``.
 """
 
 from __future__ import annotations
@@ -12,15 +18,29 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sibyl.supervisor.outcome_ledger import (
+    DEFAULT_LEDGER_PATH,
+    append_outcome,
+    horizon_hours_for,
+)
 from sibyl.supervisor.state import SupervisorState
 
 logger = logging.getLogger(__name__)
 
-_EVALUATION_DELAY_DAYS = 7
-
 
 class InterventionTracker:
-    """Evaluate pending interventions by comparing pre/post metrics."""
+    """Evaluate pending interventions by comparing pre/post metrics.
+
+    Parameters
+    ----------
+    ledger_path
+        Where to append the labelled outcome row when an intervention
+        transitions out of ``pending``. Defaults to
+        ``data/intervention_outcomes.jsonl`` — override only for tests.
+    """
+
+    def __init__(self, ledger_path: str | None = None) -> None:
+        self._ledger_path = ledger_path or DEFAULT_LEDGER_PATH
 
     def evaluate_pending(
         self,
@@ -28,6 +48,12 @@ class InterventionTracker:
         current_metrics: dict[str, dict[str, Any]],
     ) -> int:
         """Check interventions pending evaluation and classify outcomes.
+
+        Each trigger has its own horizon (``horizon_hours_for(trigger)``).
+        When elapsed, we record post_metrics from ``current_metrics``,
+        classify via :meth:`_classify_outcome`, and append a labelled row
+        to the SSL ledger so downstream consumers don't have to re-walk
+        the in-memory state.
 
         Parameters
         ----------
@@ -48,24 +74,29 @@ class InterventionTracker:
             if intervention.outcome != "pending":
                 continue
 
-            # Only evaluate after enough time has passed
+            # Unparseable timestamps shouldn't sit pending forever.
             try:
                 action_time = datetime.fromisoformat(intervention.timestamp)
             except ValueError:
                 intervention.outcome = "neutral"
+                append_outcome(intervention, ledger_path=self._ledger_path)
                 evaluated += 1
                 continue
 
-            if now - action_time < timedelta(days=_EVALUATION_DELAY_DAYS):
+            horizon = timedelta(hours=horizon_hours_for(intervention.trigger))
+            if now - action_time < horizon:
                 continue
 
             domain_metrics = current_metrics.get(intervention.domain)
             if domain_metrics is None:
+                # Domain went silent — can't grade. Mark neutral so the
+                # row still lands in the ledger as a known-unknown
+                # (otherwise dormant domains' interventions never close).
                 intervention.outcome = "neutral"
+                append_outcome(intervention, ledger_path=self._ledger_path)
                 evaluated += 1
                 continue
 
-            # Compare pre vs post
             intervention.post_metrics = {
                 "equity_cents": domain_metrics.get("equity_cents", 0),
                 "drawdown_pct": domain_metrics.get("drawdown_pct", 0),
@@ -77,13 +108,15 @@ class InterventionTracker:
                 intervention.pre_metrics,
                 intervention.post_metrics,
             )
+            append_outcome(intervention, ledger_path=self._ledger_path)
             evaluated += 1
 
             logger.info(
-                "Intervention %s/%s evaluated: %s",
+                "Intervention %s/%s evaluated: %s (horizon=%.0fh)",
                 intervention.domain,
                 intervention.trigger,
                 intervention.outcome,
+                horizon.total_seconds() / 3600,
             )
 
         return evaluated

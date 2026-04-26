@@ -1969,6 +1969,35 @@ def rollback(
     rollback_impl(domain)
 
 
+@supervisor_app.command("outcomes")
+def supervisor_outcomes(
+    ledger: str = typer.Option(
+        "data/intervention_outcomes.jsonl",
+        "--ledger",
+        help="Path to the intervention outcomes JSONL ledger.",
+    ),
+) -> None:
+    """Show the SSL intervention outcomes ledger summary (per domain × trigger)."""
+    from sibyl.cli.supervisor_cli import outcomes_impl
+
+    outcomes_impl(ledger)
+
+
+@supervisor_app.command("backfill-outcomes")
+def supervisor_backfill_outcomes(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be evaluated"),
+) -> None:
+    """Re-evaluate every pending intervention against current metrics.
+
+    One-shot tool to fill the SSL ledger with rows for interventions
+    that pre-date the per-trigger horizons. Safe to re-run — the ledger
+    is idempotent at (timestamp, domain, trigger).
+    """
+    from sibyl.cli.supervisor_cli import backfill_outcomes_impl
+
+    backfill_outcomes_impl(dry_run)
+
+
 # ---------------------------------------------------------------------------
 # Copy trader sub-app
 # ---------------------------------------------------------------------------
