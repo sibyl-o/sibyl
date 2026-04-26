@@ -566,7 +566,7 @@ class TestLessonsEndpoint:
             assert r.status_code == 200, r.text
             body = r.json()
             assert body["count"] == 2
-            assert {l["id"] for l in body["lessons"]} == {1, 2}
+            assert {row["id"] for row in body["lessons"]} == {1, 2}
             assert body["filters"]["days"] == 7
             inst.list_recent.assert_called_once()
 
@@ -617,4 +617,98 @@ class TestLessonsEndpoint:
             assert r.status_code == 200
             body = r.json()
             assert body["count"] == 0
+            assert "PG down" in body.get("error", "")
+
+
+class TestLessonsWriteEndpoint:
+    """POST /api/portal/lessons — used by Mac session debrief hook."""
+
+    def test_round_trip_returns_id(self, client):
+        with patch("sibyl.learning.lessons.LessonsStore") as mock_cls:
+            inst = mock_cls.return_value
+            inst.write.return_value = 4242
+            r = client.post(
+                "/api/portal/lessons",
+                json={
+                    "source": "mac:claude-code",
+                    "kind": "session_debrief",
+                    "summary": "session ended",
+                    "detail": {"commits": 3},
+                    "domain": "infra",
+                    "links": {"session_id": "s-001"},
+                },
+            )
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert body == {"ok": True, "lesson_id": 4242}
+            kwargs = inst.write.call_args.kwargs
+            assert kwargs["source"] == "mac:claude-code"
+            assert kwargs["kind"] == "session_debrief"
+            assert kwargs["summary"] == "session ended"
+
+    def test_missing_source_returns_400(self, client):
+        r = client.post(
+            "/api/portal/lessons",
+            json={"kind": "session_debrief", "summary": "x"},
+        )
+        assert r.status_code == 400
+
+    def test_invalid_kind_returns_400(self, client):
+        r = client.post(
+            "/api/portal/lessons",
+            json={"source": "x", "kind": "not_real", "summary": "x"},
+        )
+        assert r.status_code == 400
+
+    def test_missing_summary_returns_400(self, client):
+        r = client.post(
+            "/api/portal/lessons",
+            json={"source": "x", "kind": "manual", "summary": ""},
+        )
+        assert r.status_code == 400
+
+    def test_non_dict_detail_returns_400(self, client):
+        r = client.post(
+            "/api/portal/lessons",
+            json={
+                "source": "x",
+                "kind": "manual",
+                "summary": "x",
+                "detail": "not a dict",
+            },
+        )
+        assert r.status_code == 400
+
+    def test_storevalueerror_returns_400(self, client):
+        with patch("sibyl.learning.lessons.LessonsStore") as mock_cls:
+            inst = mock_cls.return_value
+            inst.write.side_effect = ValueError("confidence must be in [0, 1]")
+            r = client.post(
+                "/api/portal/lessons",
+                json={
+                    "source": "x",
+                    "kind": "manual",
+                    "summary": "x",
+                    "detail": {},
+                    "confidence": 5.0,
+                },
+            )
+            assert r.status_code == 400
+
+    def test_db_failure_returns_ok_false(self, client):
+        with patch("sibyl.learning.lessons.LessonsStore") as mock_cls:
+            inst = mock_cls.return_value
+            inst.write.side_effect = RuntimeError("PG down")
+            r = client.post(
+                "/api/portal/lessons",
+                json={
+                    "source": "x",
+                    "kind": "manual",
+                    "summary": "x",
+                    "detail": {},
+                },
+            )
+            assert r.status_code == 200
+            body = r.json()
+            assert body["ok"] is False
             assert "PG down" in body.get("error", "")

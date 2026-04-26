@@ -1790,6 +1790,70 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.exception("lessons read failed")
             return {"lessons": [], "count": 0, "error": str(exc)}
 
+    @router.post("/api/portal/lessons")
+    async def api_portal_lessons_write(
+        body: dict[str, Any] = Body(default_factory=dict),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Write one row to the lessons store.
+
+        Used by the Mac session-debrief hook (Phase 2) and any other
+        client that doesn't have direct PG access. ANALYST role —
+        lessons are observability/audit, not a control surface, so
+        ADMIN isn't required (matches the existing chatops actions
+        read pattern).
+
+        Body: ``{source, kind, summary, detail, domain?, links?,
+        confidence?}``. Same validation as ``LessonsStore.write``.
+        """
+        from sibyl.learning.lessons import VALID_KINDS, LessonsStore
+
+        source = (body.get("source") or "").strip()
+        kind = (body.get("kind") or "").strip()
+        summary = (body.get("summary") or "").strip()
+        detail = body.get("detail") or {}
+        domain = body.get("domain")
+        links = body.get("links")
+        confidence = body.get("confidence")
+
+        if not source:
+            raise HTTPException(status_code=400, detail="source is required")
+        if kind not in VALID_KINDS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"invalid kind: {kind!r} (valid: {sorted(VALID_KINDS)})",
+            )
+        if not summary:
+            raise HTTPException(status_code=400, detail="summary is required")
+        if not isinstance(detail, dict):
+            raise HTTPException(status_code=400, detail="detail must be a JSON object")
+        if links is not None and not isinstance(links, dict):
+            raise HTTPException(status_code=400, detail="links must be a JSON object")
+        if confidence is not None:
+            try:
+                confidence = float(confidence)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400, detail=f"confidence must be numeric: {exc}"
+                ) from exc
+
+        try:
+            lesson_id = LessonsStore().write(
+                source=source,
+                kind=kind,
+                summary=summary,
+                detail=detail,
+                domain=domain,
+                links=links,
+                confidence=confidence,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("lessons write failed")
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "lesson_id": lesson_id}
+
     return router
 
 
