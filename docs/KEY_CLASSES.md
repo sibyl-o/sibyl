@@ -423,3 +423,20 @@
 - `score_round_for_challenger()` (`research/tournament.py`) — real walk-forward IC: ValueScorer × forward returns × Spearman rank correlation; reuses `EquityDataStore.load_prices` for PIT discipline
 - `render_digest()`, `render_json()` (`research/digest_renderer.py`) — Telegram-ready Markdown/JSON summary of 24h research-loop activity; fits in <4096 chars Telegram limit
 - `queue_*_impl` + `queue_promote_impl` (`cli/research_cli.py`) — CLI plumbing for `sibyl research queue ...` and `sibyl research promote <model>` (4-gate enforcement before model_registry.promote)
+
+## ChatOps × Portal Integration (Apr 2026)
+- `ChatActions` (`chat_ops/actions.py`) — PG-backed action queue. 5 kinds (HALT/GATE/TRADE/PROMOTE/DEPRECATE) × 5 statuses (pending/confirmed/denied/expired/consumed). Methods: request, confirm, deny, mark_consumed, expire_pending, pending, consumable, list_recent, session_cumulative_notional, get. Atomic SQL guard `WHERE status='pending' AND expires_at > now()`. Optional `event_hook` for live fan-out to portal's LiveEventBus.
+- `ChatAction` (`chat_ops/actions.py`) — dataclass for chat_actions rows; from_row deserializer handles dict-or-string JSONB; `is_expired` property for cron sweep
+- `EventHook` type alias (`chat_ops/actions.py`) — `Callable[[dict[str, Any]], None]`; loose-typed so module never depends on FastAPI/Starlette
+- `ChatActionsListener` (`chat_ops/notify_listener.py`) — daemon thread LISTENing on `chat_actions_changed`. Forwards parsed notifications to `on_event` callback (typically `bus.publish_sync`). Reconnects with exponential backoff capped at 30s. Closes the cross-process gap (CLI subprocess, Telegram-driven approvals) where in-process event_hook can't fire.
+- `LiveEventBus.publish_sync` (`monitoring/portal_routes.py`) — sync entry-point that schedules `publish` onto the running asyncio loop via `create_task`; drops silently if no loop in thread
+- `_chat_action_to_dict`, `_list_intake_dir`, `_safe_source_name` (`monitoring/portal_routes.py`) — serialization + filesystem helpers for the 8 chat-ops endpoints
+- migration 009 (`migrations/versions/009_chat_actions.py`) — chat_actions table + 3 indexes (pending kind+status+expires_at, consumable kind+status+resolved_at, session_id+kind+requested_at)
+- migration 010 (`migrations/versions/010_chat_actions_notify.py`) — `chat_actions_notify()` trigger function + `trg_chat_actions_notify` AFTER INSERT OR UPDATE trigger emitting `pg_notify('chat_actions_changed', json)` with `{op, action_id, kind, status, session_id}`
+- `halt_consumer.consume_pending_halts()` (`risk/halt_consumer.py`) — cron-driven consumer: reads confirmed HALT actions, writes /tmp/sibyl-dx/halt.json sentinel via DXBridge, marks consumed
+- `promote_consumer.consume_pending_promotes()` (`research/promote_consumer.py`) — cron-driven consumer: reads confirmed PROMOTE actions, calls registry.promote, marks consumed
+- `TradeApprovalGate` (`execution/trade_approval.py`) — cumulative-per-session $1k threshold; `check()` projects new notional against `session_cumulative_notional`, requests TRADE chat-action if over, blocks-and-polls up to `SIBYL_TRADE_APPROVAL_TIMEOUT_SECONDS` (default 300s)
+- `request_gate_actions`, `collect_resolved`, `build_overrides` (`trading/festina/gate_chat.py`) — Festina gate via Telegram: writes GATE chat-actions for each ticker with verdict-bearing payload, blocks up to 2h for operator decisions, builds operator_override JSONB
+- `voice_intake.intake_voice()` (`research/voice_intake.py`) — claude --print transcribe + classify (factor/paper/observation/other) → HYPOTHESIS/AUDIT ticket dispatch
+- `photo_intake.intake_photo()` (`research/photo_intake.py`) — claude --print OCR + paper detection → HYPOTHESIS ticket if arxiv_id/paper_url found
+- `BrowserPlaywright`, `ScrapeResult`, `register`, `scrape_source` (`research/browser_scrapers/base.py`) — Playwright scraper substrate via OpenClaw browser plugin (port 18791); subprocess injection seam for testability

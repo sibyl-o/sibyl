@@ -133,21 +133,27 @@ initial_prompt: "Sibyl: domain-agnostic trading system, pivoted in ADR-002 (2026
   Bayesian, FRED), MLB (XGBoost, 151 features, PostgreSQL), NHL (XGBoost, PostgreSQL),
   Weather (bias-corrected GFS+XGBoost, Open-Meteo+NWS+GFS Ensemble), Equities
   (LightGBM LambdaRank, Polygon/FMP/SEC EDGAR/UW). OCaml sibyl-dx derivatives engine
-  (194 .ml files, pricing/Greeks/vol arb/market making) kept as Greeks library for
-  equity options overlays. Production models: NFL v3 (418 features, 61.8% acc), Crypto
-  v16b (53 features, 84.49% acc, 0.934 AUC), Equities v7 (97 features, IC=0.139,
-  IR=1.056), v8c candidate (102 features, IC=0.112, IR=1.106, residualized target).
-  Festina loop closed end-to-end on paper as of 2026-04-18: signals→ConvictionComposite
+  (199 .ml lib+test files, pricing/Greeks/vol arb/market making) kept as Greeks library
+  for equity options overlays. Production models: NFL v3 (418 features, 61.8% acc),
+  Crypto v16b (53 features, 84.49% acc, 0.934 AUC), Equities v7 (97 features, IC=0.139,
+  IR=1.056), Equities v8c shadow_production (102 features, IC=0.112, IR=1.106).
+  Festina loop closed end-to-end on paper 2026-04-18: signals→ConvictionComposite
   →operator gate (HOLD/WATCH/TRIM/EXIT)→ConvictionAllocator (long-only convex QP via
-  scipy SLSQP with sector caps + cardinality + turnover penalty)→paper executor (idempotent
-  ledger keyed on run_id+ticker+side, reduce-only sells, sells-before-buys). Also: 5
-  SQL schemas, 5 Stan Bayesian models (no LSP). Python 3.13 + OCaml, src layout, 745
-  source files, ~12,897 unit tests collected (core trading stack), ~236K src LOC, 57 deploy units
-  (37 svc + 16 timer). Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py.
-  Festina CLI: src/sibyl/cli/festina_cli.py with 9 subcommands (weights, backfill-autofit,
-  backtest-composite, allocate, execute, demo, run, gate, briefing). Festina core:
-  src/sibyl/trading/festina/. Migrations 004-007 add festina_runs, festina_shadow_positions,
-  festina_composite_stats, festina_source_stats."
+  scipy SLSQP)→paper executor (idempotent ledger). Closed-loop research factory live
+  on NucBox 2026-04-25: research_queue (PG) → claude routines (audit/hypothesis/
+  tournament) → real walk-forward IC tournament → digest delivery via OpenClaw +
+  /promote with 4 gates. OpenClaw × portal integration shipped 2026-04-25/26: chat_ops
+  substrate (chat_actions table, 5 kinds × 5 statuses, atomic SQL guard) + 5 Telegram
+  approval flows (HALT/STATUS/GATE/PROMOTE/TRADE) + voice/photo intake → research_queue
+  + Playwright scrapers + 8-endpoint portal under /api/portal/chatops/* + Bloomberg-
+  density chatops.html (4-pane, /ws/live live updates) + migration 010 PG LISTEN/NOTIFY
+  for cross-process state-change fan-out. Also: 6 SQL schemas, 5 Stan Bayesian models
+  (no LSP). Python 3.13 + OCaml, src layout, 829 source files, ~17,568 unit tests +
+  377 integration (17,945 total), ~261K src LOC, 148 deploy units (91 svc + 57 timer).
+  Entry: src/sibyl/cli/, Factory: src/sibyl/cli/factory.py. Festina CLI:
+  src/sibyl/cli/festina_cli.py with 9 subcommands. Festina core:
+  src/sibyl/trading/festina/. Chat-ops core: src/sibyl/chat_ops/. Migrations 004-007
+  Festina; 008 research_queue; 009 chat_actions; 010 chat_actions_notify trigger."
 
 # time budget (seconds) per tool call for the retrieval of additional symbol information
 # such as docstrings or parameter information.

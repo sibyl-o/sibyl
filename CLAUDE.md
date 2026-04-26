@@ -80,6 +80,7 @@ Contract ID → DomainRegistry → ContractParser.can_handle() → DomainPlugin
 | `src/sibyl/integrations/` | Optional: MLflow, DuckDB analytics, Prefect workflows |
 | `src/sibyl/backtesting/` | MultiDomainBacktester (portfolio-level cross-domain backtesting, Kelly simulation, diversification ratio), WalkForwardLiveBacktester (production-code replay: same Strategy/Risk/Executor/PnL as live, PaperMarketClient with historical price injection), FestinaICBacktest (composite-level Rank IC backtest, per-run cohort metrics + IC IR aggregation, persists to festina_composite_stats) |
 | `src/sibyl/trading/festina/` | Festina operating-mode subpackage (ADR-002): ConvictionComposite + FestinaConfig (weighted source blender, decay, missing-source policy), FestinaSourcePerformanceTracker + autofit_weights (Bayesian-shrinkage IR-weighted refit with min-periods ramp), excess_forward_return + iter_observations (T+90d backfill with trading-day snap), ConvictionAllocator (long-only convex QP via SLSQP with sector caps + cardinality preprocessing + L1-smoothed turnover), plan_orders + OrderIntent (pure executor planner: verdict-aware EXIT/TRIM/HOLD diff, reduce-only sells, sells-before-buys, idempotency keys), FestinaRunRepository + FestinaShadowPortfolio + composite_stats/source_stats persistence, rank_correlation/average_ranks pure-Python stats. Closes signals→composite→gate→allocator→broker loop. |
+| `src/sibyl/chat_ops/` | OpenClaw × Telegram approval substrate: ChatActions (PG-backed action queue with HALT/GATE/TRADE/PROMOTE/DEPRECATE kinds × pending/confirmed/denied/expired/consumed lifecycle, atomic SQL guard, optional event_hook for live fan-out), ChatActionsListener (PG LISTEN/NOTIFY thread that forwards cross-process state changes to the portal's LiveEventBus via migration 010 trigger). Wired into the portal at /api/portal/chatops/* (8 endpoints: actions/intake/scrapers/scrapes/digests + resolve/run mutations) and the Bloomberg-density chatops.html page (4-pane layout, /ws/live live updates, 30s polling fallback). |
 | `src/sibyl/db.py` | Shared PostgreSQL connection pool (SibylDatabase, ThreadedConnectionPool, retry logic, module-level singleton) |
 | `src/sibyl/cache.py` | TTLCache (monotonic-clock, lazy eviction) |
 | `src/sibyl/log_config.py` | Centralized structlog config, log_timing() context manager |
@@ -208,8 +209,8 @@ Dev: pytest, ruff, mypy
 
 ## Stats
 
-- 807 Python source files + 39 R + 7 SQL + 6 Stan + 199 OCaml (lib+test) + 148 deploy units (91 services + 57 timers), ~256K LOC src, ~257K LOC tests
-- 17,375 unit tests + 310 integration tests collected (17,685 total), CI green
+- 829 Python source files + 39 R + 6 SQL + 5 Stan + 199 OCaml (lib+test) + 148 deploy units (91 services + 57 timers), ~261K LOC src, ~261K LOC tests
+- 17,568 unit tests + 377 integration tests collected (17,945 total), CI green
 - Exchanges: Kalshi (live, $100), Polymarket (waitlist), Alpaca (paper), Kraken (new), IBKR/ForecastEx (new), Public.com (primary brokerage, SDK-wrapped)
 - 7 domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
 - **Full codebase audit (2026-04-05 to 2026-04-10):** Claude+Gemini dual-model review of 152K LOC found 410 bugs (87 CRITICAL, 97 HIGH, 118 MEDIUM, 82 LOW). All 410 fixed across 46 commits. Audit findings in `data/audit_findings_*.md` (8 files).
