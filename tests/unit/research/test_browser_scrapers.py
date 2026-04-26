@@ -16,7 +16,6 @@ from sibyl.research.browser_scrapers.base import (
     write_scrape_result,
 )
 
-
 # ---- BrowserPlaywright ---------------------------------------------
 
 
