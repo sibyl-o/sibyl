@@ -40,11 +40,37 @@ def _load_supervisor_config() -> Any:
 
 
 def watch_impl(dry_run: bool) -> None:
+    import os
+
     from sibyl.supervisor.watcher import SupervisorWatcher
 
     config = _load_supervisor_config()
     if dry_run:
         config.dry_run = True
+
+    # If the architect daemon is currently driving the cycle (fresh
+    # heartbeat under data_dir), this timer-driven invocation is a
+    # double-runner — skip to keep the orchestrator unified.
+    # Set SIBYL_SUPERVISOR_FORCE=1 to bypass (manual debugging).
+    if not os.environ.get("SIBYL_SUPERVISOR_FORCE"):
+        try:
+            from sibyl.architect.heartbeat import (
+                DEFAULT_STALE_AFTER_S,
+                is_active,
+                read_heartbeat,
+            )
+
+            data_dir = getattr(config, "data_dir", None) or "data"
+            if is_active(data_dir, max_age_s=DEFAULT_STALE_AFTER_S):
+                hb = read_heartbeat(data_dir) or {}
+                console.print(
+                    "[dim]Architect heartbeat fresh "
+                    f"(tick={hb.get('tick')}, ts={hb.get('ts')}); "
+                    "supervisor-watch skipping cycle.[/]"
+                )
+                return
+        except Exception:  # noqa: BLE001 — never block the watch path
+            pass
 
     # Opportunistic Festina staleness probe: construct one if the
     # supervisor package imports cleanly. Absence (dry runs, test envs,
@@ -331,6 +357,48 @@ def digest_impl() -> None:
 
     if result.get("meta_observations"):
         console.print(f"\n  [dim]Meta: {result['meta_observations']}[/]")
+
+
+def service_failure_digest_impl(
+    *,
+    pattern: str,
+    journal_tail_n: int,
+    dry_run: bool,
+) -> None:
+    """Walk failed Sibyl systemd units; enqueue OPS_TICKETs (de-duped)."""
+    from sibyl.research.service_failure_digest import run_digest
+
+    queue = None
+    if not dry_run:
+        try:
+            from sibyl.research.queue import ResearchQueue
+
+            queue = ResearchQueue()
+        except Exception as exc:  # noqa: BLE001 — surface, don't crash
+            console.print(f"[red]Cannot reach research_queue:[/] {exc}")
+            raise typer.Exit(2) from exc
+
+    summary = run_digest(
+        pattern=pattern,
+        journal_tail_n=journal_tail_n,
+        queue=queue,
+        dry_run=dry_run,
+    )
+
+    units_failing = summary.get("units_failing", [])
+    console.print(
+        f"\n[bold]Service-failure digest[/] "
+        f"({'[yellow]DRY RUN[/]' if dry_run else 'live'})"
+    )
+    console.print(f"  Units scanned matching {pattern!r}")
+    console.print(f"  Failing units: {len(units_failing)}")
+    if units_failing:
+        for u in units_failing:
+            console.print(f"    [red]✗[/] {u}")
+    console.print(f"  Tickets enqueued: {summary['enqueued']}")
+    console.print(f"  Skipped (existing open ticket): {summary['skipped_existing']}")
+    if summary["ticket_ids"]:
+        console.print(f"  ticket_ids: {summary['ticket_ids']}")
 
 
 def approve_impl(domain: str) -> None:

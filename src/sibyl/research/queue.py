@@ -32,6 +32,9 @@ VALID_KINDS = frozenset(
         "EXPLAIN",
         "SENTIMENT_LABEL",
         "ADVERSARIAL_VALIDATION",
+        # SSL #5: failure-driven micro-tasks emitted by service_health digest
+        # (one ticket per failed systemd unit / stale data source).
+        "OPS_TICKET",
     }
 )
 VALID_STATUSES = frozenset({"queued", "claimed", "in_progress", "completed", "failed", "cancelled"})

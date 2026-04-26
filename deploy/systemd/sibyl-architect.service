@@ -1,18 +1,27 @@
 [Unit]
-Description=Sibyl Architect — autonomous supervisory daemon
-After=network-online.target
+Description=Sibyl Architect — autonomous supervisory daemon (orchestrator)
+After=network-online.target postgresql.service
+Wants=network-online.target
 
 [Service]
 Type=notify
-User=dro
-WorkingDirectory=/home/dro/rice/sibyl
-ExecStart=/home/dro/.local/bin/uv run sibyl architect start --config configs/architect.toml
+User=sibyl
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl architect start --config configs/architect.toml
 Restart=on-failure
 RestartSec=30
 WatchdogSec=600
 Nice=5
+TimeoutStartSec=120
+MemoryMax=4G
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/reports /home/sibyl/sibyl/models /home/sibyl/sibyl/logs
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
 StandardOutput=journal
 StandardError=journal
+SyslogIdentifier=sibyl-architect
 Environment=PYTHONUNBUFFERED=1
 
 [Install]

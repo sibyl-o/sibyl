@@ -14,6 +14,9 @@ every existing ``/api/*`` reader. This module owns:
 * ``POST /api/portal/halt-strategy`` (ADMIN)
 * ``POST /api/portal/clear-killswitch`` (ADMIN)
 * ``POST /api/portal/approve-rec`` (ADMIN)
+* ``POST /api/portal/promote`` (ADMIN) — request a model PROMOTE
+  via the chat-actions queue; user confirms via Telegram before the
+  consumer applies the registry transition.
 * ``GET /api/portal/workspaces`` (ANALYST) — list saved workspaces
 * ``GET /api/portal/workspaces/{name}`` (ANALYST) — fetch state JSON
 * ``PUT /api/portal/workspaces/{name}`` (ADMIN) — save/update
@@ -942,6 +945,82 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             return {"ok": True, "request_id": rid, "status": new_status}
         except Exception as exc:  # noqa: BLE001
             logger.exception("approve_rec failed")
+            return {"ok": False, "error": str(exc)}
+
+    @router.post("/api/portal/promote")
+    async def api_portal_promote(
+        body: dict[str, Any] = Body(default_factory=dict),
+        _role: Role = require_role(Role.ADMIN),
+    ) -> dict[str, Any]:
+        """Queue a PROMOTE chat-action awaiting Telegram confirmation.
+
+        Body: ``{"model_id": "...", "target_status": "production|canary|...",
+        "current_status": "...", "reason": "...", "expires_in_seconds": 900}``.
+
+        Does NOT mutate the model registry directly — the registry change
+        happens when the chat-ops PROMOTE consumer sees a confirmed row
+        (``sibyl chatops consume promote`` or the chatops timer). This is
+        the request side; the resolver is ``/api/portal/chatops/actions/``
+        ``{action_id}/resolve``.
+        """
+        model_id = (body.get("model_id") or "").strip()
+        target_status = (body.get("target_status") or "").strip()
+        if not model_id:
+            raise HTTPException(status_code=400, detail="model_id is required")
+        if not target_status:
+            raise HTTPException(status_code=400, detail="target_status is required")
+        current_status = (body.get("current_status") or "").strip()
+        reason = (body.get("reason") or "").strip()
+        try:
+            expires_in = int(body.get("expires_in_seconds") or 900)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400, detail="expires_in_seconds must be an integer"
+            ) from exc
+        if expires_in <= 0:
+            raise HTTPException(status_code=400, detail="expires_in_seconds must be > 0")
+
+        payload: dict[str, Any] = {"model_id": model_id, "target_status": target_status}
+        if current_status:
+            payload["current_status"] = current_status
+        if reason:
+            payload["reason"] = reason
+        # Pass through optional metrics so the Telegram card and the
+        # consumer's audit row carry the gate evidence.
+        for k in ("mean_ic", "deflated_sharpe", "consecutive_lead_rounds"):
+            if k in body and body[k] is not None:
+                payload[k] = body[k]
+
+        try:
+            from sibyl.chat_ops.actions import ChatActions
+            from sibyl.monitoring.audit_trail import AuditTrail
+
+            bus = get_event_bus()
+            ca = ChatActions(event_hook=bus.publish_sync)
+            action_id = ca.request("PROMOTE", payload, expires_in_seconds=expires_in)
+            try:
+                AuditTrail.get_instance().log_operator_override(
+                    override_type="promote_request",
+                    reason=f"promote {model_id} → {target_status}: {reason or 'via_portal'}",
+                    context={
+                        "action_id": action_id,
+                        "model_id": model_id,
+                        "target_status": target_status,
+                    },
+                )
+            except Exception:  # noqa: BLE001 — audit must never block
+                logger.warning("audit log of promote request failed", exc_info=True)
+            return {
+                "ok": True,
+                "action_id": action_id,
+                "model_id": model_id,
+                "target_status": target_status,
+                "expires_in_seconds": expires_in,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("promote request failed")
             return {"ok": False, "error": str(exc)}
 
     # -- Grafana embed-URL helper for the front-end --------------------------

@@ -1,0 +1,12 @@
+[Unit]
+Description=Sibyl Service-Failure Digest Timer (daily 06:30)
+
+[Timer]
+# Fire after the supervisor digest at 06:00 so the OPS_TICKETs are fresh
+# in the queue when the morning Claude routines pick them up.
+OnCalendar=*-*-* 06:30:00
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

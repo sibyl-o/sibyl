@@ -45,6 +45,8 @@ def test_server_imports_and_tools_register(mcp_tools: dict) -> None:
         "sibyl_resolve_chatops_action",
         "sibyl_request_halt",
         "sibyl_clear_killswitch",
+        "sibyl_request_promote",
+        "sibyl_llm_ask",
         "sibyl_get",
         "sibyl_post",
     }

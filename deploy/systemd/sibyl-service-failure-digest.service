@@ -1,0 +1,26 @@
+[Unit]
+Description=Sibyl Service-Failure Digest (SSL #5 — failed-service → OPS_TICKET)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl supervisor service-failure-digest
+Nice=10
+TimeoutStartSec=120
+MemoryMax=2G
+NoNewPrivileges=true
+# We need to shell out to systemctl + journalctl, so don't sandbox the
+# unit too aggressively. ProtectSystem=strict is fine, ProtectHome=no
+# (venv is under /home/sibyl), and we read-only the project dir.
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-service-failure-digest
+
+[Install]
+WantedBy=default.target

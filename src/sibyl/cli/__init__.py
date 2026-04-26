@@ -2038,6 +2038,43 @@ def supervisor_backfill_outcomes(
     backfill_outcomes_impl(dry_run)
 
 
+@supervisor_app.command("service-failure-digest")
+def supervisor_service_failure_digest(
+    pattern: str = typer.Option(
+        "sibyl-*.service",
+        "--pattern",
+        help="systemd unit glob to scan (matches list-units pattern syntax).",
+    ),
+    journal_tail_n: int = typer.Option(
+        50,
+        "--journal-tail",
+        min=1,
+        max=500,
+        help="Lines of journalctl tail to attach to each ticket.",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Scan + show what would be enqueued; don't write to research_queue.",
+    ),
+) -> None:
+    """Walk failed Sibyl systemd units; enqueue OPS_TICKETs (de-duped).
+
+    SSL #5: each failing service produces a single OPS_TICKET in the
+    research queue with the journal tail and a heuristic root-cause
+    sentence. A Claude routine (or human) claims the ticket, fixes the
+    root cause, and marks it complete. Subsequent runs skip services
+    that already have an open ticket.
+    """
+    from sibyl.cli.supervisor_cli import service_failure_digest_impl
+
+    service_failure_digest_impl(
+        pattern=pattern,
+        journal_tail_n=journal_tail_n,
+        dry_run=dry_run,
+    )
+
+
 @app.command("validator-outcomes")
 def validator_outcomes(
     ledger: str = typer.Option(

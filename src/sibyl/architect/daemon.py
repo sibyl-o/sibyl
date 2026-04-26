@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.architect.config import ArchitectConfig
+from sibyl.architect.heartbeat import write_heartbeat
 from sibyl.architect.knowledge_graph import KnowledgeGraph
 from sibyl.architect.state_collector import StateCollector
 
@@ -235,7 +236,15 @@ class ArchitectDaemon:
             except Exception:
                 logger.warning("Feedback evaluation failed", exc_info=True)
 
-        # 7. Append to log
+        # 7. Heartbeat — claims the orchestrator role for this data dir
+        # so the legacy supervisor-watch timer no-ops while we're alive.
+        write_heartbeat(
+            self._config.data_dir,
+            tick=self._tick_count,
+            interval_s=result["interval_s"],
+        )
+
+        # 8. Append to log
         self._append_log(result)
 
         return result

@@ -327,6 +327,64 @@ class TestMutatingEndpoints:
         )
         assert r.status_code == 400
 
+    def test_promote_validates_required(self, client):
+        # Missing model_id → 400.
+        r = client.post("/api/portal/promote", json={"target_status": "production"})
+        assert r.status_code == 400
+        # Missing target_status → 400.
+        r = client.post("/api/portal/promote", json={"model_id": "m"})
+        assert r.status_code == 400
+        # Bad expires_in_seconds → 400.
+        r = client.post(
+            "/api/portal/promote",
+            json={"model_id": "m", "target_status": "production", "expires_in_seconds": -1},
+        )
+        assert r.status_code == 400
+
+    def test_promote_request_returns_action_id(self, client, monkeypatch):
+        # ChatActions hits PG; in unit test mode we stub the .request method
+        # so we exercise the route shape without requiring devdb01.
+        captured: dict[str, object] = {}
+
+        class _StubChatActions:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def request(self, kind, payload, *, expires_in_seconds, **kwargs):
+                captured["kind"] = kind
+                captured["payload"] = payload
+                captured["expires_in_seconds"] = expires_in_seconds
+                return 4242
+
+        import sibyl.chat_ops.actions as actions_mod
+
+        monkeypatch.setattr(actions_mod, "ChatActions", _StubChatActions)
+
+        r = client.post(
+            "/api/portal/promote",
+            json={
+                "model_id": "equities_v8c",
+                "target_status": "production",
+                "current_status": "shadow",
+                "reason": "beat baseline by 1.4% IC over 8 rounds",
+                "mean_ic": 0.0421,
+            },
+        )
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data["ok"] is True
+        assert data["action_id"] == 4242
+        assert data["model_id"] == "equities_v8c"
+        assert data["target_status"] == "production"
+        assert captured["kind"] == "PROMOTE"
+        payload = captured["payload"]
+        assert isinstance(payload, dict)
+        assert payload["model_id"] == "equities_v8c"
+        assert payload["target_status"] == "production"
+        assert payload["current_status"] == "shadow"
+        assert payload["reason"].startswith("beat baseline")
+        assert payload["mean_ic"] == pytest.approx(0.0421)
+
     def test_approve_rec_round_trip(self, client):
         from sibyl.monitoring.recommendations import RecommendationQueue, TradeRecommendation
 

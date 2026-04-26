@@ -355,6 +355,76 @@ async def sibyl_approve_recommendation(
     )
 
 
+@mcp.tool()
+async def sibyl_request_promote(
+    model_id: str,
+    target_status: str,
+    current_status: str = "",
+    reason: str = "",
+    expires_in_seconds: int = 900,
+) -> Any:
+    """Queue a model PROMOTE awaiting Telegram confirmation.
+
+    Does NOT mutate the model registry directly. Creates a PROMOTE
+    chat-action that the user confirms (or denies) via Telegram; the
+    chat-ops consumer applies the registry transition on confirm.
+    To approve from MCP without Telegram, call
+    ``sibyl_resolve_chatops_action`` with the returned ``action_id``.
+
+    Args:
+        model_id: model id from ``sibyl_models``.
+        target_status: e.g. ``"production"``, ``"canary"``, ``"shadow"``.
+        current_status: optional — the model's current status (audit hint).
+        reason: free-text rationale recorded in the audit trail.
+        expires_in_seconds: how long the request stays pending (default 900).
+    """
+    if not model_id:
+        raise ValueError("model_id is required")
+    if not target_status:
+        raise ValueError("target_status is required")
+    body: dict[str, Any] = {
+        "model_id": model_id,
+        "target_status": target_status,
+        "expires_in_seconds": int(expires_in_seconds),
+    }
+    if current_status:
+        body["current_status"] = current_status
+    if reason:
+        body["reason"] = reason
+    return await _post("/api/portal/promote", body)
+
+
+@mcp.tool()
+async def sibyl_llm_ask(
+    question: str,
+    model: str = "",
+    max_tool_calls: int = 3,
+) -> Any:
+    """Ask the local LLM-NLQ engine a monitoring question.
+
+    Wraps ``sibyl.monitoring.llm_nlq.answer`` — the engine has read-access
+    to dashboard metrics and Grafana boards via tool calls and returns a
+    grounded answer with citations. Useful for "why is crypto P&L negative
+    today?"-style questions where you want the local LLM to do the digging
+    instead of pulling raw rows yourself.
+
+    Args:
+        question: natural-language question.
+        model: optional Ollama model override (e.g. ``"llama3.1:8b"``).
+        max_tool_calls: server-side cap on tool-call rounds (1..5).
+    """
+    q = (question or "").strip()
+    if not q:
+        raise ValueError("question is required")
+    body: dict[str, Any] = {
+        "question": q,
+        "max_tool_calls": max(1, min(int(max_tool_calls), 5)),
+    }
+    if model:
+        body["model"] = model
+    return await _post("/api/llm/ask", body)
+
+
 # ─── ESCAPE HATCHES ─────────────────────────────────────────────────────
 # These are the dev-velocity safety valve: any new Sibyl endpoint is
 # reachable from the agent the moment it ships, without a corresponding
