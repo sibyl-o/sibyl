@@ -2020,6 +2020,54 @@ def create_app(project_root: Path | None = None) -> Any:
             "stale_seconds": stale_seconds,
         }
 
+    # -- Cross-process chat_actions fan-out (PG LISTEN) ---------------------
+    # Migration 010 adds a trigger that pg_notify('chat_actions_changed') on
+    # every chat_actions INSERT/UPDATE. We open a dedicated LISTEN connection
+    # at startup and forward notifications to the portal's LiveEventBus —
+    # closes the gap from Phase 2 where Telegram-driven approvals (CLI
+    # `sibyl chatops resolve` running in a subprocess) only reached the
+    # portal via 30s polling. Best-effort: if PG is unreachable the listener
+    # logs and silently disables; browser falls back to polling.
+
+    @app.on_event("startup")
+    async def _start_chatops_listener() -> None:
+        try:
+            import asyncio
+
+            from sibyl.chat_ops.notify_listener import (
+                ChatActionsListener,
+                set_listener,
+            )
+            from sibyl.monitoring.portal_routes import get_event_bus
+
+            bus = get_event_bus()
+            loop = asyncio.get_running_loop()
+            listener = ChatActionsListener(
+                on_event=bus.publish_sync,
+                loop=loop,
+            )
+            if listener.start():
+                set_listener(listener)
+                logging.getLogger("sibyl.dashboard").info(
+                    "ChatActionsListener started (cross-process fan-out enabled)"
+                )
+        except Exception:  # noqa: BLE001 — never block app startup on this
+            logging.getLogger("sibyl.dashboard").warning(
+                "ChatActionsListener startup failed", exc_info=True
+            )
+
+    @app.on_event("shutdown")
+    async def _stop_chatops_listener() -> None:
+        try:
+            from sibyl.chat_ops.notify_listener import get_listener, set_listener
+
+            listener = get_listener()
+            if listener is not None:
+                listener.stop()
+                set_listener(None)
+        except Exception:  # noqa: BLE001
+            pass
+
     return app
 
 
