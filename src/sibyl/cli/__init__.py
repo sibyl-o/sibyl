@@ -1663,6 +1663,49 @@ def model_scan(
 
 
 # ---------------------------------------------------------------------------
+# Lessons sub-app (cross-side knowledge store, Mac↔gmk loop)
+# ---------------------------------------------------------------------------
+lessons_app = typer.Typer(
+    help=(
+        "Cross-side lessons store: emit (write one row), used by gmk routines "
+        "and the Mac session-debrief hook. See also `sibyl status lessons`."
+    )
+)
+app.add_typer(lessons_app, name="lessons")
+
+
+@lessons_app.command("emit")
+def lessons_emit(
+    source: str = typer.Option(..., "--source", help="<host>:<actor>, e.g. gmk:07-research-audit"),
+    kind: str = typer.Option(
+        ...,
+        "--kind",
+        help="One of session_debrief, routine_outcome, anomaly, auto_promotion, "
+        "auto_deprecation, manual, synthesis",
+    ),
+    summary: str = typer.Option(..., "--summary", help="One-line headline"),
+    detail: str = typer.Option("{}", "--detail", help="JSON object (default empty)"),
+    domain: str | None = typer.Option(
+        None, "--domain", help="equities | crypto | infra | meta | ..."
+    ),
+    links: str | None = typer.Option(None, "--links", help='JSON object (e.g. {"ticket_id":42})'),
+    confidence: float | None = typer.Option(None, "--confidence", min=0.0, max=1.0, help="0..1"),
+) -> None:
+    """Write one structured lesson row. Prints the new lesson_id."""
+    from sibyl.cli.lessons_cli import emit_lesson_impl
+
+    emit_lesson_impl(
+        source=source,
+        kind=kind,
+        summary=summary,
+        detail=detail,
+        domain=domain,
+        links=links,
+        confidence=confidence,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Chat-ops sub-app (Telegram approval/halt/gate/promote)
 # ---------------------------------------------------------------------------
 chatops_app = typer.Typer(
@@ -1944,6 +1987,30 @@ def status_routines(
     from sibyl.cli.status_cli import status_routines_impl
 
     status_routines_impl(theme=theme)
+
+
+@status_app.command("lessons")
+def status_lessons(
+    days: int = typer.Option(7, "--days", min=1, max=180, help="Lookback window"),
+    kind: str | None = typer.Option(None, "--kind", help="Filter by kind"),
+    source: str | None = typer.Option(
+        None, "--source", help="Exact match or SQL LIKE pattern (e.g. gmk:%)"
+    ),
+    domain: str | None = typer.Option(None, "--domain", help="Filter by domain"),
+    limit: int = typer.Option(50, "--limit", min=1, max=1000, help="Max rows"),
+    json_out: bool = typer.Option(False, "--json", help="JSONL output (jq-friendly)"),
+) -> None:
+    """Recent lessons across both Mac sessions and gmk routines."""
+    from sibyl.cli.lessons_cli import status_lessons_impl
+
+    status_lessons_impl(
+        days=days,
+        kind=kind,
+        source=source,
+        domain=domain,
+        limit=limit,
+        json_out=json_out,
+    )
 
 
 # ---------------------------------------------------------------------------

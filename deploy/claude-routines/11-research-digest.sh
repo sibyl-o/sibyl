@@ -18,6 +18,11 @@ cd /home/sibyl/sibyl
 
 log() { printf '[%s] %s\n' "$(date -u +%FT%T)" "$*" | tee -a "$LOG"; }
 
+# Source the lessons helper so we can emit a routine_outcome row at the
+# bottom. Best-effort — broken helper never aborts the digest.
+# shellcheck disable=SC1091
+source "$(dirname "$0")/_lib_lessons.sh"
+
 # ─── 1. Generate the digest markdown ─────────────────────────────────
 log "rendering digest"
 DIGEST_OUT="$LOGDIR/digest-$(date -u +%F).md"
@@ -68,5 +73,20 @@ fi
 if [ "$DELIVERED" = "0" ]; then
     log "WARN: digest NOT delivered to Telegram (saved at $DIGEST_OUT)"
 fi
+
+# ─── Emit lesson row (cross-side knowledge surface) ───────────────────
+# Mac sessions can query "what was in yesterday's digest" via
+# `sibyl status lessons --kind routine_outcome --source gmk:11-research-digest`
+# or sibyl_lessons() MCP tool. Failure never aborts the routine.
+ROUTINE_SUMMARY="research-digest delivered=$DELIVERED size=${SIZE}b"
+ROUTINE_DETAIL_JSON=$(jq -nc \
+    --arg path "$DIGEST_OUT" \
+    --argjson size "${SIZE:-0}" \
+    --argjson delivered "$DELIVERED" \
+    '{digest_path: $path, size_bytes: $size, delivered_to_telegram: ($delivered == 1)}')
+LESSON_DOMAIN="meta"
+LESSON_LINKS_JSON=$(jq -nc --arg log "$LOG" --arg digest "$DIGEST_OUT" \
+    '{log_path: $log, digest_path: $digest}')
+emit_lesson_routine_outcome
 
 log "done"
