@@ -150,3 +150,15 @@ if [ "${CLAUDE_TOURNAMENT_NARRATIVE:-0}" = "1" ]; then
 fi
 
 log "tournament round complete; processed=$N_RUN tickets"
+
+# ─── 4. Auto-promote leaders that pass strict gates ───────────────────
+# Strict gates: DSR >= 0.6, streak >= 4, mean_ic > baseline + 0.02.
+# Eligible challengers -> shadow_production with audit trail entry +
+# Telegram message. Operator has a 24h rollback window via
+# `sibyl chatops request DEPRECATE` before the model is trusted.
+log "checking strict-gate auto-promotion eligibility"
+if uv run sibyl research auto-promote 2>&1 | tee -a "$LOG"; then
+    log "auto-promote step completed"
+else
+    log "WARN: auto-promote step failed (non-fatal -- leaderboard still written)"
+fi

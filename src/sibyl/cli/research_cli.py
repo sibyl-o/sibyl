@@ -588,3 +588,138 @@ def queue_promote_impl(
     import json as _json
 
     print(_json.dumps({"action_id": aid, "model_id": model_id, "target_status": target_status}))
+
+
+# ---- auto-promote (strict gates → shadow_production, informs not gates) ----
+
+
+def auto_promote_impl(
+    *,
+    dry_run: bool,
+    dsr_floor: float,
+    streak_required: int,
+    ic_delta_required: float,
+) -> None:
+    """sibyl research auto-promote [--dry-run].
+
+    Drives the closed-loop flywheel: leaderboard → strict-gate check →
+    registry promotion + audit + Telegram announcement. Designed to run
+    as the last step of `09-research-tournament.sh` (after scoring).
+    """
+    from sibyl.models.registry import ModelRegistry
+    from sibyl.research.tournament import EquityTournament
+
+    tournament = EquityTournament()
+    leaderboard = tournament.compute_leaderboard()
+
+    # Dry-run: just print eligibility for every entry, no I/O.
+    if dry_run:
+        table = Table(title="Auto-promote dry-run")
+        table.add_column("Challenger", style="cyan")
+        table.add_column("DSR", justify="right")
+        table.add_column("Streak", justify="right")
+        table.add_column("Mean IC", justify="right")
+        table.add_column("Verdict", style="bold")
+        for entry in leaderboard:
+            eligible, reason = tournament.is_auto_promotable(
+                entry,
+                dsr_floor=dsr_floor,
+                streak_required=streak_required,
+                ic_delta_required=ic_delta_required,
+            )
+            verdict = "[green]ELIGIBLE[/]" if eligible else f"[yellow]skip[/] ({reason})"
+            table.add_row(
+                entry.challenger_name,
+                f"{entry.deflated_sharpe:.3f}" if entry.deflated_sharpe is not None else "—",
+                str(entry.consecutive_lead_rounds),
+                f"{entry.mean_ic:.4f}" if entry.mean_ic is not None else "—",
+                verdict,
+            )
+        console.print(table)
+        return
+
+    registry = ModelRegistry()
+    decisions = tournament.auto_promote_eligible(
+        leaderboard,
+        registry,
+        dsr_floor=dsr_floor,
+        streak_required=streak_required,
+        ic_delta_required=ic_delta_required,
+    )
+    promoted = [d for d in decisions if d.promoted]
+    skipped = [d for d in decisions if not d.promoted]
+
+    # Audit trail entry per promotion. Best-effort.
+    if promoted:
+        try:
+            from sibyl.monitoring.audit_trail import AuditTrail
+
+            audit = AuditTrail.get_instance()
+            for d in promoted:
+                audit.log_operator_override(
+                    override_type="auto_promotion",
+                    reason=(
+                        f"auto-promoted {d.model_id} to shadow_production "
+                        f"(challenger={d.challenger_name}, gate={d.reason})"
+                    ),
+                    context={
+                        "actor": "auto:tournament",
+                        "challenger": d.challenger_name,
+                        "model_id": d.model_id,
+                        "target_status": "shadow_production",
+                    },
+                )
+        except Exception:  # noqa: BLE001
+            console.print(
+                "[yellow]audit_trail log failed — promotion still recorded in registry[/]"
+            )
+
+    # Telegram announcement. Informs, doesn't gate. Failures don't block.
+    if promoted:
+        try:
+            from sibyl.chat_ops.telegram_sender import send_telegram_text
+
+            lines = [
+                f"*Auto-promoted {len(promoted)} model(s) to shadow_production*",
+                "",
+                "_Operator: 24h rollback window via `sibyl chatops request DEPRECATE` or `/halt`._",
+                "",
+            ]
+            for d in promoted:
+                lines.append(f"• `{d.model_id}` (challenger: {d.challenger_name})")
+            send_telegram_text("\n".join(lines))
+        except Exception:  # noqa: BLE001
+            console.print("[yellow]Telegram announcement failed — promotions recorded[/]")
+
+    # Console summary.
+    if promoted:
+        promoted_table = Table(title=f"Auto-promoted ({len(promoted)})")
+        promoted_table.add_column("Challenger", style="cyan")
+        promoted_table.add_column("Model ID", style="green")
+        promoted_table.add_column("Reason", style="dim")
+        for d in promoted:
+            promoted_table.add_row(d.challenger_name, d.model_id or "—", d.reason)
+        console.print(promoted_table)
+    else:
+        console.print("[dim]no challengers met the strict gates[/]")
+    if skipped:
+        console.print(f"[dim]{len(skipped)} skipped (insufficient gate scores)[/]")
+
+    # JSON last line for programmatic consumers (cron + tests).
+    import json as _json
+
+    print(
+        _json.dumps(
+            {
+                "promoted": [
+                    {
+                        "challenger_name": d.challenger_name,
+                        "model_id": d.model_id,
+                        "reason": d.reason,
+                    }
+                    for d in promoted
+                ],
+                "skipped_count": len(skipped),
+            }
+        )
+    )

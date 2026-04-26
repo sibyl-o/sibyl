@@ -88,6 +88,16 @@ class LeaderboardEntry:
     last_updated: str
 
 
+@dataclass
+class AutoPromoteDecision:
+    """Outcome of one strict-gate auto-promote check."""
+
+    challenger_name: str
+    model_id: str | None
+    promoted: bool
+    reason: str  # rejection rule, or "auto:strict_gates" on pass
+
+
 # ---------------------------------------------------------------------
 # Statistics
 # ---------------------------------------------------------------------
@@ -380,6 +390,125 @@ class EquityTournament:
         if deflated_sharpe < 0.5:
             return False
         return True
+
+    # ---- auto-promotion (strict gates, Telegram informs not gates) ---
+
+    # Strict gate defaults — significantly tighter than _is_promotion_eligible
+    # which is the soft "consider for human review" line. The strict gates
+    # are what we trust to ship a model into shadow_production without
+    # operator approval; soft gates are the "queue for /promote" gate.
+    AUTO_PROMOTE_DSR_FLOOR = 0.6
+    AUTO_PROMOTE_STREAK_REQUIRED = 4
+    AUTO_PROMOTE_IC_DELTA_REQUIRED = 0.02
+
+    def is_auto_promotable(
+        self,
+        entry: LeaderboardEntry,
+        *,
+        dsr_floor: float | None = None,
+        streak_required: int | None = None,
+        ic_delta_required: float | None = None,
+    ) -> tuple[bool, str]:
+        """Strict gate decision for one leaderboard entry.
+
+        Returns ``(is_eligible, reason)``. Reason is the rule that
+        rejected the entry (or 'auto:strict_gates' on pass) — useful for
+        the audit trail and CLI output so the operator can see why a
+        leader didn't auto-graduate.
+        """
+        dsr_floor = dsr_floor if dsr_floor is not None else self.AUTO_PROMOTE_DSR_FLOOR
+        streak_required = (
+            streak_required if streak_required is not None else self.AUTO_PROMOTE_STREAK_REQUIRED
+        )
+        ic_delta_required = (
+            ic_delta_required
+            if ic_delta_required is not None
+            else self.AUTO_PROMOTE_IC_DELTA_REQUIRED
+        )
+
+        if entry.mean_ic is None:
+            return False, "no_mean_ic"
+        if entry.mean_ic < self.baseline_ic + ic_delta_required:
+            return (
+                False,
+                f"mean_ic {entry.mean_ic:.4f} below baseline+delta "
+                f"({self.baseline_ic:.4f}+{ic_delta_required:.4f})",
+            )
+        if entry.consecutive_lead_rounds < streak_required:
+            return (
+                False,
+                f"streak {entry.consecutive_lead_rounds} below required {streak_required}",
+            )
+        if entry.deflated_sharpe is None or entry.deflated_sharpe < dsr_floor:
+            dsr_str = "None" if entry.deflated_sharpe is None else f"{entry.deflated_sharpe:.3f}"
+            return False, f"DSR {dsr_str} below floor {dsr_floor:.3f}"
+        return True, "auto:strict_gates"
+
+    def auto_promote_eligible(
+        self,
+        leaderboard: list[LeaderboardEntry],
+        registry: Any,
+        *,
+        dsr_floor: float | None = None,
+        streak_required: int | None = None,
+        ic_delta_required: float | None = None,
+    ) -> list[AutoPromoteDecision]:
+        """Promote each leaderboard entry that meets the strict gates.
+
+        Returns one :class:`AutoPromoteDecision` per inspected entry —
+        the caller can filter to ``promoted=True`` to count actions.
+
+        ``registry`` is duck-typed: only needs ``promote(model_id,
+        to_status)`` matching :class:`sibyl.models.registry.ModelRegistry`.
+        """
+        decisions: list[AutoPromoteDecision] = []
+        for entry in leaderboard:
+            eligible, reason = self.is_auto_promotable(
+                entry,
+                dsr_floor=dsr_floor,
+                streak_required=streak_required,
+                ic_delta_required=ic_delta_required,
+            )
+            if not eligible:
+                decisions.append(
+                    AutoPromoteDecision(
+                        challenger_name=entry.challenger_name,
+                        model_id=None,
+                        promoted=False,
+                        reason=reason,
+                    )
+                )
+                continue
+            spec = self.state.challengers.get(entry.challenger_name) or {}
+            # Challengers carry parent_model_id; that's the registry key.
+            model_id = spec.get("parent_model_id") or entry.challenger_name
+            try:
+                registry.promote(model_id, to_status="shadow_production")
+                decisions.append(
+                    AutoPromoteDecision(
+                        challenger_name=entry.challenger_name,
+                        model_id=model_id,
+                        promoted=True,
+                        reason=reason,
+                    )
+                )
+                logger.info(
+                    "auto-promoted %s (model_id=%s) to shadow_production: %s",
+                    entry.challenger_name,
+                    model_id,
+                    reason,
+                )
+            except Exception as exc:  # noqa: BLE001
+                decisions.append(
+                    AutoPromoteDecision(
+                        challenger_name=entry.challenger_name,
+                        model_id=model_id,
+                        promoted=False,
+                        reason=f"registry.promote failed: {exc}",
+                    )
+                )
+                logger.warning("auto-promote of %s failed: %s", entry.challenger_name, exc)
+        return decisions
 
 
 # ---------------------------------------------------------------------

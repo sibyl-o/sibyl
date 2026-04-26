@@ -1567,6 +1567,46 @@ def research_promote(
     queue_promote_impl(model_id, to, force, skip_streak)
 
 
+@research_app.command("auto-promote")
+def research_auto_promote(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show eligibility without promoting"),
+    dsr_floor: float = typer.Option(
+        0.6, "--dsr-floor", help="Strict DSR floor (default 0.6, vs 0.5 soft gate)"
+    ),
+    streak_required: int = typer.Option(
+        4, "--streak", help="Required consecutive-lead streak (default 4 weeks)"
+    ),
+    ic_delta_required: float = typer.Option(
+        0.02,
+        "--ic-delta",
+        help="Required mean IC over baseline (default 0.02, vs 0.01 soft gate)",
+    ),
+) -> None:
+    """Auto-promote tournament challengers that meet strict gates.
+
+    Strict gates (vs the soft gates of `research promote`):
+      - DSR ≥ dsr_floor (default 0.6)
+      - consecutive lead streak ≥ streak_required (default 4)
+      - mean IC > baseline + ic_delta_required (default 0.02)
+
+    Each promoted challenger:
+      1. Registry status → shadow_production (existing operator can
+         halt or DEPRECATE within 24h to roll back).
+      2. audit_trail.OPERATOR_PROMOTION entry with actor='auto:tournament'.
+      3. Telegram message announcing the promotion (informs, doesn't gate).
+
+    Designed to be called by `09-research-tournament.sh` after scoring.
+    """
+    from sibyl.cli.research_cli import auto_promote_impl
+
+    auto_promote_impl(
+        dry_run=dry_run,
+        dsr_floor=dsr_floor,
+        streak_required=streak_required,
+        ic_delta_required=ic_delta_required,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Model sub-app
 # ---------------------------------------------------------------------------

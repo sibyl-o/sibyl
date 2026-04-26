@@ -59,6 +59,17 @@
       <div class="widget-body" id="chatops-digests-mount"></div>
     </div>
   </div>
+
+  <!-- Row 5: Auto-actions (last 7d) — flywheel telemetry -->
+  <div class="span-12">
+    <div class="widget" data-widget-id="chatops-auto-actions">
+      <div class="widget-header">
+        <span class="title">Auto-actions (last 7d)</span>
+        <span class="muted">anomaly subscriber + tournament auto-promote</span>
+      </div>
+      <div class="widget-body" id="chatops-auto-actions-mount"></div>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -376,6 +387,61 @@
     }
   }
 
+  async function loadAutoActions() {
+    // Flywheel telemetry: surface auto:* actor entries from the audit
+    // trail so the operator can see what the anomaly subscriber and
+    // tournament auto-promote did this week without reading JSONL.
+    const root = document.getElementById("chatops-auto-actions-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON(
+        "/api/audit-trail?event_type=OPERATOR_OVERRIDE&limit=200"
+      );
+      const events = (data.events || []).filter(e => {
+        const ctx = e.context || {};
+        const actor = ctx.actor || "";
+        return typeof actor === "string" && actor.startsWith("auto:");
+      });
+      if (events.length === 0) {
+        root.innerHTML = `<div class="muted" style="font-size:11px">
+          No auto-actions in the last week. The anomaly subscriber and
+          tournament auto-promote will populate this once their gates
+          fire.
+        </div>`;
+        return;
+      }
+      const rows = events.map(e => {
+        const ctx = e.context || {};
+        return {
+          ts: e.timestamp || "",
+          actor: ctx.actor || "—",
+          override_type: e.override_type || "—",
+          target: ctx.model_id || ctx.ticket_id || ctx.challenger || "—",
+          reason: e.reason || "",
+        };
+      });
+      W.DenseTable.render(root, {
+        pageSize: 25,
+        search: rows.length > 8,
+        columns: [
+          { key: "ts", label: "When",
+            render: r => ageString(r.ts) },
+          { key: "actor", label: "Actor",
+            render: r => `<span class="badge">${App.escapeHtml(r.actor)}</span>` },
+          { key: "override_type", label: "Type",
+            render: r => App.escapeHtml(r.override_type) },
+          { key: "target", label: "Target",
+            render: r => App.escapeHtml(String(r.target)) },
+          { key: "reason", label: "Reason",
+            render: r => App.escapeHtml(r.reason).slice(0, 120) },
+        ],
+        rows,
+      });
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">auto-actions load failed</div>`;
+    }
+  }
+
   // ── Live updates ──────────────────────────────────────────────────
 
   function onChatActionEvent(_evt) {
@@ -383,6 +449,7 @@
     loadPending();
     loadRecent();
     loadStats();
+    loadAutoActions();
   }
 
   function onScrapeCompletedEvent(_evt) {
@@ -420,6 +487,7 @@
     loadIntake();
     loadScrapers();
     loadDigests();
+    loadAutoActions();
     ensureWsHandlers();
     startPolling();
   };

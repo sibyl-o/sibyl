@@ -1,0 +1,212 @@
+"""Tests for EquityTournament.is_auto_promotable + auto_promote_eligible.
+
+Strict gates that auto-graduate challengers to shadow_production.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock
+
+import pytest
+
+from sibyl.research.tournament import (
+    AutoPromoteDecision,
+    EquityTournament,
+    LeaderboardEntry,
+)
+
+
+def _entry(
+    *,
+    name: str = "v7-test",
+    n_rounds: int = 4,
+    mean_ic: float | None = 0.18,
+    deflated_sharpe: float | None = 0.7,
+    consecutive: int = 4,
+) -> LeaderboardEntry:
+    return LeaderboardEntry(
+        challenger_name=name,
+        n_rounds=n_rounds,
+        mean_ic=mean_ic,
+        std_ic=0.05,
+        ic_ir=2.0,
+        deflated_sharpe=deflated_sharpe,
+        last_ic=mean_ic,
+        consecutive_lead_rounds=consecutive,
+        eligible_for_shadow_soak=True,
+        last_updated="2026-04-26T12:00:00+00:00",
+    )
+
+
+@pytest.fixture
+def tournament(tmp_path):
+    """Fresh tournament with v7 baseline."""
+    return EquityTournament(
+        state_path=tmp_path / "tournament.json",
+        baseline_ic=0.139,
+    )
+
+
+# ── is_auto_promotable ───────────────────────────────────────────────
+
+
+class TestIsAutoPromotable:
+    def test_eligible_entry_passes(self, tournament):
+        entry = _entry(mean_ic=0.18, deflated_sharpe=0.7, consecutive=4)
+        eligible, reason = tournament.is_auto_promotable(entry)
+        assert eligible is True
+        assert reason == "auto:strict_gates"
+
+    def test_dsr_below_floor_rejected(self, tournament):
+        entry = _entry(deflated_sharpe=0.55)  # below 0.6 default
+        eligible, reason = tournament.is_auto_promotable(entry)
+        assert eligible is False
+        assert "DSR" in reason
+
+    def test_streak_below_required_rejected(self, tournament):
+        entry = _entry(consecutive=3)  # below 4 default
+        eligible, reason = tournament.is_auto_promotable(entry)
+        assert eligible is False
+        assert "streak" in reason
+
+    def test_ic_below_baseline_plus_delta_rejected(self, tournament):
+        # baseline_ic = 0.139, default delta = 0.02 → need >= 0.159
+        entry = _entry(mean_ic=0.155)
+        eligible, reason = tournament.is_auto_promotable(entry)
+        assert eligible is False
+        assert "mean_ic" in reason
+
+    def test_no_mean_ic_rejected(self, tournament):
+        entry = _entry(mean_ic=None)
+        eligible, reason = tournament.is_auto_promotable(entry)
+        assert eligible is False
+        assert reason == "no_mean_ic"
+
+    def test_no_dsr_rejected(self, tournament):
+        entry = _entry(deflated_sharpe=None)
+        eligible, reason = tournament.is_auto_promotable(entry)
+        assert eligible is False
+        assert "DSR" in reason
+
+    def test_custom_thresholds_override(self, tournament):
+        entry = _entry(mean_ic=0.155, deflated_sharpe=0.55, consecutive=3)
+        # Default: rejected. Loosen thresholds → accepted.
+        eligible, _ = tournament.is_auto_promotable(
+            entry,
+            dsr_floor=0.5,
+            streak_required=3,
+            ic_delta_required=0.01,
+        )
+        assert eligible is True
+
+    def test_strict_gates_stricter_than_soft(self, tournament):
+        """An entry passing soft (_is_promotion_eligible) gates may fail
+        strict (is_auto_promotable). Verifies the two gate sets aren't
+        the same."""
+        entry = _entry(
+            mean_ic=0.155,  # > baseline + 0.01 (soft) but < baseline + 0.02 (strict)
+            deflated_sharpe=0.55,  # >= 0.5 (soft) but < 0.6 (strict)
+            consecutive=4,
+        )
+        # Soft gate: passes
+        soft = tournament._is_promotion_eligible(
+            mean_ic=entry.mean_ic,
+            consecutive=entry.consecutive_lead_rounds,
+            deflated_sharpe=entry.deflated_sharpe,
+        )
+        assert soft is True
+        # Strict gate: rejected
+        eligible, _ = tournament.is_auto_promotable(entry)
+        assert eligible is False
+
+
+# ── auto_promote_eligible ────────────────────────────────────────────
+
+
+class TestAutoPromoteEligible:
+    def test_eligible_entry_calls_registry_promote(self, tournament):
+        # Register the challenger so spec lookup yields a parent_model_id.
+        from sibyl.research.tournament import ChallengerSpec
+
+        tournament.register_challenger(
+            ChallengerSpec(name="v7-strict", parent_model_id="equities_v7c")
+        )
+        leaderboard = [_entry(name="v7-strict")]
+        registry = MagicMock()
+
+        decisions = tournament.auto_promote_eligible(leaderboard, registry)
+
+        assert len(decisions) == 1
+        d = decisions[0]
+        assert isinstance(d, AutoPromoteDecision)
+        assert d.promoted is True
+        assert d.model_id == "equities_v7c"
+        assert d.reason == "auto:strict_gates"
+        registry.promote.assert_called_once_with("equities_v7c", to_status="shadow_production")
+
+    def test_ineligible_entry_skipped(self, tournament):
+        leaderboard = [_entry(deflated_sharpe=0.5)]  # below 0.6 floor
+        registry = MagicMock()
+        decisions = tournament.auto_promote_eligible(leaderboard, registry)
+        assert decisions[0].promoted is False
+        registry.promote.assert_not_called()
+
+    def test_registry_failure_recorded_not_propagated(self, tournament):
+        from sibyl.research.tournament import ChallengerSpec
+
+        tournament.register_challenger(
+            ChallengerSpec(name="v7-fail", parent_model_id="equities_v7d")
+        )
+        leaderboard = [_entry(name="v7-fail")]
+        registry = MagicMock()
+        registry.promote.side_effect = RuntimeError("PG down")
+
+        decisions = tournament.auto_promote_eligible(leaderboard, registry)
+
+        # Decision recorded as promoted=False with the error in reason.
+        assert decisions[0].promoted is False
+        assert "PG down" in decisions[0].reason
+
+    def test_missing_parent_model_id_uses_challenger_name(self, tournament):
+        from sibyl.research.tournament import ChallengerSpec
+
+        # No parent_model_id on this spec
+        tournament.register_challenger(ChallengerSpec(name="v7-orphan", parent_model_id=""))
+        leaderboard = [_entry(name="v7-orphan")]
+        registry = MagicMock()
+
+        decisions = tournament.auto_promote_eligible(leaderboard, registry)
+
+        # Falls back to challenger_name as model_id.
+        assert decisions[0].model_id == "v7-orphan"
+        registry.promote.assert_called_once_with("v7-orphan", to_status="shadow_production")
+
+    def test_mixed_leaderboard_partial_promotion(self, tournament):
+        from sibyl.research.tournament import ChallengerSpec
+
+        tournament.register_challenger(ChallengerSpec(name="strong", parent_model_id="m_strong"))
+        tournament.register_challenger(ChallengerSpec(name="weak", parent_model_id="m_weak"))
+        leaderboard = [
+            _entry(name="strong", mean_ic=0.18, deflated_sharpe=0.7),
+            _entry(name="weak", mean_ic=0.155, deflated_sharpe=0.55),
+        ]
+        registry = MagicMock()
+
+        decisions = tournament.auto_promote_eligible(leaderboard, registry)
+
+        promoted = [d for d in decisions if d.promoted]
+        assert len(promoted) == 1
+        assert promoted[0].challenger_name == "strong"
+        registry.promote.assert_called_once_with("m_strong", to_status="shadow_production")
+
+    def test_threshold_overrides_pass_through(self, tournament):
+        from sibyl.research.tournament import ChallengerSpec
+
+        tournament.register_challenger(ChallengerSpec(name="loose", parent_model_id="m_loose"))
+        # Default rejected: dsr=0.55 below 0.6 floor.
+        leaderboard = [_entry(name="loose", deflated_sharpe=0.55)]
+        registry = MagicMock()
+
+        decisions = tournament.auto_promote_eligible(leaderboard, registry, dsr_floor=0.5)
+
+        assert decisions[0].promoted is True

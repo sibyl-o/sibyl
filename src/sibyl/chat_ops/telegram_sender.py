@@ -262,6 +262,53 @@ def send_telegram_with_inline_kb(
     return SendResult(ok=True, message_id=message_id)
 
 
+def send_telegram_text(
+    text: str,
+    *,
+    parse_mode: str | None = "Markdown",
+    chat_id: str | int | None = None,
+    bot_token: str | None = None,
+    timeout_s: float = 10.0,
+    api_base: str = TELEGRAM_API_BASE,
+) -> SendResult:
+    """Fire-and-forget plain-text Telegram message.
+
+    Used by automated routines (auto-promote announcements, daily
+    digests, etc.) where there's no chat-action approval flow — just
+    delivering an informational message to the operator.
+
+    Same env-var convention + return shape as
+    :func:`send_telegram_with_inline_kb`. Best-effort; never raises.
+    """
+    token = _resolve_token(bot_token)
+    cid = _resolve_chat_id(chat_id)
+    if not token:
+        return SendResult(ok=False, error="missing TELEGRAM_BOT_TOKEN")
+    if not cid:
+        return SendResult(ok=False, error="missing TELEGRAM_USER_ID")
+
+    payload: dict[str, Any] = {"chat_id": cid, "text": text}
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
+
+    url = f"{api_base.rstrip('/')}/bot{token}/sendMessage"
+    try:
+        with httpx.Client(timeout=timeout_s) as client:
+            resp = client.post(url, data=payload)
+    except httpx.HTTPError as exc:
+        logger.warning("telegram text send transport error: %s", exc)
+        return SendResult(ok=False, error=f"transport: {exc}")
+    if resp.status_code != 200:
+        return SendResult(ok=False, error=f"http {resp.status_code}: {resp.text[:200]}")
+    try:
+        body_json = resp.json()
+    except ValueError as exc:
+        return SendResult(ok=False, error=f"non-JSON response: {exc}")
+    if not body_json.get("ok"):
+        return SendResult(ok=False, error=str(body_json.get("description", "unknown")))
+    return SendResult(ok=True, message_id=body_json.get("result", {}).get("message_id"))
+
+
 __all__ = [
     "Button",
     "KIND_KEYBOARDS",
@@ -270,5 +317,6 @@ __all__ = [
     "build_inline_keyboard",
     "keyboard_for_kind",
     "render_action_body",
+    "send_telegram_text",
     "send_telegram_with_inline_kb",
 ]
