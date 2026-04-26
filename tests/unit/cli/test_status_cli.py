@@ -154,7 +154,7 @@ class TestStatusResearch:
             result = runner.invoke(app, ["status", "research", "--window-hours", "48"])
         assert result.exit_code == 0
         assert "*test digest*" in result.output
-        mock_render.assert_called_once_with(window_hours=48)
+        mock_render.assert_called_once_with(window_hours=48, theme=None)
 
 
 # ---- status routines ------------------------------------------------

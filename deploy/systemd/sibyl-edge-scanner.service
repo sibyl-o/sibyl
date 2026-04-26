@@ -1,25 +1,33 @@
 [Unit]
-# RESEARCH-ONLY per ADR-002 (2026-04-18): Kalshi/Polymarket prediction markets
-# are not a production trading destination. This service scans Kalshi contract
-# edges and writes them to /tmp/sibyl-dx/contract_edges.json for OCaml's
-# EdgeHarvester strategy — not wired to any live order path. Disabled on GMK
-# 2026-04-19. Unit file retained in-tree for research-substrate use only.
-Description=Sibyl edge scanner (RESEARCH: Kalshi edges → IPC → OCaml EdgeHarvester)
+Description=Sibyl edge scanner — Python brain that writes contract_edges.json IPC for OCaml execution
 After=network-online.target
 Wants=network-online.target
 
+# Persistent loop (poll_interval_seconds in config, default 30s) that
+# scans Kalshi/Polymarket/Deribit, computes per-contract edges using the
+# loaded ML models, and writes /tmp/sibyl-dx/{contract_edges,heartbeat}.json
+# for the OCaml execution engine (sibyl-dx-deribit-paper.service) to consume.
+#
+# Without venue creds in /etc/sibyl/env this still runs but writes 0 edges
+# per cycle (the IPC heartbeat stays fresh, downstream OCaml just no-ops).
+# That is the intended starting posture — credentials are opt-in.
+
 [Service]
 Type=simple
-WorkingDirectory=/home/sibyl/sibyl
+User=sibyl
+Group=sibyl
 EnvironmentFile=/etc/sibyl/env
-ExecStartPre=/usr/bin/mkdir -p /tmp/sibyl-dx
-ExecStart=/home/sibyl/sibyl/.venv/bin/python scripts/edge_scanner_service.py \
-    --config configs/paper_harvester.toml
+EnvironmentFile=-/home/sibyl/sibyl/.env
+WorkingDirectory=/home/sibyl/sibyl
+ExecStartPre=/bin/mkdir -p /tmp/sibyl-dx
+ExecStart=/home/sibyl/sibyl/.venv/bin/uv run python scripts/edge_scanner_service.py
 Restart=on-failure
 RestartSec=30
-RestartMaxDelaySec=120
-RestartSteps=5
+TimeoutStartSec=180
+TimeoutStopSec=30
+KillSignal=SIGTERM
 MemoryMax=2G
+NoNewPrivileges=yes
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-edge-scanner
