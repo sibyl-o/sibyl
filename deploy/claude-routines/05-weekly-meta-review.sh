@@ -24,6 +24,9 @@ SINCE=$(date -u -d "7 days ago" +%F)
 mkdir -p "$LOGDIR"
 cd /home/sibyl/sibyl
 
+# shellcheck disable=SC1091
+source "$(dirname "$0")/_lib_lessons.sh"
+
 # 1. Festina runs last 7 days.
 FESTINA_RUNS=$( {
     set -a; source /etc/sibyl/env 2>/dev/null; set +a
@@ -157,3 +160,9 @@ if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
 fi
 
 echo "[$ROUTINE] complete$([ -n "$ANALYSIS" ] && echo ' (with claude analysis)')"
+
+# ─── Emit lesson row ──────────────────────────────────────────────────
+ROUTINE_SUMMARY="05-weekly-meta review for $SINCE→$DATE${ANALYSIS:+ (claude analysis)}"
+ROUTINE_DETAIL_JSON=$(jq -nc --arg since "$SINCE" --arg date "$DATE" --argjson analysis "$([ -n "$ANALYSIS" ] && echo true || echo false)" '{since: $since, until: $date, claude_analysis: $analysis}')
+LESSON_DOMAIN="meta"
+emit_lesson_routine_outcome

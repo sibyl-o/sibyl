@@ -33,6 +33,9 @@ export NODE_OPTIONS="--dns-result-order=ipv4first"
 
 log() { printf '[%s] %s\n' "$(date -u +%FT%T)" "$*" | tee -a "$LOG"; }
 
+# shellcheck disable=SC1091
+source "$(dirname "$0")/_lib_lessons.sh"
+
 # ─── 1. Claim a ticket ────────────────────────────────────────────────
 log "claiming next AUDIT ticket"
 TICKET_JSON=$(uv run sibyl research queue claim --kind AUDIT --json 2>/dev/null) || EXIT=$?
@@ -143,3 +146,10 @@ ENRICHED=$(echo "$OUTCOME_JSON" | jq --arg pr "$PR_URL" '. + {pr_url: $pr}')
 EVIDENCE="${PR_URL:-$CLAUDE_OUT}"
 uv run sibyl research queue complete "$TICKET_ID" --outcome "$ENRICHED" --evidence "$EVIDENCE"
 log "completed ticket=$TICKET_ID evidence=$EVIDENCE"
+
+# ─── Emit lesson row ──────────────────────────────────────────────────
+ROUTINE_SUMMARY="07-audit completed ticket=$TICKET_ID${PR_URL:+ (pr=$PR_URL)}"
+ROUTINE_DETAIL_JSON=$(echo "$OUTCOME_JSON" | jq -c --arg pr "$PR_URL" --arg ev "$EVIDENCE" --argjson tid "$TICKET_ID" '. + {ticket_id: $tid, pr_url: $pr, evidence: $ev}')
+LESSON_DOMAIN="meta"
+LESSON_LINKS_JSON=$(jq -nc --argjson tid "$TICKET_ID" --arg pr "$PR_URL" --arg log "$LOG" '{ticket_id: $tid, pr_url: $pr, log_path: $log}')
+emit_lesson_routine_outcome

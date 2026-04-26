@@ -25,6 +25,9 @@ cd /home/sibyl/sibyl
 
 log() { printf '[%s] %s\n' "$(date -u +%FT%T)" "$*" | tee -a "$LOG"; }
 
+# shellcheck disable=SC1091
+source "$(dirname "$0")/_lib_lessons.sh"
+
 # ─── 1. Drain all queued TOURNAMENT_RUN tickets ────────────────────────
 log "draining TOURNAMENT_RUN tickets"
 N_RUN=0
@@ -162,3 +165,10 @@ if uv run sibyl research auto-promote 2>&1 | tee -a "$LOG"; then
 else
     log "WARN: auto-promote step failed (non-fatal -- leaderboard still written)"
 fi
+
+# ─── Emit lesson row ──────────────────────────────────────────────────
+ROUTINE_SUMMARY="09-tournament processed $N_RUN tickets, leaderboard written"
+ROUTINE_DETAIL_JSON=$(jq -nc --argjson n "$N_RUN" --arg leaderboard "data/research/tournament_leaderboard.json" '{tickets_processed: $n, leaderboard_path: $leaderboard}')
+LESSON_DOMAIN="equities"
+LESSON_LINKS_JSON=$(jq -nc --arg log "$LOG" '{log_path: $log, leaderboard: "data/research/tournament_leaderboard.json"}')
+emit_lesson_routine_outcome

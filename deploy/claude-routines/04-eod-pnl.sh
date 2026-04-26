@@ -17,6 +17,9 @@ mkdir -p "$LOGDIR"
 
 cd /home/sibyl/sibyl
 
+# shellcheck disable=SC1091
+source "$(dirname "$0")/_lib_lessons.sh"
+
 # Alpaca paper (equities + options).
 ALPACA=$( {
     set -a; source /etc/sibyl/env 2>/dev/null; set +a
@@ -114,3 +117,9 @@ print(json.dumps({'text': '$EMOJI Sibyl EOD $VERDICT\n\`\`\`\n' + report[:2800] 
 fi
 
 echo "[$ROUTINE] complete $(date -u +%FT%TZ) — $VERDICT"
+
+# ─── Emit lesson row ──────────────────────────────────────────────────
+ROUTINE_SUMMARY="04-eod-pnl $VERDICT for $DATE"
+ROUTINE_DETAIL_JSON=$(jq -nc --arg verdict "$VERDICT" --arg date "$DATE" '{verdict: $verdict, date: $date}')
+LESSON_DOMAIN="meta"
+emit_lesson_routine_outcome

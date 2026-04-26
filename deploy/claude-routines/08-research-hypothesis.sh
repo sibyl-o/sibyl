@@ -24,6 +24,9 @@ cd /home/sibyl/sibyl
 
 log() { printf '[%s] %s\n' "$(date -u +%FT%T)" "$*" | tee -a "$LOG"; }
 
+# shellcheck disable=SC1091
+source "$(dirname "$0")/_lib_lessons.sh"
+
 # ─── 1. Claim a ticket ────────────────────────────────────────────────
 log "claiming next HYPOTHESIS ticket"
 TICKET_JSON=$(uv run sibyl research queue claim --kind HYPOTHESIS --json 2>/dev/null) || EXIT=$?
@@ -129,3 +132,10 @@ fi
 ENRICHED=$(echo "$OUTCOME_JSON" | jq --argjson c "$CHILD_TICKETS" '. + {child_tournament_features: $c}')
 uv run sibyl research queue complete "$TICKET_ID" --outcome "$ENRICHED" --evidence "$CLAUDE_OUT"
 log "completed ticket=$TICKET_ID; spawned $N_ACCEPTED tournament tickets"
+
+# ─── Emit lesson row ──────────────────────────────────────────────────
+ROUTINE_SUMMARY="08-hypothesis ticket=$TICKET_ID spawned $N_ACCEPTED tournament features"
+ROUTINE_DETAIL_JSON=$(echo "$OUTCOME_JSON" | jq -c --argjson tid "$TICKET_ID" --argjson n "$N_ACCEPTED" --argjson c "$CHILD_TICKETS" '. + {ticket_id: $tid, n_accepted: $n, child_tournament_features: $c}')
+LESSON_DOMAIN="equities"
+LESSON_LINKS_JSON=$(jq -nc --argjson tid "$TICKET_ID" --argjson c "$CHILD_TICKETS" --arg log "$LOG" --arg out "$CLAUDE_OUT" '{ticket_id: $tid, child_ticket_ids: $c, log_path: $log, claude_output: $out}')
+emit_lesson_routine_outcome
