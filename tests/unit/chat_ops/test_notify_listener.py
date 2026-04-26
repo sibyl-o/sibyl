@@ -157,9 +157,7 @@ class TestOpenConnection:
         assert listener.pg_available is False
 
     def test_executes_listen_on_channel(self) -> None:
-        listener = ChatActionsListener(
-            on_event=lambda _: None, dsn="host=x port=1 dbname=y user=z"
-        )
+        listener = ChatActionsListener(on_event=lambda _: None, dsn="host=x port=1 dbname=y user=z")
         fake_conn = MagicMock()
         fake_cur = MagicMock()
         fake_conn.cursor.return_value.__enter__.return_value = fake_cur

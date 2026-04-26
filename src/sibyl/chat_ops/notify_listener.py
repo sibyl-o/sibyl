@@ -100,9 +100,7 @@ class ChatActionsListener:
         if not self._open_connection():
             return False
         self._stop_event.clear()
-        self._thread = threading.Thread(
-            target=self._run, name="chat-actions-listener", daemon=True
-        )
+        self._thread = threading.Thread(target=self._run, name="chat-actions-listener", daemon=True)
         self._thread.start()
         return True
 
@@ -168,9 +166,7 @@ class ChatActionsListener:
                 self._poll_once()
             except Exception:  # noqa: BLE001
                 if not self._stop_event.is_set():
-                    logger.warning(
-                        "ChatActionsListener: poll error, reconnecting", exc_info=True
-                    )
+                    logger.warning("ChatActionsListener: poll error, reconnecting", exc_info=True)
                 # Drop the connection; the loop top will reconnect.
                 try:
                     if self._conn is not None:
@@ -202,9 +198,7 @@ class ChatActionsListener:
         try:
             data = json.loads(payload_str)
         except json.JSONDecodeError:
-            logger.warning(
-                "ChatActionsListener: malformed payload: %r", payload_str[:200]
-            )
+            logger.warning("ChatActionsListener: malformed payload: %r", payload_str[:200])
             return
         if not isinstance(data, dict) or "action_id" not in data:
             logger.warning("ChatActionsListener: unexpected payload shape: %r", data)
