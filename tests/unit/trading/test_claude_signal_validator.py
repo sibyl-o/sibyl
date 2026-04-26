@@ -121,10 +121,11 @@ class TestPassthrough:
         # with "parse_error"; locally it may be "api_error" or
         # "validator_disabled" depending on the auth posture.
         assert result.decision == ValidationDecision.APPROVE
-        assert (
-            result.reasoning in ("validator_disabled", "api_error", "api_error:")
-            or result.reasoning.startswith(("api_error", "parse_error"))
-        )
+        assert result.reasoning in (
+            "validator_disabled",
+            "api_error",
+            "api_error:",
+        ) or result.reasoning.startswith(("api_error", "parse_error"))
 
 
 # ============================================================

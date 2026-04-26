@@ -34,6 +34,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if "tests/integration/" in str(item.fspath):
             item.add_marker(integration)
 
+
 # Test constants (KC vs DEN, 2024 Week 10 — known to have data)
 TEST_SEASON = 2024
 TEST_WEEK = 10

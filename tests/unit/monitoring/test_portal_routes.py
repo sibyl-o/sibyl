@@ -240,10 +240,18 @@ class TestLLMAsk:
         r = client.post("/api/llm/ask", json={})
         assert r.status_code == 400
 
+    @pytest.mark.timeout(120)
     def test_calls_answer(self, client, monkeypatch):
         # Monkey-patch sibyl.monitoring.llm_nlq.answer so the test never
         # touches Ollama.
-        from sibyl.monitoring import llm_nlq
+        # Pre-import llm_nlq AND llm_tools so the in-route lazy
+        # `from sibyl.monitoring.llm_nlq import DEFAULT_MODEL, answer`
+        # finds them already loaded. On a cold CI cache under xdist these
+        # transitive imports (httpx + prom_query + tool registry) push the
+        # request past pytest-timeout's 30s default; here we warm the cache
+        # in setup so the request itself is sub-second. The 120s marker
+        # is belt-and-suspenders for the import cost on truly cold runners.
+        from sibyl.monitoring import llm_nlq, llm_tools  # noqa: F401
 
         async def _fake_answer(q, **kwargs):
             return llm_nlq.Answer(
