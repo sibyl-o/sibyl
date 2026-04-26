@@ -27,7 +27,7 @@ the task object) keeps the patch target stable across Prefect versions.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from prefect import flow, task
 
@@ -153,7 +153,7 @@ def research_scout_flow(
     Tags: ``["research", "hourly"]`` (attached via the Prefect deployment,
     not the flow decorator — tags on deployments are the 2.x idiom).
     """
-    return research_scout_task(config_path)
+    return cast(dict[str, Any], research_scout_task(config_path))
 
 
 @flow(
@@ -168,7 +168,7 @@ def backtest_sweep_flow(config_path: str) -> int:
 
     Tags: ``["backtest", "nightly"]`` (attached on the deployment).
     """
-    return backtest_sweep_task(config_path)
+    return cast(int, backtest_sweep_task(config_path))
 
 
 @flow(
@@ -183,7 +183,7 @@ def supervisor_digest_flow() -> dict[str, Any]:
 
     Tags: ``["supervisor", "daily"]`` (attached on the deployment).
     """
-    return supervisor_digest_task()
+    return cast(dict[str, Any], supervisor_digest_task())
 
 
 __all__ = [

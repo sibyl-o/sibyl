@@ -100,13 +100,13 @@ class BrowserPlaywright:
         """Fetch URL via Playwright; return full rendered HTML."""
         cmd = [self._openclaw_bin, "browser", "fetch", url, "--format", "html"]
         result = self._run(cmd, check=True, capture_output=True, text=True, timeout=timeout)
-        return result.stdout
+        return str(result.stdout)
 
     def fetch_text(self, url: str, *, timeout: int = 60) -> str:
         """Fetch URL via Playwright; return cleaned text content."""
         cmd = [self._openclaw_bin, "browser", "fetch", url, "--format", "text"]
         result = self._run(cmd, check=True, capture_output=True, text=True, timeout=timeout)
-        return result.stdout
+        return str(result.stdout)
 
     def screenshot(self, url: str, output_path: Path | str, *, timeout: int = 60) -> Path:
         """Fetch URL via Playwright; save screenshot to ``output_path``."""
