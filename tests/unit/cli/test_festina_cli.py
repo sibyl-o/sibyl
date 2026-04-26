@@ -1315,6 +1315,10 @@ class TestBrokerSafetyGates:
             _make_broker_client(paper=True)
 
     def test_make_broker_client_live_returns_public(self, monkeypatch):
+        # PublicClient construction transitively imports public_api_sdk,
+        # which is an optional venue dep not installed in CI's slim image.
+        # Skip cleanly so the test still guards locally without exploding CI.
+        pytest.importorskip("public_api_sdk")
         monkeypatch.setenv("PUBLIC_API_SECRET", "pkLIVE")
         monkeypatch.setenv("PUBLIC_ACCOUNT_ID", "ACCT-LIVE-12345")
 

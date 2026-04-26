@@ -18,6 +18,22 @@ from sibyl.markets.base import Side
 from sibyl.markets.paper_client import PaperMarketClient
 from sibyl.trading.signal import Signal
 
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Auto-apply the ``integration`` marker to every test in this directory.
+
+    Without this hook, files in ``tests/integration/`` that omit an explicit
+    ``@pytest.mark.integration`` slip past the default ``-m 'not integration'``
+    filter and run in CI even when the integration substrate (devdb01,
+    Alpaca creds, dashboard token) is absent. Module location is the
+    ground truth for "this is an integration test" — let the conftest
+    enforce it instead of relying on per-file marker discipline.
+    """
+    integration = pytest.mark.integration
+    for item in items:
+        if "tests/integration/" in str(item.fspath):
+            item.add_marker(integration)
+
 # Test constants (KC vs DEN, 2024 Week 10 — known to have data)
 TEST_SEASON = 2024
 TEST_WEEK = 10

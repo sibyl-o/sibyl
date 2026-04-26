@@ -113,15 +113,18 @@ class TestPassthrough:
         validator = ClaudeSignalValidator(config)
 
         result = validator.validate(_make_signal())
-        # Passthrough semantics preserved: either validator_disabled or
-        # api_error — both result in APPROVE. Check the contract, not the
-        # exact reasoning string.
+        # Passthrough semantics preserved: any local failure (disabled,
+        # CLI subprocess error, JSON parse error, missing package) must
+        # still result in APPROVE. Check the contract — APPROVE on local
+        # failure — not the exact reasoning string. CI's claude_cli stub
+        # returns empty stdout, so the parser raises and reasoning starts
+        # with "parse_error"; locally it may be "api_error" or
+        # "validator_disabled" depending on the auth posture.
         assert result.decision == ValidationDecision.APPROVE
-        assert result.reasoning in (
-            "validator_disabled",
-            "api_error",
-            "api_error:",
-        ) or result.reasoning.startswith("api_error")
+        assert (
+            result.reasoning in ("validator_disabled", "api_error", "api_error:")
+            or result.reasoning.startswith(("api_error", "parse_error"))
+        )
 
 
 # ============================================================

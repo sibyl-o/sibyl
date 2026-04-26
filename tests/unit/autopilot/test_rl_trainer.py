@@ -263,7 +263,10 @@ def test_force_bypasses_corpus_gate(tmp_path: Path) -> None:
 
 
 def test_cli_train_help_renders() -> None:
-    runner = CliRunner()
+    # CI runs in an 80-col terminal; rich-typer wraps long flag names mid-word
+    # ("corpus-\ndir") which breaks the substring assertions below. Force a
+    # wide terminal so the help text renders on single lines.
+    runner = CliRunner(env={"COLUMNS": "200", "TERM": "dumb"})
     result = runner.invoke(rl_train_app, ["train", "--help"])
     assert result.exit_code == 0
     assert "corpus-dir" in result.output
@@ -271,7 +274,7 @@ def test_cli_train_help_renders() -> None:
 
 
 def test_cli_eval_help_renders() -> None:
-    runner = CliRunner()
+    runner = CliRunner(env={"COLUMNS": "200", "TERM": "dumb"})
     result = runner.invoke(rl_train_app, ["eval", "--help"])
     assert result.exit_code == 0
     assert "weights" in result.output
