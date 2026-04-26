@@ -2094,6 +2094,7 @@ def create_app(project_root: Path | None = None) -> Any:
         try:
             import asyncio
 
+            from sibyl.db import SibylDatabaseConfig
             from sibyl.learning.anomaly_to_ticket import (
                 AnomalyToTicketSubscriber,
                 set_subscriber,
@@ -2101,7 +2102,12 @@ def create_app(project_root: Path | None = None) -> Any:
             from sibyl.learning.pg_event_bus import PgEventBus
 
             sub = AnomalyToTicketSubscriber()
-            bus = PgEventBus()
+            # _default_dsn() omits the password from the DSN string (log
+            # hygiene), so we resolve it explicitly here and forward to
+            # PgEventBus → psycopg2.connect() the same way commit
+            # 1ca25ab8 did for ChatActionsListener.
+            password = SibylDatabaseConfig.from_env().password
+            bus = PgEventBus(password=password or "")
             bus.subscribe(sub)
             bus.start(loop=asyncio.get_running_loop())
             set_subscriber(sub)
