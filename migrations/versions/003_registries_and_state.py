@@ -8,6 +8,7 @@ Migrates model registry, research registry, paper trading state, and
 portfolio allocation from JSON files to PostgreSQL.  Also creates the
 sibyl_events table for the PG-backed event bus (LISTEN/NOTIFY).
 """
+
 from __future__ import annotations
 
 from alembic import op

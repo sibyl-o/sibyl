@@ -177,6 +177,46 @@ async def sibyl_research_queue() -> Any:
 
 
 @mcp.tool()
+async def sibyl_lessons(
+    days: int = 7,
+    kind: str | None = None,
+    source: str | None = None,
+    domain: str | None = None,
+    limit: int = 100,
+) -> Any:
+    """Recent lessons captured across both Mac sessions and gmk routines.
+
+    The cross-side knowledge surface — Mac Claude Code session debriefs
+    and gmk claude-routine outcomes both write here, plus auto-actor
+    events (anomaly subscriber, tournament auto-promote).
+
+    Useful queries:
+        - "what did OpenClaw learn yesterday" → source="gmk:%", days=1
+        - "any auto-promotions this week" → kind="auto_promotion", days=7
+        - "anomalies in equities last month" → kind="anomaly", domain="equities", days=30
+        - "what I worked on this week" → source="mac:%", days=7
+
+    Args:
+        days: lookback window in days (1-180, default 7).
+        kind: one of session_debrief, routine_outcome, anomaly,
+            auto_promotion, auto_deprecation, manual, synthesis.
+        source: SQL LIKE pattern (e.g. ``gmk:%``) or exact match.
+        domain: equities, crypto, infra, meta, etc.
+        limit: max rows (1-1000, default 100).
+
+    Returns: ``{lessons: [...], count: int, filters: {...}}``.
+    """
+    params: dict[str, Any] = {"days": days, "limit": limit}
+    if kind:
+        params["kind"] = kind
+    if source:
+        params["source"] = source
+    if domain:
+        params["domain"] = domain
+    return await _get("/api/portal/lessons", params)
+
+
+@mcp.tool()
 async def sibyl_chatops_actions() -> Any:
     """Pending chat-ops actions awaiting approval (HALT, GATE, TRADE, PROMOTE, DEPRECATE).
 

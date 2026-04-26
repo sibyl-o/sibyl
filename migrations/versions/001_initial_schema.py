@@ -7,6 +7,7 @@ Create Date: 2026-03-15
 All tables use IF NOT EXISTS so this migration is safe to run against
 an existing database that was created from the raw schema.sql files.
 """
+
 from __future__ import annotations
 
 from alembic import op
@@ -174,9 +175,7 @@ def upgrade() -> None:
     op.execute("CREATE INDEX IF NOT EXISTS idx_mlb_games_season ON mlb_games(season)")
     op.execute("CREATE INDEX IF NOT EXISTS idx_mlb_games_date ON mlb_games(game_date)")
     op.execute("CREATE INDEX IF NOT EXISTS idx_mlb_games_teams ON mlb_games(home_team, away_team)")
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS idx_mlb_batting_player ON mlb_batting_stats(player_id)"
-    )
+    op.execute("CREATE INDEX IF NOT EXISTS idx_mlb_batting_player ON mlb_batting_stats(player_id)")
     op.execute(
         "CREATE INDEX IF NOT EXISTS idx_mlb_pitching_player ON mlb_pitching_stats(player_id)"
     )
@@ -187,12 +186,8 @@ def upgrade() -> None:
     op.execute(
         "CREATE INDEX IF NOT EXISTS idx_mlb_game_pitching_date ON mlb_game_pitching(game_date)"
     )
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS idx_mlb_game_pitching_team ON mlb_game_pitching(team)"
-    )
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS idx_mlb_game_batting_season ON mlb_game_batting(season)"
-    )
+    op.execute("CREATE INDEX IF NOT EXISTS idx_mlb_game_pitching_team ON mlb_game_pitching(team)")
+    op.execute("CREATE INDEX IF NOT EXISTS idx_mlb_game_batting_season ON mlb_game_batting(season)")
     op.execute(
         "CREATE INDEX IF NOT EXISTS idx_mlb_game_batting_date ON mlb_game_batting(game_date)"
     )
@@ -296,15 +291,9 @@ def upgrade() -> None:
     # NHL indexes
     op.execute("CREATE INDEX IF NOT EXISTS idx_nhl_games_season ON nhl_games(season)")
     op.execute("CREATE INDEX IF NOT EXISTS idx_nhl_games_date ON nhl_games(game_date)")
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS idx_nhl_games_teams ON nhl_games(home_team, away_team)"
-    )
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS idx_nhl_goalie_team ON nhl_goalie_stats(season, team)"
-    )
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS idx_nhl_skater_team ON nhl_skater_stats(season, team)"
-    )
+    op.execute("CREATE INDEX IF NOT EXISTS idx_nhl_games_teams ON nhl_games(home_team, away_team)")
+    op.execute("CREATE INDEX IF NOT EXISTS idx_nhl_goalie_team ON nhl_goalie_stats(season, team)")
+    op.execute("CREATE INDEX IF NOT EXISTS idx_nhl_skater_team ON nhl_skater_stats(season, team)")
     op.execute("CREATE INDEX IF NOT EXISTS idx_nhl_skater_player ON nhl_skater_stats(player_id)")
     op.execute("CREATE INDEX IF NOT EXISTS idx_nhl_goalie_player ON nhl_goalie_stats(player_id)")
 

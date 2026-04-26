@@ -1730,6 +1730,66 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             )
         return {"digests": out, "count": len(out)}
 
+    @router.get("/api/portal/lessons")
+    async def api_portal_lessons(
+        days: int = Query(default=7, ge=1, le=180),
+        kind: str | None = Query(default=None, max_length=64),
+        source: str | None = Query(default=None, max_length=128),
+        domain: str | None = Query(default=None, max_length=64),
+        limit: int = Query(default=200, ge=1, le=1000),
+        include_superseded: bool = Query(default=False),
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Surface the cross-side lessons store.
+
+        Lets Mac-side Claude Code see what gmk's claude-routines have
+        learned (and vice versa via the symmetric write path) without
+        SSH or PG access.
+
+        Filters compose with AND. ``source`` accepts a SQL LIKE pattern
+        (use ``gmk:%`` for "everything from gmk-side", ``mac:%`` for
+        Mac-side, ``auto:%`` for auto-actor events). ``kind`` and
+        ``domain`` are exact match.
+
+        Auth: ANALYST role.
+        """
+        try:
+            from sibyl.learning.lessons import VALID_KINDS, LessonsStore
+
+            if kind is not None and kind not in VALID_KINDS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"invalid kind: {kind!r} (valid: {sorted(VALID_KINDS)})",
+                )
+
+            store = LessonsStore()
+            kinds = [kind] if kind else None
+            sources = [source] if source else None
+            lessons = store.list_recent(
+                kinds=kinds,
+                sources=sources,
+                domain=domain,
+                days=days,
+                limit=limit,
+                include_superseded=include_superseded,
+            )
+            return {
+                "lessons": [lesson.to_dict() for lesson in lessons],
+                "count": len(lessons),
+                "filters": {
+                    "days": days,
+                    "kind": kind,
+                    "source": source,
+                    "domain": domain,
+                    "include_superseded": include_superseded,
+                },
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 — never error-page the dashboard
+            logger.exception("lessons read failed")
+            return {"lessons": [], "count": 0, "error": str(exc)}
+
     return router
 
 

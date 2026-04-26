@@ -10,6 +10,7 @@ Indexes identified during code audit to speed up common query patterns:
 - nhl_skater_stats(team, season) — team-first skater lookups
 - nhl_rosters(position) — position-based roster filtering
 """
+
 from __future__ import annotations
 
 from alembic import op
@@ -25,18 +26,11 @@ def upgrade() -> None:
         "CREATE INDEX IF NOT EXISTS idx_mlb_standings_season_league "
         "ON mlb_standings(season, league)"
     )
+    op.execute("CREATE INDEX IF NOT EXISTS idx_mlb_rosters_position ON mlb_rosters(position)")
     op.execute(
-        "CREATE INDEX IF NOT EXISTS idx_mlb_rosters_position "
-        "ON mlb_rosters(position)"
+        "CREATE INDEX IF NOT EXISTS idx_nhl_skater_team_season ON nhl_skater_stats(team, season)"
     )
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS idx_nhl_skater_team_season "
-        "ON nhl_skater_stats(team, season)"
-    )
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS idx_nhl_rosters_position "
-        "ON nhl_rosters(position)"
-    )
+    op.execute("CREATE INDEX IF NOT EXISTS idx_nhl_rosters_position ON nhl_rosters(position)")
 
 
 def downgrade() -> None:

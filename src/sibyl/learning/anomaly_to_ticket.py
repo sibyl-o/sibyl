@@ -202,6 +202,31 @@ class AnomalyToTicketSubscriber:
                 )
             except Exception:  # noqa: BLE001
                 logger.debug("audit_trail log failed", exc_info=True)
+
+        # Best-effort lesson row — closes the cross-side knowledge loop:
+        # Mac sessions can query "what anomalies fired this week" via the
+        # MCP `sibyl_lessons(kind='anomaly')` tool. Failure never blocks
+        # the enqueue path — lessons are summaries, audit_trail is the
+        # canonical record.
+        try:
+            from sibyl.learning.lessons import LessonsStore
+
+            origin = decision.payload.get("origin") or decision.kind
+            domain = decision.payload.get("domain")
+            LessonsStore().write(
+                source="auto:anomaly_subscriber",
+                kind="anomaly",
+                summary=f"{origin} → {decision.kind} ticket #{ticket_id}",
+                detail={
+                    "ticket_kind": decision.kind,
+                    "dedup_key": decision.dedup_key,
+                    **decision.payload,
+                },
+                domain=domain,
+                links={"ticket_id": ticket_id},
+            )
+        except Exception:  # noqa: BLE001 — never break the enqueue path
+            logger.debug("lesson write failed", exc_info=True)
         return ticket_id
 
 

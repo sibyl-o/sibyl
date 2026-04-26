@@ -517,3 +517,104 @@ class TestEventBusPublish:
             assert event["event"] == "chat_action_state_change"
             assert event["action_id"] == 1
             assert event["verdict"] == "confirm"
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Lessons endpoint (Phase 1 of the cross-side knowledge loop)
+# ─────────────────────────────────────────────────────────────────────
+
+
+class TestLessonsEndpoint:
+    """GET /api/portal/lessons — surface the cross-side knowledge store."""
+
+    def _fake_lesson(self, **overrides):
+        from datetime import UTC, datetime
+
+        lesson = MagicMock()
+        lesson.id = overrides.get("id", 1)
+        lesson.created_at = overrides.get("created_at", datetime(2026, 4, 26, tzinfo=UTC))
+        lesson.source = overrides.get("source", "mac:claude-code")
+        lesson.kind = overrides.get("kind", "session_debrief")
+        lesson.domain = overrides.get("domain", "infra")
+        lesson.summary = overrides.get("summary", "test lesson")
+        lesson.detail = overrides.get("detail", {"k": "v"})
+        lesson.links = overrides.get("links")
+        lesson.confidence = overrides.get("confidence")
+        lesson.superseded_by = overrides.get("superseded_by")
+        lesson.to_dict.return_value = {
+            "id": lesson.id,
+            "source": lesson.source,
+            "kind": lesson.kind,
+            "domain": lesson.domain,
+            "summary": lesson.summary,
+            "detail": lesson.detail,
+            "links": lesson.links,
+            "confidence": lesson.confidence,
+            "superseded_by": lesson.superseded_by,
+            "created_at": lesson.created_at.isoformat(),
+        }
+        return lesson
+
+    def test_returns_serialized_lessons(self, client):
+        with patch("sibyl.learning.lessons.LessonsStore") as mock_cls:
+            inst = mock_cls.return_value
+            inst.list_recent.return_value = [
+                self._fake_lesson(id=1, kind="session_debrief"),
+                self._fake_lesson(id=2, kind="anomaly", source="auto:anomaly_subscriber"),
+            ]
+            r = client.get("/api/portal/lessons")
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert body["count"] == 2
+            assert {l["id"] for l in body["lessons"]} == {1, 2}
+            assert body["filters"]["days"] == 7
+            inst.list_recent.assert_called_once()
+
+    def test_kind_filter_passed_through(self, client):
+        with patch("sibyl.learning.lessons.LessonsStore") as mock_cls:
+            inst = mock_cls.return_value
+            inst.list_recent.return_value = []
+            r = client.get("/api/portal/lessons?kind=anomaly&days=14")
+            assert r.status_code == 200
+            kwargs = inst.list_recent.call_args.kwargs
+            assert kwargs["kinds"] == ["anomaly"]
+            assert kwargs["days"] == 14
+
+    def test_source_like_pattern_passed(self, client):
+        with patch("sibyl.learning.lessons.LessonsStore") as mock_cls:
+            inst = mock_cls.return_value
+            inst.list_recent.return_value = []
+            r = client.get("/api/portal/lessons?source=gmk:%25")
+            assert r.status_code == 200
+            kwargs = inst.list_recent.call_args.kwargs
+            # %25 URL-decodes to %
+            assert kwargs["sources"] == ["gmk:%"]
+
+    def test_domain_filter(self, client):
+        with patch("sibyl.learning.lessons.LessonsStore") as mock_cls:
+            inst = mock_cls.return_value
+            inst.list_recent.return_value = []
+            r = client.get("/api/portal/lessons?domain=equities")
+            assert r.status_code == 200
+            kwargs = inst.list_recent.call_args.kwargs
+            assert kwargs["domain"] == "equities"
+
+    def test_invalid_kind_returns_400(self, client):
+        # No need to mock — the validation happens before the store call
+        r = client.get("/api/portal/lessons?kind=not_a_real_kind")
+        assert r.status_code == 400
+        assert "invalid kind" in r.json().get("detail", "")
+
+    def test_days_out_of_range_returns_422(self, client):
+        # FastAPI Query bound: days must be 1-180
+        r = client.get("/api/portal/lessons?days=999")
+        assert r.status_code == 422
+
+    def test_db_failure_returns_empty_with_error(self, client):
+        with patch("sibyl.learning.lessons.LessonsStore") as mock_cls:
+            mock_cls.side_effect = RuntimeError("PG down")
+            r = client.get("/api/portal/lessons")
+            assert r.status_code == 200
+            body = r.json()
+            assert body["count"] == 0
+            assert "PG down" in body.get("error", "")

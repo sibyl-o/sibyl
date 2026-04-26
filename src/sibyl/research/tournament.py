@@ -498,6 +498,34 @@ class EquityTournament:
                     model_id,
                     reason,
                 )
+                # Best-effort lesson row — Mac sessions can query
+                # "auto-promotions this week" via sibyl_lessons(kind=
+                # 'auto_promotion'). Never blocks the promotion path.
+                try:
+                    from sibyl.learning.lessons import LessonsStore
+
+                    LessonsStore().write(
+                        source="auto:tournament",
+                        kind="auto_promotion",
+                        domain="equities",
+                        summary=(
+                            f"auto-promoted {model_id} to shadow_production "
+                            f"(challenger={entry.challenger_name})"
+                        ),
+                        detail={
+                            "challenger_name": entry.challenger_name,
+                            "model_id": model_id,
+                            "mean_ic": entry.mean_ic,
+                            "deflated_sharpe": entry.deflated_sharpe,
+                            "consecutive_lead_rounds": entry.consecutive_lead_rounds,
+                            "n_rounds": entry.n_rounds,
+                            "gate_reason": reason,
+                        },
+                        links={"model_id": model_id},
+                        confidence=entry.deflated_sharpe,
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.debug("lesson write failed", exc_info=True)
             except Exception as exc:  # noqa: BLE001
                 decisions.append(
                     AutoPromoteDecision(
