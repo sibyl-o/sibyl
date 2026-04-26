@@ -94,3 +94,29 @@ tools/*/uv.lock
 
 # Subagent worktrees (transient, recreated per agent dispatch)
 .claude/worktrees/
+
+# OpenClaw skill scaffolding — per-deployment, not project state
+/AGENTS.md
+/HEARTBEAT.md
+/IDENTITY.md
+/SOUL.md
+/TOOLS.md
+/USER.md
+
+# Memory/retro outputs from autopilot routines (runtime artifacts)
+/memory/
+
+# Runtime data dirs (cron + service writes)
+/data/llm_reports/
+/data/rag_index/
+/data/regime/
+/data/risk/
+/data/tournament/
+/data/validation/
+/data/supervisor_digest.json
+/data/research/sec_raw/
+/data/research/sec_extractions/
+/data/research/kalshi_contract_index/
+/data/research/alerts/
+/data/research/tournament_leaderboard.json
+/data/research/tournament_state.json
