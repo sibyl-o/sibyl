@@ -2038,13 +2038,20 @@ def create_app(project_root: Path | None = None) -> Any:
                 ChatActionsListener,
                 set_listener,
             )
+            from sibyl.db import SibylDatabaseConfig
             from sibyl.monitoring.portal_routes import get_event_bus
 
             bus = get_event_bus()
             loop = asyncio.get_running_loop()
+            # _default_dsn() intentionally omits the password from the DSN
+            # string (avoids leaking it into logs / connection summaries),
+            # so we resolve it from env here and pass it as the explicit
+            # psycopg2 kwarg the listener forwards to connect().
+            password = SibylDatabaseConfig.from_env().password
             listener = ChatActionsListener(
                 on_event=bus.publish_sync,
                 loop=loop,
+                password=password or None,
             )
             if listener.start():
                 set_listener(listener)
