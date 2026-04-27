@@ -103,6 +103,10 @@ except Exception as e:
 # ─── Service-level health (24h) ───────────────────────────────────────────
 # Count failures + restarts; surface anything anomalous for the operator.
 SERVICE_FAIL_COUNT=$(journalctl --user --since="-24 hours" --no-pager 2>&1 | grep -cE "Failed with result|Main process exited.*status=[1-9]" || echo 0)
+# Strip whitespace — `grep -c` over an empty stream emits "0\n" and the
+# `|| echo 0` fallback can also emit a trailing newline. Both bleed into
+# the lesson summary as "0\n0" without this scrub.
+SERVICE_FAIL_COUNT=$(echo "${SERVICE_FAIL_COUNT:-0}" | tr -d '[:space:]')
 SERVICE_FAIL_COUNT=${SERVICE_FAIL_COUNT:-0}
 
 INGESTION_LAST=$(journalctl --user -u sibyl-ingest-equities --since="-2 days" --no-pager 2>&1 | grep -E "Finished|Failed" | tail -1 | cut -c1-80 || echo "(no recent runs)")
