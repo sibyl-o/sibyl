@@ -250,9 +250,7 @@ def run(
         if wins + 1 >= promote_consecutive_weeks:
             # The +1 accounts for the in-flight rank (not yet on disk).
             cand_sharpe = r["sharpe_30d"]
-            prod_row = next(
-                (x for x in ranking if x.get("model_id") == prod_model_id), None
-            )
+            prod_row = next((x for x in ranking if x.get("model_id") == prod_model_id), None)
             prod_sharpe = (prod_row or {}).get("sharpe_30d", 0.0)
             beats = (
                 cand_sharpe > prod_sharpe * (1.0 + promote_threshold_pct)
@@ -296,6 +294,21 @@ def run(
     if not dry_run:
         _atomic_append_jsonl(leaderboard_path, record)
         _atomic_write_text(snapshot_path, json.dumps(record, indent=2) + "\n")
+
+    # 4. Thompson-weighted lot allocation (SSL #3) — winners get more
+    # lots next cycle. Uniform fallback is built into the consumer
+    # helper, so a write failure here is non-fatal.
+    if not dry_run:
+        try:
+            from sibyl.trading.tournament_bandit import update_allocation_weights
+
+            update_allocation_weights(
+                ranking,
+                path=data_dir / "allocation_weights.json",
+                ts=now,
+            )
+        except Exception as exc:  # noqa: BLE001 — never crash ranker
+            typer.echo(f"warning: allocation_weights write failed: {exc}", err=True)
 
     typer.echo(f"ranked {len(ranking)} variant(s); halted={len(halted)} promoted={len(promoted)}")
     for r in ranking:
