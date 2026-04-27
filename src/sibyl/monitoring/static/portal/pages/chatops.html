@@ -70,6 +70,20 @@
       <div class="widget-body" id="chatops-auto-actions-mount"></div>
     </div>
   </div>
+
+  <!-- Row 6: Cross-side lessons (last 7d) — Mac↔gmk knowledge loop -->
+  <div class="span-12">
+    <div class="widget" data-widget-id="chatops-lessons">
+      <div class="widget-header">
+        <span class="title">Cross-side Lessons (last 7d)</span>
+        <span class="muted">mac sessions · gmk routines · auto:* events · synthesis</span>
+      </div>
+      <div class="widget-body">
+        <div id="chatops-lessons-synthesis-mount"></div>
+        <div id="chatops-lessons-table-mount" style="margin-top:8px"></div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -442,6 +456,127 @@
     }
   }
 
+  async function loadLessons() {
+    // Cross-side lessons widget. Pulls 7d of rows once and renders two
+    // sub-sections: (1) synthesis summaries with drill-through to their
+    // source lessons (looked up client-side from the same 7d window),
+    // (2) a searchable DenseTable of every kind for ad-hoc filtering.
+    const synthRoot = document.getElementById("chatops-lessons-synthesis-mount");
+    const tableRoot = document.getElementById("chatops-lessons-table-mount");
+    if (!synthRoot || !tableRoot) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/lessons?days=7&limit=500");
+      const lessons = data.lessons || [];
+      if (lessons.length === 0) {
+        synthRoot.innerHTML = `<div class="muted" style="font-size:11px">
+          No lessons in the last 7d. Mac sessions and gmk routines populate
+          this on completion; <code>13-weekly-lessons-synthesis</code>
+          aggregates them every Sun 12:00 UTC.
+        </div>`;
+        tableRoot.innerHTML = "";
+        return;
+      }
+
+      // Index by id for O(1) drill-through.
+      const byId = new Map(lessons.map(l => [l.id, l]));
+
+      // ── Synthesis sub-section ────────────────────────────────────
+      const synth = lessons.filter(l => l.kind === "synthesis");
+      if (synth.length === 0) {
+        synthRoot.innerHTML = `<div class="muted" style="font-size:11px">
+          No synthesis lessons yet. Sun 12:00 UTC fires the synthesizer
+          when there are ≥ 5 source lessons in the prior week.
+        </div>`;
+      } else {
+        synthRoot.innerHTML = synth.map((s, i) => {
+          const detail = s.detail || {};
+          const links = s.links || {};
+          const srcIds = Array.isArray(links.source_lesson_ids) ? links.source_lesson_ids : [];
+          const patterns = Array.isArray(detail.patterns) ? detail.patterns : [];
+          const hypos = Array.isArray(detail.hypotheses) ? detail.hypotheses : [];
+
+          const patternsHtml = patterns.length === 0 ? "" : `
+            <div style="margin-top:6px"><strong>Patterns:</strong></div>
+            <ul style="margin:2px 0 4px 18px;font-size:11px">
+              ${patterns.slice(0, 8).map(p => `<li>${App.escapeHtml(String(p))}</li>`).join("")}
+            </ul>`;
+          const hyposHtml = hypos.length === 0 ? "" : `
+            <div><strong>Auto-enqueued hypotheses:</strong></div>
+            <ul style="margin:2px 0 4px 18px;font-size:11px">
+              ${hypos.slice(0, 8).map(h => {
+                const t = typeof h === "string" ? h : (h.title || h.summary || JSON.stringify(h).slice(0, 80));
+                return `<li>${App.escapeHtml(String(t))}</li>`;
+              }).join("")}
+            </ul>`;
+
+          // Drill-through: list the source lessons we resolved from this
+          // page's 7d window. Sources outside the window can't be linked
+          // (would need a per-id lookup endpoint to fix that).
+          const resolvedSources = srcIds
+            .map(id => byId.get(id))
+            .filter(l => l !== undefined);
+          const missingCount = srcIds.length - resolvedSources.length;
+          const sourcesHtml = resolvedSources.length === 0 && missingCount === 0 ? "" : `
+            <div><strong>Source lessons (${resolvedSources.length}${missingCount ? ` + ${missingCount} outside window` : ""}):</strong></div>
+            <table style="font-size:11px;width:100%;border-collapse:collapse;margin-top:2px">
+              ${resolvedSources.slice(0, 25).map(l => `
+                <tr>
+                  <td style="padding:1px 6px;color:var(--muted, #888);white-space:nowrap">
+                    ${ageString(l.created_at)}
+                  </td>
+                  <td style="padding:1px 6px;white-space:nowrap">
+                    <span class="badge">${App.escapeHtml(l.source || "")}</span>
+                  </td>
+                  <td style="padding:1px 6px">${App.escapeHtml(l.summary || "").slice(0, 140)}</td>
+                </tr>`).join("")}
+            </table>`;
+
+          return `
+            <details ${i === 0 ? "open" : ""} style="margin-bottom:6px;border:1px solid var(--border, #333);padding:4px 8px">
+              <summary>
+                <span class="badge">synthesis</span>
+                <strong>${App.escapeHtml(s.summary || "(no summary)")}</strong>
+                <span class="muted">· ${App.escapeHtml(s.source || "")} · ${ageString(s.created_at)} ago</span>
+              </summary>
+              ${patternsHtml}${hyposHtml}${sourcesHtml}
+            </details>`;
+        }).join("");
+      }
+
+      // ── Full table sub-section ────────────────────────────────────
+      const rows = lessons.map(l => ({
+        ts: l.created_at || "",
+        source: l.source || "—",
+        kind: l.kind || "—",
+        domain: l.domain || "—",
+        summary: l.summary || "",
+        confidence: l.confidence,
+      }));
+      W.DenseTable.render(tableRoot, {
+        pageSize: 25,
+        search: rows.length > 8,
+        columns: [
+          { key: "ts", label: "When",
+            render: r => ageString(r.ts) },
+          { key: "source", label: "Source",
+            render: r => `<span class="badge">${App.escapeHtml(r.source)}</span>` },
+          { key: "kind", label: "Kind",
+            render: r => App.escapeHtml(r.kind) },
+          { key: "domain", label: "Domain",
+            render: r => App.escapeHtml(r.domain) },
+          { key: "summary", label: "Summary",
+            render: r => App.escapeHtml(r.summary).slice(0, 160) },
+          { key: "confidence", label: "Conf",
+            render: r => r.confidence == null ? "—" : Number(r.confidence).toFixed(2) },
+        ],
+        rows,
+      });
+    } catch (err) {
+      synthRoot.innerHTML = `<div class="page-error">lessons load failed</div>`;
+      tableRoot.innerHTML = "";
+    }
+  }
+
   // ── Live updates ──────────────────────────────────────────────────
 
   function onChatActionEvent(_evt) {
@@ -488,6 +623,7 @@
     loadScrapers();
     loadDigests();
     loadAutoActions();
+    loadLessons();
     ensureWsHandlers();
     startPolling();
   };
