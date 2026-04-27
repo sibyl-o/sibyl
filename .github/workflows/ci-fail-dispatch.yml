@@ -1,0 +1,46 @@
+name: CI Fail Dispatcher
+
+# When CI / Test workflows fail on main or a PR, spawn a Claude session
+# scoped to that commit's logs to propose a patch (SSL #4). Runs only on
+# the self-hosted runner because dispatching needs the local `claude` CLI
+# + write access to the repo's data/ci_dispatch directory.
+
+on:
+  workflow_run:
+    workflows: ["CI", "Test"]
+    types: [completed]
+
+jobs:
+  dispatch:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: self-hosted
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    env:
+      # Operator can flip this off without touching workflow YAML.
+      SIBYL_CI_DISPATCH_DISABLED: ${{ vars.SIBYL_CI_DISPATCH_DISABLED }}
+      # Operator can override the fixer (e.g. point at openclaw, taskflow).
+      SIBYL_CI_FIXER_CMD: ${{ vars.SIBYL_CI_FIXER_CMD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - run: uv sync --extra dev
+
+      - name: Dispatch CI-fail patch session
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          uv run python scripts/ci_fail_dispatch.py \
+            --run-id "${{ github.event.workflow_run.id }}" \
+            --workflow "${{ github.event.workflow_run.name }}" \
+            --commit-sha "${{ github.event.workflow_run.head_sha }}" \
+            --head-branch "${{ github.event.workflow_run.head_branch }}" \
+            --repo "${{ github.repository }}"
