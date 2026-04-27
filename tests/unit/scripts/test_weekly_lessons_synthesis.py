@@ -1,0 +1,235 @@
+"""Tests for scripts/weekly_lessons_synthesis.py — the weekly flywheel closer."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+_SCRIPT_PATH = Path(__file__).resolve().parents[3] / "scripts" / "weekly_lessons_synthesis.py"
+
+
+@pytest.fixture(scope="module")
+def synth_module():
+    spec = importlib.util.spec_from_file_location("weekly_lessons_synthesis", _SCRIPT_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["weekly_lessons_synthesis"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# ── _parse_synthesis ──────────────────────────────────────────────
+
+
+class TestParseSynthesis:
+    def test_plain_json(self, synth_module) -> None:
+        raw = '{"summary": "x", "patterns": [], "hypotheses": []}'
+        out = synth_module._parse_synthesis(raw)
+        assert out == {"summary": "x", "patterns": [], "hypotheses": []}
+
+    def test_strips_json_fence(self, synth_module) -> None:
+        raw = '```json\n{"summary": "fenced"}\n```'
+        out = synth_module._parse_synthesis(raw)
+        assert out == {"summary": "fenced"}
+
+    def test_strips_bare_fence(self, synth_module) -> None:
+        raw = '```\n{"summary": "bare"}\n```'
+        out = synth_module._parse_synthesis(raw)
+        assert out == {"summary": "bare"}
+
+    def test_invalid_json_returns_none(self, synth_module) -> None:
+        assert synth_module._parse_synthesis("not json") is None
+
+    def test_array_not_dict_returns_none(self, synth_module) -> None:
+        assert synth_module._parse_synthesis("[1, 2, 3]") is None
+
+
+# ── _build_synthesis_prompt ───────────────────────────────────────
+
+
+class TestBuildPrompt:
+    def test_includes_lessons_and_max_hypotheses(self, synth_module) -> None:
+        lessons = [{"id": 1, "summary": "x"}]
+        tournament = {"present": False}
+        prompt = synth_module._build_synthesis_prompt(lessons, tournament, max_hypotheses=3)
+        assert "Max 3 hypotheses" in prompt
+        assert '"summary": "x"' in prompt
+
+    def test_caps_lesson_payload_size(self, synth_module) -> None:
+        # 100 fat rows shouldn't blow past the 30k char cap.
+        lessons = [{"id": i, "summary": "x" * 1000} for i in range(100)]
+        prompt = synth_module._build_synthesis_prompt(lessons, {"present": False}, max_hypotheses=5)
+        # The lessons block itself is capped at 30k; total prompt is bounded.
+        assert len(prompt) < 50_000
+
+
+# ── _enqueue_hypotheses ───────────────────────────────────────────
+
+
+class TestEnqueueHypotheses:
+    def test_dry_run_does_not_enqueue(self, synth_module, capsys) -> None:
+        parsed = {
+            "hypotheses": [
+                {"title": "v8d-momentum", "rationale": "r"},
+                {"title": "v8d-vol", "rationale": "r"},
+            ]
+        }
+        ids = synth_module._enqueue_hypotheses(parsed, synth_lesson_id=42, dry_run=True)
+        assert ids == []
+        captured = capsys.readouterr()
+        assert "would enqueue HYPOTHESIS: v8d-momentum" in captured.out
+
+    def test_enqueues_via_research_queue(self, synth_module) -> None:
+        parsed = {
+            "hypotheses": [
+                {
+                    "title": "v8d-momentum",
+                    "rationale": "PEAD signal looks unfilled",
+                    "domain": "equities",
+                    "feature_additions": ["pead_score"],
+                },
+            ]
+        }
+        with patch("sibyl.research.queue.ResearchQueue") as mock_cls:
+            inst = mock_cls.return_value
+            inst.enqueue.return_value = 7777
+            ids = synth_module._enqueue_hypotheses(parsed, synth_lesson_id=99, dry_run=False)
+        assert ids == [7777]
+        inst.enqueue.assert_called_once()
+        args = inst.enqueue.call_args
+        assert args.args[0] == "HYPOTHESIS"
+        payload = args.args[1]
+        assert payload["origin"] == "weekly_synthesis"
+        assert payload["title"] == "v8d-momentum"
+        assert payload["source_synthesis_lesson_id"] == 99
+
+    def test_caps_at_max_n(self, synth_module) -> None:
+        parsed = {"hypotheses": [{"title": f"h-{i}"} for i in range(20)]}
+        with patch("sibyl.research.queue.ResearchQueue") as mock_cls:
+            inst = mock_cls.return_value
+            inst.enqueue.return_value = 1
+            ids = synth_module._enqueue_hypotheses(
+                parsed, synth_lesson_id=None, max_n=3, dry_run=False
+            )
+        assert len(ids) == 3
+        assert inst.enqueue.call_count == 3
+
+    def test_skips_hypotheses_without_title(self, synth_module) -> None:
+        parsed = {
+            "hypotheses": [
+                {"title": "", "rationale": "no title"},
+                {"rationale": "no title field"},  # missing 'title' key
+                {"title": "ok-one", "rationale": "fine"},
+            ]
+        }
+        with patch("sibyl.research.queue.ResearchQueue") as mock_cls:
+            inst = mock_cls.return_value
+            inst.enqueue.return_value = 1
+            ids = synth_module._enqueue_hypotheses(parsed, synth_lesson_id=None, dry_run=False)
+        assert len(ids) == 1
+        assert inst.enqueue.call_count == 1
+
+    def test_enqueue_failure_continues(self, synth_module) -> None:
+        parsed = {
+            "hypotheses": [
+                {"title": "h1"},
+                {"title": "h2"},
+                {"title": "h3"},
+            ]
+        }
+        with patch("sibyl.research.queue.ResearchQueue") as mock_cls:
+            inst = mock_cls.return_value
+            # First two succeed, third raises
+            inst.enqueue.side_effect = [10, 11, RuntimeError("PG flap")]
+            ids = synth_module._enqueue_hypotheses(parsed, synth_lesson_id=None, dry_run=False)
+        # Continues past the failure, returns the two successes
+        assert ids == [10, 11]
+
+
+# ── _write_synthesis_lesson ───────────────────────────────────────
+
+
+class TestWriteSynthesisLesson:
+    def test_writes_with_correct_shape(self, synth_module) -> None:
+        parsed = {
+            "summary": "quiet week",
+            "patterns": [
+                {
+                    "kind": "pattern",
+                    "headline": "tournament still warming",
+                    "evidence": ["lesson_id 5"],
+                }
+            ],
+            "hypotheses": [{"title": "h1"}],
+        }
+        with patch("sibyl.learning.lessons.LessonsStore") as mock_cls:
+            inst = mock_cls.return_value
+            inst.write.return_value = 999
+            lid = synth_module._write_synthesis_lesson(parsed, source_lesson_ids=[1, 2, 3])
+        assert lid == 999
+        kwargs = inst.write.call_args.kwargs
+        assert kwargs["source"] == "auto:weekly_synthesizer"
+        assert kwargs["kind"] == "synthesis"
+        assert kwargs["summary"] == "quiet week"
+        assert kwargs["domain"] == "meta"
+        assert kwargs["detail"]["n_source_lessons"] == 3
+        assert kwargs["links"]["source_lesson_ids"] == [1, 2, 3]
+
+    def test_truncates_long_summary(self, synth_module) -> None:
+        parsed = {
+            "summary": "x" * 200,
+            "patterns": [],
+            "hypotheses": [],
+        }
+        with patch("sibyl.learning.lessons.LessonsStore") as mock_cls:
+            inst = mock_cls.return_value
+            inst.write.return_value = 1
+            synth_module._write_synthesis_lesson(parsed, source_lesson_ids=[])
+        kwargs = inst.write.call_args.kwargs
+        assert len(kwargs["summary"]) <= 120
+
+    def test_write_failure_returns_none(self, synth_module) -> None:
+        parsed = {"summary": "x", "patterns": [], "hypotheses": []}
+        with patch("sibyl.learning.lessons.LessonsStore") as mock_cls:
+            inst = mock_cls.return_value
+            inst.write.side_effect = RuntimeError("PG down")
+            lid = synth_module._write_synthesis_lesson(parsed, source_lesson_ids=[])
+        assert lid is None
+
+
+# ── End-to-end via --inject-synthesis-json ────────────────────────
+
+
+class TestEndToEndViaInject:
+    def test_inject_path_skips_claude_and_writes(self, synth_module, tmp_path) -> None:
+        # Pre-built synthesis JSON
+        synth_json = {
+            "summary": "test synthesis",
+            "patterns": [{"headline": "pattern A"}],
+            "hypotheses": [{"title": "h-test", "rationale": "r"}],
+        }
+        synth_path = tmp_path / "synth.json"
+        synth_path.write_text(json.dumps(synth_json))
+
+        with (
+            patch.object(
+                synth_module,
+                "_gather_lessons",
+                return_value=[{"id": 1, "summary": "x"}],
+            ),
+            patch.object(synth_module, "_gather_tournament_state", return_value={"present": False}),
+            patch("sibyl.learning.lessons.LessonsStore") as mock_lessons,
+            patch("sibyl.research.queue.ResearchQueue") as mock_queue,
+        ):
+            mock_lessons.return_value.write.return_value = 555
+            mock_queue.return_value.enqueue.return_value = 6666
+            with patch.object(sys, "argv", ["x", "--inject-synthesis-json", str(synth_path)]):
+                rc = synth_module.main()
+        assert rc == 0
+        mock_lessons.return_value.write.assert_called_once()
+        mock_queue.return_value.enqueue.assert_called_once()

@@ -71,6 +71,14 @@ MAILTO=""
 # operators ~60s perceived latency between tap-CONFIRM and side-effect.
 * * * * *  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/12-chatops-consumer.sh
 
+# ─── Weekly lessons synthesis (Sun 12:00 UTC, ~1 claude turn) ────────
+# Reads last 7d of lessons + tournament leaderboard, asks claude --print
+# for top patterns + actionable HYPOTHESIS candidates, writes one
+# kind=synthesis lesson row + auto-enqueues up to 5 HYPOTHESIS tickets.
+# Closes the loop: each week's lessons drive next week's tournament
+# challengers. Capped to bound downstream tournament cost.
+0 12 * * 0  set -a; source /etc/sibyl/env 2>/dev/null; set +a; /home/sibyl/sibyl/deploy/claude-routines/13-weekly-lessons-synthesis.sh
+
 # DST notes:
 # All times are in UTC for cron compatibility (cron doesn't honor TZ
 # changes well on Debian). The EDT offsets are +4 from CT/-4 from UTC.
