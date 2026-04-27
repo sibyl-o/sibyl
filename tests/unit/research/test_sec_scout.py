@@ -480,7 +480,10 @@ def test_list_new_filings_filters_by_form(tmp_path):
 
     from datetime import UTC, datetime, timedelta
 
-    filings = asyncio.run(scout.list_new_filings(since=datetime.now(UTC) - timedelta(days=5)))
+    # Wide window so calendar-rot doesn't tip the 2026-04-22 row past the
+    # since boundary on a fresh runner clock (failed at days=5 once the
+    # wall clock crossed 2026-04-27).
+    filings = asyncio.run(scout.list_new_filings(since=datetime.now(UTC) - timedelta(days=365)))
     forms = sorted(f.form_type for f in filings)
     # 13F-HR is NOT in watchlist form_types.
     assert "13F-HR" not in forms
