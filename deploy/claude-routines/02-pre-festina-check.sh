@@ -13,6 +13,9 @@ DATE=$(date -u +%F)
 mkdir -p "$LOGDIR"
 cd /home/sibyl/sibyl
 
+# shellcheck disable=SC1091
+source "$(dirname "$0")/_lib_lessons.sh"
+
 fail=0
 checks=()
 
@@ -84,4 +87,10 @@ if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
 fi
 
 echo "[$ROUTINE] complete  fail=$fail"
+
+ROUTINE_SUMMARY="02-pre-festina-check $DATE: fail=$fail"
+ROUTINE_DETAIL_JSON=$(jq -nc --arg date "$DATE" --argjson fail "$fail" '{date: $date, fail_count: $fail}')
+LESSON_DOMAIN="equities"
+emit_lesson_routine_outcome
+
 [ "$fail" -eq 0 ] || exit 1

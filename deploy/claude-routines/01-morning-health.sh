@@ -20,6 +20,9 @@ mkdir -p "$LOGDIR"
 
 cd /home/sibyl/sibyl
 
+# shellcheck disable=SC1091
+source "$(dirname "$0")/_lib_lessons.sh"
+
 # ─── Gather evidence ──────────────────────────────────────────────────────
 # Each probe has a short label + terse output. Slack renders them as a
 # bulleted block. The full log at $LOGDIR has the verbose version.
@@ -128,3 +131,9 @@ print(json.dumps({'text': text + '\n\`\`\`\n' + report + '\n\`\`\`'}))
 fi
 
 echo "[$ROUTINE] complete $(date -u +%FT%TZ) — log: $LOGDIR/$ROUTINE-$DATE.log"
+
+# ─── Emit lesson row ──────────────────────────────────────────────────
+ROUTINE_SUMMARY="01-morning-health $DATE: $SVC_STATES"
+ROUTINE_DETAIL_JSON=$(jq -nc --arg date "$DATE" --arg states "$SVC_STATES" '{date: $date, service_states: $states}')
+LESSON_DOMAIN="meta"
+emit_lesson_routine_outcome

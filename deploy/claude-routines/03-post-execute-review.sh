@@ -12,6 +12,9 @@ DATE=$(date -u +%F)
 mkdir -p "$LOGDIR"
 cd /home/sibyl/sibyl
 
+# shellcheck disable=SC1091
+source "$(dirname "$0")/_lib_lessons.sh"
+
 # Execute service output (last 4h).
 EXEC_LOG=$(journalctl --user -u sibyl-festina-execute --since="-4 hours" --no-pager 2>&1 | tail -50)
 
@@ -71,5 +74,16 @@ if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
     PAYLOAD=$(python3 -c "import json,sys;print(json.dumps({'text':':mag: Sibyl post-execute review\n\`\`\`\n'+sys.stdin.read()[:2800]+'\n\`\`\`'}))" <<< "$REPORT")
     curl -fsS -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" > /dev/null 2>&1 || true
 fi
+
+ROUTINE_SUMMARY="03-post-execute-review $DATE: $ORDERS_PLACED · $ORDERS_FAILED"
+ROUTINE_DETAIL_JSON=$(jq -nc \
+    --arg date "$DATE" \
+    --arg placed "$ORDERS_PLACED" \
+    --arg failed "$ORDERS_FAILED" \
+    --arg gate "$GATE_VERDICT" \
+    --arg broker "$BROKER" \
+    '{date: $date, placed: $placed, failed: $failed, gate: $gate, broker: $broker}')
+LESSON_DOMAIN="equities"
+emit_lesson_routine_outcome
 
 echo "[$ROUTINE] complete"

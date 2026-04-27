@@ -20,6 +20,9 @@ mkdir -p "$LOGDIR"
 
 cd /home/sibyl/sibyl
 
+# shellcheck disable=SC1091
+source "$(dirname "$0")/_lib_lessons.sh"
+
 # ─── Paper book scoreboard ────────────────────────────────────────────────
 # Each per-domain paper trader writes data/paper_<domain>_state.json with
 # realized_pnl_cents, unrealized_pnl_cents, trade_count, winning_trades.
@@ -153,5 +156,14 @@ if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
     PAYLOAD=$(python3 -c "import json,sys;print(json.dumps({'text':':brain: Sibyl learning eval $DATE\n\`\`\`\n'+sys.stdin.read()[:2800]+'\n\`\`\`'}))" <<< "$REPORT")
     curl -fsS -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" > /dev/null 2>&1 || true
 fi
+
+ROUTINE_SUMMARY="06-online-learning-eval $DATE: svc_fails_24h=$SERVICE_FAIL_COUNT"
+ROUTINE_DETAIL_JSON=$(jq -nc \
+    --arg date "$DATE" \
+    --argjson svc_fails "$SERVICE_FAIL_COUNT" \
+    --arg ingestion_last "$INGESTION_LAST" \
+    '{date: $date, service_failures_24h: $svc_fails, ingestion_last: $ingestion_last}')
+LESSON_DOMAIN="meta"
+emit_lesson_routine_outcome
 
 echo "[$ROUTINE] complete"

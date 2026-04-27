@@ -22,7 +22,12 @@ LOG="$LOGDIR/$ROUTINE-$(date -u +%FT%H%M%S).log"
 
 cd /home/sibyl/sibyl
 
+# shellcheck disable=SC1091
+source "$(dirname "$0")/_lib_lessons.sh"
+
 log() { printf '[%s] %s\n' "$(date -u +%FT%T)" "$*" | tee -a "$LOG"; }
+
+DATE=$(date -u +%F)
 
 MODE="${1:-}"
 if [ -z "$MODE" ]; then
@@ -167,3 +172,13 @@ print(n)
 esac
 
 log "done"
+
+ROUTINE_SUMMARY="10-research-producer($MODE) $DATE: tickets=${N:-0}"
+ROUTINE_DETAIL_JSON=$(jq -nc \
+    --arg date "$DATE" \
+    --arg mode "$MODE" \
+    --argjson tickets "${N:-0}" \
+    '{date: $date, mode: $mode, tickets_produced: $tickets}')
+LESSON_DOMAIN="research"
+LESSON_LINKS_JSON=$(jq -nc --arg log "$LOG" '{log_path: $log}')
+emit_lesson_routine_outcome
