@@ -160,7 +160,7 @@ fi
 ROUTINE_SUMMARY="06-online-learning-eval $DATE: svc_fails_24h=$SERVICE_FAIL_COUNT"
 ROUTINE_DETAIL_JSON=$(jq -nc \
     --arg date "$DATE" \
-    --argjson svc_fails "$SERVICE_FAIL_COUNT" \
+    --arg svc_fails "$SERVICE_FAIL_COUNT" \
     --arg ingestion_last "$INGESTION_LAST" \
     '{date: $date, service_failures_24h: $svc_fails, ingestion_last: $ingestion_last}')
 LESSON_DOMAIN="meta"
