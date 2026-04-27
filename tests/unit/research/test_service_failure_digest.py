@@ -1,0 +1,312 @@
+"""Tests for the SSL #5 service-failure digest.
+
+Pure-logic only — the systemctl/journalctl shell-outs are integration
+concerns and would need a fixture cluster. Here we exercise:
+
+* ``extract_cause_hint`` over representative journal tails
+* ``is_failure`` decision logic for each ActiveState/Type combination
+* ``enqueue_for_failures`` against an in-memory stub queue, including
+  the dedup path against an existing open ticket
+* ``run_digest`` with monkeypatched ``gather_failures``
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+
+from sibyl.research.service_failure_digest import (
+    ServiceFailure,
+    enqueue_for_failures,
+    extract_cause_hint,
+    is_failure,
+    run_digest,
+)
+
+
+class TestExtractCauseHint:
+    def test_module_not_found(self) -> None:
+        lines = [
+            "Starting Sibyl Foo Service",
+            "Traceback (most recent call last):",
+            "  File 'foo.py' line 1, in <module>",
+            "ModuleNotFoundError: No module named 'pandas'",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "pandas" in hint
+        assert hint.startswith("Missing Python module")
+
+    def test_postgres_connection(self) -> None:
+        lines = [
+            "psycopg.OperationalError: connection to server at 'devdb01' failed",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "Postgres" in hint
+
+    def test_permission_denied(self) -> None:
+        lines = ["PermissionError: [Errno 13] Permission denied: '/var/log/sibyl.log'"]
+        hint = extract_cause_hint(lines)
+        assert "Permission" in hint
+
+    def test_oom(self) -> None:
+        lines = ["systemd[1]: Process killed by OOMKilled"]
+        hint = extract_cause_hint(lines)
+        assert "memory" in hint.lower()
+
+    def test_address_in_use(self) -> None:
+        lines = ["OSError: [Errno 98] Address already in use"]
+        hint = extract_cause_hint(lines)
+        assert "Port collision" in hint
+
+    def test_status_code_fallback(self) -> None:
+        # No traceback, no Python exception — but systemd reported a status.
+        lines = ["sibyl-foo.service: Main process exited, code=exited, status=2/INVALIDARGUMENT"]
+        hint = extract_cause_hint(lines)
+        assert "status 2" in hint
+
+    def test_unhandled_exception_class(self) -> None:
+        lines = [
+            "Traceback (most recent call last):",
+            "  File '/x.py' line 5",
+            "ValueError: something is bad",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "ValueError" in hint
+
+    def test_first_match_wins(self) -> None:
+        # ModuleNotFoundError pattern comes first; status code shouldn't override.
+        lines = [
+            "ModuleNotFoundError: No module named 'foo'",
+            "status=1/FAILURE",
+        ]
+        hint = extract_cause_hint(lines)
+        assert "Missing Python module" in hint
+        assert "status 1" not in hint
+
+    def test_empty_returns_blank(self) -> None:
+        assert extract_cause_hint([]) == ""
+        assert extract_cause_hint(["", "   "]) == ""
+
+    def test_no_match_returns_blank(self) -> None:
+        assert extract_cause_hint(["Service started normally."]) == ""
+
+
+class TestIsFailure:
+    def test_failed_state(self) -> None:
+        assert is_failure({"ActiveState": "failed", "Type": "simple"}) is True
+
+    def test_active_state(self) -> None:
+        assert is_failure({"ActiveState": "active", "Type": "simple"}) is False
+
+    def test_inactive_non_oneshot(self) -> None:
+        # A regular long-running service that's inactive = down.
+        assert is_failure({"ActiveState": "inactive", "Type": "simple"}) is True
+
+    def test_oneshot_inactive_recent_is_ok(self) -> None:
+        # Oneshot that exited 1 hour ago, uptime is 2 hours → ok.
+        props = {
+            "ActiveState": "inactive",
+            "Type": "oneshot",
+            "InactiveExitTimestampMonotonic": str(int(3600 * 1_000_000)),
+        }
+        assert is_failure(props, monotonic_now_s=7200.0) is False
+
+    def test_oneshot_inactive_stale_is_failure(self) -> None:
+        # Oneshot that exited > 24h ago → failure (timer hasn't been firing).
+        props = {
+            "ActiveState": "inactive",
+            "Type": "oneshot",
+            "InactiveExitTimestampMonotonic": str(int(60 * 1_000_000)),  # 60s after boot
+        }
+        # uptime = 60s + 25h.
+        assert is_failure(props, monotonic_now_s=60 + 25 * 3600.0) is True
+
+    def test_oneshot_never_ran(self) -> None:
+        props = {
+            "ActiveState": "inactive",
+            "Type": "oneshot",
+            "InactiveExitTimestampMonotonic": "0",
+        }
+        assert is_failure(props, monotonic_now_s=10000.0) is True
+
+    def test_activating_is_not_failure(self) -> None:
+        # Transient state — leave it alone.
+        assert is_failure({"ActiveState": "activating", "Type": "simple"}) is False
+
+
+# ─── Stub queue ─────────────────────────────────────────────────────────
+
+
+@dataclass
+class _StubTicket:
+    ticket_id: int
+    kind: str
+    payload: dict[str, Any]
+    status: str = "queued"
+
+
+@dataclass
+class _StubQueue:
+    """Implements just enough of ResearchQueue's surface for the digest."""
+
+    next_id: int = 1
+    rows: list[_StubTicket] = field(default_factory=list)
+
+    def enqueue(self, kind: str, payload: dict[str, Any], *, priority: int = 5) -> int:
+        tid = self.next_id
+        self.next_id += 1
+        self.rows.append(_StubTicket(ticket_id=tid, kind=kind, payload=payload))
+        return tid
+
+    def list_tickets(
+        self,
+        *,
+        status: str | None = None,
+        kind: str | None = None,
+        limit: int = 50,
+    ) -> list[_StubTicket]:
+        out = self.rows
+        if status is not None:
+            out = [r for r in out if r.status == status]
+        if kind is not None:
+            out = [r for r in out if r.kind == kind]
+        return out[:limit]
+
+
+class TestEnqueueForFailures:
+    def test_enqueues_one_per_failure(self) -> None:
+        queue = _StubQueue()
+        failures = [
+            ServiceFailure(
+                unit="sibyl-foo.service",
+                active_state="failed",
+                sub_state="failed",
+                is_oneshot=False,
+                journal_tail=["ModuleNotFoundError: No module named 'x'"],
+                cause_hint="Missing module: x",
+            ),
+            ServiceFailure(
+                unit="sibyl-bar.service",
+                active_state="inactive",
+                sub_state="dead",
+                is_oneshot=False,
+            ),
+        ]
+        summary = enqueue_for_failures(failures, queue=queue)
+        assert summary["enqueued"] == 2
+        assert summary["skipped_existing"] == 0
+        assert summary["failures"] == 2
+        assert len(summary["ticket_ids"]) == 2
+        assert {r.payload["unit"] for r in queue.rows} == {
+            "sibyl-foo.service",
+            "sibyl-bar.service",
+        }
+
+    def test_skips_existing_open_ticket(self) -> None:
+        queue = _StubQueue()
+        # Pre-seed an open ticket for foo.service.
+        queue.rows.append(
+            _StubTicket(
+                ticket_id=99,
+                kind="OPS_TICKET",
+                payload={"unit": "sibyl-foo.service"},
+                status="queued",
+            )
+        )
+        queue.next_id = 100
+        failures = [
+            ServiceFailure(
+                unit="sibyl-foo.service",
+                active_state="failed",
+                sub_state="failed",
+                is_oneshot=False,
+            ),
+            ServiceFailure(
+                unit="sibyl-bar.service",
+                active_state="failed",
+                sub_state="failed",
+                is_oneshot=False,
+            ),
+        ]
+        summary = enqueue_for_failures(failures, queue=queue)
+        assert summary["enqueued"] == 1
+        assert summary["skipped_existing"] == 1
+        assert summary["skipped"] == ["sibyl-foo.service"]
+        # Only bar got a new row.
+        new_rows = [r for r in queue.rows if r.ticket_id >= 100]
+        assert len(new_rows) == 1
+        assert new_rows[0].payload["unit"] == "sibyl-bar.service"
+
+    def test_completed_ticket_does_not_block(self) -> None:
+        # A previously *completed* OPS_TICKET means the issue was fixed
+        # once. If it's failing again, that's a fresh problem and gets
+        # a new ticket.
+        queue = _StubQueue()
+        queue.rows.append(
+            _StubTicket(
+                ticket_id=1,
+                kind="OPS_TICKET",
+                payload={"unit": "sibyl-foo.service"},
+                status="completed",
+            )
+        )
+        queue.next_id = 2
+        failures = [
+            ServiceFailure(
+                unit="sibyl-foo.service",
+                active_state="failed",
+                sub_state="failed",
+                is_oneshot=False,
+            )
+        ]
+        summary = enqueue_for_failures(failures, queue=queue)
+        assert summary["enqueued"] == 1
+        assert summary["skipped_existing"] == 0
+
+    def test_dry_run_does_not_write(self) -> None:
+        queue = _StubQueue()
+        failures = [
+            ServiceFailure(
+                unit="sibyl-foo.service",
+                active_state="failed",
+                sub_state="failed",
+                is_oneshot=False,
+            )
+        ]
+        summary = enqueue_for_failures(failures, queue=queue, dry_run=True)
+        assert summary["enqueued"] == 1
+        assert summary["dry_run"] is True
+        assert queue.rows == []
+
+    def test_empty_failures_returns_zero(self) -> None:
+        queue = _StubQueue()
+        summary = enqueue_for_failures([], queue=queue)
+        assert summary["enqueued"] == 0
+        assert summary["failures"] == 0
+        assert queue.rows == []
+
+
+class TestRunDigest:
+    def test_summary_includes_unit_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = [
+            ServiceFailure(
+                unit="sibyl-edge-scanner.service",
+                active_state="failed",
+                sub_state="failed",
+                is_oneshot=False,
+                cause_hint="Missing module: pandas",
+            )
+        ]
+        monkeypatch.setattr(
+            "sibyl.research.service_failure_digest.gather_failures",
+            lambda **_: fake,
+        )
+        queue = _StubQueue()
+        summary = run_digest(queue=queue)
+        assert summary["units_failing"] == ["sibyl-edge-scanner.service"]
+        assert summary["enqueued"] == 1
+        assert len(queue.rows) == 1
+        assert queue.rows[0].kind == "OPS_TICKET"
+        assert queue.rows[0].payload["cause_hint"] == "Missing module: pandas"

@@ -72,17 +72,17 @@ _CAUSE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "DNS / hostname resolution failed inside the unit",
     ),
     (
-        re.compile(r"address already in use|EADDRINUSE"),
+        re.compile(r"address already in use|EADDRINUSE", re.IGNORECASE),
         "Port collision — another process bound the listen address",
     ),
     (
-        re.compile(r"OOMKilled|out of memory|MemoryError"),
+        re.compile(r"OOMKilled|out of memory|MemoryError", re.IGNORECASE),
         "Out of memory — raise MemoryMax= or shrink the workload",
     ),
     (
         re.compile(
-            r"Traceback \(most recent call last\):.*\n"
-            r".*?([A-Za-z][A-Za-z0-9_.]+(?:Error|Exception))"
+            r"Traceback \(most recent call last\):"
+            r"[\s\S]*?\n([A-Za-z][A-Za-z0-9_.]+(?:Error|Exception))"
         ),
         "Unhandled exception: {0}",
     ),
