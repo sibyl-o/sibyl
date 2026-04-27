@@ -548,11 +548,11 @@ See `deploy/README.md` for unit descriptions and bootstrap scripts.
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~829 files, ~261K LOC |
+| Python source | ~837 files, ~264K LOC |
 | R scripts | 39 files |
 | SQL/Stan | 6 SQL + 5 Stan |
 | OCaml source | 199 files lib+test |
-| Unit tests | 17,568 Python + ~1131 OCaml |
+| Unit tests | 17,740 Python + ~1131 OCaml |
 | Integration tests | 377 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) |
 | Research items | 301 (300 implemented, 1 superseded) |

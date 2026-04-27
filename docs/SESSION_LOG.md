@@ -860,3 +860,36 @@ After the OpenClaw + deploy.conf work landed, same session closed the planned 5-
 **End-to-end smoke**: dashboard restart on NucBox (killed orphan PID 592384), `/api/portal/chatops/scrapers` returned proper payload with bearer + X-API-Key auth, migration 009 applied, gmk-nucbox runner processed all CI runs.
 
 **Stats**: 829 src files, ~261K LOC src, ~261K LOC tests, 17,568 unit + 377 integration (17,945 total), 148 deploy units, 80 registered models (7 prod / 1 shadow / 25 exp / 47 deprecated). CI green for lint/typecheck/ocaml/config-validate; remaining `test` job failures are env/cred infra (not code).
+
+
+---
+
+## Session 2026-04-26 — Self-improving flywheel + Mac↔gmk lessons loop
+
+11 commits closing two architectural gaps in one session: (1) the anomaly→ticket→tournament→auto-promote flywheel (the model-improvement loop), and (2) the cross-side lessons store (the knowledge-sharing loop between Mac-side Claude Code and gmk-side OpenClaw + claude-routines). After this session the system can iterate without human-in-the-loop on routine cycles.
+
+**Flywheel A — anomaly → improvement loop (4 commits)**:
+- **`adef3556`** Phase 1: AnomalyToTicketSubscriber (settlement loss / drift / flash crash / alpha decay / regime change → research_queue tickets) via pure anomaly_router with 24h dedup + 50/day rate cap. Wired into dashboard via PgEventBus.
+- **`d76c083b`** Phase 2: GET /api/portal/chatops/routine-log — Mac-side can read 24-168h of gmk's cron output via portal.
+- **`e6efd20d`** Phase 3+4: tournament auto-promote on strict gates (DSR ≥ 0.6, streak ≥ 4, ΔIC > 0.02 → shadow_production with audit + Telegram announce + 24h rollback) + Auto-actions pane in chatops portal.
+- **`bdc178a9`** + **`766867e8`** + **`93487fe3`**: CI fixes (DB_PASSWORD wiring, ruff format, OCaml test_log flake relax).
+
+**Flywheel B — Mac↔gmk lessons loop (8 commits)**:
+- **`665b50d8`** SSL #5 (parallel work integrated): service-failure-digest + architect/heartbeat + /api/portal/promote + MCP sibyl_request_promote + openclaw_patch.sh.
+- **`8be298c1`** gitignore for OpenClaw scaffolding + autopilot runtime data.
+- **`268b06ca`** Phase 1+4: lessons PG table (migration 011) + LessonsStore + GET /api/portal/lessons + sibyl_lessons() MCP tool. Anomaly subscriber + auto-promote both write lessons alongside their existing audit_trail entries.
+- **`6b452c9e`** Phase 3: `sibyl lessons emit` CLI + bash helper + 11-research-digest reference wiring.
+- **`be9d18c5`** Phase 2: scripts/mac_session_debrief.py + POST /api/portal/lessons. Mac Stop hook captures session debriefs (commits, files touched, branch, status) and posts to portal — falls back to local jsonl when off-LAN.
+- **`4b2318c6`** Phase 0: scripts/setup_mac_lessons_loop.sh — one-shot to read secrets from gmk via ssh+sudo (operator's own session, not agent transcript) and register sibyl-mcp on Mac.
+- **`01529914`** wire 5 more routines: 04-eod-pnl, 05-weekly-meta-review, 07-research-audit, 08-research-hypothesis, 09-research-tournament all emit lesson rows on completion.
+- **`a158e3be`** Phase 5+6: weekly_lessons_synthesis.py + 13-weekly-lessons-synthesis.sh cron (Sun 12:00 UTC). Reads last 7d of lessons → claude --print synthesizes patterns → writes kind=synthesis lesson + auto-enqueues up to 5 HYPOTHESIS tickets with provenance back to source lessons. Cycle-closer.
+
+**Operational on gmk**:
+- Migration 010 (chat_actions_notify trigger) + Migration 011 (lessons) both applied.
+- Dashboard restarted clean (PIDs 1534592 → 1887700 after orphan kill).
+- Tailscale Phase 0: gmk on tailnet 100.77.241.4, `gmk-ts` SSH alias works from anywhere.
+- SSL #5 timer enabled: sibyl-service-failure-digest fires daily at 06:31 EDT.
+
+**Tests added**: 23 lessons CRUD + 16 synthesizer + 16 mac_session_debrief + 11 portal lessons GET/POST + 14 anomaly router + 14 anomaly subscriber + 14 auto-promote + 8 routine-log endpoint = ~115 new unit tests across the session.
+
+**Stats** (post-session): 837 src files, ~264K LOC src, ~264K LOC tests, 17,740 unit + 377 integration tests (18,117 total), 11 migrations, 150 deploy units (92 services + 58 timers), 80 registered models (unchanged composition). CI green.
