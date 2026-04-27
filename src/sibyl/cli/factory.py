@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from sibyl.config.schema import SibylConfig
@@ -944,6 +945,9 @@ def create_risk_manager(
             max_daily_loss_pct=risk.max_daily_loss_pct,
             max_drawdown_pct=risk.max_drawdown_pct,
             max_consecutive_errors=risk.max_consecutive_errors,
+            rolling_realized_loss_enabled=risk.rolling_realized_loss_enabled,
+            rolling_realized_loss_window_days=risk.rolling_realized_loss_window_days,
+            max_rolling_realized_loss_pct=risk.max_rolling_realized_loss_pct,
         ),
         enforce_feature_health=risk.enforce_feature_health,
         enforce_kill_switch=risk.enforce_kill_switch,
@@ -964,8 +968,53 @@ def create_risk_manager(
         vpin_estimator=vpin_estimator,
         group_resolver=group_resolver,
         online_selector=online_selector,
+        kill_switch_on_trigger=_kill_switch_audit_callback(),
     )
     return rm, vpin_estimator
+
+
+def _kill_switch_audit_callback() -> Callable[[Any], None]:
+    """Build a best-effort callback that records kill-switch trips.
+
+    Writes one ``kind='anomaly'`` lesson row tagged source='auto:kill_switch'
+    so the gmk synthesizer can pick up halt patterns alongside other
+    anomaly events. Failure to write is swallowed — the kill switch's
+    primary job (halt trading) does not depend on observability.
+    """
+
+    def _emit(event: Any) -> None:
+        try:
+            from sibyl.learning.lessons import LessonsStore
+
+            store = LessonsStore()
+            summary = (
+                f"kill_switch: {event.reason} "
+                f"(value={event.trigger_value:.2%}, threshold={event.threshold:.2%}, "
+                f"equity=${event.equity_at_trigger_cents / 100:,.2f})"
+            )
+            detail = {
+                "reason": event.reason,
+                "trigger_value": float(event.trigger_value),
+                "threshold": float(event.threshold),
+                "equity_at_trigger_cents": int(event.equity_at_trigger_cents),
+                "peak_equity_cents": int(event.peak_equity_cents),
+                "positions_open": int(event.positions_open),
+                "orders_open": int(event.orders_open),
+                "triggered_at": event.triggered_at.isoformat(),
+            }
+            store.write(
+                source="auto:kill_switch",
+                kind="anomaly",
+                summary=summary,
+                detail=detail,
+                domain="meta",
+                confidence=1.0,
+            )
+        except Exception:
+            # Best-effort: never let observability failure crash the halt path.
+            pass
+
+    return _emit
 
 
 def _setup_crypto_price_service(

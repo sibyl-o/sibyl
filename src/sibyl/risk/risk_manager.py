@@ -34,7 +34,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sibyl.log_config import log_timing
 
@@ -144,6 +144,7 @@ class RiskManager:
         sector_map: dict[str, str] | None = None,
         flash_crash_detector: FlashCrashDetector | None = None,
         online_selector: OnlineFeatureSelector | None = None,
+        kill_switch_on_trigger: Callable[[Any], None] | None = None,
     ):
         self.config = config or RiskManagerConfig()
 
@@ -196,6 +197,7 @@ class RiskManager:
         self._kill_switch = KillSwitch(
             initial_equity_cents=bankroll_cents,
             config=self.config.kill_switch_config,
+            on_trigger=kill_switch_on_trigger,
         )
 
         # Layer 2: Position limits

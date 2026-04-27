@@ -59,6 +59,11 @@ class RiskConfig:
     max_daily_loss_pct: float = 0.10  # 10% daily loss → kill switch
     max_drawdown_pct: float = 0.20  # 20% drawdown → kill switch
     max_consecutive_errors: int = 10
+    # Rolling-realized-loss kill switch (opt-in): sum of last N days' PnL%.
+    # Catches alternating-sign drawdowns that streak/sharpe checks miss.
+    rolling_realized_loss_enabled: bool = False
+    rolling_realized_loss_window_days: int = 5
+    max_rolling_realized_loss_pct: float = 0.07  # 7% over window → kill switch
     max_position_per_contract: int = 200
     max_total_exposure_pct: float = 0.50  # 50% of bankroll max exposed
     max_position_pct: float = 0.0  # Per-contract position limit (0 = auto: exposure/num_contracts)

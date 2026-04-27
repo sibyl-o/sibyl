@@ -445,3 +445,162 @@ class TestKillSwitchCrashRecovery:
         event = post_crash.update_equity(89_000)
         assert event is not None
         assert event.reason == "daily_loss"
+
+
+# ============================================================
+# Rolling-realized-loss trigger
+# ============================================================
+
+
+def _roll_day(ks: KillSwitch, new_equity_cents: int) -> None:
+    """Force a day-boundary crossing then update equity.
+
+    Mirrors the pattern used by TestImplicitDayResetZeroEquity: rewind
+    `_current_day` to a known-past sentinel so the next `update_equity`
+    call records yesterday's PnL into `_daily_pnl_history` and resets
+    the day-start equity. This avoids depending on real wallclock.
+    """
+    ks._current_day = "1999-01-01"
+    ks.update_equity(new_equity_cents)
+
+
+class TestRollingRealizedLoss:
+    """Rolling sum of last N days' PnL% triggers kill on cumulative loss."""
+
+    def _config(self, **overrides) -> KillSwitchConfig:
+        # Use a 3-day window for compactness; raise daily and drawdown
+        # ceilings so individual days don't trip those layers.
+        defaults: dict = {
+            "max_daily_loss_pct": 0.5,
+            "max_drawdown_pct": 0.5,
+            "rolling_realized_loss_enabled": True,
+            "rolling_realized_loss_window_days": 3,
+            "max_rolling_realized_loss_pct": 0.05,
+        }
+        defaults.update(overrides)
+        return KillSwitchConfig(**defaults)
+
+    def test_disabled_by_default(self):
+        """Stock config: rolling check is off, no trigger from cumulative loss."""
+        ks = KillSwitch(initial_equity_cents=100_000)
+        # Drift down 4% per day for 3 days; without rolling check, no halt.
+        for new_eq in (96_000, 92_000, 88_000):
+            _roll_day(ks, new_eq)
+        assert not ks.is_triggered
+
+    def test_window_not_full_no_trigger(self):
+        """Need ≥ window_days observations before the check fires."""
+        ks = KillSwitch(initial_equity_cents=100_000, config=self._config())
+        # Only 2 days of history (window is 3).
+        _roll_day(ks, 95_000)  # -5%
+        _roll_day(ks, 90_000)  # -5.3%
+        assert not ks.is_triggered
+        assert len(ks._daily_pnl_history) == 2
+
+    def test_net_loss_below_threshold_no_trigger(self):
+        """3 days totalling -3% is below 5% threshold → no halt."""
+        ks = KillSwitch(initial_equity_cents=100_000, config=self._config())
+        _roll_day(ks, 99_000)   # -1%
+        _roll_day(ks, 98_010)   # -1%
+        _roll_day(ks, 97_030)   # -1%
+        assert not ks.is_triggered
+
+    def test_net_loss_meets_threshold_triggers(self):
+        """3 days summing to -6% trips the 5% threshold."""
+        ks = KillSwitch(initial_equity_cents=100_000, config=self._config())
+        _roll_day(ks, 98_000)   # -2%
+        _roll_day(ks, 96_040)   # -2%
+        _roll_day(ks, 94_120)   # -2% → cumulative ≈ -6%
+        assert ks.is_triggered
+        assert ks.trigger_event is not None
+        assert ks.trigger_event.reason == "rolling_realized_loss"
+
+    def test_short_streak_with_rolling_loss_triggers(self):
+        """Velocity (5-day streak) misses a 2-day loss; rolling catches it.
+
+        +1%, -3%, -3% over a 3-day window with 4% threshold: only 2
+        losing days (no streak hit) yet cumulative -5% trips rolling.
+        """
+        cfg = self._config(
+            velocity_enabled=True,
+            max_consecutive_losing_days=5,
+            min_rolling_7d_sharpe=-10.0,  # effectively disable Sharpe path
+            max_rolling_realized_loss_pct=0.04,
+        )
+        ks = KillSwitch(initial_equity_cents=100_000, config=cfg)
+        _roll_day(ks, 101_000)  # +1%
+        _roll_day(ks, 97_970)   # -3% (1-day streak)
+        assert not ks.is_triggered
+        _roll_day(ks, 95_032)   # -3% — sum of last 3 ≈ -5%, trips
+        assert ks.is_triggered
+        assert ks.trigger_event.reason == "rolling_realized_loss"
+
+    def test_recovery_clears_window_loss(self):
+        """A profitable day pushes the rolling sum back above threshold."""
+        ks = KillSwitch(initial_equity_cents=100_000, config=self._config())
+        _roll_day(ks, 97_000)   # -3%
+        _roll_day(ks, 94_090)   # -3%
+        # Sum so far ≈ -6%, but we only have 2 obs (window is 3).
+        _roll_day(ks, 99_000)   # +5.2% recovery — sum ≈ -0.8%, no trip
+        assert not ks.is_triggered
+
+    def test_history_capped_at_window_or_seven(self):
+        """History deque is bounded by max(7, window_days)."""
+        cfg = self._config(rolling_realized_loss_window_days=10)
+        ks = KillSwitch(initial_equity_cents=1_000_000, config=cfg)
+        # Append 15 small days; cap should be 10.
+        for i in range(15):
+            ks._current_day = f"1999-01-{i+1:02d}"
+            ks.update_equity(1_000_000)  # 0% PnL — won't trigger
+        assert len(ks._daily_pnl_history) == 10
+
+    def test_invalid_threshold_rejected(self):
+        with pytest.raises(ValueError, match="max_rolling_realized_loss_pct"):
+            KillSwitchConfig(max_rolling_realized_loss_pct=1.5)
+        with pytest.raises(ValueError, match="max_rolling_realized_loss_pct"):
+            KillSwitchConfig(max_rolling_realized_loss_pct=0)
+
+    def test_invalid_window_rejected(self):
+        with pytest.raises(ValueError, match="rolling_realized_loss_window_days"):
+            KillSwitchConfig(rolling_realized_loss_window_days=1)
+
+    def test_on_trigger_callback_fires_on_rolling_loss(self):
+        """The on_trigger hook is invoked exactly once on a rolling-loss trip.
+
+        Wiring path: factory builds an audit/Telegram closure → passes via
+        RiskManager → KillSwitch.on_trigger. A failure inside the callback
+        is logged but does not propagate (best-effort observability).
+        """
+        captured: list = []
+
+        def _hook(event):
+            captured.append(event)
+
+        ks = KillSwitch(
+            initial_equity_cents=100_000,
+            config=self._config(),
+            on_trigger=_hook,
+        )
+        _roll_day(ks, 98_000)   # -2%
+        _roll_day(ks, 96_040)   # -2%
+        assert captured == []
+        _roll_day(ks, 94_120)   # -2%, cumulative -6% trips
+        assert len(captured) == 1
+        assert captured[0].reason == "rolling_realized_loss"
+
+    def test_on_trigger_callback_failure_is_swallowed(self):
+        """A raising callback must not block the halt path."""
+
+        def _broken(event):
+            raise RuntimeError("audit pipe closed")
+
+        ks = KillSwitch(
+            initial_equity_cents=100_000,
+            config=self._config(),
+            on_trigger=_broken,
+        )
+        _roll_day(ks, 98_000)
+        _roll_day(ks, 96_040)
+        # Should not raise even though the callback throws.
+        _roll_day(ks, 94_120)
+        assert ks.is_triggered

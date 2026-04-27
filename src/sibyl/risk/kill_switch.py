@@ -58,6 +58,13 @@ class KillSwitchConfig:
     max_consecutive_losing_days: int = 5
     min_rolling_7d_sharpe: float = -1.0
 
+    # Rolling-realized-loss kill switch: sum of last N days' daily PnL%.
+    # Distinct from velocity (which is streak-based): catches alternating
+    # patterns that net to a heavy loss without ever forming a streak.
+    rolling_realized_loss_enabled: bool = False
+    rolling_realized_loss_window_days: int = 5
+    max_rolling_realized_loss_pct: float = 0.07  # 7% cumulative loss over window → halt
+
     def __post_init__(self) -> None:
         """Validate safety-critical thresholds.
 
@@ -74,6 +81,16 @@ class KillSwitchConfig:
         if self.max_consecutive_errors < 1:
             raise ValueError(
                 f"max_consecutive_errors must be >= 1, got {self.max_consecutive_errors}"
+            )
+        if not 0 < self.max_rolling_realized_loss_pct <= 1.0:
+            raise ValueError(
+                "max_rolling_realized_loss_pct must be in (0, 1.0], "
+                f"got {self.max_rolling_realized_loss_pct}"
+            )
+        if self.rolling_realized_loss_window_days < 2:
+            raise ValueError(
+                "rolling_realized_loss_window_days must be >= 2, "
+                f"got {self.rolling_realized_loss_window_days}"
             )
 
 
@@ -242,11 +259,13 @@ class KillSwitch:
         # Check for new trading day
         today = datetime.now(UTC).strftime("%Y-%m-%d")
         if today != self._current_day:
-            # Record previous day's PnL for velocity tracking
-            if self.config.velocity_enabled:
+            # Record previous day's PnL for velocity / rolling-realized tracking
+            if self.config.velocity_enabled or self.config.rolling_realized_loss_enabled:
                 self._daily_pnl_history.append(self.daily_pnl_pct)
-                if len(self._daily_pnl_history) > 7:
-                    self._daily_pnl_history = self._daily_pnl_history[-7:]
+                # Keep enough history for both checks (velocity uses 7d, rolling uses configured window)
+                cap = max(7, self.config.rolling_realized_loss_window_days)
+                if len(self._daily_pnl_history) > cap:
+                    self._daily_pnl_history = self._daily_pnl_history[-cap:]
             if current_equity_cents > 0:
                 self._day_start_equity_cents = current_equity_cents
                 self._current_day = today
@@ -305,6 +324,22 @@ class KillSwitch:
                             positions_open=positions_open,
                             orders_open=orders_open,
                         )
+
+        # Rolling-realized-loss check: sum of last N days' PnL%.
+        # Catches alternating-sign patterns that net to a heavy loss but
+        # never form a streak (so velocity_losing_streak misses them).
+        if self.config.rolling_realized_loss_enabled:
+            window = self.config.rolling_realized_loss_window_days
+            if len(self._daily_pnl_history) >= window:
+                window_pnl = sum(self._daily_pnl_history[-window:])
+                if window_pnl <= -self.config.max_rolling_realized_loss_pct:
+                    return self._trigger(
+                        reason="rolling_realized_loss",
+                        value=abs(window_pnl),
+                        threshold=self.config.max_rolling_realized_loss_pct,
+                        positions_open=positions_open,
+                        orders_open=orders_open,
+                    )
 
         return None
 
