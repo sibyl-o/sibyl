@@ -46,11 +46,18 @@ PY_BIN="$REPO/.venv/bin/python"
   echo "[retrain] start $(date -u +%FT%TZ)"
   echo "[retrain] target: $NEW_MODEL_DIR"
 
-  # Phase 1: Train. Uses the same defaults as the v7 production model
-  # (LambdaRank, 252d horizon, 97-feature pool selected by training).
+  # Phase 1: Train. Match v7 production config so the new model is
+  # actually comparable: LambdaRank cross-sectional ranker, 252d
+  # horizon, Boruta feature selection (same 97-of-497 winnowing
+  # process v7 used). Without these flags, the trainer defaults to
+  # a 21d binary classifier whose metadata.json lacks rank_ic and
+  # the Phase-2 promotion check trivially rejects with new_ic=0.0.
   "$SIBYL_BIN" train equities \
       --output "$NEW_MODEL_DIR" \
-      --val-season 2026 2>&1 | tee -a "$LOG"
+      --val-season 2026 \
+      --ranker lambdarank \
+      --horizon 252 \
+      --boruta 2>&1 | tee -a "$LOG"
 
   if [ ! -f "$NEW_MODEL_DIR/metadata.json" ]; then
     echo "[retrain] FAIL: no metadata.json produced" | tee -a "$LOG"
@@ -64,12 +71,18 @@ PY_BIN="$REPO/.venv/bin/python"
   fi
 
   # Phase 2: Compare new vs production v7.
+  # rank_ic lives under metadata.metrics, not at top level — the
+  # earlier flat lookup masked a real comparison and always returned
+  # 0.0 for binary-classifier runs (lacking the field entirely).
   "$PY_BIN" <<PYEOF | tee -a "$LOG"
-import json, os, sys
+import json
 new = json.load(open("$NEW_MODEL_DIR/metadata.json"))
 prod = json.load(open("models/equities_v7/metadata.json"))
-new_ic = new.get("rank_ic") or new.get("ic") or 0.0
-prod_ic = prod.get("rank_ic") or prod.get("ic") or 0.139
+def _rank_ic(meta: dict) -> float:
+    m = meta.get("metrics") or {}
+    return m.get("rank_ic") or m.get("ic") or meta.get("rank_ic") or meta.get("ic") or 0.0
+new_ic = _rank_ic(new)
+prod_ic = _rank_ic(prod) or 0.139
 ratio = (new_ic / prod_ic) if prod_ic else 0
 print(f"new_ic={new_ic:.4f}  prod_ic={prod_ic:.4f}  ratio={ratio:.2%}")
 print(f"PROMOTION_DECISION={'PROMOTE' if ratio >= 0.95 else 'REJECT'}")
