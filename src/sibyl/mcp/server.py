@@ -435,6 +435,145 @@ async def sibyl_request_promote(
 
 
 @mcp.tool()
+async def sibyl_request_deprecate(
+    model_id: str,
+    reason: str = "",
+    expires_in_seconds: int = 900,
+) -> Any:
+    """Queue a model DEPRECATE awaiting Telegram confirmation.
+
+    Mirrors :func:`sibyl_request_promote` but transitions the named
+    model to ``deprecated`` (taking it out of rotation). Does NOT mutate
+    the registry directly — the chat-ops consumer applies the change on
+    operator confirm.
+
+    Args:
+        model_id: model id from ``sibyl_models``.
+        reason: free-text rationale (audited; helps the operator decide).
+        expires_in_seconds: pending window before auto-expiry (default 900).
+    """
+    if not model_id:
+        raise ValueError("model_id is required")
+    body: dict[str, Any] = {
+        "model_id": model_id,
+        "expires_in_seconds": int(expires_in_seconds),
+    }
+    if reason:
+        body["reason"] = reason
+    return await _post("/api/portal/deprecate", body)
+
+
+@mcp.tool()
+async def sibyl_recent_lessons(
+    days: int = 7,
+    kind: str = "",
+    domain: str = "",
+    source: str = "",
+    limit: int = 50,
+    include_superseded: bool = False,
+) -> Any:
+    """Read recent rows from the cross-side lessons store with filters.
+
+    Filtered counterpart to ``sibyl_lessons`` (which returns the
+    default unfiltered tail). Lessons are short summaries written by
+    Mac sessions, gmk routines, auto-anomaly subscribers, and the
+    weekly synthesizer — anywhere a "what we learned" sentence is
+    worth preserving across sessions.
+
+    Args:
+        days: lookback window (default 7).
+        kind: filter by enum, e.g. ``"session_debrief"``, ``"synthesis"``,
+            ``"routine_outcome"``, ``"anomaly"``. Empty = all kinds.
+        domain: filter by domain, e.g. ``"crypto"``, ``"infra"``.
+        source: filter by source string (supports SQL LIKE patterns,
+            e.g. ``"gmk:%"``).
+        limit: max rows (default 50).
+        include_superseded: include rows that have been superseded by
+            a later synthesis lesson (default False).
+    """
+    params: dict[str, Any] = {"days": int(days), "limit": int(limit)}
+    if kind:
+        params["kind"] = kind
+    if domain:
+        params["domain"] = domain
+    if source:
+        params["source"] = source
+    if include_superseded:
+        params["include_superseded"] = "true"
+    return await _get("/api/portal/lessons", params=params)
+
+
+@mcp.tool()
+async def sibyl_write_lesson(
+    source: str,
+    kind: str,
+    summary: str,
+    detail: dict[str, Any] | None = None,
+    domain: str = "",
+    links: dict[str, Any] | None = None,
+    confidence: float | None = None,
+) -> Any:
+    """Write one row to the cross-side lessons store.
+
+    Use this from a session debrief, routine outcome, or anomaly
+    triage — anywhere a one-line summary + evidence dict is worth
+    preserving. The detail JSON is schema-on-read, so callers can
+    encode whatever the future-reader needs (commits, tickers,
+    metrics deltas, etc.).
+
+    Args:
+        source: ``<host>:<actor>``, e.g. ``"mac:claude-code"``,
+            ``"gmk:07-research-audit"``.
+        kind: one of ``session_debrief``, ``routine_outcome``, ``anomaly``,
+            ``auto_promotion``, ``auto_deprecation``, ``manual``,
+            ``synthesis``.
+        summary: one-line headline (required).
+        detail: free-form dict; defaults to ``{}``.
+        domain: optional domain tag, e.g. ``"crypto"``, ``"infra"``.
+        links: optional pointers to canonical rows (audit_id, ticket_id,
+            commit, session_id).
+        confidence: optional float in ``[0, 1]``.
+    """
+    if not source:
+        raise ValueError("source is required")
+    if not kind:
+        raise ValueError("kind is required")
+    if not summary:
+        raise ValueError("summary is required")
+    body: dict[str, Any] = {
+        "source": source,
+        "kind": kind,
+        "summary": summary,
+        "detail": detail or {},
+    }
+    if domain:
+        body["domain"] = domain
+    if links is not None:
+        body["links"] = links
+    if confidence is not None:
+        body["confidence"] = float(confidence)
+    return await _post("/api/portal/lessons", body)
+
+
+@mcp.tool()
+async def sibyl_run_scraper(source: str) -> Any:
+    """Trigger a chat-ops browser scraper run for ``source``.
+
+    Rate-limited to 1 run per source per 5 minutes (server-side); a
+    second call within that window returns 429. Useful when an anomaly
+    suggests a stale source needs re-scraping before the next routine
+    cycle.
+
+    Args:
+        source: scraper id from ``sibyl_chatops_scrapers`` (when that
+            tool exists) or the page-fragment dropdown in the dashboard.
+    """
+    if not source or not source.strip():
+        raise ValueError("source is required")
+    return await _post(f"/api/portal/chatops/scrapers/{source.strip()}/run", {})
+
+
+@mcp.tool()
 async def sibyl_llm_ask(
     question: str,
     model: str = "",

@@ -341,6 +341,54 @@ class TestMutatingEndpoints:
         )
         assert r.status_code == 400
 
+    def test_deprecate_validates_required(self, client):
+        # Missing model_id → 400.
+        r = client.post("/api/portal/deprecate", json={})
+        assert r.status_code == 400
+        # Negative expires_in_seconds → 400 (matches the promote endpoint's
+        # convention; 0 falls through to the default 900 via `or 900`).
+        r = client.post(
+            "/api/portal/deprecate",
+            json={"model_id": "m", "expires_in_seconds": -1},
+        )
+        assert r.status_code == 400
+
+    def test_deprecate_request_returns_action_id(self, client, monkeypatch):
+        captured: dict[str, object] = {}
+
+        class _StubChatActions:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def request(self, kind, payload, *, expires_in_seconds, **kwargs):
+                captured["kind"] = kind
+                captured["payload"] = payload
+                captured["expires_in_seconds"] = expires_in_seconds
+                return 7777
+
+        import sibyl.chat_ops.actions as actions_mod
+
+        monkeypatch.setattr(actions_mod, "ChatActions", _StubChatActions)
+
+        r = client.post(
+            "/api/portal/deprecate",
+            json={
+                "model_id": "equities_v6",
+                "reason": "v7 has dominated for 8 weeks; v6 is no-op",
+            },
+        )
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data["ok"] is True
+        assert data["action_id"] == 7777
+        assert data["model_id"] == "equities_v6"
+        assert captured["kind"] == "DEPRECATE"
+        payload = captured["payload"]
+        assert isinstance(payload, dict)
+        assert payload["model_id"] == "equities_v6"
+        assert payload["target_status"] == "deprecated"
+        assert payload["reason"].startswith("v7 has dominated")
+
     def test_promote_request_returns_action_id(self, client, monkeypatch):
         # ChatActions hits PG; in unit test mode we stub the .request method
         # so we exercise the route shape without requiring devdb01.

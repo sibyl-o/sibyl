@@ -1023,6 +1023,65 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.exception("promote request failed")
             return {"ok": False, "error": str(exc)}
 
+    @router.post("/api/portal/deprecate")
+    async def api_portal_deprecate(
+        body: dict[str, Any] = Body(default_factory=dict),
+        _role: Role = require_role(Role.ADMIN),
+    ) -> dict[str, Any]:
+        """Queue a DEPRECATE chat-action awaiting Telegram confirmation.
+
+        Body: ``{"model_id": "...", "reason": "...",
+        "expires_in_seconds": 900}``.
+
+        Mirrors :func:`api_portal_promote` but transitions a model the
+        opposite direction (active → deprecated). The chat-ops consumer
+        applies the registry transition on confirm; this endpoint only
+        creates the request.
+        """
+        model_id = (body.get("model_id") or "").strip()
+        if not model_id:
+            raise HTTPException(status_code=400, detail="model_id is required")
+        reason = (body.get("reason") or "").strip()
+        try:
+            expires_in = int(body.get("expires_in_seconds") or 900)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400, detail="expires_in_seconds must be an integer"
+            ) from exc
+        if expires_in <= 0:
+            raise HTTPException(status_code=400, detail="expires_in_seconds must be > 0")
+
+        payload: dict[str, Any] = {"model_id": model_id, "target_status": "deprecated"}
+        if reason:
+            payload["reason"] = reason
+
+        try:
+            from sibyl.chat_ops.actions import ChatActions
+            from sibyl.monitoring.audit_trail import AuditTrail
+
+            bus = get_event_bus()
+            ca = ChatActions(event_hook=bus.publish_sync)
+            action_id = ca.request("DEPRECATE", payload, expires_in_seconds=expires_in)
+            try:
+                AuditTrail.get_instance().log_operator_override(
+                    override_type="deprecate_request",
+                    reason=f"deprecate {model_id}: {reason or 'via_portal'}",
+                    context={"action_id": action_id, "model_id": model_id},
+                )
+            except Exception:  # noqa: BLE001 — audit must never block
+                logger.warning("audit log of deprecate request failed", exc_info=True)
+            return {
+                "ok": True,
+                "action_id": action_id,
+                "model_id": model_id,
+                "expires_in_seconds": expires_in,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("deprecate request failed")
+            return {"ok": False, "error": str(exc)}
+
     # -- Grafana embed-URL helper for the front-end --------------------------
 
     @router.get("/api/portal/grafana-embeds")
