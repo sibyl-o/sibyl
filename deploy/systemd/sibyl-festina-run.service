@@ -42,6 +42,13 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl festina run \
     --options-flow-predictions /home/sibyl/sibyl/data/festina/options_flow.json \
     --notes "weekly-systemd"
 
+# Post-run Claude review (best-effort, never blocks the run's success).
+# The dispatcher detaches a background worker and returns immediately, so
+# the unit's stop transition isn't gated on Claude latency. Disable via
+# `systemctl set-environment SIBYL_FESTINA_REVIEW_DISABLED=1` or by
+# unsetting the ExecStopPost line during incident response.
+ExecStopPost=-/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/festina_review_dispatch.py
+
 TimeoutStartSec=600
 MemoryMax=2G
 NoNewPrivileges=yes
