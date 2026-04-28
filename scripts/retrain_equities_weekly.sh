@@ -33,13 +33,22 @@ mkdir -p "$LOG_DIR" "$NEW_MODEL_DIR"
 
 cd "$REPO"
 
+# Use the prebuilt venv directly. systemd's minimal PATH excludes
+# /home/sibyl/.local/bin where ``uv`` lives, so ``uv run sibyl …``
+# fails with status=127 ("uv: command not found") under the
+# ``sibyl-retrain-equities.service`` unit. Other production units
+# (e.g. ``sibyl-festina-run.service``) already invoke the venv
+# binaries by absolute path; this script now matches.
+SIBYL_BIN="$REPO/.venv/bin/sibyl"
+PY_BIN="$REPO/.venv/bin/python"
+
 {
   echo "[retrain] start $(date -u +%FT%TZ)"
   echo "[retrain] target: $NEW_MODEL_DIR"
 
   # Phase 1: Train. Uses the same defaults as the v7 production model
   # (LambdaRank, 252d horizon, 97-feature pool selected by training).
-  uv run sibyl train equities \
+  "$SIBYL_BIN" train equities \
       --output "$NEW_MODEL_DIR" \
       --val-season 2026 2>&1 | tee -a "$LOG"
 
@@ -55,7 +64,7 @@ cd "$REPO"
   fi
 
   # Phase 2: Compare new vs production v7.
-  uv run python <<PYEOF | tee -a "$LOG"
+  "$PY_BIN" <<PYEOF | tee -a "$LOG"
 import json, os, sys
 new = json.load(open("$NEW_MODEL_DIR/metadata.json"))
 prod = json.load(open("models/equities_v7/metadata.json"))
@@ -71,7 +80,7 @@ PYEOF
 
   # Phase 3: Auto-register + commit if promoted.
   if [ "$DECISION" = "PROMOTE" ]; then
-    uv run python <<PYEOF
+    "$PY_BIN" <<PYEOF
 import json
 from datetime import UTC, datetime
 r = json.load(open("models/registry.json"))

@@ -115,6 +115,64 @@ class TestInMemoryFallback:
         events = bus.replay_since(datetime.now(UTC))
         assert events == []
 
+    def test_env_password_fallback_passed_to_psycopg2(self, monkeypatch):
+        """No-arg ``PgEventBus()`` must read ``DB_PASSWORD`` from env.
+
+        Pre-fix, ``self._password`` defaulted to ``""`` and ``_try_connect``
+        passed that empty string to ``psycopg2.connect``. PG rejected the
+        auth, the bare ``except Exception`` swallowed it, and the bus
+        silently fell back to in-memory. Production Festina runs hit this
+        every Tuesday — fix is to fall back to the same env var that
+        ``SibylDatabase`` uses.
+        """
+        captured: dict = {}
+
+        class _FakeConn:
+            autocommit = False
+
+            def cursor(self):  # pragma: no cover — unused in this test
+                raise AssertionError("cursor not expected")
+
+        def fake_connect(dsn, *, password):
+            captured["dsn"] = dsn
+            captured["password"] = password
+            return _FakeConn()
+
+        # Stand in a synthetic password via env so we don't depend on
+        # whether the dev box has DB_PASSWORD set. The fallback path
+        # reads it via ``SibylDatabaseConfig.from_env``.
+        monkeypatch.setenv("DB_PASSWORD", "from-env-secret")
+        # Inject the connect hook by patching the module-level psycopg2.
+        import psycopg2
+
+        monkeypatch.setattr(psycopg2, "connect", fake_connect)
+
+        bus = PgEventBus()
+        assert bus.pg_available is True
+        assert captured["password"] == "from-env-secret"
+        # Resolved password is cached for downstream listener/reader conns.
+        assert bus._password == "from-env-secret"
+
+    def test_explicit_password_wins_over_env(self, monkeypatch):
+        """An explicit ``password=`` arg must not be overridden by env."""
+        captured: dict = {}
+
+        class _FakeConn:
+            autocommit = False
+
+        def fake_connect(dsn, *, password):
+            captured["password"] = password
+            return _FakeConn()
+
+        monkeypatch.setenv("DB_PASSWORD", "from-env-secret")
+        import psycopg2
+
+        monkeypatch.setattr(psycopg2, "connect", fake_connect)
+
+        bus = PgEventBus(password="explicit-pw")
+        assert bus.pg_available is True
+        assert captured["password"] == "explicit-pw"
+
 
 # ── Cross-domain cache ──────────────────────────────────────────────
 

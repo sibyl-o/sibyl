@@ -69,13 +69,25 @@ class PgEventBus:
             import psycopg2
 
             dsn = self._dsn or self._default_dsn()
-            self._publisher_conn = psycopg2.connect(dsn, password=self._password)
+            # When constructed without an explicit password (the common
+            # production path: `PgEventBus()` from systemd-run code),
+            # fall back to the same DB_PASSWORD env var that
+            # ``SibylDatabase`` uses. Without this, every Tuesday's
+            # Festina run silently degraded to in-memory-only event
+            # delivery — the ``except Exception`` below swallowed the
+            # auth error.
+            password = self._password or self._env_password()
+            self._publisher_conn = psycopg2.connect(dsn, password=password)
             self._publisher_conn.autocommit = True
+            # Cache the resolved password so listener/reader connections
+            # opened later in start() use the same credential.
+            if not self._password:
+                self._password = password
             self._pg_available = True
             logger.info("PgEventBus: connected to PG")
             return True
-        except Exception:
-            logger.warning("PgEventBus: PG unavailable, running in-memory only")
+        except Exception as exc:
+            logger.warning("PgEventBus: PG unavailable, running in-memory only: %s", exc)
             self._pg_available = False
             return False
 
@@ -88,6 +100,12 @@ class PgEventBus:
             f"host={cfg.host} port={cfg.port} dbname={cfg.dbname}"
             f" user={cfg.user} connect_timeout=10"
         )
+
+    @staticmethod
+    def _env_password() -> str:
+        from sibyl.db import SibylDatabaseConfig
+
+        return SibylDatabaseConfig.from_env().password or ""
 
     # ── SettlementBus-compatible API ──────────────────────────────
 
