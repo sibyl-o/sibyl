@@ -45,7 +45,12 @@
     // AUC / Brier; Bayesian models populate neither and rely on the
     // description column. Pre-fix all metrics rendered as "—" for v7
     // because the column lookup ignored the rank_ic field entirely.
-    const isRanker = (m) => (m.model_type || "").toLowerCase().includes("lambdarank");
+    // Treat any model with rank_ic populated as a ranker (model_type
+    // isn't reliably propagated from per-model metadata.json into
+    // registry.json — relying on the metric being present is more
+    // robust than the type label).
+    const isRanker = (m) => (m.rank_ic != null) ||
+        (m.model_type || "").toLowerCase().includes("lambdarank");
     const fmtPctOrDash = (v) => v != null ? (v * 100).toFixed(1) + "%" : "—";
     const fmtNumOrDash = (v, d=3) => v != null ? Number(v).toFixed(d) : "—";
 
