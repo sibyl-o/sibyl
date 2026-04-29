@@ -1340,10 +1340,21 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     async def api_portal_risk_gates(
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
-        """Return the 6 risk layers + last-trip timestamps from audit trail.
+        """Return the 6 risk layers + currently-tripped flag + last-trip timestamps.
 
-        Cheap read of the most recent ``RISK_CHECK`` rejection per layer
-        so the operator's eye can see at-a-glance which layers are hot.
+        The dashboard's Live-page risk-gates strip needs to show the
+        operator the *current* state of each layer ("is anything broken
+        right now?"), not a 6-month historical trip count. We compute
+        ``currently_tripped`` per layer by walking RISK_CHECK events for
+        that layer in chronological order (newest first) and reporting
+        whether the most recent event for the layer was a rejection
+        (approved=False) — i.e. no successful pass has happened since
+        the last block.
+
+        ``trips_recent`` is preserved for backward-compatibility with
+        any existing client + as a useful "how hot has this layer been"
+        signal, but the new ``currently_tripped`` is the field worth
+        rendering as TRIPPED/OK in the UI.
         """
         layers = [
             "KillSwitch",
@@ -1355,28 +1366,41 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         ]
         last_trip: dict[str, str] = {}
         last_count: dict[str, int] = {n: 0 for n in layers}
+        currently_tripped: dict[str, bool] = dict.fromkeys(layers, False)
+        last_event_per_layer: dict[str, dict[str, Any]] = {}
         try:
             tail = read_audit_trail(
                 project_root,
                 event_type="RISK_CHECK",
                 limit=2000,
             )
+            # Newest-first walk so the first event we see per layer is
+            # its latest. Rest of the loop also tallies historical trips.
             for evt in tail:
-                if evt.get("approved"):
-                    continue
                 layer = evt.get("layer") or ""
                 if layer not in last_count:
+                    continue
+                # Record the latest event per layer for current-state.
+                if layer not in last_event_per_layer:
+                    last_event_per_layer[layer] = evt
+                if evt.get("approved"):
                     continue
                 last_count[layer] += 1
                 ts = evt.get("timestamp") or ""
                 if ts and (layer not in last_trip or ts > last_trip[layer]):
                     last_trip[layer] = ts
+            for layer, evt in last_event_per_layer.items():
+                # If the most recent RISK_CHECK for this layer was a
+                # rejection (approved=False), the layer is currently
+                # tripped — no successful pass has been logged since.
+                currently_tripped[layer] = not bool(evt.get("approved"))
         except Exception as exc:  # noqa: BLE001
             logger.warning("risk-gates audit read failed: %s", exc)
         return {
             "layers": [
                 {
                     "name": layer,
+                    "currently_tripped": currently_tripped.get(layer, False),
                     "last_trip_ts": last_trip.get(layer),
                     "trips_recent": last_count.get(layer, 0),
                 }

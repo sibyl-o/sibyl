@@ -40,6 +40,15 @@
 
   function renderTable() {
     const rows = filter === "all" ? allModels : allModels.filter(m => m.status === filter);
+    // Metric-aware rendering: rankers (LambdaRank) get rank_ic / IR /
+    // hit_rate; classifiers (XGBoost/LightGBM binary) get accuracy /
+    // AUC / Brier; Bayesian models populate neither and rely on the
+    // description column. Pre-fix all metrics rendered as "—" for v7
+    // because the column lookup ignored the rank_ic field entirely.
+    const isRanker = (m) => (m.model_type || "").toLowerCase().includes("lambdarank");
+    const fmtPctOrDash = (v) => v != null ? (v * 100).toFixed(1) + "%" : "—";
+    const fmtNumOrDash = (v, d=3) => v != null ? Number(v).toFixed(d) : "—";
+
     W.DenseTable.render(document.getElementById("models-table"), {
       rows,
       pageSize: 50,
@@ -48,14 +57,26 @@
         { key: "domain", label: "Domain" },
         { key: "status", label: "Status",
           render: m => `<span class="pill ${m.status || ''}">${App.escapeHtml(m.status || '?')}</span>` },
-        { key: "n_features", label: "Features", num: true },
-        { key: "accuracy", label: "Acc", num: true,
-          render: m => m.accuracy != null ? (m.accuracy * 100).toFixed(1) + "%" : "—" },
-        { key: "auc", label: "AUC", num: true,
-          render: m => m.auc != null ? m.auc.toFixed(3) : "—" },
-        { key: "brier", label: "Brier", num: true,
-          render: m => m.brier != null ? m.brier.toFixed(3) : "—" },
-        { key: "trained_at", label: "Trained" },
+        { key: "model_type", label: "Type",
+          render: m => `<span class="muted" style="font-size:10px">${App.escapeHtml(m.model_type || '—')}</span>` },
+        { key: "n_features", label: "Feats", num: true },
+        // Primary metric: rank_ic for rankers, accuracy for classifiers.
+        { key: "primary_metric", label: "Primary", num: true,
+          render: m => isRanker(m)
+            ? `<span title="rank_ic">${fmtNumOrDash(m.rank_ic, 4)}</span>`
+            : `<span title="accuracy">${fmtPctOrDash(m.accuracy)}</span>` },
+        // Secondary metric: rank_ic_ir / hit_rate vs auc.
+        { key: "secondary_metric", label: "Stability", num: true,
+          render: m => isRanker(m)
+            ? `<span title="rank_ic_ir">${fmtNumOrDash(m.rank_ic_ir, 3)}</span>`
+            : `<span title="auc">${fmtNumOrDash(m.auc, 3)}</span>` },
+        // Loss/calibration: brier for classifiers, hit_rate for rankers.
+        { key: "loss_metric", label: "Quality", num: true,
+          render: m => isRanker(m)
+            ? `<span title="hit_rate">${fmtPctOrDash(m.hit_rate)}</span>`
+            : `<span title="brier (lower=better)">${fmtNumOrDash(m.brier, 3)}</span>` },
+        { key: "trained_at", label: "Trained",
+          render: m => m.trained_at ? App.escapeHtml(m.trained_at.slice(0, 10)) : "—" },
       ],
     });
   }

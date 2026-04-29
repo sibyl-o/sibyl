@@ -58,9 +58,13 @@
 
   async function bootStats() {
     try {
-      const [trading, kill, recs] = await Promise.all([
+      // /api/risk is the ground truth for kill-switch state; /api/strategies
+      // only knows about strategies that have FILLED at least once, so it
+      // misses every halted-before-first-fill case (audit 2026-04-29 — the
+      // "Halted" stat showed 0 while 3 domains were actively halted).
+      const [trading, risk, recs] = await Promise.all([
         App.fetchJSON("/api/trading"),
-        App.fetchJSON("/api/strategies"),
+        App.fetchJSON("/api/risk"),
         App.fetchJSON("/api/portal/recommendations?status=pending"),
       ]);
       let nav = 0, posCount = 0, dayPnl = 0;
@@ -78,7 +82,7 @@
           }
         }
       }
-      const halted = (kill.strategies || []).filter(s => s.halted).length;
+      const halted = (risk.kill_switches || []).filter(k => k.active).length;
 
       W.StatCard.render(document.querySelector("[data-stat=nav]"), {
         title: "NAV",
@@ -120,12 +124,16 @@
     try {
       const data = await App.fetchJSON("/api/portal/risk-gates");
       root.innerHTML = (data.layers || []).map(l => {
-        const cls = l.last_trip_ts && l.trips_recent > 0 ? "tripped" : "healthy";
+        // currently_tripped = latest RISK_CHECK for this layer was a
+        // rejection. Server falls back to historical trips_recent for
+        // older clients. UI renders only the current state.
+        const tripped = !!l.currently_tripped;
+        const cls = tripped ? "tripped" : "healthy";
         return `
           <div class="gate ${cls}">
             <div class="gate-name">${App.escapeHtml(l.name)}</div>
-            <div class="gate-state">${l.trips_recent > 0 ? "TRIPPED" : "OK"}</div>
-            <div class="gate-meta">${l.trips_recent || 0} recent</div>
+            <div class="gate-state">${tripped ? "TRIPPED" : "OK"}</div>
+            <div class="gate-meta">${l.trips_recent || 0} historical · ${l.last_trip_ts ? App.fmtAge((Date.now() - new Date(l.last_trip_ts).getTime()) / 1000) + " ago" : "never"}</div>
           </div>
         `;
       }).join("");

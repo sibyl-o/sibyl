@@ -1,22 +1,42 @@
-<div class="page-title">Architect · Knowledge graph &amp; recent decisions</div>
+<div class="page-title">
+  Synthesis · Cross-side lessons + auto-action history
+  <span class="muted" style="font-size:11px">repurposed 2026-04-29; the architect daemon never produced data</span>
+</div>
 
 <div class="grid cols-12">
-  <div class="span-4">
-    <div class="widget" data-widget-id="architect-state">
-      <div class="widget-header"><span class="title">Daemon state</span></div>
-      <div class="widget-body"><pre id="architect-state" style="font-size:11px"></pre></div>
-    </div>
-  </div>
-  <div class="span-8">
-    <div class="widget" data-widget-id="architect-graph">
-      <div class="widget-header"><span class="title">Cross-domain dependency graph</span></div>
-      <div class="widget-body no-pad"><div id="architect-graph"></div></div>
-    </div>
-  </div>
+  <!-- Row 1: latest synthesis (claude-distilled, weekly + daily) -->
   <div class="span-12">
-    <div class="widget" data-widget-id="architect-decisions">
-      <div class="widget-header"><span class="title">Recent decisions</span></div>
-      <div class="widget-body"><div id="architect-decisions"></div></div>
+    <div class="widget" data-widget-id="arch-synthesis">
+      <div class="widget-header">
+        <span class="title">Latest synthesis lessons</span>
+        <span class="muted">weekly Sun 12:00 UTC + daily 10:30 EDT</span>
+      </div>
+      <div class="widget-body" id="arch-synthesis-mount"></div>
+    </div>
+  </div>
+
+  <!-- Row 2: by-kind volume + by-domain volume side-by-side -->
+  <div class="span-6">
+    <div class="widget" data-widget-id="arch-by-kind">
+      <div class="widget-header"><span class="title">Lessons by kind (last 14d)</span></div>
+      <div class="widget-body" id="arch-by-kind-mount"></div>
+    </div>
+  </div>
+  <div class="span-6">
+    <div class="widget" data-widget-id="arch-by-source">
+      <div class="widget-header"><span class="title">Lessons by source (last 14d)</span></div>
+      <div class="widget-body" id="arch-by-source-mount"></div>
+    </div>
+  </div>
+
+  <!-- Row 3: cadence-recommender output if present -->
+  <div class="span-12">
+    <div class="widget" data-widget-id="arch-cadence">
+      <div class="widget-header">
+        <span class="title">Cadence recommender</span>
+        <span class="muted">weekly auto:cadence-tuner advice</span>
+      </div>
+      <div class="widget-body" id="arch-cadence-mount"></div>
     </div>
   </div>
 </div>
@@ -26,51 +46,153 @@
   const App = window.SibylPortal;
   const W = window.SibylWidgets;
 
-  App.pages.architect = async function () {
-    try {
-      const state = await App.fetchJSON("/api/architect/state");
-      document.getElementById("architect-state").textContent = JSON.stringify(state, null, 2);
-    } catch (err) {
-      document.getElementById("architect-state").textContent = String(err);
-    }
+  function ageString(iso) {
+    if (!iso) return "—";
+    const ms = Date.now() - new Date(iso).getTime();
+    const s = Math.floor(ms / 1000);
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h}h`;
+    return `${Math.floor(h / 24)}d`;
+  }
 
+  App.pages.architect = async function () {
+    bootSynthesis();
+    bootByKind();
+    bootBySource();
+    bootCadence();
+  };
+
+  async function bootSynthesis() {
+    const root = document.getElementById("arch-synthesis-mount");
     try {
-      const decisions = await App.fetchJSON("/api/architect/decisions?limit=50");
-      const rows = Array.isArray(decisions) ? decisions : (decisions.decisions || []);
-      W.DenseTable.render(document.getElementById("architect-decisions"), {
-        rows,
-        pageSize: 50,
+      const data = await App.fetchJSON("/api/portal/lessons?days=30&kind=synthesis&limit=20");
+      const synth = data.lessons || [];
+      if (synth.length === 0) {
+        root.innerHTML = `<div class="muted" style="font-size:11px">
+          No synthesis lessons yet. Daily synth fires 10:30 EDT once ≥3 source rows
+          accumulate; weekly synth fires Sun 12:00 UTC.
+        </div>`;
+        return;
+      }
+      root.innerHTML = synth.map((s, i) => {
+        const detail = s.detail || {};
+        const patterns = Array.isArray(detail.patterns) ? detail.patterns : [];
+        const hypos = Array.isArray(detail.hypotheses) ? detail.hypotheses : [];
+        const recs = Array.isArray(detail.recommendations) ? detail.recommendations : [];
+        const patternsHtml = patterns.length === 0 ? "" : `
+          <div style="margin-top:6px"><strong>Patterns:</strong></div>
+          <ul style="margin:2px 0 4px 18px;font-size:11px">
+            ${patterns.slice(0, 8).map(p => `<li>${App.escapeHtml(String(p))}</li>`).join("")}
+          </ul>`;
+        const hyposHtml = hypos.length === 0 ? "" : `
+          <div><strong>Auto-enqueued hypotheses:</strong></div>
+          <ul style="margin:2px 0 4px 18px;font-size:11px">
+            ${hypos.slice(0, 8).map(h => {
+              const t = typeof h === "string" ? h : (h.title || h.summary || JSON.stringify(h).slice(0, 80));
+              return `<li>${App.escapeHtml(String(t))}</li>`;
+            }).join("")}
+          </ul>`;
+        const recsHtml = recs.length === 0 ? "" : `
+          <div><strong>Recommendations:</strong></div>
+          <ul style="margin:2px 0 4px 18px;font-size:11px">
+            ${recs.slice(0, 8).map(r => `<li>${App.escapeHtml(String(r))}</li>`).join("")}
+          </ul>`;
+        return `
+          <details ${i === 0 ? "open" : ""} style="margin-bottom:6px;border:1px solid var(--border, #333);padding:4px 8px">
+            <summary>
+              <span class="badge">${App.escapeHtml(s.source || "synthesis")}</span>
+              <strong>${App.escapeHtml(s.summary || "(no summary)")}</strong>
+              <span class="muted">· ${ageString(s.created_at)} ago</span>
+            </summary>
+            ${patternsHtml}${hyposHtml}${recsHtml}
+          </details>`;
+      }).join("");
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">synthesis read failed: ${err}</div>`;
+    }
+  }
+
+  async function bootByKind() {
+    const root = document.getElementById("arch-by-kind-mount");
+    try {
+      const data = await App.fetchJSON("/api/portal/lessons?days=14&limit=1000");
+      const lessons = data.lessons || [];
+      const counts = {};
+      for (const L of lessons) {
+        const k = L.kind || "?";
+        counts[k] = (counts[k] || 0) + 1;
+      }
+      const rows = Object.entries(counts)
+        .sort((a, b) => b[1] - a[1])
+        .map(([kind, n]) => ({ kind, n }));
+      W.DenseTable.render(root, {
+        rows, pageSize: 20,
         columns: [
-          { key: "timestamp", label: "TS" },
-          { key: "decision_type", label: "Type" },
-          { key: "domain", label: "Domain" },
-          { key: "rationale", label: "Rationale",
-            render: r => `<span class="truncate">${App.escapeHtml(r.rationale || r.summary || "")}</span>` },
+          { key: "kind", label: "Kind", render: r => `<span class="badge">${App.escapeHtml(r.kind)}</span>` },
+          { key: "n", label: "Count (14d)", num: true },
         ],
       });
     } catch (err) {
-      document.getElementById("architect-decisions").innerHTML = `<div class="page-error">${err}</div>`;
+      root.innerHTML = `<div class="page-error">${err}</div>`;
     }
+  }
 
+  async function bootBySource() {
+    const root = document.getElementById("arch-by-source-mount");
     try {
-      const g = await App.fetchJSON("/api/architect/graph");
-      const corr = g.correlations || [];
-      // Build node + edge lists from correlations: each correlation has src/dst/strength
-      const nodeIds = new Set();
-      const edges = corr.slice(0, 60).map(c => {
-        nodeIds.add(c.source || c.src || "?");
-        nodeIds.add(c.target || c.dst || "?");
-        return {
-          source: c.source || c.src || "?",
-          target: c.target || c.dst || "?",
-          weight: Math.abs(c.correlation || c.strength || 0.5),
-        };
+      const data = await App.fetchJSON("/api/portal/lessons?days=14&limit=1000");
+      const lessons = data.lessons || [];
+      const counts = {};
+      for (const L of lessons) {
+        const s = L.source || "?";
+        counts[s] = (counts[s] || 0) + 1;
+      }
+      const rows = Object.entries(counts)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 25)
+        .map(([source, n]) => ({ source, n }));
+      W.DenseTable.render(root, {
+        rows, pageSize: 25,
+        columns: [
+          { key: "source", label: "Source", render: r => `<span class="badge">${App.escapeHtml(r.source)}</span>` },
+          { key: "n", label: "Count (14d)", num: true },
+        ],
       });
-      const nodes = Array.from(nodeIds).map(id => ({ id, label: id }));
-      W.DependencyGraph.render(document.getElementById("architect-graph"), { nodes, edges });
     } catch (err) {
-      document.getElementById("architect-graph").innerHTML = `<div class="embed-empty">${err}</div>`;
+      root.innerHTML = `<div class="page-error">${err}</div>`;
     }
-  };
+  }
+
+  async function bootCadence() {
+    const root = document.getElementById("arch-cadence-mount");
+    try {
+      const data = await App.fetchJSON("/api/portal/lessons?days=30&source=auto:cadence-tuner&limit=5");
+      const rows = data.lessons || [];
+      if (rows.length === 0) {
+        root.innerHTML = `<div class="muted" style="font-size:11px">
+          No cadence-tuner output yet. The recommender fires weekly Sun 13:00 EDT
+          and writes a kind=synthesis row with concrete cadence advice when ≥14
+          fires/week of any routine accumulated.
+        </div>`;
+        return;
+      }
+      const latest = rows[0];
+      const recs = (latest.detail && latest.detail.recommendations) || [];
+      root.innerHTML = `
+        <div style="font-size:11px;margin-bottom:6px">
+          <strong>${App.escapeHtml(latest.summary || "")}</strong>
+          <span class="muted">· ${ageString(latest.created_at)} ago</span>
+        </div>
+        ${recs.length === 0 ? '<div class="muted" style="font-size:11px">no changes recommended</div>' :
+          '<ul style="font-size:11px;margin:2px 0 0 18px">' +
+          recs.map(r => `<li>${App.escapeHtml(String(r))}</li>`).join("") +
+          '</ul>'}`;
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">${err}</div>`;
+    }
+  }
 })();
 </script>

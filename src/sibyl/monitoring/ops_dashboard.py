@@ -442,17 +442,32 @@ class DashboardDataReader:
         models: list[dict[str, Any]] = []
         for model_id, entry in raw.items():
             metrics = entry.get("metrics", {})
+            # Surface the metric set that's actually meaningful for each
+            # model_type. Classifiers (XGBoost/LightGBM binary) populate
+            # accuracy/auc/brier; rankers (LambdaRank) populate
+            # rank_ic/rank_ic_ir/hit_rate/ndcg; Bayesian models leave
+            # all of these null and rely on the description field.
+            # Frontend reads model_type to pick which columns to render.
             models.append(
                 {
                     "model_id": model_id,
                     "domain": entry.get("domain", ""),
                     "version": entry.get("version"),
                     "status": entry.get("status", ""),
+                    "model_type": entry.get("model_type")
+                    or entry.get("metadata", {}).get("model_type"),
                     "n_features": entry.get("n_features"),
                     "n_features_original": entry.get("n_features_original"),
+                    # Classifier metrics
                     "accuracy": metrics.get("accuracy"),
                     "auc": metrics.get("auc"),
                     "brier": metrics.get("brier"),
+                    # Ranker metrics — meaningless for classifiers but
+                    # populated for v7-line equities and any future ranker.
+                    "rank_ic": metrics.get("rank_ic"),
+                    "rank_ic_ir": metrics.get("rank_ic_ir"),
+                    "hit_rate": metrics.get("hit_rate"),
+                    "ndcg": metrics.get("ndcg"),
                     "trained_at": entry.get("trained_at"),
                     "description": entry.get("description"),
                 }
