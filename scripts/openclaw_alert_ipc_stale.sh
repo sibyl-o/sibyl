@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# OpenClaw cron alert: IPC heartbeat staleness detection.
+#
+# Watches /tmp/sibyl-dx/heartbeat.json for sibyl_last_seen aging beyond
+# threshold. The DX-paper service emits its own ipc_heartbeat_stale
+# warnings every cycle but those don't reach the operator; this surfaces
+# to Telegram only when sustained staleness indicates a real outage.
+#
+# Exit codes match openclaw_alert_killswitch.sh.
+
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+
+HEARTBEAT=/tmp/sibyl-dx/heartbeat.json
+STATE=/tmp/sibyl-alert-ipc-stale.state
+COOLDOWN_S=1800
+STALE_S=180  # 3 min — well past DX-paper's 60s threshold so we don't echo benign races
+NOW=$(date +%s)
+
+if [ ! -f "$HEARTBEAT" ]; then
+    # File entirely missing is its own alert — different cause vs stale.
+    KEY="missing"
+    AGE_DESC="heartbeat.json MISSING"
+else
+    SIBYL_TS=$(python3 -c '
+import json, sys
+from datetime import datetime, UTC
+try:
+    d = json.load(open("'"$HEARTBEAT"'"))
+    ts = d.get("sibyl_last_seen")
+    if not ts:
+        print("missing")
+    else:
+        ago = (datetime.now(UTC) - datetime.fromisoformat(ts.replace("Z","+00:00"))).total_seconds()
+        print(f"{int(ago)}")
+except Exception as e:
+    print(f"parse-error:{type(e).__name__}")
+' 2>/dev/null) || SIBYL_TS="parse-error"
+
+    case "$SIBYL_TS" in
+        missing|parse-error*)
+            KEY="parse"
+            AGE_DESC="sibyl_last_seen $SIBYL_TS"
+            ;;
+        *)
+            if [ "$SIBYL_TS" -lt "$STALE_S" ]; then
+                exit 0
+            fi
+            KEY="stale"
+            AGE_DESC="sibyl_last_seen aged ${SIBYL_TS}s (threshold=${STALE_S}s)"
+            ;;
+    esac
+fi
+
+if [ -f "$STATE" ]; then
+    LAST_TS=$(awk 'NR==1 {print $1}' "$STATE" 2>/dev/null || echo 0)
+    LAST_KEY=$(awk 'NR==2 {print $1}' "$STATE" 2>/dev/null || echo "")
+    AGE=$((NOW - LAST_TS))
+    if [ "$AGE" -lt "$COOLDOWN_S" ] && [ "$LAST_KEY" = "$KEY" ]; then
+        exit 2
+    fi
+fi
+
+{ echo "$NOW"; echo "$KEY"; } > "$STATE"
+echo "🚨 sibyl-ipc-staleness: $AGE_DESC"
+echo "DX-paper is operating blind to liveness signals. Investigate sibyl side IPC writer."
+exit 1

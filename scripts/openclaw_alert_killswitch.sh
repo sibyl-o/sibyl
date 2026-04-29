@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# OpenClaw cron alert: kill switch trip detection.
+#
+# Fired by ~/.openclaw/cron/jobs.json -> agent invokes this script.
+# Exit codes:
+#   0  no trip, script writes nothing; agent replies NO_REPLY
+#   1  trip detected, script prints alert to stdout; agent forwards to Telegram
+#   2  rate-limited (already alerted within cooldown); agent replies NO_REPLY
+#
+# State: /tmp/sibyl-alert-killswitch.state — last alert timestamp.
+# Cooldown: 30 min between identical alerts so a stuck trip doesn't spam.
+
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+
+STATE=/tmp/sibyl-alert-killswitch.state
+COOLDOWN_S=1800
+NOW=$(date +%s)
+
+# shellcheck disable=SC1091
+set -a; source /etc/sibyl/env 2>/dev/null; set +a
+
+# Read kill switch via dashboard API (avoids importing python).
+RESP=$(curl -fsS \
+    -H "Authorization: Bearer ${SIBYL_DASHBOARD_TOKEN}" \
+    -H "X-API-Key: ${SIBYL_DASHBOARD_ADMIN_KEY}" \
+    "http://127.0.0.1:8271/api/portal/risk-gates" 2>/dev/null) || {
+    # Endpoint unreachable — surface as alert (different signal vs gate trip).
+    echo "🚨 sibyl-killswitch-monitor: dashboard /api/portal/risk-gates UNREACHABLE"
+    exit 1
+}
+
+# Schema: {"layers": [{"name": "KillSwitch"|..., "last_trip_ts": iso|null, "trips_recent": int}]}
+# Alert if any layer tripped in the last 5 min — ts comparison handles wallclock drift.
+TRIPPED=$(echo "$RESP" | python3 -c '
+import json, sys
+from datetime import datetime, UTC, timedelta
+d = json.load(sys.stdin)
+fresh = []
+cutoff = datetime.now(UTC) - timedelta(minutes=5)
+for layer in d.get("layers", []):
+    ts = layer.get("last_trip_ts")
+    if not ts:
+        continue
+    try:
+        when = datetime.fromisoformat(ts.replace("Z","+00:00"))
+    except Exception:
+        continue
+    if when >= cutoff:
+        fresh.append(f"{layer[\"name\"]}: tripped at {ts} ({layer.get(\"trips_recent\",0)} total recent)")
+print("\n".join(fresh) if fresh else "OK")
+' 2>/dev/null) || TRIPPED="OK"
+
+if [ "$TRIPPED" = "OK" ]; then
+    exit 0
+fi
+
+# Rate-limit: skip if last alert was within cooldown AND state matches.
+if [ -f "$STATE" ]; then
+    LAST_TS=$(awk 'NR==1 {print $1}' "$STATE" 2>/dev/null || echo 0)
+    LAST_STATE=$(awk 'NR>1' "$STATE" 2>/dev/null || echo "")
+    AGE=$((NOW - LAST_TS))
+    if [ "$AGE" -lt "$COOLDOWN_S" ] && [ "$LAST_STATE" = "$TRIPPED" ]; then
+        exit 2
+    fi
+fi
+
+# Write new state and emit alert.
+{ echo "$NOW"; echo "$TRIPPED"; } > "$STATE"
+echo "🚨 sibyl-killswitch-monitor: gate(s) TRIPPED"
+echo "$TRIPPED"
+exit 1

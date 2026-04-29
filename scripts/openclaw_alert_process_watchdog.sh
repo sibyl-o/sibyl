@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# OpenClaw cron alert: process restart-loop detection.
+#
+# Catches services that flap (restart >3× in 1h). Would have fired on
+# the 04-28 dx-paper restart loop (4× in 35 min). Reads systemd journal
+# directly so we don't depend on the dashboard surfacing this metric.
+#
+# Exit codes match openclaw_alert_killswitch.sh.
+
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+
+STATE=/tmp/sibyl-alert-process-watchdog.state
+COOLDOWN_S=3600  # 1h — restart loops don't usually fix themselves quickly
+WINDOW="-1 hour"
+THRESHOLD=3
+NOW=$(date +%s)
+
+# Count "Started sibyl-X.service" events per service in the last hour.
+RESTARTS=$(journalctl --user --since="$WINDOW" --no-pager 2>/dev/null \
+    | grep -oE 'Started sibyl-[a-z-]+\.service' \
+    | sort | uniq -c | sort -rn \
+    | awk -v t="$THRESHOLD" '$1 >= t {printf "%s (%d×)\n", $4, $1}')
+
+if [ -z "$RESTARTS" ]; then
+    exit 0
+fi
+
+# Hash the offending services to dedup across firings — if the same set is
+# flapping, only alert once per cooldown.
+KEY=$(echo "$RESTARTS" | md5sum | awk '{print $1}')
+
+if [ -f "$STATE" ]; then
+    LAST_TS=$(awk 'NR==1 {print $1}' "$STATE" 2>/dev/null || echo 0)
+    LAST_KEY=$(awk 'NR==2 {print $1}' "$STATE" 2>/dev/null || echo "")
+    AGE=$((NOW - LAST_TS))
+    if [ "$AGE" -lt "$COOLDOWN_S" ] && [ "$LAST_KEY" = "$KEY" ]; then
+        exit 2
+    fi
+fi
+
+{ echo "$NOW"; echo "$KEY"; } > "$STATE"
+echo "🚨 sibyl-process-watchdog: services flapping in last 1h (≥${THRESHOLD} restarts)"
+echo "$RESTARTS"
+exit 1
