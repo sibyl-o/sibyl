@@ -16,6 +16,17 @@ WINDOW="-1 hour"
 THRESHOLD=3
 NOW=$(date +%s)
 
+# shellcheck source=/home/sibyl/sibyl/scripts/lib/telegram_notify.sh
+source /home/sibyl/sibyl/scripts/lib/telegram_notify.sh 2>/dev/null || true
+
+emit_alert() {
+    local body="$1"
+    echo "$body"
+    if command -v telegram_notify >/dev/null 2>&1; then
+        telegram_notify "sibyl-process-watchdog" "$body" || true
+    fi
+}
+
 # Count "Started sibyl-X.service" events per service in the last hour.
 RESTARTS=$(journalctl --user --since="$WINDOW" --no-pager 2>/dev/null \
     | grep -oE 'Started sibyl-[a-z-]+\.service' \
@@ -40,6 +51,5 @@ if [ -f "$STATE" ]; then
 fi
 
 { echo "$NOW"; echo "$KEY"; } > "$STATE"
-echo "🚨 sibyl-process-watchdog: services flapping in last 1h (≥${THRESHOLD} restarts)"
-echo "$RESTARTS"
+emit_alert "🚨 services flapping in last 1h (≥${THRESHOLD} restarts):"$'\n'"$RESTARTS"
 exit 1

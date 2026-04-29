@@ -17,6 +17,17 @@ COOLDOWN_S=1800
 STALE_S=180  # 3 min — well past DX-paper's 60s threshold so we don't echo benign races
 NOW=$(date +%s)
 
+# shellcheck source=/home/sibyl/sibyl/scripts/lib/telegram_notify.sh
+source /home/sibyl/sibyl/scripts/lib/telegram_notify.sh 2>/dev/null || true
+
+emit_alert() {
+    local body="$1"
+    echo "$body"
+    if command -v telegram_notify >/dev/null 2>&1; then
+        telegram_notify "sibyl-ipc-staleness" "$body" || true
+    fi
+}
+
 if [ ! -f "$HEARTBEAT" ]; then
     # File entirely missing is its own alert — different cause vs stale.
     KEY="missing"
@@ -62,6 +73,5 @@ if [ -f "$STATE" ]; then
 fi
 
 { echo "$NOW"; echo "$KEY"; } > "$STATE"
-echo "🚨 sibyl-ipc-staleness: $AGE_DESC"
-echo "DX-paper is operating blind to liveness signals. Investigate sibyl side IPC writer."
+emit_alert "🚨 $AGE_DESC"$'\n'"DX-paper is operating blind to liveness signals. Investigate sibyl side IPC writer."
 exit 1

@@ -22,6 +22,16 @@ NOW=$(date +%s)
 
 # shellcheck disable=SC1091
 set -a; source /etc/sibyl/env 2>/dev/null; set +a
+# shellcheck source=/home/sibyl/sibyl/scripts/lib/telegram_notify.sh
+source /home/sibyl/sibyl/scripts/lib/telegram_notify.sh 2>/dev/null || true
+
+emit_alert() {
+    local body="$1"
+    echo "$body"
+    if command -v telegram_notify >/dev/null 2>&1; then
+        telegram_notify "sibyl-anomaly-triage" "$body" || true
+    fi
+}
 
 # Pull the recent anomaly tail. lessons.list returns newest-first; we
 # filter by kind=anomaly + window. Limit 50 caps payload size.
@@ -29,7 +39,7 @@ RESP=$(curl -fsS \
     -H "Authorization: Bearer ${SIBYL_DASHBOARD_TOKEN}" \
     -H "X-API-Key: ${SIBYL_DASHBOARD_ADMIN_KEY}" \
     "http://127.0.0.1:8271/api/portal/lessons?days=1&kind=anomaly&limit=50" 2>/dev/null) || {
-    echo "🚨 sibyl-anomaly-triage: dashboard unreachable for /api/portal/lessons"
+    emit_alert "🚨 dashboard unreachable for /api/portal/lessons"
     exit 1
 }
 
@@ -114,6 +124,5 @@ fi
 } > "$STATE"
 
 N_FRESH=$(echo "$IDS" | tr ',' '\n' | wc -l)
-echo "🚨 sibyl-anomaly-triage: $N_FRESH fresh anomaly lessons in last ${WINDOW_MIN}m"
-echo "$BODY"
+emit_alert "🚨 $N_FRESH fresh anomaly lessons in last ${WINDOW_MIN}m"$'\n'"$BODY"
 exit 1

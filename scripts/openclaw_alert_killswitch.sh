@@ -19,14 +19,23 @@ NOW=$(date +%s)
 
 # shellcheck disable=SC1091
 set -a; source /etc/sibyl/env 2>/dev/null; set +a
+# shellcheck source=/home/sibyl/sibyl/scripts/lib/telegram_notify.sh
+source /home/sibyl/sibyl/scripts/lib/telegram_notify.sh 2>/dev/null || true
+
+emit_alert() {
+    local body="$1"
+    echo "$body"
+    if command -v telegram_notify >/dev/null 2>&1; then
+        telegram_notify "sibyl-killswitch-monitor" "$body" || true
+    fi
+}
 
 # Read kill switch via dashboard API (avoids importing python).
 RESP=$(curl -fsS \
     -H "Authorization: Bearer ${SIBYL_DASHBOARD_TOKEN}" \
     -H "X-API-Key: ${SIBYL_DASHBOARD_ADMIN_KEY}" \
     "http://127.0.0.1:8271/api/portal/risk-gates" 2>/dev/null) || {
-    # Endpoint unreachable — surface as alert (different signal vs gate trip).
-    echo "🚨 sibyl-killswitch-monitor: dashboard /api/portal/risk-gates UNREACHABLE"
+    emit_alert "🚨 dashboard /api/portal/risk-gates UNREACHABLE"
     exit 1
 }
 
@@ -67,6 +76,5 @@ fi
 
 # Write new state and emit alert.
 { echo "$NOW"; echo "$TRIPPED"; } > "$STATE"
-echo "🚨 sibyl-killswitch-monitor: gate(s) TRIPPED"
-echo "$TRIPPED"
+emit_alert "🚨 gate(s) TRIPPED"$'\n'"$TRIPPED"
 exit 1
