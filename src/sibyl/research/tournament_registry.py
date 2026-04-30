@@ -1,13 +1,18 @@
-"""Domain → Tournament instance lookup.
+"""Domain → Tournament instance + scorer lookup.
 
 Centralizes per-domain Tournament configuration so the materializer
-(``scripts/hypothesis_to_tournament.py``) and the rank cron
-(``scripts/tournament_rank.py``) don't both have to know which domains
+(``scripts/hypothesis_to_tournament.py``), the round runner
+(``scripts/tournament_round.py``), and the rank cron
+(``scripts/tournament_rank.py``) don't have to know which domains
 exist and how to construct each one.
 
 Stage 3b registers ``equities`` and ``crypto``. Stage 3c+ adds the
 remaining sports / weather / economics domains as their per-domain
 scorers ship.
+
+Two lookups: :func:`get_tournament` (instance) and :func:`get_scorer`
+(callable that consumes a TOURNAMENT_RUN payload + as_of timestamp and
+returns a ``RoundResult``).
 
 Lazy-init: instances are created the first time ``get_tournament``
 is called for a given domain. Tests can swap behavior with
@@ -17,11 +22,16 @@ is called for a given domain. Tests can swap behavior with
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from typing import Any
 
 from sibyl.research.tournament import (
     CryptoTournament,
     EquityTournament,
+    RoundResult,
     Tournament,
+    score_round_for_challenger,
+    score_round_for_crypto_challenger,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,6 +45,52 @@ _FACTORIES: dict[str, type[Tournament]] = {
     "equities": EquityTournament,
     "crypto": CryptoTournament,
 }
+
+
+# Per-domain scorer adapter. Each adapter takes the TOURNAMENT_RUN
+# ticket's payload + an as_of ISO timestamp and returns a RoundResult.
+# Adapters are pure-callable so tests can substitute them without
+# touching the registry instances.
+ScorerAdapter = Callable[[dict[str, Any], str], RoundResult]
+
+
+def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
+    """Equities adapter: walk-forward IC via score_round_for_challenger."""
+    challenger_name = str(payload.get("challenger_name") or "")
+    parent = str(payload.get("parent_model_id") or "equities_v7")
+    model_dir = str(payload.get("model_dir") or f"models/{parent}")
+    horizon_days = int(payload.get("horizon_days") or 252)
+    return score_round_for_challenger(
+        challenger_name=challenger_name,
+        model_dir=model_dir,
+        as_of=as_of,
+        horizon_days=horizon_days,
+        cohort_label=str(payload.get("cohort_label") or ""),
+    )
+
+
+def _crypto_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
+    """Crypto adapter: validator-outcomes Brier-skill."""
+    challenger_name = str(payload.get("challenger_name") or "")
+    window_days = int(payload.get("window_days") or 30)
+    outcomes_path = str(payload.get("outcomes_path") or "data/validator_outcomes.jsonl")
+    return score_round_for_crypto_challenger(
+        challenger_name=challenger_name,
+        as_of=as_of,
+        window_days=window_days,
+        outcomes_path=outcomes_path,
+        cohort_label=str(payload.get("cohort_label") or ""),
+    )
+
+
+# Default scorers preserved separately so reset_registry() can restore
+# them after a test mutates the live mapping via set_scorer.
+_DEFAULT_SCORERS: dict[str, ScorerAdapter] = {
+    "equities": _equities_scorer,
+    "crypto": _crypto_scorer,
+}
+
+_SCORERS: dict[str, ScorerAdapter] = dict(_DEFAULT_SCORERS)
 
 # Per-domain singleton cache. Lazy-init avoids loading state files for
 # domains the caller never asks about.
@@ -65,6 +121,29 @@ def get_tournament_or_none(domain: str) -> Tournament | None:
     return get_tournament(domain)
 
 
+def get_scorer(domain: str) -> ScorerAdapter:
+    """Return the scorer adapter for ``domain``. Raises KeyError on unknown."""
+    if domain not in _SCORERS:
+        raise KeyError(
+            f"no scorer registered for domain {domain!r} (supported: {sorted(SUPPORTED_DOMAINS)})"
+        )
+    return _SCORERS[domain]
+
+
+def get_scorer_or_none(domain: str) -> ScorerAdapter | None:
+    """Soft variant — None for unknown domains."""
+    return _SCORERS.get(domain)
+
+
+def set_scorer(domain: str, scorer: ScorerAdapter) -> None:
+    """Override the scorer for ``domain`` (test seam).
+
+    Lets tests inject a fake scorer without monkeypatching imports.
+    Pair with :func:`reset_registry` to clear all overrides.
+    """
+    _SCORERS[domain] = scorer
+
+
 def is_supported(domain: str) -> bool:
     """True iff ``domain`` has a registered Tournament class."""
     return domain in _FACTORIES
@@ -88,5 +167,11 @@ def set_tournament(domain: str, tournament: Tournament) -> None:
 
 
 def reset_registry() -> None:
-    """Drop all cached instances (test-only). Factories stay registered."""
+    """Drop all cached instances + restore default scorers (test-only).
+
+    Factories stay registered. Tests can then re-inject specific
+    instances or scorers via :func:`set_tournament` / :func:`set_scorer`.
+    """
     _INSTANCES.clear()
+    _SCORERS.clear()
+    _SCORERS.update(_DEFAULT_SCORERS)

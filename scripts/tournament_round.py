@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""Per-domain tournament round runner — drains TOURNAMENT_RUN tickets and scores.
+
+Companion to ``scripts/hypothesis_to_tournament.py`` (which CREATES the
+tickets) and the existing ``scripts/tournament_rank.py`` (which ranks
+the strategy/variant paper traders, a separate system). This script
+fills the gap for the *research* tournament: it claims TOURNAMENT_RUN
+tickets for a given domain, looks up the right scorer via the
+registry, computes a RoundResult, persists it via
+``Tournament.record_round``, then runs ``auto_promote_eligible`` to
+graduate any challenger that crosses the strict gate.
+
+Stage 3c ships equities + crypto. Stage 3c+ adds NFL/MLB/NHL/Weather/
+Economics as their per-domain scorers ship — each one just registers
+in ``tournament_registry._SCORERS`` and gets picked up here for free.
+
+Idempotency: TOURNAMENT_RUN tickets are claim-based (atomic
+queued→claimed transition via ``ResearchQueue.claim_next``), so two
+concurrent runners never double-process. After scoring, the ticket is
+marked completed with the RoundResult linkage.
+
+Designed for daily systemd-timer execution::
+
+    sibyl-tournament-equities.timer   →  --domain equities
+    sibyl-tournament-crypto.timer     →  --domain crypto
+
+Usage::
+
+    python scripts/tournament_round.py --domain crypto
+    python scripts/tournament_round.py --domain equities --max-tickets 3
+    python scripts/tournament_round.py --domain crypto --as-of 2026-04-30T00:00:00+00:00
+    python scripts/tournament_round.py --domain crypto --dry-run
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+logger = logging.getLogger("tournament_round")
+
+DEFAULT_MAX_TICKETS = 10  # safety cap per run
+
+
+@dataclass(frozen=True)
+class RoundOutcome:
+    """Result of one TOURNAMENT_RUN ticket processed."""
+
+    ticket_id: int
+    challenger_name: str | None
+    domain: str
+    ic: float | None
+    n_observations: int
+    skipped: bool
+    skip_reason: str | None
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def process_ticket(
+    ticket: Any,
+    *,
+    target_domain: str,
+    tournament: Any,
+    scorer: Any,
+    queue: Any,
+    as_of: str,
+    dry_run: bool,
+) -> RoundOutcome:
+    """Score one TOURNAMENT_RUN ticket. Never raises — wraps failures
+    into ``RoundOutcome.skip_reason``."""
+    ticket_id = int(ticket.ticket_id)
+    payload = ticket.payload or {}
+    domain = str(payload.get("domain") or "")
+    challenger_name = str(payload.get("challenger_name") or "")
+
+    if domain != target_domain:
+        return RoundOutcome(
+            ticket_id=ticket_id,
+            challenger_name=challenger_name or None,
+            domain=domain,
+            ic=None,
+            n_observations=0,
+            skipped=True,
+            skip_reason=f"domain_mismatch:{domain or 'missing'}!={target_domain}",
+        )
+
+    if not challenger_name:
+        return RoundOutcome(
+            ticket_id=ticket_id,
+            challenger_name=None,
+            domain=domain,
+            ic=None,
+            n_observations=0,
+            skipped=True,
+            skip_reason="missing_challenger_name",
+        )
+
+    if challenger_name not in tournament.state.challengers:
+        # Challenger was deactivated or never registered — skip + drop.
+        return RoundOutcome(
+            ticket_id=ticket_id,
+            challenger_name=challenger_name,
+            domain=domain,
+            ic=None,
+            n_observations=0,
+            skipped=True,
+            skip_reason="unknown_challenger",
+        )
+
+    if dry_run:
+        print(
+            f"[tour-round] (dry-run) would score domain={domain} "
+            f"challenger={challenger_name} as_of={as_of}"
+        )
+        return RoundOutcome(
+            ticket_id=ticket_id,
+            challenger_name=challenger_name,
+            domain=domain,
+            ic=None,
+            n_observations=0,
+            skipped=False,
+            skip_reason=None,
+        )
+
+    try:
+        result = scorer(payload, as_of)
+    except Exception as exc:  # noqa: BLE001 — surface as skip
+        return RoundOutcome(
+            ticket_id=ticket_id,
+            challenger_name=challenger_name,
+            domain=domain,
+            ic=None,
+            n_observations=0,
+            skipped=True,
+            skip_reason=f"scorer_failed:{exc}",
+        )
+
+    try:
+        tournament.record_round(result)
+    except Exception as exc:  # noqa: BLE001
+        return RoundOutcome(
+            ticket_id=ticket_id,
+            challenger_name=challenger_name,
+            domain=domain,
+            ic=result.ic,
+            n_observations=result.n_observations,
+            skipped=True,
+            skip_reason=f"record_failed:{exc}",
+        )
+
+    # Mark ticket completed with the outcome
+    try:
+        queue.complete(
+            ticket_id,
+            outcome={
+                "ic": result.ic,
+                "n_observations": result.n_observations,
+                "n_tickers": result.n_tickers,
+                "round_at": result.round_at,
+                "notes": result.notes,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 — soft-fail; round is recorded
+        logger.warning("complete() failed for ticket %d: %s", ticket_id, exc)
+
+    return RoundOutcome(
+        ticket_id=ticket_id,
+        challenger_name=challenger_name,
+        domain=domain,
+        ic=result.ic,
+        n_observations=result.n_observations,
+        skipped=False,
+        skip_reason=None,
+    )
+
+
+def run(
+    *,
+    domain: str,
+    tournament: Any,
+    scorer: Any,
+    queue: Any,
+    max_tickets: int,
+    as_of: str,
+    dry_run: bool,
+) -> list[RoundOutcome]:
+    """Drain TOURNAMENT_RUN tickets for ``domain``. Returns outcomes."""
+    outcomes: list[RoundOutcome] = []
+    for _ in range(max_tickets):
+        ticket = queue.claim_next(
+            kinds=["TOURNAMENT_RUN"],
+            worker_id=f"auto:tournament_round:{domain}",
+        )
+        if ticket is None:
+            break
+        # Defensive: a TOURNAMENT_RUN for another domain should be
+        # released so that domain's runner picks it up.
+        ticket_domain = str((ticket.payload or {}).get("domain") or "")
+        if ticket_domain and ticket_domain != domain:
+            try:
+                queue.fail(
+                    int(ticket.ticket_id),
+                    error_message=f"wrong_domain_runner:{domain}",
+                    retry=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("release on domain mismatch failed: %s", exc)
+            outcomes.append(
+                RoundOutcome(
+                    ticket_id=int(ticket.ticket_id),
+                    challenger_name=None,
+                    domain=ticket_domain,
+                    ic=None,
+                    n_observations=0,
+                    skipped=True,
+                    skip_reason=f"domain_mismatch:{ticket_domain}!={domain}",
+                )
+            )
+            continue
+
+        outcome = process_ticket(
+            ticket,
+            target_domain=domain,
+            tournament=tournament,
+            scorer=scorer,
+            queue=queue,
+            as_of=as_of,
+            dry_run=dry_run,
+        )
+        # If processing skipped (unknown challenger / scorer error / etc),
+        # release the ticket so a future run with corrected state can retry.
+        if outcome.skipped and not dry_run:
+            try:
+                queue.fail(
+                    outcome.ticket_id,
+                    error_message=outcome.skip_reason or "skipped",
+                    retry=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "release-with-retry failed for ticket %d: %s",
+                    outcome.ticket_id,
+                    exc,
+                )
+        outcomes.append(outcome)
+    return outcomes
+
+
+def maybe_auto_promote(tournament: Any, *, dry_run: bool) -> dict[str, Any]:
+    """Compute the leaderboard and run auto_promote_eligible. Returns a summary."""
+    leaderboard = tournament.compute_leaderboard()
+    if not leaderboard:
+        return {"n_entries": 0, "n_promoted": 0}
+    if dry_run:
+        return {
+            "n_entries": len(leaderboard),
+            "n_promoted": 0,
+            "dry_run": True,
+            "top_entry": leaderboard[0].challenger_name if leaderboard else None,
+        }
+    try:
+        from sibyl.models.registry import ModelRegistry
+
+        registry = ModelRegistry()
+    except Exception as exc:  # noqa: BLE001 — best-effort
+        logger.warning("ModelRegistry unavailable, skipping auto_promote: %s", exc)
+        return {"n_entries": len(leaderboard), "n_promoted": 0, "registry_error": str(exc)}
+
+    decisions = tournament.auto_promote_eligible(leaderboard, registry)
+    n_promoted = sum(1 for d in decisions if d.promoted)
+    return {
+        "n_entries": len(leaderboard),
+        "n_promoted": n_promoted,
+        "promoted": [d.challenger_name for d in decisions if d.promoted],
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--domain",
+        required=True,
+        help="Domain to drain TOURNAMENT_RUN tickets for (e.g. crypto, equities).",
+    )
+    parser.add_argument(
+        "--max-tickets",
+        type=int,
+        default=DEFAULT_MAX_TICKETS,
+        help=f"Cap tickets processed per run (default: {DEFAULT_MAX_TICKETS}).",
+    )
+    parser.add_argument(
+        "--as-of",
+        default=None,
+        help="ISO-8601 UTC timestamp for the round (default: now).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print plan without claiming tickets, scoring, or promoting.",
+    )
+    parser.add_argument(
+        "--skip-promote",
+        action="store_true",
+        help="Score rounds but do not run auto_promote_eligible afterward.",
+    )
+    args = parser.parse_args()
+
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+    from sibyl.research.queue import ResearchQueue
+    from sibyl.research.tournament_registry import (
+        get_scorer_or_none,
+        get_tournament_or_none,
+        is_supported,
+    )
+
+    if not is_supported(args.domain):
+        print(
+            f"[tour-round] domain {args.domain!r} not supported "
+            f"(no Tournament + scorer registered)",
+            file=sys.stderr,
+        )
+        return 1
+
+    tournament = get_tournament_or_none(args.domain)
+    scorer = get_scorer_or_none(args.domain)
+    if tournament is None or scorer is None:
+        print(
+            f"[tour-round] registry lookup failed for {args.domain!r}",
+            file=sys.stderr,
+        )
+        return 1
+
+    queue = ResearchQueue()
+    as_of = args.as_of or _now_iso()
+
+    outcomes = run(
+        domain=args.domain,
+        tournament=tournament,
+        scorer=scorer,
+        queue=queue,
+        max_tickets=args.max_tickets,
+        as_of=as_of,
+        dry_run=args.dry_run,
+    )
+
+    n_scored = sum(1 for o in outcomes if not o.skipped and o.ic is not None)
+    n_skipped = sum(1 for o in outcomes if o.skipped)
+    skip_reasons: dict[str, int] = {}
+    for o in outcomes:
+        if o.skipped and o.skip_reason:
+            key = o.skip_reason.split(":", 1)[0]
+            skip_reasons[key] = skip_reasons.get(key, 0) + 1
+
+    for o in outcomes:
+        if o.skipped:
+            print(f"[tour-round] SKIP ticket={o.ticket_id} reason={o.skip_reason}")
+        elif o.ic is None:
+            print(
+                f"[tour-round] (dry-run) ticket={o.ticket_id} challenger={o.challenger_name}"
+                if args.dry_run
+                else f"[tour-round] DEGEN ticket={o.ticket_id} "
+                f"challenger={o.challenger_name} (no IC)"
+            )
+        else:
+            print(
+                f"[tour-round] OK ticket={o.ticket_id} "
+                f"challenger={o.challenger_name} ic={o.ic:+.4f} "
+                f"n={o.n_observations}"
+            )
+
+    promote_summary: dict[str, Any] = {"n_entries": 0, "n_promoted": 0}
+    if not args.skip_promote:
+        promote_summary = maybe_auto_promote(tournament, dry_run=args.dry_run)
+        if promote_summary["n_promoted"]:
+            for name in promote_summary.get("promoted", []):
+                print(f"[tour-round] PROMOTED challenger={name}")
+
+    # Final JSON line for cron / log aggregation
+    print(
+        json.dumps(
+            {
+                "domain": args.domain,
+                "as_of": as_of,
+                "n_processed": len(outcomes),
+                "n_scored": n_scored,
+                "n_skipped": n_skipped,
+                "skip_reasons": skip_reasons,
+                "promote": promote_summary,
+                "dry_run": args.dry_run,
+            }
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

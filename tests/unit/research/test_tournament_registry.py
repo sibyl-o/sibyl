@@ -94,3 +94,67 @@ class TestSetTournament:
         # New default-constructed instance after reset
         fresh = get_tournament("equities")
         assert fresh is not custom
+
+
+class TestGetScorer:
+    def test_returns_callable_for_equities(self):
+        from sibyl.research.tournament_registry import get_scorer
+
+        scorer = get_scorer("equities")
+        assert callable(scorer)
+
+    def test_returns_callable_for_crypto(self):
+        from sibyl.research.tournament_registry import get_scorer
+
+        scorer = get_scorer("crypto")
+        assert callable(scorer)
+
+    def test_unknown_domain_raises(self):
+        from sibyl.research.tournament_registry import get_scorer
+
+        with pytest.raises(KeyError):
+            get_scorer("nfl")
+
+    def test_get_scorer_or_none_soft(self):
+        from sibyl.research.tournament_registry import get_scorer_or_none
+
+        assert get_scorer_or_none("crypto") is not None
+        assert get_scorer_or_none("nfl") is None
+
+
+class TestSetScorer:
+    def test_inject_fake_scorer(self):
+        from sibyl.research.tournament_registry import (
+            get_scorer,
+            set_scorer,
+        )
+
+        called: list = []
+
+        def fake(payload, as_of):
+            called.append((payload, as_of))
+            return None
+
+        set_scorer("crypto", fake)  # type: ignore[arg-type]
+        scorer = get_scorer("crypto")
+        scorer({"x": 1}, "2026-04-30T00:00:00+00:00")
+        assert called == [({"x": 1}, "2026-04-30T00:00:00+00:00")]
+
+    def test_reset_restores_default_scorer(self):
+        from sibyl.research.tournament_registry import (
+            get_scorer,
+            set_scorer,
+        )
+
+        original = get_scorer("crypto")
+
+        def fake(payload, as_of):
+            return None
+
+        set_scorer("crypto", fake)  # type: ignore[arg-type]
+        assert get_scorer("crypto") is fake
+        reset_registry()
+        # After reset, the default scorer is restored
+        restored = get_scorer("crypto")
+        assert restored is not fake
+        assert restored is original
