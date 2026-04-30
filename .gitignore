@@ -20,6 +20,7 @@ catboost_info/
 logs/
 .flagged
 mlruns/
+reports/audit/
 
 # Paper trading state (regenerated at runtime)
 data/paper_state*.json
