@@ -72,6 +72,7 @@ PAGES = {
     "chatops": "chatops.html",
     "architect": "architect.html",
     "festina": "festina.html",
+    "alpha-health": "alpha-health.html",
     "settings": "settings.html",
 }
 
@@ -1446,6 +1447,64 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.warning("halts/active read failed: %s", exc)
             halts = []
         return {"halts": halts, "count": len(halts)}
+
+    # -- Alpha discovery observability (Wedge 2 of 2026-04-30 push) ---------
+
+    @router.get("/api/portal/domain-health")
+    async def api_portal_domain_health(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Per-domain stagnation scorecard.
+
+        For each plugin domain (equities/crypto/nfl/mlb/nhl/weather/economics)
+        returns a composite stagnation score in [0,1] plus its components
+        (model age, promotion drought, anomaly density). Used by the
+        Bloomberg-density dashboard to flag domains that have stopped
+        producing new alpha.
+
+        Degrades to ``{domains: [], error: "..."}`` rather than 500 — same
+        soft-fail contract as other observability endpoints.
+        """
+        try:
+            from sibyl.monitoring.stagnation_scorecard import StagnationScorecard
+
+            scorer = StagnationScorecard()
+            reports = [scorer.to_dict(r) for r in scorer.score_all()]
+            return {"domains": reports, "count": len(reports)}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("domain-health read failed: %s", exc)
+            return {"domains": [], "count": 0, "error": str(exc)}
+
+    @router.get("/api/portal/alpha-funnel")
+    async def api_portal_alpha_funnel(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Alpha-discovery funnel rollup.
+
+        Stage counts (7d window) for the candidate→production pipeline:
+        scout findings → hypothesis tickets → tournament runs →
+        auto-promotions → auto-deprecations, plus stage-to-stage
+        conversion ratios. Companion to ``/api/portal/domain-health``;
+        the scorecard tells you *who* is stagnating, the funnel tells
+        you *which stage* of the pipeline is the bottleneck.
+
+        Soft-fails to ``{stages: [], error: "..."}``.
+        """
+        try:
+            from sibyl.monitoring.alpha_funnel import AlphaFunnel
+
+            funnel = AlphaFunnel()
+            return funnel.to_dict(funnel.report())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("alpha-funnel read failed: %s", exc)
+            return {
+                "window_days": 7,
+                "stages": [],
+                "drop_offs": {},
+                "overall_conversion": None,
+                "total_promotions": 0,
+                "error": str(exc),
+            }
 
     # -- Hover-card popover data --------------------------------------------
 

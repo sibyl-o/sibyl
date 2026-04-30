@@ -90,6 +90,7 @@ class TestShellAndPages:
             "audit",
             "chatops",
             "architect",
+            "alpha-health",
             "settings",
         ],
     )
@@ -228,6 +229,46 @@ class TestPortalDataEndpoints:
             "CVaRGate",
             "DriftGate",
         ]
+
+    def test_domain_health_endpoint_returns_shape(self, client):
+        """Stagnation scorecard endpoint — soft-fails on missing PG;
+        always returns a shape, never 500."""
+        r = client.get("/api/portal/domain-health")
+        assert r.status_code == 200
+        data = r.json()
+        assert "domains" in data
+        assert "count" in data
+        assert isinstance(data["domains"], list)
+        assert data["count"] == len(data["domains"])
+        # Either populated (count==7 across 7 plugin domains) or empty
+        # (PG/lessons unavailable in test env, but the endpoint still 200s).
+        if data["domains"]:
+            for d in data["domains"]:
+                for k in (
+                    "domain",
+                    "stagnation_score",
+                    "severity",
+                    "components",
+                ):
+                    assert k in d
+                assert d["severity"] in ("red", "yellow", "green")
+                assert 0.0 <= d["stagnation_score"] <= 1.0
+
+    def test_alpha_funnel_endpoint_returns_shape(self, client):
+        """Alpha funnel endpoint — soft-fails the same way."""
+        r = client.get("/api/portal/alpha-funnel")
+        assert r.status_code == 200
+        data = r.json()
+        for k in (
+            "window_days",
+            "stages",
+            "drop_offs",
+            "overall_conversion",
+            "total_promotions",
+        ):
+            assert k in data
+        assert isinstance(data["stages"], list)
+        assert isinstance(data["drop_offs"], dict)
 
 
 # ─────────────────────────────────────────────────────────────────────

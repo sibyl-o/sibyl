@@ -1,0 +1,172 @@
+<div class="page-title">
+  Alpha Health · Stagnation <span id="alpha-stagnation-count" class="badge">…</span> ·
+  Funnel conversion <span id="alpha-conversion-pct" class="badge">…</span> ·
+  <span class="muted">7d window · 30s refresh</span>
+</div>
+
+<div class="grid cols-12">
+  <!-- Row 1: Per-domain stagnation heatmap -->
+  <div class="span-12">
+    <div class="widget" data-widget-id="alpha-stagnation">
+      <div class="widget-header">
+        <span class="title">Per-domain stagnation scorecard</span>
+        <span class="muted">red &gt;0.75 · yellow &gt;0.50 · green otherwise</span>
+      </div>
+      <div class="widget-body" id="alpha-stagnation-mount"></div>
+    </div>
+  </div>
+
+  <!-- Row 2: Funnel stages + drop-off ratios -->
+  <div class="span-7">
+    <div class="widget" data-widget-id="alpha-funnel-stages">
+      <div class="widget-header">
+        <span class="title">Discovery funnel · 7d</span>
+        <span class="muted">scout → hypothesis → tournament → promotion</span>
+      </div>
+      <div class="widget-body" id="alpha-funnel-stages-mount"></div>
+    </div>
+  </div>
+  <div class="span-5">
+    <div class="widget" data-widget-id="alpha-funnel-dropoffs">
+      <div class="widget-header">
+        <span class="title">Stage-to-stage conversion</span>
+      </div>
+      <div class="widget-body" id="alpha-funnel-dropoffs-mount"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.App;
+  const W = window.SibylWidgets || {};
+  const state = { pollTimer: null };
+
+  // ── Loaders ────────────────────────────────────────────────────────
+
+  async function loadStagnation() {
+    const root = document.getElementById("alpha-stagnation-mount");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/domain-health");
+      const rows = (data.domains || []).map(d => ({
+        domain: d.domain,
+        severity: d.severity,
+        score: d.stagnation_score,
+        model_id: d.model_id || "—",
+        model_age: d.model_age_days == null ? "—" : `${d.model_age_days}d`,
+        n_features: d.n_features == null ? "—" : d.n_features,
+        promotions_7d: d.n_auto_promotions_7d,
+        deprecations_7d: d.n_auto_deprecations_7d,
+        anomalies_7d: d.n_anomalies_7d,
+        contributors: (d.contributors || []).join(", ") || "—",
+        // For score-cell coloring
+        _severity_class: severityClass(d.severity),
+      }));
+      W.DenseTable.render(root, {
+        pageSize: 10,
+        search: false,
+        columns: [
+          { key: "domain", label: "Domain" },
+          { key: "severity", label: "Severity",
+            render: r => `<span class="${r._severity_class}">${App.escapeHtml(r.severity)}</span>` },
+          { key: "score", label: "Score", num: true,
+            render: r => r.score.toFixed(3) },
+          { key: "model_id", label: "Model" },
+          { key: "model_age", label: "Age" },
+          { key: "n_features", label: "Features", num: true },
+          { key: "promotions_7d", label: "Prom 7d", num: true },
+          { key: "deprecations_7d", label: "Dep 7d", num: true },
+          { key: "anomalies_7d", label: "Anom 7d", num: true },
+          { key: "contributors", label: "Why" },
+        ],
+        rows,
+      });
+      const redCount = rows.filter(r => r.severity === "red").length;
+      const yellowCount = rows.filter(r => r.severity === "yellow").length;
+      const counter = document.getElementById("alpha-stagnation-count");
+      if (counter) {
+        counter.textContent = `${redCount}R / ${yellowCount}Y`;
+        counter.className = "badge " + (redCount > 0 ? "bad" : (yellowCount > 0 ? "warn" : "good"));
+      }
+    } catch (err) {
+      root.innerHTML = `<div class="page-error">domain-health load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  async function loadFunnel() {
+    const stagesRoot = document.getElementById("alpha-funnel-stages-mount");
+    const dropOffsRoot = document.getElementById("alpha-funnel-dropoffs-mount");
+    if (!stagesRoot || !dropOffsRoot) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/alpha-funnel");
+      const stageRows = (data.stages || []).map(s => ({
+        stage: s.label,
+        name: s.name,
+        count: s.count,
+      }));
+      W.DenseTable.render(stagesRoot, {
+        pageSize: 10,
+        search: false,
+        columns: [
+          { key: "stage", label: "Stage" },
+          { key: "count", label: "Count (7d)", num: true },
+        ],
+        rows: stageRows,
+      });
+
+      const dropOffRows = Object.entries(data.drop_offs || {}).map(([k, v]) => ({
+        transition: k.replace(/_/g, " → "),
+        ratio: v == null ? "—" : (v * 100).toFixed(1) + "%",
+      }));
+      W.DenseTable.render(dropOffsRoot, {
+        pageSize: 10,
+        search: false,
+        columns: [
+          { key: "transition", label: "Transition" },
+          { key: "ratio", label: "Conversion", num: true },
+        ],
+        rows: dropOffRows,
+      });
+
+      const conv = data.overall_conversion;
+      const counter = document.getElementById("alpha-conversion-pct");
+      if (counter) {
+        counter.textContent = conv == null ? "—" : (conv * 100).toFixed(1) + "%";
+      }
+    } catch (err) {
+      stagesRoot.innerHTML = `<div class="page-error">alpha-funnel load failed: ${App.escapeHtml(err.message || String(err))}</div>`;
+    }
+  }
+
+  // ── Helpers ────────────────────────────────────────────────────────
+
+  function severityClass(s) {
+    if (s === "red") return "badge bad";
+    if (s === "yellow") return "badge warn";
+    return "badge good";
+  }
+
+  function startPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
+      if (!document.getElementById("alpha-stagnation-mount")) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        return;
+      }
+      loadStagnation();
+      loadFunnel();
+    }, 30000);
+  }
+
+  // ── Entry point ────────────────────────────────────────────────────
+
+  App.pages = App.pages || {};
+  App.pages["alpha-health"] = function () {
+    loadStagnation();
+    loadFunnel();
+    startPolling();
+  };
+})();
+</script>
