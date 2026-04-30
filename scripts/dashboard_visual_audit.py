@@ -240,6 +240,12 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
         # Tunnel-only Grafana iframe blocks aren't real failures.
         if tunnel and "/grafana/" in req.url and "sibyl.oldham.io" in req.url:
             return
+        # ERR_ABORTED fires when the page navigates away mid-fetch — common
+        # because the audit's cache-bust + App.navigate() flow reloads the
+        # SPA shell and immediately re-routes, aborting in-flight initial
+        # fetches. Audit-flow artifact, not a dashboard bug.
+        if (req.failure or "").endswith("net::ERR_ABORTED"):
+            return
         result.network_failures.append(
             {"url": req.url[:200], "status": 0, "method": req.method, "failure": req.failure}
         )
