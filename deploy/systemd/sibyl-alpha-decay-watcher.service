@@ -1,0 +1,27 @@
+[Unit]
+Description=Sibyl alpha-decay watcher — rolling IC degradation detector
+After=network-online.target sibyl-active-learner.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Reads data/validator_outcomes.jsonl, computes 30d-vs-60d Spearman IC
+# per domain, publishes alpha_decay anomaly events through the shared
+# AnomalyToTicketSubscriber when ic_delta < -0.05. First-week
+# deployment should pass --dry-run via Environment override below
+# (uncomment) so operators can audit verdicts before tickets queue.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/alpha_decay_watcher.py --domain all
+# Environment=ALPHA_DECAY_DRY_RUN=1
+TimeoutStartSec=600
+MemoryMax=512M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-alpha-decay-watcher
+
+[Install]
+WantedBy=default.target
