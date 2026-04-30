@@ -635,6 +635,157 @@ class CryptoTournament(Tournament):
         )
 
 
+# Stage 3d binary-domain tournaments. All five use the generic
+# Brier-skill scorer (score_round_for_binary_challenger with
+# domain=...) and inherit the same baseline_ic semantics: higher is
+# better, where ic = 1 - brier_score on settled contracts. Per-domain
+# baselines are conservative starts — refine after first 4 weekly
+# rounds of real data. Promotion deltas mirror crypto's 0.005 because
+# Brier-skill is a more stable estimator than Spearman IC.
+
+
+class NFLTournament(Tournament):
+    """NFL-specific tournament — Brier-skill on settled prediction-market contracts.
+
+    Baseline 0.62 derives from nfl_v3's published 61.8% accuracy
+    (CLAUDE.md). Game outcomes are noisy enough that the floor for
+    "better than prod" is small; Brier-skill > 0.625 means a
+    consistent (1.5%-pt) improvement over v3.
+    """
+
+    def __init__(
+        self,
+        *,
+        state_path: Path | str | None = None,
+        baseline_ic: float = 0.62,
+        promotion_ic_delta: float = 0.005,
+        promotion_streak_required: int = 4,
+        max_active: int = MAX_ACTIVE_CHALLENGERS,
+    ) -> None:
+        super().__init__(
+            domain="nfl",
+            state_path=state_path,
+            baseline_ic=baseline_ic,
+            promotion_ic_delta=promotion_ic_delta,
+            promotion_streak_required=promotion_streak_required,
+            max_active=max_active,
+        )
+
+
+class MLBTournament(Tournament):
+    """MLB-specific tournament — Brier-skill on settled prediction-market contracts.
+
+    Baseline 0.55 is conservative; mlb_v1 has no published accuracy
+    in CLAUDE.md and baseball is closer to a coin flip per game than
+    NFL. Refine after first weekly rounds of validator-outcomes data.
+    """
+
+    def __init__(
+        self,
+        *,
+        state_path: Path | str | None = None,
+        baseline_ic: float = 0.55,
+        promotion_ic_delta: float = 0.005,
+        promotion_streak_required: int = 4,
+        max_active: int = MAX_ACTIVE_CHALLENGERS,
+    ) -> None:
+        super().__init__(
+            domain="mlb",
+            state_path=state_path,
+            baseline_ic=baseline_ic,
+            promotion_ic_delta=promotion_ic_delta,
+            promotion_streak_required=promotion_streak_required,
+            max_active=max_active,
+        )
+
+
+class NHLTournament(Tournament):
+    """NHL-specific tournament — Brier-skill on settled prediction-market contracts.
+
+    Baseline 0.55 mirrors MLB: nhl_v1 has no published accuracy in
+    CLAUDE.md, and per-game variance is high. NHL futures are
+    handled separately via ``NHLFuturesModel`` (Cup/conference/
+    division), not here.
+    """
+
+    def __init__(
+        self,
+        *,
+        state_path: Path | str | None = None,
+        baseline_ic: float = 0.55,
+        promotion_ic_delta: float = 0.005,
+        promotion_streak_required: int = 4,
+        max_active: int = MAX_ACTIVE_CHALLENGERS,
+    ) -> None:
+        super().__init__(
+            domain="nhl",
+            state_path=state_path,
+            baseline_ic=baseline_ic,
+            promotion_ic_delta=promotion_ic_delta,
+            promotion_streak_required=promotion_streak_required,
+            max_active=max_active,
+        )
+
+
+class WeatherTournament(Tournament):
+    """Weather-specific tournament — Brier-skill on settled weather contracts.
+
+    Baseline 0.80 is the highest of any binary domain because
+    weather_v2 (bias-corrected GFS) calibrates well — short-horizon
+    temperature/precip forecasts beat coin flips by a wide margin.
+    Tighter promotion delta (0.003) because we expect challengers to
+    propose marginal calibration improvements rather than structural
+    leaps.
+    """
+
+    def __init__(
+        self,
+        *,
+        state_path: Path | str | None = None,
+        baseline_ic: float = 0.80,
+        promotion_ic_delta: float = 0.003,
+        promotion_streak_required: int = 4,
+        max_active: int = MAX_ACTIVE_CHALLENGERS,
+    ) -> None:
+        super().__init__(
+            domain="weather",
+            state_path=state_path,
+            baseline_ic=baseline_ic,
+            promotion_ic_delta=promotion_ic_delta,
+            promotion_streak_required=promotion_streak_required,
+            max_active=max_active,
+        )
+
+
+class EconomicsTournament(Tournament):
+    """Economics-specific tournament — Brier-skill on FOMC/CPI/etc. contracts.
+
+    Baseline 0.65 is conservative. Economics contracts are a mix of
+    distributional (CDF-bracket pricing) and event-binary (FOMC
+    decision); when reduced to YES/NO via ``actual_outcome_yes``, the
+    economics_v3 Bayesian model is more accurate than NFL/MLB but
+    less than weather. Refine after FOMC/CPI cycles run through.
+    """
+
+    def __init__(
+        self,
+        *,
+        state_path: Path | str | None = None,
+        baseline_ic: float = 0.65,
+        promotion_ic_delta: float = 0.005,
+        promotion_streak_required: int = 4,
+        max_active: int = MAX_ACTIVE_CHALLENGERS,
+    ) -> None:
+        super().__init__(
+            domain="economics",
+            state_path=state_path,
+            baseline_ic=baseline_ic,
+            promotion_ic_delta=promotion_ic_delta,
+            promotion_streak_required=promotion_streak_required,
+            max_active=max_active,
+        )
+
+
 # ---------------------------------------------------------------------
 # Walk-forward IC scorer (real backtest integration)
 # ---------------------------------------------------------------------
@@ -740,10 +891,11 @@ def score_round_for_challenger(
 # ---------------------------------------------------------------------
 
 
-def score_round_for_crypto_challenger(
+def score_round_for_binary_challenger(
     *,
     challenger_name: str,
     as_of: str,
+    domain: str = "crypto",
     window_days: int = 30,
     outcomes_path: str = "data/validator_outcomes.jsonl",
     cohort_label: str = "",
@@ -810,7 +962,7 @@ def score_round_for_crypto_challenger(
                 row = _json.loads(line)
             except _json.JSONDecodeError:
                 continue
-            if (row.get("domain") or "") != "crypto":
+            if (row.get("domain") or "") != domain:
                 continue
             settled_at = row.get("settled_at") or ""
             try:
@@ -838,9 +990,10 @@ def score_round_for_crypto_challenger(
     else:
         brier = sse / n
         ic = 1.0 - brier
-        notes = f"window={window_days}d brier={brier:.4f}"
+        notes = f"domain={domain} window={window_days}d brier={brier:.4f}"
     logger.info(
-        "crypto tournament round: challenger=%s as_of=%s n_obs=%d ic=%s",
+        "%s tournament round: challenger=%s as_of=%s n_obs=%d ic=%s",
+        domain,
         challenger_name,
         as_of,
         n,
@@ -854,4 +1007,29 @@ def score_round_for_crypto_challenger(
         n_tickers=len(contract_ids),
         cohort_label=cohort_label,
         notes=notes,
+    )
+
+
+def score_round_for_crypto_challenger(
+    *,
+    challenger_name: str,
+    as_of: str,
+    window_days: int = 30,
+    outcomes_path: str = "data/validator_outcomes.jsonl",
+    cohort_label: str = "",
+) -> RoundResult:
+    """Backward-compat alias for :func:`score_round_for_binary_challenger`.
+
+    Stage 3b shipped this name; Stage 3d generalized the body. Existing
+    tests + the registry's crypto scorer-adapter still reference the
+    old name, so this thin wrapper preserves both call sites without
+    requiring a rename across the codebase.
+    """
+    return score_round_for_binary_challenger(
+        challenger_name=challenger_name,
+        as_of=as_of,
+        domain="crypto",
+        window_days=window_days,
+        outcomes_path=outcomes_path,
+        cohort_label=cohort_label,
     )

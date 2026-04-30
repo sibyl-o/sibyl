@@ -6,9 +6,10 @@ Centralizes per-domain Tournament configuration so the materializer
 (``scripts/tournament_rank.py``) don't have to know which domains
 exist and how to construct each one.
 
-Stage 3b registers ``equities`` and ``crypto``. Stage 3c+ adds the
-remaining sports / weather / economics domains as their per-domain
-scorers ship.
+Stage 3b registered equities + crypto. Stage 3d adds NFL, MLB, NHL,
+weather, and economics — all binary-outcome domains share the same
+generic Brier-skill scorer (``score_round_for_binary_challenger``)
+parameterized by the validator_outcomes.jsonl ``domain`` filter.
 
 Two lookups: :func:`get_tournament` (instance) and :func:`get_scorer`
 (callable that consumes a TOURNAMENT_RUN payload + as_of timestamp and
@@ -16,7 +17,8 @@ returns a ``RoundResult``).
 
 Lazy-init: instances are created the first time ``get_tournament``
 is called for a given domain. Tests can swap behavior with
-:func:`set_tournament` (override) or :func:`reset_registry`.
+:func:`set_tournament` / :func:`set_scorer` and reset via
+:func:`reset_registry`.
 """
 
 from __future__ import annotations
@@ -27,23 +29,34 @@ from typing import Any
 
 from sibyl.research.tournament import (
     CryptoTournament,
+    EconomicsTournament,
     EquityTournament,
+    MLBTournament,
+    NFLTournament,
+    NHLTournament,
     RoundResult,
     Tournament,
+    WeatherTournament,
+    score_round_for_binary_challenger,
     score_round_for_challenger,
-    score_round_for_crypto_challenger,
 )
 
 logger = logging.getLogger(__name__)
 
 
-# Domains we know how to instantiate. Order matters only for the
-# documented "supported" output below; runtime behavior is set-based.
-SUPPORTED_DOMAINS: frozenset[str] = frozenset({"equities", "crypto"})
+# Domains we know how to instantiate. Stage 3d expanded to all 7.
+SUPPORTED_DOMAINS: frozenset[str] = frozenset(
+    {"equities", "crypto", "nfl", "mlb", "nhl", "weather", "economics"}
+)
 
 _FACTORIES: dict[str, type[Tournament]] = {
     "equities": EquityTournament,
     "crypto": CryptoTournament,
+    "nfl": NFLTournament,
+    "mlb": MLBTournament,
+    "nhl": NHLTournament,
+    "weather": WeatherTournament,
+    "economics": EconomicsTournament,
 }
 
 
@@ -69,25 +82,42 @@ def _equities_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
     )
 
 
-def _crypto_scorer(payload: dict[str, Any], as_of: str) -> RoundResult:
-    """Crypto adapter: validator-outcomes Brier-skill."""
-    challenger_name = str(payload.get("challenger_name") or "")
-    window_days = int(payload.get("window_days") or 30)
-    outcomes_path = str(payload.get("outcomes_path") or "data/validator_outcomes.jsonl")
-    return score_round_for_crypto_challenger(
-        challenger_name=challenger_name,
-        as_of=as_of,
-        window_days=window_days,
-        outcomes_path=outcomes_path,
-        cohort_label=str(payload.get("cohort_label") or ""),
-    )
+def _make_binary_scorer(domain: str) -> ScorerAdapter:
+    """Factory for the 6 binary-outcome domains. Returns a named adapter
+    that calls the generic Brier-skill scorer with a fixed domain filter.
+
+    Named (rather than lambda) so log lines surface the domain in
+    tracebacks and the registry's introspection is readable.
+    """
+
+    def _adapter(payload: dict[str, Any], as_of: str) -> RoundResult:
+        challenger_name = str(payload.get("challenger_name") or "")
+        window_days = int(payload.get("window_days") or 30)
+        outcomes_path = str(payload.get("outcomes_path") or "data/validator_outcomes.jsonl")
+        return score_round_for_binary_challenger(
+            challenger_name=challenger_name,
+            as_of=as_of,
+            domain=domain,
+            window_days=window_days,
+            outcomes_path=outcomes_path,
+            cohort_label=str(payload.get("cohort_label") or ""),
+        )
+
+    _adapter.__name__ = f"_{domain}_scorer"
+    _adapter.__doc__ = f"{domain.capitalize()} adapter: validator-outcomes Brier-skill."
+    return _adapter
 
 
 # Default scorers preserved separately so reset_registry() can restore
 # them after a test mutates the live mapping via set_scorer.
 _DEFAULT_SCORERS: dict[str, ScorerAdapter] = {
     "equities": _equities_scorer,
-    "crypto": _crypto_scorer,
+    "crypto": _make_binary_scorer("crypto"),
+    "nfl": _make_binary_scorer("nfl"),
+    "mlb": _make_binary_scorer("mlb"),
+    "nhl": _make_binary_scorer("nhl"),
+    "weather": _make_binary_scorer("weather"),
+    "economics": _make_binary_scorer("economics"),
 }
 
 _SCORERS: dict[str, ScorerAdapter] = dict(_DEFAULT_SCORERS)

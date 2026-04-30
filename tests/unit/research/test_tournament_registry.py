@@ -25,19 +25,22 @@ def _clear_registry():
     reset_registry()
 
 
+_ALL_DOMAINS = ["equities", "crypto", "nfl", "mlb", "nhl", "weather", "economics"]
+
+
 class TestSupported:
-    def test_equities_and_crypto_supported(self):
-        assert is_supported("equities") is True
-        assert is_supported("crypto") is True
+    @pytest.mark.parametrize("domain", _ALL_DOMAINS)
+    def test_all_domains_supported(self, domain):
+        assert is_supported(domain) is True
 
     def test_unknown_domain_not_supported(self):
-        assert is_supported("nfl") is False
+        assert is_supported("politics") is False
         assert is_supported("") is False
 
     def test_supported_domains_returns_frozenset(self):
         s = supported_domains()
         assert isinstance(s, frozenset)
-        assert {"equities", "crypto"} <= s
+        assert set(_ALL_DOMAINS) <= s
 
     def test_module_level_constant_matches_function(self):
         assert SUPPORTED_DOMAINS == supported_domains()
@@ -55,6 +58,21 @@ class TestGetTournament:
         assert isinstance(t, CryptoTournament)
         assert t.domain == "crypto"
 
+    @pytest.mark.parametrize(
+        "domain,expected_cls_name",
+        [
+            ("nfl", "NFLTournament"),
+            ("mlb", "MLBTournament"),
+            ("nhl", "NHLTournament"),
+            ("weather", "WeatherTournament"),
+            ("economics", "EconomicsTournament"),
+        ],
+    )
+    def test_stage_3d_domain_returns_correct_subclass(self, domain, expected_cls_name):
+        t = get_tournament(domain)
+        assert type(t).__name__ == expected_cls_name
+        assert t.domain == domain
+
     def test_caches_singleton_per_domain(self):
         a = get_tournament("equities")
         b = get_tournament("equities")
@@ -67,15 +85,16 @@ class TestGetTournament:
 
     def test_unknown_domain_raises(self):
         with pytest.raises(KeyError):
-            get_tournament("nfl")
+            get_tournament("politics")
 
 
 class TestGetTournamentOrNone:
-    def test_known_domain_returns_instance(self):
-        assert get_tournament_or_none("equities") is not None
+    @pytest.mark.parametrize("domain", _ALL_DOMAINS)
+    def test_supported_domain_returns_instance(self, domain):
+        assert get_tournament_or_none(domain) is not None
 
     def test_unknown_domain_returns_none(self):
-        assert get_tournament_or_none("nfl") is None
+        assert get_tournament_or_none("politics") is None
         assert get_tournament_or_none("") is None
 
 
@@ -97,29 +116,84 @@ class TestSetTournament:
 
 
 class TestGetScorer:
-    def test_returns_callable_for_equities(self):
+    @pytest.mark.parametrize("domain", _ALL_DOMAINS)
+    def test_returns_callable_for_each_supported_domain(self, domain):
         from sibyl.research.tournament_registry import get_scorer
 
-        scorer = get_scorer("equities")
-        assert callable(scorer)
-
-    def test_returns_callable_for_crypto(self):
-        from sibyl.research.tournament_registry import get_scorer
-
-        scorer = get_scorer("crypto")
+        scorer = get_scorer(domain)
         assert callable(scorer)
 
     def test_unknown_domain_raises(self):
         from sibyl.research.tournament_registry import get_scorer
 
         with pytest.raises(KeyError):
-            get_scorer("nfl")
+            get_scorer("politics")
 
-    def test_get_scorer_or_none_soft(self):
+    @pytest.mark.parametrize("domain", _ALL_DOMAINS)
+    def test_get_scorer_or_none_soft_supported(self, domain):
         from sibyl.research.tournament_registry import get_scorer_or_none
 
-        assert get_scorer_or_none("crypto") is not None
-        assert get_scorer_or_none("nfl") is None
+        assert get_scorer_or_none(domain) is not None
+
+    def test_get_scorer_or_none_unknown(self):
+        from sibyl.research.tournament_registry import get_scorer_or_none
+
+        assert get_scorer_or_none("politics") is None
+
+    @pytest.mark.parametrize(
+        "domain",
+        ["crypto", "nfl", "mlb", "nhl", "weather", "economics"],
+    )
+    def test_binary_scorer_filters_by_domain(self, domain, tmp_path):
+        """Each binary-domain scorer adapter must filter
+        validator_outcomes.jsonl by the right ``domain`` string. Verify by
+        feeding mixed-domain rows and checking only the target domain
+        contributes to n_observations."""
+        import json
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.research.tournament_registry import get_scorer
+
+        now = datetime(2026, 4, 30, tzinfo=UTC)
+        outcomes_path = tmp_path / "validator_outcomes.jsonl"
+        # 10 rows in target domain, 20 in other domains
+        rows = []
+        other_domains = [d for d in _ALL_DOMAINS if d != domain and d != "equities"]
+        for i in range(10):
+            rows.append(
+                {
+                    "settled_at": (now - timedelta(days=i)).isoformat(),
+                    "contract_id": f"target-{i}",
+                    "domain": domain,
+                    "signal_predicted_prob": 0.6,
+                    "actual_outcome_yes": True,
+                }
+            )
+        for od in other_domains[:2]:
+            for i in range(10):
+                rows.append(
+                    {
+                        "settled_at": (now - timedelta(days=i)).isoformat(),
+                        "contract_id": f"{od}-{i}",
+                        "domain": od,
+                        "signal_predicted_prob": 0.6,
+                        "actual_outcome_yes": True,
+                    }
+                )
+        with outcomes_path.open("w") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, default=str) + "\n")
+
+        scorer = get_scorer(domain)
+        result = scorer(
+            {
+                "challenger_name": "test",
+                "outcomes_path": str(outcomes_path),
+                "window_days": 30,
+            },
+            now.isoformat(),
+        )
+        assert result.n_observations == 10  # only target domain rows count
 
 
 class TestSetScorer:

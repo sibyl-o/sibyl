@@ -97,13 +97,19 @@ def slugify_challenger_name(title: str, *, ticket_id: int) -> str:
 
 
 # Per-domain parent_model_id defaults. ChallengerSpec hard-defaults to
-# "equities_v7" for backward compat; for crypto we override to v16b
-# (production per the model registry as of stage 3b). Stage 3c will
-# look these up dynamically from the model registry via
-# ModelRegistry.get_production(domain).
+# "equities_v7" for backward compat; per-domain overrides come from the
+# CLAUDE.md "Trained models" section. Stage 3c+ will look these up
+# dynamically from the model registry via
+# ModelRegistry.get_production(domain) — until then this static map
+# matches what the registry already holds.
 _DEFAULT_PARENT_MODEL_BY_DOMAIN: dict[str, str] = {
     "equities": "equities_v7",
     "crypto": "crypto_v16b",
+    "nfl": "nfl_v3",
+    "mlb": "mlb_v1",
+    "nhl": "nhl_v1",
+    "weather": "weather_v2",
+    "economics": "economics_v3",
 }
 
 

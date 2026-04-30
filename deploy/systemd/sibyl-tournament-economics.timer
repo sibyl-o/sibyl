@@ -1,0 +1,16 @@
+[Unit]
+Description=Sibyl economics tournament round runner — daily 05:25 UTC
+
+[Timer]
+# Daily at 05:25 UTC — Stage 3d. Drains TOURNAMENT_RUN tickets for
+# the economics domain, scores via Brier-skill on
+# validator_outcomes.jsonl. Distributional (CDF-bracket) contracts
+# are reduced to YES/NO via the actual_outcome_yes ledger column.
+OnCalendar=*-*-* 05:25:00 UTC
+Timezone=UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-tournament-economics.service
+
+[Install]
+WantedBy=timers.target

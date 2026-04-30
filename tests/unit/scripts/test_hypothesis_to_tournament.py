@@ -242,6 +242,34 @@ class TestMaterializeOne:
         assert kind == "TOURNAMENT_RUN"
         assert payload["domain"] == "crypto"
 
+    @pytest.mark.parametrize(
+        "domain,expected_parent_model",
+        [
+            ("equities", "equities_v7"),
+            ("crypto", "crypto_v16b"),
+            ("nfl", "nfl_v3"),
+            ("mlb", "mlb_v1"),
+            ("nhl", "nhl_v1"),
+            ("weather", "weather_v2"),
+            ("economics", "economics_v3"),
+        ],
+    )
+    def test_per_domain_parent_model_default(self, domain, expected_parent_model):
+        """Stage 3d: every supported domain maps to its production
+        model_id from the materializer's _DEFAULT_PARENT_MODEL_BY_DOMAIN."""
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _ticket(ticket_id=10, title="x", domain=domain),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.skipped is False, f"unexpected skip: {outcome.skip_reason}"
+        spec = t.registered[0]
+        assert spec.parent_model_id == expected_parent_model
+
     def test_registry_dispatch_when_no_explicit_tournament(self, monkeypatch):
         """When tournament=None, materialize_one must look up via the
         registry. We inject a fake instance via set_tournament so the
@@ -269,12 +297,12 @@ class TestMaterializeOne:
             reset_registry()
 
     def test_unsupported_domain_skips(self):
-        # Stage 3b supports {equities, crypto}; "nfl" is the next-most
-        # likely Stage 3c addition and stays unsupported here.
+        # Stage 3d supports all 7 production domains; "politics" is a
+        # plausible future addition and stays unsupported here.
         t = _fake_tournament()
         q = _fake_queue()
         outcome = mod.materialize_one(
-            _ticket(domain="nfl"),
+            _ticket(domain="politics"),
             tournament=t,
             queue=q,
             rounds=8,
