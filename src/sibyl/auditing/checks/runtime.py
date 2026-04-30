@@ -366,13 +366,20 @@ def check_pg_listen_notify() -> Finding:
             actual=str(exc)[:200],
         )
 
+    # ``pg_stat_activity.query`` only shows the LAST command a backend
+    # ran, so a connection that issued ``LISTEN A; LISTEN B`` only
+    # surfaces one channel name in the snapshot — even though it's
+    # subscribed to both. Counting DISTINCT backends with state='idle'
+    # AND query LIKE 'LISTEN%' is the more reliable signal: each
+    # listener (ChatActionsListener + PgEventBus) holds its own
+    # connection, so we expect >= 2.
     try:
         with get_db().get_connection() as c, c.cursor() as cur:
             cur.execute(
-                "SELECT pid, query FROM pg_stat_activity "
+                "SELECT count(DISTINCT pid) FROM pg_stat_activity "
                 "WHERE state = 'idle' AND query LIKE 'LISTEN%'"
             )
-            listeners = cur.fetchall()
+            n_listeners = cur.fetchone()[0]
     except Exception as exc:
         return Finding(
             surface="pg/listen_notify",
@@ -383,33 +390,20 @@ def check_pg_listen_notify() -> Finding:
             actual=str(exc)[:200],
         )
 
-    # Real channel names per source-of-truth:
-    #   - "chat_actions" — ChatActionsListener (notify_listener.py)
-    #   - "sibyl_settlement" + "sibyl_cross_domain" — PgEventBus listener
-    # The audit pre-fix expected "sibyl_events" which never existed as
-    # a channel name; the actual NOTIFY-on-INSERT trigger may write to
-    # a column-named channel but the listener subscribes to the two above.
-    expected_channels = ["chat_actions", "sibyl_settlement", "sibyl_cross_domain"]
-    found: list[str] = []
-    for _, query in listeners:
-        for ch in expected_channels:
-            if ch in (query or ""):
-                found.append(ch)
-
-    missing = [c for c in expected_channels if c not in found]
-    if missing:
+    expected_min = 2  # ChatActionsListener + PgEventBus listener
+    if n_listeners < expected_min:
         return Finding(
             surface="pg/listen_notify",
             check_id="chat_actions_channel_listening",
             severity="warn",
             ok=False,
-            summary=f"{len(missing)} expected LISTEN channel(s) absent",
-            expected=f"backends listening on: {expected_channels}",
-            actual=f"found: {sorted(set(found))}",
-            detail={"missing_channels": missing},
+            summary=f"only {n_listeners} LISTEN backend(s); expected ≥ {expected_min}",
+            expected=f">= {expected_min} backends with idle LISTEN state",
+            actual=f"{n_listeners} backends",
             remediation=(
-                "restart sibyl-dashboard.service (the listener thread runs in "
-                "the dashboard process) and check ChatActionsListener / PgEventBus init"
+                "restart sibyl-dashboard.service (both listener threads run "
+                "in the dashboard process); verify ChatActionsListener AND "
+                "PgEventBus startup hooks fire without exception in the journal"
             ),
         )
 
@@ -418,7 +412,8 @@ def check_pg_listen_notify() -> Finding:
         check_id="chat_actions_channel_listening",
         severity="info",
         ok=True,
-        summary=f"all {len(expected_channels)} expected LISTEN channels active",
+        summary=f"{n_listeners} LISTEN backends active (≥ {expected_min})",
+        detail={"n_backends": n_listeners},
     )
 
 
