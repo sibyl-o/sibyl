@@ -2,6 +2,26 @@
 
 <div class="stat-strip" id="risk-strip"></div>
 
+<!-- Stress scenarios + domain exposure (data ALREADY in /api/risk-report,
+     was just never surfaced — risk.html stat-strip used wrong field
+     names, picked off only 4 scalars, ignored scenarios/exposure). -->
+<div class="grid cols-12" style="margin-top: 8px">
+  <div class="span-7 widget" data-widget-id="risk-scenarios">
+    <div class="widget-header">
+      <span class="title">Stress scenarios</span>
+      <span class="muted" id="risk-scenarios-summary"></span>
+    </div>
+    <div class="widget-body" id="risk-scenarios-mount"></div>
+  </div>
+  <div class="span-5 widget" data-widget-id="risk-domain-exposure">
+    <div class="widget-header">
+      <span class="title">Domain exposure</span>
+      <span class="muted" id="risk-exposure-summary"></span>
+    </div>
+    <div class="widget-body" id="risk-exposure-mount"></div>
+  </div>
+</div>
+
 <div class="page-section">Risk dashboards</div>
 <div class="grid cols-12">
   <div class="span-6" id="emb-risk-equity"></div>
@@ -21,36 +41,115 @@
   const W = window.SibylWidgets;
 
   App.pages.risk = async function (root) {
-    bootStrip();
+    // Single fetch — /api/risk-report already returns scenarios, domain
+    // exposure, VaR, worst-scenario, position count, concentration.
+    let report = null;
+    try { report = await App.fetchJSON("/api/risk-report"); } catch (err) {
+      console.warn("risk-report:", err);
+    }
+    bootStrip(report);
+    bootScenarios(report);
+    bootDomainExposure(report);
     bootEmbeds();
   };
 
-  async function bootStrip() {
-    try {
-      const r = await App.fetchJSON("/api/risk-report");
-      const strip = document.getElementById("risk-strip");
-      const card = (k, title, cls) => `<div data-stat="${k}"></div>`;
-      strip.innerHTML = card("var") + card("es") + card("conc") + card("dd");
-      W.StatCard.render(strip.querySelector("[data-stat=var]"), {
-        title: "VaR-95",
-        value: App.fmtUSD(((r.var_95_cents) || 0) / 100),
-      });
-      W.StatCard.render(strip.querySelector("[data-stat=es]"), {
-        title: "ES-95",
-        value: App.fmtUSD(((r.es_95_cents) || 0) / 100),
-      });
-      W.StatCard.render(strip.querySelector("[data-stat=conc]"), {
-        title: "Concentration HHI",
-        value: (r.hhi != null ? r.hhi.toFixed(3) : "—"),
-      });
-      W.StatCard.render(strip.querySelector("[data-stat=dd]"), {
-        title: "Worst stress",
-        value: App.fmtUSD(((r.stress_worst_cents) || 0) / 100),
-        valueClass: "neg",
-      });
-    } catch (err) {
-      console.warn("risk strip:", err);
+  function bootStrip(r) {
+    const strip = document.getElementById("risk-strip");
+    if (!r) {
+      strip.innerHTML = `<div class="page-error">risk-report unavailable</div>`;
+      return;
     }
+    // Field names corrected per /api/risk-report shape (audit 2026-04-30):
+    //   was es_95_cents → use var_99_cents (we don't compute ES separately)
+    //   was hhi → use concentration_pct (largest position as % of NAV;
+    //     HHI is a different metric, not currently computed)
+    //   was stress_worst_cents → use max_stress_loss_cents
+    strip.innerHTML = ["var", "var99", "worst", "conc", "pos"].map(k =>
+      `<div data-stat="${k}"></div>`).join("");
+    const fmtCents = (c) => App.fmtUSD((c || 0) / 100);
+    W.StatCard.render(strip.querySelector("[data-stat=var]"), {
+      title: "VaR-95",
+      value: fmtCents(r.var_95_cents),
+      valueClass: (r.var_95_cents || 0) > 0 ? "neg" : "muted",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=var99]"), {
+      title: "VaR-99",
+      value: fmtCents(r.var_99_cents),
+      valueClass: (r.var_99_cents || 0) > 0 ? "neg" : "muted",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=worst]"), {
+      title: "Worst stress",
+      value: fmtCents(r.max_stress_loss_cents),
+      delta: r.worst_scenario || "—",
+      valueClass: "neg",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=conc]"), {
+      title: "Largest position",
+      value: (r.concentration_pct != null ? (r.concentration_pct * 100).toFixed(1) + "%" : "—"),
+      valueClass: (r.concentration_pct || 0) > 0.20 ? "warn" : "muted",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=pos]"), {
+      title: "Open positions",
+      value: r.position_count != null ? r.position_count : "—",
+    });
+  }
+
+  function bootScenarios(r) {
+    const mount = document.getElementById("risk-scenarios-mount");
+    const summary = document.getElementById("risk-scenarios-summary");
+    if (!r) { mount.innerHTML = ""; return; }
+    const scenarios = r.scenarios || [];
+    summary.textContent = `${scenarios.length} scenarios · NAV $${(r.portfolio_value_cents / 100).toFixed(0)}`;
+    if (scenarios.length === 0) {
+      mount.innerHTML = `<div class="muted" style="padding:8px">no stress scenarios available</div>`;
+      return;
+    }
+    // Sort worst-first so the operator sees the biggest losses up top.
+    const sorted = scenarios.slice().sort((a, b) => (b.loss_cents || 0) - (a.loss_cents || 0));
+    const maxLoss = sorted[0].loss_cents || 1;
+    mount.innerHTML = sorted.map(s => {
+      const loss = s.loss_cents || 0;
+      const pctNAV = (loss / r.portfolio_value_cents) * 100;
+      const barW = Math.min(100, (loss / maxLoss) * 100);
+      const ref = s.reference_date ? `<span class="muted" style="font-size:10px">${App.escapeHtml(s.reference_date)}</span>` : "";
+      return `
+        <div style="display:grid;grid-template-columns:160px 1fr 90px 50px;align-items:center;gap:8px;padding:4px 6px;font-size:12px">
+          <div><strong>${App.escapeHtml(s.name)}</strong> ${ref}</div>
+          <div style="background:rgba(208,72,72,0.10);height:14px;border-radius:2px;position:relative">
+            <div style="background:#d04848;height:100%;width:${barW.toFixed(1)}%;border-radius:2px"></div>
+          </div>
+          <div class="neg" style="text-align:right">−${App.fmtUSD(loss / 100)}</div>
+          <div class="muted" style="text-align:right">${pctNAV.toFixed(1)}%</div>
+        </div>`;
+    }).join("");
+  }
+
+  function bootDomainExposure(r) {
+    const mount = document.getElementById("risk-exposure-mount");
+    const summary = document.getElementById("risk-exposure-summary");
+    if (!r) { mount.innerHTML = ""; return; }
+    const exp = r.domain_exposure || {};
+    const entries = Object.entries(exp).sort((a, b) => b[1] - a[1]);
+    if (entries.length === 0) {
+      mount.innerHTML = `<div class="muted" style="padding:8px">no exposure data</div>`;
+      return;
+    }
+    const total = entries.reduce((s, [, v]) => s + (v || 0), 0);
+    summary.textContent = `${entries.length} domains · $${(total / 100).toFixed(0)} total`;
+    const max = entries[0][1] || 1;
+    mount.innerHTML = entries.map(([dom, cents]) => {
+      const pct = total > 0 ? (cents / total * 100) : 0;
+      const barW = Math.min(100, (cents / max) * 100);
+      return `
+        <div style="display:grid;grid-template-columns:90px 1fr 90px 50px;align-items:center;gap:8px;padding:4px 6px;font-size:12px">
+          <div><strong>${App.escapeHtml(dom)}</strong></div>
+          <div style="background:rgba(91,139,214,0.10);height:14px;border-radius:2px">
+            <div style="background:#5b8bd6;height:100%;width:${barW.toFixed(1)}%;border-radius:2px"></div>
+          </div>
+          <div style="text-align:right">${App.fmtUSD(cents / 100)}</div>
+          <div class="muted" style="text-align:right">${pct.toFixed(0)}%</div>
+        </div>`;
+    }).join("");
   }
 
   async function bootEmbeds() {
