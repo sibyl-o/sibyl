@@ -1438,7 +1438,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         from sibyl.monitoring.decision_support import list_active_halts
 
         try:
-            halts = [c.to_dict() for c in list_active_halts()]
+            # Paper states cover the "auto-halt without halt-file" case where
+            # the trader trips its kill switch but no .halted file was written.
+            paper_states = reader.read_paper_states()
+            halts = [c.to_dict() for c in list_active_halts(paper_states=paper_states)]
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
             logger.warning("halts/active read failed: %s", exc)
             halts = []

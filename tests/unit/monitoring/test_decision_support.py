@@ -170,6 +170,43 @@ class TestListActiveHalts:
         out = list_active_halts()
         assert [c.strategy for c in out] == ["paper_active"]
 
+    def test_paper_states_auto_halt_picked_up(self, halt_dir):
+        """Auto-halts trip kill_switch.triggered but write no halt file.
+
+        Mirrors the gmk 2026-04-30 production state where Economics /
+        Crypto / NHL all showed kill_switch_active=True via /api/risk
+        but data/kill_switches/ was empty.
+        """
+        paper_states = [
+            {"label": "Economics", "kill_switch_active": True, "state_age_s": 600},
+            {"label": "Crypto", "kill_switch_active": True, "state_age_s": 300},
+            {"label": "Weather", "kill_switch_active": False},
+        ]
+        out = list_active_halts(paper_states=paper_states)
+        labels = sorted(c.strategy for c in out)
+        assert labels == ["Crypto", "Economics"]
+        for c in out:
+            assert c.halt_type == "auto"
+            assert c.layer == "KillSwitch"
+            assert c.reason == "auto_halt"
+            assert any("audit trail" in step.lower() for step in c.recovery_checklist)
+
+    def test_halt_file_takes_precedence_over_paper_state(self, halt_dir):
+        """If a strategy has both a halt file (with reason) and an
+        active paper state, the halt-file reason wins so the operator
+        sees the real cause rather than the generic 'auto_halt'."""
+        _write_halt(halt_dir, "Crypto", "drawdown", age_seconds=120)
+        paper_states = [
+            {"label": "Crypto", "kill_switch_active": True, "state_age_s": 300},
+            {"label": "NHL", "kill_switch_active": True, "state_age_s": 600},
+        ]
+        out = list_active_halts(paper_states=paper_states)
+        crypto = next(c for c in out if c.strategy == "Crypto")
+        nhl = next(c for c in out if c.strategy == "NHL")
+        assert crypto.reason == "drawdown"
+        assert crypto.layer == "KillSwitch"
+        assert nhl.reason == "auto_halt"
+
 
 # ─── HaltContext.to_dict ────────────────────────────────────────────────
 

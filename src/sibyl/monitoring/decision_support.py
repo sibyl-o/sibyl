@@ -89,6 +89,7 @@ _REASON_TO_LAYER: dict[str, str] = {
     "velocity_losing_streak": "KillSwitch",
     "velocity_low_sharpe": "KillSwitch",
     "rolling_realized_loss": "KillSwitch",
+    "auto_halt": "KillSwitch",  # paper-state-derived; reason text not available
     "manual": "Operator",
     "manual_halt_via_portal": "Operator",
     "operator_cleared_via_portal": "Operator",
@@ -119,6 +120,14 @@ _RECOVERY_HINTS: dict[str, list[str]] = {
         "review last 30d realized PnL by strategy",
         "consider strategy halt vs strategy retrain decision",
         "operator clear via Settings once cause addressed",
+    ],
+    "auto_halt": [
+        "look up most recent KILL_SWITCH event in audit trail for the trigger reason",
+        "review paper state for daily_loss / drawdown / consecutive_errors patterns",
+        (
+            "operator clear via Settings once cause understood — "
+            "no .halted file means reason wasn't persisted"
+        ),
     ],
     "manual": [
         "ack the halt — find the original /halt command in audit trail",
@@ -164,46 +173,92 @@ def _read_halt_file(path: Path) -> dict[str, Any] | None:
         return None
 
 
-def list_active_halts() -> list[HaltContext]:
+def list_active_halts(
+    *,
+    paper_states: list[dict[str, Any]] | None = None,
+) -> list[HaltContext]:
     """Return one :class:`HaltContext` per currently-halted strategy.
 
-    Source: ``data/kill_switches/{strategy}.halted`` files. The file
-    presence (without a sibling ``.cleared.<ts>`` rename) is the
-    canonical "is halted" signal. Each file contains
-    ``{strategy, halted_at, reason, cleared_at}`` per
-    :func:`sibyl.monitoring.strategy_kill_switch.halt_file`.
+    Two sources, merged with halt-file reasons taking precedence:
+
+    1. ``data/kill_switches/{strategy}.halted`` files — written by
+       :func:`sibyl.monitoring.strategy_kill_switch.halt_file`. These
+       carry ``{strategy, halted_at, reason, cleared_at}`` so we get
+       a real reason string.
+    2. Paper state files (``data/paper_*_state.json``) where
+       ``kill_switch.triggered=True``. Auto-halts from the running
+       trader trip the in-memory KillSwitch but don't always write a
+       halt file, so paper_state is the only signal that the strategy
+       is currently blocked. Reason is "(unknown — auto-halt)" since
+       the paper state file doesn't persist the trigger reason.
+
+    ``paper_states`` is injected for testability; in production, callers
+    pass ``DashboardDataReader.read_paper_states()`` so we don't
+    duplicate the file-discovery logic.
     """
     halt_dir = _halt_dir()
-    if not halt_dir.is_dir():
-        return []
-
-    out: list[HaltContext] = []
     now = datetime.now(UTC)
-    for f in sorted(halt_dir.glob("*.halted")):
-        data = _read_halt_file(f)
-        if data is None:
-            continue
-        if data.get("cleared_at"):
-            # Defensive: shouldn't happen for .halted-suffixed files but
-            # handle gracefully if a legacy file shape sneaks in.
-            continue
+    out: list[HaltContext] = []
+    seen: set[str] = set()  # strategy names already covered by halt files
 
-        strategy = data.get("strategy") or f.stem.replace(".halted", "")
-        reason = data.get("reason") or "unknown"
-        halted_at = data.get("halted_at")
+    # --- source 1: halt files (preferred — they carry reason) ---
+    if halt_dir.is_dir():
+        for f in sorted(halt_dir.glob("*.halted")):
+            data = _read_halt_file(f)
+            if data is None:
+                continue
+            if data.get("cleared_at"):
+                continue
 
-        age_s: int | None = None
-        if halted_at:
-            try:
-                ts = datetime.fromisoformat(halted_at.replace("Z", "+00:00"))
-                age_s = int((now - ts).total_seconds())
-            except (ValueError, TypeError):
-                pass
+            strategy = data.get("strategy") or f.stem.replace(".halted", "")
+            reason = data.get("reason") or "unknown"
+            halted_at = data.get("halted_at")
+            age_s = _parse_age(halted_at, now)
+
+            out.append(
+                _build_halt_context(
+                    strategy=strategy,
+                    reason=reason,
+                    halted_at=halted_at,
+                    age_s=age_s,
+                )
+            )
+            seen.add(strategy)
+
+    # --- source 2: paper states (auto-halts that didn't write halt files) ---
+    for ps in paper_states or []:
+        if not ps.get("kill_switch_active"):
+            continue
+        strategy = ps.get("label") or ps.get("domain") or "?"
+        if strategy in seen:
+            continue  # already covered by halt-file source
+
+        # state_age_s is the file mtime — best proxy we have for
+        # "when did the trader last update its kill_switch.triggered".
+        # Not the actual trigger time but useful as an upper bound.
+        age_s = int(ps["state_age_s"]) if isinstance(ps.get("state_age_s"), (int, float)) else None
 
         out.append(
-            _build_halt_context(strategy=strategy, reason=reason, halted_at=halted_at, age_s=age_s)
+            _build_halt_context(
+                # paper_state has no reason field; "auto_halt" key matches
+                # the entry in _RECOVERY_HINTS so the operator gets context.
+                strategy=strategy,
+                reason="auto_halt",
+                halted_at=None,
+                age_s=age_s,
+            )
         )
     return out
+
+
+def _parse_age(halted_at: str | None, now: datetime) -> int | None:
+    if not halted_at:
+        return None
+    try:
+        ts = datetime.fromisoformat(halted_at.replace("Z", "+00:00"))
+        return int((now - ts).total_seconds())
+    except (ValueError, TypeError):
+        return None
 
 
 def _build_halt_context(
