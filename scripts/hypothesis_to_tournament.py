@@ -52,9 +52,10 @@ DEFAULT_TOURNAMENT_ROUNDS = 8
 # Origins that produce a TOURNAMENT_RUN-compatible payload.
 SUPPORTED_ORIGINS = frozenset({"weekly_synthesis"})
 
-# Domains with a registered Tournament class. Stage 3a = equities only;
-# Stage 3b will populate this with the other 6 domains.
-SUPPORTED_DOMAINS = frozenset({"equities"})
+# Domains with a registered Tournament class. Resolved at runtime via
+# the tournament_registry to avoid duplicate domain lists drifting.
+# The registry currently knows about equities + crypto (Stage 3b);
+# more domains land in stage 3c+.
 
 
 @dataclass(frozen=True)
@@ -95,11 +96,23 @@ def slugify_challenger_name(title: str, *, ticket_id: int) -> str:
     return f"hyp-{ticket_id}-{s}" if s else f"hyp-{ticket_id}"
 
 
+# Per-domain parent_model_id defaults. ChallengerSpec hard-defaults to
+# "equities_v7" for backward compat; for crypto we override to v16b
+# (production per the model registry as of stage 3b). Stage 3c will
+# look these up dynamically from the model registry via
+# ModelRegistry.get_production(domain).
+_DEFAULT_PARENT_MODEL_BY_DOMAIN: dict[str, str] = {
+    "equities": "equities_v7",
+    "crypto": "crypto_v16b",
+}
+
+
 def _spec_kwargs_from_payload(
     payload: dict[str, Any],
     *,
     challenger_name: str,
     source_ticket_id: int,
+    domain: str = "equities",
 ) -> dict[str, Any]:
     """Build kwargs for :class:`ChallengerSpec` from a HYPOTHESIS payload."""
     feature_additions = payload.get("feature_additions") or []
@@ -109,11 +122,10 @@ def _spec_kwargs_from_payload(
     if feature_subset is not None and not isinstance(feature_subset, list):
         feature_subset = None
     rationale = (payload.get("rationale") or "").strip()
+    parent_model_id = _DEFAULT_PARENT_MODEL_BY_DOMAIN.get(domain, "equities_v7")
     return {
         "name": challenger_name,
-        # ChallengerSpec defaults parent_model_id to "equities_v7" — that
-        # matches the equities production thrust per ADR-002. Stage 3b
-        # will switch this to a per-domain default.
+        "parent_model_id": parent_model_id,
         "feature_additions": list(feature_additions),
         "feature_subset": feature_subset,
         "source_ticket_id": source_ticket_id,
@@ -127,13 +139,18 @@ def _spec_kwargs_from_payload(
 def materialize_one(
     ticket: Any,
     *,
-    tournament: Any,
+    tournament: Any | None = None,
     queue: Any,
     rounds: int,
     dry_run: bool,
 ) -> MaterializeOutcome:
     """Process a single claimed HYPOTHESIS ticket. Never raises — surfaces
-    skip reasons via :class:`MaterializeOutcome`."""
+    skip reasons via :class:`MaterializeOutcome`.
+
+    ``tournament`` is optional: when None, the per-domain Tournament is
+    looked up via the registry. Tests typically pass a fake; production
+    CLI omits it to dispatch by ticket.payload['domain'].
+    """
     ticket_id = int(ticket.ticket_id)
     payload = ticket.payload or {}
     origin = str(payload.get("origin") or "")
@@ -148,7 +165,9 @@ def materialize_one(
             skip_reason=f"unsupported_origin:{origin or 'missing'}",
         )
 
-    if domain not in SUPPORTED_DOMAINS:
+    from sibyl.research.tournament_registry import get_tournament_or_none, is_supported
+
+    if not is_supported(domain):
         return MaterializeOutcome(
             ticket_id=ticket_id,
             challenger_name=None,
@@ -157,10 +176,24 @@ def materialize_one(
             skip_reason=f"unsupported_domain:{domain or 'missing'}",
         )
 
+    if tournament is None:
+        tournament = get_tournament_or_none(domain)
+        if tournament is None:  # defensive — is_supported said yes
+            return MaterializeOutcome(
+                ticket_id=ticket_id,
+                challenger_name=None,
+                tournament_run_ticket_id=None,
+                skipped=True,
+                skip_reason=f"registry_lookup_failed:{domain}",
+            )
+
     challenger_name = slugify_challenger_name(str(payload.get("title") or ""), ticket_id=ticket_id)
 
     spec_kwargs = _spec_kwargs_from_payload(
-        payload, challenger_name=challenger_name, source_ticket_id=ticket_id
+        payload,
+        challenger_name=challenger_name,
+        source_ticket_id=ticket_id,
+        domain=domain,
     )
 
     if dry_run:
@@ -265,13 +298,19 @@ def materialize_one(
 
 def run(
     *,
-    tournament: Any,
+    tournament: Any | None = None,
     queue: Any,
     max_spawn: int,
     rounds: int,
     dry_run: bool,
 ) -> list[MaterializeOutcome]:
-    """Drain up to ``max_spawn`` HYPOTHESIS tickets. Returns the outcomes."""
+    """Drain up to ``max_spawn`` HYPOTHESIS tickets. Returns the outcomes.
+
+    ``tournament`` is optional: when None, ``materialize_one`` looks up
+    the per-domain Tournament via the registry, so multiple domains'
+    tickets in one queue drain are dispatched correctly. Tests can pass
+    a fake tournament to force a specific instance.
+    """
     outcomes: list[MaterializeOutcome] = []
     for _ in range(max_spawn):
         ticket = queue.claim_next(
@@ -333,34 +372,28 @@ def main() -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
+    # Tournament instances are looked up per-ticket via the registry
+    # (see materialize_one), so main() doesn't need to instantiate them
+    # here. Tests still pass `tournament=` explicitly for control.
+    from sibyl.research.queue import ResearchQueue
+
+    queue = ResearchQueue()
+
     if args.dry_run:
         # Dry-run uses peek (list_tickets) instead of claim_next so we
         # don't lock tickets while operators are auditing the plan.
-        from sibyl.research.queue import ResearchQueue
-
-        queue = ResearchQueue()
-        from sibyl.research.tournament import EquityTournament
-
-        tournament = EquityTournament()
         peek = queue.list_tickets(status="queued", kind="HYPOTHESIS", limit=args.max_spawn)
         outcomes: list[MaterializeOutcome] = []
         for ticket in peek:
             outcome = materialize_one(
                 ticket,
-                tournament=tournament,
                 queue=queue,
                 rounds=args.rounds,
                 dry_run=True,
             )
             outcomes.append(outcome)
     else:
-        from sibyl.research.queue import ResearchQueue
-        from sibyl.research.tournament import EquityTournament
-
-        queue = ResearchQueue()
-        tournament = EquityTournament()
         outcomes = run(
-            tournament=tournament,
             queue=queue,
             max_spawn=args.max_spawn,
             rounds=args.rounds,

@@ -220,11 +220,61 @@ class TestMaterializeOne:
         assert t.register_challenger.called is False
         assert q.enqueue.called is False
 
-    def test_unsupported_domain_skips(self):
+    def test_crypto_domain_materializes_with_v16b_parent(self):
+        """Stage 3b: crypto HYPOTHESIS tickets register against
+        CryptoTournament with parent_model_id=crypto_v16b."""
         t = _fake_tournament()
         q = _fake_queue()
         outcome = mod.materialize_one(
-            _ticket(domain="crypto"),
+            _ticket(ticket_id=99, title="momentum overlay", domain="crypto"),
+            tournament=t,
+            queue=q,
+            rounds=8,
+            dry_run=False,
+        )
+        assert outcome.skipped is False
+        assert outcome.challenger_name == "hyp-99-momentum-overlay"
+        assert len(t.registered) == 1
+        spec = t.registered[0]
+        assert spec.parent_model_id == "crypto_v16b"
+        # Domain leaks into the TOURNAMENT_RUN payload too
+        kind, payload = q.enqueued[0]
+        assert kind == "TOURNAMENT_RUN"
+        assert payload["domain"] == "crypto"
+
+    def test_registry_dispatch_when_no_explicit_tournament(self, monkeypatch):
+        """When tournament=None, materialize_one must look up via the
+        registry. We inject a fake instance via set_tournament so the
+        test doesn't touch the real data/research/ JSON files."""
+        from sibyl.research.tournament_registry import (
+            reset_registry,
+            set_tournament,
+        )
+
+        reset_registry()
+        try:
+            fake = _fake_tournament()
+            set_tournament("equities", fake)
+            q = _fake_queue()
+            outcome = mod.materialize_one(
+                _ticket(ticket_id=7, title="x"),
+                tournament=None,  # force registry lookup
+                queue=q,
+                rounds=8,
+                dry_run=False,
+            )
+            assert outcome.skipped is False
+            assert len(fake.registered) == 1
+        finally:
+            reset_registry()
+
+    def test_unsupported_domain_skips(self):
+        # Stage 3b supports {equities, crypto}; "nfl" is the next-most
+        # likely Stage 3c addition and stays unsupported here.
+        t = _fake_tournament()
+        q = _fake_queue()
+        outcome = mod.materialize_one(
+            _ticket(domain="nfl"),
             tournament=t,
             queue=q,
             rounds=8,

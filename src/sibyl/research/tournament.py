@@ -34,8 +34,19 @@ logger = logging.getLogger(__name__)
 
 # Default leaderboard location — under data/research/ which is gitignored
 # for runtime state files (matches existing patterns like data/festina/).
+# The bare path is the equities legacy default, kept for backward compat
+# with operators / scripts that read tournament_state.json directly. New
+# per-domain instances derive their own path from the ``domain`` field
+# via :func:`default_state_path`.
 DEFAULT_STATE_PATH = Path("data/research/tournament_state.json")
 MAX_ACTIVE_CHALLENGERS = 10
+
+
+def default_state_path(domain: str) -> Path:
+    """Per-domain default state file. Equities keeps its legacy path."""
+    if domain == "equities":
+        return DEFAULT_STATE_PATH
+    return Path(f"data/research/tournament_state_{domain}.json")
 
 
 @dataclass
@@ -206,33 +217,49 @@ class TournamentState:
 # ---------------------------------------------------------------------
 
 
-class EquityTournament:
-    """Lightweight tournament harness for v7 challengers.
+class Tournament:
+    """Generic challenger tournament — domain-agnostic harness.
 
-    Backed by a single JSON file at `state_path`. No DB tables added
+    Backed by a single JSON file at ``state_path``. No DB tables added
     (so no extra migrations) — promotion-relevant rows go to
-    `model_registry.json` via the existing registry once a challenger
+    ``model_registry.json`` via the existing registry once a challenger
     graduates to shadow_production.
 
-    Workflow per round (driven by `09-research-tournament.sh`):
-        1. EquityBacktester runs each challenger's spec against the
+    Field naming is historic: ``baseline_ic`` / ``mean_ic`` etc. literally
+    just hold metric values (Spearman rank IC for equities, but a Brier
+    score or AUC could be plugged in for other domains). The numbers are
+    higher-is-better; domains whose natural metric is lower-is-better
+    (e.g. Brier) should pass the negated value or use a transform like
+    ``1 - brier`` so the existing comparison logic still applies.
+
+    Per-domain subclasses (:class:`EquityTournament`, :class:`CryptoTournament`)
+    fill in domain + baseline + state path defaults. Use
+    :class:`Tournament` directly only when you want to override every
+    parameter.
+
+    Workflow per round (driven by ``scripts/tournament_rank.py`` cron):
+        1. Domain backtester runs each challenger's spec against the
            week's walk-forward fold.
-        2. Per challenger, caller invokes `record_round()` with
-           predictions + realized.
-        3. Caller invokes `compute_leaderboard()` to write JSON +
+        2. Per challenger, caller invokes ``record_round()`` with the
+           computed metric value.
+        3. Caller invokes ``compute_leaderboard()`` to write JSON +
            identify promotion-eligible challengers.
     """
 
     def __init__(
         self,
         *,
-        state_path: Path | str = DEFAULT_STATE_PATH,
+        domain: str = "equities",
+        state_path: Path | str | None = None,
         baseline_ic: float = 0.139,  # equities_v7 reference
         promotion_ic_delta: float = 0.01,
         promotion_streak_required: int = 4,
         max_active: int = MAX_ACTIVE_CHALLENGERS,
     ) -> None:
-        self.state_path = Path(state_path)
+        if not domain:
+            raise ValueError("Tournament.domain is required (cannot be empty)")
+        self.domain = domain
+        self.state_path = Path(state_path) if state_path is not None else default_state_path(domain)
         self.baseline_ic = baseline_ic
         self.promotion_ic_delta = promotion_ic_delta
         self.promotion_streak_required = promotion_streak_required
@@ -540,6 +567,75 @@ class EquityTournament:
 
 
 # ---------------------------------------------------------------------
+# Per-domain subclasses
+# ---------------------------------------------------------------------
+
+
+class EquityTournament(Tournament):
+    """Equity-specific tournament — preserves the legacy public API.
+
+    Backward-compat shim: existing callers (``research_cli.py``,
+    ``scripts/tournament_rank.py``, ``scripts/hypothesis_to_tournament.py``)
+    instantiate ``EquityTournament()`` with no args; the defaults match
+    what they historically got. New code should prefer
+    :func:`sibyl.research.tournament_registry.get_tournament("equities")`
+    so the registry can substitute a configured instance later.
+    """
+
+    def __init__(
+        self,
+        *,
+        state_path: Path | str | None = None,
+        baseline_ic: float = 0.139,
+        promotion_ic_delta: float = 0.01,
+        promotion_streak_required: int = 4,
+        max_active: int = MAX_ACTIVE_CHALLENGERS,
+    ) -> None:
+        super().__init__(
+            domain="equities",
+            state_path=state_path,
+            baseline_ic=baseline_ic,
+            promotion_ic_delta=promotion_ic_delta,
+            promotion_streak_required=promotion_streak_required,
+            max_active=max_active,
+        )
+
+
+class CryptoTournament(Tournament):
+    """Crypto-specific tournament — uses validator-outcome Brier-skill as metric.
+
+    Crypto challengers don't have a clean cross-sectional ranking task
+    like equities, so the natural metric is Brier-skill on settled
+    contracts. Stored as ``baseline_ic = 1 - brier_score`` (i.e. higher
+    is better, matching the rest of the harness's comparison logic).
+    Baseline 0.75 corresponds to a Brier of 0.25 — roughly v16b's
+    production performance per the model registry.
+
+    Promotion deltas are tighter than equities (0.005 vs 0.01) because
+    Brier-skill is a more stable estimator than Spearman IC; small
+    improvements are real signal rather than noise.
+    """
+
+    def __init__(
+        self,
+        *,
+        state_path: Path | str | None = None,
+        baseline_ic: float = 0.75,  # 1 - 0.25 brier baseline
+        promotion_ic_delta: float = 0.005,
+        promotion_streak_required: int = 4,
+        max_active: int = MAX_ACTIVE_CHALLENGERS,
+    ) -> None:
+        super().__init__(
+            domain="crypto",
+            state_path=state_path,
+            baseline_ic=baseline_ic,
+            promotion_ic_delta=promotion_ic_delta,
+            promotion_streak_required=promotion_streak_required,
+            max_active=max_active,
+        )
+
+
+# ---------------------------------------------------------------------
 # Walk-forward IC scorer (real backtest integration)
 # ---------------------------------------------------------------------
 
@@ -636,4 +732,126 @@ def score_round_for_challenger(
         n_tickers=len(tickers),
         cohort_label=cohort_label,
         notes=f"horizon={horizon_days}d skipped={n_skipped}",
+    )
+
+
+# ---------------------------------------------------------------------
+# Crypto Brier-skill scorer (validator-outcomes-based)
+# ---------------------------------------------------------------------
+
+
+def score_round_for_crypto_challenger(
+    *,
+    challenger_name: str,
+    as_of: str,
+    window_days: int = 30,
+    outcomes_path: str = "data/validator_outcomes.jsonl",
+    cohort_label: str = "",
+) -> RoundResult:
+    """Compute one tournament round for a crypto challenger.
+
+    Methodology:
+      1. Read ``validator_outcomes.jsonl`` (populated by
+         :class:`ValidatorOutcomeRecorder` on every settled contract).
+      2. Filter to ``domain == "crypto"`` rows whose ``settled_at``
+         falls in the ``[as_of - window_days, as_of]`` window.
+      3. Compute Brier score = mean((predicted_prob - outcome)\u00b2).
+      4. Return ``ic = 1 - brier`` so higher-is-better matches the rest
+         of the harness\u0027s comparison logic. Empty windows or
+         degenerate inputs return ``ic = None``.
+
+    This is a *production-model* scorer — every challenger registered in
+    :class:`CryptoTournament` produces the same metric until a
+    challenger-specific inference path lands in stage 3c. That keeps the
+    tournament harness end-to-end testable today; per-challenger
+    inference is the next horizon of work.
+    """
+    import json as _json
+    from datetime import UTC, datetime, timedelta
+    from pathlib import Path as _Path
+
+    p = _Path(outcomes_path)
+    if not p.is_file():
+        return RoundResult(
+            challenger_name=challenger_name,
+            round_at=as_of,
+            ic=None,
+            n_observations=0,
+            n_tickers=0,
+            cohort_label=cohort_label,
+            notes="outcomes file missing",
+        )
+
+    try:
+        as_of_ts = datetime.fromisoformat(as_of)
+        if as_of_ts.tzinfo is None:
+            as_of_ts = as_of_ts.replace(tzinfo=UTC)
+    except ValueError:
+        return RoundResult(
+            challenger_name=challenger_name,
+            round_at=as_of,
+            ic=None,
+            n_observations=0,
+            n_tickers=0,
+            cohort_label=cohort_label,
+            notes=f"invalid as_of: {as_of}",
+        )
+
+    cutoff = as_of_ts - timedelta(days=window_days)
+    sse = 0.0  # sum of squared errors
+    n = 0
+    contract_ids: set[str] = set()
+    with p.open() as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = _json.loads(line)
+            except _json.JSONDecodeError:
+                continue
+            if (row.get("domain") or "") != "crypto":
+                continue
+            settled_at = row.get("settled_at") or ""
+            try:
+                settled_ts = datetime.fromisoformat(settled_at)
+                if settled_ts.tzinfo is None:
+                    settled_ts = settled_ts.replace(tzinfo=UTC)
+            except ValueError:
+                continue
+            if not (cutoff <= settled_ts <= as_of_ts):
+                continue
+            prob = row.get("signal_predicted_prob")
+            outcome = row.get("actual_outcome_yes")
+            if not isinstance(prob, int | float) or outcome is None:
+                continue
+            err = float(prob) - (1.0 if bool(outcome) else 0.0)
+            sse += err * err
+            n += 1
+            cid = row.get("contract_id") or ""
+            if cid:
+                contract_ids.add(cid)
+
+    if n < 2:
+        ic: float | None = None
+        notes = f"window=[{cutoff.isoformat()},{as_of_ts.isoformat()}] n={n} (insufficient)"
+    else:
+        brier = sse / n
+        ic = 1.0 - brier
+        notes = f"window={window_days}d brier={brier:.4f}"
+    logger.info(
+        "crypto tournament round: challenger=%s as_of=%s n_obs=%d ic=%s",
+        challenger_name,
+        as_of,
+        n,
+        f"{ic:.4f}" if ic is not None else "None",
+    )
+    return RoundResult(
+        challenger_name=challenger_name,
+        round_at=as_of,
+        ic=ic,
+        n_observations=n,
+        n_tickers=len(contract_ids),
+        cohort_label=cohort_label,
+        notes=notes,
     )
