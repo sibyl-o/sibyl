@@ -23,7 +23,8 @@ NOW=$(date +%s)
 # Suppress dashboard-unreachable alerts during dashboard warmup. The single
 # curl in this script (no retry) was firing false positives during every
 # deploy-local.sh restart. Same systemd query as openclaw_alert_killswitch.sh.
-RESTART_WARMUP_S=30
+# 60s window: paired with dashboard's TimeoutStopSec=30; see that script.
+RESTART_WARMUP_S=60
 if SINCE=$(systemctl --user show sibyl-dashboard.service -p ActiveEnterTimestamp --value 2>/dev/null); then
     if [ -n "${SINCE:-}" ]; then
         ENTER_TS=$(date -d "$SINCE" +%s 2>/dev/null || echo 0)

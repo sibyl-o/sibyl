@@ -18,10 +18,12 @@ COOLDOWN_S=1800
 NOW=$(date +%s)
 
 # Suppress UNREACHABLE alerts during the dashboard warmup window. Dashboard
-# restarts (deploy-local.sh, manual, OOM) take ~5-15s; alerts firing in that
+# restarts (deploy-local.sh, manual, OOM) take ~5-30s; alerts firing in that
 # window are false positives. Querying systemd is more robust than a flag
 # file because it covers every restart cause, not just deploy script.
-RESTART_WARMUP_S=30
+# 60s window: paired with the dashboard unit's TimeoutStopSec=30 — stop
+# can take up to 30s + start ~5-15s = up to ~45s end-to-end, plus margin.
+RESTART_WARMUP_S=60
 if SINCE=$(systemctl --user show sibyl-dashboard.service -p ActiveEnterTimestamp --value 2>/dev/null); then
     if [ -n "${SINCE:-}" ]; then
         ENTER_TS=$(date -d "$SINCE" +%s 2>/dev/null || echo 0)

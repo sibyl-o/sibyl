@@ -24,9 +24,13 @@ TimeoutStartSec=60
 # stalls on default SIGTERM, hitting the 90s SIGKILL fallback. That created
 # 90+ second unreachability windows during deploy-local.sh restarts, firing
 # false-positive UNREACHABLE alerts from killswitch + anomaly-triage scripts.
-# 15s cap matches the alert script's curl --max-time 5 + sleep 5 + retry budget.
+# 30s cap: 15s wasn't enough — observed back-to-back stop-sigterm timeouts
+# on 2026-04-30 during a multi-commit deploy window (uvicorn lifespan + WS
+# connections + PG pool drain combine to overshoot 15s under load). 30s
+# leaves ample margin without prolonging deploys; alert script warmup
+# widened to 60s in tandem to cover the longer worst-case restart.
 KillSignal=SIGINT
-TimeoutStopSec=15
+TimeoutStopSec=30
 Nice=0
 NoNewPrivileges=yes
 StandardOutput=journal
