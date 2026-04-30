@@ -1,0 +1,26 @@
+[Unit]
+Description=Sibyl HYPOTHESIS → TOURNAMENT_RUN materializer
+After=network-online.target sibyl-feature-autopilot.service postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Drains queued HYPOTHESIS tickets (origin=weekly_synthesis,
+# domain=equities) into ChallengerSpec rows + parallel TOURNAMENT_RUN
+# tickets. Stage 3a is equities-only; non-equities HYPOTHESIS tickets
+# are released back via fail(retry=True) for future Stage 3b workers.
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/hypothesis_to_tournament.py --max-spawn 5
+TimeoutStartSec=600
+MemoryMax=512M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/sibyl/sibyl/data /home/sibyl/sibyl/logs
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-hypothesis-to-tournament
+
+[Install]
+WantedBy=default.target

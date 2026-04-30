@@ -1,0 +1,16 @@
+[Unit]
+Description=Sibyl HYPOTHESIS → TOURNAMENT_RUN materializer — daily 04:30 UTC
+
+[Timer]
+# Daily at 04:30 UTC — Stage 3a of the flywheel. Runs after the
+# weekly_lessons_synthesizer (gmk routine 13/14) has had time to
+# enqueue HYPOTHESIS tickets and before the tournament-rank timer
+# (05:30 UTC) so newly registered challengers can score this cycle.
+OnCalendar=*-*-* 04:30:00 UTC
+Timezone=UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-hypothesis-to-tournament.service
+
+[Install]
+WantedBy=timers.target
