@@ -98,18 +98,38 @@ OUTPUT FORMAT (return EXACTLY this JSON shape, no prose):
       "title": "short challenger spec name (kebab-case)",
       "rationale": "why this might work",
       "domain": "equities|crypto|infra|meta",
-      "feature_additions": ["feat_a", "feat_b"],
+      "feature_additions": [
+        // Either a bare name (must already exist in FeatureStore):
+        "existing_feature_name",
+        // OR a DSL-formula object — preferred when proposing a new
+        // feature, because the materializer will validate + register
+        // it as a candidate before the tournament round runs.
+        {{
+          "name": "snake_case_new_feature",
+          "formula": "ratio(volume_30d, volume_90d) * sign(close_return_5d)"
+        }}
+      ],
       "feature_subset": null
     }}
   ]
 }}
 ```
 
+Allowed DSL operators:  + - * / < <= > >= == and or not (and unary -)
+Allowed DSL functions:  ratio(a,b)  sign(a)  log(a)  abs(a)
+                         clip(a,lo,hi)  rolling_mean(col,window)
+                         rolling_std(col,window)  pct_change(col,n)
+                         z_score(col,window)
+Identifiers must be DataFrame columns or numeric literals.
+
 Hard limits:
 - Max {max_hypotheses} hypotheses per pass (the tournament has finite slots)
 - Each `feature_additions` list ≤ 5 items
 - Cite lesson_ids as integers; only reference IDs that actually appear in
   the lessons input below
+- Prefer formula-form entries when proposing a *new* feature — bare-name
+  entries assume the feature already exists and will be silently dropped
+  if not.
 - If nothing notable happened this week, return an empty patterns +
   hypotheses array with a summary like "quiet week, no new themes"
 

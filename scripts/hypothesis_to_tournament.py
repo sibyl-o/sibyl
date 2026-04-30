@@ -119,8 +119,18 @@ def _spec_kwargs_from_payload(
     challenger_name: str,
     source_ticket_id: int,
     domain: str = "equities",
+    materialize_formulas: bool = True,
 ) -> dict[str, Any]:
-    """Build kwargs for :class:`ChallengerSpec` from a HYPOTHESIS payload."""
+    """Build kwargs for :class:`ChallengerSpec` from a HYPOTHESIS payload.
+
+    ``feature_additions`` accepts EITHER bare-name strings (legacy) OR
+    DSL-formula dicts ``{"name", "formula"}`` (Wedge 3C). Formula items
+    are validated + registered as FeatureStore candidates by
+    :func:`materialize`; the resulting bare names flow into the
+    ChallengerSpec exactly like legacy items. Disable via
+    ``materialize_formulas=False`` for unit tests that don't want to
+    touch the FeatureStore.
+    """
     feature_additions = payload.get("feature_additions") or []
     if not isinstance(feature_additions, list):
         feature_additions = []
@@ -129,6 +139,26 @@ def _spec_kwargs_from_payload(
         feature_subset = None
     rationale = (payload.get("rationale") or "").strip()
     parent_model_id = _DEFAULT_PARENT_MODEL_BY_DOMAIN.get(domain, "equities_v7")
+
+    # Materialize any formula-form entries into FeatureStore candidates;
+    # bare names pass through. Failures are dropped silently from the
+    # ChallengerSpec — the materializer logs reasons. This matches the
+    # rest of the file's "soft-fail and log" contract.
+    if materialize_formulas and feature_additions:
+        try:
+            from sibyl.autopilot.hypothesis_materializer import materialize
+
+            result = materialize(
+                feature_additions,
+                domain=domain,
+            )
+            feature_additions = result.names
+            for name, reason in result.skipped:
+                logger.info("hyp→tour: dropped feature_addition %s (%s)", name, reason)
+        except Exception as exc:  # noqa: BLE001 — materializer must not crash flow
+            logger.warning("hyp→tour: materializer error, using raw list: %s", exc)
+            # Fall through to legacy behavior (raw list, bare strings only).
+
     return {
         "name": challenger_name,
         "parent_model_id": parent_model_id,
