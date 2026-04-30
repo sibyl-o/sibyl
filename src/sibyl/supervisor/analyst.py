@@ -117,6 +117,33 @@ def _build_state_summary(state: SupervisorState, data_dir: Path) -> str:
         for iv in recent_iv:
             lines.append(f"  {iv.domain}/{iv.trigger} → {iv.action} → {iv.outcome}")
 
+    # P2-1: recent lessons (synthesis + anomaly + auto-promotion).
+    # Closes the lessons → analyst feedback gap so prior week's
+    # synthesizer output + auto-promotes + anomalies inform the
+    # next-cycle diagnostic prompt.
+    try:
+        from sibyl.learning.lessons import LessonsStore
+
+        store = LessonsStore()
+        # Window: 7 days. Caps per kind balance prompt-context budget
+        # against signal density. Synthesis is once-weekly and
+        # high-information; anomalies fire frequently so cap tighter.
+        synth = store.list_recent(days=7, kinds=["synthesis"], limit=1)
+        anomalies = store.list_recent(days=7, kinds=["anomaly"], limit=5)
+        auto_promotes = store.list_recent(days=7, kinds=["auto_promotion"], limit=3)
+        if synth or anomalies or auto_promotes:
+            lines.append("\nRecent lessons (7d):")
+            for lesson in synth:
+                lines.append(f"  synthesis: {lesson.summary[:120]}")
+            for lesson in anomalies:
+                dom = lesson.domain or "?"
+                lines.append(f"  anomaly[{dom}]: {lesson.summary[:120]}")
+            for lesson in auto_promotes:
+                dom = lesson.domain or "?"
+                lines.append(f"  auto-promote[{dom}]: {lesson.summary[:120]}")
+    except Exception:  # noqa: BLE001 — never block digest on lessons-side outage
+        pass
+
     return "\n".join(lines)[:1500]
 
 

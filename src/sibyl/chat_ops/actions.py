@@ -169,6 +169,64 @@ class ChatActions:
             row = cur.fetchone()
             return ChatAction.from_row(row) if row else None
 
+    def record_auto_executed(
+        self,
+        kind: str,
+        payload: dict[str, Any],
+        *,
+        actor: str | None = None,
+        outcome: dict[str, Any] | None = None,
+    ) -> int:
+        """Record an action that already executed autonomously.
+
+        Inserts directly with status='consumed' so the row appears in
+        the portal's "Recent" list (alongside operator-confirmed +
+        denied actions) but never blocks on operator approval and never
+        gets delivered to Telegram (the poller filters status='pending').
+
+        Used by tournament auto-promote (Stage 3b strict-gate path) and
+        the supervisor retrainer's deploy step (P0-7) so operators see
+        post-hoc visibility into autonomous decisions without needing
+        to migrate the chat_actions schema for an ``auto_executed``
+        status. The marker lives in ``consumed_outcome.auto_executed``
+        which the portal can render distinctly if it wants.
+
+        Returns the new action_id. Best-effort — failures bubble; the
+        caller is expected to wrap this in try/except so a chat-actions
+        outage doesn't block the actual auto-promote.
+        """
+        if kind not in VALID_KINDS:
+            raise ValueError(f"invalid kind: {kind!r} (valid: {sorted(VALID_KINDS)})")
+        if not isinstance(payload, dict):
+            raise TypeError(f"payload must be dict, got {type(payload).__name__}")
+        actor = actor or _default_requester()
+        merged_outcome = {"auto_executed": True, **(outcome or {})}
+        outcome_json = json.dumps(merged_outcome)
+        # Set expires_at to requested_at (already-resolved) so the
+        # poller's `expires_at > now()` filter never picks this up.
+        # Use a fixed past timestamp via SQL instead of computing here
+        # so a clock skew can't make the row briefly look pending.
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO chat_actions "
+                "(kind, payload, requested_by, expires_at, status, "
+                " resolved_at, resolved_by, consumed_at, consumed_outcome) "
+                "VALUES (%s, %s::jsonb, %s, now(), 'consumed', "
+                "        now(), %s, now(), %s::jsonb) "
+                "RETURNING action_id",
+                (kind, json.dumps(payload), actor, actor, outcome_json),
+            )
+            (action_id,) = cur.fetchone()
+            logger.info(
+                "chat-action auto-executed: id=%d kind=%s actor=%s outcome=%s",
+                action_id,
+                kind,
+                actor,
+                merged_outcome,
+            )
+        self._emit(action_id=action_id, status="consumed", auto_executed=True, kind=kind)
+        return int(action_id)
+
     # ---- resolver side (OpenClaw → button tap → CLI) -----------------
 
     def confirm(

@@ -1,35 +1,41 @@
 #!/usr/bin/env python3
-"""Per-domain unsupervised pretraining dispatcher (Stage P1-3 stub).
+"""Per-domain unsupervised pretraining dispatcher.
 
-Single CLI that takes ``--domain`` and ``--window-days`` and is meant
-to invoke each domain's MAE / contrastive / autoencoder pretrainer on
-recent unlabeled data, writing fresh encoder weights for the next
-weekly retrain to consume.
+Single CLI that takes ``--domain`` and ``--window-days`` and invokes
+each domain's MAE / contrastive / autoencoder pretrainer on recent
+unlabeled data, writing fresh encoder weights for the next retrain
+to consume.
 
-**Stage P1-3 ships the scheduling infrastructure only.** Per the plan's
-anti-recommendation, real pretrainer integration per domain is
-deferred to Stage 3e:
+**Stage 3e (current):**
+* ``--domain crypto`` — invokes ``sibyl train crypto --use-pretrain``
+  via subprocess. The crypto trainer's existing ``use_pretrain`` flag
+  (cli/__init__.py:507) routes through ``train_dl_experts(use_pretrain=
+  True, ...)`` which runs ``MaskedAutoencoderPretrainer`` on the OHLCV
+  history before fitting the DL experts. Encoder weights persist to
+  ``models/<output>/pretrained_encoder.pt``.
+* ``--domain equities`` — still stubbed. CLAUDE.md notes equities has
+  ``MaskedAutoencoderNetwork`` + ``ConditionalAutoencoder`` modules
+  but no integrated ``--use-pretrain`` flow on the equities trainer.
+  Stage 3f will wire it.
+* ``--domain nfl|mlb|nhl|weather|economics`` — stubbed. These domains
+  don't yet have pretrainer modules; building them is its own work.
 
-> Don't build pretrainer modules for nfl/mlb/nhl/weather/economics in
-> this stage. The user explicitly asked to defer those — pretrain_runner.py
-> logs "TODO: stage 3e" and exits 0 for now. Sweeping in 5 untested
-> encoders in one commit isn't the goal.
-
-The deliverable here is the schedule + the dispatcher contract:
+Dispatcher contract:
 
 * Every supported domain returns exit 0 (so systemd timers don't go
-  into failure-loop with `RestartSec` retries)
+  into failure-loop with ``RestartSec`` retries on intentional stubs)
 * Each invocation prints one JSON summary line for cron log
-  aggregation: ``{"domain": ..., "status": "stub", "stage": "P1-3", ...}``
-* ``--dry-run`` prints the planned subprocess command for crypto/
-  equities (the two domains with existing pretrainer code paths) so an
-  operator can copy-paste it for manual runs.
+  aggregation
+* ``--dry-run`` prints the planned subprocess command without
+  invoking it, so operators can copy-paste for manual runs
 * Unknown domains exit non-zero — clarifies misconfiguration vs the
-  intentional no-op for known-but-unimplemented domains.
+  intentional no-op for known-but-unimplemented domains
 
-Stage 3e will replace the per-domain stub bodies with the actual
-subprocess calls (crypto + equities first; sports/weather/economics
-once their pretrainer modules ship).
+Crypto runs are heavy (full DL-expert retrain triggered as a side
+effect of the ``--use-pretrain`` flag) — the systemd timer's
+``TimeoutStartSec`` is bumped to 7200s. If operators find the daily
+cost too high, they can disable the timer or move the schedule to
+weekly.
 
 Usage::
 
@@ -65,11 +71,22 @@ SUPPORTED_DOMAINS: frozenset[str] = frozenset(
 _HAS_PRETRAINER_MODULE: frozenset[str] = frozenset({"crypto", "equities"})
 
 
-def planned_command(domain: str, window_days: int) -> list[str]:
-    """Return the subprocess command Stage 3e WILL run for a domain.
+def _crypto_pretrain_output_dir(window_days: int) -> str:
+    """Per-day output directory so successive runs don't overwrite the
+    previous encoder. The retrain pipeline picks the freshest one."""
+    from datetime import UTC, datetime
 
-    Used by --dry-run to surface the eventual command to operators.
-    For domains without a pretrainer module, returns a no-op echo.
+    today = datetime.now(UTC).strftime("%Y%m%d")
+    return f"models/pretrain_crypto_{today}_w{window_days}d"
+
+
+def planned_command(domain: str, window_days: int) -> list[str]:
+    """Return the subprocess command for a domain.
+
+    Used by ``--dry-run`` to surface the eventual command to operators
+    + by ``dispatch`` to actually invoke it for domains with real
+    integrations. For domains without a pretrainer module, returns a
+    no-op echo.
     """
     if domain == "crypto":
         return [
@@ -79,19 +96,19 @@ def planned_command(domain: str, window_days: int) -> list[str]:
             "train",
             "crypto",
             "--use-pretrain",
-            "--pretrain-only",  # Stage 3e: add this flag to crypto trainer
-            "--window-days",
-            str(window_days),
+            "--output",
+            _crypto_pretrain_output_dir(window_days),
         ]
     if domain == "equities":
+        # Stage 3f: equities trainer doesn't have --use-pretrain yet.
+        # Surface the planned form so operators see the eventual shape.
         return [
             "uv",
             "run",
             "sibyl",
             "train",
             "equities",
-            "--use-pretrain",  # Stage 3e: add --use-pretrain to equities
-            "--pretrain-only",
+            "--use-pretrain",  # Stage 3f: add --use-pretrain to equities trainer
             "--window-days",
             str(window_days),
         ]
@@ -99,8 +116,37 @@ def planned_command(domain: str, window_days: int) -> list[str]:
     return ["echo", f"no pretrainer for {domain}"]
 
 
+def _run_subprocess(cmd: list[str], timeout_s: int) -> dict[str, Any]:
+    """Wrap subprocess.run for crypto's real call. Tests monkeypatch this.
+
+    Returns a small status dict instead of raising on non-zero exit so
+    the dispatcher can surface failure cleanly to the systemd journal.
+    """
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {"returncode": -1, "stdout_tail": "", "stderr_tail": "timeout"}
+    except OSError as exc:
+        return {"returncode": -1, "stdout_tail": "", "stderr_tail": f"OSError: {exc}"}
+    return {
+        "returncode": result.returncode,
+        # Last 500 chars only — full stdout/stderr go to the systemd
+        # journal via inheritance; this is just for the JSON summary
+        "stdout_tail": (result.stdout or "")[-500:],
+        "stderr_tail": (result.stderr or "")[-500:],
+    }
+
+
 def dispatch(domain: str, window_days: int, *, dry_run: bool) -> dict[str, Any]:
-    """Stub dispatcher. Returns a JSON-serializable summary dict.
+    """Per-domain dispatcher. Returns a JSON-serializable summary dict.
 
     Never raises — always produces a structured result so the systemd
     journal gets one parseable line per invocation.
@@ -124,27 +170,48 @@ def dispatch(domain: str, window_days: int, *, dry_run: bool) -> dict[str, Any]:
             "has_pretrainer_module": domain in _HAS_PRETRAINER_MODULE,
         }
 
-    if domain in _HAS_PRETRAINER_MODULE:
-        # Stage 3e: replace this branch with the real subprocess call.
-        # For now we surface "scheduled-but-not-yet-wired" so operators
-        # can see the timer fired.
+    # Stage 3e: real crypto integration
+    if domain == "crypto":
+        cmd = planned_command(domain, window_days)
         logger.info(
-            "[pretrain-runner] domain=%s window_days=%d -- TODO stage 3e: "
-            "wire MaskedAutoencoderPretrainer",
-            domain,
+            "[pretrain-runner] domain=crypto window_days=%d -- invoking %s",
+            window_days,
+            " ".join(cmd),
+        )
+        # Crypto pretrain piggybacks on full crypto train. Daily run is
+        # heavy; bump systemd TimeoutStartSec to 7200s. We mirror it
+        # here at 7000s so the subprocess errors out cleanly before
+        # systemd kills it.
+        run_summary = _run_subprocess(cmd, timeout_s=7000)
+        status = "ok" if run_summary["returncode"] == 0 else "subprocess_failed"
+        return {
+            "domain": "crypto",
+            "status": status,
+            "stage": "3e",
+            "window_days": window_days,
+            "command": cmd,
+            "returncode": run_summary["returncode"],
+            "stderr_tail": run_summary.get("stderr_tail", ""),
+        }
+
+    # Equities: pretrainer module exists but no integrated CLI flow yet
+    if domain == "equities":
+        logger.info(
+            "[pretrain-runner] domain=equities window_days=%d -- TODO stage 3f: "
+            "wire equities trainer --use-pretrain flag",
             window_days,
         )
         return {
-            "domain": domain,
+            "domain": "equities",
             "status": "stub_module_available",
             "stage": "P1-3",
             "window_days": window_days,
-            "next_step": "stage 3e: invoke MaskedAutoencoderPretrainer",
+            "next_step": "stage 3f: add --use-pretrain to equities trainer",
         }
 
     # Sports / weather / economics — no pretrainer module
     logger.info(
-        "[pretrain-runner] domain=%s window_days=%d -- TODO stage 3e: "
+        "[pretrain-runner] domain=%s window_days=%d -- TODO stage 3f: "
         "pretrainer module does not yet exist",
         domain,
         window_days,
@@ -154,7 +221,7 @@ def dispatch(domain: str, window_days: int, *, dry_run: bool) -> dict[str, Any]:
         "status": "stub_module_missing",
         "stage": "P1-3",
         "window_days": window_days,
-        "next_step": f"stage 3e: build {domain} pretrainer module first",
+        "next_step": f"stage 3f: build {domain} pretrainer module first",
     }
 
 

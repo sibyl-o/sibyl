@@ -97,6 +97,10 @@ class LeaderboardEntry:
     consecutive_lead_rounds: int
     eligible_for_shadow_soak: bool
     last_updated: str
+    # P2-3: surface the HYPOTHESIS ticket that spawned this challenger
+    # so operators can trace a winning entry back to its synthesis
+    # lesson. None for legacy / hand-registered challengers.
+    source_ticket_id: int | None = None
 
 
 @dataclass
@@ -355,6 +359,7 @@ class Tournament:
                     consecutive_lead_rounds=consecutive,
                     eligible_for_shadow_soak=eligible,
                     last_updated=datetime.now(UTC).isoformat(),
+                    source_ticket_id=spec.source_ticket_id,
                 )
             )
         entries.sort(
@@ -534,7 +539,7 @@ class Tournament:
                     LessonsStore().write(
                         source="auto:tournament",
                         kind="auto_promotion",
-                        domain="equities",
+                        domain=self.domain,
                         summary=(
                             f"auto-promoted {model_id} to shadow_production "
                             f"(challenger={entry.challenger_name})"
@@ -553,6 +558,29 @@ class Tournament:
                     )
                 except Exception:  # noqa: BLE001
                     logger.debug("lesson write failed", exc_info=True)
+                # P0-6: emit chat-action so operators see auto-promote
+                # in the portal's "Recent" pane + structured audit. Best-
+                # effort; chat_actions outage must not block promote.
+                try:
+                    from sibyl.chat_ops.actions import ChatActions
+
+                    ChatActions().record_auto_executed(
+                        kind="PROMOTE",
+                        payload={
+                            "model_id": model_id,
+                            "target_status": "shadow_production",
+                            "domain": self.domain,
+                            "challenger_name": entry.challenger_name,
+                            "mean_ic": entry.mean_ic,
+                            "deflated_sharpe": entry.deflated_sharpe,
+                            "consecutive_lead_rounds": entry.consecutive_lead_rounds,
+                            "gate_reason": reason,
+                        },
+                        actor="auto:tournament",
+                        outcome={"promoted_to": "shadow_production"},
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.debug("chat-action emit failed", exc_info=True)
             except Exception as exc:  # noqa: BLE001
                 decisions.append(
                     AutoPromoteDecision(

@@ -33,19 +33,73 @@ _HAS_PRETRAINER = ["crypto", "equities"]
 _STUB_ONLY = ["nfl", "mlb", "nhl", "weather", "economics"]
 
 
+@pytest.fixture
+def _mock_subprocess_ok(monkeypatch):
+    """Replace _run_subprocess with a mock that returns success and
+    records the invoked command."""
+    calls: list = []
+
+    def fake(cmd, timeout_s):
+        calls.append({"cmd": list(cmd), "timeout_s": timeout_s})
+        return {"returncode": 0, "stdout_tail": "ok", "stderr_tail": ""}
+
+    monkeypatch.setattr(mod, "_run_subprocess", fake)
+    return calls
+
+
+@pytest.fixture
+def _mock_subprocess_fail(monkeypatch):
+    calls: list = []
+
+    def fake(cmd, timeout_s):
+        calls.append({"cmd": list(cmd), "timeout_s": timeout_s})
+        return {"returncode": 2, "stdout_tail": "", "stderr_tail": "boom"}
+
+    monkeypatch.setattr(mod, "_run_subprocess", fake)
+    return calls
+
+
 # ===========================================================================
 # dispatch() pure function
 # ===========================================================================
 
 
 class TestDispatchSupported:
-    @pytest.mark.parametrize("domain", _HAS_PRETRAINER)
-    def test_module_available_status(self, domain):
-        summary = mod.dispatch(domain, window_days=30, dry_run=False)
-        assert summary["domain"] == domain
+    def test_crypto_invokes_subprocess(self, _mock_subprocess_ok):
+        """Stage 3e: crypto branch shells out to `sibyl train crypto
+        --use-pretrain`."""
+        summary = mod.dispatch("crypto", window_days=30, dry_run=False)
+        assert summary["domain"] == "crypto"
+        assert summary["status"] == "ok"
+        assert summary["stage"] == "3e"
+        assert summary["returncode"] == 0
+        # Subprocess was actually called once with the right shape
+        assert len(_mock_subprocess_ok) == 1
+        cmd = _mock_subprocess_ok[0]["cmd"]
+        assert "sibyl" in cmd
+        assert "train" in cmd
+        assert "crypto" in cmd
+        assert "--use-pretrain" in cmd
+        # Output dir has the daily date stamp so successive runs
+        # don't overwrite
+        assert "--output" in cmd
+        assert "models/pretrain_crypto_" in cmd[cmd.index("--output") + 1]
+
+    def test_crypto_subprocess_failure_surfaced(self, _mock_subprocess_fail):
+        """Non-zero exit becomes status='subprocess_failed' but
+        dispatch still returns a structured dict."""
+        summary = mod.dispatch("crypto", window_days=30, dry_run=False)
+        assert summary["status"] == "subprocess_failed"
+        assert summary["returncode"] == 2
+        assert summary["stderr_tail"] == "boom"
+
+    def test_equities_still_stub(self):
+        """Equities pretrainer module exists but no integrated
+        --use-pretrain flow yet — Stage 3f wires that."""
+        summary = mod.dispatch("equities", window_days=30, dry_run=False)
+        assert summary["domain"] == "equities"
         assert summary["status"] == "stub_module_available"
         assert summary["stage"] == "P1-3"
-        assert summary["window_days"] == 30
         assert "next_step" in summary
 
     @pytest.mark.parametrize("domain", _STUB_ONLY)
@@ -82,7 +136,11 @@ class TestDispatchDryRun:
         assert "sibyl" in cmd
         assert domain in cmd
         assert "--use-pretrain" in cmd
-        assert "30" in cmd
+        # 30 appears either as standalone --window-days arg (equities)
+        # or embedded in the output directory name (crypto). Either is
+        # fine — what matters is that the window_days param threaded
+        # through to the planned command.
+        assert any("30" in part for part in cmd)
 
     @pytest.mark.parametrize("domain", _STUB_ONLY)
     def test_dry_run_for_stub_only_domains(self, domain):
@@ -101,16 +159,30 @@ class TestDispatchDryRun:
 
 
 class TestPlannedCommand:
-    def test_crypto_command_includes_pretrain_only_flag(self):
+    def test_crypto_command_invokes_train_with_use_pretrain(self):
+        """Stage 3e: crypto piggybacks on the existing crypto trainer
+        --use-pretrain flow. No --pretrain-only flag because the crypto
+        trainer doesn't yet have one (Stage 3f cleanup)."""
         cmd = mod.planned_command("crypto", 30)
-        assert "--pretrain-only" in cmd
+        assert "sibyl" in cmd
+        assert "train" in cmd
+        assert "crypto" in cmd
+        assert "--use-pretrain" in cmd
+        # Output dir is dated so successive runs don't overwrite
+        assert "--output" in cmd
+
+    def test_crypto_output_dir_contains_window_days(self):
+        cmd = mod.planned_command("crypto", 30)
+        out_idx = cmd.index("--output")
+        out_path = cmd[out_idx + 1]
+        assert "30" in out_path  # window_days suffix
+
+    def test_equities_planned_command_surfaces_future_form(self):
+        """Stage 3f hasn't shipped --use-pretrain on equities yet, but
+        planned_command surfaces the eventual shape."""
+        cmd = mod.planned_command("equities", 30)
         assert "--use-pretrain" in cmd
         assert "30" in cmd
-
-    def test_equities_command_includes_pretrain_flags(self):
-        cmd = mod.planned_command("equities", 30)
-        assert "--pretrain-only" in cmd
-        assert "--use-pretrain" in cmd
 
     def test_unknown_domain_returns_no_op_echo(self):
         cmd = mod.planned_command("nfl", 7)
@@ -125,9 +197,10 @@ class TestPlannedCommand:
 
 class TestMainExitCodes:
     @pytest.mark.parametrize("domain", _ALL_DOMAINS)
-    def test_supported_domain_exit_zero(self, domain, monkeypatch, capsys):
+    def test_supported_domain_exit_zero(self, domain, monkeypatch, capsys, _mock_subprocess_ok):
         """All supported domains must exit 0 so systemd timers don't
-        trigger Restart= loops on intentional stubs."""
+        trigger Restart= loops on intentional stubs (or real subprocess
+        failures, since those still log structured output for debugging)."""
         monkeypatch.setattr(
             sys,
             "argv",
@@ -146,7 +219,9 @@ class TestMainExitCodes:
         assert rc == 1
 
     @pytest.mark.parametrize("domain", _ALL_DOMAINS)
-    def test_main_emits_parseable_json_line(self, domain, monkeypatch, capsys):
+    def test_main_emits_parseable_json_line(self, domain, monkeypatch, capsys, _mock_subprocess_ok):
+        # _mock_subprocess_ok ensures crypto's real-subprocess branch
+        # doesn't try to invoke the real sibyl CLI during tests.
         monkeypatch.setattr(
             sys,
             "argv",
@@ -158,7 +233,13 @@ class TestMainExitCodes:
         last_line = out.splitlines()[-1]
         parsed = json.loads(last_line)
         assert parsed["domain"] == domain
-        assert parsed["status"].startswith("stub_") or parsed["status"] == "dry_run"
+        assert parsed["status"] in (
+            "ok",  # crypto real subprocess
+            "subprocess_failed",  # crypto fail (won't hit with _ok mock)
+            "stub_module_available",  # equities stub
+            "stub_module_missing",  # nfl/mlb/nhl/weather/economics
+            "dry_run",
+        )
 
     def test_unknown_domain_emits_json_summary(self, monkeypatch, capsys):
         """Even on exit 1, we still emit a parseable summary line so

@@ -555,6 +555,29 @@ class SupervisorRetrainer:
         registry.promote(model_id, to_status="production")
         logger.info("Deployed %s as production for %s", model_id, domain)
 
+        # P0-7: emit chat-action so operators see retrainer-driven auto-
+        # promotes in the portal's "Recent" pane (separate from
+        # tournament auto-promotes which the EquityTournament emits).
+        # Best-effort; failure must not block the deploy.
+        try:
+            from sibyl.chat_ops.actions import ChatActions
+
+            ChatActions().record_auto_executed(
+                kind="PROMOTE",
+                payload={
+                    "model_id": model_id,
+                    "target_status": "production",
+                    "domain": domain,
+                    "version": next_version,
+                    "candidate_metrics": metrics,
+                    "output_dir": str(output_dir),
+                },
+                actor="auto:supervisor_retrainer",
+                outcome={"promoted_to": "production"},
+            )
+        except Exception:  # noqa: BLE001 — never block the deploy
+            logger.debug("chat-action emit failed", exc_info=True)
+
     def _signal_trader_reload(self, domain: str) -> None:
         """Send SIGUSR1 to paper trader PID if found in paper state."""
         pid_file = Path(f"data/paper_{domain}_pid")
