@@ -145,14 +145,58 @@ def _render_table(runner: AuditRunner, json_path: Path, persistence_result) -> N
 
 @audit_app.command("dashboard")
 def audit_dashboard(
-    since_days: int = typer.Option(7, "--since-days"),
+    write_lessons_flag: bool = typer.Option(
+        True,
+        "--write-lessons/--no-write-lessons",
+        help="Write findings to the lessons store. Off for local dev.",
+    ),
+    json_only: bool = typer.Option(
+        False,
+        "--json",
+        help="Print JSON to stdout instead of the rich table.",
+    ),
+    fail_on_block_deploy: bool = typer.Option(
+        True,
+        "--fail-on-block-deploy/--no-fail-on-block-deploy",
+        help="Exit non-zero if any block_deploy finding fires.",
+    ),
 ) -> None:
-    """[Phase B — deferred] Dashboard audit derived from pipeline-audit findings."""
-    typer.echo(
-        "Phase B (dashboard audit) is planned but not yet implemented. "
-        "It will read pipeline findings from the lessons store, then probe "
-        "each dashboard pane's endpoint+field-path. Run `sibyl audit pipeline` "
-        "first to populate the findings.",
-        err=True,
-    )
-    raise typer.Exit(2)
+    """Run the dashboard pane audit (Phase B).
+
+    For each pane in configs/dashboard_panes.yml:
+      - probe the backing /api/* endpoint for HTTP 200
+      - resolve the declared field_path in the response (catches the
+        unbound-reader / silent-empty-data class)
+      - cross-reference feeds_from_surfaces against the last 7 days of
+        pipeline-audit findings (auto:pipeline_audit lessons)
+
+    Findings persist to the same lessons store + JSON report path the
+    pipeline audit uses, so the Synthesis page can surface them in one
+    feed.
+    """
+    import sibyl.auditing.checks.dashboard  # noqa: F401  pylint: disable=unused-import
+
+    runner = AuditRunner(surface_filter="dashboard/")
+    findings = runner.run()
+    report = runner.to_report(git_sha=_git_sha())
+
+    project_root = _project_root()
+    json_path = write_json_report(report, project_root=project_root)
+
+    persistence_result = None
+    if write_lessons_flag:
+        persistence_result = write_lessons(
+            findings,
+            audit_run_id=runner.run_id,
+            git_sha=_git_sha(),
+            json_report_path=json_path,
+            totals=runner.totals(),
+        )
+
+    if json_only:
+        print(json_mod.dumps(report, indent=2, default=str))
+    else:
+        _render_table(runner, json_path, persistence_result)
+
+    if fail_on_block_deploy and runner.block_deploy_count() > 0:
+        sys.exit(1)

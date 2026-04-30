@@ -1,0 +1,149 @@
+# Dashboard pane manifest — drives the Phase B dashboard audit.
+#
+# Each entry declares one rendered pane on https://sibyl.oldham.io with:
+#   pane_id              — stable identifier matching <page>.<widget>
+#   page                 — nav route the user clicks
+#   endpoint             — backing /api/* path the pane fetches
+#   field_path           — dotted/index path that MUST resolve non-null
+#                          in the response (catches the worklist /
+#                          festina-details NameError class — silent
+#                          empty data despite populated DB)
+#   feeds_from_surfaces  — list of pipeline-audit surfaces this pane
+#                          depends on. If any of those surfaces have a
+#                          recent warn/block_deploy finding, the pane
+#                          is flagged as "likely mis-rendering".
+#
+# field_path syntax:
+#   "items"          → response["items"]
+#   "0.model_id"     → response[0]["model_id"]
+#   "layers.0.name"  → response["layers"][0]["name"]
+#
+# feeds_from_surfaces matches against pipeline-audit Finding.surface
+# strings (e.g. "config/openclaw.json", "lessons/store").
+
+panes:
+  # ─── Live page ──────────────────────────────────────────────────────
+  - pane_id: live.worklist
+    page: live
+    endpoint: /api/portal/worklist
+    field_path: items
+    feeds_from_surfaces:
+      - chat_actions/queue
+      - monitoring/anomaly_ratelimit
+      - monitoring/heartbeat
+
+  - pane_id: live.risk_gates
+    page: live
+    endpoint: /api/portal/risk-gates
+    field_path: layers
+    feeds_from_surfaces:
+      - chat_actions/queue
+
+  - pane_id: live.recommendations
+    page: live
+    endpoint: /api/portal/recommendations
+    field_path: count
+    feeds_from_surfaces:
+      - chat_actions/queue
+
+  - pane_id: live.status
+    page: live
+    endpoint: /api/status
+    field_path: total_pnl_cents
+    feeds_from_surfaces: []
+
+  # ─── Festina page ──────────────────────────────────────────────────
+  - pane_id: festina.details
+    page: festina
+    endpoint: /api/portal/festina/details
+    field_path: latest
+    feeds_from_surfaces: []
+
+  - pane_id: festina.api
+    page: festina
+    endpoint: /api/festina
+    field_path: enabled
+    feeds_from_surfaces: []
+
+  # ─── Strategies page ───────────────────────────────────────────────
+  - pane_id: strategies.list
+    page: strategies
+    endpoint: /api/strategies
+    field_path: strategies
+    feeds_from_surfaces: []
+
+  # ─── Models page ───────────────────────────────────────────────────
+  - pane_id: models.registry
+    page: models
+    endpoint: /api/models
+    field_path: "0.model_id"
+    feeds_from_surfaces:
+      - models/registry_consistency
+
+  # ─── Markets page ──────────────────────────────────────────────────
+  - pane_id: markets.freshness
+    page: markets
+    endpoint: /api/data-freshness
+    field_path: sources
+    feeds_from_surfaces:
+      - db/duckdb_staleness
+
+  - pane_id: markets.ipc
+    page: markets
+    endpoint: /api/ipc
+    field_path: ipc_dir
+    feeds_from_surfaces:
+      - ipc/heartbeat
+
+  - pane_id: markets.ingestion
+    page: markets
+    endpoint: /api/ingestion/status
+    field_path: timer_active
+    feeds_from_surfaces:
+      - systemd/timer_drift
+
+  - pane_id: markets.options
+    page: markets
+    endpoint: /api/options/status
+    field_path: proxy_mode
+    feeds_from_surfaces: []
+
+  # ─── Audit page ────────────────────────────────────────────────────
+  - pane_id: audit.events
+    page: audit
+    endpoint: /api/audit-trail?limit=10
+    field_path: events
+    feeds_from_surfaces:
+      - audit_trail/rotation
+
+  # ─── ChatOps page ──────────────────────────────────────────────────
+  - pane_id: chatops.actions
+    page: chatops
+    endpoint: /api/portal/chatops/actions
+    field_path: actions
+    feeds_from_surfaces:
+      - chat_actions/queue
+      - pg/listen_notify
+
+  - pane_id: chatops.lessons
+    page: chatops
+    endpoint: /api/portal/lessons
+    field_path: lessons
+    feeds_from_surfaces:
+      - lessons/store
+
+  # ─── Synthesis page (was Architect) ────────────────────────────────
+  - pane_id: synthesis.summaries
+    page: architect
+    endpoint: /api/portal/lessons?days=30&kind=synthesis&limit=20
+    field_path: lessons
+    feeds_from_surfaces:
+      - lessons/store
+
+  # ─── Risk page ─────────────────────────────────────────────────────
+  - pane_id: risk.summary
+    page: risk
+    endpoint: /api/risk
+    field_path: kill_switch_active
+    feeds_from_surfaces:
+      - chat_actions/queue

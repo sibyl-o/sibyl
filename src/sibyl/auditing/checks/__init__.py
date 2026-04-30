@@ -7,6 +7,7 @@ then iterates over what's registered.
 
 from sibyl.auditing.checks import (  # noqa: F401
     config,
+    dashboard,
     data,
     models,
     runtime,
@@ -14,4 +15,4 @@ from sibyl.auditing.checks import (  # noqa: F401
     systemd,
 )
 
-__all__ = ["config", "data", "models", "runtime", "scripts", "systemd"]
+__all__ = ["config", "dashboard", "data", "models", "runtime", "scripts", "systemd"]
