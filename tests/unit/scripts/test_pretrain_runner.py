@@ -66,8 +66,10 @@ def _mock_subprocess_fail(monkeypatch):
 
 class TestDispatchSupported:
     def test_crypto_invokes_subprocess(self, _mock_subprocess_ok):
-        """Stage 3e: crypto branch shells out to `sibyl train crypto
-        --use-pretrain`."""
+        """Stage 3f: crypto branch shells out to `sibyl train crypto
+        --pretrain-only`. The crypto trainer's pretrain_only flag
+        short-circuits before XGBoost/stacker/DL experts so the daily
+        timer just refreshes the MAE encoder."""
         summary = mod.dispatch("crypto", window_days=30, dry_run=False)
         assert summary["domain"] == "crypto"
         assert summary["status"] == "ok"
@@ -79,7 +81,7 @@ class TestDispatchSupported:
         assert "sibyl" in cmd
         assert "train" in cmd
         assert "crypto" in cmd
-        assert "--use-pretrain" in cmd
+        assert "--pretrain-only" in cmd
         # Output dir has the daily date stamp so successive runs
         # don't overwrite
         assert "--output" in cmd
@@ -135,7 +137,10 @@ class TestDispatchDryRun:
         assert "uv" in cmd[0] or "uv" == cmd[0]
         assert "sibyl" in cmd
         assert domain in cmd
-        assert "--use-pretrain" in cmd
+        # Stage 3f: --pretrain-only short-circuits the full retrain.
+        # Equities surfaces the same future-form even though the
+        # equities trainer doesn't have the flag yet (Stage 3g).
+        assert "--pretrain-only" in cmd
         # 30 appears either as standalone --window-days arg (equities)
         # or embedded in the output directory name (crypto). Either is
         # fine — what matters is that the window_days param threaded
@@ -159,15 +164,16 @@ class TestDispatchDryRun:
 
 
 class TestPlannedCommand:
-    def test_crypto_command_invokes_train_with_use_pretrain(self):
-        """Stage 3e: crypto piggybacks on the existing crypto trainer
-        --use-pretrain flow. No --pretrain-only flag because the crypto
-        trainer doesn't yet have one (Stage 3f cleanup)."""
+    def test_crypto_command_uses_pretrain_only_flag(self):
+        """Stage 3f: crypto invokes `sibyl train crypto --pretrain-only`.
+        The flag short-circuits before XGBoost so the daily encoder
+        refresh is fast (vs the full DL-expert retrain --pretrain
+        alone would trigger)."""
         cmd = mod.planned_command("crypto", 30)
         assert "sibyl" in cmd
         assert "train" in cmd
         assert "crypto" in cmd
-        assert "--use-pretrain" in cmd
+        assert "--pretrain-only" in cmd
         # Output dir is dated so successive runs don't overwrite
         assert "--output" in cmd
 
@@ -178,10 +184,11 @@ class TestPlannedCommand:
         assert "30" in out_path  # window_days suffix
 
     def test_equities_planned_command_surfaces_future_form(self):
-        """Stage 3f hasn't shipped --use-pretrain on equities yet, but
-        planned_command surfaces the eventual shape."""
+        """Stage 3g hasn't shipped --pretrain-only on equities yet, but
+        planned_command surfaces the eventual shape so operators can
+        copy-paste once the equities trainer flag lands."""
         cmd = mod.planned_command("equities", 30)
-        assert "--use-pretrain" in cmd
+        assert "--pretrain-only" in cmd
         assert "30" in cmd
 
     def test_unknown_domain_returns_no_op_echo(self):

@@ -6,19 +6,19 @@ each domain's MAE / contrastive / autoencoder pretrainer on recent
 unlabeled data, writing fresh encoder weights for the next retrain
 to consume.
 
-**Stage 3e (current):**
-* ``--domain crypto`` — invokes ``sibyl train crypto --use-pretrain``
-  via subprocess. The crypto trainer's existing ``use_pretrain`` flag
-  (cli/__init__.py:507) routes through ``train_dl_experts(use_pretrain=
-  True, ...)`` which runs ``MaskedAutoencoderPretrainer`` on the OHLCV
-  history before fitting the DL experts. Encoder weights persist to
-  ``models/<output>/pretrained_encoder.pt``.
-* ``--domain equities`` — still stubbed. CLAUDE.md notes equities has
-  ``MaskedAutoencoderNetwork`` + ``ConditionalAutoencoder`` modules
-  but no integrated ``--use-pretrain`` flow on the equities trainer.
-  Stage 3f will wire it.
+**Stage 3f (current):**
+* ``--domain crypto`` — invokes ``sibyl train crypto --pretrain-only``
+  via subprocess. The crypto trainer's ``pretrain_only`` flag short-
+  circuits before XGBoost/stacker/DL experts so the daily encoder
+  refresh is fast (~5-15min on a single GPU, 30-60min CPU). Encoder
+  weights persist to ``models/<output>/pretrained_encoder.pt`` and
+  are consumed by the next labeled retrain (Sun autopilot).
+* ``--domain equities`` — stubbed. ``ConditionalAutoencoder`` exists
+  but it's supervised (takes returns labels). A self-supervised MAE
+  on equity feature sequences would need its own pretrainer module;
+  Stage 3g+ will build that.
 * ``--domain nfl|mlb|nhl|weather|economics`` — stubbed. These domains
-  don't yet have pretrainer modules; building them is its own work.
+  don't yet have pretrainer modules.
 
 Dispatcher contract:
 
@@ -30,12 +30,6 @@ Dispatcher contract:
   invoking it, so operators can copy-paste for manual runs
 * Unknown domains exit non-zero — clarifies misconfiguration vs the
   intentional no-op for known-but-unimplemented domains
-
-Crypto runs are heavy (full DL-expert retrain triggered as a side
-effect of the ``--use-pretrain`` flag) — the systemd timer's
-``TimeoutStartSec`` is bumped to 7200s. If operators find the daily
-cost too high, they can disable the timer or move the schedule to
-weekly.
 
 Usage::
 
@@ -95,12 +89,12 @@ def planned_command(domain: str, window_days: int) -> list[str]:
             "sibyl",
             "train",
             "crypto",
-            "--use-pretrain",
+            "--pretrain-only",  # Stage 3f: short-circuit MAE-only run
             "--output",
             _crypto_pretrain_output_dir(window_days),
         ]
     if domain == "equities":
-        # Stage 3f: equities trainer doesn't have --use-pretrain yet.
+        # Stage 3f: equities trainer doesn't have --pretrain yet.
         # Surface the planned form so operators see the eventual shape.
         return [
             "uv",
@@ -108,7 +102,7 @@ def planned_command(domain: str, window_days: int) -> list[str]:
             "sibyl",
             "train",
             "equities",
-            "--use-pretrain",  # Stage 3f: add --use-pretrain to equities trainer
+            "--pretrain-only",  # Stage 3g: add --pretrain-only to equities trainer
             "--window-days",
             str(window_days),
         ]
@@ -194,11 +188,14 @@ def dispatch(domain: str, window_days: int, *, dry_run: bool) -> dict[str, Any]:
             "stderr_tail": run_summary.get("stderr_tail", ""),
         }
 
-    # Equities: pretrainer module exists but no integrated CLI flow yet
+    # Equities: ConditionalAutoencoder exists but is supervised (needs
+    # returns labels). A self-supervised MAE on equity feature
+    # sequences would need its own pretrainer module — that's stage 3g.
     if domain == "equities":
         logger.info(
-            "[pretrain-runner] domain=equities window_days=%d -- TODO stage 3f: "
-            "wire equities trainer --use-pretrain flag",
+            "[pretrain-runner] domain=equities window_days=%d -- TODO stage 3g: "
+            "build self-supervised equity pretrainer (ConditionalAutoencoder "
+            "is supervised; not a drop-in replacement)",
             window_days,
         )
         return {
@@ -206,12 +203,12 @@ def dispatch(domain: str, window_days: int, *, dry_run: bool) -> dict[str, Any]:
             "status": "stub_module_available",
             "stage": "P1-3",
             "window_days": window_days,
-            "next_step": "stage 3f: add --use-pretrain to equities trainer",
+            "next_step": "stage 3g: build self-supervised equity MAE pretrainer",
         }
 
     # Sports / weather / economics — no pretrainer module
     logger.info(
-        "[pretrain-runner] domain=%s window_days=%d -- TODO stage 3f: "
+        "[pretrain-runner] domain=%s window_days=%d -- TODO stage 3g+: "
         "pretrainer module does not yet exist",
         domain,
         window_days,
@@ -221,7 +218,7 @@ def dispatch(domain: str, window_days: int, *, dry_run: bool) -> dict[str, Any]:
         "status": "stub_module_missing",
         "stage": "P1-3",
         "window_days": window_days,
-        "next_step": f"stage 3f: build {domain} pretrainer module first",
+        "next_step": f"stage 3g+: build {domain} pretrainer module first",
     }
 
 

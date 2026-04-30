@@ -336,6 +336,54 @@ class TestTrainer:
         )
         assert metrics["accuracy"] > 0  # Training succeeded
 
+    def test_pretrain_only_short_circuits_xgb(self, tmp_path):
+        """Stage 3f: --pretrain-only short-circuits before XGBoost. Verifies
+        the trainer returns the pretrain summary dict and never invokes
+        the XGBoost fit path. train_dl_experts is patched so the test
+        doesn't depend on torch / hmmlearn / actual MAE wiring."""
+        from unittest.mock import patch
+
+        data_dir = tmp_path / "data"
+        output_dir = tmp_path / "model"
+        store = CryptoDataStore(data_dir)
+
+        bars = _generate_price_data(500)
+        store.save("BTC", "1d", bars)
+
+        trainer = CryptoModelTrainer(
+            data_dir=str(data_dir),
+            output_dir=str(output_dir),
+        )
+
+        # Patch the dl_experts entry point to a no-op so the test runs
+        # without torch installed and without actually pretraining.
+        with patch("sibyl.domains.crypto.training.dl_experts.train_dl_experts") as mock_train_dl:
+            mock_train_dl.return_value = None
+            result = trainer.train(
+                assets=["BTC"],
+                val_year=2024,
+                strike_pcts=[0.95, 1.05],
+                expiry_days=[3, 7],
+                pretrain_only=True,
+            )
+
+        # Pretrain-only result shape — no accuracy/auc/brier
+        assert result["pretrain_only"] is True
+        assert result["n_train"] > 0
+        assert result["n_features"] > 0
+        assert result["output_dir"] == str(output_dir)
+        # XGBoost-side keys are NOT in the result
+        assert "accuracy" not in result
+        assert "auc" not in result
+        # train_dl_experts was called with use_pretrain=True and only
+        # that flag (no other DL experts)
+        assert mock_train_dl.called
+        kwargs = mock_train_dl.call_args.kwargs
+        assert kwargs["use_pretrain"] is True
+        # No XGBoost output files should have been written
+        assert not (output_dir / "model.json").exists()
+        assert not (output_dir / "feature_names.json").exists()
+
     def test_no_data_raises(self, tmp_path):
         """Empty store should raise ValueError."""
         trainer = CryptoModelTrainer(

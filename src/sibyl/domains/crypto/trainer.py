@@ -136,6 +136,7 @@ class CryptoModelTrainer:
         use_gnn: bool = False,
         use_neural_stacker: bool = False,
         use_pretrain: bool = False,
+        pretrain_only: bool = False,
         nan_filter: bool = False,
         target_mode: str = "outcome",
         use_consensus: bool = False,
@@ -235,6 +236,41 @@ class CryptoModelTrainer:
                 f"Insufficient data for split at {val_year}. "
                 f"Train: {len(train_df)}, Val: {len(val_df)}"
             )
+
+        # Stage 3f: --pretrain-only short-circuit. Daily pretrain timer
+        # uses this so the daily encoder refresh doesn't trigger the
+        # full XGBoost+stacker+DL-expert retrain (which is what
+        # --use-pretrain alone does — pretrain is just one phase of
+        # that flow). Builds encoder weights from train_df only and
+        # returns early; the next labeled retrain (Sun autopilot)
+        # consumes the freshest encoder.
+        if pretrain_only:
+            from sibyl.domains.crypto.training.dl_experts import train_dl_experts
+
+            feature_cols_for_pretrain = self._extractor.feature_names()
+            self._output_dir.mkdir(parents=True, exist_ok=True)
+            with log_timing(logger, "mae_pretrain_only", n_train=len(train_df)):
+                train_dl_experts(
+                    train_df=train_df,
+                    pruned_features=feature_cols_for_pretrain,
+                    output_dir=str(self._output_dir),
+                    store=self._store,
+                    interval=self._interval,
+                    compute_regime_labels_fn=self._compute_regime_labels,
+                    use_pretrain=True,
+                    # All other DL experts off — pretrain only.
+                )
+            logger.info(
+                "pretrain_only complete: encoder saved to %s (n_train=%d)",
+                self._output_dir,
+                len(train_df),
+            )
+            return {
+                "pretrain_only": True,
+                "n_train": int(len(train_df)),
+                "n_features": len(feature_cols_for_pretrain),
+                "output_dir": str(self._output_dir),
+            }
 
         # 4-way split: val → val_es (60%) | val_cal_prune (28%) | val_cal_calibrate (12%)
         # - val_es: early stopping (model never trains on this)

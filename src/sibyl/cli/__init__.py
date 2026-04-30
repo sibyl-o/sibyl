@@ -509,6 +509,16 @@ def train(
         "--pretrain",
         help="Self-supervised MAE pretraining before DL experts (crypto)",
     ),
+    pretrain_only: bool = typer.Option(
+        False,
+        "--pretrain-only",
+        help=(
+            "Run ONLY the MAE pretrain step + save encoder, then return. "
+            "Skips XGBoost / stacker / DL expert training. Used by the "
+            "daily sibyl-pretrain-crypto.timer so the encoder refreshes "
+            "without triggering a full retrain. Implies --pretrain."
+        ),
+    ),
     target_mode: str = typer.Option(
         "outcome",
         "--target-mode",
@@ -624,6 +634,7 @@ def train(
         use_wavenet,
         use_neural_stacker,
         use_pretrain,
+        pretrain_only,
         target_mode,
         nan_filter,
         use_consensus,

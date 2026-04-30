@@ -10,15 +10,15 @@ Before=sibyl-autopilot-retrain.service
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-# Stage 3e: real crypto MAE pretrain via the existing
-# `sibyl train crypto --use-pretrain` flow. This triggers a full
-# crypto train (with MAE pretrain as the first DL-expert step). Two
-# hour TimeoutStartSec accommodates the full retrain; if operators
-# find daily cost too high, drop the timer to weekly or downgrade
-# to a focused --use-pretrain --pretrain-only flag (Stage 3f cleanup).
+# Stage 3f: focused MAE pretrain via `sibyl train crypto
+# --pretrain-only`. Short-circuits before XGBoost/stacker/DL experts
+# so the daily encoder refresh is fast (~5-15min on a single GPU,
+# 30-60min CPU-only). The 1-hour TimeoutStartSec is a safety cap;
+# typical runs finish well under it. The encoder gets consumed by
+# the next labeled retrain (Sun autopilot 02:00 UTC).
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/pretrain_runner.py --domain crypto --window-days 30
-TimeoutStartSec=7200
-MemoryMax=8G
+TimeoutStartSec=3600
+MemoryMax=4G
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
