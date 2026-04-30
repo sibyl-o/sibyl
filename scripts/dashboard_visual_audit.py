@@ -1,0 +1,572 @@
+"""Visual + integration audit of the Sibyl ops dashboard.
+
+Drives a headless Chromium against the running dashboard (default
+``http://127.0.0.1:8272`` — an SSH tunnel to gmk, see RUNBOOK below) and
+captures, per page:
+
+  * Full-page screenshot (1920x1080 viewport)
+  * Console messages (log / warn / error)
+  * Page errors (uncaught exceptions in the SPA JS)
+  * Network failures (XHR requests that never returned 2xx)
+  * Visible text snapshot (cleaner than HTML for diffing render output)
+  * Total load time + count of XHR calls
+
+Outputs land in ``data/dashboard-audit/<timestamp>/`` plus an
+``index.html`` summary with thumbnails so the operator can scan all
+pages at once instead of taking ten manual screenshots.
+
+Auth: the portal reads its bearer token from ``localStorage["sibyl-api-key"]``.
+The script seeds that on the first load (via ``--api-key`` or
+``SIBYL_DASHBOARD_KEY``/``SIBYL_DASHBOARD_TOKEN`` env vars). Without a key
+the static shell renders but every XHR returns 401 — which is itself a
+useful signal: missing-key audits will show every panel error-state at
+once.
+
+Usage:
+
+    # 1. Open SSH tunnel to gmk's dashboard (one-time per session):
+    ssh -fNL 8272:127.0.0.1:8271 gmk
+
+    # 2. Run the audit (key from env or flag):
+    SIBYL_DASHBOARD_KEY=<gmk-token> \
+      uv run --extra visual-audit python scripts/dashboard_visual_audit.py
+
+    # Or against any other URL:
+    uv run --extra visual-audit python scripts/dashboard_visual_audit.py \
+      --base-url http://127.0.0.1:8271 --pages live,risk
+
+The script exits 0 always — failures are reported in the summary, not as
+exit codes, because most "failures" are observations to review, not
+break-the-build assertions.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+try:
+    from playwright.sync_api import (
+        ConsoleMessage,
+        Page,
+        Request,
+        Response,
+        sync_playwright,
+    )
+    from playwright.sync_api import (
+        Error as PlaywrightError,
+    )
+except ImportError:
+    print("playwright not installed. run: uv sync --extra visual-audit", file=sys.stderr)
+    sys.exit(1)
+
+
+# ─── Page registry ─────────────────────────────────────────────────────
+
+# Order matters: this is the order the operator typically scans them in,
+# and the order they appear in the index.html summary. Keep "live" first
+# so /api/portal/halts/active is exercised early — it's the most-edited
+# endpoint in the current rebuild.
+DEFAULT_PAGES: list[str] = [
+    "live",
+    "strategies",
+    "risk",
+    "festina",
+    "models",
+    "markets",
+    "audit",
+    "chatops",
+    "architect",  # repurposed Synthesis page
+    "settings",
+]
+
+# Pages whose primary reason for existing is to display third-party
+# embedded content (Grafana iframes, etc.). They legitimately produce
+# more network errors against a localhost / off-network base URL.
+IFRAME_HEAVY = {"markets"}
+
+
+# ─── Per-page result ───────────────────────────────────────────────────
+
+
+@dataclass
+class PageResult:
+    page: str
+    url: str
+    load_time_ms: int = 0
+    screenshot_path: str | None = None
+    text_path: str | None = None
+    html_path: str | None = None
+    console: list[dict[str, Any]] = field(default_factory=list)
+    page_errors: list[str] = field(default_factory=list)
+    network_failures: list[dict[str, Any]] = field(default_factory=list)
+    xhr_calls: int = 0
+    xhr_4xx_5xx: int = 0
+    visible_chars: int = 0
+    skipped: bool = False
+    skip_reason: str | None = None
+
+    def severity(self) -> str:
+        """Roll up findings into a single severity label."""
+        if self.skipped:
+            return "skip"
+        if self.page_errors:
+            return "error"
+        n_errors = sum(1 for c in self.console if c["type"] == "error")
+        if n_errors > 0 or self.xhr_4xx_5xx > 2:
+            return "warn"
+        if self.network_failures:
+            return "warn"
+        if self.visible_chars < 200:
+            return "warn"  # blank-ish render
+        return "ok"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "page": self.page,
+            "url": self.url,
+            "severity": self.severity(),
+            "load_time_ms": self.load_time_ms,
+            "xhr_calls": self.xhr_calls,
+            "xhr_4xx_5xx": self.xhr_4xx_5xx,
+            "console_errors": sum(1 for c in self.console if c["type"] == "error"),
+            "console_warnings": sum(1 for c in self.console if c["type"] == "warning"),
+            "page_errors": len(self.page_errors),
+            "network_failures": len(self.network_failures),
+            "visible_chars": self.visible_chars,
+            "screenshot": self.screenshot_path,
+            "skipped": self.skipped,
+            "skip_reason": self.skip_reason,
+        }
+
+
+# ─── Capture loop ──────────────────────────────────────────────────────
+
+
+def _seed_storage(page: Page, api_key: str | None) -> None:
+    """Seed localStorage["sibyl-api-key"] before any page navigation.
+
+    The portal JS reads this on every fetch — without it every XHR
+    returns 401 and we can't tell rendering bugs from auth failures.
+    """
+    if not api_key:
+        return
+    page.add_init_script(f"window.localStorage.setItem('sibyl-api-key', {json.dumps(api_key)});")
+
+
+_TUNNEL_HOSTS = ("127.0.0.1", "localhost", "0.0.0.0", "::1")
+
+
+def _is_tunnel(base_url: str) -> bool:
+    """True when base_url is a local tunnel rather than the public hostname.
+
+    Grafana iframes embed `https://sibyl.oldham.io/grafana/...` and the
+    dashboard's CSP allows `frame-ancestors 'self' https://sibyl.oldham.io`.
+    Loaded via the public hostname, parent and iframe origins match → ok.
+    Loaded via the SSH tunnel (127.0.0.1:8272), the parent is localhost →
+    Chromium refuses to render the frame. That's expected env behavior, not
+    a dashboard bug — downgrade related console/network errors to info.
+    """
+    return any(h in base_url for h in _TUNNEL_HOSTS)
+
+
+def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one place
+    page: Page,
+    *,
+    base_url: str,
+    page_name: str,
+    out_dir: Path,
+    settle_ms: int,
+) -> PageResult:
+    tunnel = _is_tunnel(base_url)
+    # We *don't* navigate by hash (`/#festina`) because:
+    # 1. Playwright's goto() is a no-op when only the fragment changes
+    #    (we'd screenshot the previous page).
+    # 2. The portal's PAGES array (portal.js line 14) is incomplete — e.g.
+    #    "festina" is missing from it (a real bug surfaced by this audit),
+    #    so the SPA routes /#festina → live and we'd screenshot the wrong
+    #    page even with cache-busting.
+    # Instead: navigate to / once (in main()), then call App.navigate()
+    # directly via evaluate(). That uses the same code path as topbar
+    # clicks and bypasses the PAGES whitelist.
+    url = f"{base_url.rstrip('/')}/  (#{page_name} via App.navigate)"
+    result = PageResult(page=page_name, url=url)
+
+    # Per-page event collectors. Each one closes over `result`.
+    def on_console(msg: ConsoleMessage) -> None:
+        # Skip security-noise that's expected (CSP nonce-style, devtools).
+        text = msg.text
+        if "Refused to load" in text and "extension" in text:
+            return
+        msg_type = msg.type
+        # Tunnel-only Grafana frame-ancestors CSP rejections aren't real
+        # findings — downgrade error→info so they don't gate severity.
+        if (
+            tunnel
+            and msg_type == "error"
+            and "frame-ancestors" in text
+            and "sibyl.oldham.io" in text
+        ):
+            msg_type = "info"
+        result.console.append({"type": msg_type, "text": text[:500]})
+
+    def on_pageerror(exc: PlaywrightError) -> None:
+        result.page_errors.append(str(exc)[:500])
+
+    def on_response(resp: Response) -> None:
+        # Track XHR-style calls only (api/portal/* + api/* + pages/*),
+        # not asset fetches (static js/css/img).
+        path = resp.url.split(base_url, 1)[-1] if base_url in resp.url else resp.url
+        if not (
+            "/api/" in path or "/pages/" in path or path.startswith("/api/") or "/portal/" in path
+        ):
+            return
+        result.xhr_calls += 1
+        if resp.status >= 400:
+            result.xhr_4xx_5xx += 1
+            result.network_failures.append(
+                {"url": path[:200], "status": resp.status, "method": resp.request.method}
+            )
+
+    def on_requestfailed(req: Request) -> None:
+        # Tunnel-only Grafana iframe blocks aren't real failures.
+        if tunnel and "/grafana/" in req.url and "sibyl.oldham.io" in req.url:
+            return
+        result.network_failures.append(
+            {"url": req.url[:200], "status": 0, "method": req.method, "failure": req.failure}
+        )
+
+    page.on("console", on_console)
+    page.on("pageerror", on_pageerror)
+    page.on("response", on_response)
+    page.on("requestfailed", on_requestfailed)
+
+    # Listeners are closures over `result` and outlive this function unless
+    # we detach them, so subsequent pages would leak events into an already-
+    # finalized `result`. The first run showed 6 ok / 0 warn / 4 error in
+    # the rollup vs 7 ok / 1 warn / 2 error in the per-page log because of
+    # exactly this leak. Detach in the finally block.
+    listeners_to_detach = (
+        ("console", on_console),
+        ("pageerror", on_pageerror),
+        ("response", on_response),
+        ("requestfailed", on_requestfailed),
+    )
+
+    t0 = time.monotonic()
+    try:
+        # Force a hard reload on the SPA shell so per-page state doesn't
+        # leak across captures (in-flight fetches, dirty WS subscriptions).
+        # Then call App.navigate(name) — same code path as a topbar click.
+        page.goto(
+            f"{base_url.rstrip('/')}/?_audit={int(time.time() * 1000)}",
+            wait_until="domcontentloaded",
+            timeout=15000,
+        )
+        # The shell installs window.SibylPortal during init(). Wait for it.
+        page.wait_for_function(
+            "() => !!(window.SibylPortal && typeof window.SibylPortal.navigate === 'function')",
+            timeout=5000,
+        )
+        # CRITICAL: wait for the initial route (App.init() calls navigate('live')
+        # by default unless hash is set) to finish loading. If we call
+        # App.navigate(name) too early, the in-flight initial fetch races
+        # ours and whichever completes last wins — and live's fetch is
+        # usually faster, so we'd screenshot live for every page.
+        try:
+            page.wait_for_function(
+                """() => {
+                    const r = document.getElementById('page-root');
+                    if (!r) return false;
+                    const t = r.innerText || '';
+                    return !t.startsWith('Loading') && t.length > 50;
+                }""",
+                timeout=5000,
+            )
+        except PlaywrightError:
+            pass  # initial route never settled — proceed and let next wait surface it
+        # Now navigate to the target page.
+        page.evaluate(f"window.SibylPortal.navigate({json.dumps(page_name)})")
+        # The navigate() call sets innerHTML to "Loading <page>…" THEN fetches.
+        # First wait for it to no longer say "Loading {target_page}" — that
+        # tells us our navigate fired and a render attempt completed.
+        try:
+            page.wait_for_function(
+                f"""() => {{
+                    const r = document.getElementById('page-root');
+                    if (!r) return false;
+                    const t = r.innerText || '';
+                    if (t.startsWith('Loading {page_name}')) return false;
+                    return t.length > 100;
+                }}""",
+                timeout=settle_ms,
+            )
+        except PlaywrightError:
+            result.page_errors.append(
+                f"page-root never settled within {settle_ms}ms (still showing 'Loading…' or empty)"
+            )
+        # Best-effort networkidle for in-page XHRs; most pages will already
+        # be idle but this catches widget-late fetches.
+        try:
+            page.wait_for_load_state("networkidle", timeout=2000)
+        except PlaywrightError:
+            pass
+        page.wait_for_timeout(250)  # RAF-driven chart paints
+    except Exception as exc:  # noqa: BLE001
+        result.page_errors.append(f"navigation failed: {exc}")
+    finally:
+        result.load_time_ms = int((time.monotonic() - t0) * 1000)
+        for event, fn in listeners_to_detach:
+            try:
+                page.remove_listener(event, fn)
+            except Exception:  # noqa: BLE001 — listener already gone is fine
+                pass
+
+    # ── artifacts ──
+    shot = out_dir / f"{page_name}.png"
+    try:
+        page.screenshot(path=str(shot), full_page=True)
+        result.screenshot_path = shot.name
+    except Exception as exc:  # noqa: BLE001
+        result.page_errors.append(f"screenshot failed: {exc}")
+
+    try:
+        text = page.evaluate("document.body.innerText || ''")
+        # Strip tab-like whitespace runs so the diff stays readable.
+        text = re.sub(r"\n{3,}", "\n\n", text).strip()
+        result.visible_chars = len(text)
+        text_path = out_dir / f"{page_name}.txt"
+        text_path.write_text(text, encoding="utf-8")
+        result.text_path = text_path.name
+    except Exception as exc:  # noqa: BLE001
+        result.page_errors.append(f"text extract failed: {exc}")
+
+    try:
+        html = page.content()
+        html_path = out_dir / f"{page_name}.html"
+        html_path.write_text(html, encoding="utf-8")
+        result.html_path = html_path.name
+    except Exception as exc:  # noqa: BLE001
+        result.page_errors.append(f"html extract failed: {exc}")
+
+    # Per-page raw artifacts (separate file so the index.json stays small).
+    detail_path = out_dir / f"{page_name}.detail.json"
+    detail_path.write_text(
+        json.dumps(
+            {
+                "url": url,
+                "console": result.console,
+                "page_errors": result.page_errors,
+                "network_failures": result.network_failures,
+                "load_time_ms": result.load_time_ms,
+                "xhr_calls": result.xhr_calls,
+                "visible_chars": result.visible_chars,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return result
+
+
+# ─── Summary rendering ────────────────────────────────────────────────
+
+
+def _render_index_html(out_dir: Path, results: list[PageResult], meta: dict[str, Any]) -> None:
+    sev_color = {"ok": "#1a4d1a", "warn": "#665522", "error": "#7a1a1a", "skip": "#444"}
+    rows = []
+    for r in results:
+        d = r.to_dict()
+        sev = d["severity"]
+        thumb = (
+            f'<img src="{r.screenshot_path}" loading="lazy" '
+            f'style="max-width:100%;border:2px solid {sev_color[sev]};">'
+            if r.screenshot_path
+            else "<em>no screenshot</em>"
+        )
+        details = (
+            f'<a href="{r.page}.detail.json">json</a> · '
+            f'<a href="{r.text_path}">text</a> · '
+            f'<a href="{r.html_path}">html</a>'
+            if r.text_path
+            else "—"
+        )
+        rows.append(
+            f"""
+        <tr>
+          <td><strong>{r.page}</strong><br/><span class="sev sev-{sev}">{sev}</span></td>
+          <td>{r.load_time_ms} ms<br/>{d["xhr_calls"]} XHR · {d["xhr_4xx_5xx"]} 4xx/5xx</td>
+          <td>err: {d["console_errors"]} · warn: {d["console_warnings"]}<br/>
+              page-err: {d["page_errors"]} · net-fail: {d["network_failures"]}<br/>
+              text: {d["visible_chars"]} chars</td>
+          <td><a href="#{r.page}-shot">screenshot</a> · {details}</td>
+        </tr>
+        <tr id="{r.page}-shot"><td colspan="4">{thumb}</td></tr>
+        """
+        )
+    body = "\n".join(rows)
+    auth_status = (
+        "key set"
+        if meta["api_key_set"]
+        else "<strong style='color:#f99'>no key — XHR will 401</strong>"
+    )
+    html = f"""<!doctype html><meta charset="utf-8">
+<title>Sibyl dashboard visual audit — {meta["timestamp"]}</title>
+<style>
+  body {{ font: 13px/1.4 -apple-system, BlinkMacSystemFont, sans-serif;
+          background:#111; color:#ddd; margin: 1em; max-width: 1400px; }}
+  h1 {{ font-size: 1.4em; }}
+  .meta {{ color:#888; font-size: 11px; }}
+  table {{ border-collapse: collapse; width: 100%; margin-top: 1em; }}
+  td {{ padding: 8px; border-top: 1px solid #333; vertical-align: top; }}
+  td:first-child {{ width: 100px; }}
+  td:nth-child(2),td:nth-child(3) {{ width: 200px; }}
+  .sev {{ display:inline-block; padding: 1px 6px; border-radius: 3px;
+          font-size: 11px; font-weight: bold; text-transform: uppercase; }}
+  .sev-ok    {{ background:#1a4d1a; color:#cfc; }}
+  .sev-warn  {{ background:#665522; color:#fec; }}
+  .sev-error {{ background:#7a1a1a; color:#fcc; }}
+  .sev-skip  {{ background:#444;    color:#bbb; }}
+  a {{ color: #6cf; text-decoration: none; }}
+  a:hover {{ text-decoration: underline; }}
+  img {{ border-radius: 3px; margin-top: 6px; }}
+</style>
+<h1>Sibyl dashboard visual audit</h1>
+<div class="meta">
+  <strong>{meta["timestamp"]}</strong> ·
+  base: <code>{meta["base_url"]}</code> ·
+  auth: {auth_status} ·
+  pages: {len(results)} ·
+  errors: {meta["totals"]["error"]} · warnings: {meta["totals"]["warn"]} ·
+  ok: {meta["totals"]["ok"]} · skipped: {meta["totals"]["skip"]}
+</div>
+<table>
+  <thead><tr><th>page</th><th>load</th><th>findings</th><th>artifacts</th></tr></thead>
+  <tbody>{body}</tbody>
+</table>
+"""
+    (out_dir / "index.html").write_text(html, encoding="utf-8")
+
+
+# ─── Main ──────────────────────────────────────────────────────────────
+
+
+def _resolve_api_key(args_key: str | None) -> str | None:
+    if args_key:
+        return args_key
+    for env_var in ("SIBYL_DASHBOARD_KEY", "SIBYL_DASHBOARD_TOKEN", "SIBYL_DASHBOARD_ADMIN_KEY"):
+        v = os.environ.get(env_var, "").strip()
+        if v:
+            return v
+    return None
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--base-url", default="http://127.0.0.1:8272")
+    ap.add_argument(
+        "--pages",
+        default=",".join(DEFAULT_PAGES),
+        help=f"comma-separated subset of {','.join(DEFAULT_PAGES)} (or 'all')",
+    )
+    ap.add_argument(
+        "--api-key", default=None, help="Bearer token; defaults to SIBYL_DASHBOARD_KEY/TOKEN env"
+    )
+    ap.add_argument(
+        "--out",
+        default="data/dashboard-audit",
+        help="output root; a timestamped subdir is created under this",
+    )
+    ap.add_argument("--settle-ms", type=int, default=4000, help="max wait for networkidle per page")
+    ap.add_argument("--viewport-width", type=int, default=1920)
+    ap.add_argument("--viewport-height", type=int, default=1080)
+    ap.add_argument(
+        "--headed", action="store_true", help="run in headed mode for debugging (default headless)"
+    )
+    args = ap.parse_args()
+
+    pages = (
+        DEFAULT_PAGES
+        if args.pages.lower() == "all"
+        else [p.strip() for p in args.pages.split(",") if p.strip()]
+    )
+    api_key = _resolve_api_key(args.api_key)
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = Path(args.out) / ts
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"[audit] base={args.base_url} pages={','.join(pages)} out={out_dir}", file=sys.stderr)
+    if not api_key:
+        print(
+            "[audit] NO API KEY — XHR endpoints will return 401. Pass --api-key or set "
+            "SIBYL_DASHBOARD_KEY env. Static shell will still render.",
+            file=sys.stderr,
+        )
+
+    results: list[PageResult] = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=not args.headed)
+        context = browser.new_context(
+            viewport={"width": args.viewport_width, "height": args.viewport_height},
+            ignore_https_errors=True,
+        )
+        page = context.new_page()
+        _seed_storage(page, api_key)
+        # Visit "/" once so localStorage gets set on the right origin.
+        try:
+            page.goto(args.base_url.rstrip("/") + "/", wait_until="domcontentloaded", timeout=10000)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[audit] base URL unreachable: {exc}", file=sys.stderr)
+            browser.close()
+            return 1
+
+        for name in pages:
+            print(f"[audit] {name} …", file=sys.stderr, flush=True)
+            r = _capture_page(
+                page,
+                base_url=args.base_url,
+                page_name=name,
+                out_dir=out_dir,
+                settle_ms=args.settle_ms,
+            )
+            results.append(r)
+            d = r.to_dict()
+            print(
+                f"[audit]   {name:12s} {d['severity']:5s} {d['load_time_ms']:>5d}ms "
+                f"xhr={d['xhr_calls']:>3d} 4xx/5xx={d['xhr_4xx_5xx']:>2d} "
+                f"console-err={d['console_errors']} text={d['visible_chars']}",
+                file=sys.stderr,
+            )
+
+        browser.close()
+
+    totals = {"ok": 0, "warn": 0, "error": 0, "skip": 0}
+    for r in results:
+        totals[r.severity()] = totals.get(r.severity(), 0) + 1
+
+    summary = {
+        "timestamp": ts,
+        "base_url": args.base_url,
+        "api_key_set": bool(api_key),
+        "totals": totals,
+        "pages": [r.to_dict() for r in results],
+    }
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    _render_index_html(out_dir, results, summary)
+
+    print(file=sys.stderr)
+    print(f"[audit] DONE. {totals}", file=sys.stderr)
+    print(f"[audit] open {out_dir / 'index.html'}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
