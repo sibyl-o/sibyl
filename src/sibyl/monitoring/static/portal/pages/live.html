@@ -1,5 +1,14 @@
 <div class="page-title">Live · Production Pulse</div>
 
+<!-- Operator worklist (top-of-page, salience-first) -->
+<div class="widget" data-widget-id="live-worklist" style="margin-bottom: 8px">
+  <div class="widget-header">
+    <span class="title">Operator worklist</span>
+    <span class="muted" id="worklist-summary">…</span>
+  </div>
+  <div class="widget-body" id="live-worklist-mount"></div>
+</div>
+
 <!-- Stat strip — top row of stat cards -->
 <div class="stat-strip" id="live-stat-strip">
   <div data-stat="nav"></div>
@@ -44,17 +53,81 @@
   const W = window.SibylWidgets;
 
   App.pages.live = function (root) {
+    bootWorklist();
     bootStats();
     bootTape();
     bootGates();
     bootHeartbeats();
     bootEmbeds();
     bootRecs();
-    // Listen to relevant WS events for visual flashes
-    App.on("kill_switch_change", () => { bootGates(); });
-    App.on("recommendation_decided", () => { bootRecs(); });
-    App.on("recommendation_pending", () => { bootRecs(); });
+    // Listen to relevant WS events for visual flashes + worklist refresh.
+    App.on("kill_switch_change", () => { bootGates(); bootWorklist(); });
+    App.on("recommendation_decided", () => { bootRecs(); bootWorklist(); });
+    App.on("recommendation_pending", () => { bootRecs(); bootWorklist(); });
   };
+
+  async function bootWorklist() {
+    const root = document.getElementById("live-worklist-mount");
+    const summary = document.getElementById("worklist-summary");
+    if (!root) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/worklist");
+      const items = data.items || [];
+      summary.textContent = items.length === 0
+        ? "all clear — nothing needs your attention"
+        : `${data.n_high || 0} high · ${items.length} total`;
+      if (items.length === 0) {
+        root.innerHTML = `<div class="muted" style="font-size:11px;padding:8px">
+          No active halts, no pending recommendations, no fresh anomalies, no failing services.
+        </div>`;
+        return;
+      }
+      const sevColor = { high: "#d04848", medium: "#d4a843", low: "#5b8bd6" };
+      const kindIcon = {
+        halt: "🛑",
+        recommendation: "🟡",
+        anomaly: "⚠️",
+        cohort: "📦",
+        service_failure: "💥",
+      };
+      const visible = items.slice(0, 10);
+      const hidden = items.slice(10);
+      root.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:3px;font-size:12px">
+          ${visible.map(item => `
+            <div style="display:flex;align-items:center;gap:8px;padding:4px 6px;border-left:3px solid ${sevColor[item.severity] || '#888'};background:rgba(255,255,255,0.02)">
+              <span style="width:18px">${kindIcon[item.kind] || '·'}</span>
+              <span style="flex:1">${App.escapeHtml(item.summary || '')}</span>
+              ${item.action
+                ? `<button class="${item.severity === 'high' ? 'danger' : 'primary'}" data-link="${App.escapeHtml(item.link || '')}" style="font-size:11px;padding:2px 8px">${App.escapeHtml(item.action)}</button>`
+                : ''}
+              ${item.ts ? `<span class="muted" style="font-size:10px;width:60px;text-align:right">${item.ts.slice(11, 16)}Z</span>` : ''}
+            </div>
+          `).join("")}
+          ${hidden.length > 0
+            ? `<details style="font-size:11px;padding:4px"><summary class="muted">+ ${hidden.length} more</summary>
+                ${hidden.map(item => `
+                  <div style="display:flex;align-items:center;gap:8px;padding:3px 6px;border-left:2px solid ${sevColor[item.severity] || '#888'}">
+                    <span style="width:18px">${kindIcon[item.kind] || '·'}</span>
+                    <span style="flex:1">${App.escapeHtml(item.summary || '')}</span>
+                  </div>`).join("")}
+              </details>`
+            : ''}
+        </div>`;
+      // Wire action buttons to navigate to the appropriate page.
+      root.querySelectorAll("button[data-link]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const link = btn.dataset.link;
+          if (!link) return;
+          const [page] = link.split("#");
+          if (page) App.navigate(page);
+        });
+      });
+    } catch (err) {
+      summary.textContent = "load failed";
+      root.innerHTML = `<div class="page-error">${err}</div>`;
+    }
+  }
 
   async function bootStats() {
     try {

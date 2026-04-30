@@ -1,0 +1,328 @@
+<div class="page-title">
+  Festina · Weekly conviction composite (ADR-002)
+  <span class="muted" style="font-size:11px" id="festina-cadence-badge">…</span>
+</div>
+
+<!-- Row 1: stat strip with last-run + verdict + cadence countdown -->
+<div class="stat-strip" id="festina-strip">
+  <div data-stat="last-run"></div>
+  <div data-stat="tickers"></div>
+  <div data-stat="next-run"></div>
+  <div data-stat="staleness"></div>
+</div>
+
+<!-- Row 2: verdict distribution + composite IC trend -->
+<div class="grid cols-12">
+  <div class="span-5">
+    <div class="widget" data-widget-id="festina-verdicts">
+      <div class="widget-header"><span class="title">Verdict distribution (latest run)</span></div>
+      <div class="widget-body" id="festina-verdicts-mount"></div>
+    </div>
+  </div>
+  <div class="span-7">
+    <div class="widget" data-widget-id="festina-trend">
+      <div class="widget-header">
+        <span class="title">Composite IC trend</span>
+        <span class="muted">last 8 runs · realized vs forward returns</span>
+      </div>
+      <div class="widget-body" id="festina-trend-mount"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Row 3: top HOLDs and top EXITs side-by-side — actionable lists -->
+<div class="grid cols-12">
+  <div class="span-6">
+    <div class="widget" data-widget-id="festina-holds">
+      <div class="widget-header">
+        <span class="title">Top HOLD convictions</span>
+        <span class="muted">strongest buys/keeps for next execute fire</span>
+      </div>
+      <div class="widget-body" id="festina-holds-mount"></div>
+    </div>
+  </div>
+  <div class="span-6">
+    <div class="widget" data-widget-id="festina-exits">
+      <div class="widget-header">
+        <span class="title">Top EXIT convictions</span>
+        <span class="muted">strongest sells / reduce</span>
+      </div>
+      <div class="widget-body" id="festina-exits-mount"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Row 4: source IC table (autofit empirical) + configured priors -->
+<div class="grid cols-12">
+  <div class="span-12">
+    <div class="widget" data-widget-id="festina-sources">
+      <div class="widget-header">
+        <span class="title">Per-source weights — configured priors vs empirical IC</span>
+        <span class="muted">empirical column populates ~90d after 1st run</span>
+      </div>
+      <div class="widget-body" id="festina-sources-mount"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const App = window.SibylPortal;
+  const W = window.SibylWidgets;
+
+  function fmtAge(seconds) {
+    if (seconds == null) return "—";
+    const s = Math.abs(Math.floor(seconds));
+    if (s < 60) return s + "s";
+    const m = Math.floor(s / 60);
+    if (m < 60) return m + "m";
+    const h = Math.floor(m / 60);
+    if (h < 24) return h + "h " + (m % 60) + "m";
+    const d = Math.floor(h / 24);
+    return d + "d " + (h % 24) + "h";
+  }
+  function fmtComposite(v) {
+    if (v == null) return "—";
+    const n = Number(v);
+    const cls = n >= 0 ? "pos" : "neg";
+    return `<span class="${cls}">${n >= 0 ? "+" : ""}${n.toFixed(3)}</span>`;
+  }
+
+  App.pages.festina = async function () {
+    let data = null;
+    try {
+      data = await App.fetchJSON("/api/portal/festina/details");
+    } catch (err) {
+      document.getElementById("festina-strip").innerHTML = `<div class="page-error">${err}</div>`;
+      return;
+    }
+    bootStrip(data);
+    bootVerdicts(data);
+    bootTrend(data);
+    bootHolds(data);
+    bootExits(data);
+    bootSources(data);
+  };
+
+  function bootStrip(data) {
+    const strip = document.getElementById("festina-strip");
+    const latest = data.latest || {};
+    const stale = data.staleness || {};
+    const lastRunAt = latest.run_at;
+    const runAge = lastRunAt ? (Date.now() - new Date(lastRunAt).getTime()) / 1000 : null;
+    W.StatCard.render(strip.querySelector("[data-stat=last-run]"), {
+      title: "Last run",
+      value: latest.run_id != null ? `#${latest.run_id}` : "—",
+      delta: lastRunAt ? `${fmtAge(runAge)} ago` : "never",
+      valueClass: stale.is_stale ? "warn" : "info",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=tickers]"), {
+      title: "Tickers scored",
+      value: latest.n_tickers != null ? latest.n_tickers : "—",
+      delta: latest.n_sources != null ? `${latest.n_sources} sources fired` : "",
+    });
+    const nextSec = data.next_cadence_in_seconds;
+    W.StatCard.render(strip.querySelector("[data-stat=next-run]"), {
+      title: "Next run",
+      value: nextSec != null ? fmtAge(nextSec) : "—",
+      delta: "Tue 09:00 ET",
+      valueClass: nextSec != null && nextSec < 86400 ? "info" : "muted",
+    });
+    W.StatCard.render(strip.querySelector("[data-stat=staleness]"), {
+      title: "Staleness",
+      value: stale.age_days != null ? `${stale.age_days.toFixed(1)}d` : "—",
+      delta: stale.message || "",
+      valueClass: stale.is_stale ? "warn" : "muted",
+    });
+
+    // Cadence badge in title
+    const badge = document.getElementById("festina-cadence-badge");
+    if (badge) {
+      const overrideRate = data.override_rate_30d;
+      badge.textContent = overrideRate != null
+        ? `· override rate ${(overrideRate * 100).toFixed(0)}% (last 30 runs)`
+        : "";
+    }
+  }
+
+  function bootVerdicts(data) {
+    const root = document.getElementById("festina-verdicts-mount");
+    const v = data.verdict_distribution || {};
+    const order = ["HOLD", "WATCH", "TRIM", "EXIT"];
+    const total = Object.values(v).reduce((a, b) => a + b, 0);
+    if (total === 0) {
+      root.innerHTML = `<div class="muted" style="font-size:11px">no verdicts in latest run</div>`;
+      return;
+    }
+    // Stacked horizontal bar — each verdict as a coloured segment.
+    const colors = { HOLD: "#3aa86b", WATCH: "#d4a843", TRIM: "#e07a3a", EXIT: "#d04848" };
+    const segments = order.map(verdict => {
+      const n = v[verdict] || 0;
+      const pct = total ? (n / total * 100).toFixed(1) : 0;
+      return n > 0 ? `<div style="background:${colors[verdict]};color:#fff;padding:4px 8px;text-align:center;font-size:11px;flex:${n}" title="${verdict}: ${n} (${pct}%)">${verdict} ${n}</div>` : "";
+    }).filter(Boolean).join("");
+    root.innerHTML = `
+      <div style="display:flex;width:100%;border-radius:3px;overflow:hidden;margin-bottom:8px">${segments}</div>
+      <table class="dense" style="width:100%;font-size:11px">
+        <thead><tr><th>Verdict</th><th>Count</th><th>%</th></tr></thead>
+        <tbody>
+          ${order.map(verdict => {
+            const n = v[verdict] || 0;
+            const pct = total ? (n / total * 100).toFixed(1) : "0.0";
+            return `<tr>
+              <td><span style="color:${colors[verdict]};font-weight:bold">${verdict}</span></td>
+              <td style="text-align:right">${n}</td>
+              <td style="text-align:right" class="muted">${pct}%</td>
+            </tr>`;
+          }).join("")}
+          <tr style="border-top:1px solid var(--border, #333)">
+            <td><strong>Total</strong></td>
+            <td style="text-align:right"><strong>${total}</strong></td>
+            <td></td>
+          </tr>
+        </tbody>
+      </table>`;
+  }
+
+  function bootTrend(data) {
+    const root = document.getElementById("festina-trend-mount");
+    const trend = (data.composite_trend || []).slice().reverse();  // oldest → newest
+    if (trend.length === 0) {
+      root.innerHTML = `<div class="muted" style="font-size:11px">
+        festina_composite_stats has no rows. Populated by the Festina IC backtest job
+        once cohorts mature past 90d. As of 2026-04-29 the table is empty by design
+        (first run only 9d ago).
+      </div>`;
+      return;
+    }
+    W.DenseTable.render(root, {
+      rows: trend,
+      pageSize: 8,
+      columns: [
+        { key: "run_id", label: "Run", num: true,
+          render: r => `<span class="muted">#${r.run_id}</span>` },
+        { key: "run_at", label: "When",
+          render: r => r.run_at ? r.run_at.slice(0, 10) : "—" },
+        { key: "rank_ic", label: "Rank IC", num: true,
+          render: r => fmtComposite(r.rank_ic) },
+        { key: "hit_rate", label: "Hit rate", num: true,
+          render: r => r.hit_rate != null ? (r.hit_rate * 100).toFixed(1) + "%" : "—" },
+        { key: "n_tickers", label: "N", num: true },
+        { key: "mean_excess", label: "Mean excess", num: true,
+          render: r => r.mean_excess != null
+            ? `<span class="${r.mean_excess >= 0 ? 'pos' : 'neg'}">${(r.mean_excess * 100).toFixed(2)}%</span>`
+            : "—" },
+      ],
+    });
+  }
+
+  function bootHolds(data) {
+    const root = document.getElementById("festina-holds-mount");
+    const holds = data.top_holds || [];
+    if (holds.length === 0) {
+      root.innerHTML = `<div class="muted" style="font-size:11px">no HOLD verdicts in latest run</div>`;
+      return;
+    }
+    W.DenseTable.render(root, {
+      rows: holds,
+      pageSize: 10,
+      columns: [
+        { key: "ticker", label: "Ticker",
+          render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
+        { key: "composite", label: "Composite", num: true,
+          render: r => fmtComposite(r.composite) },
+        { key: "acceleration", label: "Accel", num: true,
+          render: r => fmtComposite(r.acceleration) },
+      ],
+    });
+  }
+
+  function bootExits(data) {
+    const root = document.getElementById("festina-exits-mount");
+    const exits = data.top_exits || [];
+    if (exits.length === 0) {
+      root.innerHTML = `<div class="muted" style="font-size:11px">no EXIT verdicts in latest run</div>`;
+      return;
+    }
+    W.DenseTable.render(root, {
+      rows: exits,
+      pageSize: 10,
+      columns: [
+        { key: "ticker", label: "Ticker",
+          render: r => `<strong>${App.escapeHtml(r.ticker)}</strong>` },
+        { key: "composite", label: "Composite", num: true,
+          render: r => fmtComposite(r.composite) },
+        { key: "acceleration", label: "Accel", num: true,
+          render: r => fmtComposite(r.acceleration) },
+      ],
+    });
+  }
+
+  function bootSources(data) {
+    const root = document.getElementById("festina-sources-mount");
+    const priors = data.configured_weights || [];
+    const empirical = data.source_stats || [];
+    // Merge by source name. Configured priors are ALWAYS shown even
+    // when empirical hasn't populated yet (empirical column = "—").
+    const empBySource = Object.fromEntries(empirical.map(e => [e.source, e]));
+    const rows = priors.map(p => {
+      const e = empBySource[p.source] || {};
+      return {
+        source: p.source,
+        prior: p.prior,
+        n_obs: e.n_observations,
+        n_per: e.n_periods,
+        mean_ic: e.mean_ic,
+        ic_ir: e.ic_ir,
+        refit_at: e.refit_at,
+      };
+    });
+    // Add empirical-only rows (a source that has stats but is no longer
+    // in the prior config — historical interest).
+    for (const e of empirical) {
+      if (!rows.find(r => r.source === e.source)) {
+        rows.push({
+          source: e.source,
+          prior: null,
+          n_obs: e.n_observations,
+          n_per: e.n_periods,
+          mean_ic: e.mean_ic,
+          ic_ir: e.ic_ir,
+          refit_at: e.refit_at,
+        });
+      }
+    }
+    if (rows.length === 0) {
+      root.innerHTML = `<div class="muted" style="font-size:11px">no source weights or stats available</div>`;
+      return;
+    }
+    W.DenseTable.render(root, {
+      rows,
+      pageSize: 20,
+      columns: [
+        { key: "source", label: "Source",
+          render: r => `<span class="badge">${App.escapeHtml(r.source)}</span>` },
+        { key: "prior", label: "Prior weight", num: true,
+          render: r => r.prior != null ? r.prior.toFixed(3) : "—" },
+        { key: "mean_ic", label: "Empirical IC", num: true,
+          render: r => r.mean_ic != null ? fmtComposite(r.mean_ic) : `<span class="muted">—</span>` },
+        { key: "ic_ir", label: "IR", num: true,
+          render: r => r.ic_ir != null ? r.ic_ir.toFixed(2) : `<span class="muted">—</span>` },
+        { key: "n_per", label: "N periods", num: true,
+          render: r => r.n_per != null ? r.n_per : `<span class="muted">—</span>` },
+        { key: "refit_at", label: "Last refit",
+          render: r => r.refit_at ? r.refit_at.slice(0, 10) : `<span class="muted">never</span>` },
+      ],
+    });
+    // Below the table, surface the policy + min_sources knobs.
+    if (data.min_sources != null || data.missing_source_policy) {
+      root.insertAdjacentHTML("beforeend", `
+        <div class="muted" style="font-size:10px;margin-top:6px">
+          min_sources=${data.min_sources ?? "?"} ·
+          policy=${App.escapeHtml(data.missing_source_policy || "?")} ·
+          halflife_days=${data.halflife_days ?? "?"}
+        </div>`);
+    }
+  }
+})();
+</script>

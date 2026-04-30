@@ -1474,23 +1474,161 @@ def create_app(project_root: Path | None = None) -> Any:
     async def api_strategies(
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
-        """Per-strategy attribution from the rec queue.
+        """Comprehensive per-strategy view (replaced 2026-04-30).
 
-        Returns rolling 7d/30d/90d realized P&L + annualized Sharpe per
-        strategy. Drives the ops-dashboard strategy widget.
+        Pre-replacement this endpoint sourced from
+        ``strategy_attribution.compute_attribution`` which only returns
+        strategies that have ``n_filled >= 1`` — every paper-only or
+        not-yet-filled strategy was invisible. The Strategies / Settings
+        / Live pages all rendered "1 row" while ~25 strategies were
+        actually configured.
+
+        Replacement aggregates four sources of "running strategy":
+
+          1. Per-domain paper books (``data/paper_<domain>_state.json``):
+             give domain + activity counters + halted flag (via
+             strategy_kill_switch.is_halted on the domain key).
+          2. Festina (ADR-002 production strategy) — pulled from the
+             latest ``festina_runs`` row + ``/api/risk`` halt state.
+          3. Filled strategies from strategy_attribution — preserves
+             the rolling P&L + Sharpe attribution for any strategy
+             that's actually traded.
+          4. Strategy keys with explicit halt files on disk (manual
+             halt that hasn't fired any paper book or fill).
+
+        Each row carries a ``source`` tag so the frontend can rank /
+        differentiate origin: ``paper_book``, ``festina``, ``attributed``,
+        ``halted_only``.
         """
         try:
             from sibyl.monitoring.recommendations import RecommendationQueue
             from sibyl.monitoring.strategy_attribution import compute_attribution
             from sibyl.monitoring.strategy_kill_switch import is_halted
 
-            q = RecommendationQueue()
-            rollups = compute_attribution(queue=q)
+            seen: dict[str, dict[str, Any]] = {}
+
+            # 1. Filled / attributed strategies — preserves rolling P&L.
+            try:
+                q = RecommendationQueue()
+                rollups = compute_attribution(queue=q)
+                for s in rollups.values():
+                    row = s.to_dict()
+                    row["halted"] = is_halted(s.strategy)
+                    row["source"] = "attributed"
+                    seen[row["strategy"]] = row
+            except Exception:
+                pass
+
+            # 2. Per-domain paper books.
+            data_dir = reader.project_root / "data"
+            try:
+                for f in sorted(data_dir.glob("paper_*_state.json")):
+                    name = f.stem.replace("paper_", "")  # paper_crypto_state -> crypto_state
+                    name = name.replace("_state", "")    # crypto_state -> crypto
+                    if not name:
+                        continue
+                    try:
+                        state = json.loads(f.read_text())
+                    except Exception:
+                        continue
+                    realized = (state.get("realized_pnl_cents") or 0)
+                    unreal = (state.get("unrealized_pnl_cents") or 0)
+                    trades = state.get("trade_count") or 0
+                    wins = state.get("winning_trades") or 0
+                    pos_count = (
+                        len(state.get("positions") or {})
+                        if isinstance(state.get("positions"), dict)
+                        else (state.get("open_positions") or 0)
+                    )
+                    key = f"paper_{name}"
+                    if key in seen:
+                        continue
+                    seen[key] = {
+                        "strategy": key,
+                        "domain": name,
+                        "n_filled": trades,
+                        "n_pending": 0,
+                        "n_rejected": 0,
+                        "total_realized_cents": realized,
+                        "realized_7d_cents": 0,  # paper book doesn't roll
+                        "realized_30d_cents": 0,
+                        "realized_90d_cents": realized,
+                        "sharpe_7d": 0.0,
+                        "sharpe_30d": 0.0,
+                        "sharpe_90d": 0.0,
+                        "last_fill_at": "",
+                        "halted": is_halted(key) or is_halted(name),
+                        "source": "paper_book",
+                        "win_rate": (wins / trades) if trades else 0.0,
+                        "open_positions": pos_count,
+                        "unrealized_pnl_cents": unreal,
+                    }
+            except Exception:
+                pass
+
+            # 3. Festina meta-strategy.
+            try:
+                f_state = reader.read_festina()
+                if f_state.get("enabled") and f_state.get("latest"):
+                    seen["festina"] = {
+                        "strategy": "festina",
+                        "domain": "equities",
+                        "n_filled": 0,
+                        "n_pending": 0,
+                        "n_rejected": 0,
+                        "total_realized_cents": 0,
+                        "realized_7d_cents": 0,
+                        "realized_30d_cents": 0,
+                        "realized_90d_cents": 0,
+                        "sharpe_7d": 0.0,
+                        "sharpe_30d": 0.0,
+                        "sharpe_90d": 0.0,
+                        "last_fill_at": f_state["latest"].get("run_at") or "",
+                        "halted": is_halted("festina"),
+                        "source": "festina",
+                        "n_tickers_scored": f_state["latest"].get("n_tickers"),
+                        "n_sources_fired": f_state["latest"].get("n_sources"),
+                    }
+            except Exception:
+                pass
+
+            # 4. Halt files on disk that don't match any seen strategy
+            # (operator halted a strategy that's never produced a fill
+            # or paper-book entry). We surface those so the UI can
+            # offer a "clear" button.
+            try:
+                halt_dir = reader.project_root / "data" / "halts"
+                if halt_dir.is_dir():
+                    for f in halt_dir.glob("*.halt"):
+                        key = f.stem
+                        if key in seen or "cleared" in key:
+                            continue
+                        seen[key] = {
+                            "strategy": key,
+                            "domain": "—",
+                            "n_filled": 0,
+                            "halted": True,
+                            "source": "halted_only",
+                        }
+            except Exception:
+                pass
+
+            strategies = sorted(
+                seen.values(),
+                # Halted first (operator attention), then attributed by
+                # P&L magnitude, then paper books by trade volume.
+                key=lambda s: (
+                    not s.get("halted", False),
+                    -abs(s.get("total_realized_cents") or 0),
+                    -(s.get("n_filled") or 0),
+                    s["strategy"],
+                ),
+            )
+
             return {
-                "strategies": [
-                    {**s.to_dict(), "halted": is_halted(s.strategy)} for s in rollups.values()
-                ],
-                "n_strategies": len(rollups),
+                "strategies": strategies,
+                "n_strategies": len(strategies),
+                "n_halted": sum(1 for s in strategies if s.get("halted")),
             }
         except Exception as exc:  # noqa: BLE001 — dashboard never crashes
             return {"error": str(exc), "strategies": []}

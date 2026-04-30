@@ -71,6 +71,7 @@ PAGES = {
     "audit": "audit.html",
     "chatops": "chatops.html",
     "architect": "architect.html",
+    "festina": "festina.html",
     "settings": "settings.html",
 }
 
@@ -1812,6 +1813,357 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 }
             )
         return {"digests": out, "count": len(out)}
+
+    @router.get("/api/portal/festina/details")
+    async def api_portal_festina_details(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Comprehensive Festina state for the dashboard's Festina page.
+
+        Combines:
+          - latest festina_runs row + staleness probe (via reader.read_festina)
+          - verdict distribution for the latest run (count of HOLD/WATCH/TRIM/EXIT)
+          - top-10 HOLDs and top-10 EXITs by composite (most-actionable signals)
+          - per-source IC/IR snapshot from festina_source_stats
+          - composite IC trend across last 8 runs from festina_composite_stats
+          - time-to-next-cadence (Tue 09:00 ET = 13:00 UTC)
+          - configured priors from FestinaConfig
+
+        All sub-queries are best-effort: any failure degrades that
+        sub-section to empty rather than 500-ing the whole endpoint —
+        the page still renders the parts that succeeded.
+        """
+        from datetime import UTC, datetime, timedelta
+
+        result: dict[str, Any] = {
+            "latest": None,
+            "staleness": None,
+            "verdict_distribution": {},
+            "top_holds": [],
+            "top_exits": [],
+            "source_stats": [],
+            "composite_trend": [],
+            "configured_weights": [],
+            "next_cadence_utc": None,
+            "next_cadence_in_seconds": None,
+        }
+
+        # 1. Latest run + staleness — reuse the existing reader path.
+        try:
+            base = reader.read_festina()
+            result["latest"] = base.get("latest")
+            result["staleness"] = base.get("staleness")
+            result["override_rate_30d"] = base.get("override_rate_30d")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina-details: reader.read_festina failed: %s", exc)
+
+        latest_run_id = (result.get("latest") or {}).get("run_id")
+
+        # 2-5. Direct PG queries — all best-effort.
+        try:
+            from sibyl.db import get_db
+
+            with get_db().get_connection() as conn, conn.cursor() as cur:
+                if latest_run_id is not None:
+                    # Verdict distribution
+                    cur.execute(
+                        "SELECT verdict, count(*) FROM festina_shadow_positions "
+                        "WHERE run_id = %s GROUP BY verdict",
+                        (latest_run_id,),
+                    )
+                    result["verdict_distribution"] = {r[0]: r[1] for r in cur.fetchall()}
+                    # Top 10 HOLDs by composite
+                    cur.execute(
+                        "SELECT ticker, composite, acceleration FROM festina_shadow_positions "
+                        "WHERE run_id = %s AND verdict = 'HOLD' "
+                        "ORDER BY composite DESC LIMIT 10",
+                        (latest_run_id,),
+                    )
+                    result["top_holds"] = [
+                        {"ticker": r[0], "composite": float(r[1]), "acceleration": float(r[2] or 0)}
+                        for r in cur.fetchall()
+                    ]
+                    # Top 10 EXITs (most negative composites)
+                    cur.execute(
+                        "SELECT ticker, composite, acceleration FROM festina_shadow_positions "
+                        "WHERE run_id = %s AND verdict = 'EXIT' "
+                        "ORDER BY composite ASC LIMIT 10",
+                        (latest_run_id,),
+                    )
+                    result["top_exits"] = [
+                        {"ticker": r[0], "composite": float(r[1]), "acceleration": float(r[2] or 0)}
+                        for r in cur.fetchall()
+                    ]
+
+                # Source IC stats — when populated, refit_at NOT NULL.
+                cur.execute(
+                    "SELECT source, n_observations, n_periods, mean_ic, std_ic, ic_ir, refit_at "
+                    "FROM festina_source_stats ORDER BY refit_at DESC NULLS LAST"
+                )
+                result["source_stats"] = [
+                    {
+                        "source": r[0],
+                        "n_observations": r[1],
+                        "n_periods": r[2],
+                        "mean_ic": float(r[3]) if r[3] is not None else None,
+                        "std_ic": float(r[4]) if r[4] is not None else None,
+                        "ic_ir": float(r[5]) if r[5] is not None else None,
+                        "refit_at": r[6].isoformat() if r[6] else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+
+                # Composite IC trend — last 8 runs.
+                cur.execute(
+                    "SELECT run_id, run_at, rank_ic, hit_rate, n_tickers, mean_excess "
+                    "FROM festina_composite_stats ORDER BY run_at DESC LIMIT 8"
+                )
+                result["composite_trend"] = [
+                    {
+                        "run_id": r[0],
+                        "run_at": r[1].isoformat() if r[1] else None,
+                        "rank_ic": float(r[2]) if r[2] is not None else None,
+                        "hit_rate": float(r[3]) if r[3] is not None else None,
+                        "n_tickers": r[4],
+                        "mean_excess": float(r[5]) if r[5] is not None else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina-details: PG queries failed: %s", exc)
+
+        # 6. Configured priors — invoke `sibyl festina weights` and parse
+        # the table output. FestinaConfig is constructed via per-call
+        # factory inside the CLI, not exposed via from_env(); shelling
+        # out is the cleanest read-only path that doesn't duplicate
+        # config-loading logic.
+        try:
+            import subprocess
+
+            sibyl_bin = str(project_root / ".venv" / "bin" / "sibyl")
+            out = subprocess.check_output(
+                [sibyl_bin, "festina", "weights"],
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                text=True,
+            )
+            weights: list[dict[str, Any]] = []
+            for line in out.splitlines():
+                # Lines look like: │ accumulation │ 0.2000 │
+                if "│" not in line or line.count("│") < 3:
+                    continue
+                parts = [p.strip() for p in line.split("│")[1:-1]]
+                if len(parts) < 2:
+                    continue
+                src, val = parts[0], parts[1]
+                try:
+                    weights.append({"source": src, "prior": float(val)})
+                except ValueError:
+                    continue
+            result["configured_weights"] = weights
+            for line in out.splitlines():
+                if "min_sources=" in line:
+                    for tok in line.split():
+                        if "=" in tok:
+                            k, v = tok.split("=", 1)
+                            if k == "min_sources":
+                                try:
+                                    result["min_sources"] = int(v)
+                                except ValueError:
+                                    pass
+                            elif k == "halflife_days":
+                                try:
+                                    result["halflife_days"] = float(v)
+                                except ValueError:
+                                    pass
+                            elif k == "policy":
+                                result["missing_source_policy"] = v
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina-details: weights read failed: %s", exc)
+
+        # 7. Time-to-next-cadence — Festina runs Tue 09:00 ET = 13:00 UTC.
+        # When daylight savings shifts, the timer's OnCalendar still uses
+        # ET so 13:00 UTC during EDT, 14:00 UTC during EST. Approximate
+        # with 13:00 UTC since gmk lives in EDT most of the year.
+        now_utc = datetime.now(UTC)
+        # Find next Tuesday 13:00 UTC.
+        days_ahead = (1 - now_utc.weekday()) % 7  # 1 = Tuesday in Python's weekday()
+        next_run = (now_utc + timedelta(days=days_ahead)).replace(
+            hour=13, minute=0, second=0, microsecond=0
+        )
+        if next_run <= now_utc:
+            next_run = next_run + timedelta(days=7)
+        result["next_cadence_utc"] = next_run.isoformat()
+        result["next_cadence_in_seconds"] = int((next_run - now_utc).total_seconds())
+
+        return result
+
+    @router.get("/api/portal/worklist")
+    async def api_portal_worklist(
+        _role: Role = require_role(Role.ANALYST),
+    ) -> dict[str, Any]:
+        """Operator worklist — what should I do today.
+
+        Single ordered list of items needing operator attention,
+        aggregated from the existing data sources:
+
+          - active kill switches (severity=high) — strategies currently halted
+          - pending recommendations (severity=medium) — awaiting approve/reject
+          - fresh anomaly lessons (severity=high) — last 1h, untriaged
+          - matured Festina cohorts (severity=low) — backfill due
+          - failing services in last 24h (severity=high) — operator review needed
+
+        Each item has:
+          severity:  "high" / "medium" / "low"
+          kind:      "halt" / "recommendation" / "anomaly" / "cohort" / "service_failure"
+          summary:   one-line headline
+          action:    suggested next-step verb ("approve", "investigate", "clear")
+          link:      dashboard page or relevant id for drill-through
+          ts:        ISO timestamp the item entered the worklist (when known)
+
+        Sorted by severity (high → low) then recency. Frontend renders
+        first 10 inline on Live page; rest collapse behind "show more".
+        """
+        from datetime import UTC, datetime, timedelta
+
+        items: list[dict[str, Any]] = []
+
+        # 1. Active kill switches.
+        try:
+            risk = reader.read_risk_state()
+            for k in risk.get("kill_switches") or []:
+                if not k.get("active"):
+                    continue
+                items.append({
+                    "severity": "high",
+                    "kind": "halt",
+                    "summary": f"{k.get('label') or k.get('domain')} halted",
+                    "action": "clear",
+                    "link": "strategies",
+                    "ts": None,
+                })
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("worklist: risk read failed: %s", exc)
+
+        # 2. Pending recommendations — top 3 by confidence.
+        try:
+            from sibyl.monitoring.recommendations import RecommendationQueue
+
+            q = RecommendationQueue()
+            pending = sorted(
+                q.pending(),
+                key=lambda r: -float(getattr(r, "confidence", 0) or 0),
+            )[:3]
+            for r in pending:
+                ticker = getattr(r, "ticker", "") or ""
+                strategy = getattr(r, "strategy", "") or ""
+                conf = float(getattr(r, "confidence", 0) or 0)
+                rid = getattr(r, "request_id", "")
+                created = getattr(r, "created_at", None)
+                items.append({
+                    "severity": "medium",
+                    "kind": "recommendation",
+                    "summary": f"approve {strategy} {ticker} (conf {conf:.0%})",
+                    "action": "approve",
+                    "link": f"live#rec-{rid}",
+                    "ts": created.isoformat() if hasattr(created, "isoformat") else (str(created) if created else None),
+                    "request_id": rid,
+                })
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("worklist: recs read failed: %s", exc)
+
+        # 3. Fresh anomaly lessons (last 1h, untriaged).
+        try:
+            from sibyl.learning.lessons import LessonsStore
+
+            store = LessonsStore()
+            recent_anomalies = store.list_recent(
+                kinds=["anomaly"], days=1, limit=20,
+            )
+            cutoff = datetime.now(UTC) - timedelta(hours=1)
+            for lesson in recent_anomalies:
+                if lesson.created_at and lesson.created_at < cutoff:
+                    continue
+                summary = lesson.summary or "(no summary)"
+                items.append({
+                    "severity": "high",
+                    "kind": "anomaly",
+                    "summary": summary[:140],
+                    "action": "investigate",
+                    "link": f"architect#lesson-{lesson.id}",
+                    "ts": lesson.created_at.isoformat() if lesson.created_at else None,
+                    "lesson_id": lesson.id,
+                })
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("worklist: anomaly read failed: %s", exc)
+
+        # 4. Matured Festina cohorts (any festina_runs row >= 90d that
+        # isn't yet covered by festina_source_stats refit_at).
+        try:
+            from sibyl.db import get_db
+
+            cutoff = datetime.now(UTC) - timedelta(days=90)
+            with get_db().get_connection() as c, c.cursor() as cur:
+                cur.execute(
+                    "SELECT run_id, run_at FROM festina_runs "
+                    "WHERE run_at <= %s ORDER BY run_at ASC LIMIT 1",
+                    (cutoff,),
+                )
+                oldest = cur.fetchone()
+                if oldest:
+                    cur.execute("SELECT max(refit_at) FROM festina_source_stats")
+                    last_refit_row = cur.fetchone()
+                    last_refit = last_refit_row[0] if last_refit_row else None
+                    if last_refit is None or last_refit < oldest[1]:
+                        items.append({
+                            "severity": "low",
+                            "kind": "cohort",
+                            "summary": (
+                                f"festina cohort matured (run #{oldest[0]} from "
+                                f"{oldest[1].date()}); backfill due"
+                            ),
+                            "action": "backfill",
+                            "link": "festina",
+                            "ts": oldest[1].isoformat(),
+                        })
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("worklist: festina cohort read failed: %s", exc)
+
+        # 5. Failing services in last 24h.
+        try:
+            health = reader.read_process_health()
+            failed = [
+                p for p in (health.get("services") or [])
+                if p.get("active_state") == "failed" or p.get("sub_state") == "failed"
+            ]
+            for p in failed[:5]:
+                items.append({
+                    "severity": "high",
+                    "kind": "service_failure",
+                    "summary": f"{p.get('name')} failed",
+                    "action": "restart",
+                    "link": "markets",
+                    "ts": p.get("active_enter") or None,
+                })
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("worklist: process health read failed: %s", exc)
+
+        # Sort: severity desc (high=3, medium=2, low=1), then ts desc.
+        sev_rank = {"high": 3, "medium": 2, "low": 1}
+        items.sort(
+            key=lambda x: (
+                -sev_rank.get(x.get("severity", "low"), 0),
+                -(0 if x.get("ts") is None else 1),  # rows with ts come after sev-tied no-ts
+                x.get("ts") or "",
+            ),
+            reverse=False,
+        )
+
+        return {
+            "items": items,
+            "n_items": len(items),
+            "n_high": sum(1 for x in items if x.get("severity") == "high"),
+        }
 
     @router.get("/api/portal/lessons")
     async def api_portal_lessons(
