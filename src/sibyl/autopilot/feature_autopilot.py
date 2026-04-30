@@ -56,6 +56,12 @@ class FeatureAutopilotConfig:
     target_col: str = "target"
     historical_data_path: str | None = None  # If unset, infer from domain.
     news_dir: str | None = None  # If unset, try data/research/ then data/{domain}/news/.
+    # Path to the research scout's pending-review digest (Wedge 3B).
+    # When present, the autopilot prompt is enriched with the latest
+    # scout findings so Ollama proposes formulas grounded in published
+    # research instead of just headlines.
+    scout_digest_path: str | None = "research/scout-pending.md"
+    scout_digest_max_chars: int = 6_000
     log_path: str = "data/feature_autopilot/log.jsonl"
     feature_tags: list[str] = field(default_factory=lambda: ["candidate", "llm"])
     llm_model: str = "llama3.1:8b"
@@ -112,7 +118,8 @@ def run_once(
 
     # 3. Build prompt + call LLM.
     news_blob = _load_recent_news(domain, cfg)
-    prompt = _build_prompt(domain, df, news_blob, cfg)
+    scout_digest = _load_scout_digest(cfg)
+    prompt = _build_prompt(domain, df, news_blob, scout_digest, cfg)
     try:
         raw = _call_llm(llm_client, prompt, cfg)
     except Exception as exc:  # noqa: BLE001
@@ -354,15 +361,53 @@ def _load_recent_news(domain: str, cfg: FeatureAutopilotConfig) -> str:
     return "\n\n---\n\n".join(chunks)[:budget]
 
 
+def _load_scout_digest(cfg: FeatureAutopilotConfig) -> str:
+    """Read the scout's pending-review digest (Wedge 3B).
+
+    Returns an empty string when the digest is absent or unreadable —
+    autopilot must never crash when this best-effort enrichment fails.
+    The digest is capped at ``cfg.scout_digest_max_chars`` so it never
+    blows out the prompt budget.
+    """
+    if not cfg.scout_digest_path:
+        return ""
+    path = Path(cfg.scout_digest_path)
+    try:
+        if not path.exists():
+            return ""
+        text = path.read_text(errors="ignore")
+    except OSError:
+        return ""
+    return text[: cfg.scout_digest_max_chars]
+
+
 def _build_prompt(
     domain: str,
     df: pd.DataFrame,
     news: str,
+    scout_digest: str,
     cfg: FeatureAutopilotConfig,
 ) -> str:
     """Render the LLM prompt with column hints + DSL spec + JSON schema."""
     cols = [c for c in df.columns if c != cfg.target_col][:60]
     col_block = ", ".join(cols) if cols else "<no columns>"
+
+    # Wedge 3B: surface scout findings if a digest exists. The autopilot
+    # used to propose features grounded only in headlines; with this
+    # block, Ollama also sees the latest research papers / repos /
+    # discussions the scout pulled, which lifts the signal ceiling for
+    # idea genesis without changing the validation pipeline.
+    scout_block = ""
+    if scout_digest.strip():
+        scout_block = f"""
+## Recent research scout digest
+The research scout flagged these papers / repos / posts in the last
+sweep. Use them to inform feature ideas — prefer formulas that
+operationalize a mechanism the scout-discovered work points to.
+
+{scout_digest}
+"""
+
     return f"""You are a quantitative researcher proposing candidate features for a
 {domain} trading model.
 
@@ -371,7 +416,7 @@ def _build_prompt(
 
 ## Recent news context
 {news[:8_000]}
-
+{scout_block}
 ## Allowed DSL
 You may only use these operators: + - * / < <= > >= == and or not (and unary -).
 You may only call these functions:

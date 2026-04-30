@@ -13,7 +13,9 @@ import pytest
 from sibyl.autopilot.feature_autopilot import (
     CandidateFeature,
     FeatureAutopilotConfig,
+    _build_prompt,
     _extract_json_object,
+    _load_scout_digest,
     _parse_candidates,
     run_once,
 )
@@ -304,3 +306,65 @@ def test_run_once_bad_formula_rejected(
     assert reports[0].passed is False
     assert any("formula error" in r for r in reports[0].reasons)
     assert store.list_features(tags=["candidate", "llm"]) == []
+
+
+# ---------------------------------------------------------------------------
+# Scout digest enrichment (Wedge 3B)
+# ---------------------------------------------------------------------------
+
+
+class TestLoadScoutDigest:
+    def test_returns_empty_when_path_unset(self, tmp_path: Path) -> None:
+        cfg = FeatureAutopilotConfig(scout_digest_path=None)
+        assert _load_scout_digest(cfg) == ""
+
+    def test_returns_empty_when_file_missing(self, tmp_path: Path) -> None:
+        cfg = FeatureAutopilotConfig(
+            scout_digest_path=str(tmp_path / "does-not-exist.md"),
+        )
+        assert _load_scout_digest(cfg) == ""
+
+    def test_reads_digest_when_present(self, tmp_path: Path) -> None:
+        path = tmp_path / "scout-pending.md"
+        path.write_text("- [Paper](https://arxiv.org/abs/1234)\n")
+        cfg = FeatureAutopilotConfig(scout_digest_path=str(path))
+        text = _load_scout_digest(cfg)
+        assert "arxiv.org" in text
+
+    def test_caps_at_max_chars(self, tmp_path: Path) -> None:
+        path = tmp_path / "scout-pending.md"
+        path.write_text("X" * 50_000)
+        cfg = FeatureAutopilotConfig(
+            scout_digest_path=str(path),
+            scout_digest_max_chars=1_000,
+        )
+        assert len(_load_scout_digest(cfg)) == 1_000
+
+
+class TestBuildPromptWithScout:
+    def _df(self) -> pd.DataFrame:
+        return pd.DataFrame({"target": [0.0], "volume_30d": [1.0]})
+
+    def test_prompt_omits_scout_block_when_empty(self) -> None:
+        cfg = FeatureAutopilotConfig()
+        prompt = _build_prompt("crypto", self._df(), "news context", "", cfg)
+        assert "Recent research scout digest" not in prompt
+
+    def test_prompt_includes_scout_block_when_present(self) -> None:
+        cfg = FeatureAutopilotConfig()
+        digest = "- [Hawkes processes for crypto](https://arxiv.org/abs/9999)"
+        prompt = _build_prompt("crypto", self._df(), "news", digest, cfg)
+        assert "Recent research scout digest" in prompt
+        assert "arxiv.org" in prompt
+
+    def test_prompt_keeps_dsl_spec_block(self) -> None:
+        """Scout block must not displace the DSL or task instructions."""
+        cfg = FeatureAutopilotConfig()
+        prompt = _build_prompt("crypto", self._df(), "news", "- [a](https://x.com)\n", cfg)
+        assert "Allowed DSL" in prompt
+        assert "snake_case_feature_name" in prompt
+
+    def test_whitespace_only_digest_treated_as_empty(self) -> None:
+        cfg = FeatureAutopilotConfig()
+        prompt = _build_prompt("crypto", self._df(), "news", "  \n\n  ", cfg)
+        assert "Recent research scout digest" not in prompt
