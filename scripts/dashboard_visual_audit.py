@@ -219,7 +219,19 @@ def _capture_page(  # noqa: PLR0915 — long capture loop is clearer in one plac
         result.console.append({"type": msg_type, "text": text[:500]})
 
     def on_pageerror(exc: PlaywrightError) -> None:
-        result.page_errors.append(str(exc)[:500])
+        text = str(exc)
+        # Cross-origin localStorage reads fired by Grafana iframes (origin
+        # https://sibyl.oldham.io) when the parent is the tunnel origin
+        # (http://127.0.0.1:8272). Same env-only root cause as the
+        # frame-ancestors CSP block. In prod via the public hostname these
+        # never fire.
+        if (
+            tunnel
+            and "Failed to read the 'localStorage' property" in text
+            and "Access is denied" in text
+        ):
+            return
+        result.page_errors.append(text[:500])
 
     def on_response(resp: Response) -> None:
         # Track XHR-style calls only (api/portal/* + api/* + pages/*),
