@@ -923,3 +923,26 @@ Two-day session: PgEventBus / retrain unblock, OpenClaw cron substrate moved to 
 **Other**: 2 new systemd timers `sibyl-lessons-daily-synth` (10:30 EDT) + `sibyl-lessons-weekly-synth` (Sun 12:00 EDT) — backfilled the orphaned 13-weekly unit (was only in `crontab.txt` documentation). 9 gmk-side commits cherry-pushed to origin.
 
 **Stats** (post-session): 839 src files, ~266K LOC src, ~266K LOC tests, 84 registered models (v9_20260428 + v9_20260430 candidates added — v9_20260430 auto-promoted ratio=1.085 vs v7). 150+ deploy units. CI green.
+
+
+---
+
+## Session 2026-04-30 — Dashboard rebuild Phase 1: HaltContext + alert noise fix
+
+Triggered by 10 dashboard screenshots: "the dashboard is functionally useless — doesn't tell me anything or provide insight into anything that would allow me to use information to make a decision." Three Explore agents identified the dashboard as a status board where it needs to be a decision tool — every page renders raw state without WHY (halt reason), WHAT-TO-DO (recovery), or IMPACT. Plan rewritten as `/Users/dro/.claude/plans/make-a-plan-to-wondrous-lamport.md`: 9 new `/api/portal/*` endpoints + 4-page rebuild + `decision_support.py` helper + cross-cutting components.
+
+**Telegram alert noise fix (`4652fc09`)**: 9+ separate UNREACHABLE firings/day correlated with sibyl-bot git pulls + `deploy-local.sh` restart. Root cause: systemd default `TimeoutStopSec=90s` + uvicorn stalling on SIGTERM = 90+ second unreachability windows. Fix: `KillSignal=SIGINT` + `TimeoutStopSec=15` on `sibyl-dashboard.service` + `ActiveEnterTimestamp <30s` warmup check in `openclaw_alert_killswitch.sh` + `openclaw_anomaly_triage.sh`.
+
+**Phase 1 Milestone 1 (`59124b93` + `7de13ac4` + `bcd157aa`)** — first endpoint + page change shipped:
+- `src/sibyl/monitoring/decision_support.py` (NEW, ~320 LOC): `HaltContext` dataclass + `list_active_halts(*, paper_states=None)` + `_build_halt_context()`. Reasons → layers via `_REASON_TO_LAYER` (KillSwitch / Operator). `_RECOVERY_HINTS` per-reason action checklist (daily_loss / drawdown / consecutive_errors / velocity_losing_streak / rolling_realized_loss / auto_halt / manual). Pure functions, paper_states injected for testability.
+- `tests/unit/monitoring/test_decision_support.py` (NEW, 15 tests): build_halt_context (5) + list_active_halts (7 incl. paper-state precedence + cleared/corrupt file handling) + HaltContextToDict (1) + paper_states integration (2).
+- `src/sibyl/monitoring/portal_routes.py`: `/api/portal/halts/active` endpoint near line 1420 — returns `{halts: [...], count: N}` with full HaltContext payload.
+- `src/sibyl/monitoring/static/portal/pages/live.html`: Active-halts widget between worklist and stat strip. Renders strategy + halt_type-color border + reason + layer + age + recovery_checklist + clear button. Hidden at zero halts. Refreshed on `kill_switch_change` WS event.
+- `src/sibyl/monitoring/ops_dashboard.py:read_status`: `halts` field now derived from `read_risk_state().kill_switches.active` for header/worklist consistency.
+- Dual-source halt detection: halt files (have `reason`) preferred; paper_state `kill_switch_active` fallback synthesizes `reason="auto_halt"` since paper_state file doesn't persist trigger reason. Mirrors gmk 2026-04-30 production state where Economics/Crypto/NHL all showed kill_switch_active=True via /api/risk but `data/kill_switches/` was empty.
+
+**Phase B audit (`d28d39b7` + `697805f3` + `c056fb35` + `c748e018` + `1c97c114` + `ffe0d3b3`)** — dashboard pane manifest + 3 checks (latency/min_count/schema-drift) + content-type passthrough + halts header alignment + audit.events max_age 1d→7d.
+
+**Other (`73a70927` + `593c7de3` + `c4046a9b` + `d11a2be7` + `06efccf1` + `7072faa8`)**: 6-bug code-review fix + 3 alert-noise causes + killswitch-cooldown fix + watchdog dedup + watchdog `set -e` + pg/listen_notify backend-vs-channel count fix.
+
+**Stats** (post-session): 852 src files, ~270K LOC src, ~267K LOC tests, 84 registered models (composition unchanged: 7 prod / 1 shadow / 27 exp / 47 dep / 2 candidate). 150 deploy units (92 svc + 58 timer). CI green.
