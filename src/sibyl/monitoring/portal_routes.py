@@ -732,8 +732,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     from fastapi.responses import HTMLResponse
 
     from sibyl.monitoring.auth import Role, require_role
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
     router = APIRouter()
+    # Reader for /api/portal/festina/details + /api/portal/worklist —
+    # both delegate to the same data-source paths that /api/* uses.
+    # Lazy-constructed here so the heavy ops_dashboard import only fires
+    # when a portal route is actually attached.
+    reader = DashboardDataReader(project_root)
 
     # -- Page fragments ------------------------------------------------------
 
