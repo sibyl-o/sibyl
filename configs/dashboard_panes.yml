@@ -24,6 +24,13 @@
 #                      for panes that legitimately should never be empty
 #                      (catches the silent-empty-data class — worklist
 #                      returning {items: []} despite populated DB).
+#   timestamp_field  — dotted path to an ISO/epoch timestamp in the
+#                      response. Required if max_age_s is set.
+#   max_age_s        — seconds; warn if response data older than this.
+#                      Catches "Allocation: 19d / VIX: 13d" staleness.
+#   expect_nonzero   — list of dotted paths to numeric fields that must
+#                      be non-zero. Catches "PnL 7d all $0.00" where
+#                      the API works but emits zeros.
 #
 # feeds_from_surfaces matches against pipeline-audit Finding.surface
 # strings (e.g. "config/openclaw.json", "lessons/store").
@@ -58,6 +65,8 @@ panes:
     page: live
     endpoint: /api/status
     field_path: total_pnl_cents
+    expect_nonzero:               # zero PnL across all panes = pipeline dead
+      - total_pnl_cents
     feeds_from_surfaces: []
 
   # ─── Festina page ──────────────────────────────────────────────────
@@ -123,6 +132,8 @@ panes:
     page: audit
     endpoint: /api/audit-trail?limit=10
     field_path: events
+    timestamp_field: events.0.ts  # newest event ts; alert if >24h stale
+    max_age_s: 86400              # 1 day — audit log should always be active
     feeds_from_surfaces:
       - audit_trail/rotation
 
@@ -139,7 +150,9 @@ panes:
     page: chatops
     endpoint: /api/portal/lessons
     field_path: lessons
-    min_count: 1                # lessons store always has historical content
+    min_count: 1                  # lessons store always has historical content
+    timestamp_field: lessons.0.created_at
+    max_age_s: 604800             # 7d — at least one lesson per week
     feeds_from_surfaces:
       - lessons/store
 

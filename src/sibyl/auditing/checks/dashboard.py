@@ -1,6 +1,6 @@
 """Phase B — dashboard pane audit.
 
-Four checks per pane in ``configs/dashboard_panes.yml``:
+Seven checks per pane in ``configs/dashboard_panes.yml``:
 
 1. **endpoint reachable** — GET returns 200 with the auth headers the
    dashboard middleware expects (Authorization: Bearer + X-API-Key).
@@ -23,6 +23,18 @@ Four checks per pane in ``configs/dashboard_panes.yml``:
    warn on any change. Catches silent API contract changes — the
    non-failing kind that changes ``items`` from list-of-objects to
    ``{data: [...]}`` and the dashboard renders empty.
+5. **freshness** — opt-in via ``timestamp_field`` + ``max_age_s`` in
+   the manifest. Parse the timestamp from the response (ISO string or
+   epoch seconds), warn if the data is older than the threshold.
+   Catches Allocation: 19d / Fear-Greed: 13d / audit-trail-2d-stale.
+6. **dashboard consistency** — cross-pane assertion: header HALTS
+   count must match the worklist halt-row count. Catches the
+   2026-04-30 case where /api/status reported HALTS=0 but the
+   worklist showed 3 halts.
+7. **metrics non-zero** — opt-in via ``expect_nonzero`` list in the
+   manifest. Each named field must resolve to a non-zero numeric.
+   Catches the "PnL 7d all $0.00" / "VaR-95 = $0.00" class where the
+   pipeline runs but emits zeros.
 """
 
 from __future__ import annotations
@@ -737,4 +749,356 @@ def check_pane_schema_drift() -> list[Finding]:
         except Exception as exc:
             logger.warning("schema snapshot save failed: %s", exc)
 
+    return findings
+
+
+# ─── Check 5: pane freshness ────────────────────────────────────────────
+
+
+def _parse_timestamp(value: Any) -> float | None:
+    """Best-effort timestamp parse. Returns epoch seconds or None.
+
+    Accepts: epoch seconds (int/float), ISO 8601 string, or anything
+    datetime.fromisoformat groks. None / empty / unparseable → None.
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        # Heuristic: > 10^11 likely milliseconds (post-2001 in ms).
+        return float(value) / 1000.0 if value > 1e11 else float(value)
+    if isinstance(value, str):
+        from datetime import datetime
+
+        s = value.strip()
+        # Accept trailing Z (UTC) by replacing with +00:00.
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        try:
+            return datetime.fromisoformat(s).timestamp()
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
+@register_check(
+    surface="dashboard/freshness",
+    check_id="all_panes_fresh",
+    description=(
+        "For each pane that declares timestamp_field + max_age_s in the "
+        "manifest, the resolved timestamp must be more recent than the "
+        "declared max age. Catches the 'Allocation: 19d / VIX: 13d / "
+        "audit-log-2d-stale' class where data renders fine but is old."
+    ),
+)
+def check_pane_freshness() -> list[Finding]:
+    panes = _load_panes_manifest()
+    if not panes:
+        return []
+    headers = _audit_headers()
+    if headers is None:
+        return []
+
+    base = _audit_base_url()
+    findings: list[Finding] = []
+    import time
+
+    now = time.time()
+    for pane in panes:
+        pane_id = pane.get("pane_id", "?")
+        endpoint = pane.get("endpoint", "")
+        timestamp_field = pane.get("timestamp_field")
+        max_age_s = pane.get("max_age_s")
+        if not endpoint or not timestamp_field or max_age_s is None:
+            continue  # opt-in; silent skip when not configured.
+
+        status, body, _err, _elapsed, _ct = _probe_endpoint(base, endpoint, headers)
+        if status != 200 or body is None:
+            continue  # endpoint check covers this case
+
+        try:
+            raw = _resolve_path(body, str(timestamp_field))
+        except KeyError as missing:
+            findings.append(
+                Finding(
+                    surface="dashboard/freshness",
+                    check_id=f"all_panes_fresh.{pane_id}",
+                    severity="warn",
+                    ok=False,
+                    summary=(
+                        f"{pane_id}: timestamp_field {timestamp_field!r} unresolvable in response"
+                    ),
+                    expected=f"path {timestamp_field}",
+                    actual=f"missing segment: {missing}",
+                    detail={"endpoint": endpoint},
+                )
+            )
+            continue
+
+        ts = _parse_timestamp(raw)
+        if ts is None:
+            findings.append(
+                Finding(
+                    surface="dashboard/freshness",
+                    check_id=f"all_panes_fresh.{pane_id}",
+                    severity="warn",
+                    ok=False,
+                    summary=(f"{pane_id}: timestamp at {timestamp_field!r} is unparseable"),
+                    expected="ISO 8601 string or epoch seconds",
+                    actual=str(raw)[:80],
+                    detail={"endpoint": endpoint},
+                )
+            )
+            continue
+
+        age_s = now - ts
+        if age_s > float(max_age_s):
+            findings.append(
+                Finding(
+                    surface="dashboard/freshness",
+                    check_id=f"all_panes_fresh.{pane_id}",
+                    severity="warn",
+                    ok=False,
+                    summary=(f"{pane_id}: data is {int(age_s)}s old (threshold {int(max_age_s)}s)"),
+                    expected=f"≤{int(max_age_s)}s old",
+                    actual=f"{int(age_s)}s",
+                    detail={
+                        "endpoint": endpoint,
+                        "timestamp_field": timestamp_field,
+                        "data_ts": ts,
+                        "now": now,
+                        "max_age_s": max_age_s,
+                    },
+                    remediation=(
+                        "the pane is rendering stale data. check the "
+                        "ingestion job that populates this source — likely "
+                        "a fetcher that's failing silently or rate-limited"
+                    ),
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    surface="dashboard/freshness",
+                    check_id=f"all_panes_fresh.{pane_id}",
+                    severity="info",
+                    ok=True,
+                    summary=f"{pane_id}: fresh ({int(age_s)}s old)",
+                )
+            )
+    return findings
+
+
+# ─── Check 6: dashboard cross-pane consistency ──────────────────────────
+
+
+@register_check(
+    surface="dashboard/consistency",
+    check_id="header_halts_match_worklist",
+    description=(
+        "The HALTS count shown in the dashboard header (/api/status) "
+        "must match the count of halt entries in the worklist "
+        "(/api/portal/worklist). The 2026-04-30 case showed HALTS=0 "
+        "but the worklist listed Economics/Crypto/NHL halted — "
+        "operator was looking at a lying header."
+    ),
+)
+def check_dashboard_header_halts_consistency() -> list[Finding]:
+    headers = _audit_headers()
+    if headers is None:
+        return [
+            Finding(
+                surface="dashboard/consistency",
+                check_id="header_halts_match_worklist",
+                severity="info",
+                ok=True,
+                summary="auth env not set; skipping",
+            )
+        ]
+
+    base = _audit_base_url()
+
+    status_code, status_body, status_err, _e, _ct = _probe_endpoint(base, "/api/status", headers)
+    if status_code != 200 or not isinstance(status_body, dict):
+        return [
+            Finding(
+                surface="dashboard/consistency",
+                check_id="header_halts_match_worklist",
+                severity="warn",
+                ok=False,
+                summary="/api/status unreachable; cannot check halts consistency",
+                actual=status_err or f"http {status_code}",
+            )
+        ]
+
+    worklist_code, worklist_body, worklist_err, _e2, _ct2 = _probe_endpoint(
+        base, "/api/portal/worklist", headers
+    )
+    if worklist_code != 200 or not isinstance(worklist_body, dict):
+        return [
+            Finding(
+                surface="dashboard/consistency",
+                check_id="header_halts_match_worklist",
+                severity="warn",
+                ok=False,
+                summary="/api/portal/worklist unreachable; cannot check halts consistency",
+                actual=worklist_err or f"http {worklist_code}",
+            )
+        ]
+
+    header_halts = status_body.get("halts")
+    if header_halts is None:
+        header_halts = status_body.get("halts_count", 0)
+
+    items = worklist_body.get("items") or []
+    halt_items = [
+        x
+        for x in items
+        if isinstance(x, dict)
+        and (x.get("kind") == "halt" or "halt" in str(x.get("title", "")).lower())
+    ]
+    worklist_halts = len(halt_items)
+
+    if int(header_halts or 0) == worklist_halts:
+        return [
+            Finding(
+                surface="dashboard/consistency",
+                check_id="header_halts_match_worklist",
+                severity="info",
+                ok=True,
+                summary=f"halts consistent: header={header_halts}, worklist={worklist_halts}",
+            )
+        ]
+
+    return [
+        Finding(
+            surface="dashboard/consistency",
+            check_id="header_halts_match_worklist",
+            severity="block_deploy",
+            ok=False,
+            summary=(
+                f"halts header/worklist drift: header={header_halts}, worklist={worklist_halts}"
+            ),
+            expected="header halts count == worklist halt-row count",
+            actual=f"header={header_halts}, worklist={worklist_halts}",
+            detail={
+                "header_halts": header_halts,
+                "worklist_halt_titles": [x.get("title") for x in halt_items][:10],
+            },
+            remediation=(
+                "two code paths are reading halt state from different sources. "
+                "Find the canonical source (likely chat_actions table OR "
+                "kill_switch state) and route both /api/status and "
+                "/api/portal/worklist through it."
+            ),
+        )
+    ]
+
+
+# ─── Check 7: per-pane non-zero metric assertions ───────────────────────
+
+
+def _is_zeroish(value: Any) -> bool:
+    """Treat None, 0, 0.0, '', '0', and '0.00' as zero."""
+    if value is None:
+        return True
+    if isinstance(value, (int, float)):
+        return value == 0
+    if isinstance(value, str):
+        s = value.strip().lstrip("+-$").replace(",", "")
+        if s in ("", "0", "0.0", "0.00"):
+            return True
+        try:
+            return float(s) == 0
+        except ValueError:
+            return False
+    return False
+
+
+@register_check(
+    surface="dashboard/metrics",
+    check_id="all_panes_metrics_nonzero",
+    description=(
+        "For each pane that declares ``expect_nonzero`` in the manifest, "
+        "every named field must resolve to a non-zero numeric. Catches "
+        "the 'PnL 7d all $0.00 / VaR-95 = 0' class where the pipeline "
+        "runs but emits zeros — the dashboard looks alive but the data "
+        "is empty."
+    ),
+)
+def check_pane_metrics_nonzero() -> list[Finding]:
+    panes = _load_panes_manifest()
+    if not panes:
+        return []
+    headers = _audit_headers()
+    if headers is None:
+        return []
+
+    base = _audit_base_url()
+    findings: list[Finding] = []
+    for pane in panes:
+        pane_id = pane.get("pane_id", "?")
+        endpoint = pane.get("endpoint", "")
+        expect_nonzero = pane.get("expect_nonzero") or []
+        if not endpoint or not expect_nonzero:
+            continue
+
+        status, body, _err, _elapsed, _ct = _probe_endpoint(base, endpoint, headers)
+        if status != 200 or body is None:
+            continue
+
+        zero_fields: list[tuple[str, Any]] = []
+        unresolved: list[str] = []
+        for fname in expect_nonzero:
+            try:
+                v = _resolve_path(body, str(fname))
+            except KeyError:
+                unresolved.append(fname)
+                continue
+            if _is_zeroish(v):
+                zero_fields.append((fname, v))
+
+        if not zero_fields and not unresolved:
+            findings.append(
+                Finding(
+                    surface="dashboard/metrics",
+                    check_id=f"all_panes_metrics_nonzero.{pane_id}",
+                    severity="info",
+                    ok=True,
+                    summary=f"{pane_id}: {len(expect_nonzero)} metrics non-zero",
+                )
+            )
+            continue
+
+        if zero_fields:
+            findings.append(
+                Finding(
+                    surface="dashboard/metrics",
+                    check_id=f"all_panes_metrics_nonzero.{pane_id}",
+                    severity="warn",
+                    ok=False,
+                    summary=(
+                        f"{pane_id}: {len(zero_fields)} metric(s) are zero — "
+                        f"{', '.join(f for f, _ in zero_fields)}"
+                    ),
+                    expected="non-zero numeric values",
+                    actual=", ".join(f"{f}={v}" for f, v in zero_fields),
+                    detail={"endpoint": endpoint, "zero_fields": [f for f, _ in zero_fields]},
+                    remediation=(
+                        "the pipeline is running (200 OK) but emitting zeros. "
+                        "investigate the aggregation query for these fields — "
+                        "likely a window-clipping bug or a feed that stopped"
+                    ),
+                )
+            )
+        if unresolved:
+            findings.append(
+                Finding(
+                    surface="dashboard/metrics",
+                    check_id=f"all_panes_metrics_nonzero.{pane_id}.unresolved",
+                    severity="warn",
+                    ok=False,
+                    summary=f"{pane_id}: expect_nonzero fields unresolvable: {unresolved}",
+                    actual=", ".join(unresolved),
+                )
+            )
     return findings
