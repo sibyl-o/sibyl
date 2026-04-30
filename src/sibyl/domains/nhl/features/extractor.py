@@ -29,6 +29,7 @@ from typing import Any
 import pandas as pd
 
 from sibyl.domains.nhl.features.defense import DefenseFeatureExtractor
+from sibyl.domains.nhl.features.edge_features import EdgeFeatureExtractor
 from sibyl.domains.nhl.features.fatigue import FatigueFeatureExtractor
 from sibyl.domains.nhl.features.goaltending import GoaltendingFeatureExtractor
 from sibyl.domains.nhl.features.market import MarketFeatureExtractor
@@ -63,6 +64,7 @@ class NHLFeatureExtractor:
         self._momentum = MomentumFeatureExtractor()
         self._matchup = MatchupFeatureExtractor()
         self._market = MarketFeatureExtractor()
+        self._edge = EdgeFeatureExtractor()
 
     def extract(
         self,
@@ -74,6 +76,8 @@ class NHLFeatureExtractor:
         rosters_df: pd.DataFrame | None = None,
         standings_df: pd.DataFrame | None = None,
         odds_df: pd.DataFrame | None = None,
+        edge_puck_df: pd.DataFrame | None = None,
+        edge_skater_season_df: pd.DataFrame | None = None,
     ) -> dict[str, float | None]:
         """Extract all features for a single game.
 
@@ -161,6 +165,15 @@ class NHLFeatureExtractor:
                 odds_df,
             )
         )
+        features.update(
+            self._safe_merge(
+                "edge",
+                self._edge.extract,
+                game,
+                edge_puck_df=edge_puck_df,
+                edge_skater_season_df=edge_skater_season_df,
+            )
+        )
 
         return features
 
@@ -188,6 +201,10 @@ class NHLFeatureExtractor:
             # Standings-based (optional)
             "is_playoff_hunt",
         }
+        # EDGE features (require migration 012 + EDGE ingest timer running);
+        # backfills lag the schedule, so they're treated as supplementary
+        # rather than core. Trainers can opt in to require them.
+        supplementary.update(self._edge.feature_names())
         return [n for n in self.feature_names() if n not in supplementary]
 
     def _safe_merge(
@@ -219,4 +236,5 @@ class NHLFeatureExtractor:
         all_names.extend(self._momentum._feature_names())
         all_names.extend(self._matchup._feature_names())
         all_names.extend(self._market._feature_names())
+        all_names.extend(self._edge.feature_names())
         return {n: None for n in all_names}

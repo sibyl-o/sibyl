@@ -828,3 +828,212 @@ class TestIngestSeason:
         # So for standings, which is a single call, we expect the error to propagate.
         with pytest.raises(RuntimeError, match="API down"):
             ingestion.ingest_season(2026)
+
+
+# ---------------------------------------------------------------------------
+# NHL EDGE ingestion (migration 012, Wedge 1)
+# ---------------------------------------------------------------------------
+
+
+def _make_mock_edge_fetcher() -> MagicMock:
+    fetcher = MagicMock()
+    fetcher.fetch_skater_season_edge.return_value = []
+    fetcher.fetch_game_skater_tracking.return_value = []
+    fetcher.fetch_game_puck_tracking.return_value = None
+    return fetcher
+
+
+def _sample_edge_skater_season(season: int = 2026) -> list[dict[str, Any]]:
+    return [
+        {
+            "season": season,
+            "player_id": 8478402,
+            "team": "EDM",
+            "games_played": 78,
+            "top_skating_speed": 23.84,
+            "top_shot_speed": 102.7,
+            "skating_distance_miles": 187.4,
+            "skating_speed_22mph_plus_pct": 0.18,
+            "shots_on_goal": 320,
+            "midrange_shot_pct": 0.32,
+            "long_range_shot_pct": 0.41,
+            "high_danger_shot_pct": 0.27,
+            "off_zone_time_pct": 0.55,
+            "neutral_zone_time_pct": 0.27,
+            "def_zone_time_pct": 0.18,
+        }
+    ]
+
+
+class TestEdgeFetcherWiring:
+    def test_creates_default_edge_fetcher(self) -> None:
+        db = _make_mock_db()
+        ingestion = NHLIngestion(db=db)
+        assert ingestion._edge_fetcher is not None
+
+    def test_uses_provided_edge_fetcher(self) -> None:
+        db = _make_mock_db()
+        edge_fetcher = _make_mock_edge_fetcher()
+        ingestion = NHLIngestion(db=db, edge_fetcher=edge_fetcher)
+        assert ingestion._edge_fetcher is edge_fetcher
+
+
+class TestIngestEdgeSeason:
+    def test_returns_count_of_inserted_rows(self) -> None:
+        db = _make_mock_db()
+        fetcher = _make_mock_fetcher()
+        edge_fetcher = _make_mock_edge_fetcher()
+        edge_fetcher.fetch_skater_season_edge.return_value = _sample_edge_skater_season()
+        ingestion = NHLIngestion(db=db, fetcher=fetcher, edge_fetcher=edge_fetcher)
+
+        counts = ingestion.ingest_edge_season(2026)
+        assert counts["nhl_edge_skater_season"] == 1
+
+    def test_empty_payload_returns_zero(self) -> None:
+        db = _make_mock_db()
+        fetcher = _make_mock_fetcher()
+        edge_fetcher = _make_mock_edge_fetcher()
+        ingestion = NHLIngestion(db=db, fetcher=fetcher, edge_fetcher=edge_fetcher)
+
+        counts = ingestion.ingest_edge_season(2026)
+        assert counts["nhl_edge_skater_season"] == 0
+        # No insert query when payload is empty
+        db.execute_many_dicts.assert_not_called()
+
+    def test_fetcher_error_returns_zero_not_raises(self) -> None:
+        db = _make_mock_db()
+        fetcher = _make_mock_fetcher()
+        edge_fetcher = _make_mock_edge_fetcher()
+        edge_fetcher.fetch_skater_season_edge.side_effect = RuntimeError("EDGE 503")
+        ingestion = NHLIngestion(db=db, fetcher=fetcher, edge_fetcher=edge_fetcher)
+
+        counts = ingestion.ingest_edge_season(2026)
+        assert counts["nhl_edge_skater_season"] == 0
+
+    def test_delete_called_before_insert(self) -> None:
+        db = _make_mock_db()
+        fetcher = _make_mock_fetcher()
+        edge_fetcher = _make_mock_edge_fetcher()
+        edge_fetcher.fetch_skater_season_edge.return_value = _sample_edge_skater_season()
+        ingestion = NHLIngestion(db=db, fetcher=fetcher, edge_fetcher=edge_fetcher)
+
+        ingestion.ingest_edge_season(2026)
+
+        delete_calls = [
+            c
+            for c in db.execute.call_args_list
+            if "DELETE" in c.args[0].upper() and "nhl_edge_skater_season" in c.args[0]
+        ]
+        assert len(delete_calls) == 1
+
+
+class TestIngestEdgeGame:
+    def test_calls_both_skater_and_puck_fetchers(self) -> None:
+        db = _make_mock_db()
+        fetcher = _make_mock_fetcher()
+        edge_fetcher = _make_mock_edge_fetcher()
+        ingestion = NHLIngestion(db=db, fetcher=fetcher, edge_fetcher=edge_fetcher)
+
+        ingestion.ingest_edge_game(2025020999)
+
+        edge_fetcher.fetch_game_skater_tracking.assert_called_once_with(2025020999)
+        edge_fetcher.fetch_game_puck_tracking.assert_called_once_with(2025020999)
+
+    def test_puck_payload_inserts_two_rows(self) -> None:
+        db = _make_mock_db()
+        fetcher = _make_mock_fetcher()
+        edge_fetcher = _make_mock_edge_fetcher()
+        edge_fetcher.fetch_game_puck_tracking.return_value = {
+            "home": {
+                "game_id": 1,
+                "team": "EDM",
+                "shots_on_goal": 30,
+                "high_danger_shots": 8,
+                "midrange_shots": 12,
+                "long_range_shots": 10,
+                "avg_shot_distance_ft": 28.0,
+                "avg_shot_speed_mph": 70.0,
+                "max_shot_speed_mph": 99.0,
+                "off_zone_time_pct": 0.55,
+                "neutral_zone_time_pct": 0.27,
+                "def_zone_time_pct": 0.18,
+                "pre_shot_movement_pct": 0.40,
+                "rush_shot_pct": 0.30,
+            },
+            "away": {
+                "game_id": 1,
+                "team": "VGK",
+                "shots_on_goal": 25,
+                "high_danger_shots": 5,
+                "midrange_shots": 12,
+                "long_range_shots": 8,
+                "avg_shot_distance_ft": 33.0,
+                "avg_shot_speed_mph": 65.0,
+                "max_shot_speed_mph": 95.0,
+                "off_zone_time_pct": 0.45,
+                "neutral_zone_time_pct": 0.30,
+                "def_zone_time_pct": 0.25,
+                "pre_shot_movement_pct": 0.30,
+                "rush_shot_pct": 0.20,
+            },
+        }
+        ingestion = NHLIngestion(db=db, fetcher=fetcher, edge_fetcher=edge_fetcher)
+
+        counts = ingestion.ingest_edge_game(1)
+
+        assert counts["nhl_edge_puck_tracking"] == 2
+
+    def test_missing_puck_payload_returns_zero(self) -> None:
+        db = _make_mock_db()
+        fetcher = _make_mock_fetcher()
+        edge_fetcher = _make_mock_edge_fetcher()
+        edge_fetcher.fetch_game_puck_tracking.return_value = None
+        ingestion = NHLIngestion(db=db, fetcher=fetcher, edge_fetcher=edge_fetcher)
+
+        counts = ingestion.ingest_edge_game(1)
+        assert counts["nhl_edge_puck_tracking"] == 0
+
+    def test_skater_tracking_uses_per_game_delete(self) -> None:
+        db = _make_mock_db()
+        fetcher = _make_mock_fetcher()
+        edge_fetcher = _make_mock_edge_fetcher()
+        edge_fetcher.fetch_game_skater_tracking.return_value = [
+            {
+                "game_id": 999,
+                "player_id": 100,
+                "team": "EDM",
+                "toi_seconds": 1200,
+                "miles_skated": 4.5,
+                "top_speed_mph": 22.0,
+                "avg_speed_mph": 8.0,
+                "shifts": 24,
+                "off_zone_time_pct": 0.55,
+                "neutral_zone_time_pct": 0.27,
+                "def_zone_time_pct": 0.18,
+                "puck_possession_seconds": 80,
+                "shots_on_goal": 4,
+                "high_danger_shots": 2,
+            }
+        ]
+        ingestion = NHLIngestion(db=db, fetcher=fetcher, edge_fetcher=edge_fetcher)
+
+        ingestion.ingest_edge_game(999)
+
+        # Per-game delete uses game_id, not season
+        delete_calls = [
+            c
+            for c in db.execute.call_args_list
+            if "DELETE" in c.args[0].upper() and "nhl_edge_skater_tracking" in c.args[0]
+        ]
+        assert len(delete_calls) == 1
+        assert delete_calls[0].args[1] == (999,)
+
+
+class TestEdgeAllowedTables:
+    def test_edge_tables_in_allow_list(self) -> None:
+        for tbl in (
+            "nhl_edge_skater_season",
+            "nhl_edge_skater_tracking",
+            "nhl_edge_puck_tracking",
+        ):
+            assert tbl in NHLIngestion._ALLOWED_TABLES

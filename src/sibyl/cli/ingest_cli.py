@@ -43,7 +43,7 @@ def ingest_impl(
         return
 
     if domain == "nhl":
-        _ingest_nhl(seasons, console)
+        _ingest_nhl(seasons, source, console)
         return
 
     if domain == "equities":
@@ -337,15 +337,23 @@ def _ingest_mlb(
         console.print(f"  Season {season}: {result}")
 
 
-def _ingest_nhl(seasons_str: str | None, console: Console) -> None:
-    """Ingest NHL data."""
+def _ingest_nhl(seasons_str: str | None, source: str, console: Console) -> None:
+    """Ingest NHL data.
+
+    ``source`` selects the ingestion path:
+
+    * ``"all"`` / default → core season ingest (games, standings, rosters,
+      goalie + skater stats).
+    * ``"edge"`` → EDGE puck/skater tracking season aggregates (migration
+      012). Per-game EDGE tracking happens in a separate timer that
+      iterates recent game ids.
+    """
     # Module lives at data/ingestion.py (NFL is the one that lives at
     # ingestion/). NHLIngestion is sync (psycopg2 + requests), not async,
     # and requires an explicit NHLDatabase instance (no env auto-init).
     from sibyl.domains.nhl.data.ingestion import NHLIngestion
     from sibyl.domains.nhl.db import NHLDatabase
 
-    console.print("[bold green]Ingesting NHL data[/]")
     db = NHLDatabase()
     ingestion = NHLIngestion(db=db)
 
@@ -356,6 +364,16 @@ def _ingest_nhl(seasons_str: str | None, console: Console) -> None:
         # override via --seasons.
         seasons = [2026]
 
+    if source == "edge":
+        console.print("[bold green]Ingesting NHL EDGE season aggregates[/]")
+        for season in seasons:
+            counts = ingestion.ingest_edge_season(season)
+            for table, n in counts.items():
+                console.print(f"  {table}: [cyan]{n}[/] rows")
+        console.print("[green]NHL EDGE ingestion complete[/]")
+        return
+
+    console.print("[bold green]Ingesting NHL data[/]")
     for season in seasons:
         counts = ingestion.ingest_season(season)
         for table, n in counts.items():

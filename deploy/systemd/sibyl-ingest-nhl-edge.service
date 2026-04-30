@@ -1,0 +1,28 @@
+[Unit]
+Description=Sibyl NHL EDGE puck/skater tracking ingestion (migration 012)
+After=network-online.target sibyl-ingest-nhl.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# NHL EDGE adds positioning-derived signals (skater speed, shot quality,
+# zone-time) from the public NHL.com EDGE feed. Free + public since
+# 2022-23. The feed lags real games by ~24h, so this runs after the
+# core nhl ingest so any new game ids are already in nhl_games before
+# we try to attach EDGE tracking to them.
+ExecStart=/home/sibyl/sibyl/.venv/bin/sibyl ingest nhl edge --seasons 2026
+TimeoutStartSec=1800
+MemoryMax=1G
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/home/sibyl/sibyl/logs /home/sibyl/sibyl/data
+ReadOnlyPaths=/etc/sibyl /home/sibyl/sibyl
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-ingest-nhl-edge
+
+[Install]
+WantedBy=default.target

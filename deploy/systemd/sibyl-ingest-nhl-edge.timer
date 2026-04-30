@@ -1,0 +1,14 @@
+[Unit]
+Description=Sibyl NHL EDGE daily ingestion timer (07:30 UTC, after core NHL ingest)
+
+[Timer]
+# Daily at 07:30 UTC, 30 min after sibyl-ingest-nhl.timer (07:00 UTC).
+# This staggering ensures the core games table is fresh before EDGE
+# tracking tries to attach per-game rows. EDGE feed itself is free +
+# public; the only auth dependency is shared with the core fetcher.
+OnCalendar=*-*-* 07:30:00
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

@@ -18,6 +18,7 @@ import logging
 from datetime import date, timedelta
 from typing import Any
 
+from sibyl.domains.nhl.data.edge_fetcher import NHLEdgeFetcher
 from sibyl.domains.nhl.data.fetcher import TEAM_MAP, NHLFetcher
 from sibyl.domains.nhl.db import NHLDatabase
 
@@ -37,9 +38,11 @@ class NHLIngestion:
         self,
         db: NHLDatabase,
         fetcher: NHLFetcher | None = None,
+        edge_fetcher: NHLEdgeFetcher | None = None,
     ) -> None:
         self._db = db
         self._fetcher = fetcher or NHLFetcher()
+        self._edge_fetcher = edge_fetcher or NHLEdgeFetcher()
 
     # ------------------------------------------------------------------
     # Public API
@@ -87,6 +90,9 @@ class NHLIngestion:
             "nhl_rosters",
             "nhl_goalie_stats",
             "nhl_skater_stats",
+            "nhl_edge_skater_season",
+            "nhl_edge_skater_tracking",
+            "nhl_edge_puck_tracking",
         }
     )
 
@@ -322,3 +328,165 @@ class NHLIngestion:
             season,
         )
         return len(all_rows)
+
+    # ------------------------------------------------------------------
+    # NHL EDGE tracking ingestion (migration 012)
+    # ------------------------------------------------------------------
+    #
+    # EDGE tables are independent of the core ingest path so an EDGE-side
+    # outage never blocks the daily core ingest. Run via
+    # ``ingest_edge_season`` from a dedicated systemd timer.
+
+    def ingest_edge_season(self, season: int) -> dict[str, int]:
+        """Ingest NHL EDGE season-level skater aggregates.
+
+        Per-game tracking (skater + puck) is per-game, not per-season —
+        callers should iterate game ids via :meth:`ingest_edge_game`.
+
+        Returns:
+            Dict mapping table_name -> rows inserted.
+        """
+        counts: dict[str, int] = {}
+        counts["nhl_edge_skater_season"] = self._ingest_edge_skater_season(season)
+        logger.info(
+            "EDGE season %d ingestion complete: %s",
+            season,
+            ", ".join(f"{t}={n}" for t, n in counts.items()),
+        )
+        return counts
+
+    def ingest_edge_game(self, game_id: int) -> dict[str, int]:
+        """Ingest per-game EDGE skater + puck tracking for one game.
+
+        Idempotent via ``ON CONFLICT (game_id, ...) DO UPDATE`` semantics
+        — callers can re-run for stale game ids without duplicates.
+        """
+        counts: dict[str, int] = {}
+        counts["nhl_edge_skater_tracking"] = self._ingest_edge_skater_tracking(game_id)
+        counts["nhl_edge_puck_tracking"] = self._ingest_edge_puck_tracking(game_id)
+        return counts
+
+    def _ingest_edge_skater_season(self, season: int) -> int:
+        try:
+            rows = self._edge_fetcher.fetch_skater_season_edge(season)
+        except Exception as exc:
+            logger.warning("EDGE skater_season fetch failed: %s", exc)
+            return 0
+        if not rows:
+            return 0
+
+        self._delete_season("nhl_edge_skater_season", season)
+        query = """
+            INSERT INTO nhl_edge_skater_season (
+                season, player_id, team, games_played,
+                top_skating_speed, top_shot_speed, skating_distance_miles,
+                skating_speed_22mph_plus_pct, shots_on_goal,
+                midrange_shot_pct, long_range_shot_pct, high_danger_shot_pct,
+                off_zone_time_pct, neutral_zone_time_pct, def_zone_time_pct
+            ) VALUES (
+                %(season)s, %(player_id)s, %(team)s, %(games_played)s,
+                %(top_skating_speed)s, %(top_shot_speed)s,
+                %(skating_distance_miles)s,
+                %(skating_speed_22mph_plus_pct)s, %(shots_on_goal)s,
+                %(midrange_shot_pct)s, %(long_range_shot_pct)s,
+                %(high_danger_shot_pct)s, %(off_zone_time_pct)s,
+                %(neutral_zone_time_pct)s, %(def_zone_time_pct)s
+            )
+            ON CONFLICT (season, player_id) DO UPDATE SET
+                team = EXCLUDED.team,
+                games_played = EXCLUDED.games_played,
+                top_skating_speed = EXCLUDED.top_skating_speed,
+                top_shot_speed = EXCLUDED.top_shot_speed,
+                skating_distance_miles = EXCLUDED.skating_distance_miles,
+                skating_speed_22mph_plus_pct =
+                    EXCLUDED.skating_speed_22mph_plus_pct,
+                shots_on_goal = EXCLUDED.shots_on_goal,
+                midrange_shot_pct = EXCLUDED.midrange_shot_pct,
+                long_range_shot_pct = EXCLUDED.long_range_shot_pct,
+                high_danger_shot_pct = EXCLUDED.high_danger_shot_pct,
+                off_zone_time_pct = EXCLUDED.off_zone_time_pct,
+                neutral_zone_time_pct = EXCLUDED.neutral_zone_time_pct,
+                def_zone_time_pct = EXCLUDED.def_zone_time_pct
+        """
+        self._db.execute_many_dicts(query, rows)
+        logger.info(
+            "Inserted %d EDGE skater_season rows for season %d",
+            len(rows),
+            season,
+        )
+        return len(rows)
+
+    def _ingest_edge_skater_tracking(self, game_id: int) -> int:
+        try:
+            rows = self._edge_fetcher.fetch_game_skater_tracking(game_id)
+        except Exception as exc:
+            logger.warning(
+                "EDGE skater_tracking fetch failed for game %d: %s",
+                game_id,
+                exc,
+            )
+            return 0
+        if not rows:
+            return 0
+
+        self._db.execute(
+            "DELETE FROM nhl_edge_skater_tracking WHERE game_id = %s",
+            (game_id,),
+        )
+        query = """
+            INSERT INTO nhl_edge_skater_tracking (
+                game_id, player_id, team, toi_seconds, miles_skated,
+                top_speed_mph, avg_speed_mph, shifts,
+                off_zone_time_pct, neutral_zone_time_pct, def_zone_time_pct,
+                puck_possession_seconds, shots_on_goal, high_danger_shots
+            ) VALUES (
+                %(game_id)s, %(player_id)s, %(team)s, %(toi_seconds)s,
+                %(miles_skated)s, %(top_speed_mph)s, %(avg_speed_mph)s,
+                %(shifts)s, %(off_zone_time_pct)s,
+                %(neutral_zone_time_pct)s, %(def_zone_time_pct)s,
+                %(puck_possession_seconds)s, %(shots_on_goal)s,
+                %(high_danger_shots)s
+            )
+            ON CONFLICT (game_id, player_id) DO NOTHING
+        """
+        self._db.execute_many_dicts(query, rows)
+        return len(rows)
+
+    def _ingest_edge_puck_tracking(self, game_id: int) -> int:
+        try:
+            payload = self._edge_fetcher.fetch_game_puck_tracking(game_id)
+        except Exception as exc:
+            logger.warning(
+                "EDGE puck_tracking fetch failed for game %d: %s",
+                game_id,
+                exc,
+            )
+            return 0
+        if not payload:
+            return 0
+
+        rows = [payload["home"], payload["away"]]
+        self._db.execute(
+            "DELETE FROM nhl_edge_puck_tracking WHERE game_id = %s",
+            (game_id,),
+        )
+        query = """
+            INSERT INTO nhl_edge_puck_tracking (
+                game_id, team, shots_on_goal, high_danger_shots,
+                midrange_shots, long_range_shots, avg_shot_distance_ft,
+                avg_shot_speed_mph, max_shot_speed_mph,
+                off_zone_time_pct, neutral_zone_time_pct, def_zone_time_pct,
+                pre_shot_movement_pct, rush_shot_pct
+            ) VALUES (
+                %(game_id)s, %(team)s, %(shots_on_goal)s,
+                %(high_danger_shots)s, %(midrange_shots)s,
+                %(long_range_shots)s, %(avg_shot_distance_ft)s,
+                %(avg_shot_speed_mph)s, %(max_shot_speed_mph)s,
+                %(off_zone_time_pct)s, %(neutral_zone_time_pct)s,
+                %(def_zone_time_pct)s, %(pre_shot_movement_pct)s,
+                %(rush_shot_pct)s
+            )
+            ON CONFLICT (game_id, team) DO NOTHING
+        """
+        self._db.execute_many_dicts(query, rows)
+        return len(rows)

@@ -92,6 +92,7 @@ class TestNHLFeatureExtractorInit:
         assert ext._momentum is not None
         assert ext._matchup is not None
         assert ext._market is not None
+        assert ext._edge is not None
 
     def test_accepts_db_param(self):
         ext = NHLFeatureExtractor(db="fake_db")
@@ -120,6 +121,49 @@ class TestNHLFeatureExtractorExtract:
         assert "home_win_streak" in features  # momentum
         assert "h2h_games_played" in features  # matchup
         assert "opening_line" in features  # market
+        assert "home_avg_shot_distance_ft" in features  # edge
+
+    def test_edge_features_present_with_edge_dfs(self, sample_game):
+        """EDGE puck features populate when edge_puck_df is supplied."""
+        ext = NHLFeatureExtractor()
+        edge_puck_df = pd.DataFrame(
+            [
+                {
+                    "game_id": 1,
+                    "team": "BOS",
+                    "game_date": pd.Timestamp(date(2025, 3, 1)),
+                    "shots_on_goal": 30,
+                    "high_danger_shots": 10,
+                    "midrange_shots": 12,
+                    "long_range_shots": 8,
+                    "avg_shot_distance_ft": 28.0,
+                    "avg_shot_speed_mph": 70.0,
+                    "off_zone_time_pct": 0.55,
+                    "def_zone_time_pct": 0.20,
+                    "pre_shot_movement_pct": 0.40,
+                    "rush_shot_pct": 0.30,
+                },
+                {
+                    "game_id": 1,
+                    "team": "TOR",
+                    "game_date": pd.Timestamp(date(2025, 3, 1)),
+                    "shots_on_goal": 25,
+                    "high_danger_shots": 5,
+                    "midrange_shots": 12,
+                    "long_range_shots": 8,
+                    "avg_shot_distance_ft": 33.0,
+                    "avg_shot_speed_mph": 65.0,
+                    "off_zone_time_pct": 0.45,
+                    "def_zone_time_pct": 0.25,
+                    "pre_shot_movement_pct": 0.30,
+                    "rush_shot_pct": 0.20,
+                },
+            ]
+        )
+        features = ext.extract(sample_game, edge_puck_df=edge_puck_df)
+        assert features["home_avg_shot_distance_ft"] == pytest.approx(28.0)
+        assert features["away_avg_shot_distance_ft"] == pytest.approx(33.0)
+        assert features["shot_distance_diff"] == pytest.approx(-5.0)
 
     def test_all_nan_when_no_data(self, sample_game):
         """With all DataFrames None, data-dependent features are NaN."""
