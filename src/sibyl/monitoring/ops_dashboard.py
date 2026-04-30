@@ -1569,6 +1569,24 @@ def create_app(project_root: Path | None = None) -> Any:
                     key = f"paper_{name}"
                     if key in seen:
                         continue
+                    # Halt state comes from THREE sources, in priority:
+                    # (a) halt file on disk under data/halts/<name>.halt
+                    #     (manual halts written by chat_ops `/halt`)
+                    # (b) paper_state.kill_switch.triggered = True
+                    #     (auto-halts trip the in-memory KillSwitch which
+                    #      writes back to paper_state but does NOT write a
+                    #      halt file — this is the gmk 2026-04-30 case
+                    #      where Economics/Crypto/NHL show kill_switch
+                    #      tripped via paper_state but data/halts/ is empty)
+                    # (c) paper_state.kill_switch_active (derived, may be
+                    #     null if not yet propagated)
+                    # Mirrors the dual-source pattern in
+                    # decision_support.list_active_halts.
+                    halted_via_file = is_halted(key) or is_halted(name)
+                    halted_via_state = bool(
+                        (state.get("kill_switch") or {}).get("triggered")
+                        or state.get("kill_switch_active")
+                    )
                     seen[key] = {
                         "strategy": key,
                         "domain": name,
@@ -1576,14 +1594,18 @@ def create_app(project_root: Path | None = None) -> Any:
                         "n_pending": 0,
                         "n_rejected": 0,
                         "total_realized_cents": realized,
-                        "realized_7d_cents": 0,  # paper book doesn't roll
-                        "realized_30d_cents": 0,
+                        # Paper books don't track rolling 7d/30d realized
+                        # PnL — return null so the frontend renders "—"
+                        # instead of fake $0.00 (was the #5 finding from
+                        # the 2026-04-30 visual audit).
+                        "realized_7d_cents": None,
+                        "realized_30d_cents": None,
                         "realized_90d_cents": realized,
-                        "sharpe_7d": 0.0,
-                        "sharpe_30d": 0.0,
-                        "sharpe_90d": 0.0,
+                        "sharpe_7d": None,
+                        "sharpe_30d": None,
+                        "sharpe_90d": None,
                         "last_fill_at": "",
-                        "halted": is_halted(key) or is_halted(name),
+                        "halted": halted_via_file or halted_via_state,
                         "source": "paper_book",
                         "win_rate": (wins / trades) if trades else 0.0,
                         "open_positions": pos_count,
