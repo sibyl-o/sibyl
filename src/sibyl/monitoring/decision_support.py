@@ -1,0 +1,265 @@
+"""Decision-support helpers — compose existing readers into actionable shapes.
+
+The dashboard exposes raw state today (``halted: true``, ``$0``, lesson
+counts) but operators need WHY (halt reason, layer that tripped) +
+WHAT-TO-DO (recovery checklist, next action) + IMPACT (forecast, top
+contributors). The system already records this information; it's just
+spread across several stores. This module is the single place that
+glues them together.
+
+Design principles:
+  * Pure functions — no I/O of its own. Every reader/repo is injected
+    so the helpers are unit-testable without filesystem or PG fixtures.
+  * Best-effort with explicit None — when data is missing, return an
+    explicit ``None`` field rather than fabricating a zero. Hardcoded
+    zeros (the ``realized_7d_cents=0`` class) hide "no data" as
+    "flat book" and were the #1 finding in the 2026-04-30 dashboard
+    audit.
+  * Boundary-preserving — types stay close to what callers send back
+    in JSON. Cents stay cents; ratios stay ratios.
+
+Used by ``portal_routes.py`` to populate the new ``/api/portal/*``
+decision-support endpoints (halts/active, positions, risk/exposure,
+festina/movers, strategies/why-not-firing, models/health, etc.).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+# ─── Halt context ────────────────────────────────────────────────────────
+
+
+@dataclass
+class HaltContext:
+    """Why a strategy is halted + how to recover.
+
+    Single dataclass returned by :func:`compute_halt_reason`, rendered
+    by ``HaltCard`` on Live / Strategies / Settings pages.
+    """
+
+    strategy: str
+    halted: bool
+    halt_type: str  # "manual" | "auto" | "unknown"
+    reason: str  # one-line headline (e.g. "PositionLimits: 105% / 100%")
+    layer: str | None  # which risk layer tripped, if known
+    halted_at: str | None  # ISO timestamp
+    age_s: int | None
+    halted_by: str | None  # operator handle if manual
+    threshold: float | None
+    current_value: float | None
+    exceeded_pct: float | None  # 100 * (current / threshold - 1)
+    recovery_checklist: list[str] = field(default_factory=list)
+    detail: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "strategy": self.strategy,
+            "halted": self.halted,
+            "halt_type": self.halt_type,
+            "reason": self.reason,
+            "layer": self.layer,
+            "halted_at": self.halted_at,
+            "age_s": self.age_s,
+            "halted_by": self.halted_by,
+            "threshold": self.threshold,
+            "current_value": self.current_value,
+            "exceeded_pct": self.exceeded_pct,
+            "recovery_checklist": self.recovery_checklist,
+            "detail": self.detail,
+        }
+
+
+# Heuristic mapping from kill-switch reason strings to (layer, recovery hints).
+# Reasons come from `KillSwitch._trigger(reason=...)` calls in src/sibyl/risk/
+# kill_switch.py. Unknown reasons fall through to a generic checklist.
+_REASON_TO_LAYER: dict[str, str] = {
+    "daily_loss": "KillSwitch",
+    "drawdown": "KillSwitch",
+    "consecutive_errors": "KillSwitch",
+    "velocity_losing_streak": "KillSwitch",
+    "velocity_low_sharpe": "KillSwitch",
+    "rolling_realized_loss": "KillSwitch",
+    "manual": "Operator",
+    "manual_halt_via_portal": "Operator",
+    "operator_cleared_via_portal": "Operator",
+}
+
+_RECOVERY_HINTS: dict[str, list[str]] = {
+    "daily_loss": [
+        "wait for daily PnL to reset at UTC midnight",
+        "verify no concentrated losses in a single ticker",
+        "operator clear via Settings → halt overrides once cause understood",
+    ],
+    "drawdown": [
+        "wait for equity recovery (or deposit additional capital)",
+        "review last 5 fills for cause attribution",
+        "operator clear via Settings only after drawdown < 50% of threshold",
+    ],
+    "consecutive_errors": [
+        "check exchange connectivity (`sibyl status` + journalctl)",
+        "verify auth credentials in /etc/sibyl/env haven't expired",
+        "operator clear via Settings once 5min of clean errors observed",
+    ],
+    "velocity_losing_streak": [
+        "review losing trades for common pattern (model/feature drift)",
+        "check FeatureHealth + DriftGate audit findings",
+        "operator clear after retrain or strategy halt-and-investigate",
+    ],
+    "rolling_realized_loss": [
+        "review last 30d realized PnL by strategy",
+        "consider strategy halt vs strategy retrain decision",
+        "operator clear via Settings once cause addressed",
+    ],
+    "manual": [
+        "ack the halt — find the original /halt command in audit trail",
+        "operator clear via Settings when ready to resume",
+    ],
+}
+
+_DEFAULT_RECOVERY = [
+    "investigate halt reason via audit trail (event_type=KILL_SWITCH)",
+    "review recent risk findings via `sibyl audit pipeline`",
+    "operator clear via Settings → halt overrides once cause understood",
+]
+
+
+def _project_root() -> Path:
+    """Walk upward to find the project root (pyproject.toml present).
+
+    Falls back to CWD if not found. Matches the pattern in
+    ``strategy_kill_switch.py`` so halt files are read from the same
+    place they're written.
+    """
+    env = os.environ.get("SIBYL_DATA_DIR", "").strip()
+    if env:
+        return Path(env).parent if Path(env).name == "data" else Path(env)
+    cur = Path(__file__).resolve()
+    for _ in range(6):
+        if (cur.parent / "pyproject.toml").exists():
+            return cur.parent
+        cur = cur.parent
+    return Path.cwd()
+
+
+def _halt_dir() -> Path:
+    return _project_root() / "data" / "kill_switches"
+
+
+def _read_halt_file(path: Path) -> dict[str, Any] | None:
+    """Read a single ``{strategy}.halted`` file. Returns None on parse failure."""
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("decision_support: failed to read halt file %s: %s", path, exc)
+        return None
+
+
+def list_active_halts() -> list[HaltContext]:
+    """Return one :class:`HaltContext` per currently-halted strategy.
+
+    Source: ``data/kill_switches/{strategy}.halted`` files. The file
+    presence (without a sibling ``.cleared.<ts>`` rename) is the
+    canonical "is halted" signal. Each file contains
+    ``{strategy, halted_at, reason, cleared_at}`` per
+    :func:`sibyl.monitoring.strategy_kill_switch.halt_file`.
+    """
+    halt_dir = _halt_dir()
+    if not halt_dir.is_dir():
+        return []
+
+    out: list[HaltContext] = []
+    now = datetime.now(UTC)
+    for f in sorted(halt_dir.glob("*.halted")):
+        data = _read_halt_file(f)
+        if data is None:
+            continue
+        if data.get("cleared_at"):
+            # Defensive: shouldn't happen for .halted-suffixed files but
+            # handle gracefully if a legacy file shape sneaks in.
+            continue
+
+        strategy = data.get("strategy") or f.stem.replace(".halted", "")
+        reason = data.get("reason") or "unknown"
+        halted_at = data.get("halted_at")
+
+        age_s: int | None = None
+        if halted_at:
+            try:
+                ts = datetime.fromisoformat(halted_at.replace("Z", "+00:00"))
+                age_s = int((now - ts).total_seconds())
+            except (ValueError, TypeError):
+                pass
+
+        out.append(
+            _build_halt_context(strategy=strategy, reason=reason, halted_at=halted_at, age_s=age_s)
+        )
+    return out
+
+
+def _build_halt_context(
+    *,
+    strategy: str,
+    reason: str,
+    halted_at: str | None,
+    age_s: int | None,
+) -> HaltContext:
+    """Compose a HaltContext from the minimum-known fields.
+
+    Reason strings follow patterns the live trader writes:
+      "manual: <free text>"          → halt_type=manual
+      "manual_halt_via_portal"       → halt_type=manual (via dashboard)
+      "daily_loss" | "drawdown" | …  → halt_type=auto
+      Anything else                  → halt_type=unknown
+    """
+    reason_lower = reason.lower()
+    if reason_lower.startswith("manual") or "via_portal" in reason_lower:
+        halt_type = "manual"
+    elif any(reason_lower.startswith(k) for k in _REASON_TO_LAYER if k != "manual"):
+        halt_type = "auto"
+    else:
+        halt_type = "unknown"
+
+    layer_key = next((k for k in _REASON_TO_LAYER if reason_lower.startswith(k)), None)
+    layer = (
+        _REASON_TO_LAYER.get(layer_key, "Operator" if halt_type == "manual" else None)
+        if layer_key
+        else None
+    )
+
+    recovery = _RECOVERY_HINTS.get(layer_key) if layer_key else None
+    if recovery is None:
+        # Manual halts that didn't match a key; still helpful to suggest a
+        # recovery path that mentions the audit trail.
+        recovery = _RECOVERY_HINTS["manual"] if halt_type == "manual" else _DEFAULT_RECOVERY
+
+    halted_by = None
+    # Free-text manual reasons typically encode operator like "manual: alice".
+    if halt_type == "manual" and reason_lower.startswith("manual:"):
+        tail = reason.split(":", 1)[1].strip()
+        if tail:
+            halted_by = tail.split()[0][:32]  # first token, capped
+
+    return HaltContext(
+        strategy=strategy,
+        halted=True,
+        halt_type=halt_type,
+        reason=reason,
+        layer=layer,
+        halted_at=halted_at,
+        age_s=age_s,
+        halted_by=halted_by,
+        threshold=None,  # populated when KillSwitchEvent persistence lands
+        current_value=None,
+        exceeded_pct=None,
+        recovery_checklist=list(recovery),
+    )

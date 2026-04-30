@@ -261,75 +261,19 @@ journalctl --user -u sibyl-dashboard -f    # Tail logs
 
 ## Subagent Patterns
 
-Sibyl's modular architecture enables effective parallel subagent dispatch. Use these patterns:
+**Two-phase pattern for cross-domain changes**: (1) parallel worktree agents create new files (modules, tests, R scripts); (2) sequential edits in main workspace for shared files (model.py, `__init__.py`, CLI). Worktree-isolated edits to existing files don't propagate back — only new files persist.
 
-### When to parallelize (6 independent domains)
+**Parallelize**: new files per domain, domain test suites (crypto/nfl/nhl/mlb/learning/trading are independent), R script creation, doc updates across 20+ READMEs.
+**Don't parallelize**: edits to shared files — do those sequentially in main.
 
-Cross-domain work (new module per domain, domain-specific tests, R scripts) parallelizes naturally:
+**Agent types**: `general-purpose`+worktree for new domain module+tests; `Explore` for codebase search; `Plan` for architecture; `code-reviewer` post-batch.
 
-```
-# Good: 6 independent file creations → dispatch all at once
-Task(subagent_type="general-purpose", isolation="worktree")  # one per domain
-  → src/sibyl/domains/{nfl,crypto,mlb,nhl,weather,economics}/new_module.py
-  → tests/unit/domains/{domain}/test_new_module.py
-```
+**Safety protocol** — three hooks prevent work loss:
+1. `claude-worktree-guard` (WorktreeRemove): auto-commits dirty worktrees before removal.
+2. `claude-subagent-checkpoint` (SubagentStop): logs agent id/type/summary to `~/.claude/plans/agent-progress.log` (survives compaction).
+3. `claude-progress-writer` (PostToolUse on Bash): logs every `git commit` to the same log.
 
-**Best parallel targets**: new files per domain, domain test suites, R script creation, doc updates across 20+ READMEs.
-
-### When NOT to parallelize
-
-Edits to existing shared files must be sequential — worktree-isolated subagents create new files that persist, but edits to existing files don't propagate back:
-
-```
-# Bad: 6 agents editing 6 different model.py files in worktrees → edits lost
-# Good: create new files in parallel, then edit model.py files sequentially in main workspace
-```
-
-### Test parallelism
-
-Domain test suites are fully independent:
-
-```bash
-# These can run as parallel subagents:
-uv run pytest tests/unit/domains/crypto/ -q    # ~1136 tests
-uv run pytest tests/unit/domains/nfl/ -q       # ~474 tests
-uv run pytest tests/unit/domains/nhl/ -q       # ~489 tests
-uv run pytest tests/unit/domains/mlb/ -q       # ~543 tests
-uv run pytest tests/unit/learning/ -q           # ~580 tests
-uv run pytest tests/unit/trading/ -q            # ~884 tests
-```
-
-### Recommended subagent types
-
-| Task | Agent Type | Isolation |
-|------|-----------|-----------|
-| New domain module + tests | `general-purpose` | `worktree` |
-| Codebase exploration | `Explore` | none |
-| Architecture design | `Plan` | none |
-| Code review after batch | `code-reviewer` | none |
-| Research/documentation | `general-purpose` | none |
-
-### Two-phase pattern for cross-domain changes
-
-1. **Phase 1** (parallel, worktree): Dispatch subagents to create new files (modules, tests, R scripts)
-2. **Phase 2** (sequential, main): Edit existing files (model.py, `__init__.py`, CLI) in the main workspace
-
-This is the proven pattern from the Bayesian expert implementation (S2 session).
-
-### Safety protocol (worktree guard + progress log)
-
-Three hooks prevent work loss from worktree cleanup, compaction, and orphaned agents:
-
-1. **`claude-worktree-guard`** (WorktreeRemove): Auto-commits dirty worktrees before removal. Safety net only — agents SHOULD commit before returning.
-2. **`claude-subagent-checkpoint`** (SubagentStop): Logs agent completion (id, type, summary) to `~/.claude/plans/agent-progress.log`. Survives compaction.
-3. **`claude-progress-writer`** (PostToolUse on Bash): Logs every `git commit` command with hash, branch, and message to the same progress log.
-
-**Agent discipline** (do these BEFORE returning results from a worktree agent):
-- `git add -A && git commit -m "description"` — commit all work
-- `git push origin HEAD` — push the branch so it survives worktree cleanup
-- Include the branch name and commit hash in the result message
-
-**After compaction**, read `~/.claude/plans/agent-progress.log` to recover what agents did.
+**Agent discipline** before returning from a worktree: `git add -A && git commit -m "..."`, `git push origin HEAD`, include branch+commit hash in result. After compaction, read `~/.claude/plans/agent-progress.log` to recover.
 
 ## Documentation Sync
 
