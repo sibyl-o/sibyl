@@ -17,6 +17,21 @@ STATE=/tmp/sibyl-alert-killswitch.state
 COOLDOWN_S=1800
 NOW=$(date +%s)
 
+# Suppress UNREACHABLE alerts during the dashboard warmup window. Dashboard
+# restarts (deploy-local.sh, manual, OOM) take ~5-15s; alerts firing in that
+# window are false positives. Querying systemd is more robust than a flag
+# file because it covers every restart cause, not just deploy script.
+RESTART_WARMUP_S=30
+if SINCE=$(systemctl --user show sibyl-dashboard.service -p ActiveEnterTimestamp --value 2>/dev/null); then
+    if [ -n "${SINCE:-}" ]; then
+        ENTER_TS=$(date -d "$SINCE" +%s 2>/dev/null || echo 0)
+        AGE=$((NOW - ENTER_TS))
+        if [ "$AGE" -ge 0 ] && [ "$AGE" -lt "$RESTART_WARMUP_S" ]; then
+            exit 2
+        fi
+    fi
+fi
+
 # shellcheck disable=SC1091
 set -a; source /etc/sibyl/env 2>/dev/null; set +a
 # shellcheck source=/home/sibyl/sibyl/scripts/lib/telegram_notify.sh

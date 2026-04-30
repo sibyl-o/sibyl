@@ -20,6 +20,13 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/uvicorn sibyl.monitoring.ops_dashboard:_bg
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=60
+# uvicorn handles SIGINT cleanly (FastAPI lifespan + Postgres pool drain) but
+# stalls on default SIGTERM, hitting the 90s SIGKILL fallback. That created
+# 90+ second unreachability windows during deploy-local.sh restarts, firing
+# false-positive UNREACHABLE alerts from killswitch + anomaly-triage scripts.
+# 15s cap matches the alert script's curl --max-time 5 + sleep 5 + retry budget.
+KillSignal=SIGINT
+TimeoutStopSec=15
 Nice=0
 NoNewPrivileges=yes
 StandardOutput=journal

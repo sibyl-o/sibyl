@@ -20,6 +20,20 @@ COOLDOWN_S=900   # 15 min — re-poke if untouched
 WINDOW_MIN=15
 NOW=$(date +%s)
 
+# Suppress dashboard-unreachable alerts during dashboard warmup. The single
+# curl in this script (no retry) was firing false positives during every
+# deploy-local.sh restart. Same systemd query as openclaw_alert_killswitch.sh.
+RESTART_WARMUP_S=30
+if SINCE=$(systemctl --user show sibyl-dashboard.service -p ActiveEnterTimestamp --value 2>/dev/null); then
+    if [ -n "${SINCE:-}" ]; then
+        ENTER_TS=$(date -d "$SINCE" +%s 2>/dev/null || echo 0)
+        AGE=$((NOW - ENTER_TS))
+        if [ "$AGE" -ge 0 ] && [ "$AGE" -lt "$RESTART_WARMUP_S" ]; then
+            exit 2
+        fi
+    fi
+fi
+
 # shellcheck disable=SC1091
 set -a; source /etc/sibyl/env 2>/dev/null; set +a
 # shellcheck source=/home/sibyl/sibyl/scripts/lib/telegram_notify.sh
