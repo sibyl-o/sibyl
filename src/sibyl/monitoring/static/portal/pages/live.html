@@ -9,6 +9,16 @@
   <div class="widget-body" id="live-worklist-mount"></div>
 </div>
 
+<!-- Active halts with reason + recovery checklist (decision-support).
+     Hidden when zero halts; the count tile already conveys the all-clear case. -->
+<div class="widget" id="live-halts-widget" data-widget-id="live-halts" style="margin-bottom: 8px; display: none">
+  <div class="widget-header">
+    <span class="title">Active halts</span>
+    <span class="muted" id="live-halts-summary"></span>
+  </div>
+  <div class="widget-body" id="live-halts-mount"></div>
+</div>
+
 <!-- Stat strip — top row of stat cards -->
 <div class="stat-strip" id="live-stat-strip">
   <div data-stat="nav"></div>
@@ -54,6 +64,7 @@
 
   App.pages.live = function (root) {
     bootWorklist();
+    bootHalts();
     bootStats();
     bootTape();
     bootGates();
@@ -61,10 +72,77 @@
     bootEmbeds();
     bootRecs();
     // Listen to relevant WS events for visual flashes + worklist refresh.
-    App.on("kill_switch_change", () => { bootGates(); bootWorklist(); });
+    App.on("kill_switch_change", () => { bootGates(); bootWorklist(); bootHalts(); });
     App.on("recommendation_decided", () => { bootRecs(); bootWorklist(); });
     App.on("recommendation_pending", () => { bootRecs(); bootWorklist(); });
   };
+
+  // Active halts panel — answers "why is X halted, what do I do?"
+  // Hidden entirely when zero halts; the stat-strip Halts count covers
+  // the all-clear case without using vertical real estate.
+  async function bootHalts() {
+    const widget = document.getElementById("live-halts-widget");
+    const mount = document.getElementById("live-halts-mount");
+    const summary = document.getElementById("live-halts-summary");
+    if (!widget || !mount) return;
+    try {
+      const data = await App.fetchJSON("/api/portal/halts/active");
+      const halts = data.halts || [];
+      if (halts.length === 0) {
+        widget.style.display = "none";
+        return;
+      }
+      widget.style.display = "";
+      const auto = halts.filter(h => h.halt_type === "auto").length;
+      const manual = halts.filter(h => h.halt_type === "manual").length;
+      summary.textContent = `${halts.length} active · ${auto} auto · ${manual} manual`;
+
+      const fmtAge = (s) => {
+        if (s == null) return "?";
+        if (s < 60) return s + "s";
+        if (s < 3600) return Math.floor(s / 60) + "m";
+        if (s < 86400) return Math.floor(s / 3600) + "h";
+        return Math.floor(s / 86400) + "d";
+      };
+      const typeColor = { auto: "#d04848", manual: "#d4a843", unknown: "#888" };
+
+      mount.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:6px;font-size:12px">
+          ${halts.map(h => `
+            <div style="border-left:3px solid ${typeColor[h.halt_type] || '#888'};padding:6px 8px;background:rgba(255,255,255,0.02)">
+              <div style="display:flex;align-items:center;gap:8px">
+                <strong style="color:${typeColor[h.halt_type] || '#888'}">${App.escapeHtml(h.strategy)}</strong>
+                <span class="muted" style="font-size:11px">${App.escapeHtml(h.layer || h.halt_type)}</span>
+                <span style="flex:1">${App.escapeHtml(h.reason || '—')}</span>
+                <span class="muted" style="font-size:11px">${fmtAge(h.age_s)} ago${h.halted_by ? ' · by ' + App.escapeHtml(h.halted_by) : ''}</span>
+                <button class="primary" data-clear-strategy="${App.escapeHtml(h.strategy)}" style="font-size:11px;padding:2px 8px">clear</button>
+              </div>
+              ${(h.recovery_checklist || []).length > 0 ? `
+                <div style="margin-top:4px;padding-left:8px;font-size:11px;color:#aaa">
+                  <span class="muted">recovery:</span>
+                  <ul style="margin:2px 0 0 12px;padding:0">
+                    ${h.recovery_checklist.map(step => `<li>${App.escapeHtml(step)}</li>`).join("")}
+                  </ul>
+                </div>` : ''}
+            </div>
+          `).join("")}
+        </div>`;
+
+      // Wire clear buttons to the existing /api/portal/clear-killswitch endpoint.
+      mount.querySelectorAll("button[data-clear-strategy]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const s = btn.dataset.clearStrategy;
+          if (!W.ActionPanel.confirm(`Clear halt on ${s}? This is operator-overrides logged.`)) return;
+          await W.ActionPanel.callApi("/api/portal/clear-killswitch", { strategy: s, reason: "operator_cleared_via_portal" }, null);
+          await bootHalts();
+          await bootStats();
+        });
+      });
+    } catch (err) {
+      mount.innerHTML = `<div class="page-error">${err}</div>`;
+      widget.style.display = "";
+    }
+  }
 
   async function bootWorklist() {
     const root = document.getElementById("live-worklist-mount");
