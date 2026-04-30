@@ -360,9 +360,20 @@ class DashboardDataReader:
     # -- trade logs ----------------------------------------------------------
 
     def read_trade_log(
-        self, log_dir: str = "logs/trading", limit: int = 200
+        self,
+        log_dir: str = "logs/trading",
+        limit: int = 200,
+        include_snapshots: bool = False,
     ) -> list[dict[str, Any]]:
-        """Read most recent lines from trade JSONL files."""
+        """Read most recent lines from trade JSONL files.
+
+        ``trades.jsonl`` interleaves real trade events (``order_fill``,
+        ``order_sent``, ``settlement``) with periodic ``equity_snapshot``
+        rows used for chart data. By default the endpoint surfaces only
+        actual trade events — pre-fix the dashboard's "Recent trades"
+        pane was 95% snapshots which read as "no trading happening" even
+        when the system was actively filling.
+        """
         results: list[dict[str, Any]] = []
         base = self.project_root / log_dir
 
@@ -371,17 +382,24 @@ class DashboardDataReader:
         if base.parent.is_dir():
             candidates.extend(sorted(base.parent.glob(f"{base.name}_v*"), reverse=True))
 
+        # Read more rows than ``limit`` so we still get ``limit`` actual
+        # trades after filtering snapshots — typical fill:snapshot ratio
+        # is ~1:20 so 5x oversample is a safe floor.
+        scan_limit = limit if include_snapshots else max(limit * 5, 500)
         for cand in candidates:
             jsonl = cand / "trades.jsonl"
             if jsonl.is_file():
                 entries = self._cached_read(
                     jsonl,
-                    lambda p: self._tail_jsonl(p, limit),
-                    cache_key=f"trades:{jsonl}",
+                    lambda p: self._tail_jsonl(p, scan_limit),
+                    cache_key=f"trades:{jsonl}:{scan_limit}",
                 )
                 results.extend(entries)
-                if len(results) >= limit:
+                if len(results) >= scan_limit:
                     break
+
+        if not include_snapshots:
+            results = [r for r in results if r.get("event") != "equity_snapshot"]
 
         # Sort by timestamp descending, limit
         results.sort(key=lambda r: r.get("timestamp", ""), reverse=True)
@@ -1668,9 +1686,10 @@ def create_app(project_root: Path | None = None) -> Any:
     @app.get("/api/trades")
     async def api_trades(
         limit: int = Query(200, ge=1, le=1000),
+        include_snapshots: bool = Query(False),
         _role: Role = require_role(Role.ANALYST),
     ) -> list[dict[str, Any]]:
-        return reader.read_trade_log(limit=limit)
+        return reader.read_trade_log(limit=limit, include_snapshots=include_snapshots)
 
     @app.get("/api/experiments")
     async def api_experiments(

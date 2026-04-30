@@ -28,13 +28,13 @@
   <div class="span-6">
     <div class="widget" data-widget-id="markets-ingestion">
       <div class="widget-header"><span class="title">Ingestion timer</span></div>
-      <div class="widget-body"><pre id="ingestion-status" style="font-size:11px"></pre></div>
+      <div class="widget-body" id="ingestion-status"></div>
     </div>
   </div>
   <div class="span-6">
     <div class="widget" data-widget-id="markets-options">
       <div class="widget-header"><span class="title">Options proxy</span></div>
-      <div class="widget-body"><pre id="options-status" style="font-size:11px"></pre></div>
+      <div class="widget-body" id="options-status"></div>
     </div>
   </div>
 </div>
@@ -74,17 +74,40 @@
     } catch (err) {
       document.getElementById("ipc-grid").innerHTML = `<div class="page-error">${err}</div>`;
     }
+    // Render ingestion + options status as readable summaries instead
+    // of pretty-printed JSON dumps — pre-fix the operator had to parse
+    // JSON to derive "is the timer active, when does it next fire".
     try {
       const ing = await App.fetchJSON("/api/ingestion/status");
-      document.getElementById("ingestion-status").textContent = JSON.stringify(ing, null, 2);
+      const active = ing.timer_active === true ? `<span class="pos">ACTIVE</span>`
+                   : ing.timer_active === false ? `<span class="neg">INACTIVE</span>`
+                   : `<span class="muted">unknown</span>`;
+      document.getElementById("ingestion-status").innerHTML = `
+        <div style="font-size:12px">
+          <div><strong>Status:</strong> ${active}</div>
+          <div><strong>Next trigger:</strong> ${App.escapeHtml(ing.next_trigger || "—")}</div>
+        </div>`;
     } catch (err) {
-      document.getElementById("ingestion-status").textContent = String(err);
+      document.getElementById("ingestion-status").innerHTML = `<div class="page-error">${err}</div>`;
     }
     try {
       const opt = await App.fetchJSON("/api/options/status");
-      document.getElementById("options-status").textContent = JSON.stringify(opt, null, 2);
+      const modeColor = opt.proxy_mode === "live" ? "warn" : "info";
+      const svc = opt.service_active === "active" ? `<span class="pos">active</span>`
+                : `<span class="neg">${App.escapeHtml(opt.service_active || "?")}</span>`;
+      const dataAge = opt.options_data_age_s != null
+        ? (opt.options_data_age_s > 600 ? `<span class="warn">${App.fmtAge(opt.options_data_age_s)}</span>`
+                                        : `<span class="pos">${App.fmtAge(opt.options_data_age_s)}</span>`)
+        : `<span class="muted">no data</span>`;
+      document.getElementById("options-status").innerHTML = `
+        <div style="font-size:12px">
+          <div><strong>Mode:</strong> <span class="${modeColor}">${App.escapeHtml(opt.proxy_mode || "unknown")}</span></div>
+          <div><strong>Service:</strong> ${svc}</div>
+          <div><strong>Orders:</strong> ${opt.total_orders ?? 0} total · ${opt.pending_orders ?? 0} pending</div>
+          <div><strong>Options data age:</strong> ${dataAge}</div>
+        </div>`;
     } catch (err) {
-      document.getElementById("options-status").textContent = String(err);
+      document.getElementById("options-status").innerHTML = `<div class="page-error">${err}</div>`;
     }
   };
 
