@@ -132,8 +132,8 @@ panes:
     page: audit
     endpoint: /api/audit-trail?limit=10
     field_path: events
-    timestamp_field: events.0.ts  # newest event ts; alert if >24h stale
-    max_age_s: 86400              # 1 day — audit log should always be active
+    timestamp_field: events.0.timestamp  # newest event ts; alert if >24h stale
+    max_age_s: 86400                     # 1 day — audit log should always be active
     feeds_from_surfaces:
       - audit_trail/rotation
 

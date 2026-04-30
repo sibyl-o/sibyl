@@ -809,6 +809,13 @@ class DashboardDataReader:
         total_positions = sum(s.get("open_positions", 0) for s in active)
         production_models = [m for m in models if m.get("status") == "production"]
 
+        # Halts count — single source of truth shared with /api/portal/worklist.
+        # Pre-2026-04-30 the header showed "HALTS 0" because this field was
+        # absent from the response, while the worklist correctly listed each
+        # halted domain. Audit caught the drift via dashboard/consistency.
+        risk = self.read_risk_state()
+        halts = sum(1 for k in (risk.get("kill_switches") or []) if k.get("active"))
+
         # Per-domain P&L breakdown
         by_domain: dict[str, dict[str, int]] = {}
         for s in active:
@@ -824,6 +831,7 @@ class DashboardDataReader:
             "total_pnl_dollars": round(total_pnl / 100, 2),
             "total_trades": total_trades,
             "active_positions": total_positions,
+            "halts": halts,
             "paper_versions": len(states),
             "models_total": len(models),
             "models_production": len(production_models),
@@ -1542,15 +1550,15 @@ def create_app(project_root: Path | None = None) -> Any:
             try:
                 for f in sorted(data_dir.glob("paper_*_state.json")):
                     name = f.stem.replace("paper_", "")  # paper_crypto_state -> crypto_state
-                    name = name.replace("_state", "")    # crypto_state -> crypto
+                    name = name.replace("_state", "")  # crypto_state -> crypto
                     if not name:
                         continue
                     try:
                         state = json.loads(f.read_text())
                     except Exception:
                         continue
-                    realized = (state.get("realized_pnl_cents") or 0)
-                    unreal = (state.get("unrealized_pnl_cents") or 0)
+                    realized = state.get("realized_pnl_cents") or 0
+                    unreal = state.get("unrealized_pnl_cents") or 0
                     trades = state.get("trade_count") or 0
                     wins = state.get("winning_trades") or 0
                     pos_count = (
