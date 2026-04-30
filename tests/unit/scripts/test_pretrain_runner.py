@@ -95,23 +95,36 @@ class TestDispatchSupported:
         assert summary["returncode"] == 2
         assert summary["stderr_tail"] == "boom"
 
-    def test_equities_still_stub(self):
-        """Equities pretrainer module exists but no integrated
-        --use-pretrain flow yet — Stage 3f wires that."""
+    def test_equities_invokes_subprocess(self, _mock_subprocess_ok):
+        """Stage 3g: equities branch shells out to `sibyl train equities
+        --pretrain-only` which routes to the new EquityMAEPretrainer."""
         summary = mod.dispatch("equities", window_days=30, dry_run=False)
         assert summary["domain"] == "equities"
-        assert summary["status"] == "stub_module_available"
-        assert summary["stage"] == "P1-3"
-        assert "next_step" in summary
+        assert summary["status"] == "ok"
+        assert summary["stage"] == "3g"
+        cmd = _mock_subprocess_ok[0]["cmd"]
+        assert "sibyl" in cmd and "train" in cmd and "equities" in cmd
+        assert "--pretrain-only" in cmd
+        assert "--output" in cmd
+        assert "models/pretrain_equities_" in cmd[cmd.index("--output") + 1]
+
+    def test_equities_subprocess_failure_surfaced(self, _mock_subprocess_fail):
+        summary = mod.dispatch("equities", window_days=30, dry_run=False)
+        assert summary["status"] == "subprocess_failed"
+        assert summary["returncode"] == 2
 
     @pytest.mark.parametrize("domain", _STUB_ONLY)
     def test_module_missing_status(self, domain):
         summary = mod.dispatch(domain, window_days=7, dry_run=False)
         assert summary["domain"] == domain
         assert summary["status"] == "stub_module_missing"
-        assert summary["stage"] == "P1-3"
+        # Stage 3h: each remaining stub carries a runtime-visible
+        # rationale rather than a "next step" — these aren't
+        # follow-ups, they're documented design choices.
+        assert summary["stage"] == "3h"
         assert summary["window_days"] == 7
-        assert domain in summary["next_step"]
+        assert "rationale" in summary
+        assert summary["rationale"]  # non-empty
 
 
 class TestDispatchUnknown:
@@ -183,13 +196,16 @@ class TestPlannedCommand:
         out_path = cmd[out_idx + 1]
         assert "30" in out_path  # window_days suffix
 
-    def test_equities_planned_command_surfaces_future_form(self):
-        """Stage 3g hasn't shipped --pretrain-only on equities yet, but
-        planned_command surfaces the eventual shape so operators can
-        copy-paste once the equities trainer flag lands."""
+    def test_equities_command_uses_pretrain_only_flag(self):
+        """Stage 3g: equities --pretrain-only routes to EquityMAEPretrainer
+        with a dated --output dir (mirrors crypto's per-day pattern)."""
         cmd = mod.planned_command("equities", 30)
+        assert "sibyl" in cmd and "train" in cmd and "equities" in cmd
         assert "--pretrain-only" in cmd
-        assert "30" in cmd
+        assert "--output" in cmd
+        out_idx = cmd.index("--output")
+        out_path = cmd[out_idx + 1]
+        assert "30" in out_path  # window_days suffix
 
     def test_unknown_domain_returns_no_op_echo(self):
         cmd = mod.planned_command("nfl", 7)

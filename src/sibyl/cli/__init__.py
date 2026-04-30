@@ -515,8 +515,10 @@ def train(
         help=(
             "Run ONLY the MAE pretrain step + save encoder, then return. "
             "Skips XGBoost / stacker / DL expert training. Used by the "
-            "daily sibyl-pretrain-crypto.timer so the encoder refreshes "
-            "without triggering a full retrain. Implies --pretrain."
+            "daily sibyl-pretrain-{crypto,equities}.timer so the encoder "
+            "refreshes without triggering a full retrain. For crypto, "
+            "implies --pretrain. For equities, dispatches to the "
+            "EquityMAEPretrainer (domains/equities/pretrainer.py)."
         ),
     ),
     target_mode: str = typer.Option(

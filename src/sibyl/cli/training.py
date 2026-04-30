@@ -730,11 +730,45 @@ def _train_equities(
     rank_normalize: bool = False,
     use_meta_features: bool = False,
     compute_pbo: bool = False,
+    pretrain_only: bool = False,
+    pretrain_window_days: int = 30,
 ) -> None:
     """Train equities XGBoost model for stock outperformance prediction."""
     from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
 
     output_dir = output or "models/equities_v1"
+
+    # Stage 3g: --pretrain-only short-circuit. Skips the full equities
+    # training pipeline; runs only the MAE pretrainer on recent
+    # (ticker, date) feature sequences. Encoder weights are saved at
+    # output_dir/equities_pretrained_encoder.pt for transfer into
+    # downstream DL experts (PatchTST etc.) on the next labeled retrain.
+    if pretrain_only:
+        from sibyl.domains.equities.pretrainer import pretrain_equities
+
+        console.print("[bold green]Sibyl Pretrain[/] -- Equities domain (MAE-only)")
+        console.print(f"  Output:        [cyan]{output_dir}[/]")
+        console.print(f"  Window (days): [cyan]{pretrain_window_days}[/]")
+        try:
+            summary = pretrain_equities(
+                output_dir=output_dir,
+                window_days=pretrain_window_days,
+                data_dir="data/equities",
+                universe_file=universe_file,
+            )
+        except ImportError as e:
+            console.print(f"[yellow]Equities MAE pretrain skipped: {e}[/]")
+            return
+        except Exception as e:
+            console.print(f"[red]Equities MAE pretrain failed: {e}[/]")
+            raise typer.Exit(1) from e
+
+        console.print()
+        console.print(
+            f"[green]Pretrain encoder saved to {summary['encoder_path']}[/] "
+            f"(n_samples={summary['n_samples']}, n_features={summary['n_features']})"
+        )
+        return
 
     # v8 alpha preset: all alpha levers enabled by default
     if preset == "v8":
@@ -990,8 +1024,9 @@ def train_impl(
             multi_horizon=multi_horizon,
             quality_gate_pct=quality_gate,
             compute_pbo=compute_pbo,
+            pretrain_only=pretrain_only,
         )
-        if bayesian:
+        if bayesian and not pretrain_only:
             _train_bayesian("equities", output_dir=output, test_mode=bayesian_test)
         return
 

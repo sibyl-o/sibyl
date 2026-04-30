@@ -6,26 +6,56 @@ each domain's MAE / contrastive / autoencoder pretrainer on recent
 unlabeled data, writing fresh encoder weights for the next retrain
 to consume.
 
-**Stage 3f (current):**
+**Real integrations (Stages 3f + 3g):**
+
 * ``--domain crypto`` — invokes ``sibyl train crypto --pretrain-only``
   via subprocess. The crypto trainer's ``pretrain_only`` flag short-
   circuits before XGBoost/stacker/DL experts so the daily encoder
   refresh is fast (~5-15min on a single GPU, 30-60min CPU). Encoder
   weights persist to ``models/<output>/pretrained_encoder.pt`` and
   are consumed by the next labeled retrain (Sun autopilot).
-* ``--domain equities`` — stubbed. ``ConditionalAutoencoder`` exists
-  but it's supervised (takes returns labels). A self-supervised MAE
-  on equity feature sequences would need its own pretrainer module;
-  Stage 3g+ will build that.
-* ``--domain nfl|mlb|nhl|weather|economics`` — stubbed. These domains
-  don't yet have pretrainer modules.
+* ``--domain equities`` — invokes ``sibyl train equities --pretrain-only``
+  via subprocess. The equities trainer routes to
+  ``EquityMAEPretrainer`` (``domains/equities/pretrainer.py``) which
+  reshapes (ticker, date) features into per-ticker sliding windows
+  and trains ``MaskedAutoencoderNetwork``. Encoder saves to
+  ``models/<output>/equities_pretrained_encoder.pt``.
+
+**Stage 3h documented stubs (NFL/MLB/NHL/Weather/Economics):**
+
+These domains intentionally remain stubs. The schedule infrastructure
+ships so the timers are visible in ``systemctl list-timers`` and the
+operator briefing reflects the full domain coverage, but a real
+self-supervised pretrainer for each of these would either be
+ML-architecturally awkward or marginal-value:
+
+* **NFL / MLB / NHL** — game outcomes are *point events* (one
+  prediction per game). No natural sequence structure for a
+  reconstruction-based MAE. A meaningful self-supervised objective
+  here would be skip-gram-style team or player embeddings, or a
+  matchup-graph contrastive encoder — both are different ML projects
+  than the MAE flavor used by crypto + equities. Out of scope until
+  the underlying models actually start consuming such embeddings.
+* **Weather** — ``weather_v2`` already does GFS bias correction
+  (per-city / per-season learned offsets). A sequence-MAE on GFS
+  ensemble outputs is plausible but adds little when the production
+  model's win is calibration on top of an already-strong physics
+  prior. Defer until/unless ``weather_v2`` IC stalls.
+* **Economics** — sparse macro events (FOMC / CPI / NFP).
+  ``economics_v3`` is a Bayesian regime-switching model with R/Stan
+  posteriors; the natural pretraining target would be FRED time
+  series, but the production model already conditions on those at
+  inference time. Self-supervised pretraining would mostly recover
+  what the model already encodes via priors.
 
 Dispatcher contract:
 
 * Every supported domain returns exit 0 (so systemd timers don't go
   into failure-loop with ``RestartSec`` retries on intentional stubs)
 * Each invocation prints one JSON summary line for cron log
-  aggregation
+  aggregation; status is one of: ``ok``, ``subprocess_failed``,
+  ``stub_module_available``, ``stub_module_missing``, ``dry_run``,
+  ``unknown_domain``.
 * ``--dry-run`` prints the planned subprocess command without
   invoking it, so operators can copy-paste for manual runs
 * Unknown domains exit non-zero — clarifies misconfiguration vs the
@@ -35,7 +65,7 @@ Usage::
 
     python scripts/pretrain_runner.py --domain crypto --window-days 30
     python scripts/pretrain_runner.py --domain nfl --window-days 7
-    python scripts/pretrain_runner.py --domain crypto --dry-run
+    python scripts/pretrain_runner.py --domain equities --dry-run
 """
 
 from __future__ import annotations
@@ -94,17 +124,22 @@ def planned_command(domain: str, window_days: int) -> list[str]:
             _crypto_pretrain_output_dir(window_days),
         ]
     if domain == "equities":
-        # Stage 3f: equities trainer doesn't have --pretrain yet.
-        # Surface the planned form so operators see the eventual shape.
+        # Stage 3g: equities --pretrain-only invokes the new
+        # EquityMAEPretrainer (domains/equities/pretrainer.py). Output
+        # dir is dated so successive runs don't overwrite the encoder
+        # the next labeled retrain will consume.
+        from datetime import UTC, datetime
+
+        today = datetime.now(UTC).strftime("%Y%m%d")
         return [
             "uv",
             "run",
             "sibyl",
             "train",
             "equities",
-            "--pretrain-only",  # Stage 3g: add --pretrain-only to equities trainer
-            "--window-days",
-            str(window_days),
+            "--pretrain-only",
+            "--output",
+            f"models/pretrain_equities_{today}_w{window_days}d",
         ]
     # Sports / weather / economics — pretrainers don't exist yet
     return ["echo", f"no pretrainer for {domain}"]
@@ -164,7 +199,7 @@ def dispatch(domain: str, window_days: int, *, dry_run: bool) -> dict[str, Any]:
             "has_pretrainer_module": domain in _HAS_PRETRAINER_MODULE,
         }
 
-    # Stage 3e: real crypto integration
+    # Stage 3f: focused crypto MAE-only via --pretrain-only flag
     if domain == "crypto":
         cmd = planned_command(domain, window_days)
         logger.info(
@@ -172,11 +207,8 @@ def dispatch(domain: str, window_days: int, *, dry_run: bool) -> dict[str, Any]:
             window_days,
             " ".join(cmd),
         )
-        # Crypto pretrain piggybacks on full crypto train. Daily run is
-        # heavy; bump systemd TimeoutStartSec to 7200s. We mirror it
-        # here at 7000s so the subprocess errors out cleanly before
-        # systemd kills it.
-        run_summary = _run_subprocess(cmd, timeout_s=7000)
+        # MAE-only run is fast (5-15min GPU). 1hr cap is safety margin.
+        run_summary = _run_subprocess(cmd, timeout_s=3500)
         status = "ok" if run_summary["returncode"] == 0 else "subprocess_failed"
         return {
             "domain": "crypto",
@@ -188,37 +220,55 @@ def dispatch(domain: str, window_days: int, *, dry_run: bool) -> dict[str, Any]:
             "stderr_tail": run_summary.get("stderr_tail", ""),
         }
 
-    # Equities: ConditionalAutoencoder exists but is supervised (needs
-    # returns labels). A self-supervised MAE on equity feature
-    # sequences would need its own pretrainer module — that's stage 3g.
+    # Stage 3g: real equity MAE pretrainer via --pretrain-only flag.
+    # Loads (ticker, date) feature matrix, reshapes per-ticker history
+    # into sliding windows, runs MaskedAutoencoderNetwork via the new
+    # EquityMAEPretrainer module. Encoder weights save to
+    # models/<output>/equities_pretrained_encoder.pt.
     if domain == "equities":
+        cmd = planned_command(domain, window_days)
         logger.info(
-            "[pretrain-runner] domain=equities window_days=%d -- TODO stage 3g: "
-            "build self-supervised equity pretrainer (ConditionalAutoencoder "
-            "is supervised; not a drop-in replacement)",
+            "[pretrain-runner] domain=equities window_days=%d -- invoking %s",
             window_days,
+            " ".join(cmd),
         )
+        # Equity MAE on ~500 tickers × window_days × n_features is a
+        # bigger workload than crypto's; same 1hr safety cap.
+        run_summary = _run_subprocess(cmd, timeout_s=3500)
+        status = "ok" if run_summary["returncode"] == 0 else "subprocess_failed"
         return {
             "domain": "equities",
-            "status": "stub_module_available",
-            "stage": "P1-3",
+            "status": status,
+            "stage": "3g",
             "window_days": window_days,
-            "next_step": "stage 3g: build self-supervised equity MAE pretrainer",
+            "command": cmd,
+            "returncode": run_summary["returncode"],
+            "stderr_tail": run_summary.get("stderr_tail", ""),
         }
 
-    # Sports / weather / economics — no pretrainer module
+    # NFL / MLB / NHL / Weather / Economics — pretrainer intentionally
+    # stubbed (see module docstring rationale). Surface the same
+    # JSON shape so the timer journal is greppable.
+    _RATIONALE: dict[str, str] = {
+        "nfl": "point-event predictions (per-game); no sequence structure for MAE",
+        "mlb": "point-event predictions (per-game); no sequence structure for MAE",
+        "nhl": "point-event predictions (per-game); no sequence structure for MAE",
+        "weather": "weather_v2 already does GFS bias correction; MAE marginal until v2 IC stalls",
+        "economics": "economics_v3 already conditions on FRED priors; MAE redundant",
+    }
+    rationale = _RATIONALE.get(domain, "no pretrainer module")
     logger.info(
-        "[pretrain-runner] domain=%s window_days=%d -- TODO stage 3g+: "
-        "pretrainer module does not yet exist",
+        "[pretrain-runner] domain=%s window_days=%d -- intentional stub: %s",
         domain,
         window_days,
+        rationale,
     )
     return {
         "domain": domain,
         "status": "stub_module_missing",
-        "stage": "P1-3",
+        "stage": "3h",
         "window_days": window_days,
-        "next_step": f"stage 3g+: build {domain} pretrainer module first",
+        "rationale": rationale,
     }
 
 
