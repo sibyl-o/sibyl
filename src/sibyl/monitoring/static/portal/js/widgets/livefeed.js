@@ -8,9 +8,21 @@
   "use strict";
   window.SibylWidgets = window.SibylWidgets || {};
 
+  // Resolve App lazily inside mount(): widgets are loaded BEFORE portal.js
+  // (see index.html script order), so capturing `window.SibylPortal` at
+  // IIFE-eval time gives an empty placeholder. mount() runs after init,
+  // so window.SibylPortal is fully populated by then.
   function mount(root, opts) {
     if (!root) return null;
     opts = opts || {};
+    const App = window.SibylPortal;
+    if (!App || typeof App.fetchJSON !== "function") {
+      // Defensive: bail with a visible-but-degraded tape rather than
+      // throwing, so App.pages.live can continue calling sibling boot fns.
+      root.innerHTML = `<div class="trade-tape"><span class="tape-label">FILLS</span>
+        <div class="tape-stream"><span class="muted">portal not ready</span></div></div>`;
+      return null;
+    }
     const maxItems = opts.maxItems || 30;
     root.innerHTML = `
       <div class="trade-tape">
@@ -46,7 +58,7 @@
       else items.push(t);
       if (items.length > maxItems) items.length = maxItems;
       stream.innerHTML = items.map(fmtTick).join("");
-      App.flash(stream.firstElementChild);
+      if (typeof App.flash === "function") App.flash(stream.firstElementChild);
     }
 
     // Bootstrap from /api/trades
@@ -57,11 +69,10 @@
     }).catch(() => {});
 
     // Subscribe to fill events
-    App.on("fill_filled", evt => addItem(evt, true));
+    if (typeof App.on === "function") App.on("fill_filled", evt => addItem(evt, true));
 
     return { addItem };
   }
 
-  const App = window.SibylPortal || (window.SibylPortal = {});
   window.SibylWidgets.LiveFeed = { mount };
 })();

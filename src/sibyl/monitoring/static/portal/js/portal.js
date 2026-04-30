@@ -157,6 +157,43 @@
       return await res.json();
     },
 
+    /* ─────── Day P&L helper — replaces the unrealized-aggregate proxy ─────── */
+    /* Day open = the most recent pnl_history sample at-or-before the
+     * current NY trading-day boundary (00:00 ET = 04:00 UTC EDT / 05:00 UTC
+     * EST). Sum (equity_now − equity_at_day_open) across strategies.
+     * Hardcoded to 04:00 UTC for now — the dashboard clock already shows
+     * NY time so the operator's mental model matches. Falls back to the
+     * earliest sample if none predates the boundary (i.e. a strategy that
+     * started intraday). Returns 0 if no history available — no fake number.
+     */
+    computeDayPnlCents(rows) {
+      if (!Array.isArray(rows) || rows.length === 0) return 0;
+      const now = new Date();
+      const today4UTC = new Date(Date.UTC(
+        now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 4, 0, 0, 0
+      ));
+      const dayStart = now < today4UTC
+        ? new Date(today4UTC.getTime() - 86400000)
+        : today4UTC;
+      let total = 0;
+      for (const s of rows) {
+        const hist = Array.isArray(s.pnl_history) ? s.pnl_history : [];
+        if (hist.length === 0) continue;
+        const nowEq = (s.equity_cents != null)
+          ? s.equity_cents
+          : (hist[hist.length - 1].equity_cents || 0);
+        // Walk backwards: most-recent sample at-or-before dayStart wins.
+        let dayOpenEq = null;
+        for (let i = hist.length - 1; i >= 0; i--) {
+          const t = new Date(hist[i].ts);
+          if (t <= dayStart) { dayOpenEq = hist[i].equity_cents; break; }
+        }
+        if (dayOpenEq == null) dayOpenEq = hist[0].equity_cents || nowEq;
+        total += (nowEq - dayOpenEq);
+      }
+      return total;
+    },
+
     /* ─────── Auth prompt — shown when /pages/<x> returns 401 ─────── */
     authPromptHTML() {
       return `
@@ -286,21 +323,25 @@
       const t0 = (typeof performance !== "undefined" && performance.now)
         ? performance.now() : Date.now();
       try {
-        const [trading, kill, recs] = await Promise.all([
+        // /api/risk is the ground truth for kill-switch state. /api/strategies
+        // only returns strategies that have FILLED at least once, so it
+        // misses every halted-before-first-fill case (the cause of the
+        // 2026-04-29 "topbar HALTS=0 / body 3 ACTIVE" drift). Use the
+        // same source as bootStats() at live.html:236 — server-side
+        // read_status was already fixed; this aligns the client.
+        const [trading, risk, recs] = await Promise.all([
           this.fetchJSON("/api/trading").catch(() => []),
-          this.fetchJSON("/api/strategies").catch(() => ({ strategies: [] })),
+          this.fetchJSON("/api/risk").catch(() => ({ kill_switches: [] })),
           this.fetchJSON("/api/portal/recommendations?status=pending").catch(() => ({ count: 0 })),
         ]);
-        let nav = 0, dayPnl = 0;
+        let nav = 0;
         if (Array.isArray(trading)) {
           for (const s of trading) {
             nav += s.equity_cents || 0;
-            // best effort day pnl: total minus initial realised today; we don't have a per-day delta
-            // so use unrealized today as a proxy.
-            dayPnl += (s.unrealized_pnl_cents || 0);
           }
         }
-        const halted = (kill.strategies || []).filter(s => s.halted).length;
+        const dayPnl = this.computeDayPnlCents(Array.isArray(trading) ? trading : []);
+        const halted = (risk.kill_switches || []).filter(k => k.active).length;
         const recsCount = recs.count || 0;
 
         // NAV — flash on change, format, write text.

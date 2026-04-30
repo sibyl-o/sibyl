@@ -62,8 +62,10 @@
   <!-- Dev-mode banner — visible only when body.dev-mode is set (toggled by `?`). -->
   <div class="dev-mode-banner">DEV MODE — latency badges visible</div>
 
-  <!-- App scripts. Plain ES modules from CDN; no bundler. -->
-  <script src="https://cdn.jsdelivr.net/npm/fuse.js@7.0.0/dist/fuse.min.js"></script>
+  <!-- App scripts. Vendor lib bundled locally — CSP `script-src 'self'`
+       blocks third-party CDNs. (Was https://cdn.jsdelivr.net/.../fuse.min.js;
+       audit 2026-04-30 caught the resulting console error on every page.) -->
+  <script src="/static/js/vendor/fuse.min.js"></script>
   <script src="/static/js/widgets/stat-card.js"></script>
   <script src="/static/js/widgets/table.js"></script>
   <script src="/static/js/widgets/embed.js"></script>

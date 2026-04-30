@@ -48,12 +48,15 @@
   <div class="span-6" id="emb-audit-rate"></div>
 </div>
 
-<!-- Pending recommendations table -->
-<div class="page-section">Pending recommendations</div>
-<div class="widget" data-widget-id="live-recs">
-  <div class="widget-header"><span class="title">Operator review queue</span></div>
-  <div class="widget-body">
-    <div id="live-recs-table"></div>
+<!-- Pending recommendations table — hidden when zero recs (worklist
+     already covers the populated case at the top of the page). -->
+<div id="live-recs-section" style="display: none">
+  <div class="page-section">Pending recommendations</div>
+  <div class="widget" data-widget-id="live-recs">
+    <div class="widget-header"><span class="title">Operator review queue</span></div>
+    <div class="widget-body">
+      <div id="live-recs-table"></div>
+    </div>
   </div>
 </div>
 
@@ -218,13 +221,12 @@
         App.fetchJSON("/api/risk"),
         App.fetchJSON("/api/portal/recommendations?status=pending"),
       ]);
-      let nav = 0, posCount = 0, dayPnl = 0;
+      let nav = 0, posCount = 0;
       const sparkData = [];
       if (Array.isArray(trading)) {
         for (const s of trading) {
           nav += (s.equity_cents || 0);
           posCount += (s.open_positions || 0);
-          dayPnl += (s.unrealized_pnl_cents || 0);
           // Get pnl history for sparkline (use first state with one)
           if (sparkData.length === 0 && Array.isArray(s.pnl_history) && s.pnl_history.length) {
             for (const h of s.pnl_history.slice(-30)) {
@@ -233,6 +235,10 @@
           }
         }
       }
+      // Real day-P&L = equity-now minus equity-at-NY-midnight summed across
+      // strategies. Replaces the unrealized-aggregate proxy that conflated
+      // open-position MTM with real settled day movement.
+      const dayPnl = App.computeDayPnlCents(Array.isArray(trading) ? trading : []);
       const halted = (risk.kill_switches || []).filter(k => k.active).length;
 
       W.StatCard.render(document.querySelector("[data-stat=nav]"), {
@@ -242,7 +248,7 @@
         sparkData,
       });
       W.StatCard.render(document.querySelector("[data-stat=day-pnl]"), {
-        title: "Day P&L (proxy)",
+        title: "Day P&L",
         value: App.fmtUSDDelta(dayPnl / 100),
         valueClass: dayPnl >= 0 ? "pos" : "neg",
       });
@@ -339,11 +345,14 @@
   }
 
   async function bootRecs() {
+    const section = document.getElementById("live-recs-section");
     const root = document.getElementById("live-recs-table");
     if (!root) return;
     try {
       const data = await App.fetchJSON("/api/portal/recommendations?status=pending&limit=50");
       const recs = data.recommendations || [];
+      if (section) section.style.display = recs.length === 0 ? "none" : "";
+      if (recs.length === 0) return;
       W.DenseTable.render(root, {
         rows: recs,
         pageSize: 25,
